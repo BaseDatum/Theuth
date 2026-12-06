@@ -1705,7 +1705,8 @@ impl Tool for TaskNoteTool {
 
     fn description(&self) -> String {
         "Write to a task's thread. A comment wakes the owner (and the reviewer when the task is in review) \
-         with reason `comment`; a question to the user reaches them through their channels. With \
+         with reason `comment`, plus any agent explicitly mentioned with `@name` (only `@name` wakes an \
+         agent); a question to the user reaches them through their channels. With \
          `progress: true` it is a progress note: a few lines on what is done and what is next, written at \
          natural boundaries (after a batch of tool results, every few minutes, and before you dispose of \
          the task) so that if this engine is lost the task can be resumed elsewhere from your note. \
