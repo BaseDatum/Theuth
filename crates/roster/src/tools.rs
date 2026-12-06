@@ -75,9 +75,9 @@ pub struct AgentProposeArgs {
     /// Separate local knowledge bundle. On edit: omit to keep stored, pass `false` or `true` to set.
     #[serde(default)]
     pub isolated_memory: Option<bool>,
-    /// Whether person-typed turns in this agent's desk publish "What's next?" reply suggestions.
+    /// Whether person-typed turns in this agent's desk publish "What's next?" reply suggestions. On edit: omit to keep stored, pass `false` or `true` to set.
     #[serde(default)]
-    pub suggestions: bool,
+    pub suggestions: Option<bool>,
 }
 
 /// Normalize a clearable optional string arg:
@@ -153,6 +153,7 @@ fn file_of(
         &reports_to,
         stored.as_ref().map(|o| o.reports_to.as_str()),
     )?;
+    let suggestions = a.suggestions.unwrap_or_else(|| a.name.is_default());
     Ok(AgentFile {
         name: a.name,
         title: a.title.trim().to_owned(),
@@ -178,7 +179,7 @@ fn file_of(
         memory_model: merge_clearable_str(a.memory_model, None),
         memory_effort: merge_clearable_str(a.memory_effort, None),
         streams: 1,
-        suggestions: a.suggestions,
+        suggestions,
         body: a.charter,
     })
 }
@@ -219,7 +220,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         memory_model: prev_memory_model,
         memory_effort: prev_memory_effort,
         streams,
-        suggestions: _,
+        suggestions: prev_suggestions,
         body: _,
     } = prev.clone();
     let AgentProposeArgs {
@@ -278,7 +279,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         memory_model: merge_clearable_str(memory_model, prev_memory_model),
         memory_effort: merge_clearable_str(memory_effort, prev_memory_effort),
         streams,
-        suggestions,
+        suggestions: suggestions.unwrap_or(prev_suggestions),
         body: charter,
     })
 }
@@ -616,7 +617,7 @@ mod tests {
             memory_model: Some("anthropic/claude-haiku-5-5".into()),
             memory_effort: Some("low".into()),
             isolated_memory: Some(true),
-            suggestions: false,
+            suggestions: None,
         }
     }
 
@@ -704,18 +705,21 @@ mod tests {
         let base = r#""name":"ops","title":"Ops","charter":"You are Ops.""#;
         let omitted: AgentPutArgs = serde_json::from_str(&format!("{{{base}}}")).unwrap();
         assert_eq!(omitted.agent.isolated_memory, None);
+        assert_eq!(omitted.agent.suggestions, None);
         assert_eq!(omitted.paused, None);
         let explicit_false: AgentPutArgs = serde_json::from_str(&format!(
-            "{{{base},\"isolated_memory\":false,\"paused\":false}}"
+            "{{{base},\"isolated_memory\":false,\"suggestions\":false,\"paused\":false}}"
         ))
         .unwrap();
         assert_eq!(explicit_false.agent.isolated_memory, Some(false));
+        assert_eq!(explicit_false.agent.suggestions, Some(false));
         assert_eq!(explicit_false.paused, Some(false));
         let explicit_true: AgentPutArgs = serde_json::from_str(&format!(
-            "{{{base},\"isolated_memory\":true,\"paused\":true}}"
+            "{{{base},\"isolated_memory\":true,\"suggestions\":true,\"paused\":true}}"
         ))
         .unwrap();
         assert_eq!(explicit_true.agent.isolated_memory, Some(true));
+        assert_eq!(explicit_true.agent.suggestions, Some(true));
         assert_eq!(explicit_true.paused, Some(true));
     }
 

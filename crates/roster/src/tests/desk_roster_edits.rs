@@ -88,7 +88,7 @@ fn propose_args(
         memory_model: None,
         memory_effort: None,
         isolated_memory: None,
-        suggestions: false,
+        suggestions: None,
     }
 }
 
@@ -1462,5 +1462,213 @@ fn unrelated_existing_loop_does_not_block_moving_another_agent_under_it() {
             "expected b → c → a → b cycle error: {}",
             cycle_rpc.message()
         );
+    });
+}
+
+#[test]
+fn owner_chat_agent_put_theuth_omitting_suggestions_keeps_them_on() {
+    with_engine_lock(async {
+        let h = Harness::start("theuth-suggestions-omitted", &[]).await;
+        let owner_chat = runtime::SessionId::new();
+        let tool = AgentPutTool(h.shared.clone());
+
+        assert!(
+            h.actor
+                .ask(GetAgent(AgentName::DEFAULT.into()))
+                .await
+                .unwrap()
+                .suggestions,
+            "theuth defaults to suggestions: true"
+        );
+
+        // Editing theuth from the owner's chat without `suggestions` must leave them ON.
+        let args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "theuth",
+            "title": "theuth",
+            "charter": "",
+            "tools": "read_only"
+        }))
+        .unwrap();
+        let out = tool.call(args, h.cx(owner_chat)).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let after = h
+            .actor
+            .ask(GetAgent(AgentName::DEFAULT.into()))
+            .await
+            .unwrap();
+        assert!(
+            after.suggestions,
+            "omitting suggestions on owner agent_put of theuth must keep suggestions on"
+        );
+        assert_eq!(after.tools.as_deref(), Some("read_only"));
+
+        // Explicitly setting `suggestions: false` turns them off, and a subsequent edit
+        // omitting `suggestions` keeps them off.
+        let off_args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "theuth",
+            "title": "theuth",
+            "charter": "",
+            "suggestions": false
+        }))
+        .unwrap();
+        let off_out = tool.call(off_args, h.cx(owner_chat)).await.unwrap();
+        assert!(!off_out.is_error, "{}", off_out.content);
+        assert!(
+            !h.actor
+                .ask(GetAgent(AgentName::DEFAULT.into()))
+                .await
+                .unwrap()
+                .suggestions
+        );
+
+        let keep_off: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "theuth",
+            "title": "theuth",
+            "charter": "",
+            "tools": "destructive"
+        }))
+        .unwrap();
+        let keep_out = tool.call(keep_off, h.cx(owner_chat)).await.unwrap();
+        assert!(!keep_out.is_error, "{}", keep_out.content);
+        assert!(
+            !h.actor
+                .ask(GetAgent(AgentName::DEFAULT.into()))
+                .await
+                .unwrap()
+                .suggestions,
+            "omitting suggestions keeps stored false on theuth"
+        );
+    });
+}
+
+#[test]
+fn agent_put_edit_omitting_suggestions_keeps_stored_value_on_hired_agent() {
+    with_engine_lock(async {
+        let h = Harness::start(
+            "hired-suggestions-omitted",
+            &[(
+                "ops",
+                "---\ntitle: Ops\nsuggestions: true\n---\nYou run production.\n",
+            )],
+        )
+        .await;
+        let owner_chat = runtime::SessionId::new();
+        let theuth_desk = runtime::SessionId::new();
+        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+        let tool = AgentPutTool(h.shared.clone());
+
+        assert!(
+            h.actor
+                .ask(GetAgent("ops".into()))
+                .await
+                .unwrap()
+                .suggestions
+        );
+
+        // Desk edit omitting `suggestions` keeps stored `true`.
+        let edit_args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops Updated",
+            "charter": "You run production."
+        }))
+        .unwrap();
+        let out = tool.call(edit_args, h.cx(theuth_desk)).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let after = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert!(
+            after.suggestions,
+            "omitting suggestions on hired agent edit must keep stored true"
+        );
+        let on_disk = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+        assert!(on_disk.contains("suggestions: true\n"), "{on_disk}");
+
+        // Explicitly passing `suggestions: false` turns it off.
+        let off_args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops Updated",
+            "charter": "You run production.",
+            "suggestions": false
+        }))
+        .unwrap();
+        let out = tool.call(off_args, h.cx(theuth_desk)).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            !h.actor
+                .ask(GetAgent("ops".into()))
+                .await
+                .unwrap()
+                .suggestions
+        );
+
+        // New hired agent omitting `suggestions` defaults to `false`.
+        let new_args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "scout",
+            "title": "Scout",
+            "charter": "Investigate leads."
+        }))
+        .unwrap();
+        let out = tool.call(new_args, h.cx(owner_chat)).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            !h.actor
+                .ask(GetAgent("scout".into()))
+                .await
+                .unwrap()
+                .suggestions,
+            "new hired agent defaults to suggestions: false"
+        );
+    });
+}
+
+#[test]
+fn owner_chat_agent_put_paused_false_on_pending_proposal_does_not_unpause() {
+    with_engine_lock(async {
+        let h = Harness::start("owner-put-pending-proposal-paused", &[]).await;
+        let owner_chat = runtime::SessionId::new();
+        let theuth_desk = runtime::SessionId::new();
+        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+
+        // File a pending proposal (`paused: true`, `proposed_by: Some("agent:theuth")`).
+        let proposed = AgentProposeTool(h.shared.clone())
+            .call(
+                propose_args("scout", "Scout", Some("theuth"), "Investigate leads."),
+                h.cx(theuth_desk),
+            )
+            .await
+            .unwrap();
+        assert!(!proposed.is_error, "{}", proposed.content);
+        let before = h.actor.ask(GetAgent("scout".into())).await.unwrap();
+        assert!(before.paused);
+        assert_eq!(before.proposed_by.as_deref(), Some("agent:theuth"));
+
+        // Owner chat (allowed to reach the PauseAgent branch) calls `agent_put` with
+        // `paused: false` on the pending proposal; it must NOT un-pause it.
+        let out = AgentPutTool(h.shared.clone())
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("scout", "Scout Revised", Some("theuth"), "Updated."),
+                    paused: Some(false),
+                },
+                h.cx(owner_chat),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains("paused"),
+            "reply should reflect pending proposal stayed paused: {}",
+            out.content
+        );
+
+        let after = h.actor.ask(GetAgent("scout".into())).await.unwrap();
+        assert_eq!(after.title, "Scout Revised");
+        assert!(
+            after.paused,
+            "agent_put paused:false on a pending proposal must not un-pause it"
+        );
+        assert_eq!(after.proposed_by.as_deref(), Some("agent:theuth"));
+        let on_disk = std::fs::read_to_string(h.data.join("agents/scout.md")).unwrap();
+        assert!(on_disk.contains("paused: true\n"), "{on_disk}");
+        assert!(on_disk.contains("proposed_by: agent:theuth\n"), "{on_disk}");
     });
 }
