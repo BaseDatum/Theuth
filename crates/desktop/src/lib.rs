@@ -552,6 +552,7 @@ mod desktop {
             .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
             .on_window_event(|window, event| match event {
                 // Main and island hide on close (tray app); a popout is just a window and goes away.
+                // AppKit's Close All (`closeAll:`) lands here too, one CloseRequested per window; it has no key (see `menu_tile`).
                 WindowEvent::CloseRequested { api, .. } => {
                     if window.label().starts_with(commands::POPOUT_PREFIX) {
                         return;
@@ -804,7 +805,7 @@ mod desktop {
                         &PredefinedMenuItem::minimize(app, None)?,
                         &PredefinedMenuItem::maximize(app, None)?,
                         &PredefinedMenuItem::separator(app)?,
-                        // ⌥⌘W closes the focused tile (`menu_tile`); first, so the chord never falls to Close Window's ⌘W.
+                        // ⌥⌘W closes the focused tile (`menu_tile`), so AppKit's auto-inserted Close All alternate (⌥⌘W, `closeAll:`) loses its key; Close Window stays ⌘W.
                         &MenuItem::with_id(
                             app,
                             crate::menu_tile::ID_CLOSE_TILE,

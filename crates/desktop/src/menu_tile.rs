@@ -3,10 +3,11 @@
 //! Why the native menu has to carry it (same reason as `menu_edit`): `wry`'s `WryWebView::performKeyEquivalent:`
 //! returns `NO` for a child webview (`wry/src/wkwebview/class/wry_web_view.rs`), so AppKit offers every ⌘-chord to
 //! `NSApp.mainMenu.performKeyEquivalent:` first and the page's `keydown` (Trellis's `view.close`, `Mod+Alt+W`) only
-//! runs if no menu item took the chord. The Window menu holds `PredefinedMenuItem::close_window` (`performClose:`,
-//! ⌘W), which `on_window_event` turns into a hide of the whole window (`lib.rs`). A custom item whose accelerator is
-//! exactly ⌥⌘W takes the chord instead and hands it to the webview, which closes the focused tile through
-//! `lib/panes.closeFocusedView` (Trellis's own `view.close`, so a tile's `closed` hooks run as for its ×).
+//! runs if no menu item took the chord. The Window menu's `PredefinedMenuItem::close_window` is ⌘W only (`performClose:`),
+//! but AppKit auto-inserts a "Close All" alternate after a Close Window item (⌥⌘W, `closeAll:`): it sends CloseRequested
+//! to every window, which `on_window_event` turns into a hide of the main window (`lib.rs`) while its tile shells live on.
+//! Our item with accelerator ⌘⌥W takes the chord instead (Close All loses its key) and hands it to the webview, which
+//! closes the focused tile through `lib/panes.closeFocusedView` (Trellis's own `view.close`, so a tile's `closed` hooks run as for its ×).
 //! Windows and Linux have no native menu: Trellis's keymap takes the key there.
 
 use tauri::{AppHandle, Emitter};
