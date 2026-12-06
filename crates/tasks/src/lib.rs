@@ -1855,7 +1855,7 @@ pub async fn declare_wire(rt: &runtime::Runtime) -> anyhow::Result<()> {
 }
 
 /// Tables of `tasks.sqlite` replicated across the mesh.
-pub const REPLICATED_TABLES: &[&str] = &["tasks", "wakes", "answered", "packets"];
+pub const REPLICATED_TABLES: &[&str] = &["tasks", "wakes", "answered", "packets", "task_events"];
 
 /// Replicated merge policy for `tasks.state`:
 ///
@@ -1956,7 +1956,7 @@ impl runtime::Plugin for TasksPlugin {
         }
         match replica::attach(store.pool(), REPLICATED_TABLES).await {
             Ok(handle) => {
-                tracing::info!("tasks: tasks, wakes, answered and packets replicate");
+                tracing::info!("tasks: tasks, wakes, answered, packets and task_events replicate");
                 // 182 M1: homes of open tasks reach a peer that attached the
                 // column late (a staggered upgrade) — under their own clocks.
                 mesh::reannounce_on_connect(

@@ -546,7 +546,7 @@ impl Ledger {
         let first = !self.store.backfilled(&self.engine).await.map_err(db)?;
         let here = self
             .store
-            .created_here(if first { 0 } else { self.started_ms })
+            .created_here(if first { 0 } else { self.started_ms }, &self.engine)
             .await
             .map_err(db)?;
         let (mut doing, mut created, mut legacy) = (0u32, 0u32, 0u32);
@@ -990,7 +990,7 @@ impl Ledger {
         Ok(v)
     }
 
-    /// Events, oldest first.
+    /// Events, ordered by `hlc` ascending (then `id`).
     pub async fn events(&self, id: &TaskId) -> R<Vec<TaskEvent>> {
         self.store.events(id).await.map_err(db)
     }
@@ -1014,6 +1014,11 @@ impl Ledger {
                     return Ok(Some(entries.join("\n\n")));
                 }
             }
+            let events = self.store.events(&t.id).await.map_err(db)?;
+            if !events.is_empty() {
+                let lines: Vec<String> = events.iter().map(format_event_line).collect();
+                return Ok(Some(lines.join("\n")));
+            }
             return Ok(None);
         };
         if self.store.has_thread_entries(&t.id).await.map_err(db)? {
@@ -1028,17 +1033,29 @@ impl Ledger {
                 entries.join("\n\n")
             }));
         }
-        let Some(doc) = &t.thread else {
+        if let Some(doc) = &t.thread
+            && let Some(md) = self.thread.read(doc).await
+        {
+            let filtered = filter_markdown_thread_since(&md, since);
+            return Ok(Some(if filtered.is_empty() {
+                "(no entries since requested timestamp)".to_owned()
+            } else {
+                filtered
+            }));
+        }
+        let events = self.store.events(&t.id).await.map_err(db)?;
+        if events.is_empty() {
             return Ok(None);
-        };
-        let Some(md) = self.thread.read(doc).await else {
-            return Ok(None);
-        };
-        let filtered = filter_markdown_thread_since(&md, since);
-        Ok(Some(if filtered.is_empty() {
+        }
+        let lines: Vec<String> = events
+            .iter()
+            .filter(|e| e.at_ms >= since)
+            .map(format_event_line)
+            .collect();
+        Ok(Some(if lines.is_empty() {
             "(no entries since requested timestamp)".to_owned()
         } else {
-            filtered
+            lines.join("\n")
         }))
     }
 
@@ -3844,7 +3861,7 @@ pub struct TaskEventRow {
 /// Result of `task_events`.
 #[derive(Clone, Debug, Serialize, Deserialize, kameo::Reply)]
 pub struct TaskEventsPage {
-    /// Matching events, ordered by `at_ms` ascending.
+    /// Matching events, ordered by `hlc` ascending (then `id`).
     pub events: Vec<TaskEventRow>,
     /// Total matching events before applying `limit`.
     pub total: usize,
@@ -3854,6 +3871,20 @@ pub struct TaskEventsPage {
 
 fn snippet_80(text: &str) -> String {
     text.lines().next().unwrap_or("").chars().take(80).collect()
+}
+
+fn format_event_line(e: &TaskEvent) -> String {
+    match (&e.before, &e.after) {
+        (Some(b), Some(a)) => format!(
+            "- {} **{}** {}: {b} → {a}",
+            stamp(e.at_ms),
+            e.actor,
+            e.field
+        ),
+        (None, Some(a)) => format!("- {} **{}** {}: {a}", stamp(e.at_ms), e.actor, e.field),
+        (Some(b), None) => format!("- {} **{}** {}: {b} → ∅", stamp(e.at_ms), e.actor, e.field),
+        (None, None) => format!("- {} **{}** {}", stamp(e.at_ms), e.actor, e.field),
+    }
 }
 
 fn format_event_diff(before: Option<&str>, after: Option<&str>) -> String {
@@ -3927,7 +3958,7 @@ impl Ledger {
         })
     }
 
-    /// Visibility-filtered `task_events` timeline ordered by `at_ms` ascending, enriching
+    /// Visibility-filtered `task_events` timeline ordered by `hlc` ascending (then `id`), enriching
     /// `comment` and `note` rows with full text from `task_thread_entries` when present.
     pub async fn events_visible(&self, query: &TaskEventsQuery, actor: &str) -> R<TaskEventsPage> {
         let task_ids = match (&query.task, &query.project) {

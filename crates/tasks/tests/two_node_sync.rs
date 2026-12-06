@@ -548,10 +548,7 @@ async fn partition_divergent_moves_converge_without_duplicates() {
     let by_id: HashMap<&str, &BoardRow> = rows_a.iter().map(|r| (r.id.as_str(), r)).collect();
     assert_eq!(by_id[t1.id.0.as_str()].state, "review");
     assert_eq!(by_id[t2.id.0.as_str()].state, "backlog");
-    assert_eq!(
-        by_id[t2.id.0.as_str()].title,
-        "shared two (renamed on A)"
-    );
+    assert_eq!(by_id[t2.id.0.as_str()].title, "shared two (renamed on A)");
     assert_eq!(by_id[t3.id.0.as_str()].title, "created on A");
     assert_eq!(by_id[t4.id.0.as_str()].title, "created on B");
 }
@@ -756,4 +753,358 @@ async fn terminal_cancelled_wins_over_later_concurrent_doing_and_reopen_propagat
     })
     .await;
     assert_eq!(board_rows(&a.store).await, board_rows(&b.store).await);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RawEventRow {
+    id: String,
+    hlc: String,
+    origin: Option<String>,
+    at_ms: i64,
+    actor: String,
+    field: String,
+    before: Option<String>,
+    after: Option<String>,
+}
+
+async fn raw_task_events(store: &Store, task: &TaskId) -> Vec<RawEventRow> {
+    sqlx::query(
+        "SELECT id, hlc, origin, at_ms, actor, field, before, after \
+         FROM task_events WHERE task = ? ORDER BY hlc ASC, id ASC",
+    )
+    .bind(&task.0)
+    .fetch_all(store.pool())
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|r| RawEventRow {
+        id: r.get(0),
+        hlc: r.get(1),
+        origin: r.get(2),
+        at_ms: r.get(3),
+        actor: r.get(4),
+        field: r.get(5),
+        before: r.get(6),
+        after: r.get(7),
+    })
+    .collect()
+}
+
+async fn event_row_counts(store: &Store, task: &TaskId) -> (i64, i64) {
+    let row = sqlx::query("SELECT COUNT(*), COUNT(DISTINCT id) FROM task_events WHERE task = ?")
+        .bind(&task.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    (row.get(0), row.get(1))
+}
+
+/// `task_events` written on node A replicate to node B in HLC order with their
+/// original actors preserved; interleaved writes across a partition converge
+/// to the exact same ordered history on both nodes with zero duplicates, and
+/// node B's local activity tail sees peer-arrived events once.
+#[tokio::test]
+async fn task_events_replicate_in_hlc_order_preserving_actors_across_partition() {
+    let t0 = base_time_ms();
+    let switch = Arc::new(Switch::default());
+    let mut a = Node::new("engine-a", &switch, t0).await;
+    let b = Node::new("engine-b", &switch, t0).await;
+    link(&switch, &a.transport, &b.transport, true);
+
+    // Initialize B's activity cursor before any events arrive so peer events are tailed.
+    assert!(
+        tasks::activity::tail_once(b.store.pool())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Node A creates a task, posts a comment, and moves its state under `agent:alice`.
+    let task = a
+        .ledger
+        .create(
+            new_task("replicated thread history", Owner::User),
+            "agent:alice",
+            Some("sess-a-1"),
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap();
+    a.set_time(t0 + 1_000);
+    a.ledger
+        .comment(
+            &task.id,
+            "alpha initial comment",
+            false,
+            "agent:alice",
+            Some("sess-a-1"),
+        )
+        .await
+        .unwrap();
+    a.set_time(t0 + 2_000);
+    a.ledger
+        .move_to(
+            &task.id,
+            TaskState::Backlog,
+            None,
+            None,
+            None,
+            "agent:alice",
+            Some("sess-a-1"),
+        )
+        .await
+        .unwrap();
+    a.flush().await;
+
+    let expected_initial = a.ledger.events(&task.id).await.unwrap();
+    assert_eq!(expected_initial.len(), 3);
+    wait_for("B receives A's initial events", || async {
+        b.ledger.events(&task.id).await.unwrap().len() == expected_initial.len()
+    })
+    .await;
+
+    assert_eq!(b.ledger.events(&task.id).await.unwrap(), expected_initial);
+    let initial_raw_b = raw_task_events(&b.store, &task.id).await;
+    assert_eq!(raw_task_events(&a.store, &task.id).await, initial_raw_b);
+    for row in &initial_raw_b {
+        assert_eq!(
+            row.actor, "agent:alice",
+            "actor must stay as written on A, never rewritten to receiving node"
+        );
+        assert_eq!(row.origin.as_deref(), Some("engine-a"));
+        assert!(
+            replica::Hlc::parse(&row.hlc).is_some(),
+            "hlc must parse: {}",
+            row.hlc
+        );
+    }
+
+    // B's local activity tail sees A's peer-arrived events once with original actors.
+    let tailed_b = tasks::activity::tail_once(b.store.pool()).await.unwrap();
+    assert_eq!(
+        tailed_b
+            .iter()
+            .map(|e| (e.kind, e.actor.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (tasks::activity::ActivityKind::TaskCreated, "agent:alice"),
+            (tasks::activity::ActivityKind::TaskCommented, "agent:alice"),
+            (tasks::activity::ActivityKind::TaskMoved, "agent:alice"),
+        ]
+    );
+    assert!(
+        tasks::activity::tail_once(b.store.pool())
+            .await
+            .unwrap()
+            .is_empty(),
+        "peer-arrived events must not be tailed twice"
+    );
+
+    // Connected interleaved writes from B (`agent:bob`) and A (`agent:alice`).
+    b.set_time(t0 + 3_000);
+    b.ledger
+        .comment(
+            &task.id,
+            "beta connected reply",
+            false,
+            "agent:bob",
+            Some("sess-b-1"),
+        )
+        .await
+        .unwrap();
+    b.flush().await;
+    wait_for("A receives B's connected comment", || async {
+        a.ledger.events(&task.id).await.unwrap().len() == 4
+    })
+    .await;
+
+    a.set_time(t0 + 4_000);
+    a.ledger
+        .move_to(
+            &task.id,
+            TaskState::Todo,
+            None,
+            None,
+            None,
+            "agent:alice",
+            Some("sess-a-2"),
+        )
+        .await
+        .unwrap();
+    a.flush().await;
+    wait_for("B receives A's connected move", || async {
+        b.ledger.events(&task.id).await.unwrap().len() == 5
+    })
+    .await;
+    // Drain B's cursor before the partition so we can check post-partition peer tailing too.
+    let _ = tasks::activity::tail_once(b.store.pool()).await.unwrap();
+
+    // Partition and write interleaved events on both nodes at distinct set_time values.
+    link(&switch, &a.transport, &b.transport, false);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    a.set_time(t0 + 5_000);
+    a.ledger
+        .comment(
+            &task.id,
+            "partition A early",
+            false,
+            "agent:alice",
+            Some("sess-a-3"),
+        )
+        .await
+        .unwrap();
+
+    b.set_time(t0 + 6_000);
+    b.ledger
+        .comment(
+            &task.id,
+            "partition B middle",
+            false,
+            "agent:bob",
+            Some("sess-b-2"),
+        )
+        .await
+        .unwrap();
+
+    a.set_time(t0 + 7_000);
+    a.ledger
+        .move_to(
+            &task.id,
+            TaskState::Backlog,
+            None,
+            None,
+            None,
+            "agent:alice",
+            Some("sess-a-3"),
+        )
+        .await
+        .unwrap();
+
+    b.set_time(t0 + 8_000);
+    b.ledger
+        .comment(
+            &task.id,
+            "partition B late",
+            false,
+            "agent:bob",
+            Some("sess-b-2"),
+        )
+        .await
+        .unwrap();
+
+    a.flush().await;
+    b.flush().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_ne!(
+        a.ledger.events(&task.id).await.unwrap(),
+        b.ledger.events(&task.id).await.unwrap(),
+        "partitioned nodes should hold divergent event logs before reconnect"
+    );
+
+    // Reconnect and verify identical HLC-ordered event logs with zero duplicates.
+    link(&switch, &a.transport, &b.transport, true);
+    wait_for("both nodes converge to all 9 events", || async {
+        let ea = raw_task_events(&a.store, &task.id).await;
+        let eb = raw_task_events(&b.store, &task.id).await;
+        ea.len() == 9 && ea == eb
+    })
+    .await;
+
+    let raw_a = raw_task_events(&a.store, &task.id).await;
+    let raw_b = raw_task_events(&b.store, &task.id).await;
+    assert_eq!(raw_a, raw_b);
+    assert_eq!(event_row_counts(&a.store, &task.id).await, (9, 9));
+    assert_eq!(event_row_counts(&b.store, &task.id).await, (9, 9));
+
+    // Strictly ascending HLC order across the entire history.
+    for pair in raw_a.windows(2) {
+        assert!(
+            pair[0].hlc < pair[1].hlc,
+            "events must be in strictly ascending HLC order: {} vs {}",
+            pair[0].hlc,
+            pair[1].hlc
+        );
+    }
+
+    // Both `Ledger::events` and `Ledger::events_visible` (`task_events` tool) agree.
+    let events_a = a.ledger.events(&task.id).await.unwrap();
+    let events_b = b.ledger.events(&task.id).await.unwrap();
+    assert_eq!(events_a, events_b);
+
+    let query = tasks::ledger::TaskEventsQuery {
+        task: Some(task.id.clone()),
+        project: None,
+        since_ms: None,
+        kinds: None,
+        limit: 100,
+    };
+    let page_a = a.ledger.events_visible(&query, "user").await.unwrap();
+    let page_b = b.ledger.events_visible(&query, "user").await.unwrap();
+    assert_eq!(page_a.events.len(), 9);
+    assert_eq!(page_b.events.len(), 9);
+    fn summary(rows: &[tasks::ledger::TaskEventRow]) -> Vec<(u64, &str, &str, &str)> {
+        rows.iter()
+            .map(|r| (r.at_ms, r.actor.as_str(), r.kind.as_str(), r.text.as_str()))
+            .collect()
+    }
+    assert_eq!(summary(&page_a.events), summary(&page_b.events));
+
+    // Check exact interleaved order and preserved actors for the 4 partitioned events.
+    let tail_four: Vec<(&str, &str, Option<&str>, Option<&str>)> = raw_b[5..]
+        .iter()
+        .map(|r| {
+            (
+                r.actor.as_str(),
+                r.field.as_str(),
+                r.after.as_deref(),
+                r.origin.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        tail_four,
+        vec![
+            (
+                "agent:alice",
+                "comment",
+                Some("partition A early"),
+                Some("engine-a")
+            ),
+            (
+                "agent:bob",
+                "comment",
+                Some("partition B middle"),
+                Some("engine-b")
+            ),
+            ("agent:alice", "state", Some("backlog"), Some("engine-a")),
+            (
+                "agent:bob",
+                "comment",
+                Some("partition B late"),
+                Some("engine-b")
+            ),
+        ]
+    );
+
+    // After partition heal, B's local activity tail sees A's late-arriving events once.
+    let healed_tail = tasks::activity::tail_once(b.store.pool()).await.unwrap();
+    let alice_healed: Vec<_> = healed_tail
+        .iter()
+        .filter(|e| e.actor == "agent:alice")
+        .map(|e| e.kind)
+        .collect();
+    assert_eq!(
+        alice_healed,
+        vec![
+            tasks::activity::ActivityKind::TaskCommented,
+            tasks::activity::ActivityKind::TaskMoved,
+        ]
+    );
+    assert!(
+        tasks::activity::tail_once(b.store.pool())
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
