@@ -6,22 +6,24 @@ use std::cmp::Ordering;
 use std::path::Path;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Emitter, Manager, Url, Wry};
 use tauri_plugin_updater::{Config, Update, UpdaterBuilder, UpdaterExt};
+use tokio::time::Instant;
 
 /// Dev channel manifest URL on self-hosted S3 (mirrors `update::DEV_URL`).
 const DEV_URL: &str = "https://s3.rwx.dev/theuth/releases/latest-dev.json";
 
-/// Fallback manifest URLs tried in order on download failure (mirrors `update::DEFAULT_URLS`
-/// after GitHub and entries 2–3 of `tauri.conf.json`: Wasabi S3 first, then self-hosted S3).
+/// Manifest endpoints in strict preference order (mirrors `tauri.conf.json`
+/// `plugins.updater.endpoints`): self-hosted S3 first, then GitHub, then Wasabi S3.
 const FALLBACK_URLS: &[&str] = &[
-    "https://s3.us-central-1.wasabisys.com/theuth-releases/latest.json",
     "https://s3.rwx.dev/theuth/releases/latest.json",
+    "https://github.com/BaseDatum/Theuth/releases/latest/download/latest.json",
+    "https://s3.us-central-1.wasabisys.com/theuth-releases/latest.json",
 ];
 
 /// Optional ML-DSA-65 release public key shared by value with `crates/update` (design 241 §3.4).
@@ -271,7 +273,12 @@ pub struct Pending {
 #[serde(tag = "phase", rename_all = "lowercase")]
 enum CheckState<'a> {
     Checking,
-    Downloading { version: &'a str },
+    Downloading {
+        version: &'a str,
+        done: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        total: Option<u64>,
+    },
     Idle,
 }
 
@@ -294,6 +301,396 @@ impl Drop for IdleOnDrop<'_> {
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const JITTER_MAX_SECS: u64 = 5 * 60;
+/// Maximum time a download may go without receiving any bytes before it is
+/// cancelled as stalled so failover can try the next endpoint.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Progress events during download are throttled to at most once every 250 ms or every 1%.
+const PROGRESS_THROTTLE: Duration = Duration::from_millis(250);
+
+/// Extract `(host, effective_port)` to match a failed download URL against manifest endpoints.
+fn endpoint_key(url: &Url) -> Option<(String, Option<u16>)> {
+    url.host_str()
+        .map(|host| (host.to_owned(), url.port_or_known_default()))
+}
+
+/// Return the slice of `endpoints` strictly after whichever endpoint matches `failed_download_url`.
+/// If none match, return all `endpoints`.
+fn remaining_fallback_urls<'a>(endpoints: &'a [Url], failed_download_url: &Url) -> &'a [Url] {
+    let failed_key = endpoint_key(failed_download_url);
+    let start_idx = endpoints
+        .iter()
+        .position(|u| endpoint_key(u) == failed_key)
+        .map_or(0, |i| i + 1);
+    &endpoints[start_idx..]
+}
+
+fn parsed_fallback_urls() -> Vec<Url> {
+    FALLBACK_URLS
+        .iter()
+        .filter_map(|raw| raw.parse::<Url>().ok())
+        .collect()
+}
+
+/// Throttles download progress updates to at most every 250 ms or each 1% increment.
+struct ProgressTracker {
+    done: u64,
+    total: Option<u64>,
+    last_emit_at: Option<Instant>,
+    last_emit_pct: Option<u64>,
+    last_emit_done: u64,
+}
+
+impl ProgressTracker {
+    fn new() -> Self {
+        Self {
+            done: 0,
+            total: None,
+            last_emit_at: None,
+            last_emit_pct: None,
+            last_emit_done: 0,
+        }
+    }
+
+    fn record(
+        &mut self,
+        chunk_len: usize,
+        content_length: Option<u64>,
+        now: Instant,
+    ) -> Option<(u64, Option<u64>)> {
+        self.done = self.done.saturating_add(chunk_len as u64);
+        if content_length.is_some() {
+            self.total = content_length;
+        }
+        let pct = self
+            .total
+            .filter(|&t| t > 0)
+            .map(|t| (self.done.saturating_mul(100) / t).min(100));
+
+        let time_elapsed = self
+            .last_emit_at
+            .is_none_or(|prev| now.duration_since(prev) >= PROGRESS_THROTTLE);
+        let pct_advanced = match (pct, self.last_emit_pct) {
+            (Some(cur), Some(prev)) => cur > prev,
+            (Some(_), None) => true,
+            _ => false,
+        };
+
+        if time_elapsed || pct_advanced {
+            self.last_emit_at = Some(now);
+            self.last_emit_pct = pct;
+            self.last_emit_done = self.done;
+            Some((self.done, self.total))
+        } else {
+            None
+        }
+    }
+
+    fn finish(&mut self) -> Option<(u64, Option<u64>)> {
+        if self.done > self.last_emit_done {
+            self.last_emit_done = self.done;
+            Some((self.done, self.total))
+        } else {
+            None
+        }
+    }
+}
+
+trait UpdateCandidate {
+    fn version(&self) -> &str;
+    fn download_url(&self) -> &Url;
+}
+
+impl UpdateCandidate for Update {
+    fn version(&self) -> &str {
+        &self.version
+    }
+
+    fn download_url(&self) -> &Url {
+        &self.download_url
+    }
+}
+
+type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+trait UpdateDownloader: Sync {
+    type Candidate: UpdateCandidate + Send + Sync;
+
+    fn check_endpoint(&self, url: Url) -> BoxFuture<'_, anyhow::Result<Option<Self::Candidate>>>;
+
+    fn download<'a>(
+        &'a self,
+        candidate: &'a Self::Candidate,
+        on_chunk: Box<dyn FnMut(usize, Option<u64>) + Send + 'static>,
+        on_finish: Box<dyn FnOnce() + Send + 'static>,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<u8>>>;
+}
+
+struct TauriDownloader {
+    app: AppHandle,
+    channel: Channel,
+}
+
+impl UpdateDownloader for TauriDownloader {
+    type Candidate = Update;
+
+    fn check_endpoint(&self, url: Url) -> BoxFuture<'_, anyhow::Result<Option<Update>>> {
+        Box::pin(async move {
+            let u = builder_for_channel(&self.app, self.channel)
+                .endpoints(vec![url])?
+                .build()?
+                .check()
+                .await?;
+            Ok(u)
+        })
+    }
+
+    fn download<'a>(
+        &'a self,
+        candidate: &'a Update,
+        on_chunk: Box<dyn FnMut(usize, Option<u64>) + Send + 'static>,
+        on_finish: Box<dyn FnOnce() + Send + 'static>,
+    ) -> BoxFuture<'a, anyhow::Result<Vec<u8>>> {
+        Box::pin(async move {
+            candidate
+                .download(on_chunk, on_finish)
+                .await
+                .map_err(anyhow::Error::from)
+        })
+    }
+}
+
+/// Owned progress/stage events emitted while downloading, verifying, and staging an update.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UpdateStageEvent {
+    Downloading {
+        version: String,
+        done: u64,
+        total: Option<u64>,
+    },
+    Ready {
+        version: String,
+    },
+}
+
+type StageSink = Arc<dyn Fn(UpdateStageEvent) + Send + Sync>;
+
+enum DownloadOutcome<C> {
+    Downloaded(C, Vec<u8>),
+    KeepExisting(Option<String>),
+}
+
+/// Download `candidate` with throttled progress reporting and an idle watchdog.
+/// If no bytes arrive for `idle_timeout`, the download future is dropped (discarding
+/// any partial bytes) and an error is returned after logging at `warn`.
+async fn download_with_watchdog<D: UpdateDownloader>(
+    downloader: &D,
+    candidate: &D::Candidate,
+    idle_timeout: Duration,
+    emit: &StageSink,
+) -> anyhow::Result<Vec<u8>> {
+    let version = candidate.version().to_owned();
+    let endpoint = candidate.download_url().clone();
+    emit(UpdateStageEvent::Downloading {
+        version: version.clone(),
+        done: 0,
+        total: None,
+    });
+
+    let started_at = Instant::now();
+    let last_progress_ms = Arc::new(AtomicU64::new(0));
+    let finished = Arc::new(AtomicBool::new(false));
+    let tracker = Arc::new(Mutex::new(ProgressTracker::new()));
+
+    let chunk_progress = Arc::clone(&last_progress_ms);
+    let chunk_tracker = Arc::clone(&tracker);
+    let chunk_emit = Arc::clone(emit);
+    let chunk_version = version.clone();
+    let on_chunk = move |chunk_len: usize, content_length: Option<u64>| {
+        let now = Instant::now();
+        if chunk_len > 0 {
+            let elapsed_ms = u64::try_from(now.saturating_duration_since(started_at).as_millis())
+                .unwrap_or(u64::MAX);
+            chunk_progress.store(elapsed_ms, SeqCst);
+        }
+        let update = chunk_tracker
+            .lock()
+            .ok()
+            .and_then(|mut t| t.record(chunk_len, content_length, now));
+        if let Some((done, total)) = update {
+            chunk_emit(UpdateStageEvent::Downloading {
+                version: chunk_version.clone(),
+                done,
+                total,
+            });
+        }
+    };
+
+    let finish_flag = Arc::clone(&finished);
+    let finish_tracker = Arc::clone(&tracker);
+    let finish_emit = Arc::clone(emit);
+    let finish_version = version.clone();
+    let on_finish = move || {
+        finish_flag.store(true, SeqCst);
+        let update = finish_tracker.lock().ok().and_then(|mut t| t.finish());
+        if let Some((done, total)) = update {
+            finish_emit(UpdateStageEvent::Downloading {
+                version: finish_version.clone(),
+                done,
+                total,
+            });
+        }
+    };
+
+    let watchdog = async {
+        loop {
+            if finished.load(SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            let last_ms = last_progress_ms.load(SeqCst);
+            let elapsed_ms =
+                u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let idle = Duration::from_millis(elapsed_ms.saturating_sub(last_ms));
+            if idle >= idle_timeout {
+                return;
+            }
+            let remaining = idle_timeout.saturating_sub(idle);
+            tokio::time::sleep(remaining.max(Duration::from_millis(1))).await;
+        }
+    };
+
+    let result = tokio::select! {
+        res = downloader.download(candidate, Box::new(on_chunk), Box::new(on_finish)) => res,
+        () = watchdog => {
+            Err(anyhow::anyhow!(
+                "download stalled (no bytes for {:?})",
+                idle_timeout
+            ))
+        }
+    };
+
+    if let Err(ref err) = result {
+        tracing::warn!(
+            endpoint = %endpoint,
+            error = %err,
+            "update: download of {version} failed from {endpoint}: {err}"
+        );
+    }
+
+    result
+}
+
+/// Download `primary` with watchdog protection; on failure or stall, fail over
+/// through the remaining `fallback_endpoints` in order using the same watchdog.
+async fn download_with_failover<D: UpdateDownloader>(
+    downloader: &D,
+    primary: D::Candidate,
+    fallback_endpoints: &[Url],
+    allow_fallback: bool,
+    idle_timeout: Duration,
+    held_version: impl Fn() -> Option<String> + Send,
+    emit: &StageSink,
+) -> anyhow::Result<DownloadOutcome<D::Candidate>> {
+    match download_with_watchdog(downloader, &primary, idle_timeout, emit).await {
+        Ok(bytes) => Ok(DownloadOutcome::Downloaded(primary, bytes)),
+        Err(primary_err) => {
+            if !allow_fallback {
+                return Err(primary_err);
+            }
+            let remaining: Vec<Url> =
+                remaining_fallback_urls(fallback_endpoints, primary.download_url()).to_vec();
+            if remaining.is_empty() {
+                return Err(primary_err);
+            }
+
+            let mut fallback_errors = vec![format!("{}: {primary_err}", primary.download_url())];
+            for fallback_url in remaining {
+                tracing::warn!(
+                    endpoint = %fallback_url,
+                    "update: falling back to {fallback_url} for {}",
+                    primary.version()
+                );
+                let fallback_update = match downloader.check_endpoint(fallback_url.clone()).await {
+                    Ok(Some(u)) => u,
+                    Ok(None) => {
+                        tracing::warn!(
+                            endpoint = %fallback_url,
+                            "update: fallback endpoint {fallback_url} reported no update"
+                        );
+                        fallback_errors.push(format!("{fallback_url}: reported no update"));
+                        continue;
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            endpoint = %fallback_url,
+                            error = %e,
+                            "update: fallback check failed for {fallback_url}: {e}"
+                        );
+                        fallback_errors.push(format!("{fallback_url}: check failed: {e}"));
+                        continue;
+                    }
+                };
+                if let Some(existing) = keep_staged(held_version(), Some(fallback_update.version()))
+                {
+                    return Ok(DownloadOutcome::KeepExisting(existing));
+                }
+                match download_with_watchdog(downloader, &fallback_update, idle_timeout, emit).await
+                {
+                    Ok(fallback_bytes) => {
+                        return Ok(DownloadOutcome::Downloaded(fallback_update, fallback_bytes));
+                    }
+                    Err(e) => {
+                        fallback_errors.push(format!(
+                            "{}: download failed: {e}",
+                            fallback_update.download_url()
+                        ));
+                    }
+                }
+            }
+
+            anyhow::bail!(
+                "all update download endpoints failed: {}",
+                fallback_errors.join("; ")
+            );
+        }
+    }
+}
+
+/// Download (with watchdog + failover), verify, stage, and emit `Ready`.
+#[allow(clippy::too_many_arguments)]
+async fn download_verify_and_stage<D: UpdateDownloader>(
+    downloader: &D,
+    primary: D::Candidate,
+    fallback_endpoints: &[Url],
+    allow_fallback: bool,
+    idle_timeout: Duration,
+    held_version: impl Fn() -> Option<String> + Send,
+    verify: fn(&D::Candidate, &[u8]) -> anyhow::Result<()>,
+    stage: impl FnOnce(D::Candidate, Vec<u8>) + Send,
+    emit: StageSink,
+) -> anyhow::Result<Option<String>> {
+    let (update, bytes) = match download_with_failover(
+        downloader,
+        primary,
+        fallback_endpoints,
+        allow_fallback,
+        idle_timeout,
+        held_version,
+        &emit,
+    )
+    .await?
+    {
+        DownloadOutcome::Downloaded(u, b) => (u, b),
+        DownloadOutcome::KeepExisting(existing) => return Ok(existing),
+    };
+    verify(&update, &bytes)?;
+    let version = update.version().to_owned();
+    tracing::info!("update: {version} verified, installs at quit");
+    stage(update, bytes);
+    emit(UpdateStageEvent::Ready {
+        version: version.clone(),
+    });
+    Ok(Some(version))
+}
 
 /// The updater plugin with the 39 §1.7 rule (plus dev→stable switch-back on stable).
 pub fn plugin() -> TauriPlugin<Wry, Config> {
@@ -323,7 +720,7 @@ pub fn start(app: &AppHandle) {
         tokio::time::sleep(FIRST_CHECK).await;
         loop {
             if let Err(e) = check(&app).await {
-                tracing::debug!("update: {e}");
+                tracing::warn!("update: check failed: {e:#}");
             }
             let jitter = Duration::from_secs(rand::random_range(0..=JITTER_MAX_SECS));
             tokio::time::sleep(EVERY + jitter).await;
@@ -408,7 +805,11 @@ async fn check_locked(app: &AppHandle) -> anyhow::Result<Option<String>> {
                 (None, true, None)
             }
             Err(e) => {
-                tracing::debug!("update: dev manifest check failed: {e}");
+                tracing::warn!(
+                    endpoint = %DEV_URL,
+                    error = %e,
+                    "update: dev manifest check failed for {DEV_URL}: {e}"
+                );
                 (None, false, Some(e))
             }
         };
@@ -422,7 +823,10 @@ async fn check_locked(app: &AppHandle) -> anyhow::Result<Option<String>> {
                     | tauri_plugin_updater::Error::TargetsNotFound(_),
                 ) => (None, true, None),
                 Err(e) => {
-                    tracing::debug!("update: stable manifest check failed: {e}");
+                    tracing::warn!(
+                        error = %e,
+                        "update: stable manifest check failed: {e}"
+                    );
                     (None, false, Some(e))
                 }
             };
@@ -467,105 +871,52 @@ async fn check_locked(app: &AppHandle) -> anyhow::Result<Option<String>> {
     if let Some(existing) = keep_staged(held, candidate.as_ref().map(|u| u.version.as_str())) {
         return Ok(existing);
     }
-    let mut update = candidate.expect("keep_staged returns Some when candidate is None");
+    let update = candidate.expect("keep_staged returns Some when candidate is None");
     verify_install_target(&update.version)?;
-    emit_check_state(
-        app,
-        CheckState::Downloading {
-            version: &update.version,
-        },
-    );
-    let bytes = match update.download(|_, _| {}, || {}).await {
-        Ok(bytes) => bytes,
-        Err(primary_err) => {
-            if has_override || from_dev {
-                return Err(primary_err.into());
-            }
-            // Start after whichever fallback host already served the failed download,
-            // preserving strict order: GitHub -> Wasabi S3 -> self-hosted S3.
-            let failed_host = update.download_url.host_str().map(str::to_owned);
-            let start_idx = FALLBACK_URLS
-                .iter()
-                .position(|raw| {
-                    raw.parse::<Url>()
-                        .ok()
-                        .and_then(|u| u.host_str().map(str::to_owned))
-                        == failed_host
-                })
-                .map_or(0, |i| i + 1);
-            let remaining = &FALLBACK_URLS[start_idx..];
-            if remaining.is_empty() {
-                return Err(primary_err.into());
-            }
-
-            let mut fallback_errors = vec![format!("{}: {primary_err}", update.download_url)];
-            let mut recovered: Option<(Update, Vec<u8>)> = None;
-
-            for &fallback_str in remaining {
-                let fallback_url: Url = fallback_str.parse()?;
-                tracing::warn!(
-                    "update: download of {} failed; falling back to {fallback_str}",
-                    update.version
-                );
-                let fallback_update = match builder_for_channel(app, channel)
-                    .endpoints(vec![fallback_url])?
-                    .build()?
-                    .check()
-                    .await
-                {
-                    Ok(Some(u)) => u,
-                    Ok(None) => {
-                        fallback_errors.push(format!("{fallback_str}: reported no update"));
-                        continue;
-                    }
-                    Err(e) => {
-                        fallback_errors.push(format!("{fallback_str}: check failed: {e}"));
-                        continue;
-                    }
-                };
-                if let Some(existing) =
-                    keep_staged(held_version(app), Some(&fallback_update.version))
-                {
-                    return Ok(existing);
-                }
-                emit_check_state(
-                    app,
-                    CheckState::Downloading {
-                        version: &fallback_update.version,
-                    },
-                );
-                match fallback_update.download(|_, _| {}, || {}).await {
-                    Ok(fallback_bytes) => {
-                        recovered = Some((fallback_update, fallback_bytes));
-                        break;
-                    }
-                    Err(e) => {
-                        fallback_errors.push(format!(
-                            "{}: download failed: {e}",
-                            fallback_update.download_url
-                        ));
-                    }
-                }
-            }
-
-            let Some((fallback_update, fallback_bytes)) = recovered else {
-                anyhow::bail!(
-                    "all update download endpoints failed: {}",
-                    fallback_errors.join("; ")
-                );
-            };
-            update = fallback_update;
-            fallback_bytes
-        }
+    let downloader = TauriDownloader {
+        app: app.clone(),
+        channel,
     };
-    verify_pq_release(&update, &bytes)?;
-    let version = update.version.clone();
-    tracing::info!("update: {version} verified, installs at quit");
-    if let Ok(mut p) = app.state::<Pending>().update.lock() {
-        *p = Some((update, bytes));
-    }
-    app.emit("update-ready", serde_json::json!({ "version": version }))?;
-    Ok(Some(version))
+    let fallback_urls = parsed_fallback_urls();
+    let emit_app = app.clone();
+    let emit: StageSink = Arc::new(move |event: UpdateStageEvent| match event {
+        UpdateStageEvent::Downloading {
+            version,
+            done,
+            total,
+        } => emit_check_state(
+            &emit_app,
+            CheckState::Downloading {
+                version: &version,
+                done,
+                total,
+            },
+        ),
+        UpdateStageEvent::Ready { version } => {
+            if let Err(e) = emit_app.emit("update-ready", serde_json::json!({ "version": version }))
+            {
+                tracing::warn!(error = %e, "update: failed to emit update-ready");
+            }
+        }
+    });
+    let held_app = app.clone();
+    let stage_app = app.clone();
+    download_verify_and_stage(
+        &downloader,
+        update,
+        &fallback_urls,
+        !has_override && !from_dev,
+        IDLE_TIMEOUT,
+        move || held_version(&held_app),
+        verify_pq_release,
+        move |u, bytes| {
+            if let Ok(mut p) = stage_app.state::<Pending>().update.lock() {
+                *p = Some((u, bytes));
+            }
+        },
+        emit,
+    )
+    .await
 }
 
 /// Settings › General › Check for updates: the same check as the loop, on demand.
@@ -1059,8 +1410,27 @@ mod tests {
             serde_json::json!({ "phase": "checking" })
         );
         assert_eq!(
-            serde_json::to_value(CheckState::Downloading { version: "2.34.0" }).unwrap(),
-            serde_json::json!({ "phase": "downloading", "version": "2.34.0" })
+            serde_json::to_value(CheckState::Downloading {
+                version: "2.34.0",
+                done: 0,
+                total: None,
+            })
+            .unwrap(),
+            serde_json::json!({ "phase": "downloading", "version": "2.34.0", "done": 0 })
+        );
+        assert_eq!(
+            serde_json::to_value(CheckState::Downloading {
+                version: "2.34.0",
+                done: 240_000_000,
+                total: Some(572_000_000),
+            })
+            .unwrap(),
+            serde_json::json!({
+                "phase": "downloading",
+                "version": "2.34.0",
+                "done": 240_000_000u64,
+                "total": 572_000_000u64
+            })
         );
         assert_eq!(
             serde_json::to_value(CheckState::Idle).unwrap(),
@@ -1284,5 +1654,403 @@ mod tests {
                 "{label}: unexpected error: {err}"
             );
         }
+    }
+
+    #[test]
+    fn fallback_urls_order_s3_github_wasabi_and_start_idx() {
+        assert_eq!(
+            FALLBACK_URLS,
+            &[
+                "https://s3.rwx.dev/theuth/releases/latest.json",
+                "https://github.com/BaseDatum/Theuth/releases/latest/download/latest.json",
+                "https://s3.us-central-1.wasabisys.com/theuth-releases/latest.json",
+            ]
+        );
+        let parsed = parsed_fallback_urls();
+        assert_eq!(parsed.len(), 3);
+
+        let s3_artifact: Url =
+            "https://s3.rwx.dev/theuth/releases/2.40.1/theuth.app.tar.gz"
+                .parse()
+                .unwrap();
+        assert_eq!(remaining_fallback_urls(&parsed, &s3_artifact), &parsed[1..]);
+
+        let gh_artifact: Url =
+            "https://github.com/BaseDatum/Theuth/releases/download/v2.40.1/theuth.app.tar.gz"
+                .parse()
+                .unwrap();
+        assert_eq!(remaining_fallback_urls(&parsed, &gh_artifact), &parsed[2..]);
+
+        let wasabi_artifact: Url =
+            "https://s3.us-central-1.wasabisys.com/theuth-releases/2.40.1/theuth.app.tar.gz"
+                .parse()
+                .unwrap();
+        assert!(remaining_fallback_urls(&parsed, &wasabi_artifact).is_empty());
+
+        let unknown_artifact: Url = "https://cdn.example.invalid/theuth.app.tar.gz"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            remaining_fallback_urls(&parsed, &unknown_artifact),
+            parsed.as_slice()
+        );
+    }
+
+    #[derive(Clone, Debug)]
+    struct TestCandidate {
+        version: String,
+        download_url: Url,
+    }
+
+    impl UpdateCandidate for TestCandidate {
+        fn version(&self) -> &str {
+            &self.version
+        }
+
+        fn download_url(&self) -> &Url {
+            &self.download_url
+        }
+    }
+
+    struct HttpTestDownloader {
+        client: reqwest::Client,
+    }
+
+    impl HttpTestDownloader {
+        fn new() -> Self {
+            Self {
+                client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            }
+        }
+    }
+
+    impl UpdateDownloader for HttpTestDownloader {
+        type Candidate = TestCandidate;
+
+        fn check_endpoint(&self, url: Url) -> BoxFuture<'_, anyhow::Result<Option<TestCandidate>>> {
+            Box::pin(async move {
+                let resp = self.client.get(url).send().await?.error_for_status()?;
+                let json: serde_json::Value = resp.json().await?;
+                let version = json["version"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("missing version"))?
+                    .to_owned();
+                let download_url = json["url"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("missing url"))?
+                    .parse::<Url>()?;
+                Ok(Some(TestCandidate {
+                    version,
+                    download_url,
+                }))
+            })
+        }
+
+        fn download<'a>(
+            &'a self,
+            candidate: &'a TestCandidate,
+            mut on_chunk: Box<dyn FnMut(usize, Option<u64>) + Send + 'static>,
+            on_finish: Box<dyn FnOnce() + Send + 'static>,
+        ) -> BoxFuture<'a, anyhow::Result<Vec<u8>>> {
+            Box::pin(async move {
+                let mut resp = self
+                    .client
+                    .get(candidate.download_url.clone())
+                    .send()
+                    .await?
+                    .error_for_status()?;
+                let content_length = resp.content_length();
+                let mut buf = Vec::new();
+                while let Some(chunk) = resp.chunk().await? {
+                    on_chunk(chunk.len(), content_length);
+                    buf.extend_from_slice(&chunk);
+                }
+                on_finish();
+                Ok(buf)
+            })
+        }
+    }
+
+    async fn spawn_fake_update_server(
+        version: &'static str,
+        total_len: usize,
+        send_len: usize,
+        fill_byte: u8,
+        stall_after_send: bool,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let mut read = 0usize;
+                    while read < buf.len() {
+                        let Ok(n) = stream.read(&mut buf[read..]).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        read += n;
+                        if buf[..read].windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let Ok(req) = std::str::from_utf8(&buf[..read]) else {
+                        return;
+                    };
+                    let Some(path) = req.lines().next().and_then(|l| l.split_whitespace().nth(1))
+                    else {
+                        return;
+                    };
+                    match path {
+                        "/latest.json" => {
+                            let body = serde_json::json!({
+                                "version": version,
+                                "url": format!("http://{addr}/artifact.bin"),
+                            })
+                            .to_string();
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes()).await;
+                            let _ = stream.flush().await;
+                        }
+                        "/artifact.bin" => {
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n"
+                            );
+                            if stream.write_all(header.as_bytes()).await.is_err() {
+                                return;
+                            }
+                            let chunk = vec![fill_byte; 64 * 1024];
+                            let mut sent = 0usize;
+                            while sent < send_len {
+                                let n = (send_len - sent).min(chunk.len());
+                                if stream.write_all(&chunk[..n]).await.is_err() {
+                                    return;
+                                }
+                                sent += n;
+                            }
+                            let _ = stream.flush().await;
+                            if stall_after_send {
+                                // Keep the socket open indefinitely without sending more bytes.
+                                let _keep_open = stream;
+                                std::future::pending::<()>().await;
+                            }
+                        }
+                        _ => {
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                        }
+                    }
+                });
+            }
+        });
+        (addr, handle)
+    }
+
+    #[tokio::test]
+    async fn stalled_http_download_fails_over_to_next_endpoint_with_progress_and_ready() {
+        const ONE_MIB: usize = 1024 * 1024;
+        const TWO_MIB: usize = 2 * ONE_MIB;
+
+        let (addr1, srv1) = spawn_fake_update_server("2.40.1", TWO_MIB, ONE_MIB, 0xAA, true).await;
+        let (addr2, srv2) =
+            spawn_fake_update_server("2.40.1", TWO_MIB, TWO_MIB, 0xBB, false).await;
+
+        let ep1_manifest: Url = format!("http://{addr1}/latest.json").parse().unwrap();
+        let ep2_manifest: Url = format!("http://{addr2}/latest.json").parse().unwrap();
+        let endpoints = [ep1_manifest.clone(), ep2_manifest];
+
+        let downloader = HttpTestDownloader::new();
+        let primary = downloader
+            .check_endpoint(ep1_manifest)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let events: Arc<Mutex<Vec<UpdateStageEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let staged: Arc<Mutex<Option<(TestCandidate, Vec<u8>)>>> = Arc::new(Mutex::new(None));
+
+        let events_sink = Arc::clone(&events);
+        let staged_sink = Arc::clone(&staged);
+        let sink: StageSink = Arc::new(move |ev| {
+            events_sink.lock().unwrap().push(ev);
+        });
+        let outcome = download_verify_and_stage(
+            &downloader,
+            primary,
+            &endpoints,
+            true,
+            Duration::from_secs(1),
+            || None,
+            |_, _| Ok(()),
+            move |candidate, bytes| {
+                *staged_sink.lock().unwrap() = Some((candidate, bytes));
+            },
+            sink,
+        )
+        .await;
+
+        srv1.abort();
+        srv2.abort();
+
+        assert_eq!(outcome.unwrap(), Some("2.40.1".to_owned()));
+
+        let (winner, bytes) = staged.lock().unwrap().take().expect("update was staged");
+        assert_eq!(
+            winner.download_url.as_str(),
+            format!("http://{addr2}/artifact.bin")
+        );
+        assert_eq!(bytes.len(), TWO_MIB);
+        assert!(
+            bytes.iter().all(|&b| b == 0xBB),
+            "staged payload must come solely from endpoint 2 without partial bytes from endpoint 1"
+        );
+
+        let recorded = events.lock().unwrap();
+        let zero_starts: Vec<usize> = recorded
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| match e {
+                UpdateStageEvent::Downloading {
+                    done: 0,
+                    total: None,
+                    ..
+                } => Some(i),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            zero_starts.len(),
+            2,
+            "expected Downloading(endpoint1) then fresh Downloading(endpoint2), got: {recorded:?}"
+        );
+
+        let ep1_slice = &recorded[zero_starts[0]..zero_starts[1]];
+        assert!(
+            ep1_slice.iter().any(|e| matches!(
+                e,
+                UpdateStageEvent::Downloading {
+                    done,
+                    total: Some(t),
+                    ..
+                } if *done > 0 && *done <= ONE_MIB as u64 && *t == TWO_MIB as u64
+            )),
+            "endpoint 1 must emit progress before stalling: {ep1_slice:?}"
+        );
+
+        let ep2_slice = &recorded[zero_starts[1]..];
+        assert!(
+            ep2_slice.iter().any(|e| matches!(
+                e,
+                UpdateStageEvent::Downloading {
+                    done,
+                    total: Some(t),
+                    ..
+                } if *done == TWO_MIB as u64 && *t == TWO_MIB as u64
+            )),
+            "endpoint 2 must emit progress reaching full size: {ep2_slice:?}"
+        );
+        assert_eq!(
+            recorded.last(),
+            Some(&UpdateStageEvent::Ready {
+                version: "2.40.1".to_owned()
+            }),
+            "final emitted event must be Ready: {recorded:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_download_logs_warn_naming_endpoint() {
+        use tracing::instrument::WithSubscriber as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        #[derive(Clone, Default)]
+        struct CaptureLayer {
+            events: Arc<Mutex<Vec<(tracing::Level, String)>>>,
+        }
+
+        struct FieldRecorder(String);
+
+        impl tracing::field::Visit for FieldRecorder {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if !self.0.is_empty() {
+                    self.0.push(' ');
+                }
+                self.0.push_str(&format!("{}={:?}", field.name(), value));
+            }
+
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if !self.0.is_empty() {
+                    self.0.push(' ');
+                }
+                self.0.push_str(&format!("{}={}", field.name(), value));
+            }
+        }
+
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureLayer {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _ctx: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                let mut rec = FieldRecorder(String::new());
+                event.record(&mut rec);
+                self.events
+                    .lock()
+                    .unwrap()
+                    .push((*event.metadata().level(), rec.0));
+            }
+        }
+
+        const ONE_MIB: usize = 1024 * 1024;
+        const TWO_MIB: usize = 2 * ONE_MIB;
+
+        let (addr1, srv1) = spawn_fake_update_server("2.40.1", TWO_MIB, ONE_MIB, 0xAA, true).await;
+        let stalled_url = format!("http://{addr1}/artifact.bin");
+        let candidate = TestCandidate {
+            version: "2.40.1".to_owned(),
+            download_url: stalled_url.parse().unwrap(),
+        };
+
+        let capture = CaptureLayer::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        let downloader = HttpTestDownloader::new();
+
+        let noop_sink: StageSink = Arc::new(|_| {});
+        let res = download_with_watchdog(
+            &downloader,
+            &candidate,
+            Duration::from_secs(1),
+            &noop_sink,
+        )
+        .with_subscriber(subscriber)
+        .await;
+
+        srv1.abort();
+
+        let err = res.expect_err("stalled download must error");
+        assert!(err.to_string().contains("stalled"), "{err}");
+
+        let logged = capture.events.lock().unwrap();
+        assert!(
+            logged.iter().any(|(level, text)| {
+                *level == tracing::Level::WARN
+                    && text.contains(&stalled_url)
+                    && text.contains("stalled")
+            }),
+            "expected WARN event naming stalled endpoint {stalled_url}, captured: {logged:?}"
+        );
     }
 }

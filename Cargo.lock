@@ -6148,6 +6148,7 @@ dependencies = [
  "tokio-util",
  "tools",
  "tracing",
+ "tracing-appender",
  "tracing-subscriber",
  "uuid",
  "web",

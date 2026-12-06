@@ -80,6 +80,9 @@ pub fn run() {
     // The library crates that read the product version link on desktop and iOS (embedded engine).
     #[cfg(not(target_os = "android"))]
     platform::version::set(env!("CARGO_PKG_VERSION"));
+    #[cfg(desktop)]
+    let _log_guard = desktop::init_logging();
+    #[cfg(not(desktop))]
     let _ = tracing_subscriber::fmt().try_init();
     #[cfg(target_os = "linux")]
     desktop::webkit_no_gpu_workaround();
@@ -333,6 +336,53 @@ mod desktop {
     use tauri::{AppHandle, Builder, Emitter, Manager, WebviewWindow, WindowEvent, Wry};
 
     use crate::{commands, companion, island, launch, models, point, quit, sso, update};
+
+    /// Initialise tracing to stderr and `<data_dir>/logs/desktop.log.<YYYY-MM-DD>`.
+    ///
+    /// INFO and below go through a non-blocking daily-rolling appender; WARN and above
+    /// write synchronously to the same daily file so updater warnings and pre-exit errors
+    /// are persisted even on a Finder launch where stderr is discarded.
+    pub(super) fn init_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
+        use tracing_subscriber::EnvFilter;
+        use tracing_subscriber::fmt::writer::MakeWriterExt as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+        use tracing_subscriber::util::SubscriberInitExt as _;
+
+        let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+        let stderr_layer = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
+        let logs_dir = launch::data_dir().join("logs");
+
+        let build_appender = || {
+            tracing_appender::rolling::Builder::new()
+                .rotation(tracing_appender::rolling::Rotation::DAILY)
+                .filename_prefix("desktop.log")
+                .build(&logs_dir)
+        };
+
+        if std::fs::create_dir_all(&logs_dir).is_ok()
+            && let (Ok(nb_appender), Ok(sync_appender)) = (build_appender(), build_appender())
+        {
+            let (nb_writer, guard) = tracing_appender::non_blocking(nb_appender);
+            let file_writer = sync_appender
+                .with_max_level(tracing::Level::WARN)
+                .and(nb_writer.with_min_level(tracing::Level::INFO));
+            let file_layer = tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(file_writer);
+            let _ = tracing_subscriber::registry()
+                .with(filter)
+                .with(stderr_layer)
+                .with(file_layer)
+                .try_init();
+            Some(guard)
+        } else {
+            let _ = tracing_subscriber::registry()
+                .with(filter)
+                .with(stderr_layer)
+                .try_init();
+            None
+        }
+    }
 
     /// 166 R1: argv of the login item's launch (all desktops write it; only macOS reads it, `dock::launch`).
     pub(crate) const AUTOSTART_ARG: &str = "--autostart";

@@ -130,7 +130,7 @@ export const onUpdateReady = (cb: (p: { version: string }) => void) =>
 /** `crates/desktop/src/update.rs`: progress of an in-flight desktop update check. */
 export type UpdateCheckState =
   | { phase: 'checking' }
-  | { phase: 'downloading'; version: string }
+  | { phase: 'downloading'; version: string; done: number; total?: number | null }
   | { phase: 'idle' }
 export const onUpdateCheckState = (cb: (p: UpdateCheckState) => void) =>
   on<UpdateCheckState>('update-check-state', cb)
