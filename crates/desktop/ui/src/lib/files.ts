@@ -216,9 +216,45 @@ export function pin(path: string): void {
 /** Release a `pin`; the last one revokes the URL at once when the LRU already evicted its entry. */
 export function unpin(path: string): void {
   const e = lru.get(path) ?? held.get(path)
-  if (!e || e.refs === 0) return
+  if (e) release(path, e)
+}
+
+function release(path: string, e: Entry): void {
+  if (e.refs === 0) return
   e.refs--
-  if (e.refs === 0 && held.delete(path)) revoke(e)
+  if (e.refs === 0 && held.get(path) === e) {
+    held.delete(path)
+    revoke(e)
+  }
+}
+
+/** Largest artifact a menu-open prefetch reads into memory: no existing blob limit (only the 20 MB text one), so 200 MB; unknown sizes are skipped. */
+export const PREFETCH_MAX_BYTES = 200 * 1024 * 1024
+
+/**
+ * Start fetching `path` into the blob cache so `peekBlob` has it by the time the user taps Save (WebKit starts
+ * `navigator.share` only inside the tap's own turn, so a cold file cannot be fetched in the tap). Only where a save
+ * shares via Web Share (`sharesFiles`) and for a known `bytes` ≤ `PREFETCH_MAX_BYTES`; a cached or in-flight entry is
+ * reused (`resolveFile` keeps its promise in the LRU), so repeat calls fetch once. Failures are swallowed: the tap then
+ * falls back to the Share toast. Returns a release for the hold this takes on the entry — without it the LRU could
+ * revoke the entry before the tap — or `undefined` when nothing was started. Call the release once the menu closes.
+ */
+export function prefetchBlob(api: Api, path: string, active: string, bytes: number | undefined, session?: string): (() => void) | undefined {
+  if (!sharesFiles() || bytes === undefined || bytes > PREFETCH_MAX_BYTES) return undefined
+  try {
+    Promise.resolve(resolveFile(api, path, active, session)).catch(() => {})
+  } catch {
+    return undefined
+  }
+  const e = lru.get(path) ?? held.get(path)
+  if (!e) return undefined
+  e.refs++
+  let done = false
+  return () => {
+    if (done) return
+    done = true
+    release(path, e)
+  }
 }
 
 /** Bytes of an engine file via `get_attachment`; uncached (pdf.js transfers the buffer to its worker). */
