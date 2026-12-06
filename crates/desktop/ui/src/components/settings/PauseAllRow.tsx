@@ -7,7 +7,8 @@ import { usePauseAll } from '@/store/pause-all'
 /**
  * Settings › Agent › Loop › Master switch: the owner's kill switch. A deliberate place, so the switch writes at once
  * with no confirm. It shows the engine's state (reply or `PauseAllChanged`), never the click: a refused write leaves it
- * where it was and says why. While its last read failed the state is unknown: the switch is disabled and mixed, with a
+ * where it was and says why. While its last read failed the state is unknown: the switch stays pressable, drawn off
+ * (`role=switch` has no mixed state), and can only pause (pausing is idempotent; resuming blind is not), beside a
  * Retry. Absent on an engine without `pause_all_get` / `pause_all_set`.
  */
 export function PauseAllSection() {
@@ -39,7 +40,16 @@ export function PauseAllSection() {
           </>
         }
       >
-        <Switch aria-label="Pause everything" checked={p.paused && !p.unknown} data-unknown={p.unknown || undefined} disabled={p.pending || p.unknown} onCheckedChange={(on) => void p.set(on)} {...(p.unknown ? { 'aria-checked': 'mixed' } : {})} />
+        <Switch
+          aria-label="Pause everything"
+          checked={p.paused && !p.unknown}
+          data-unknown={p.unknown || undefined}
+          disabled={p.pending}
+          onCheckedChange={(on) => {
+            // Unknown renders off, so a click is always "on"; never write set(false) without knowing the state.
+            if (on || !p.unknown) void p.set(on)
+          }}
+        />
       </Row>
     </Section>
   )

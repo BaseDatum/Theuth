@@ -77,11 +77,11 @@ const CHAT = '00000000-0000-4000-8000-0000000c0de1'
 useSessions.getState().ensure(CHAT)
 useSessions.setState((s) => ({ sessions: { ...s.sessions, [CHAT]: { ...s.sessions[CHAT]!, model: OPUS.id, effort: 'high' } } }))
 
-/** The guard popover opens once after mount, clicked as a user would. */
+/** The guard popover (idle Pause, or the unknown state's) opens once after mount, clicked as a user would. */
 function OpenGuard() {
   useEffect(() => {
     if (query.get('open') !== '1') return
-    const t = setTimeout(() => document.querySelector<HTMLElement>('[data-pause-all="pause"]')?.click(), 500)
+    const t = setTimeout(() => document.querySelector<HTMLElement>('[data-pause-all="pause"], [data-pause-all="unknown"]')?.click(), 500)
     return () => clearTimeout(t)
   }, [])
   return null

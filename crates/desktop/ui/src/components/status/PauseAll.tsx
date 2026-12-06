@@ -1,9 +1,11 @@
 // The master kill switch in the status bar (desktop and iPad) and on the phone line. Idle: a small "Pause" button whose
 // popover is the stray-hit guard (pausing ends running turns, and they are not replayed). Paused: one "Everything
-// paused · Resume" chip. Unknown (the read failed): one quiet "Pause state unknown · Retry" button, and no Pause, so
-// nobody pauses blind. All read and write only through `usePauseAll`, so Settings and the chat banner follow.
+// paused · Resume" chip. Unknown (the read failed): a quiet "Pause state unknown" button whose popover offers Retry and
+// Pause everything, never Resume: pausing is idempotent, so pausing without knowing is harmless (and must stay
+// possible exactly when the engine is too loaded to answer), while resuming blind could restart what the owner stopped.
+// All read and write only through `usePauseAll`, so Settings and the chat banner follow.
 
-import { Pause } from 'lucide-react'
+import { ChevronUp, Pause } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -25,7 +27,7 @@ export function usePausedTint(): boolean {
 export function PauseAllStatus({ phone = false }: { phone?: boolean }) {
   const p = usePauseAll()
   if (!p.available) return null
-  if (p.unknown) return <UnknownButton p={p} phone={phone} />
+  if (p.unknown) return <UnknownControl p={p} phone={phone} />
   return p.paused ? <ResumeChip p={p} phone={phone} /> : <PauseButton p={p} phone={phone} />
 }
 
@@ -81,38 +83,76 @@ function PauseButton({ p, phone }: { p: PauseAllView; phone: boolean }) {
   )
 }
 
-function UnknownButton({ p, phone }: { p: PauseAllView; phone: boolean }) {
+/** The state is unknown: the trigger reads as a button that opens something; the popover is the Pause guard plus Retry. */
+function UnknownControl({ p, phone }: { p: PauseAllView; phone: boolean }) {
+  const [open, setOpen] = useState(false)
   return (
-    <button
-      type="button"
-      data-pause-all="unknown"
-      title="The engine did not answer for the pause state. Retry reads it again."
-      aria-busy={p.retrying}
-      disabled={p.retrying}
-      onClick={() => void p.retry()}
-      className={cn(
-        'relative inline-flex shrink-0 items-center gap-1 rounded px-1.5 font-medium whitespace-nowrap text-fg-tertiary hover:bg-layer-2 hover:text-foreground disabled:opacity-60',
-        phone ? 'h-[14px] text-[10px]' : 'h-[16px] text-[11px] ios:text-[10px]',
-        FOCUS,
-      )}
-    >
-      <Reach phone={phone} />
-      Pause state unknown · Retry
-    </button>
+    <>
+      {/* Announces the change: the Resume chip's live region went away with the chip. Beside the button, not around it. */}
+      <span role="status" className="sr-only">
+        Pause state unknown
+      </span>
+      <Popover
+        open={open}
+        onOpenChange={(o) => {
+          if (o) p.clearError()
+          setOpen(o)
+        }}
+      >
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            data-pause-all="unknown"
+            aria-label="Pause state unknown, open options"
+            title="The engine did not answer for the pause state."
+            className={cn(
+              'relative inline-flex shrink-0 items-center gap-1 rounded px-1.5 font-medium whitespace-nowrap text-fg-tertiary hover:bg-layer-2 hover:text-foreground',
+              phone ? 'h-[14px] text-[10px]' : 'h-[16px] text-[11px] ios:text-[10px]',
+              FOCUS,
+            )}
+          >
+            <Reach phone={phone} />
+            Pause state unknown
+            <ChevronUp aria-hidden className={phone ? 'size-2.5' : 'size-3 ios:size-2.5'} />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          side="top"
+          align="end"
+          sideOffset={6}
+          data-pause-all-popover=""
+          className="flex w-auto max-w-[calc(100vw-16px)] flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border-border bg-card p-2 pl-3 text-xs text-foreground shadow-lg"
+        >
+          <p>Pause state unknown.</p>
+          <Button type="button" size="sm" variant="outline" className="pointer-coarse:min-h-11" disabled={p.retrying} aria-busy={p.retrying} onClick={() => void p.retry()}>
+            Retry
+          </Button>
+          <Button type="button" size="sm" variant="destructive" className="pointer-coarse:min-h-11" disabled={p.pending} onClick={() => void p.set(true)}>
+            Pause everything
+          </Button>
+          {p.error && (
+            <p role="alert" className="basis-full text-destructive">
+              {p.error}
+            </p>
+          )}
+        </PopoverContent>
+      </Popover>
+    </>
   )
 }
 
 function ResumeChip({ p, phone }: { p: PauseAllView; phone: boolean }) {
   return (
     <>
-      {/* The live region sits beside the button, not around it: a status role over a control hides its own name. */}
+      {/* The live region sits beside the button, not around it: a status role over a control hides its own name. The
+          button's name already says "Everything paused", so the region adds only when and where. */}
       <span role="status" className="sr-only">
-        Everything paused · {pausedWhen(p)}
+        {pausedWhen(p)}
       </span>
       <button
         type="button"
         data-pause-all="paused"
-        aria-label="Resume everything"
+        aria-label="Everything paused · Resume everything"
         title={`${pausedWhen(p)} · click to resume`}
         disabled={p.pending}
         onClick={() => void p.set(false)}

@@ -71,6 +71,7 @@ export function createPauseAll(conn: ConnectionApi): PauseAllApi {
   let stop: (() => void) | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let attempt = 0
+  let reading: Promise<void> | undefined
 
   const store: PauseAllApi = createStore<PauseAllState>()((set, get) => {
     const apply = (p: PauseAll) => {
@@ -84,7 +85,7 @@ export function createPauseAll(conn: ConnectionApi): PauseAllApi {
       timer = undefined
       attempt = 0
     }
-    const read = async (api: Api) => {
+    const readOnce = async (api: Api) => {
       const at = rev
       try {
         const p = await api.pause_all_get()
@@ -99,6 +100,14 @@ export function createPauseAll(conn: ConnectionApi): PauseAllApi {
           schedule()
         }
       }
+    }
+    /** One `pause_all_get` at a time from `retry()`: it joins a read already in flight (reconnects always read afresh). */
+    const read = (api: Api) => {
+      const r = readOnce(api).finally(() => {
+        if (reading === r) reading = undefined
+      })
+      reading = r
+      return r
     }
     /** One automatic re-read after the next backoff step, while some control is mounted. */
     const schedule = () => {
@@ -162,6 +171,7 @@ export function createPauseAll(conn: ConnectionApi): PauseAllApi {
       clearError: () => set({ error: null }),
       async retry() {
         const s = conn.getState()
+        if (reading) return reading
         if (get().retrying || !s.api || !usable(s)) return
         clearTimeout(timer)
         timer = undefined
@@ -198,7 +208,7 @@ export type PauseAllView = {
   setBy: string | null
   pending: boolean
   error: string | null
-  /** The last read failed and nothing has answered since: show no state, only Retry. */
+  /** The last read failed and nothing has answered since: show no state; the controls offer Retry and Pause, never Resume. */
   unknown: boolean
   /** A manual retry is reading. */
   retrying: boolean

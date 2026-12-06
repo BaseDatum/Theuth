@@ -5,6 +5,7 @@ import { MessageSquare, TriangleAlert } from 'lucide-react'
 import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { Streamdown } from 'streamdown'
+import { PauseAllBanner } from '@/components/chat/PauseAllBanner'
 import { ProjectPicker } from '@/components/chat/ProjectPicker'
 import { Frame, Live } from '@/components/editor/DocumentPage'
 import { useDocument } from '@/components/editor/useDocument'
@@ -372,7 +373,7 @@ function Placement({ task: t, events }: { task: Task; events: TaskEvent[] }) {
  * The 59 document behind the task, read-only when the harness says so, plus a comment box → `task_comment`. A comment
  * wakes an agent owner; the user owning the task is told there is nobody to wake.
  */
-function Thread({ task: t }: { task: Task }) {
+export function Thread({ task: t }: { task: Task }) {
   const api = useApi()
   const invalidate = useInvalidateTasks()
   const [text, setText] = useState('')
@@ -395,6 +396,8 @@ function Thread({ task: t }: { task: Task }) {
           if (text.trim()) comment.mutate()
         }}
       >
+        {/* A comment wakes an agent owner, so the master switch's banner stands above the box (not for a task the user owns: nobody to wake). */}
+        {t.owner.type === 'agent' && <PauseAllBanner />}
         <Textarea rows={2} placeholder={t.owner.type === 'agent' ? `Comment — ${wakePhrase(t.owner.name, agents.data)}` : 'Comment'} value={text} onChange={(e) => setText(e.target.value)} />
         {t.owner.type === 'user' && (
           <Badge variant="outline" className="self-start">

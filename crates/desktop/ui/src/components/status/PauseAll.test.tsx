@@ -18,7 +18,10 @@ import { useEventRate } from '@/store/event-rate'
 import { useNotices } from '@/store/notices'
 import { dispatch } from '@/store/sessions'
 import { RETRY_DELAYS_MS, type PauseAll } from '@/store/pause-all'
+import { AskDialog } from '@/components/notebooks/AskDialog'
 import { RoutineChat } from '@/components/routines/RoutineChat'
+import { Thread } from '@/components/tasks/TaskDetail'
+import type { Task } from '@/rpc/bindings/method.roster.output'
 import { PhoneStatusLine } from './PhoneStatusLine'
 import { StatusBar } from './StatusBar'
 
@@ -116,13 +119,23 @@ const one = (role: 'button' | 'switch', name: string) => {
   return found[0]!
 }
 const barPause = () => named('button', 'Pause agents')[0] ?? null
-const chip = () => named('button', 'Resume everything')[0] ?? null
-const unknownButton = () => named('button', 'Pause state unknown · Retry')[0] ?? null
+const chip = () => named('button', 'Everything paused · Resume everything')[0] ?? null
+const unknownButton = () => named('button', 'Pause state unknown, open options')[0] ?? null
 const popover = () => document.querySelector<HTMLElement>('[data-pause-all-popover]')
 const guard = () => one('button', 'Pause everything')
 const toggle = () => named('switch', 'Pause everything')[0] ?? null
 const banner = () => document.querySelector<HTMLElement>('[data-pause-all-banner]')
 const bannerResume = () => [...banner()!.querySelectorAll('button')].find((b) => b.textContent === 'Resume')
+const popoverButton = (name: string) => [...(popover()?.querySelectorAll('button') ?? [])].find((b) => text(b) === name)
+/** The unknown control's popover, opened as a user does (a no-op while it is open). */
+const openUnknown = async () => {
+  if (!popover()) await click(unknownButton())
+}
+/** The popover's Retry. */
+const retryFromPopover = async () => {
+  await openUnknown()
+  await click(popoverButton('Retry'))
+}
 const statuses = () => [...document.querySelectorAll('[role="status"]')].map((el) => text(el)).filter(Boolean)
 const alerts = () => [...document.querySelectorAll('[role="alert"]')].map((a) => a.textContent)
 const click = (el: Element | null | undefined) => act(async () => void (el as HTMLElement).click())
@@ -216,7 +229,7 @@ test('paused: the desktop bar says Everything paused · Resume, tinted, and its 
   // The live region is a sibling of the button, never its wrapper, and says when and from where.
   expect(chip()!.closest('[role="status"]')).toBeNull()
   expect(chip()!.title).toContain('paused 14:59 from 333')
-  expect(statuses()).toEqual(['Everything paused · paused 14:59 from 333'])
+  expect(statuses()).toEqual(['paused 14:59 from 333'])
   const bar = host.querySelector<HTMLElement>('[data-status-bar]')!
   expect(bar.dataset.paused).toBe('true')
   expect(bar.style.backgroundImage).toContain('--share-amber')
@@ -297,13 +310,15 @@ test('a failed pause_all_get shows the unknown state on the bar and in Settings,
   st.pauseAll.setState({ paused: true, sinceMs: SINCE, setBy: '333' }) // a stale "paused" from before the drop
   failGet()
   await everything()
-  expect(text(unknownButton())).toBe('Pause state unknown · Retry')
+  expect(text(unknownButton())).toBe('Pause state unknown')
+  expect(statuses()).toEqual(['Pause state unknown'])
   expect(barPause()).toBeNull()
   expect(chip()).toBeNull()
   expect(banner()).toBeNull()
   expect(document.querySelector<HTMLElement>('[data-status-bar]')!.dataset.paused).not.toBe('true')
-  expect(toggle()!.hasAttribute('disabled')).toBe(true)
-  expect(toggle()!.getAttribute('aria-checked')).toBe('mixed')
+  expect(toggle()!.hasAttribute('disabled')).toBe(false)
+  expect(toggle()!.getAttribute('aria-checked')).toBe('false')
+  expect(document.querySelector('[aria-checked="mixed"]')).toBeNull()
   const row = toggle()!.closest('[data-settings-row]')!
   expect(text(row)).toContain('State unknown.')
   expect(text(row)).toContain('Retry')
@@ -314,7 +329,7 @@ test('a failed pause_all_get shows the unknown state on the phone line too', asy
   layout.mobile = true
   failGet()
   const host = await mount(h(PhoneStatusLine), h(PauseAllBanner))
-  expect(text(unknownButton())).toBe('Pause state unknown · Retry')
+  expect(text(unknownButton())).toBe('Pause state unknown')
   expect(barPause()).toBeNull()
   expect(banner()).toBeNull()
   expect(host.textContent).toContain('ev/s')
@@ -325,14 +340,14 @@ test('a successful read, Retry, or a PauseAllChanged clears the unknown state; a
   await everything()
   expect(unknownButton()).not.toBeNull()
   // Retry reads again; the engine still fails: still unknown.
-  await click(unknownButton())
+  await retryFromPopover()
   expect(get).toHaveBeenCalledTimes(2)
   expect(unknownButton()).not.toBeNull()
   expect(barPause()).toBeNull()
   // Retry, the engine answers paused.
   engine.state = PAUSED
   get.mockImplementation(async () => engine.state)
-  await click(unknownButton())
+  await retryFromPopover()
   expect(get).toHaveBeenCalledTimes(3)
   expect(unknownButton()).toBeNull()
   expect(text(chip())).toBe('Everything paused · Resume')
@@ -551,4 +566,183 @@ test('an engine without the methods shows no control, no row, no banner and is n
       host.remove()
     }
   }
+})
+
+/** Unmount everything mounted so far (a scene is rebuilt per control below). */
+const unmountAll = () => {
+  for (const { root, host } of roots.splice(0)) {
+    act(() => root.unmount())
+    host.remove()
+  }
+}
+const resetEngine = () => {
+  engine.state = IDLE
+  st.pauseAll.setState({ paused: false, sinceMs: null, setBy: null, pending: false, error: null, missing: false, unknown: false, retrying: false })
+  set.mockClear()
+}
+/** Every control that can be pressed right now: buttons and switches, enabled. */
+const controls = () => [...document.querySelectorAll<HTMLElement>('button, [role="switch"]')].filter((el) => !el.hasAttribute('disabled'))
+const nameOf = (el: Element) => el.getAttribute('aria-label') ?? text(el) ?? ''
+
+test('from unknown the bar popover offers Retry and Pause everything; Pause everything sends set(true) exactly once', async () => {
+  failGet()
+  await everything()
+  expect(unknownButton()).not.toBeNull()
+  await click(unknownButton())
+  expect(text(popover())).toContain('Pause state unknown.')
+  expect([...popover()!.querySelectorAll('button')].map((b) => text(b))).toEqual(['Retry', 'Pause everything'])
+  expect(popoverButton('Pause everything')!.className).toContain('pointer-coarse:min-h-11')
+  expect(popoverButton('Pause everything')!.className).toContain('destructive')
+  expect(set).not.toHaveBeenCalled()
+  await act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  expect(popover()).toBeNull()
+  expect(set).not.toHaveBeenCalled()
+  await click(unknownButton())
+  await click(popoverButton('Pause everything'))
+  expect(set).toHaveBeenCalledExactlyOnceWith(true)
+})
+
+test('from unknown the Settings switch is enabled and off, never mixed, shows Retry, and turning it on sends set(true) exactly once', async () => {
+  failGet()
+  await mount(h(Loop))
+  const sw = toggle()!
+  expect(sw.hasAttribute('disabled')).toBe(false)
+  expect(sw.getAttribute('aria-checked')).toBe('false')
+  const row = sw.closest('[data-settings-row]')!
+  expect(text(row)).toContain('State unknown. The engine did not answer.')
+  expect([...row.querySelectorAll('button')].some((b) => text(b) === 'Retry')).toBe(true)
+  expect(set).not.toHaveBeenCalled()
+  await click(sw)
+  expect(set).toHaveBeenCalledExactlyOnceWith(true)
+  expect(toggle()!.getAttribute('aria-checked')).toBe('true')
+})
+
+test('from unknown no control offers Resume and nothing sends set(false), while every surface can still pause', async () => {
+  let paused = 0
+  for (const mobile of [false, true]) {
+    layout.mobile = mobile
+    for (let i = 0; ; i++) {
+      resetEngine()
+      failGet()
+      await mount(mobile ? h(PhoneStatusLine) : h(StatusBar), h(Loop), h(PauseAllBanner))
+      await openUnknown()
+      expect(banner()).toBeNull()
+      const all = controls()
+      for (const el of all) expect(nameOf(el), 'no control is named Resume while unknown').not.toMatch(/resume/i)
+      expect(popoverButton('Pause everything'), 'the popover can pause').toBeDefined()
+      expect(toggle()!.hasAttribute('disabled'), 'the Settings switch can pause').toBe(false)
+      const pressable = all.filter((el) => el !== unknownButton())
+      if (i >= pressable.length) {
+        unmountAll()
+        break
+      }
+      // Press this one control; whatever it is, a write may only ever be set(true).
+      await click(pressable[i])
+      expect(set.mock.calls.every((c) => c[0] === true), `${nameOf(pressable[i]!)} must not resume`).toBe(true)
+      paused += set.mock.calls.length
+      unmountAll()
+    }
+  }
+  expect(paused, 'some control paused').toBeGreaterThan(0)
+})
+
+test('the phone line unknown control opens the same popover and Pause everything sends set(true) once', async () => {
+  layout.mobile = true
+  failGet()
+  const host = await mount(h(PhoneStatusLine))
+  expect(text(unknownButton())).toBe('Pause state unknown')
+  expect(barPause()).toBeNull()
+  expect(host.textContent).toContain('ev/s')
+  await click(unknownButton())
+  expect(text(popover())).toContain('Pause state unknown.')
+  expect([...popover()!.querySelectorAll('button')].map((b) => text(b))).toEqual(['Retry', 'Pause everything'])
+  expect(popoverButton('Pause everything')!.className).toContain('pointer-coarse:min-h-11')
+  await click(popoverButton('Pause everything'))
+  expect(set).toHaveBeenCalledExactlyOnceWith(true)
+  expect(text(chip())).toBe('Everything paused · Resume')
+})
+
+test('the set(true) reply clears the unknown state on every control and the chip shows', async () => {
+  failGet()
+  await everything()
+  await click(unknownButton())
+  await click(popoverButton('Pause everything'))
+  expect(set).toHaveBeenCalledExactlyOnceWith(true)
+  expect(unknownButton()).toBeNull()
+  expect(popover()).toBeNull()
+  expect(st.pauseAll.getState().unknown).toBe(false)
+  expect(text(chip())).toBe('Everything paused · Resume')
+  expect(statuses()).toContain('paused 14:59 from 333')
+  expect(statuses()).not.toContain('Pause state unknown')
+  expect(toggle()!.getAttribute('aria-checked')).toBe('true')
+  expect(text(toggle()!.closest('[data-settings-row]'))).not.toContain('State unknown')
+  expect(banner()).not.toBeNull()
+})
+
+test('the unknown state is announced by a status next to the control, present only while unknown', async () => {
+  for (const mobile of [false, true]) {
+    layout.mobile = mobile
+    resetEngine()
+    failGet()
+    await mount(mobile ? h(PhoneStatusLine) : h(StatusBar))
+    expect(statuses()).toEqual(['Pause state unknown'])
+    const live = document.querySelector('[role="status"]')!
+    expect(live.contains(unknownButton())).toBe(false)
+    expect(live.querySelector('button')).toBeNull()
+    await event(IDLE)
+    expect(statuses()).toEqual([])
+    unmountAll()
+  }
+})
+
+test('the Resume chip name contains its visible text, and the live region does not repeat it', async () => {
+  engine.state = PAUSED
+  await mount(h(StatusBar))
+  const label = chip()!.getAttribute('aria-label')!
+  expect(label).toBe('Everything paused · Resume everything')
+  expect(label).toContain(text(chip())!)
+  expect(statuses().join(' ')).not.toContain('Everything paused')
+})
+
+test('Retry while a read is already in flight does not send a second pause_all_get', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  failGet()
+  await everything()
+  const slow = Promise.withResolvers<PauseAll>()
+  get.mockImplementation(() => slow.promise)
+  await SETTLE(2_000)
+  expect(get).toHaveBeenCalledTimes(2)
+  await retryFromPopover()
+  expect(get).toHaveBeenCalledTimes(2)
+  slow.resolve(PAUSED)
+  await act(async () => void (await slow.promise))
+  expect(text(chip())).toBe('Everything paused · Resume')
+})
+
+test('the Ask across notebooks dialog shows the paused banner above its question box, while paused only', async () => {
+  await mount(h(AskDialog, { open: true, onOpenChange: vi.fn() }))
+  const box = document.querySelector('textarea')!
+  expect(box).not.toBeNull()
+  expect(banner()).toBeNull()
+  await event(PAUSED)
+  expect(text(banner())).toContain('Everything is paused')
+  expect(banner()!.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  await event(IDLE)
+  expect(banner()).toBeNull()
+})
+
+test('the task comment box shows the paused banner above its textarea for an agent-owned task only, while paused', async () => {
+  const task = (owner: object) => ({ id: 't1', owner, thread: null }) as unknown as Task
+  const host = await mount(h(Thread, { task: task({ type: 'agent', name: 'bob' }) }))
+  expect(banner()).toBeNull()
+  await event(PAUSED)
+  expect(text(banner())).toContain('Everything is paused')
+  expect(banner()!.compareDocumentPosition(host.querySelector('textarea')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  await event(IDLE)
+  expect(banner()).toBeNull()
+  // A comment on a task the user owns wakes nobody: nothing to wait for, no banner.
+  unmountAll()
+  await mount(h(Thread, { task: task({ type: 'user' }) }))
+  await event(PAUSED)
+  expect(banner()).toBeNull()
 })
