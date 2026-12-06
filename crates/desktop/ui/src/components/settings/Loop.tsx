@@ -1,5 +1,6 @@
 import { AutoArchive } from '@/components/settings/AutoArchive'
 import { ConfigFlagRow } from '@/components/settings/ConfigFlagRow'
+import { PauseAllSection } from '@/components/settings/PauseAllRow'
 import { PeerChainLimitRow } from '@/components/settings/PeerChainLimit'
 import { setterField, fromInfo } from '@/components/settings/copy/fields'
 import { Count, Row, Section, refreshInfo, useAction } from '@/components/settings/shared'
@@ -41,6 +42,7 @@ export function Loop() {
 
   return (
     <>
+      <PauseAllSection />
       <Section title="Model calls">
         <Row
           label="Stream idle timeout"

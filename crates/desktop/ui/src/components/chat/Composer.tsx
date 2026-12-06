@@ -109,6 +109,7 @@ import { COMPOSER_ICON, COMPOSER_ICON_BOX, COMPOSER_ICON_STROKE } from './compos
 import { ApprovalShield, ComposerMeta, ContextButton, useComposerMeta } from './ComposerMeta'
 import { ComposerModel } from './ModelMenu'
 import { OwnerOfflineCard } from './OwnerOfflineCard'
+import { PauseAllBanner } from './PauseAllBanner'
 import { RecordingBox, VoiceWave, useVoiceSource } from '@/components/voice/VoiceWave'
 import { TalkGlyph, TalkLiveGlyph } from '@/components/voice/VoiceIcons'
 import { TalkColumn, canCancelTalkOnEsc, talkOpenAction, useTalkSession } from '@/components/talk/TalkColumn'
@@ -1853,6 +1854,7 @@ export function Composer({
       {!session && !readOnly && !resolveSession && !broadcast && !deliver && (
         <DraftEnvChipsBar draftProject={draftCreate?.project} targetEngine={targetEngine} />
       )}
+      {!broadcast && <PauseAllBanner />}
       {strip}
       <div
         ref={box}
