@@ -1778,6 +1778,7 @@ mod tests {
             parent: None,
             root: None,
             project: None,
+            spaces: Vec::new(),
         };
         let mut page = SearchPage::ready(vec![session], 10);
         page.has_more = true;

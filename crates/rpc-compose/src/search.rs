@@ -1017,9 +1017,22 @@ fn render(query: &str, resp: &SearchResponse, stop: Option<Stop>) -> String {
                         (None, Some(r)) => format!(" (child of session:{r})"),
                         (None, None) => String::new(),
                     };
+                    let project_info = match &h.project {
+                        Some(p) if !h.spaces.is_empty() => format!(
+                            ", project {}, spaces: {}",
+                            clean(p),
+                            h.spaces
+                                .iter()
+                                .map(|sp| clean(sp))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        Some(p) => format!(", project {}", clean(p)),
+                        None => String::new(),
+                    };
                     let _ = writeln!(
                         s,
-                        "- session {} {:?}{}{} ({where_}, {} matching messages, updated {}){}: {}",
+                        "- session {} {:?}{}{} ({where_}, {} matching messages, updated {}{project_info}){}: {}",
                         h.session,
                         clean(&h.title),
                         lineage,
@@ -1894,6 +1907,7 @@ mod tests {
                 parent,
                 root: root_id,
                 project: None,
+                spaces: Vec::new(),
             }
         };
         let resp = SearchResponse {
@@ -1924,6 +1938,20 @@ mod tests {
                 "- session {grandchild} \"Terminal history leaf\" (child of session:{child}, root session:{root}) (title,"
             )),
             "{rendered}"
+        );
+
+        let mut with_spaces = hit(root, "Space chat", None, None);
+        with_spaces.project = Some("Alpha".into());
+        with_spaces.spaces = vec!["Work".into(), "Focus".into()];
+        let resp_spaces = SearchResponse {
+            groups: vec![SearchGroup::Sessions {
+                page: SearchPage::ready(vec![with_spaces], 10),
+            }],
+        };
+        let rendered_spaces = render("Space chat", &resp_spaces, None);
+        assert!(
+            rendered_spaces.contains("project Alpha, spaces: Work, Focus"),
+            "{rendered_spaces}"
         );
     }
 
