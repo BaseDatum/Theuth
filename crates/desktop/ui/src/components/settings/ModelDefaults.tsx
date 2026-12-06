@@ -87,7 +87,7 @@ export function ModelDefaults() {
         />
       </Row>
       {canQuery1_3 && (
-        <Row stack label="theuth agent" description="The built-in root on the Agents page: its desk and the work it starts for tasks." copy={copyTheuth}>
+        <Row stack label="theuth agent" description="The built-in root: its desk and the work it starts for tasks. Its tools, MCP servers, budget and streams are set on its page under Agents." copy={copyTheuth}>
           <ModelCombobox
             aria-label="theuth agent model"
             className="max-w-64 max-md:w-full max-md:max-w-none"

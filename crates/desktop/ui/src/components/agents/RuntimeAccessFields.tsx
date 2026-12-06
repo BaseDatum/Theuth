@@ -10,7 +10,8 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
 import type { CompactorProfile, MemoryMode, TailMode } from '@/rpc/bindings/method.roster.input'
 import { useEndlessSettings, useHarnesses, useMcpServers, useModels } from './queries'
-import { type Draft, EFFORTS, STREAMS_DEFAULT, STREAMS_OPTIONS, TOOLS, streamsError, tailError } from './wizard'
+import { RpcError } from '@/rpc/client'
+import { type Draft, EFFORTS, STREAMS_DEFAULT, STREAMS_OPTIONS, TOOLS, streamsError, tailError, validate } from './wizard'
 
 // Radix Select refuses '' as a value.
 const NONE = '__none'
@@ -29,8 +30,18 @@ export function Field({ label, id, hint, error, children }: { label: string; id:
   )
 }
 
-/** Paperclip's "Harness / Runtime" section for a theuth file: model, effort, tools ceiling. Harness is per task, not per agent. */
-export function RuntimeFields({ d, set, memoryError }: { d: Draft; set: Setter; memoryError?: string }) {
+/** The engine's JSON-RPC "invalid params" code: `agent_put` answers it for a field it refuses to change on the built-in root. */
+const INVALID_PARAMS = -32602
+
+/** The engine's own words when it refused a root `agent_put` (nothing was written), else `undefined`. */
+export function rootRefusal(error: unknown): string | undefined {
+  return error instanceof RpcError && error.code === INVALID_PARAMS ? error.message : undefined
+}
+
+/** Paperclip's "Harness / Runtime" section for a theuth file: model, effort, tools ceiling. Harness is per task, not per agent.
+ * `root`: the built-in `theuth` — its model and effort have their own picker and RPCs, isolated memory is refused by the
+ * engine, and it has no manager to inherit a tools ceiling from, so those leave the form. */
+export function RuntimeFields({ d, set, memoryError, root = false }: { d: Draft; set: Setter; memoryError?: string; root?: boolean }) {
   const models = useModels()
   const harnesses = useHarnesses()
   const efforts = models.data?.find((m) => m.id === d.model)?.efforts ?? EFFORTS
@@ -41,18 +52,20 @@ export function RuntimeFields({ d, set, memoryError }: { d: Draft; set: Setter; 
   const vms = [...new Set([...(sandboxes.data ?? []).filter((s) => s.backend === 'vm').map((s) => s.name), ...(pinned ? [pinned] : [])])].sort()
   return (
     <div className="grid gap-4 sm:grid-cols-2">
-      <Field label="Model" id="rt-model" hint="Every session this agent opens, and its thinking effort; default = the node's model.">
-        <ModelCombobox
-          id="rt-model"
-          size="sm"
-          className="w-full"
-          models={models.data ?? []}
-          value={d.model}
-          none={{ label: 'Node default' }}
-          onChange={(v) => set('model', v)}
-          effort={{ levels: efforts, current: d.effort, onSelect: (level) => set('effort', level) }}
-        />
-      </Field>
+      {!root && (
+        <Field label="Model" id="rt-model" hint="Every session this agent opens, and its thinking effort; default = the node's model.">
+          <ModelCombobox
+            id="rt-model"
+            size="sm"
+            className="w-full"
+            models={models.data ?? []}
+            value={d.model}
+            none={{ label: 'Node default' }}
+            onChange={(v) => set('model', v)}
+            effort={{ levels: efforts, current: d.effort, onSelect: (level) => set('effort', level) }}
+          />
+        </Field>
+      )}
       <Field label="Context mode" id="rt-memory" hint="How its desk keeps long conversations: Epochs, Fractal context, or raw event Log. Default = Settings › Context.">
         <Select value={d.memory ?? NONE} onValueChange={(v) => set('memory', v === NONE ? undefined : (v as MemoryMode))}>
           <SelectTrigger id="rt-memory" size="sm" className="w-full" aria-label="Context mode">
@@ -130,10 +143,10 @@ export function RuntimeFields({ d, set, memoryError }: { d: Draft; set: Setter; 
       <Field label="Tools ceiling" id="rt-tools" hint="The riskiest tool class it and its children may call; inherited downwards.">
         <Select value={d.tools ?? NONE} onValueChange={(v) => set('tools', v === NONE ? null : v)}>
           <SelectTrigger id="rt-tools" size="sm" className="w-full">
-            <SelectValue placeholder="Inherit from manager" />
+            <SelectValue placeholder={root ? 'Built-in default' : 'Inherit from manager'} />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value={NONE}>Inherit from manager</SelectItem>
+            <SelectItem value={NONE}>{root ? 'Built-in default (destructive)' : 'Inherit from manager'}</SelectItem>
             {TOOLS.map((t) => (
               <SelectItem key={t} value={t}>
                 {t.replace('_', ' ')}
@@ -158,16 +171,18 @@ export function RuntimeFields({ d, set, memoryError }: { d: Draft; set: Setter; 
           </SelectContent>
         </Select>
       </Field>
-      <div className="sm:col-span-2">
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <Label htmlFor="rt-isolated-memory" className="text-[13px]">Isolated memory</Label>
-            <p id="rt-isolated-help" className="mt-1 text-xs text-fg-secondary">Keeps its own memory. What it learns never reaches your main memory, and it doesn't see yours.</p>
+      {!root && (
+        <div className="sm:col-span-2">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <Label htmlFor="rt-isolated-memory" className="text-[13px]">Isolated memory</Label>
+              <p id="rt-isolated-help" className="mt-1 text-xs text-fg-secondary">Keeps its own memory. What it learns never reaches your main memory, and it doesn't see yours.</p>
+            </div>
+            <Switch id="rt-isolated-memory" checked={d.isolated_memory === true} onCheckedChange={(v) => set('isolated_memory', v)} aria-describedby={memoryError ? 'rt-isolated-help rt-isolated-error' : 'rt-isolated-help'} aria-invalid={!!memoryError} />
           </div>
-          <Switch id="rt-isolated-memory" checked={d.isolated_memory === true} onCheckedChange={(v) => set('isolated_memory', v)} aria-describedby={memoryError ? 'rt-isolated-help rt-isolated-error' : 'rt-isolated-help'} aria-invalid={!!memoryError} />
+          {memoryError && <p id="rt-isolated-error" role="alert" className="mt-2 text-xs text-danger">{memoryError}</p>}
         </div>
-        {memoryError && <p id="rt-isolated-error" role="alert" className="mt-2 text-xs text-danger">{memoryError}</p>}
-      </div>
+      )}
       <div className="flex flex-col gap-1.5">
         <span className="text-[13px] font-medium">Harnesses</span>
         <p className="text-xs text-fg-tertiary">
@@ -179,6 +194,63 @@ export function RuntimeFields({ d, set, memoryError }: { d: Draft; set: Setter; 
           .
         </p>
       </div>
+    </div>
+  )
+}
+
+/** Why the draft's budget cannot be saved (an amount above zero and a three-letter currency), else `undefined`. */
+export const budgetError = (d: Draft): string | undefined => validate('budget', d, []).budget
+
+/** The monthly cap of an agent file: none, or an amount in a currency. The engine accepts only a monthly period for the root. */
+export function BudgetField({ d, set }: { d: Draft; set: Setter }) {
+  const b = d.budget
+  const monthly = b.type === 'monthly'
+  const [raw, setRaw] = useState(monthly ? String(b.amount) : '')
+  // A Discard puts the file's amount back without going through the input: show it, not the stale text.
+  const shown = monthly && Number(raw) === b.amount ? raw : monthly && b.amount > 0 ? String(b.amount) : ''
+  const error = monthly && (b.amount > 0 || shown !== '') ? budgetError(d) : undefined
+  return (
+    <div className="flex flex-col gap-3">
+      <ToggleGroup
+        type="single"
+        variant="outline"
+        size="sm"
+        value={monthly ? 'monthly' : 'none'}
+        aria-label="Budget"
+        onValueChange={(v) => {
+          if (v === 'none') set('budget', { type: 'none' })
+          else if (v === 'monthly' && !monthly) {
+            setRaw('')
+            set('budget', { type: 'monthly', amount: 0, currency: 'USD' })
+          }
+        }}
+      >
+        <ToggleGroupItem value="none">No cap</ToggleGroupItem>
+        <ToggleGroupItem value="monthly">Monthly cap</ToggleGroupItem>
+      </ToggleGroup>
+      {b.type === 'monthly' ? (
+        <Field label="Budget per calendar month" id="rt-budget-amount" error={error} hint="Billed model spend across every session it opens. At the cap new wakes are held until you raise or clear the budget.">
+          <div className="flex items-center gap-2">
+            <Input
+              id="rt-budget-amount"
+              type="number"
+              min={0}
+              step="any"
+              className="w-32"
+              value={shown}
+              placeholder="0.00"
+              onChange={(e) => {
+                setRaw(e.target.value)
+                set('budget', { ...b, amount: Number(e.target.value) })
+              }}
+              aria-invalid={!!error}
+            />
+            <Input className="w-20 uppercase" aria-label="Currency" maxLength={3} value={b.currency} onChange={(e) => set('budget', { ...b, currency: e.target.value.toUpperCase() })} aria-invalid={!!error} />
+          </div>
+        </Field>
+      ) : (
+        <p className="text-xs text-fg-tertiary">No cap configured. Spend is counted but wakes are never held.</p>
+      )}
     </div>
   )
 }

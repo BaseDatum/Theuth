@@ -32,7 +32,7 @@ import { cn } from '@/lib/utils'
 import { AgentMemory } from './AgentMemory'
 import { CharterDoc } from './CharterDoc'
 import { CharterEditor } from './CharterEditor'
-import { AccessFields, Field, RuntimeFields } from './RuntimeAccessFields'
+import { AccessFields, BudgetField, Field, RuntimeFields, budgetError, rootRefusal } from './RuntimeAccessFields'
 import { ActiveSwitch, ActivityChip, AgentAvatar, BudgetBar, PausedChip } from './identity'
 import { MemoryBadge } from './MemoryBadge'
 import { useAgentActions, useAgentFile } from './queries'
@@ -282,7 +282,8 @@ function BudgetCard({ file: f, summary: s }: { file: AgentFile; summary: AgentSu
     none: ['No cap', 'border-border text-fg-tertiary'],
     ok: ['Healthy', 'border-success/40 text-success'],
     warning: ['Warning', 'border-warning/40 text-warning'],
-    hard_stop: ['Hard stop', 'border-danger/40 text-danger'],
+    // The root is never paused: at the cap its new wakes are held.
+    hard_stop: [root ? 'Wakes held' : 'Hard stop', 'border-danger/40 text-danger'],
     paused: ['Paused by budget', 'border-danger/40 text-danger'],
   }
   const n = Number(amount)
@@ -311,48 +312,48 @@ function BudgetCard({ file: f, summary: s }: { file: AgentFile; summary: AgentSu
             </div>
           </div>
           <BudgetBar agent={s} className="mt-2" />
-          {state === 'paused' && (
+          {root && state === 'hard_stop' && <p className="mt-2 rounded-md bg-danger/10 p-2 text-[13px] text-danger">Over the cap: new wakes are held until you raise or clear the budget.</p>}
+          {!root && state === 'paused' && (
             <p className="mt-2 rounded-md bg-danger/10 p-2 text-[13px] text-danger">
               Wakes are held until you switch it back to Active — that lifts the cap for the rest of the month — or raise the budget.
             </p>
           )}
-          {state === 'hard_stop' && !f.paused && <p className="mt-2 text-[13px] text-warning">Over the cap; the next spend check pauses it.</p>}
+          {!root && state === 'hard_stop' && !f.paused && <p className="mt-2 text-[13px] text-warning">Over the cap; the next spend check pauses it.</p>}
         </>
       ) : (
-        <p className="text-[13px] text-fg-secondary">{root ? 'The built-in root is never capped.' : 'No cap configured. Spend is counted but never stops this agent.'}</p>
+        <p className="text-[13px] text-fg-secondary">{root ? 'No cap configured. Spend is counted but wakes are never held.' : 'No cap configured. Spend is counted but never stops this agent.'}</p>
       )}
-      {!root &&
-        (editing ? (
-          <form
-            className="mt-3 flex flex-wrap items-end gap-2"
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (!valid) return
-              put.mutate({ ...f, budget: { type: 'monthly', amount: n, currency } }, { onSuccess: () => setEditing(false) })
-            }}
-          >
-            <Field label="Budget per month" id="bc-amount">
-              <Input id="bc-amount" type="number" min={0} step="any" className="w-28" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" />
-            </Field>
-            <Input className="w-20 uppercase" aria-label="Currency" maxLength={3} value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase())} />
-            <Button type="submit" size="sm" disabled={!valid || put.isPending}>
-              {f.budget.type === 'monthly' ? 'Update budget' : 'Set budget'}
-            </Button>
-            {f.budget.type === 'monthly' && (
-              <Button type="button" size="sm" variant="ghost" disabled={put.isPending} onClick={() => put.mutate({ ...f, budget: { type: 'none' } }, { onSuccess: () => setEditing(false) })}>
-                Remove cap
-              </Button>
-            )}
-            <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>
-              Cancel
-            </Button>
-            {!valid && amount !== '' && <p className="w-full text-xs text-danger">Enter a valid amount above zero and a three-letter currency.</p>}
-          </form>
-        ) : (
-          <Button size="sm" variant="outline" className="mt-3" onClick={() => setEditing(true)}>
-            {f.budget.type === 'monthly' ? 'Change budget' : 'Set budget'}
+      {editing ? (
+        <form
+          className="mt-3 flex flex-wrap items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!valid) return
+            put.mutate({ ...f, budget: { type: 'monthly', amount: n, currency } }, { onSuccess: () => setEditing(false) })
+          }}
+        >
+          <Field label="Budget per month" id="bc-amount">
+            <Input id="bc-amount" type="number" min={0} step="any" className="w-28" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" />
+          </Field>
+          <Input className="w-20 uppercase" aria-label="Currency" maxLength={3} value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase())} />
+          <Button type="submit" size="sm" disabled={!valid || put.isPending}>
+            {f.budget.type === 'monthly' ? 'Update budget' : 'Set budget'}
           </Button>
-        ))}
+          {f.budget.type === 'monthly' && (
+            <Button type="button" size="sm" variant="ghost" disabled={put.isPending} onClick={() => put.mutate({ ...f, budget: { type: 'none' } }, { onSuccess: () => setEditing(false) })}>
+              Remove cap
+            </Button>
+          )}
+          <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>
+            Cancel
+          </Button>
+          {!valid && amount !== '' && <p className="w-full text-xs text-danger">Enter a valid amount above zero and a three-letter currency.</p>}
+        </form>
+      ) : (
+        <Button size="sm" variant="outline" className="mt-3" onClick={() => setEditing(true)}>
+          {f.budget.type === 'monthly' ? 'Change budget' : 'Set budget'}
+        </Button>
+      )}
     </Card>
   )
 }
@@ -375,7 +376,7 @@ function Charter({ file: f }: { file: AgentFile }) {
 }
 
 /** 148 R3: theuth's model (`roster.theuth_model`, 194: and `roster.theuth_effort` as its chips) — the same picker, RPCs and queries as Settings › Models › Defaults; the roster refetches so the header's model updates. */
-function TheuthRuntime() {
+function TheuthModel() {
   const canQuery1 = useQuerySupport(["list_models"])
   const canQuery1_2 = useQuerySupport(["theuth_agent_model"])
   const canQuery1_3 = useQuerySupport(["theuth_agent_effort"])
@@ -388,7 +389,7 @@ function TheuthRuntime() {
   const setEffort = useAction((level: string | null) => api.set_theuth_agent_effort(level), { keys: [queryKeys.theuthAgentEffort, queryKeys.roster] })
   const current = models.data?.find((m) => m.id === model.data?.id)
   return (
-    <div className="flex flex-col gap-4 p-4 text-sm text-fg-secondary">
+    <div className="flex flex-col gap-4 text-sm text-fg-secondary">
       <Field id="theuth-model" label="Model" hint="Its desk and the work it starts for tasks; subagents below those use the subagent default.">
         <ModelCombobox
           id="theuth-model"
@@ -401,42 +402,69 @@ function TheuthRuntime() {
           onChange={(v) => setModel.mutate(v)}
         />
       </Field>
-      <p>
-        The built-in root runs with tools <code>destructive</code>, every MCP server and no budget; only its model and effort are configured here (or in Settings › Models › Defaults).
-      </p>
+      <p>Tools, MCP servers, budget, context mode and streams are configured below; the model and effort above (or in Settings › Models › Defaults).</p>
     </div>
   )
 }
 
+/** The one editable form of the Runtime & Access tab. The built-in root shows it too, minus what the engine refuses for it
+ * (model and effort have the picker above, isolated memory and identity are not editable) plus its budget; it saves the
+ * whole fetched file, and a refused `agent_put` (-32602, nothing written) reads inline with the draft kept. */
 function Runtime({ file: f }: { file: AgentFile }) {
   const { put } = useAgentActions()
+  const root = f.name === THEUTH
   const [d, setD] = useState<Draft & Pick<AgentFile, 'paused' | 'proposed_by'>>(f)
   const [memoryError, setMemoryError] = useState<string>()
+  const [refusal, setRefusal] = useState<string>()
   const dirty = JSON.stringify(d) !== JSON.stringify(f)
-  const invalid = streamsError(d.streams) !== null
-  if (f.name === THEUTH) return <TheuthRuntime />
+  const invalid = streamsError(d.streams) !== null || (root && budgetError(d) !== undefined)
+  const edit = <K extends keyof Draft>(k: K, v: Draft[K]) => {
+    setRefusal(undefined)
+    setD((x) => ({ ...x, [k]: v }))
+  }
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex flex-col gap-8 p-4">
+        {root && (
+          <section>
+            <TheuthModel />
+          </section>
+        )}
         <section>
           <h4 className="mb-3 text-sm font-semibold">Runtime</h4>
-          <RuntimeFields d={d} memoryError={memoryError} set={(k, v) => {
+          <RuntimeFields d={d} root={root} memoryError={memoryError} set={(k, v) => {
             if (k === 'isolated_memory') setMemoryError(undefined)
-            setD((x) => ({ ...x, [k]: v }))
+            edit(k, v)
           }} />
         </section>
+        {root && (
+          <section>
+            <h4 className="mb-3 text-sm font-semibold">Budget</h4>
+            <BudgetField d={d} set={edit} />
+          </section>
+        )}
         <section>
           <h4 className="mb-3 text-sm font-semibold">Access</h4>
-          <AccessFields d={d} set={(k, v) => setD((x) => ({ ...x, [k]: v }))} />
+          <AccessFields d={d} set={edit} />
         </section>
       </div>
-      <footer className="sticky bottom-0 flex shrink-0 items-center gap-2 border-t border-border-subtle bg-background px-4 py-2">
-        <span className="flex-1 text-[13px] text-fg-tertiary">{dirty && 'You have unsaved changes.'}</span>
-        <Button variant="ghost" size="sm" disabled={!dirty || put.isPending} onClick={() => { setD(f); setMemoryError(undefined) }}>
+      <footer className="sticky bottom-0 flex shrink-0 flex-wrap items-center gap-2 border-t border-border-subtle bg-background px-4 py-2">
+        {refusal && (
+          <p role="alert" className="w-full break-words text-[13px] text-danger">
+            {refusal}
+          </p>
+        )}
+        <span className="min-w-0 flex-1 text-[13px] text-fg-tertiary">{dirty && 'You have unsaved changes.'}</span>
+        <Button variant="ghost" size="sm" disabled={!dirty || put.isPending} onClick={() => { setD(f); setMemoryError(undefined); setRefusal(undefined) }}>
           Discard
         </Button>
         <Button size="sm" disabled={!dirty || invalid || put.isPending} onClick={() => put.mutate(d, {
           onError: (error) => {
+            const rejected = root ? rootRefusal(error) : undefined
+            if (rejected) {
+              setRefusal(rejected)
+              return
+            }
             const message = memoryRefusal(error)
             if (!message) return
             setMemoryError(message)
