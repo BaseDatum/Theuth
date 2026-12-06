@@ -1673,37 +1673,9 @@ mod tests {
 
     // ---- `# mcp:` (40 §4.7) ----
 
-    /// The secret the redactor knows. Same pair as the vision tests' vault: the
-    /// hook is process-global and the first install wins.
-    const SECRET: &str = "sk-live-deadbeef42";
-    const PLACEHOLDER: &str = "{{secret:TOKEN}}";
-
-    struct Vault;
-
-    impl tools::secrets::Secrets for Vault {
-        fn expand(&self, _: &mut Value) -> Result<usize, String> {
-            Ok(0)
-        }
-        fn redact<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
-            if text.contains(SECRET) {
-                std::borrow::Cow::Owned(text.replace(SECRET, PLACEHOLDER))
-            } else {
-                std::borrow::Cow::Borrowed(text)
-            }
-        }
-        fn redact_value(&self, v: &mut Value) {
-            match v {
-                Value::String(s) => {
-                    if let std::borrow::Cow::Owned(clean) = self.redact(s) {
-                        *s = clean;
-                    }
-                }
-                Value::Array(a) => a.iter_mut().for_each(|v| self.redact_value(v)),
-                Value::Object(o) => o.values_mut().for_each(|v| self.redact_value(v)),
-                _ => {}
-            }
-        }
-    }
+    /// Shared test secret/placeholder pair (see [`crate::install_test_vault`]).
+    const SECRET: &str = crate::TEST_SECRET;
+    const PLACEHOLDER: &str = crate::TEST_SECRET_PLACEHOLDER;
 
     #[derive(Clone, Copy)]
     enum Act {
@@ -1777,7 +1749,7 @@ mod tests {
 
     /// A runner over a fresh registry holding the fake `acme` tools.
     async fn mcp_runner(name: &str, pool: Arc<Pool>) -> (crate::TestDir, SensorRunner) {
-        tools::secrets::install(Arc::new(Vault));
+        crate::install_test_vault();
         let scratch = crate::test_dir(&format!("sensor-{name}"));
         let dir = scratch.path().to_path_buf();
         let reg = tools::registry::start(&runtime::Runtime::new(
