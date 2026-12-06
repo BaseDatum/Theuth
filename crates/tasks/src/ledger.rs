@@ -10107,4 +10107,168 @@ pub(crate) mod tests {
             vec!["frontend", "ops"]
         );
     }
+
+    /// Item B: assign + comment within the pending window coalesce into a single
+    /// delivery with reason `assigned` and the comment text carried in `comments`.
+    /// Works in both orders (`assigned` then `comment`, and `comment` then `assigned`).
+    #[tokio::test]
+    async fn assign_and_comment_coalesce_into_single_delivery_with_comments() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        r.tick(1_000);
+        r.ledger
+            .comment(&t.id, "start with module X", false, "user", None)
+            .await
+            .unwrap();
+
+        let first = r.ledger.dispatch().await.unwrap();
+        assert_eq!(first.len(), 1, "exactly one wake delivered");
+        assert_eq!(first[0].wake.reason, WakeReason::Assigned);
+        assert!(
+            first[0]
+                .comments
+                .iter()
+                .any(|c| c.text.contains("start with module X")),
+            "assigned delivery must carry the pending comment: {:?}",
+            first[0].comments
+        );
+        r.ledger.delivered(&first[0].wake, None).await.unwrap();
+        r.ledger.finish_wake(&first[0].wake).await.unwrap();
+
+        let second = r.ledger.dispatch().await.unwrap();
+        assert!(
+            second.is_empty(),
+            "no duplicate comment wake after coalesced assigned wake: {:?}",
+            second.iter().map(|d| d.wake.reason).collect::<Vec<_>>()
+        );
+
+        // Reverse order: comment on backlog task, then move to todo (`assigned`).
+        let mut input = planned("backlog then start", None, &[]);
+        input.state = TaskState::Backlog;
+        input.owner = Owner::Agent("ops".into());
+        let b = r
+            .ledger
+            .create(input, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+        r.tick(1_000);
+        r.ledger
+            .comment(&b.id, "context before start", false, "user", None)
+            .await
+            .unwrap();
+        r.tick(1_000);
+        r.ledger
+            .move_to(&b.id, TaskState::Todo, None, None, None, "user", None)
+            .await
+            .unwrap();
+
+        let rev = r.ledger.dispatch().await.unwrap();
+        assert_eq!(rev.len(), 1);
+        assert_eq!(rev[0].wake.reason, WakeReason::Assigned);
+        assert!(
+            rev[0]
+                .comments
+                .iter()
+                .any(|c| c.text.contains("context before start")),
+            "upgraded assigned wake must carry prior comment: {:?}",
+            rev[0].comments
+        );
+        r.ledger.delivered(&rev[0].wake, None).await.unwrap();
+        r.ledger.finish_wake(&rev[0].wake).await.unwrap();
+        assert!(
+            r.ledger.dispatch().await.unwrap().is_empty(),
+            "no leftover comment wake after upgrade"
+        );
+    }
+
+    /// Item B: wakes raised while an agent is paused coalesce the same way,
+    /// multiple comments coalesce into one delivery with all comment text,
+    /// and priority ordering (`assigned/reassigned/review/blockers_resolved/children_completed > answer > mention > comment`) wins.
+    #[tokio::test]
+    async fn paused_wakes_and_two_comments_coalesce_by_priority() {
+        let mut r = rig().await;
+        // 1. Paused agent: assign + two comments -> single `assigned` delivery with both comments.
+        r.router.paused.lock().unwrap().insert("ops".into());
+        let t = r.task("agent:ops").await;
+        r.tick(1_000);
+        r.ledger
+            .comment(&t.id, "paused detail one", false, "user", None)
+            .await
+            .unwrap();
+        r.tick(1_000);
+        r.ledger
+            .comment(&t.id, "paused detail two", false, "user", None)
+            .await
+            .unwrap();
+        assert!(r.ledger.dispatch().await.unwrap().is_empty());
+
+        r.router.paused.lock().unwrap().remove("ops");
+        let d = r.ledger.dispatch().await.unwrap();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].wake.reason, WakeReason::Assigned);
+        assert!(
+            d[0].comments.iter().any(|c| c.text == "paused detail one")
+                && d[0].comments.iter().any(|c| c.text == "paused detail two"),
+            "coalesced paused wake must carry both comments: {:?}",
+            d[0].comments
+        );
+        r.ledger.delivered(&d[0].wake, None).await.unwrap();
+        r.ledger.finish_wake(&d[0].wake).await.unwrap();
+        assert!(
+            r.ledger.dispatch().await.unwrap().is_empty(),
+            "no second wake after unpausing"
+        );
+
+        // 2. Two comments on an active task -> single `comment` delivery carrying both.
+        r.tick(1_000);
+        r.ledger
+            .comment(&t.id, "follow-up one", false, "user", None)
+            .await
+            .unwrap();
+        r.tick(1_000);
+        r.ledger
+            .comment(&t.id, "follow-up two", false, "user", None)
+            .await
+            .unwrap();
+        let c = r.ledger.dispatch().await.unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].wake.reason, WakeReason::Comment);
+        assert_eq!(
+            c[0].comments
+                .iter()
+                .map(|x| x.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["follow-up one", "follow-up two"]
+        );
+        r.ledger.delivered(&c[0].wake, None).await.unwrap();
+        r.ledger.finish_wake(&c[0].wake).await.unwrap();
+        assert!(r.ledger.dispatch().await.unwrap().is_empty());
+
+        // 3. Priority ladder: comment < mention < answer < reassigned.
+        let now = r.clock.load(Ordering::SeqCst);
+        r.ledger
+            .store
+            .raise("ops", Some(&t.id), WakeReason::Comment, now + 1)
+            .await
+            .unwrap();
+        r.ledger
+            .store
+            .raise("ops", Some(&t.id), WakeReason::Mention, now + 2)
+            .await
+            .unwrap();
+        r.ledger
+            .store
+            .raise("ops", Some(&t.id), WakeReason::Answer, now + 3)
+            .await
+            .unwrap();
+        let p = r.ledger.dispatch().await.unwrap();
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].wake.reason, WakeReason::Answer);
+        r.ledger.delivered(&p[0].wake, None).await.unwrap();
+        r.ledger.finish_wake(&p[0].wake).await.unwrap();
+        assert!(
+            r.ledger.dispatch().await.unwrap().is_empty(),
+            "lower-priority comment/mention wakes must not deliver separately"
+        );
+    }
 }

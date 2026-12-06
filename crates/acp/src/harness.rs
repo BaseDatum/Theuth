@@ -1848,6 +1848,84 @@ mod tests {
         );
     }
 
+    /// Item C: model option matching handles exact ids, `<provider>/model` against
+    /// bare offered ids (agy), bare ids against `<provider>/model` offered ids,
+    /// rejects ambiguous bare ids, and never panics on UTF-8 ids.
+    #[test]
+    fn resolve_model_matches_exact_prefixed_bare_ambiguous_and_utf8() {
+        let model_opts = |values: &[&str]| -> Vec<SessionConfigOption> {
+            let items: Vec<_> = values
+                .iter()
+                .map(|v| serde_json::json!({"value": v, "name": v}))
+                .collect();
+            serde_json::from_value(serde_json::json!([{
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": values[0],
+                "options": items
+            }]))
+            .unwrap()
+        };
+        let resolved_val = |opts: &[SessionConfigOption], want: &str| -> Result<String, String> {
+            resolve(opts, "model", want).map(|(_, v, _)| match v {
+                SessionConfigOptionValue::ValueId { value } => value.0.to_string(),
+                _ => panic!("expected ValueId"),
+            })
+        };
+
+        // 1. Exact match (both bare and prefixed)
+        let agy = model_opts(&["gemini-4-neon", "claude-opus-5-5"]);
+        assert_eq!(resolved_val(&agy, "gemini-4-neon").unwrap(), "gemini-4-neon");
+        let mixed = model_opts(&["google/gemini-4-neon", "gemini-4-neon"]);
+        assert_eq!(
+            resolved_val(&mixed, "google/gemini-4-neon").unwrap(),
+            "google/gemini-4-neon"
+        );
+
+        // 2. Prefixed request against bare offered (the agy friction)
+        assert_eq!(
+            resolved_val(&agy, "google/gemini-4-neon").unwrap(),
+            "gemini-4-neon"
+        );
+
+        // 3. Bare request against prefixed offered (symmetric)
+        let prefixed = model_opts(&["google/gemini-4-neon", "anthropic/claude-opus-5-5"]);
+        assert_eq!(
+            resolved_val(&prefixed, "gemini-4-neon").unwrap(),
+            "google/gemini-4-neon"
+        );
+
+        // 4. Ambiguous bare request -> refused (None)
+        let ambiguous = model_opts(&["google/gemini-4-neon", "vertex/gemini-4-neon"]);
+        assert!(
+            resolved_val(&ambiguous, "gemini-4-neon").is_err(),
+            "ambiguous bare model id must not match"
+        );
+        // Wrong provider prefix must not cross-match a different provider
+        assert!(
+            resolved_val(&prefixed, "vertex/gemini-4-neon").is_err(),
+            "wrong provider prefix must not match"
+        );
+
+        // 5. UTF-8 ids and malformed slash edge cases never panic
+        let utf8_bare = model_opts(&["モデル-α", "élan-β"]);
+        assert_eq!(
+            resolved_val(&utf8_bare, "日本語/モデル-α").unwrap(),
+            "モデル-α"
+        );
+        let utf8_prefixed = model_opts(&["プロバイダ/モデル-α", "🔥/élan-β"]);
+        assert_eq!(
+            resolved_val(&utf8_prefixed, "モデル-α").unwrap(),
+            "プロバイダ/モデル-α"
+        );
+        assert!(resolved_val(&utf8_prefixed, "日本語/モデル-α").is_err());
+        assert!(resolved_val(&utf8_bare, "/モデル-α").is_err());
+        assert!(resolved_val(&utf8_bare, "日本語/").is_err());
+        assert!(resolved_val(&utf8_bare, "").is_err());
+    }
+
     /// A recorded frame (crates/acp/fixtures, live smoke 2026-10-03).
     fn fixture(version: &str, name: &str) -> serde_json::Value {
         let path = format!(

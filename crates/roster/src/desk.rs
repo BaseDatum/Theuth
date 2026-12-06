@@ -1446,6 +1446,31 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
     }
 
     #[test]
+    fn assigned_wake_renders_comments_block_when_present() {
+        let task = task_in(tasks::TaskState::Todo);
+        let wake = tasks::Wake {
+            id: "w-a".into(),
+            agent: "ops".into(),
+            task: Some(task.id.clone()),
+            reason: tasks::WakeReason::Assigned,
+            key: tasks::Wake::key_of("ops", Some(&task.id), tasks::WakeReason::Assigned),
+            count: 2,
+            claimed_by: None,
+            created_ms: 0,
+        };
+        let comments = vec![tasks::WakeComment {
+            actor: "user".into(),
+            at_ms: 1_700_000_000_000,
+            text: "start with module X".into(),
+        }];
+        let rendered = wake_text_with_comments(&wake, Some(&task), None, &comments);
+        assert!(rendered.contains("Reason: assigned."), "{rendered}");
+        assert!(rendered.contains("</task>\n\n<comments>\n"), "{rendered}");
+        assert!(rendered.contains("start with module X"), "{rendered}");
+        assert!(rendered.ends_with("\n</comments>"), "{rendered}");
+    }
+
+    #[test]
     fn identity_leads_with_the_agent_and_has_the_disposition_rule() {
         let f = parse(
             "karol",

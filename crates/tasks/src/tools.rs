@@ -2846,6 +2846,154 @@ mod review_gate_tests {
         tasks_actor.kill();
         reg.kill();
     }
+
+    /// Item A: a desk's own `task_note` (both `progress: true` and `progress: false`,
+    /// even mentioning its own name) through the real `ToolRegistry` + `CallerOf`
+    /// actor derivation never wakes the owner desk.
+    #[tokio::test]
+    async fn task_note_from_owner_desk_never_wakes_owner() {
+        let _lock = crate::tests::GLOBAL_ACTOR_LOCK.lock().await;
+        struct UnregisterGuard;
+        impl Drop for UnregisterGuard {
+            fn drop(&mut self) {
+                let mut reg = kameo::registry::ACTOR_REGISTRY
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                reg.remove(crate::TASKS_ACTOR);
+                reg.remove(::tools::REGISTRY_ACTOR);
+                reg.remove(::tools::APPROVAL_ACTOR);
+                reg.remove(::tools::ASK_ACTOR);
+                reg.remove(::tools::JOBS_ACTOR);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = figment::Figment::new()
+            .merge(("tools.approvals", false))
+            .merge(("tools.login_path", false));
+        let rt = runtime::Runtime::new(cfg, dir.path().to_path_buf());
+        let mut r = rig().await;
+        let desk_session = runtime::SessionId::new();
+        let mut router = crate::ledger::tests::MemRouter::default();
+        router
+            .managers
+            .insert("backend-c".into(), "lead".into());
+        router
+            .sessions
+            .insert(desk_session.to_string(), "backend-c".into());
+        router
+            .desks
+            .lock()
+            .unwrap()
+            .insert("backend-c".into(), desk_session.to_string());
+        r.ledger.router = Some(Arc::new(router));
+
+        let task = r.task("agent:backend-c").await;
+        // Dispatch and clear the initial `assigned` wake, then check out from the desk session.
+        let initial = r.ledger.dispatch().await.unwrap();
+        assert_eq!(initial.len(), 1);
+        r.ledger
+            .delivered(&initial[0].wake, Some(&desk_session.to_string()))
+            .await
+            .unwrap();
+        r.ledger.finish_wake(&initial[0].wake).await.unwrap();
+        r.ledger
+            .checkout(&task.id, &desk_session.to_string(), "agent:backend-c")
+            .await
+            .unwrap();
+        assert!(r.ledger.wakes().await.unwrap().is_empty());
+
+        let store = r.ledger.store.clone();
+        let _guard = UnregisterGuard;
+        let tasks_actor = Tasks::spawn(Tasks {
+            ledger: r.ledger,
+            escalations: Default::default(),
+        });
+        tasks_actor.register(crate::TASKS_ACTOR).unwrap();
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        crate::tools::register(&reg).await;
+
+        // 1. Progress note from owner desk session -> no wake for owner.
+        let prog = reg
+            .ask(::tools::Invoke(::tools::ToolCall {
+                id: "n1".into(),
+                name: "task_note".into(),
+                args: serde_json::json!({
+                    "id": task.id,
+                    "text": "backend-c finished phase 1",
+                    "progress": true
+                }),
+                session: desk_session,
+                quiet: true,
+            }))
+            .await
+            .unwrap();
+        assert!(!prog.is_error, "progress task_note failed: {}", prog.content);
+        let wakes_after_progress = store.wakes().await.unwrap();
+        assert!(
+            wakes_after_progress.is_empty(),
+            "owner's progress note must never wake owner: {wakes_after_progress:?}"
+        );
+
+        // 2. Non-progress comment from owner desk session (even mentioning itself) -> no wake for owner.
+        let cmt = reg
+            .ask(::tools::Invoke(::tools::ToolCall {
+                id: "n2".into(),
+                name: "task_note".into(),
+                args: serde_json::json!({
+                    "id": task.id,
+                    "text": "backend-c status update without progress flag",
+                    "progress": false
+                }),
+                session: desk_session,
+                quiet: true,
+            }))
+            .await
+            .unwrap();
+        assert!(!cmt.is_error, "comment task_note failed: {}", cmt.content);
+        let wakes_after_comment = store.wakes().await.unwrap();
+        assert!(
+            wakes_after_comment.is_empty(),
+            "owner's non-progress comment must never wake owner: {wakes_after_comment:?}"
+        );
+
+        // Verify actor derivation produced exact `agent:backend-c` on both events.
+        let events = store.events(&task.id).await.unwrap();
+        let note_actors: Vec<(&str, &str)> = events
+            .iter()
+            .filter(|e| matches!(e.field.as_str(), "note" | "comment"))
+            .map(|e| (e.field.as_str(), e.actor.as_str()))
+            .collect();
+        assert_eq!(
+            note_actors,
+            vec![("note", "agent:backend-c"), ("comment", "agent:backend-c")]
+        );
+
+        // 3. `task_update` (continuing / disposition path) from owner desk -> no Comment wake.
+        let upd = reg
+            .ask(::tools::Invoke(::tools::ToolCall {
+                id: "u1".into(),
+                name: "task_update".into(),
+                args: serde_json::json!({
+                    "id": task.id,
+                    "title": "updated by desk",
+                    "disposition": { "type": "continuing", "by": "next turn" }
+                }),
+                session: desk_session,
+                quiet: true,
+            }))
+            .await
+            .unwrap();
+        assert!(!upd.is_error, "task_update failed: {}", upd.content);
+        let wakes_after_update = store.wakes().await.unwrap();
+        assert!(
+            wakes_after_update.is_empty(),
+            "owner's task_update must not raise a wake: {wakes_after_update:?}"
+        );
+
+        tasks_actor.kill();
+        reg.kill();
+    }
 }
 
 #[cfg(test)]
