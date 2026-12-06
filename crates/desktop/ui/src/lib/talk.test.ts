@@ -5,7 +5,7 @@ vi.mock('@/lib/speech', () => ({
   setTalk: () => undefined,
   stop: () => undefined,
   release: () => Promise.resolve(),
-  playedSeq: () => null,
+  playedPosition: () => null,
   unlock: () => 'ctx',
 }))
 vi.mock('@/lib/mic-tap', () => ({}))

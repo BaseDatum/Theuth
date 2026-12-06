@@ -308,7 +308,10 @@ export async function start(api: Api, session: string): Promise<void> {
     id = tid
     // `talk` was narrowed above and TS keeps that across awaits; read it fresh. `TalkStarted` may have beaten the reply.
     if (snapshot().phase === 'starting') set({ ...snapshot(), phase: 'on', id: tid })
-    if (t) await wireTap(t, (b64) => void api.talk_audio(tid, b64, speech.playedSeq()).catch(() => undefined), () => tap === t)
+    if (t) await wireTap(t, (b64) => {
+      const at = speech.playedPosition()
+      void api.talk_audio(tid, b64, at?.seq ?? null, at?.speech).catch(() => undefined)
+    }, () => tap === t)
   } catch (e) {
     endAudio()
     if (id !== null) void api.talk_stop(id).catch(() => undefined)
