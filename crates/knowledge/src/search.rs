@@ -1181,4 +1181,182 @@ mod tests {
         );
         assert!(c.text.contains("alpha"));
     }
+
+    /// Concurrent current-concept searches wait their turn on the single
+    /// matching permit instead of failing with "knowledge search is busy".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_current_searches_queue_instead_of_failing() {
+        let (_dir, k) = open().await;
+        let expected = [
+            ("facts/alpha", "alpha"),
+            ("facts/beta", "beta"),
+            ("facts/gamma", "gamma"),
+            ("facts/utf8", "café ✓ 日本"),
+        ];
+        for (id, q) in expected {
+            k.put(put(id, id, &format!("{q} concept runbook")), Source::Model)
+                .await
+                .unwrap();
+        }
+
+        // Warm the current index so all concurrent queries contend on the permit.
+        let warmed = current(&k, "alpha", None).await;
+        assert_eq!(warmed.state, PageState::Ready);
+
+        let held = k
+            .search
+            .current_permit
+            .clone()
+            .acquire_owned()
+            .await
+            .unwrap();
+        let releaser = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(held);
+        });
+
+        let (p0, p1, p2, p3) = tokio::join!(
+            k.search_concepts(expected[0].1, None),
+            k.search_concepts(expected[1].1, None),
+            k.search_concepts(expected[2].1, None),
+            k.search_concepts(expected[3].1, None),
+        );
+        releaser.await.unwrap();
+
+        for ((id, q), page) in expected.iter().zip([p0, p1, p2, p3]) {
+            assert_eq!(
+                page.state,
+                PageState::Ready,
+                "current query `{q}` failed instead of queueing (notices: {:?})",
+                page.notices
+            );
+            assert!(
+                page.notices.is_empty(),
+                "current query `{q}` had notices: {:?}",
+                page.notices
+            );
+            assert_eq!(page.hits.len(), 1, "current query `{q}` expected 1 hit");
+            assert_eq!(page.hits[0].meta.id, *id);
+        }
+    }
+
+    /// Concurrent history searches wait their turn on the single matching
+    /// permit instead of failing with "knowledge search is busy".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_history_searches_queue_instead_of_failing() {
+        let (_dir, k) = open().await;
+        let expected = [
+            ("facts/alpha", "alpha"),
+            ("facts/beta", "beta"),
+            ("facts/gamma", "gamma"),
+            ("facts/utf8", "café ✓ 日本"),
+        ];
+        for (id, q) in expected {
+            k.put(put(id, id, &format!("{q} history runbook")), Source::Model)
+                .await
+                .unwrap();
+        }
+
+        // Warm the history index so all concurrent queries contend on the permit.
+        let warmed = history(&k, "alpha", None).await;
+        assert_eq!(warmed.state, PageState::Ready);
+
+        let held = k
+            .search
+            .history_permit
+            .clone()
+            .acquire_owned()
+            .await
+            .unwrap();
+        let releaser = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(held);
+        });
+
+        let (p0, p1, p2, p3) = tokio::join!(
+            k.search_history(expected[0].1, None),
+            k.search_history(expected[1].1, None),
+            k.search_history(expected[2].1, None),
+            k.search_history(expected[3].1, None),
+        );
+        releaser.await.unwrap();
+
+        for ((id, q), page) in expected.iter().zip([p0, p1, p2, p3]) {
+            assert_eq!(
+                page.state,
+                PageState::Ready,
+                "history query `{q}` failed instead of queueing (notices: {:?})",
+                page.notices
+            );
+            assert!(
+                page.notices.is_empty(),
+                "history query `{q}` had notices: {:?}",
+                page.notices
+            );
+            assert_eq!(page.hits.len(), 1, "history query `{q}` expected 1 hit");
+            assert_eq!(page.hits[0].id, *id);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn knowledge_searches_time_out_when_permit_held_past_bound() {
+        let (_dir, k) = open().await;
+        k.put(
+            put("facts/alpha", "Alpha", "alpha concept runbook"),
+            Source::Model,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(current(&k, "alpha", None).await.state, PageState::Ready);
+        assert_eq!(history(&k, "alpha", None).await.state, PageState::Ready);
+
+        let held_current = k
+            .search
+            .current_permit
+            .clone()
+            .acquire_owned()
+            .await
+            .unwrap();
+        let page = k.search_concepts("alpha", None).await;
+        assert_eq!(page.state, PageState::Error, "{:?}", page.notices);
+        assert!(
+            page.notices.iter().any(|n| {
+                n.message.contains(
+                    "timed out waiting for another knowledge search to finish; retry shortly",
+                )
+            }),
+            "unexpected current timeout notices: {:?}",
+            page.notices
+        );
+        drop(held_current);
+        assert_eq!(
+            k.search_concepts("alpha", None).await.state,
+            PageState::Ready
+        );
+
+        let held_history = k
+            .search
+            .history_permit
+            .clone()
+            .acquire_owned()
+            .await
+            .unwrap();
+        let page = k.search_history("alpha", None).await;
+        assert_eq!(page.state, PageState::Error, "{:?}", page.notices);
+        assert!(
+            page.notices.iter().any(|n| {
+                n.message.contains(
+                    "timed out waiting for another knowledge search to finish; retry shortly",
+                )
+            }),
+            "unexpected history timeout notices: {:?}",
+            page.notices
+        );
+        drop(held_history);
+        assert_eq!(
+            k.search_history("alpha", None).await.state,
+            PageState::Ready
+        );
+    }
 }
