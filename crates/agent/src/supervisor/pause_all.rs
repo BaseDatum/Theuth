@@ -14,13 +14,15 @@
 //!   exactly one turn per chat with queued owner input, replays held wakes
 //!   (coalescing duplicates), and broadcasts [`AgentEvent::PauseAllChanged`].
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 use genai::chat::ChatMessage;
 use kameo::actor::ActorRef;
 use kameo::message::{Context, Message};
 use runtime::{InputId, PauseAll, SessionId};
+use serde::{Deserialize, Serialize};
 use tools::{JOBS_ACTOR, Jobs, PauseAllJobs};
 
 use super::{Agents, Held, LiveActor};
@@ -28,13 +30,51 @@ use crate::continuation::InputOrigin;
 use crate::loop_::{RecordPausedUser, StartPausedTurn};
 use crate::{AgentEvent, ChannelOrigin, Delivery, PauseAllGet, PauseAllSet};
 
+const PAUSE_ALL_QUEUED_FILE: &str = "pause_all_queued.json";
+
 /// One owner message recorded while `pause_all` is active.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct PauseAllOwnerInput {
     pub(super) id: Option<InputId>,
     pub(super) text: String,
     pub(super) files: Vec<PathBuf>,
     pub(super) channel: Option<ChannelOrigin>,
     pub(super) already_persisted: bool,
+}
+
+/// Load queued owner inputs persisted while `pause_all` was active.
+pub(super) fn load_queued(data_dir: &Path) -> HashMap<SessionId, Vec<PauseAllOwnerInput>> {
+    let path = data_dir.join(PAUSE_ALL_QUEUED_FILE);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return HashMap::new();
+    };
+    match serde_json::from_str::<HashMap<SessionId, Vec<PauseAllOwnerInput>>>(&raw) {
+        Ok(map) => map,
+        Err(e) => {
+            tracing::warn!(
+                path = %path.display(),
+                "pause_all: ignoring corrupt queued inputs file: {e}"
+            );
+            HashMap::new()
+        }
+    }
+}
+
+pub(super) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(value)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(json.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 impl Message<PauseAllGet> for Agents {
@@ -239,6 +279,7 @@ impl Agents {
 
         // 2. Start exactly ONE turn per chat with queued owner input.
         let queued = std::mem::take(&mut self.pause_all_queued);
+        self.persist_pause_all_queued();
         for (sid, entries) in queued {
             if entries.is_empty() {
                 continue;
@@ -395,6 +436,7 @@ impl Agents {
                 channel: channel.clone(),
                 already_persisted,
             });
+        self.persist_pause_all_queued();
         self.rt
             .publish(AgentEvent::InputQueued {
                 session: sid,
@@ -405,6 +447,21 @@ impl Agents {
             })
             .await;
         Ok(())
+    }
+
+    fn persist_pause_all_queued(&self) {
+        let path = self.rt.data_dir.join(PAUSE_ALL_QUEUED_FILE);
+        if self.pause_all_queued.is_empty() {
+            if let Err(e) = std::fs::remove_file(&path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(path = %path.display(), "pause_all: remove queued file: {e}");
+            }
+            return;
+        }
+        if let Err(e) = write_json_atomic(&path, &self.pause_all_queued) {
+            tracing::warn!(path = %path.display(), "pause_all: persist queued inputs: {e}");
+        }
     }
 
     /// Pending owner messages queued while `pause_all` is active (for `list_queued`).

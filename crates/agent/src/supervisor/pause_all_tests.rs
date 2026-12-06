@@ -1173,3 +1173,174 @@ fn pause_all_holds_route_parked_until_resume() {
         );
     });
 }
+
+/// B4: Owner input queued while paused — in both a native chat and a stub-ACP chat —
+/// survives a restart while paused (`list_queued` shows it) and runs exactly one turn
+/// each with the text intact after resume.
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn pause_all_queued_owner_input_survives_restart_native_and_acp() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let scratch = crate::test_dir("pause-queued-restart");
+        let dir = scratch.path().to_path_buf();
+        let acp_log = super::tests::install_py_fake_harness(&dir);
+
+        // Boot 1: create a native chat and a stub-ACP chat, pause, queue owner input in both, stop.
+        let (native_sid, acp_sid) = {
+            let rt1 = Runtime::new(figment::Figment::new(), dir.clone());
+            let mut a1 = bare_agents(rt1.clone(), Some("eng-1"), true).await;
+            attach_mock_gateway(&mut a1, &server);
+            let native_sid = SessionId::new();
+            a1.store
+                .create_session(native_sid, "mockgw/fake-model", None, None, None)
+                .await
+                .unwrap();
+            let agents1 = Agents::spawn(a1);
+            rt1.subscribe::<Agents, AgentEvent>(&agents1).await;
+
+            let acp_sid = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions {
+                        harness: Some("pyfake".into()),
+                        ..Default::default()
+                    },
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+
+            let st = agents1.ask(PauseAllSet { paused: true }).await.unwrap();
+            assert!(st.paused);
+
+            agents1
+                .ask(SendInput {
+                    session: Some(native_sid),
+                    text: "native queued across restart".into(),
+                    files: Vec::new(),
+                    delivery: Delivery::default(),
+                    id: None,
+                    channel: None,
+                })
+                .await
+                .unwrap();
+            agents1
+                .ask(SendInput {
+                    session: Some(acp_sid),
+                    text: "acp queued across restart".into(),
+                    files: Vec::new(),
+                    delivery: Delivery::default(),
+                    id: None,
+                    channel: None,
+                })
+                .await
+                .unwrap();
+
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert_eq!(server.received_requests().await.unwrap().len(), 0);
+            assert_eq!(count_acp_prompts(&acp_log), 0);
+
+            agents1.kill();
+            agents1.wait_for_shutdown().await;
+            (native_sid, acp_sid)
+        };
+
+        // Boot 2 on the same data_dir: still paused, queued inputs intact, then resume.
+        let rt2 = Runtime::new(figment::Figment::new(), dir.clone());
+        assert!(rt2.is_paused_all(), "Boot 2 must come back paused");
+        tools::registry::start(&rt2).await.unwrap();
+        let mut a2 = bare_agents(rt2.clone(), Some("eng-1"), true).await;
+        attach_mock_gateway(&mut a2, &server);
+        let store2 = a2.store.clone();
+        let mut rx = tap(&rt2).await;
+        let agents2 = Agents::spawn(a2);
+        rt2.subscribe::<Agents, AgentEvent>(&agents2).await;
+
+        let native_q = agents2
+            .ask(crate::ListQueued {
+                session: native_sid,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            native_q.len(),
+            1,
+            "native queued input must survive restart in list_queued"
+        );
+        assert_eq!(native_q[0].text, "native queued across restart");
+
+        let acp_q = agents2
+            .ask(crate::ListQueued { session: acp_sid })
+            .await
+            .unwrap();
+        assert_eq!(
+            acp_q.len(),
+            1,
+            "ACP queued input must survive restart in list_queued"
+        );
+        assert_eq!(acp_q[0].text, "acp queued across restart");
+
+        // Resume: both chats must run exactly one turn with their queued text intact.
+        let off = agents2.ask(PauseAllSet { paused: false }).await.unwrap();
+        assert_eq!(off, PauseAll::inactive());
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut native_started = 0usize;
+        let mut native_finished = 0usize;
+        let mut acp_finished = 0usize;
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnStarted { session, .. })) if session == native_sid => {
+                    native_started += 1;
+                }
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == native_sid => {
+                    native_finished += 1;
+                }
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == acp_sid => {
+                    acp_finished += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if native_finished >= 1 && acp_finished >= 1 => break,
+                Err(_) => {}
+            }
+        }
+        assert_eq!(native_started, 1, "expected 1 TurnStarted for native chat");
+        assert_eq!(native_finished, 1, "expected 1 TurnFinished for native chat");
+        assert_eq!(acp_finished, 1, "expected 1 TurnFinished for ACP chat");
+        assert_eq!(
+            count_acp_prompts(&acp_log),
+            1,
+            "expected exactly 1 ACP session/prompt after resume"
+        );
+        let acp_raw = std::fs::read_to_string(&acp_log).unwrap();
+        assert!(
+            acp_raw.contains("acp queued across restart"),
+            "ACP prompt must carry the queued text intact; log:\n{acp_raw}"
+        );
+
+        let msgs = store2.messages(native_sid).await.unwrap();
+        let user_texts: Vec<String> = msgs
+            .iter()
+            .filter(|(_, m)| m.role == genai::chat::ChatRole::User)
+            .map(|(_, m)| m.content.joined_texts().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            user_texts,
+            vec!["native queued across restart"],
+            "native user text must stay intact without duplication"
+        );
+        let assistant_count = msgs
+            .iter()
+            .filter(|(_, m)| m.role == genai::chat::ChatRole::Assistant)
+            .count();
+        assert_eq!(assistant_count, 1, "expected 1 assistant reply on native chat");
+    });
+}
