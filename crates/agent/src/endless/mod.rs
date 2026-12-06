@@ -717,8 +717,8 @@ impl std::str::FromStr for MemoryMode {
     }
 }
 
-/// `agent.memory_default.{chat,desk,meeting}` YAML section: optional overrides
-/// over the legacy `agent.endless.default_*` booleans.
+/// `agent.memory_default.{chat,desk,meeting,subagent}` YAML section: optional
+/// overrides over the legacy `agent.endless.default_*` booleans.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -730,13 +730,16 @@ pub struct MemoryDefaultConfig {
     pub desk: Option<MemoryMode>,
     /// Default context mode for new meetings.
     pub meeting: Option<MemoryMode>,
+    /// Default context mode for native subagents.
+    pub subagent: Option<MemoryMode>,
 }
 
 impl MemoryDefaultConfig {
     /// Resolve optional overrides against the legacy `agent.endless.default_*`
     /// booleans. Chats and meetings default to `Epochs` (or `Endless` when their
     /// legacy boolean is `true`); desks default to `Log` (or `Endless` when
-    /// `default_desk` is explicitly `true`, unless `memory_default.desk` is set).
+    /// `default_desk` is explicitly `true`, unless `memory_default.desk` is set);
+    /// native subagents report `None` when unset (effective default is `Epochs`).
     pub fn resolve(&self, e: &EndlessConfig) -> MemoryDefaults {
         let legacy = |b: bool| {
             if b {
@@ -753,6 +756,7 @@ impl MemoryDefaultConfig {
                 MemoryMode::Log
             }),
             meeting: self.meeting.unwrap_or_else(|| legacy(e.default_meeting)),
+            subagent: self.subagent,
         }
     }
 }
@@ -768,6 +772,12 @@ pub struct MemoryDefaults {
     pub desk: MemoryMode,
     /// Default context mode for new meetings.
     pub meeting: MemoryMode,
+    /// Default context mode for native subagents. Absent when unset (effective
+    /// default is `epochs`); omitting or passing `null` to `memory_defaults_set`
+    /// leaves the stored value unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub subagent: Option<MemoryMode>,
 }
 
 impl Default for MemoryDefaults {
