@@ -27,9 +27,9 @@ import { TaskList } from './TaskList'
 import { QueueBar, QueueList, useQueue, useQueueOpen } from './Queue'
 import { CardMenu } from './MoveHome'
 import { FilterRow, chipsRowOpen } from './FilterChips'
-import { FilterMenu, SearchBox } from './FilterMenu'
+import { type Choices, FilterMenu, SearchBox, ShowOnly, ownerChoices, projectChoices } from './FilterMenu'
 import { engines, homeEngine, isMuted, mutedTitle } from './home'
-import { STATES, age, canDrag, columns, listOrder, nodesOf, ownerLabel, parseBlocker, stateChip } from './helpers'
+import { age, canDrag, columns, listOrder, nodesOf, ownerLabel, parseBlocker, stateChip } from './helpers'
 import { useAgents, useBoardProjects, useLiveTasks, useMesh, useMoveTask, useTasks } from './queries'
 import { accentColor, type ChildStats, childStats, isAccent, waitingOnChildren } from './hierarchy'
 
@@ -135,10 +135,12 @@ export function Board() {
     search.project === ''
       ? ''
       : rawProject ?? (activeLens.id !== MAIN_ID ? '' : (projects[0] ?? ''))
+  // The engine narrows only by engine and project (single values). States and owners are lists, filtered below by
+  // `applyFilters` so one rule serves both views; the engine could take a state list, never an owner list.
   const tasks = useTasks(
     {
-      owner: search.agent ?? null,
-      state: search.state ? [search.state] : null,
+      owner: null,
+      state: null,
       engine: search.engine ?? null,
       project: project === '' ? null : project,
     },
@@ -152,6 +154,15 @@ export function Board() {
   }, [everyTask])
   const set = (patch: Partial<typeof search>) =>
     void navigate({ search: (s) => ({ ...s, ...patch }), replace: true })
+  // The project list filters only while the view spans projects; one project is a scope, not a list.
+  const shownSearch = useMemo(() => (project !== '' && search.projects ? { ...search, projects: undefined } : search), [search, project])
+  const choices: Choices = useMemo(
+    () => ({
+      owners: ownerChoices(agents.data?.map((a) => a.file.name) ?? [], tasks.data ?? []),
+      projects: project === '' ? projectChoices(projects, tasks.data ?? []) : null,
+    }),
+    [agents.data, tasks.data, projects, project],
+  )
   // 118: the device remembers the RAW url search (a never-picked project stays "first project", `{}` is "no filters");
   // the route's `beforeLoad` brings it back on the next bare entry to `/tasks`.
   // The view is kept even when this visit's URL has none (a link from an agent's page): only the toggle changes it.
@@ -163,14 +174,14 @@ export function Board() {
   const phone = useIsMobile()
   // 882: the phone's chips row is collapsible: open by default when a filter is on, closed when none; a tap on the chevron wins.
   const [chipsToggled, setChipsToggled] = useState<boolean | null>(null)
-  const chipsOpen = chipsRowOpen(search, chipsToggled)
+  const chipsOpen = chipsRowOpen(shownSearch, chipsToggled)
   const view = useMemo(() => resolveView(search, recallBoard(undefined, activeLens.id), phone), [search, activeLens.id, phone])
   // Both views show the same tasks (`applyFilters`): the engine's rows through the bar's filters and the 242 ones.
   // `total` is the count before the 242 filters (the "M" of "N of M tasks").
   // "Open blocker" is judged against every task (`everyTask`; the rows above may not hold the blocker), until it loads the rows.
   const byId = useMemo(() => new Map((everyTask ?? tasks.data ?? []).map((t) => [t.id, t])), [everyTask, tasks.data])
-  const visible = useMemo(() => tasks.data && applyFilters(tasks.data, search, byId), [tasks.data, search, byId])
-  const total = useMemo(() => (tasks.data ? applyBaseFilters(tasks.data, search).length : 0), [tasks.data, search])
+  const visible = useMemo(() => tasks.data && applyFilters(tasks.data, shownSearch, byId), [tasks.data, shownSearch, byId])
+  const total = useMemo(() => (tasks.data ? applyBaseFilters(tasks.data, shownSearch).length : 0), [tasks.data, shownSearch])
   // 118: coming back, show where the user was — the card they opened (scrolled into view, ringed for a moment) or,
   // without one on this board, the horizontal position they left. Once per mount, on the first render with columns.
   const [returned, setReturned] = useState<string | null>(null)
@@ -206,7 +217,7 @@ export function Board() {
           onValueChange={(v) => {
             const next = v === ALL ? '' : v.slice(2)
             if (next) rememberProject(activeLens.id, next)
-            set({ project: next })
+            set({ project: next, projects: undefined })
           }}
         >
           <SelectTrigger size="sm" className="w-44" aria-label="Project">
@@ -230,20 +241,7 @@ export function Board() {
             </Link>
           </Button>
         )}
-        <Select value={search.agent ?? ANY} onValueChange={(v) => set({ agent: v === ANY ? undefined : v })}>
-          <SelectTrigger size="sm" className="w-36" aria-label="Agent">
-            <SelectValue placeholder="Agent" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ANY}>Any owner</SelectItem>
-            <SelectItem value="user">you</SelectItem>
-            {agents.data?.map((a) => (
-              <SelectItem key={a.file.name} value={`agent:${a.file.name}`}>
-                {a.file.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {!phone && <ShowOnly search={shownSearch} choices={choices} onChange={set} inline={false} />}
         <Select value={search.machine ?? ANY} onValueChange={(v) => set({ machine: v === ANY ? undefined : v })}>
           <SelectTrigger size="sm" className="w-36" aria-label="Machine">
             <SelectValue placeholder="Machine" />
@@ -272,25 +270,12 @@ export function Board() {
             ))}
           </SelectContent>
         </Select>
-        <Select value={search.state ?? ANY} onValueChange={(v) => set({ state: v === ANY ? undefined : (v as TaskState) })}>
-          <SelectTrigger size="sm" className="w-32" aria-label="State">
-            <SelectValue placeholder="State" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ANY}>Any state</SelectItem>
-            {STATES.map((s) => (
-              <SelectItem key={s} value={s}>
-                {s}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
         <Label className="flex items-center gap-2 text-[13px] text-fg-secondary">
           <Switch checked={search.cancelled === true} onCheckedChange={(v) => set({ cancelled: v || undefined })} />
           Cancelled
         </Label>
         {!phone && <SearchBox value={search.q} onCommit={(q) => set({ q })} />}
-        <FilterMenu search={search} phone={phone} onChange={set} chipsOpen={chipsOpen} onChipsOpenChange={setChipsToggled} />
+        <FilterMenu search={shownSearch} phone={phone} choices={choices} onChange={set} chipsOpen={chipsOpen} onChipsOpenChange={setChipsToggled} />
         <ToggleGroup
           type="single"
           variant="outline"
@@ -318,7 +303,7 @@ export function Board() {
           <Plus /> New task
         </Button>
       </SectionRow>
-      <FilterRow search={search} shown={visible?.length ?? 0} total={total} onChange={set} phone={phone} toggled={chipsToggled} />
+      <FilterRow search={shownSearch} shown={visible?.length ?? 0} total={total} onChange={set} phone={phone} toggled={chipsToggled} />
       {/*
        * 115: the queue bar is pinned under the filters; below it one vertical scroller holds the queue's rows (when open)
        * and then the board, which is never shorter than the scroller (`min-h-full`): closed, nothing scrolls and the
@@ -350,7 +335,7 @@ export function Board() {
             )}
             {visible && view === 'board' && (
               <div className="flex h-full snap-x gap-3 p-3">
-                {columns(visible, search.cancelled === true).filter(({ state }) => !search.hide?.includes(state)).map(({ state, tasks: col }) => {
+                {columns(visible, search.cancelled === true).filter(({ state }) => !search.states || search.states.includes(state)).map(({ state, tasks: col }) => {
                   const droppable = drag !== null && canDrag(drag.task.state, state)
                   return (
                     <section

@@ -10,14 +10,18 @@ import { onMachine } from './home'
 export type BoardView = 'board' | 'list'
 export type BoardSearch = {
   project?: string
-  agent?: string
   engine?: string
   machine?: string
-  state?: TaskState
   cancelled?: boolean
   view?: BoardView
-  /** 242 filters, all dropped when empty: states to hide, hide tasks with open blockers, title text, priorities to keep, what the queue counts. */
-  hide?: TaskState[]
+  /**
+   * Filters that SELECT WHAT TO SHOW, all dropped when empty (= everything): the states to show, the owners to show
+   * ('user' / 'agent:<name>', as `ownerText` writes them), the projects to show (only while the view spans projects).
+   */
+  states?: TaskState[]
+  owners?: string[]
+  projects?: string[]
+  /** 242 filters, all dropped when empty: hide tasks with open blockers, title text, priorities to keep, what the queue counts. */
   unblocked?: true
   q?: string
   prio?: Priority[]
@@ -36,17 +40,39 @@ const text = (v: unknown): string | undefined => {
   return t === '' ? undefined : t
 }
 
-/** The one set of rules behind the route's `validateSearch` and `recallBoard`: known keys, no empty agent/node, a real state. */
+/** Non-empty strings of `v` (an array) followed by `extra`, once each, in order; undefined when none, so the key is dropped. */
+const names = (v: unknown, extra: unknown): string[] | undefined => {
+  const all = [...(Array.isArray(v) ? v : []), ...(typeof extra === 'string' ? [extra] : [])].filter((x): x is string => typeof x === 'string' && x !== '')
+  return all.length > 0 ? [...new Set(all)] : undefined
+}
+
+/**
+ * The states to show. `states` and the old single `state=` merge; the old `hide=` reads as every state but those
+ * (intersected with the list when both are present). A `hide` of every state drops the filter (nothing impossible
+ * to show), and so does an empty result.
+ */
+function shownStates(s: Record<string, unknown>): TaskState[] | undefined {
+  const shown = known([...(Array.isArray(s.states) ? s.states : []), ...(typeof s.state === 'string' ? [s.state] : [])], STATES)
+  const hidden = known(s.hide, STATES)
+  const rest = hidden && hidden.length < STATES.length ? STATES.filter((x) => !hidden.includes(x)) : undefined
+  const result = shown && rest ? shown.filter((x) => rest.includes(x)) : (shown ?? rest)
+  return result && result.length > 0 ? result : undefined
+}
+
+/**
+ * The one set of rules behind the route's `validateSearch` and `recallBoard`: known keys, no empty node/owner/project,
+ * real states. The old `state`, `agent` and `hide` are read (as one-element lists / the complement) and never written back.
+ */
 export function parseBoardSearch(s: Record<string, unknown>): BoardSearch {
   return {
     ...(typeof s.project === 'string' && { project: s.project }),
-    ...(typeof s.agent === 'string' && s.agent !== '' && { agent: s.agent }),
     ...(typeof s.engine === 'string' && s.engine !== '' && { engine: s.engine }),
     ...(typeof s.machine === 'string' && s.machine !== '' && { machine: s.machine }),
-    ...(typeof s.state === 'string' && (STATES as readonly string[]).includes(s.state) && { state: s.state as TaskState }),
     ...(s.cancelled === true && { cancelled: true }),
     ...((s.view === 'board' || s.view === 'list') && { view: s.view }),
-    ...(known(s.hide, STATES) && { hide: known(s.hide, STATES) }),
+    ...(shownStates(s) && { states: shownStates(s) }),
+    ...(names(s.owners, s.agent) && { owners: names(s.owners, s.agent) }),
+    ...(names(s.projects, undefined) && { projects: names(s.projects, undefined) }),
     ...(s.unblocked === true && { unblocked: true as const }),
     ...(text(s.q) && { q: text(s.q) }),
     ...(known(s.prio, PRIORITIES) && { prio: known(s.prio, PRIORITIES) }),
@@ -55,40 +81,39 @@ export function parseBoardSearch(s: Record<string, unknown>): BoardSearch {
 }
 
 /** The filter fields a preset owns; `q` is the search box, not a preset. */
-type FilterFields = Pick<BoardSearch, 'hide' | 'unblocked' | 'prio' | 'needsYou'>
+type FilterFields = Pick<BoardSearch, 'states' | 'unblocked' | 'prio' | 'needsYou'>
 export type PresetId = 'active' | 'not-blocked' | 'needs-you'
 export const PRESETS: readonly { id: PresetId; label: string; fields: FilterFields }[] = [
   // todo, doing, review: everything that is neither parked, finished nor stuck.
-  { id: 'active', label: 'Active', fields: { hide: ['backlog', 'blocked', 'done', 'cancelled'] } },
-  { id: 'not-blocked', label: 'Not blocked', fields: { hide: ['blocked'], unblocked: true } },
-  // The queue's own predicate (`needsYou`, helpers.ts) cannot be said as hide/prio, so it has its flag.
+  { id: 'active', label: 'Active', fields: { states: ['todo', 'doing', 'review'] } },
+  { id: 'not-blocked', label: 'Not blocked', fields: { states: ['backlog', 'todo', 'doing', 'review', 'done', 'cancelled'], unblocked: true } },
+  // The queue's own predicate (`needsYou`, helpers.ts) cannot be said as states/prio, so it has its flag.
   { id: 'needs-you', label: 'Needs you', fields: { needsYou: true } },
 ]
 
-const key = (f: FilterFields) => JSON.stringify([[...(f.hide ?? [])].sort(), !!f.unblocked, [...(f.prio ?? [])].sort(), !!f.needsYou])
+const key = (f: FilterFields) => JSON.stringify([[...(f.states ?? [])].sort(), !!f.unblocked, [...(f.prio ?? [])].sort(), !!f.needsYou])
 const sameFields = (a: FilterFields, b: FilterFields): boolean => key(a) === key(b)
 
 /** `search` with the preset's filter fields in place of its own (the other filters, `q` included, stay). */
 export function applyPreset(search: BoardSearch, id: PresetId): BoardSearch {
-  const { hide: _h, unblocked: _u, prio: _p, needsYou: _n, ...rest } = search
+  const { states: _s, unblocked: _u, prio: _p, needsYou: _n, ...rest } = search
   return { ...rest, ...PRESETS.find((p) => p.id === id)?.fields }
 }
 
 /** The preset whose fields the search carries exactly (and no other filter field), else null. */
 export const activePreset = (search: BoardSearch): PresetId | null => PRESETS.find((p) => sameFields(p.fields, search))?.id ?? null
 
-/** How many chips the 242 filters make: one per hidden state, one each for unblocked, text, priorities, needs-you. */
-export const filterCount = (s: BoardSearch): number => (s.hide?.length ?? 0) + (s.unblocked ? 1 : 0) + (s.q ? 1 : 0) + (s.prio ? 1 : 0) + (s.needsYou ? 1 : 0)
+/** How many chips the filters make: one each for the states, owners and projects lists, unblocked, text, priorities, needs-you. */
+export const filterCount = (s: BoardSearch): number => (s.states ? 1 : 0) + (s.owners ? 1 : 0) + (s.projects ? 1 : 0) + (s.unblocked ? 1 : 0) + (s.q ? 1 : 0) + (s.prio ? 1 : 0) + (s.needsYou ? 1 : 0)
 
 /**
- * The tasks the bar's existing filters let through (state, agent, machine, the Cancelled switch): the "M" of "N of M".
- * The engine already narrowed state/agent/engine/project; they are re-applied so one array is the truth for both views.
+ * The tasks the bar's scope lets through (machine, the Cancelled switch): the "M" of "N of M". The engine already
+ * narrowed engine/project; the machine and the switch are applied here so one array is the truth for both views.
+ * The Cancelled switch comes first: `states` holding 'cancelled' does not show cancelled tasks while it is off.
  */
 export const applyBaseFilters = (tasks: readonly Task[], s: BoardSearch): Task[] =>
   tasks.filter(
     (t) =>
-      (s.state === undefined || t.state === s.state) &&
-      (s.agent === undefined || ownerText(t.owner) === s.agent) &&
       onMachine(t, s.machine) &&
       (s.cancelled === true || t.state !== 'cancelled'),
   )
@@ -116,12 +141,14 @@ export function hasOpenBlocker(t: Task, byId: ReadonlyMap<string, Task>): boolea
   })
 }
 
-/** The 242 filters on top of `applyBaseFilters`. A hidden state AND `state=` that state simply yield nothing. `byId`: every task, for `hasOpenBlocker`. */
+/** The filters on top of `applyBaseFilters`: the states, owners and projects to show, then the 242 ones. `byId`: every task, for `hasOpenBlocker`. */
 export function applyFilters(tasks: readonly Task[], s: BoardSearch, byId: ReadonlyMap<string, Task>): Task[] {
   const q = s.q?.trim().toLowerCase()
   return applyBaseFilters(tasks, s).filter(
     (t) =>
-      !s.hide?.includes(t.state) &&
+      (!s.states || s.states.includes(t.state)) &&
+      (!s.owners || s.owners.includes(ownerText(t.owner))) &&
+      (!s.projects || s.projects.includes(t.project ?? '')) &&
       !(s.unblocked && hasOpenBlocker(t, byId)) &&
       (!q || t.title.toLowerCase().includes(q)) &&
       (!s.prio || s.prio.includes(t.priority)) &&

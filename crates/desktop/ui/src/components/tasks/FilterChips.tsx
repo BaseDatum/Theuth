@@ -2,8 +2,16 @@ import { X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { type BoardSearch, PRESETS, type PresetId, activePreset, applyPreset, filterCount } from './boardMemory'
 
-/** What clearing every 242 filter writes to the URL (`undefined` drops the key). */
-export const CLEARED: Pick<BoardSearch, 'hide' | 'unblocked' | 'q' | 'prio' | 'needsYou'> = { hide: undefined, unblocked: undefined, q: undefined, prio: undefined, needsYou: undefined }
+/** What clearing every filter writes to the URL (`undefined` drops the key). */
+export const CLEARED: Pick<BoardSearch, 'states' | 'owners' | 'projects' | 'unblocked' | 'q' | 'prio' | 'needsYou'> = {
+  states: undefined,
+  owners: undefined,
+  projects: undefined,
+  unblocked: undefined,
+  q: undefined,
+  prio: undefined,
+  needsYou: undefined,
+}
 
 /** One removable filter: its text and the patch that clears just it. */
 export type Chip = { key: string; label: string; clear: Partial<BoardSearch> }
@@ -11,13 +19,15 @@ export type Chip = { key: string; label: string; clear: Partial<BoardSearch> }
 /** `high+` when exactly urgent and high, else the list. */
 const prioLabel = (p: readonly string[]): string => (p.length === 2 && p[0] === 'urgent' && p[1] === 'high' ? 'priority high+' : `priority ${p.join(', ')}`)
 
+/** The owner as the owners list shows it: the user is "you", an agent is `agent:<name>`. */
+export const ownerName = (o: string): string => (o === 'user' ? 'you' : o)
+
 /** The active filters as chips, in the order the filter bar lists them. Pure, so the wording is tested. */
 export function chipsOf(s: BoardSearch): Chip[] {
   return [
-    ...(s.hide ?? []).map((st): Chip => {
-      const rest = (s.hide ?? []).filter((x) => x !== st)
-      return { key: `hide:${st}`, label: `hide ${st}`, clear: { hide: rest.length > 0 ? rest : undefined } }
-    }),
+    ...(s.states ? [{ key: 'states', label: `state: ${s.states.join(', ')}`, clear: { states: undefined } }] : []),
+    ...(s.owners ? [{ key: 'owners', label: `owner: ${s.owners.map(ownerName).join(', ')}`, clear: { owners: undefined } }] : []),
+    ...(s.projects ? [{ key: 'projects', label: `project: ${s.projects.join(', ')}`, clear: { projects: undefined } }] : []),
     ...(s.unblocked ? [{ key: 'unblocked', label: 'no open blockers', clear: { unblocked: undefined } }] : []),
     ...(s.needsYou ? [{ key: 'needsYou', label: 'needs you', clear: { needsYou: undefined } }] : []),
     ...(s.prio ? [{ key: 'prio', label: prioLabel(s.prio), clear: { prio: undefined } }] : []),
@@ -31,9 +41,9 @@ const chip =
 const phoneChip = 'h-11 shrink-0 whitespace-nowrap px-3.5 text-[13px]'
 
 /**
- * The row under the filter bar: `Show: [Active] [Not blocked] [Needs you] · [hide blocked ✕] … Clear all · 11 of 24 tasks`.
+ * The row under the filter bar: `Show: [Active] [Not blocked] [Needs you] · [state: review, blocked ✕] … Clear all · 11 of 24 tasks`.
  * Presets are toggles (the one the search equals is pressed); every other chip is one button whose click removes just
- * that filter. `total` is the tasks before the 242 filters, `shown` after. `onChange` takes a URL-search patch.
+ * that filter. `total` is the tasks before the filters, `shown` after. `onChange` takes a URL-search patch.
  */
 export function FilterChips({
   search,
@@ -59,7 +69,7 @@ export function FilterChips({
   const chips = chipsOf(search)
   const pick = (id: PresetId) => {
     const next = id === preset ? { ...search, ...CLEARED, q: search.q } : applyPreset(search, id)
-    onChange({ hide: next.hide, unblocked: next.unblocked, prio: next.prio, needsYou: next.needsYou })
+    onChange({ states: next.states, unblocked: next.unblocked, prio: next.prio, needsYou: next.needsYou })
   }
   const n = filterCount(search)
   const c = phone ? phoneChip : ''

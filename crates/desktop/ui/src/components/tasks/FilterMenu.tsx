@@ -7,9 +7,10 @@ import { Label } from '@/components/ui/label'
 import { ResponsivePopover } from '@/components/ui/responsive-popover'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
-import type { TaskState } from '@/rpc/bindings/method.roster.output'
+import type { Task } from '@/rpc/bindings/method.roster.output'
 import { type BoardSearch, PRESETS, activePreset, applyPreset, filterCount } from './boardMemory'
-import { PRIORITIES, STATES } from './helpers'
+import { ownerName } from './FilterChips'
+import { PRIORITIES, STATES, ownerText } from './helpers'
 
 /** How long typing rests before the title search reaches the URL. */
 const DEBOUNCE_MS = 200
@@ -47,15 +48,137 @@ export function SearchBox({ value, onCommit, className }: { value: string | unde
   )
 }
 
-const toggled = <T extends string>(list: readonly T[] | undefined, all: readonly T[], x: T, on: boolean): T[] | undefined => {
-  const next = all.filter((y) => (y === x ? on : list?.includes(y)))
+const checkbox = 'size-4 shrink-0 rounded accent-[var(--primary)] outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+
+/** One option of a "show only" list: the URL value and the text the list and the trigger show. */
+export type Choice = { value: string; label: string }
+/** What the owner and project lists offer; `projects` is null when the view is one project (no project list then). */
+export type Choices = { owners: Choice[]; projects: Choice[] | null }
+
+export const STATE_CHOICES: Choice[] = STATES.map((s) => ({ value: s, label: s }))
+
+/**
+ * The owners to offer: you first, then the roster's agents, then any other owner a task in view has (an agent since
+ * removed from the roster, `system`), so no task's owner is out of reach.
+ */
+export function ownerChoices(agents: readonly string[], tasks: readonly Task[]): Choice[] {
+  const values = ['user', ...agents.map((a) => `agent:${a}`)]
+  const rest = [...new Set(tasks.map((t) => ownerText(t.owner)))].filter((o) => !values.includes(o)).sort()
+  return [...values, ...rest].map((value) => ({ value, label: ownerName(value) }))
+}
+
+/** The projects to offer: the board's list, then any other project a task in view has. */
+export function projectChoices(projects: readonly string[], tasks: readonly Task[]): Choice[] {
+  const rest = [...new Set(tasks.flatMap((t) => (t.project ? [t.project] : [])))].filter((p) => !projects.includes(p)).sort()
+  return [...projects, ...rest].map((value) => ({ value, label: value }))
+}
+
+/** `choices` plus any selected value they lack (a link or saved board naming one that is gone), so it can still be unticked. */
+const withSelected = (choices: readonly Choice[], selected: readonly string[] | undefined): Choice[] => [
+  ...choices,
+  ...(selected ?? []).filter((v) => !choices.some((c) => c.value === v)).map((v) => ({ value: v, label: ownerName(v) })),
+]
+
+/** The values of `all` that are ticked, in `all`'s order, with `value` set to `on`; undefined when none (= no filter). */
+const toggled = (selected: readonly string[] | undefined, all: readonly Choice[], value: string, on: boolean): string[] | undefined => {
+  const next = all.map((c) => c.value).filter((v) => (v === value ? on : selected?.includes(v)))
   return next.length > 0 ? next : undefined
 }
 
-const checkbox = 'size-4 shrink-0 rounded accent-[var(--primary)] outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+/**
+ * A "show only" list: a labelled group of checkboxes, nothing ticked = everything, and an All button that clears it.
+ * `onChange` gets the ticked values in the list's order, or undefined when none.
+ */
+export function MultiChoice({
+  legend,
+  choices,
+  selected,
+  onChange,
+  columns = 1,
+}: {
+  legend: string
+  choices: readonly Choice[]
+  selected: readonly string[] | undefined
+  onChange(next: string[] | undefined): void
+  columns?: 1 | 2
+}) {
+  const all = withSelected(choices, selected)
+  return (
+    <fieldset className="flex min-w-0 flex-col gap-1.5">
+      <legend className="mb-1 text-xs font-medium text-fg-secondary">{legend}</legend>
+      <div className={cn('grid max-h-52 gap-x-3 gap-y-1.5 overflow-y-auto', columns === 2 ? 'grid-cols-2' : 'grid-cols-1')}>
+        {all.map((c) => (
+          <Label key={c.value} className="flex min-w-0 items-center gap-2 font-normal">
+            <input
+              type="checkbox"
+              className={checkbox}
+              checked={selected?.includes(c.value) ?? false}
+              onChange={(e) => onChange(toggled(selected, all, c.value, e.target.checked))}
+            />
+            <span className="truncate">{c.label}</span>
+          </Label>
+        ))}
+      </div>
+      <div className="flex items-center gap-2">
+        <Button type="button" size="sm" variant={selected ? 'outline' : 'default'} aria-pressed={!selected} onClick={() => onChange(undefined)}>
+          All
+        </Button>
+        <span className="text-xs text-fg-tertiary">nothing ticked = all</span>
+      </div>
+    </fieldset>
+  )
+}
 
-/** The popover's body: presets, hidden states, open blockers, priorities. */
-export function FilterControls({ search, onChange }: { search: BoardSearch; onChange(patch: Partial<BoardSearch>): void }) {
+/** The trigger of a desktop "show only" popover: `State`, or `State: review, blocked`. */
+function MultiSelect({ name, legend, choices, selected, onChange, columns }: { name: string } & Parameters<typeof MultiChoice>[0]) {
+  const all = withSelected(choices, selected)
+  const picked = all.filter((c) => selected?.includes(c.value)).map((c) => c.label)
+  return (
+    <ResponsivePopover
+      title={legend}
+      side="bottom"
+      align="start"
+      popoverClassName="w-64"
+      trigger={
+        <Button variant="outline" size="sm" className={cn('max-w-56 text-[13px]', picked.length > 0 && 'border-primary text-primary')}>
+          <span className="truncate">{picked.length > 0 ? `${name}: ${picked.join(', ')}` : name}</span>
+          <ChevronDown aria-hidden />
+        </Button>
+      }
+    >
+      <div className="p-2">
+        <MultiChoice legend={legend} choices={choices} selected={selected} onChange={onChange} columns={columns} />
+      </div>
+    </ResponsivePopover>
+  )
+}
+
+/**
+ * The State, Owner and Project "show only" lists. `inline` (the phone's Filters sheet) lists them as groups of
+ * checkboxes among the sheet's other controls; otherwise each is a button opening its own popover in the bar. The
+ * project list is offered only when `choices.projects` is set (the view spans projects).
+ */
+export function ShowOnly({ search, choices, onChange, inline }: { search: BoardSearch; choices: Choices; onChange(patch: Partial<BoardSearch>): void; inline: boolean }) {
+  const lists = [
+    { name: 'State', legend: 'Show only these states', choices: STATE_CHOICES, selected: search.states as string[] | undefined, set: (v: string[] | undefined) => onChange({ states: v as BoardSearch['states'] }), columns: 2 as const },
+    { name: 'Owner', legend: 'Show only these owners', choices: choices.owners, selected: search.owners, set: (v: string[] | undefined) => onChange({ owners: v }), columns: 1 as const },
+    ...(choices.projects ? [{ name: 'Project', legend: 'Show only these projects', choices: choices.projects, selected: search.projects, set: (v: string[] | undefined) => onChange({ projects: v }), columns: 1 as const }] : []),
+  ]
+  return (
+    <>
+      {lists.map((l) =>
+        inline ? (
+          <MultiChoice key={l.name} legend={l.legend} choices={l.choices} selected={l.selected} onChange={l.set} columns={l.columns} />
+        ) : (
+          <MultiSelect key={l.name} name={l.name} legend={l.legend} choices={l.choices} selected={l.selected} onChange={l.set} columns={l.columns} />
+        ),
+      )}
+    </>
+  )
+}
+
+/** The popover's body: presets, (on a phone) the show-only lists, open blockers, priorities. */
+export function FilterControls({ search, onChange, choices }: { search: BoardSearch; onChange(patch: Partial<BoardSearch>): void; choices?: Choices }) {
   const preset = activePreset(search)
   return (
     <div className="flex flex-col gap-3 text-[13px]">
@@ -68,30 +191,15 @@ export function FilterControls({ search, onChange }: { search: BoardSearch; onCh
             variant={preset === p.id ? 'default' : 'outline'}
             aria-pressed={preset === p.id}
             onClick={() => {
-              const next = preset === p.id ? { hide: undefined, unblocked: undefined, prio: undefined, needsYou: undefined } : applyPreset(search, p.id)
-              onChange({ hide: next.hide, unblocked: next.unblocked, prio: next.prio, needsYou: next.needsYou })
+              const next = preset === p.id ? { states: undefined, unblocked: undefined, prio: undefined, needsYou: undefined } : applyPreset(search, p.id)
+              onChange({ states: next.states, unblocked: next.unblocked, prio: next.prio, needsYou: next.needsYou })
             }}
           >
             {p.label}
           </Button>
         ))}
       </section>
-      <fieldset className="flex flex-col gap-1.5">
-        <legend className="mb-1 text-xs font-medium text-fg-secondary">Hide states</legend>
-        <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
-          {STATES.map((s: TaskState) => (
-            <Label key={s} className="flex items-center gap-2 font-normal">
-              <input
-                type="checkbox"
-                className={checkbox}
-                checked={search.hide?.includes(s) ?? false}
-                onChange={(e) => onChange({ hide: toggled(search.hide, STATES, s, e.target.checked) })}
-              />
-              {s}
-            </Label>
-          ))}
-        </div>
-      </fieldset>
+      {choices && <ShowOnly search={search} choices={choices} onChange={onChange} inline />}
       <Label className="flex items-center gap-2 font-normal">
         <input type="checkbox" className={checkbox} checked={search.unblocked === true} onChange={(e) => onChange({ unblocked: e.target.checked || undefined })} />
         Hide tasks waiting on open blockers
@@ -130,9 +238,12 @@ export function FilterMenu({
   onChange,
   chipsOpen,
   onChipsOpenChange,
+  choices,
 }: {
   search: BoardSearch
   phone: boolean
+  /** What the show-only lists offer; on a phone they sit in the sheet, on desktop the bar holds them. */
+  choices?: Choices
   onChange(patch: Partial<BoardSearch>): void
   chipsOpen: boolean
   onChipsOpenChange(open: boolean): void
@@ -154,7 +265,7 @@ export function FilterMenu({
     >
       <div className="flex flex-col gap-3 p-2">
         {phone && <SearchBox value={search.q} onCommit={(q) => onChange({ q })} className="w-full" />}
-        <FilterControls search={search} onChange={onChange} />
+        <FilterControls search={search} onChange={onChange} choices={phone ? choices : undefined} />
       </div>
     </ResponsivePopover>
   )

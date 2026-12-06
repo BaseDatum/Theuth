@@ -536,7 +536,7 @@ function TasksTab({ name }: { name: string }) {
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center gap-2 px-4 py-2 text-[13px] text-fg-secondary">
         <span className="flex-1 tabular-nums">{tasks.data.length} tasks</span>
-        <Link to="/tasks" search={{ agent: `agent:${name}`, project: '' }} className="text-primary hover:underline">
+        <Link to="/tasks" search={{ owners: [`agent:${name}`], project: '' }} className="text-primary hover:underline">
           Open on the board
         </Link>
       </div>
