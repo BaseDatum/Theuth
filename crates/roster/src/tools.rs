@@ -10,7 +10,7 @@ use tools::{RegisterTool, Risk, Tool, ToolCx, ToolOutput, ToolRegistry};
 
 use crate::desk::Shared;
 use crate::types::{AgentFile, AgentName, AgentStatus, Budget};
-use crate::{GetAgent, ListAgents, PauseAgent, ProposeAgent, PutAgent};
+use crate::{CheckPauseAgent, GetAgent, ListAgents, PauseAgentAs, ProposeAgent, PutAgent};
 
 /// The roster's system-prompt paragraph (`RegisterPrompt { plugin: "roster" }`,
 /// 70 AGENTS-CHAT): hires are proposed in chat as cards; the user approves.
@@ -24,7 +24,8 @@ needed) and wait: the user's press arrives as their next message (`[app agent-dr
 or replace, `paused: true` for hire paused — and nothing for discard. Never tell the user to write or edit a \
 file. Desks (agent sessions) do not `agent_put()` new agents: they `agent_propose()`, which lands the agent paused \
 and files a `hire_agent` approval up their line; the user decides in the Agents view. On the owner's request, the \
-root `theuth` desk may edit existing agents directly with `agent_put()`; other desks may not call `agent_put()`.";
+root `theuth` desk may edit existing approved agents directly with `agent_put()` (not `theuth`'s own settings, not \
+budgets or over-cap un-pauses, and not pending hire proposals); other desks may not call `agent_put()`.";
 
 /// Register the roster tools on `reg`.
 pub async fn register(reg: &ActorRef<ToolRegistry>, shared: Arc<Shared>) {
@@ -47,31 +48,31 @@ pub struct AgentProposeArgs {
     pub reports_to: Option<String>,
     /// The charter (markdown): standing instructions, what it owns, what it never does.
     pub charter: String,
-    /// Model for every session it opens; default: the harness default.
+    /// Model for every session it opens; default: the harness default. On edit: omit to keep stored, pass `""` to clear to default.
     #[serde(default)]
     pub model: Option<String>,
-    /// Effort for every session it opens.
+    /// Effort for every session it opens. On edit: omit to keep stored, pass `""` to clear to default.
     #[serde(default)]
     pub effort: Option<String>,
-    /// `none` (default) or `<amount> <CUR>/month`.
+    /// `none` (default) or `<amount> <CUR>/month`. On edit: omit to keep stored, pass `""` or `"none"` to clear to default (owner only; desks cannot change budget).
     #[serde(default)]
     pub budget: Option<String>,
-    /// Risk ceiling for every session it opens: `read_only` | `mutating` | `destructive`.
+    /// Risk ceiling for every session it opens: `read_only` | `mutating` | `destructive`. On edit: omit to keep stored, pass `""` to clear to default.
     #[serde(default)]
     pub tools: Option<String>,
-    /// MCP servers (or `server.tool`) it may see; omit = every server, `[]` = none.
+    /// MCP servers (or `server.tool`) it may see; `[]` = none, `["*"]` = clear to default (every server). On create: omit = every server. On edit: omit to keep stored.
     #[serde(default)]
     pub mcp: Option<Vec<String>>,
-    /// One paragraph on when this agent is the right one to hand off to.
+    /// One paragraph on when this agent is the right one to hand off to. On edit: omit to keep stored, pass `""` to clear.
     #[serde(default)]
     pub capabilities: Option<String>,
-    /// Compactor model of its endless desk sessions (137G); default: the engine's chain.
+    /// Compactor model of its endless desk sessions (137G); default: the engine's chain. On edit: omit to keep stored, pass `""` to clear to default.
     #[serde(default)]
     pub memory_model: Option<String>,
-    /// The effort of `memory_model` (194); default: none (thinking off).
+    /// The effort of `memory_model` (194); default: none (thinking off). On edit: omit to keep stored, pass `""` to clear to default.
     #[serde(default)]
     pub memory_effort: Option<String>,
-    /// Separate local knowledge bundle.
+    /// Separate local knowledge bundle. On edit: omit to keep stored, pass `false` or `true` to set.
     #[serde(default)]
     pub isolated_memory: Option<bool>,
     /// Whether person-typed turns in this agent's desk publish "What's next?" reply suggestions.
@@ -79,9 +80,57 @@ pub struct AgentProposeArgs {
     pub suggestions: bool,
 }
 
+/// Normalize a clearable optional string arg:
+/// - `None` (omitted) keeps `prev`.
+/// - `Some(s)` where `s.trim().is_empty()` (`""`) clears to `None` (default).
+/// - `Some(s)` sets `Some(s.trim().to_owned())`.
+fn merge_clearable_str(arg: Option<String>, prev: Option<String>) -> Option<String> {
+    match arg {
+        None => prev,
+        Some(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        }
+    }
+}
+
+/// Normalize a clearable `mcp` list arg:
+/// - `None` (omitted) keeps `prev`.
+/// - `Some(["*"])` clears back to `None` (default: every MCP server).
+/// - `Some([])` sets `Some(vec![])` (no MCP servers).
+/// - `Some(list)` sets `Some(trimmed_non_empty)` (specific servers/tools); `"*"`
+///   combined with specific entries is rejected.
+fn merge_clearable_mcp(
+    arg: Option<Vec<String>>,
+    prev: Option<Vec<String>>,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(list) = arg else {
+        return Ok(prev);
+    };
+    let cleaned: Vec<String> = list
+        .into_iter()
+        .map(|m| m.trim().to_owned())
+        .filter(|m| !m.is_empty())
+        .collect();
+    if cleaned.len() == 1 && cleaned[0] == "*" {
+        return Ok(None);
+    }
+    if cleaned.iter().any(|m| m == "*") {
+        return Err(
+            "mcp: `[\"*\"]` clears the allowlist to every server and cannot be combined with specific entries"
+                .into(),
+        );
+    }
+    Ok(Some(cleaned))
+}
+
 /// The file `a` describes, active and unproposed (the caller sets `paused` /
-/// `proposed_by`). `Err`: a bad budget, or a `reports_to` that is neither
-/// `theuth` nor an agent on the roster.
+/// `proposed_by`). `Err`: a bad budget, bad `mcp`, or a `reports_to` that is
+/// neither `theuth` nor an agent on the roster.
 fn file_of(
     a: AgentProposeArgs,
     default_reports_to: &str,
@@ -92,6 +141,7 @@ fn file_of(
         Some(Err(e)) => return Err(e),
         None => Budget::None,
     };
+    let mcp = merge_clearable_mcp(a.mcp, None)?;
     let reports_to = a
         .reports_to
         .map(|r| r.trim().to_owned())
@@ -107,12 +157,12 @@ fn file_of(
         name: a.name,
         title: a.title.trim().to_owned(),
         reports_to,
-        model: a.model,
-        effort: a.effort,
-        tools: a.tools,
-        mcp: a.mcp,
+        model: merge_clearable_str(a.model, None),
+        effort: merge_clearable_str(a.effort, None),
+        tools: merge_clearable_str(a.tools, None),
+        mcp,
         budget,
-        capabilities: a.capabilities,
+        capabilities: merge_clearable_str(a.capabilities, None),
         paused: false,
         proposed_by: None,
         runs_in: Default::default(),
@@ -125,8 +175,8 @@ fn file_of(
         tail_low_share: None,
         tail_high_share: None,
         profile: None,
-        memory_model: a.memory_model,
-        memory_effort: a.memory_effort,
+        memory_model: merge_clearable_str(a.memory_model, None),
+        memory_effort: merge_clearable_str(a.memory_effort, None),
         streams: 1,
         suggestions: a.suggestions,
         body: a.charter,
@@ -135,9 +185,10 @@ fn file_of(
 
 /// Merge `a` onto an existing [`AgentFile`]: required args (`name`, `title`,
 /// `charter`) are always taken from `a`; every optional arg takes `Some(...)`
-/// from `a` and otherwise keeps `prev`'s stored value; every non-arg field
-/// keeps `prev`'s stored value (`paused` is handled by the caller's existing
-/// `PauseAgent` flow).
+/// from `a` (with `""` clearing string fields to `None`, `["*"]` clearing `mcp`
+/// to `None`, and `""` / `"none"` clearing `budget` to `Budget::None`) and
+/// otherwise keeps `prev`'s stored value; every non-arg field keeps `prev`'s
+/// stored value (`paused` is handled by the caller's existing pause flow).
 ///
 /// Both `AgentFile` and `AgentProposeArgs` are exhaustively destructured
 /// without `..` so adding any new field to either struct forces an explicit
@@ -192,6 +243,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         Some(Err(e)) => return Err(e),
         None => prev_budget,
     };
+    let mcp = merge_clearable_mcp(mcp, prev_mcp)?;
     let raw_reports_to = reports_to
         .map(|r| r.trim().to_owned())
         .filter(|r| !r.is_empty())
@@ -205,12 +257,12 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         name,
         title: title.trim().to_owned(),
         reports_to,
-        model: model.or(prev_model),
-        effort: effort.or(prev_effort),
-        tools: tools.or(prev_tools),
-        mcp: mcp.or(prev_mcp),
+        model: merge_clearable_str(model, prev_model),
+        effort: merge_clearable_str(effort, prev_effort),
+        tools: merge_clearable_str(tools, prev_tools),
+        mcp,
         budget,
-        capabilities: capabilities.or(prev_capabilities),
+        capabilities: merge_clearable_str(capabilities, prev_capabilities),
         paused: prev_paused,
         proposed_by: prev_proposed_by,
         runs_in,
@@ -223,8 +275,8 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         tail_low_share,
         tail_high_share,
         profile,
-        memory_model: memory_model.or(prev_memory_model),
-        memory_effort: memory_effort.or(prev_memory_effort),
+        memory_model: merge_clearable_str(memory_model, prev_memory_model),
+        memory_effort: merge_clearable_str(memory_effort, prev_memory_effort),
         streams,
         suggestions,
         body: charter,
@@ -308,11 +360,16 @@ impl Tool for AgentPutTool {
         "Hire (or replace) an agent the user approved, or edit an existing agent on the owner's request from the \
          root `theuth` desk: writes `agents/<name>.md` with the given fields and `paused: false | true`, active at \
          once (the press on an `agent_draft` card is the approval, so no `proposed_by`). From the owner's chat, call \
-         it after the user chose Hire / Hire paused / Replace on a draft card, or to update an existing agent. From \
-         the root `theuth` desk, it may edit existing agents directly with no approval, while new agent names are \
-         refused (use `agent_propose`). Other desks may not call it: they `agent_propose` and the user decides. \
-         When editing an existing agent, omitted optional fields keep their stored values. \
-         `reports_to` must be `theuth` or an existing agent on the roster and cannot form a cycle."
+         it after the user chose Hire / Hire paused / Replace on a draft card, or to update an existing agent \
+         (including `theuth`'s own settings). From the root `theuth` desk, it may edit existing approved agents \
+         directly with no approval, while new agent names are refused (use `agent_propose`); `theuth`'s own \
+         settings, budget changes, un-pausing an agent over its monthly budget cap, and pending hire proposals \
+         belong to the owner and are refused for desk callers. Other desks may not call it: they `agent_propose` \
+         and the user decides. When editing an existing agent, omitted optional fields keep their stored values; \
+         pass `\"\"` to clear `model`, `effort`, `tools`, `capabilities`, `memory_model`, or `memory_effort` to \
+         default, `[\"*\"]` to clear `mcp` to default (every server; `[]` = none), and `\"\"` or `\"none\"` to \
+         clear `budget` (owner only). `reports_to` must be `theuth` or an existing agent on the roster and cannot \
+         form a cycle."
             .into()
     }
 
@@ -329,11 +386,24 @@ impl Tool for AgentPutTool {
             )));
         }
         let name = a.agent.name.clone();
+        if caller.is_some() && name.is_default() {
+            return Ok(ToolOutput::err(
+                "theuth's own settings belong to the owner (the Agents view or the owner's chat)",
+            ));
+        }
         let old = roster.ask(GetAgent(name.to_string())).await.ok();
         let existed = old.is_some();
         if caller.as_deref() == Some(AgentName::DEFAULT) && !existed {
             return Ok(ToolOutput::err(format!(
                 "agent_put from theuth's desk can only edit existing agents; to hire new agent `{name}`, propose with agent_propose"
+            )));
+        }
+        if caller.is_some()
+            && let Some(prev) = &old
+            && prev.proposed_by.is_some()
+        {
+            return Ok(ToolOutput::err(format!(
+                "cannot edit pending proposal `{name}` from a desk: it awaits the owner's approval (Agents view)"
             )));
         }
         let target_paused = match &old {
@@ -350,22 +420,55 @@ impl Tool for AgentPutTool {
                 Err(e) => return Ok(ToolOutput::err(e)),
             },
         };
+        if caller.is_some()
+            && let Some(prev) = &old
+            && file.budget != prev.budget
+        {
+            return Ok(ToolOutput::err(format!(
+                "cannot change budget for `{name}` from a desk: budget belongs to the owner (the Agents view or the owner's chat)"
+            )));
+        }
         file.paused = target_paused;
+        let will_change_pause = matches!(
+            &old,
+            Some(prev)
+                if !name.is_default()
+                    && prev.proposed_by.is_none()
+                    && prev.paused != target_paused
+        );
+        let allow_budget_override = caller.is_none();
+        if will_change_pause {
+            match roster
+                .ask(CheckPauseAgent {
+                    name: name.to_string(),
+                    paused: target_paused,
+                    allow_budget_override,
+                })
+                .await
+            {
+                Ok(()) => {}
+                Err(kameo::error::SendError::HandlerError(e)) => {
+                    return Ok(ToolOutput::err(e));
+                }
+                Err(e) => return Ok(ToolOutput::err(e.to_string())),
+            }
+        }
         match roster.ask(PutAgent(file)).await {
             Ok(()) => {
                 let final_paused = match &old {
                     Some(prev) if prev.proposed_by.is_some() => prev.paused,
                     _ => target_paused,
                 };
-                if let Some(prev) = old
-                    && !name.is_default()
-                    && prev.proposed_by.is_none()
-                    && prev.paused != target_paused
-                {
+                if will_change_pause {
+                    let actor = caller
+                        .as_deref()
+                        .map_or_else(|| "user".to_owned(), |d| format!("agent:{d}"));
                     match roster
-                        .ask(PauseAgent {
+                        .ask(PauseAgentAs {
                             name: name.to_string(),
                             paused: target_paused,
+                            actor,
+                            allow_budget_override,
                         })
                         .await
                     {
@@ -639,6 +742,36 @@ mod tests {
             ops_manual.contains("`agent_propose()`")
                 && ops_manual.contains("You may not call `agent_put()`"),
             "{ops_manual}"
+        );
+    }
+
+    #[test]
+    fn agent_put_schema_documents_clear_values() {
+        let schema = serde_json::to_value(schemars::schema_for!(AgentPutArgs)).unwrap();
+        let props = schema["properties"].as_object().unwrap();
+        for field in [
+            "model",
+            "effort",
+            "tools",
+            "capabilities",
+            "memory_model",
+            "memory_effort",
+        ] {
+            let desc = props[field]["description"].as_str().unwrap_or_default();
+            assert!(
+                desc.contains("\"\""),
+                "schema description for {field} must state clear value `\"\"`: {desc}"
+            );
+        }
+        let mcp_desc = props["mcp"]["description"].as_str().unwrap_or_default();
+        assert!(
+            mcp_desc.contains("[\"*\"]") && mcp_desc.contains("[]"),
+            "schema description for mcp must state clear value `[\"*\"]` and `[]`: {mcp_desc}"
+        );
+        let budget_desc = props["budget"]["description"].as_str().unwrap_or_default();
+        assert!(
+            budget_desc.contains("\"\"") && budget_desc.contains("none"),
+            "schema description for budget must state clear values: {budget_desc}"
         );
     }
 }

@@ -64,7 +64,9 @@ pub fn manual(f: &AgentFile, max_rounds: u32) -> String {
         "A role missing from the roster is a proposal, not a hire: `agent_propose()` (it lands paused and files a \
 `hire_agent` approval up your line); the user decides. On the owner's request, you may edit existing agents directly \
 with `agent_put()` (for example `reports_to`, `title`, `charter`, `model`, `effort`, `tools`, `capabilities`, `mcp`, \
-`budget`, or `paused`); new hires still go through `agent_propose()`."
+`memory_model`, `memory_effort`, `isolated_memory`, or `paused` when not over a budget cap); new hires still go \
+through `agent_propose()`. `theuth`'s own settings, budgets (and lifting a monthly budget cap), and pending hire \
+proposals belong to the owner (the Agents view or the owner's chat)."
     } else {
         "A role missing from the roster is a proposal, not a hire: `agent_propose()` (it lands paused and files a \
 `hire_agent` approval up your line); the user decides. You may not call `agent_put()`: use `agent_propose()`."

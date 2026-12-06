@@ -808,3 +808,564 @@ fn owner_chat_agent_put_new_agent_defaults_reports_to_theuth() {
         assert_eq!(scout.streams, 1);
     });
 }
+
+#[test]
+fn theuth_desk_cannot_edit_theuth_own_settings_but_owner_chat_can() {
+    with_engine_lock(async {
+        let h = Harness::start("theuth-own-settings", &[]).await;
+        let owner_chat = runtime::SessionId::new();
+        let theuth_desk = runtime::SessionId::new();
+        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+        let theuth_stream = runtime::SessionId::new();
+        h.shared
+            .register_stream(theuth_stream, theuth_desk, "s1", AgentName::DEFAULT);
+        let theuth_subagent = runtime::SessionId::new();
+        h.shared.inherit(theuth_desk, theuth_subagent);
+
+        let tool = AgentPutTool(h.shared.clone());
+
+        // Owner's chat seeds roster.theuth with tools: read_only and budget: 25 USD/month.
+        let seed_args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "theuth",
+            "title": "theuth",
+            "charter": "",
+            "tools": "read_only",
+            "budget": "25 USD/month"
+        }))
+        .unwrap();
+        let seed = tool.call(seed_args, h.cx(owner_chat)).await.unwrap();
+        assert!(!seed.is_error, "owner seed failed: {}", seed.content);
+        let before = h
+            .actor
+            .ask(GetAgent(AgentName::DEFAULT.into()))
+            .await
+            .unwrap();
+        assert_eq!(before.tools.as_deref(), Some("read_only"));
+        assert_eq!(
+            before.budget,
+            Budget::Monthly {
+                amount: 25.0,
+                currency: "USD".into()
+            }
+        );
+        let config_before = std::fs::read_to_string(h.data.join("config.yaml")).unwrap();
+        assert!(config_before.contains("read_only"), "{config_before}");
+        assert!(config_before.contains("25 USD/month"), "{config_before}");
+
+        // From theuth desk (plus its stream and subagent), budget: "none" and tools: "destructive"
+        // on `theuth` must be refused before any write.
+        for (label, session, payload) in [
+            (
+                "desk budget none",
+                theuth_desk,
+                serde_json::json!({
+                    "name": "theuth",
+                    "title": "theuth",
+                    "charter": "",
+                    "budget": "none"
+                }),
+            ),
+            (
+                "desk tools destructive",
+                theuth_desk,
+                serde_json::json!({
+                    "name": "theuth",
+                    "title": "theuth",
+                    "charter": "",
+                    "tools": "destructive"
+                }),
+            ),
+            (
+                "stream budget none",
+                theuth_stream,
+                serde_json::json!({
+                    "name": "theuth",
+                    "title": "theuth",
+                    "charter": "",
+                    "budget": "none"
+                }),
+            ),
+            (
+                "subagent tools destructive",
+                theuth_subagent,
+                serde_json::json!({
+                    "name": "theuth",
+                    "title": "theuth",
+                    "charter": "",
+                    "tools": "destructive"
+                }),
+            ),
+        ] {
+            let args: AgentPutArgs = serde_json::from_value(payload).unwrap();
+            let out = tool.call(args, h.cx(session)).await.unwrap();
+            assert!(out.is_error, "{label} must be refused: {}", out.content);
+            assert!(
+                out.content
+                    .contains("theuth's own settings belong to the owner"),
+                "{label}: unexpected error: {}",
+                out.content
+            );
+        }
+
+        // roster.theuth and config.yaml are completely unchanged.
+        let after_refusals = h
+            .actor
+            .ask(GetAgent(AgentName::DEFAULT.into()))
+            .await
+            .unwrap();
+        assert_eq!(after_refusals, before);
+        assert_eq!(
+            std::fs::read_to_string(h.data.join("config.yaml")).unwrap(),
+            config_before
+        );
+
+        // From the owner's chat (no agent identity), the exact same edit still writes roster.theuth.
+        let owner_args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "theuth",
+            "title": "theuth",
+            "charter": "",
+            "budget": "none",
+            "tools": "destructive"
+        }))
+        .unwrap();
+        let owner_out = tool.call(owner_args, h.cx(owner_chat)).await.unwrap();
+        assert!(
+            !owner_out.is_error,
+            "owner edit failed: {}",
+            owner_out.content
+        );
+        let after_owner = h
+            .actor
+            .ask(GetAgent(AgentName::DEFAULT.into()))
+            .await
+            .unwrap();
+        assert_eq!(after_owner.budget, Budget::None);
+        assert_eq!(after_owner.tools.as_deref(), Some("destructive"));
+        let config_after = std::fs::read_to_string(h.data.join("config.yaml")).unwrap();
+        assert_ne!(config_after, config_before);
+    });
+}
+
+#[test]
+fn desk_cannot_change_budget_but_owner_chat_can_and_other_fields_stay_editable() {
+    with_engine_lock(async {
+        let h = Harness::start(
+            "desk-budget-owner-only",
+            &[
+                ("lead", "---\ntitle: Lead\n---\nLead.\n"),
+                ("ops", RICH_OPS_FILE),
+            ],
+        )
+        .await;
+        let owner_chat = runtime::SessionId::new();
+        let theuth_desk = runtime::SessionId::new();
+        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+        let tool = AgentPutTool(h.shared.clone());
+
+        let before = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        let disk_before = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+
+        // Changing or clearing budget from theuth desk is refused.
+        for bad_budget in ["100 USD/month", "none", ""] {
+            let args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+                "name": "ops",
+                "title": "Ops",
+                "charter": "You run production.",
+                "budget": bad_budget
+            }))
+            .unwrap();
+            let out = tool.call(args, h.cx(theuth_desk)).await.unwrap();
+            assert!(
+                out.is_error,
+                "desk budget change ({bad_budget:?}) must fail: {}",
+                out.content
+            );
+            assert!(
+                out.content.contains("budget belongs to the owner"),
+                "{}",
+                out.content
+            );
+        }
+        assert_eq!(h.actor.ask(GetAgent("ops".into())).await.unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap(),
+            disk_before
+        );
+
+        // Passing an equal budget from theuth desk is fine, and mcp, memory_model,
+        // memory_effort, and isolated_memory stay editable.
+        let ok_args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops",
+            "charter": "You run production.",
+            "budget": "40 USD/month",
+            "mcp": ["grafana"],
+            "memory_model": "openai/gpt-5-mini",
+            "memory_effort": "medium",
+            "isolated_memory": false
+        }))
+        .unwrap();
+        let ok = tool.call(ok_args, h.cx(theuth_desk)).await.unwrap();
+        assert!(!ok.is_error, "expected ok, got: {}", ok.content);
+        let after_desk = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(after_desk.budget, before.budget);
+        assert_eq!(after_desk.mcp, Some(vec!["grafana".into()]));
+        assert_eq!(
+            after_desk.memory_model.as_deref(),
+            Some("openai/gpt-5-mini")
+        );
+        assert_eq!(after_desk.memory_effort.as_deref(), Some("medium"));
+        assert!(!after_desk.isolated_memory);
+
+        // Owner's chat can still change and clear budget.
+        let raise_args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops",
+            "charter": "You run production.",
+            "budget": "100 USD/month"
+        }))
+        .unwrap();
+        let raised = tool.call(raise_args, h.cx(owner_chat)).await.unwrap();
+        assert!(!raised.is_error, "{}", raised.content);
+        assert_eq!(
+            h.actor.ask(GetAgent("ops".into())).await.unwrap().budget,
+            Budget::Monthly {
+                amount: 100.0,
+                currency: "USD".into()
+            }
+        );
+
+        let clear_args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops",
+            "charter": "You run production.",
+            "budget": ""
+        }))
+        .unwrap();
+        let cleared = tool.call(clear_args, h.cx(owner_chat)).await.unwrap();
+        assert!(!cleared.is_error, "{}", cleared.content);
+        assert_eq!(
+            h.actor.ask(GetAgent("ops".into())).await.unwrap().budget,
+            Budget::None
+        );
+    });
+}
+
+#[test]
+fn desk_cannot_unpause_agent_over_budget_cap_and_pause_logs_actor() {
+    with_engine_lock(async {
+        let h = Harness::start(
+            "desk-budget-unpause-cap",
+            &[
+                (
+                    "ops",
+                    "---\ntitle: Ops\nbudget: 10 USD/month\npaused: true\n---\nYou run production.\n",
+                ),
+                (
+                    "under",
+                    "---\ntitle: Under\nbudget: 10 USD/month\n---\nUnder cap.\n",
+                ),
+            ],
+        )
+        .await;
+        let owner_chat = runtime::SessionId::new();
+        let theuth_desk = runtime::SessionId::new();
+        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+        let tool = AgentPutTool(h.shared.clone());
+
+        let month = budget::month(now_ms());
+        h.store
+            .add_spent("ops", &month, "eng", 12.0, "USD", now_ms())
+            .await
+            .unwrap();
+        h.store
+            .add_spent("under", &month, "eng", 2.0, "USD", now_ms())
+            .await
+            .unwrap();
+
+        let disk_before = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+
+        // Desk un-pause on an over-cap paused agent is refused BEFORE PutAgent rewrites the file.
+        let unpause_args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops Should Not Write",
+            "charter": "You run production.",
+            "paused": false
+        }))
+        .unwrap();
+        let refused = tool.call(unpause_args, h.cx(theuth_desk)).await.unwrap();
+        assert!(refused.is_error, "over-cap desk un-pause must fail");
+        assert!(
+            refused.content.contains("over its budget cap")
+                && refused.content.contains("Agents view"),
+            "unexpected error: {}",
+            refused.content
+        );
+        let ops_after = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert!(ops_after.paused, "ops must stay paused");
+        assert_eq!(
+            ops_after.title, "Ops",
+            "file must not be rewritten when pause preflight fails"
+        );
+        assert_eq!(
+            std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap(),
+            disk_before
+        );
+        assert!(
+            !h.store.has_override("ops", &month).await.unwrap(),
+            "desk refusal must not record a budget override"
+        );
+
+        #[derive(kameo::Actor)]
+        struct ActivitySink(tokio::sync::mpsc::UnboundedSender<tasks::activity::Record>);
+        impl Message<tasks::activity::Record> for ActivitySink {
+            type Reply = ();
+            async fn handle(
+                &mut self,
+                msg: tasks::activity::Record,
+                _: &mut Context<Self, Self::Reply>,
+            ) {
+                let _ = self.0.send(msg);
+            }
+        }
+        let (activity_tx, mut activity_rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = ActivitySink::spawn(ActivitySink(activity_tx));
+        h.rt.subscribe::<ActivitySink, tasks::activity::Record>(&sink)
+            .await;
+
+        // Owner's chat can still un-pause over-cap agent, writing the monthly override and logging "user".
+        let owner_unpause: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops",
+            "charter": "You run production.",
+            "paused": false
+        }))
+        .unwrap();
+        let owner_ok = tool.call(owner_unpause, h.cx(owner_chat)).await.unwrap();
+        assert!(!owner_ok.is_error, "{}", owner_ok.content);
+        assert!(!h.actor.ask(GetAgent("ops".into())).await.unwrap().paused);
+        assert!(h.store.has_override("ops", &month).await.unwrap());
+        let owner_rec = activity_rx.recv().await.unwrap();
+        assert_eq!(owner_rec.kind, tasks::activity::ActivityKind::AgentPaused);
+        assert_eq!(owner_rec.actor, "user");
+        assert_eq!(owner_rec.subject, "ops");
+
+        // Desk pause/un-pause of an under-cap agent succeeds and logs actor "agent:theuth".
+        let desk_pause: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "under",
+            "title": "Under",
+            "charter": "Under cap.",
+            "paused": true
+        }))
+        .unwrap();
+        let paused = tool.call(desk_pause, h.cx(theuth_desk)).await.unwrap();
+        assert!(!paused.is_error, "{}", paused.content);
+        let rec1 = activity_rx.recv().await.unwrap();
+        assert_eq!(rec1.actor, "agent:theuth");
+        assert_eq!(rec1.subject, "under");
+
+        let desk_resume: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "under",
+            "title": "Under",
+            "charter": "Under cap.",
+            "paused": false
+        }))
+        .unwrap();
+        let resumed = tool.call(desk_resume, h.cx(theuth_desk)).await.unwrap();
+        assert!(!resumed.is_error, "{}", resumed.content);
+        let rec2 = activity_rx.recv().await.unwrap();
+        assert_eq!(rec2.actor, "agent:theuth");
+        assert_eq!(rec2.subject, "under");
+        sink.kill();
+    });
+}
+
+#[test]
+fn desk_cannot_edit_pending_proposal_until_approved() {
+    with_engine_lock(async {
+        let h = Harness::start("desk-pending-proposal", &[]).await;
+        let theuth_desk = runtime::SessionId::new();
+        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+
+        let proposed = AgentProposeTool(h.shared.clone())
+            .call(
+                propose_args("scout", "Scout", Some("theuth"), "Investigate leads."),
+                h.cx(theuth_desk),
+            )
+            .await
+            .unwrap();
+        assert!(!proposed.is_error, "{}", proposed.content);
+        let disk_before = std::fs::read_to_string(h.data.join("agents/scout.md")).unwrap();
+
+        let tool = AgentPutTool(h.shared.clone());
+        let refused = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("scout", "Scout Edited", Some("theuth"), "Updated."),
+                    paused: None,
+                },
+                h.cx(theuth_desk),
+            )
+            .await
+            .unwrap();
+        assert!(refused.is_error, "desk edit of pending proposal must fail");
+        assert!(
+            refused.content.contains("awaits the owner's approval")
+                && refused.content.contains("Agents view"),
+            "unexpected error: {}",
+            refused.content
+        );
+        assert_eq!(
+            std::fs::read_to_string(h.data.join("agents/scout.md")).unwrap(),
+            disk_before
+        );
+
+        // Once the owner approves the proposal (clearing proposed_by), theuth desk can edit it.
+        h.actor
+            .ask(ApproveAgent {
+                name: "scout".into(),
+                actor: "user".into(),
+            })
+            .await
+            .unwrap();
+        let after_approve = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("scout", "Scout Edited", Some("theuth"), "Updated."),
+                    paused: None,
+                },
+                h.cx(theuth_desk),
+            )
+            .await
+            .unwrap();
+        assert!(!after_approve.is_error, "{}", after_approve.content);
+        assert_eq!(
+            h.actor.ask(GetAgent("scout".into())).await.unwrap().title,
+            "Scout Edited"
+        );
+    });
+}
+
+#[test]
+fn agent_put_clear_values_reset_fields_to_default_while_omitted_keeps() {
+    with_engine_lock(async {
+        let h = Harness::start(
+            "agent-put-clear-values",
+            &[
+                ("lead", "---\ntitle: Lead\n---\nLead.\n"),
+                ("ops", RICH_OPS_FILE),
+                ("ownerops", RICH_OPS_FILE),
+            ],
+        )
+        .await;
+        let owner_chat = runtime::SessionId::new();
+        let theuth_desk = runtime::SessionId::new();
+        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+        let tool = AgentPutTool(h.shared.clone());
+
+        let before = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+
+        // Clear model ("") and mcp (["*"]) from theuth desk; omitted fields keep stored values.
+        let clear_model_mcp: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops",
+            "charter": "You run production.",
+            "model": "",
+            "mcp": ["*"]
+        }))
+        .unwrap();
+        let out = tool.call(clear_model_mcp, h.cx(theuth_desk)).await.unwrap();
+        assert!(!out.is_error, "expected ok, got: {}", out.content);
+
+        let mut expected = before.clone();
+        expected.model = None;
+        expected.mcp = None;
+        let after = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(after, expected);
+        assert!(
+            desk::mcp_visible(&after, "any-server", "any-tool"),
+            "cleared mcp (None) grants every server"
+        );
+        let on_disk = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+        assert!(!on_disk.contains("\nmodel:"), "{on_disk}");
+        assert!(!on_disk.contains("\nmcp:"), "{on_disk}");
+        assert!(on_disk.contains("effort: high\n"), "{on_disk}");
+
+        // Setting mcp: [] sets "no MCP servers" (distinct from clearing with ["*"]).
+        let none_mcp: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops",
+            "charter": "You run production.",
+            "mcp": []
+        }))
+        .unwrap();
+        let out = tool.call(none_mcp, h.cx(theuth_desk)).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let after_none = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(after_none.mcp, Some(vec![]));
+        assert!(!desk::mcp_visible(&after_none, "grafana", "query"));
+
+        // Mixing "*" with a specific server is rejected.
+        let bad_mcp: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops",
+            "charter": "You run production.",
+            "mcp": ["*", "grafana"]
+        }))
+        .unwrap();
+        let err = tool.call(bad_mcp, h.cx(theuth_desk)).await.unwrap();
+        assert!(err.is_error, "mixing * with server name must fail");
+
+        // Clear all remaining string fields with "" and mcp back to default with ["*"].
+        let clear_rest: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops",
+            "charter": "You run production.",
+            "effort": "",
+            "tools": "",
+            "capabilities": "",
+            "memory_model": "",
+            "memory_effort": "",
+            "mcp": ["*"]
+        }))
+        .unwrap();
+        let out = tool.call(clear_rest, h.cx(theuth_desk)).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let cleared = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(cleared.model, None);
+        assert_eq!(cleared.effort, None);
+        assert_eq!(cleared.tools, None);
+        assert_eq!(cleared.capabilities, None);
+        assert_eq!(cleared.memory_model, None);
+        assert_eq!(cleared.memory_effort, None);
+        assert_eq!(cleared.mcp, None);
+        assert_eq!(cleared.budget, before.budget, "omitted budget kept");
+        assert_eq!(cleared.reports_to, "lead", "omitted reports_to kept");
+
+        // Owner's chat also gets the clear values (including budget).
+        let owner_before = h.actor.ask(GetAgent("ownerops".into())).await.unwrap();
+        let owner_clear: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ownerops",
+            "title": "Ops",
+            "charter": "You run production.",
+            "model": "",
+            "mcp": ["*"],
+            "budget": ""
+        }))
+        .unwrap();
+        let out = tool.call(owner_clear, h.cx(owner_chat)).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let owner_after = h.actor.ask(GetAgent("ownerops".into())).await.unwrap();
+        assert_eq!(owner_after.model, None);
+        assert_eq!(owner_after.mcp, None);
+        assert_eq!(owner_after.budget, Budget::None);
+        assert_eq!(
+            owner_after.effort, owner_before.effort,
+            "omitted effort kept for owner chat too"
+        );
+        assert_eq!(
+            owner_after.tools, owner_before.tools,
+            "omitted tools kept for owner chat too"
+        );
+    });
+}
