@@ -50,6 +50,8 @@ export type CreateTerminalOptions = {
   isMobile?: boolean
   /** When true, only creates & records the terminal without opening a pane (caller opens via pane or popout). */
   skipOpen?: boolean
+  /** Closing the terminal's tile ends its shell (Open in CLI's terminal; an ordinary New terminal outlives its tile). */
+  endsOnClose?: boolean
 }
 
 const errMessage = (e: unknown): string => {
@@ -126,7 +128,7 @@ export function openTerminalPane(
   opts?: { placement?: DropPlacement; isMobile?: boolean },
 ): string | null {
   return openCreatedInPane(
-    { kind: 'view', path: terminalPath(terminal), title: terminal.name },
+    { kind: 'view', path: terminalPath(terminal), title: terminal.name, ...(terminal.endsOnClose ? { endsOnClose: true as const } : {}) },
     navigate,
     {
       placement: opts?.placement,
@@ -159,6 +161,7 @@ export async function createUserTerminal(
     typeof optsOrMakeShellId === 'function' ? placementArg : (optsOrMakeShellId?.placement ?? placementArg)
   const isMobile = typeof optsOrMakeShellId === 'function' ? undefined : optsOrMakeShellId?.isMobile
   const skipOpen = typeof optsOrMakeShellId === 'function' ? false : Boolean(optsOrMakeShellId?.skipOpen)
+  const endsOnClose = typeof optsOrMakeShellId === 'function' ? false : Boolean(optsOrMakeShellId?.endsOnClose)
   const shell = makeShellId()
   const name = terminalName(node.name)
   let res: { engine: string; shell: string }
@@ -174,6 +177,7 @@ export async function createUserTerminal(
     shell: res?.shell || shell,
     name,
     node: node.name,
+    ...(endsOnClose ? { endsOnClose: true } : {}),
   }
   useUserTerminals.getState().add(terminal)
   if (!skipOpen) {

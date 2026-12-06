@@ -10,6 +10,8 @@ export type UserTerminal = {
   name: string
   /** Node display name. */
   node: string
+  /** Closing this terminal's tile ends its shell (set only by Open in CLI; an ordinary New terminal outlives its tile). */
+  endsOnClose?: boolean
 }
 
 /** Stable `<engine>:<shell>` identity for keys, deduping, and attach markers. */

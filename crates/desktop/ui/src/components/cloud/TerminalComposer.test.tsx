@@ -468,6 +468,33 @@ describe('NodeTerminal + TerminalComposer DOM integration', () => {
       ;(target as HTMLElement).click()
     })
 
+  it('the expanded composer is a flex-column sibling below the terminal (the terminal shrinks and refits), never an absolute overlay on its rows', async () => {
+    usePanes.setState({ ws: {} as never, leaves: ['tile:view::%2Fterminal%2Fxeus%2Fmain'], focused: null, selected: 'tile:view::%2Fterminal%2Fxeus%2Fmain' })
+    await mount(
+      h(
+        TileHost.Provider,
+        { value: 'tile:view::%2Fterminal%2Fxeus%2Fmain' },
+        h(InsideTileProvider, { children: h(NodeTerminal, { engine: 'xeus', shell: 'main', name: 'Xeus' }) }),
+      ),
+    )
+    const term = el.querySelector<HTMLElement>('[data-testid="terminal-view"]')!
+    const dock = el.querySelector<HTMLElement>('[data-terminal-composer]')!
+    expect(dock).not.toBeNull()
+    // Same column as the terminal, after it: it takes its own height there.
+    expect(dock.parentElement).toBe(term.parentElement)
+    expect(term.compareDocumentPosition(dock) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(dock.parentElement!.className).toMatch(/\bflex\b/)
+    expect(dock.parentElement!.className).toMatch(/\bflex-col\b/)
+    const own = dock.className.split(/\s+/)
+    expect(own).not.toContain('absolute')
+    expect(own).not.toContain('wb-dock')
+    expect(own).toContain('shrink-0')
+    // Nothing that would float the composer over the terminal sits between the two.
+    for (let n: HTMLElement | null = dock; n && n !== dock.parentElement; n = n.parentElement) {
+      expect(n.className.split(/\s+/)).not.toContain('absolute')
+    }
+  })
+
   it('renders on a terminal tile, keeps focus off the composer on mount, collapses/expands, and opens a new session beside the tile with shell cwd', async () => {
     const placeSpy = vi.fn()
     usePanes.setState({

@@ -6,6 +6,7 @@ import type { TileKind, TileRender } from '@/components/tiles/types'
 import { openAcrossLenses } from '@/lib/cross-space'
 import { usePanes } from '@/lib/panes'
 import { deckPopoutTarget, nodeTerminalPopoutTarget, openPopout } from '@/lib/popout'
+import { keepShellOnClose } from '@/lib/tile-shell'
 import { setTileProps } from '@/lib/tiles'
 import { normalizeViewPath, viewTitle } from '@/lib/view-title'
 import { routeTree } from '@/routeTree.gen'
@@ -94,7 +95,7 @@ function ViewTile({ tile, first, close }: TileRender) {
         const keepTitle = prev.title && prev.title !== prevDefault && prev.path === nextHref ? prev.title : undefined
         lastPathRef.current = nextHref
         if (prev.path !== nextHref) {
-          setTileProps(tile.id, keepTitle ? { path: nextHref, title: keepTitle } : { path: nextHref })
+          setTileProps(tile.id, { path: nextHref, ...(keepTitle ? { title: keepTitle } : {}), ...(prev.endsOnClose ? { endsOnClose: true } : {}) })
         }
       }
     })
@@ -119,7 +120,7 @@ function ViewTile({ tile, first, close }: TileRender) {
       const prev = propsRef.current
       const path = lastPathRef.current
       if (prev.title === trimmed && normalizeViewPath(prev.path || '/') === path) return
-      setTileProps(tile.id, { path, title: trimmed })
+      setTileProps(tile.id, { path, title: trimmed, ...(prev.endsOnClose ? { endsOnClose: true } : {}) })
     },
     [tile.id],
   )
@@ -134,10 +135,17 @@ function ViewTile({ tile, first, close }: TileRender) {
       onTitle={handleTileTitle}
       title={title}
       tab={title}
-      popOut={() => {
+      popOut={async () => {
         const deckTarget = deckPopoutTarget(currentPath, title !== 'Decks' ? title : undefined)
         const terminalTarget = nodeTerminalPopoutTarget(currentPath, title !== 'Terminal' ? title : undefined)
-        return openPopout(deckTarget ?? terminalTarget ?? { kind: 'page', path: currentPath })
+        // The tile closes once the window opened; the shell moves to the window instead of ending with the tile.
+        const handBack = !deckTarget && terminalTarget ? keepShellOnClose(terminalTarget.engine, terminalTarget.shell) : null
+        try {
+          return await openPopout(deckTarget ?? terminalTarget ?? { kind: 'page', path: currentPath })
+        } catch (e) {
+          handBack?.()
+          throw e
+        }
       }}
       className="bg-background"
     >

@@ -266,6 +266,7 @@ export function TerminalComposer({ engine, shell, title, popped, inTile }: Termi
           : null
       }
       marker="terminal"
+      inFlow
       autoFocus={false}
       targetEngine={engine}
     />
