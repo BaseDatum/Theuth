@@ -73,6 +73,16 @@ export const DEFS: Record<ShortcutId, Def> = {
   'cancel-all': { label: 'Cancel every running session', chord: 'Alt+Escape', scope: 'global' },
 }
 
+/**
+ * Close the focused tile: Trellis's own `view.close` key (`Panes`'s keymap does not override it), and on macOS the Window
+ * menu's "Close Tile" (`crates/desktop/src/menu_tile.rs`, which takes the chord before the page sees it). Not rebindable
+ * and not a `ShortcutId`: the native accelerator is fixed at build time, so Settings lists it read-only.
+ */
+export const CLOSE_TILE: Pick<Def, 'label' | 'chord'> = { label: 'Close tile', chord: 'Mod+Alt+W' }
+
+/** `CLOSE_TILE`'s chord in `chord.ts` grammar for this platform (`Super+Alt+W` / `Control+Alt+W`). */
+export const closeTileChord = (): string => CLOSE_TILE.chord.replace('Mod', isApple() ? 'Super' : 'Control')
+
 export const IDS = Object.keys(DEFS) as ShortcutId[]
 
 /** The default chord for `id` on this platform. */

@@ -73,7 +73,7 @@ describe('closing the tile Open in CLI opened ends its shell', () => {
     return term!
   }
 
-  test('closing the tile (its ×, ⌥⌘W: closeTile) ends the shell once, with the tile’s shell and engine, and drops the user-terminal record', async () => {
+  test('closing the tile (its ×: closeTile) ends the shell once, with the tile’s shell and engine, and drops the user-terminal record', async () => {
     const term = await cli()
     closeTile(idOf(term))
     expect(f.api.shell_close).toHaveBeenCalledTimes(1)

@@ -1114,6 +1114,17 @@ export function closeLeaves(ids: readonly string[], remember = true, byLayout = 
   }
 }
 
+/** ⌥⌘W from the native macOS menu (`crates/desktop/src/menu_tile.rs`, which takes the chord before the page's `keydown`
+ * sees it): closes the focused pane through Trellis's own `view.close` command, the one its keymap runs elsewhere, so
+ * every close hook (`onLeafClosed`: an Open in CLI tile's shell ends) runs as for its ×. Nothing under a dialog or
+ * menu, as Trellis's key listener (on the workspace) would not see the key there. Returns whether it ran. */
+export function closeFocusedView(): boolean {
+  const { ws } = usePanes.getState()
+  if (!ws || document.activeElement?.closest('[role="dialog"], [role="alertdialog"], [role="menu"]')) return false
+  ws.run('view.close')
+  return true
+}
+
 /** Remembered closed tiles that satisfy `drop` are forgotten (a deleted chat's). */
 export function forgetClosed(drop: (c: ClosedTile) => boolean): void {
   const { closed } = usePanes.getState()

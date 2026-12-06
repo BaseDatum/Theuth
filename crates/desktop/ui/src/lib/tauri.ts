@@ -101,6 +101,8 @@ export const onNavigate = (cb: (path: string) => void) => on<string>('navigate',
 /** Native macOS Edit-menu actions (`crates/desktop/src/menu_edit.rs`) routed to the focused window. */
 export type MenuEditAction = 'undo' | 'redo' | 'find' | 'find-replace' | 'find-next' | 'find-prev' | 'paste-plain'
 export const onMenuEdit = (cb: (action: MenuEditAction) => void) => on<MenuEditAction>('menu:edit', cb)
+/** Native macOS Window-menu "Close Tile" (⌥⌘W, `crates/desktop/src/menu_tile.rs`) sent to the focused window. */
+export const onMenuCloseTile = (cb: () => void) => on<null>('menu:close-tile', () => cb())
 /** A popout window closed (`WindowEvent::Destroyed` in `crates/desktop/src/lib.rs`); payload is its window label. */
 export const onPopoutClosed = (cb: (label: string) => void) => on<string>('popout-closed', cb)
 /** 210 §7.4 item 2: the tray's "Stop public sharing (N)" item, shown while `live > 0` (`commands::share_tray`). */
