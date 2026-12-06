@@ -8,8 +8,10 @@
 //!   stay conservative (`Reports::default()`, `SteerMode::Queue`).
 //! - [`Variant::Cli`]: built-in `agy acp` inside Antigravity CLI (≥ 1.5.5
 //!   recommended; ACP introduced in 1.5.0). Advertises `loadSession`,
-//!   `session/resume`, separate `model` + `thought_level` config options, and
-//!   native mid-turn steering via concurrent `session/prompt`.
+//!   `session/resume`, and separate `model` + `thought_level` config options.
+//!   Defaults to [`SteerMode::Queue`] because live verification against
+//!   `agy acp` 1.5.20 showed concurrent `session/prompt` ends the first turn
+//!   early and streams its output into the second (see `steer_native::detect`).
 
 use agent_client_protocol::v1::schema::{
     SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOptions,

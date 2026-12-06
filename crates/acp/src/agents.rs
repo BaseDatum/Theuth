@@ -518,20 +518,26 @@ pub fn describe(entries: &BTreeMap<String, Entry>) -> String {
     }
     let items: Vec<String> = entries
         .iter()
-        .map(|(name, e)| match &e.description {
-            Some(d) if !d.trim().is_empty() => format!("{name} — {}", d.trim()),
-            _ => {
-                let mut line = format!("{name} — {}", e.command);
-                for a in &e.args {
-                    line.push(' ');
-                    line.push_str(a);
+        .map(|(name, e)| {
+            let mut line = match &e.description {
+                Some(d) if !d.trim().is_empty() => format!("{name} — {}", d.trim()),
+                _ => {
+                    let mut l = format!("{name} — {}", e.command);
+                    for a in &e.args {
+                        l.push(' ');
+                        l.push_str(a);
+                    }
+                    l
                 }
-                line
+            };
+            if e.steer_for(Some(name)).mode == SteerMode::Queue {
+                line.push_str(" (send_message delivered at turn end)");
             }
+            line
         })
         .collect();
     format!(
-        "External harnesses: {}. A send_message to a harness busy with a turn interrupts that turn (within ~2 s) and re-prompts it with the message and a note to resume its work; one with `steer: queue` takes it when the turn ends, retried while the harness is still busy.",
+        "External harnesses: {}. A send_message to a busy harness steers it mid-turn (natively when supported, otherwise by interrupting within ~2 s and re-prompting with a note to resume), except queued harnesses (Antigravity/`agy` by default and any entry with `steer: queue`), where send_message is delivered at turn end — use stop_subagent to interrupt.",
         items.join("; ")
     )
 }
@@ -765,8 +771,87 @@ forced:
         .unwrap();
         assert_eq!(
             describe(&entries),
-            "External harnesses: claude — npx -y x; codex — ChatGPT. A send_message to a harness busy with a turn interrupts that turn (within ~2 s) and re-prompts it with the message and a note to resume its work; one with `steer: queue` takes it when the turn ends, retried while the harness is still busy."
+            "External harnesses: claude — npx -y x; codex — ChatGPT. A send_message to a busy harness steers it mid-turn (natively when supported, otherwise by interrupting within ~2 s and re-prompting with a note to resume), except queued harnesses (Antigravity/`agy` by default and any entry with `steer: queue`), where send_message is delivered at turn end — use stop_subagent to interrupt."
         );
+    }
+
+    /// Reproduces the real `~/.theuth/acp/agents.yaml` `agy` entry (Antigravity
+    /// CLI 1.5.20, no `steer:` key): confirms variant/version/native-steer
+    /// resolution yields `SteerMode::Queue` / `EffectiveSteer::Queue`, and
+    /// verifies `describe()` accurately advertises turn-end delivery and
+    /// `stop_subagent` for `agy`.
+    #[test]
+    fn agy_1_5_20_entry_resolves_to_queue_and_is_described_accurately() {
+        use crate::antigravity::{self, Variant};
+        use crate::steer_native::{self, EffectiveSteer};
+        use agent_client_protocol::schema::ProtocolVersion;
+        use agent_client_protocol::v1::schema::{
+            AgentCapabilities, Implementation, InitializeResponse, Meta,
+        };
+
+        let entries: BTreeMap<String, Entry> = serde_yaml::from_str(
+            "agy:
+  command: /opt/homebrew/bin/agy
+  args:
+    - acp
+  env: {}
+  description: Antigravity CLI 1.5.20
+  reports:
+    permission: true
+    turn_end: true
+    session_load: true
+omp:
+  command: /opt/homebrew/bin/omp
+  args:
+    - acp
+  description: Oh My Pi coding agent
+",
+        )
+        .unwrap();
+
+        let agy = &entries["agy"];
+        assert_eq!(agy.steering.steer, None);
+        assert_eq!(
+            antigravity::variant_for_entry("agy", agy),
+            Some(Variant::Cli)
+        );
+        assert_eq!(antigravity::parse_version("1.5.20"), Some((1, 5, 20)));
+        assert!(antigravity::supports_native_steer_version("1.5.20"));
+
+        // Live `agy acp` 1.5.20 `initialize` payload: no `_meta.steering.supported`.
+        let mut init = InitializeResponse::new(ProtocolVersion::V1);
+        init.agent_info = Some(Implementation::new("Antigravity ACP Server", "1.5.20"));
+        let caps_meta: Meta = serde_json::from_value(serde_json::json!({
+            "antigravity": { "tier": true, "systemPrompt": { "append": true } }
+        }))
+        .unwrap();
+        init.agent_capabilities = AgentCapabilities::new().meta(caps_meta);
+
+        let native = steer_native::detect(&init, Some(&agy.command), &agy.args);
+        assert_eq!(native, None);
+
+        let resolved = agy.steer_for(Some("agy"));
+        assert_eq!(resolved.mode, SteerMode::Queue);
+        assert_eq!(
+            steer_native::resolve_effective(resolved.mode, native),
+            EffectiveSteer::Queue
+        );
+        assert_eq!(
+            steer_native::resolve_for_entry(agy.steering.steer, Some(Variant::Cli), native),
+            EffectiveSteer::Queue
+        );
+
+        let desc = describe(&entries);
+        assert!(
+            desc.contains("agy — Antigravity CLI 1.5.20 (send_message delivered at turn end)"),
+            "{desc}"
+        );
+        assert!(
+            !desc.contains("omp — Oh My Pi coding agent (send_message delivered at turn end)"),
+            "{desc}"
+        );
+        assert!(desc.contains("delivered at turn end"), "{desc}");
+        assert!(desc.contains("stop_subagent"), "{desc}");
     }
 
     #[test]
