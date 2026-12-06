@@ -4856,6 +4856,133 @@ arr[0] = 2
         });
     }
 
+    #[test]
+    fn unbind_removes_global_frees_dump_and_allows_rebind_with_new_type() {
+        crate::with_test_registry(async {
+            let Some(pool) = monty_pool().await else {
+                return;
+            };
+            let scratch = tempdir();
+            let dir = scratch.path().to_path_buf();
+            let cx = run_cx(&dir).await;
+            let session = cx.session;
+            let dump_path = dir.join("runtime").join(format!("{session}.monty"));
+            let names_path = dir.join("runtime").join(format!("{session}.names.json"));
+            let mut repl = Repl::open(&pool, session, &dir, cx.clone()).await;
+
+            let out = repl.run("c1", "big = 'x' * 100000\nsmall = 1").await;
+            assert!(!out.is_error, "{}", out.content);
+            let dump_before = std::fs::metadata(&dump_path).unwrap().len();
+            assert!(dump_before >= 100_000, "dump before unbind was {dump_before} bytes");
+
+            let out = repl.run("c2", "unbind('big', 'missing')").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(out.content, "→ ['big']", "{}", out.content);
+
+            let dump_after = std::fs::metadata(&dump_path).unwrap().len();
+            assert!(
+                dump_after + 50_000 < dump_before,
+                "expected dump to shrink after unbind: before={dump_before}, after={dump_after}"
+            );
+            let saved_names = std::fs::read_to_string(&names_path).unwrap();
+            assert!(!saved_names.contains("\"big\""), "{saved_names}");
+
+            let out = repl.run("c3", "bindings()").await;
+            assert_eq!(out.content, "→ ['small (int)']", "{}", out.content);
+            assert_eq!(repl.render_inventory().as_deref(), Some("small (int)"));
+
+            // Re-binding the removed name with a different type must type-check and run.
+            let out = repl.run("c4", "big = 5\nbig + small").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert!(
+                out.content.starts_with("→ 6"),
+                "expected rebind to succeed with 6: {}",
+                out.content
+            );
+
+            // Unbinding again and reopening from disk keeps it gone.
+            let out = repl.run("c5", "unbind('big')").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(out.content, "→ ['big']", "{}", out.content);
+            repl.close().await;
+
+            let mut repl = Repl::open(&pool, session, &dir, cx.clone()).await;
+            let out = repl.run("c6", "bindings()").await;
+            assert_eq!(out.content, "→ ['small (int)']", "{}", out.content);
+            repl.close().await;
+            pool.close().await;
+        });
+    }
+
+    #[test]
+    fn heap_footer_names_largest_bindings_and_advises_unbind() {
+        crate::with_test_registry(async {
+            let Some(pool) = monty_pool().await else {
+                return;
+            };
+            let scratch = tempdir();
+            let dir = scratch.path().to_path_buf();
+            let cx = run_cx(&dir).await;
+            let mut repl =
+                Repl::open_with(&pool, cx.session, &dir, cx.clone(), MAX_MEMORY, 1).await;
+
+            let out = repl
+                .run(
+                    "c1",
+                    "md = 'a' * 20000\nkb = 'b' * 8000\nrows = ['c' * 200 for _ in range(10)]\ntiny = 1",
+                )
+                .await;
+            assert!(!out.is_error, "{}", out.content);
+            let footer = out.content.lines().last().unwrap();
+            assert!(footer.starts_with("runtime heap is "), "{footer}");
+            assert!(!footer.contains("del the large bindings"), "{footer}");
+            assert!(!footer.contains(" del "), "{footer}");
+            assert!(footer.contains("largest: "), "{footer}");
+            let pos_md = footer.find("md ").expect("md named in footer");
+            let pos_kb = footer.find("kb ").expect("kb named in footer");
+            let pos_rows = footer.find("rows ").expect("rows named in footer");
+            assert!(pos_md < pos_kb && pos_kb < pos_rows, "{footer}");
+            assert!(footer.contains("unbind(\"md\", \"kb\")"), "{footer}");
+
+            // The suggested call works verbatim when copied.
+            let out = repl.run("c2", "unbind(\"md\", \"kb\")").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(out.content, "→ ['md', 'kb']", "{}", out.content);
+            repl.close().await;
+            pool.close().await;
+        });
+    }
+
+    #[test]
+    fn heap_footer_handles_multibyte_utf8_names_and_values() {
+        crate::with_test_registry(async {
+            let Some(pool) = monty_pool().await else {
+                return;
+            };
+            let scratch = tempdir();
+            let dir = scratch.path().to_path_buf();
+            let cx = run_cx(&dir).await;
+            let mut repl =
+                Repl::open_with(&pool, cx.session, &dir, cx.clone(), MAX_MEMORY, 1).await;
+
+            let out = repl
+                .run("c1", "café = 'é→ü' * 2000\nnaïve_rows = ['é→ü' * 50] * 10\nz = 1")
+                .await;
+            assert!(!out.is_error, "{}", out.content);
+            let footer = out.content.lines().last().unwrap();
+            assert!(footer.starts_with("runtime heap is "), "{footer}");
+            assert!(footer.contains("café "), "{footer}");
+            assert!(footer.contains("unbind("), "{footer}");
+            assert!(!footer.contains("del the large bindings"), "{footer}");
+
+            let out = repl.run("c2", "unbind('café')").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(out.content, "→ ['café']", "{}", out.content);
+            repl.close().await;
+            pool.close().await;
+        });
+    }
+
     /// 131 D2: the reset removes exactly the session's dump, inventory and
     /// sidecar; `.stale`, other sessions and the spill dir survive.
     #[test]
