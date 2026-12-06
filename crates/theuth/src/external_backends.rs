@@ -66,6 +66,7 @@ impl ArtifactSource for Artifacts {
             .ask(artifact::List {
                 session: Some(root),
                 descendants: true,
+                ..Default::default()
             })
             .await
             .ok()?;
