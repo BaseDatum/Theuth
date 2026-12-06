@@ -1473,6 +1473,18 @@ pub struct SetDeskEffort {
     pub effort: Option<String>,
 }
 
+/// `ask` → `()`: whether person-typed turns in this desk session may publish
+/// "What's next?" reply suggestions. Sent by the roster when opening a desk or
+/// when its agent's `suggestions` setting changes; cleared with the desk on
+/// `MarkDesk { agent: None }` or `DeleteSession`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SetDeskSuggestions {
+    /// The desk session.
+    pub session: SessionId,
+    /// `true` when the desk's agent has `suggestions: true`.
+    pub enabled: bool,
+}
+
 /// `ask` → `Option<String>`: the model id stored on `session`'s row (148 R1
 /// F4: the roster compares it with a desk's effective model before switching);
 /// `None` for an unknown session.

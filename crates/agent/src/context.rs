@@ -2041,7 +2041,7 @@ const HARNESS_SELF_CLOSING: &[&str] = &["session_moved", "engine_restart", "cont
 /// text is harness elements; leading text, a skill chip or one unknown tag
 /// makes it the user's. A row that is only the stamp is `time`; otherwise
 /// the first element picks `knowledge`, `todo` or `notice`.
-fn injected(text: &str) -> Option<&'static str> {
+pub(crate) fn injected(text: &str) -> Option<&'static str> {
     let stamped = text.trim_start().starts_with("<time ");
     let mut rest = crate::clock::strip(text).trim();
     if rest.is_empty() {

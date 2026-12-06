@@ -28,8 +28,8 @@ pub struct RosterConfig {
     pub theuth_effort: Option<String>,
     /// Runtime overrides for the built-in `theuth` root agent (`roster.theuth`),
     /// matching agent front matter keys (`tools`, `mcp`, `budget`, `memory`,
-    /// `memory_model`, `memory_effort`, `streams`, `view_bytes`, `tail_*`,
-    /// `profile`, `runs_in`). Merged over `file::default_agent`.
+    /// `memory_model`, `memory_effort`, `streams`, `suggestions`, `view_bytes`,
+    /// `tail_*`, `profile`, `runs_in`). Merged over `file::default_agent`.
     pub theuth: TheuthOverrides,
     /// 155 §7.4: an attention item's `alert` becomes visible only after this
     /// many ms, if the item is still there (herdr's re-checking delay).
@@ -74,6 +74,8 @@ pub struct TheuthOverrides {
     pub tail_high_share: Option<f64>,
     /// Compactor profile: `auto` | `standard` | `small`.
     pub profile: Option<String>,
+    /// Whether person-typed turns in `theuth`'s desk publish "What's next?" reply suggestions.
+    pub suggestions: Option<bool>,
 }
 
 impl Default for RosterConfig {
