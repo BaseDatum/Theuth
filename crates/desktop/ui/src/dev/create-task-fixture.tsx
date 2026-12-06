@@ -1,7 +1,7 @@
 // Create/edit task modal visual check, dev only: `bunx vite` then open `/src/dev/create-task-fixture.html?mock=1` at a phone-sized
 // window (390x844) or a desktop one. Dark by default; `&light`. `&mode=create|edit` (default create); `&band=520` simulates the
 // iOS keyboard up (`--visible-band` and `data-keyboard-open`, what lib/viewport.ts writes), no `band` is the full window;
-// `&more` expands "More options" on a phone; `&focus` focuses the title (the keyboard-up state). The real TaskModal on the mock tasks.
+// `&more` expands "More options" on a phone; `&focus` focuses the title (the keyboard-up state); `&projects=N` seeds N projects. The real TaskModal on the mock tasks.
 import '@/styles.css'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router'
@@ -23,7 +23,12 @@ if (band) {
   html.style.setProperty('--visible-band', `${band}px`)
   if (Number(band) < window.innerHeight - 120) html.toggleAttribute('data-keyboard-open', true)
 }
-const api = new Proxy({} as Api, { get: (_t, name: string) => (name === 'then' ? undefined : async () => []) })
+// `&projects=N` lists N projects through the sessions' project labels, so the project picker is tall enough to need its height cap.
+const projectCount = Number(query.get('projects') ?? 0)
+const api = new Proxy({} as Api, {
+  get: (_t, name: string) =>
+    name === 'then' ? undefined : async () => (name === 'list_sessions' ? Array.from({ length: projectCount }, (_, i) => ({ project: `project-${String(i + 1).padStart(2, '0')}` })) : []),
+})
 active().connection.setState({ api, client: {} as RpcClient, info: null, state: 'open', discovery: { ...active().connection.getState().discovery, phase: 'legacy' } })
 
 // The OpenUI devtools bubble (dev builds) floats over the footer; it is not part of the form.
