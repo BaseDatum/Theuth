@@ -383,6 +383,32 @@ struct TranscriptFilterTests {
         }
     }
 
+    // MARK: - Stream notes (`injected.ts` `parseStreamNote`, 238 P4)
+
+    @Test func siblingAndStreamTagsAreKnownAndRenderAsOneLineInfoNotes() {
+        #expect(TranscriptFilter.specialClassifiedTags.isSuperset(of: ["sibling", "stream"]))
+        #expect(TranscriptFilter.knownTags.isSuperset(of: ["sibling", "stream"]))
+
+        // A single-line note is a compact info row, never a user bubble carrying the raw tag.
+        #expect(TranscriptFilter.rows(from: [user("<sibling s1> renamed Foo to Bar in src/a.rs")]) == [
+            .info(title: "Sibling s1", detail: "renamed Foo to Bar in src/a.rs")
+        ])
+        #expect(TranscriptFilter.rows(from: [user("<stream s2 done> migrated the schema, 3 turns, $0.42")]) == [
+            .info(title: "Stream s2 done", detail: "migrated the schema, 3 turns, $0.42")
+        ])
+
+        // A batch of notes is one row per line.
+        #expect(TranscriptFilter.rows(from: [user("<sibling s1> a\n<stream s1 done> b")]) == [
+            .info(title: "Sibling s1", detail: "a"),
+            .info(title: "Stream s1 done", detail: "b"),
+        ])
+
+        // Malformed notes and prose that only mentions them stay the user's text.
+        for text in ["<sibling s1>", "<stream s1> not done", "<sibling x> text", "see <sibling s1> text", "<sibling s1> a\nplain words"] {
+            #expect(TranscriptFilter.rows(from: [user(text)]) == [.user(text: text)], "must stay a user bubble: \(text)")
+        }
+    }
+
     // MARK: - Other roles & harness info notes
 
     @Test func otherRolesToolErrorCompactedInterruptedAdvisoryMovedAndInfoNotes() {

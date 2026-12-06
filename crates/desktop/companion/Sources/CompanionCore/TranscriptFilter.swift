@@ -115,12 +115,16 @@ public enum TranscriptFilter {
     ]
 
     /// Special wrapper names classified directly outside the tables above (matching `injected.ts` `isClassified`).
+    /// `sibling` and `stream` are the single-line stream notes (`<sibling sN> …`, `<stream sN done> …`, 238 P4); the
+    /// companion shows each as one info row instead of the desktop's stream-note card.
     public static let specialClassifiedTags: Set<String> = [
         "budget",
         "resume_handoff",
         "skill",
         "memory",
         "contact_message",
+        "sibling",
+        "stream",
     ]
 
     /// Wrappers that become cards, keyed by the required attribute prefix (matching `injected.ts` `CARD`).
@@ -479,6 +483,8 @@ public enum TranscriptFilter {
                     rows.append(cellResultCard(cell))
                 case .memory(let body):
                     rows.append(.info(title: nonEmpty(body) ?? "Context trimmed", detail: nil))
+                case .streamNote(let title, let body):
+                    rows.append(.info(title: title, detail: body))
                 case .harnessNote(let note, let body):
                     rows.append(.info(title: harnessNotes[note] ?? note, detail: nonEmpty(body)))
                 case .moved(let note):
@@ -733,6 +739,7 @@ public enum TranscriptFilter {
         case autoresearch(slug: String, event: String, text: String)
         case cellResult(CellResult)
         case memory(text: String)
+        case streamNote(title: String, text: String)
         case harnessNote(note: String, text: String)
         case moved(MovedNote)
         case engineRestart(RestartNote)
@@ -765,6 +772,15 @@ public enum TranscriptFilter {
 
         var out: [ClassifiedBlock] = []
         while !rest.isEmpty {
+            // 238 P4: `<sibling sN> …` / `<stream sN done> …` single-line notes, one per line (`parseStreamNote`).
+            if rest.hasPrefix("<sibling ") || rest.hasPrefix("<stream ") {
+                let nl = rest.firstIndex(of: "\n")
+                let line = nl.map { String(rest[..<$0]) } ?? rest
+                guard let note = parseStreamNote(line) else { return nil }
+                out.append(note)
+                rest = nl.map { trimStart(String(rest[rest.index(after: $0)...])) } ?? ""
+                continue
+            }
             // Desk wake (last block, not tag-wrapped).
             if rest.hasPrefix("Wake: ") {
                 guard let w = parseWake(trimEnd(rest)) else { return nil }
@@ -960,6 +976,18 @@ public enum TranscriptFilter {
             rest = trimStart(String(rest[end.upperBound...]))
         }
         return out
+    }
+
+    /// `injected.ts` `parseStreamNote`: one `<sibling sN> text` or `<stream sN done> text` line with a non-blank body.
+    private static func parseStreamNote(_ line: String) -> ClassifiedBlock? {
+        let trimmed = line.hasSuffix("\r") ? String(line.dropLast()) : line
+        if let m = matchGroups(regex: reSiblingNote, in: trimmed), let stream = m[1], let body = m[2].map(trim), !body.isEmpty {
+            return .streamNote(title: "Sibling \(stream)", text: body)
+        }
+        if let m = matchGroups(regex: reStreamDone, in: trimmed), let stream = m[1], let body = m[2].map(trim), !body.isEmpty {
+            return .streamNote(title: "Stream \(stream) done", text: body)
+        }
+        return nil
     }
 
     // MARK: - Peer body unwrapping
@@ -2018,6 +2046,8 @@ public enum TranscriptFilter {
     private static let reParentViewLine = regex(#"^(\d+)\+(\d+)\|[\s\S]*$"#)
     private static let reHHMM = regex(#"T(\d{2}:\d{2})"#)
     private static let reHomeDir = regex(#"^/(?:home|Users)/[^/]+(?=/|$)"#)
+    private static let reSiblingNote = regex(#"^<sibling (s\d+)> ([^\r\n]+)$"#)
+    private static let reStreamDone = regex(#"^<stream (s\d+) done> ([^\r\n]+)$"#)
 
     private static let reMeetingDismissed = regex(#"^\[meeting: user dismissed "([^"]*)" — not useful\]$"#)
     private static let reMeetingNudge = regex(#"^\[meeting: no brief was produced for ([\s\S]*?) — "#)
