@@ -10,6 +10,7 @@ import type * as Rpc from '@/lib/rpc'
 import { tileLeaf, usePanes } from '@/lib/panes'
 import { tiling, untile } from '@/lib/panes.testing'
 import { tileId } from '@/lib/tiles'
+import { useSessions } from '@/store/sessions'
 import { terminalPath, useUserTerminals } from '@/store/terminals'
 import { SessionMenu } from './SessionMenu'
 
@@ -188,5 +189,30 @@ test('a real mouse press opens the menu and the first full press (down, up, clic
   const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((m) => m.textContent === 'Open in CLI')!
   await press(item)
   await vi.waitFor(() => expect(shellInput).toHaveBeenCalledTimes(1))
+  await act(async () => root.unmount())
+})
+
+/** The subagent `c1` of chat `s1`, as the app has it: a list row with a parent and the loaded session's `parent` field. */
+const child = () => {
+  rows.value = [{ id: 's1', here: true, owner: 'me', tags: [] }, { id: 'c1', here: true, owner: 'me', tags: [], parent: 's1' }]
+  useSessions.setState((s) => ({ sessions: { ...s.sessions, c1: { ...s.sessions.c1, parent: 's1' } as never } }))
+}
+
+test('a subagent’s chat: the first full press on Open in CLI opens its tile and types `t --resume c1`', async () => {
+  child()
+  tiling(['c1'])
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  await act(async () => root.render(h(QueryClientProvider, { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) }, h(SessionMenu, { session: 'c1' }))))
+  await press(host.querySelector('[aria-label="Session menu"]')!)
+  await vi.waitFor(() => expect([...document.querySelectorAll('[role="menuitem"]')].map((m) => m.textContent)).toContain('Open parent'))
+  await act(async () => void (await new Promise((r) => setTimeout(r, 50))))
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((m) => m.textContent === 'Open in CLI')!
+  expect(item.hasAttribute('data-disabled')).toBe(false)
+  await press(item)
+  await vi.waitFor(() => expect(shellInput).toHaveBeenCalledTimes(1))
+  expect((shellInput.mock.calls[0] as unknown as [string, string])[1]).toBe('t --resume c1\r')
+  const term = useUserTerminals.getState().terminals[0]!
+  expect(usePanes.getState().leaves).toEqual(['c1', tileLeaf(tileId('view', '', terminalPath(term)))])
   await act(async () => root.unmount())
 })
