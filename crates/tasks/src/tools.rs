@@ -1,6 +1,6 @@
 //! The task tools (67 §7, §8, §11), registered by `TasksPlugin::start` once
-//! the tool registry is up: `task_create`, `task_inbox`, `task_get`, `task_checkout`,
-//! `task_update`, `task_move`, `task_note`, `task_place`, `escalate`, `decide`.
+//! the tool registry is up: `task_create`, `task_inbox`, `task_list`, `task_get`, `task_events`,
+//! `task_checkout`, `task_update`, `task_move`, `task_note`, `task_place`, `escalate`, `decide`.
 //! Each is one message to the [`Tasks`] actor; the caller's identity comes from
 //! the roster through [`CallerOf`].
 
@@ -26,8 +26,8 @@ use crate::types::{
 use crate::{
     AnswerDecision, AwaitDecision, CheckBoard, CheckoutTask, CommentTask, CreateTask,
     EffectiveReviewer, Escalate, GetTask, ListTasks, MoveTask, NoteDisposition, PlaceTask,
-    ReadTaskThread, ReassignTask, ReviewPacket, TaskChildren, Tasks, UpdateTask, WriteBudgetOf,
-    escalate,
+    QueryTaskEvents, QueryTaskList, ReadTaskThread, ReassignTask, ReviewPacket, TaskChildren,
+    Tasks, UpdateTask, WriteBudgetOf, escalate,
 };
 
 /// `ask` → `String`: the actor text of `session`'s caller — `agent:<name>`
@@ -60,15 +60,18 @@ checkable lines from the brief. A task created in `backlog` \
 runs nothing until it is started. When the user asks to start, pull back, drop, approve or send back a task, \
 use `task_move()` (it refuses illegal moves and lists what is allowed from the task's state); a move to `done` \
 says why (`done_because`: criteria met, intent met, or follow-ups filed). Reading a task and its thread without \
-checking it out is `task_get()`. Your own work on a \
+checking it out is `task_get()`. Listing tasks across your reporting line (with filters) is `task_list()`; \
+reading full event/comment timelines for a task or project is `task_events()`. Your own work on a \
 task is `task_checkout()`; finishing it is `task_update()` with a disposition; handing it to the agent whose \
 capabilities fit it better is `task_reassign()`.";
 
-/// Register the thirteen tools on `reg`.
+/// Register the fifteen tools on `reg`.
 pub async fn register(reg: &ActorRef<ToolRegistry>) {
     let _ = reg.ask(RegisterTool(Arc::new(TaskCreateTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskInboxTool))).await;
+    let _ = reg.ask(RegisterTool(Arc::new(TaskListTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskGetTool))).await;
+    let _ = reg.ask(RegisterTool(Arc::new(TaskEventsTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskWaitingOnUserTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskCheckoutTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskUpdateTool))).await;
@@ -594,6 +597,454 @@ impl Tool for TaskGetTool {
         Ok(ToolOutput::ok(
             render_task(&actor, &t, &cx.resources.root, a.since_ms).await?,
         ))
+    }
+}
+
+/// Default and maximum row limits for `task_list`.
+const TASK_LIST_DEFAULT_LIMIT: u32 = 200;
+const TASK_LIST_MAX_LIMIT: u32 = 1000;
+/// Default and maximum row limits for `task_events`.
+const TASK_EVENTS_DEFAULT_LIMIT: u32 = 500;
+const TASK_EVENTS_MAX_LIMIT: u32 = 2000;
+
+/// Default columns returned per task row by `task_list`.
+const TASK_LIST_DEFAULT_FIELDS: &[&str] = &[
+    "id",
+    "title",
+    "brief",
+    "state",
+    "owner",
+    "reviewer",
+    "project",
+    "parent",
+    "blockers",
+    "priority",
+    "created_ms",
+    "updated_ms",
+    "done_when",
+];
+
+/// Optional extra columns accepted by `task_list(fields=...)`.
+const TASK_LIST_EXTRA_FIELDS: &[&str] = &["where", "harness", "accent", "created_by"];
+
+/// Single task state or list of task states for `task_list(state=...)`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum StateFilterArg {
+    /// One task state (`"todo"`, `"doing"`, `"blocked"`, …).
+    One(TaskState),
+    /// Multiple task states (`["todo", "doing", "blocked"]`).
+    Many(Vec<TaskState>),
+}
+
+impl StateFilterArg {
+    fn into_vec(self) -> Vec<TaskState> {
+        match self {
+            Self::One(s) => vec![s],
+            Self::Many(v) => v,
+        }
+    }
+}
+
+/// Single string or list of strings (used by `task_events(kinds=...)`).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum StringOrList {
+    /// One string.
+    One(String),
+    /// Multiple strings.
+    Many(Vec<String>),
+}
+
+impl StringOrList {
+    fn into_vec(self) -> Vec<String> {
+        match self {
+            Self::One(s) => vec![s],
+            Self::Many(v) => v,
+        }
+    }
+}
+
+/// Parse `agent:<name>`, `user`, `system`, or a bare agent name.
+fn parse_flexible_owner(s: Option<&str>) -> Result<Option<Owner>, String> {
+    let Some(raw) = s else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    match trimmed {
+        "user" => Ok(Some(Owner::User)),
+        "system" => Ok(Some(Owner::System)),
+        _ => match trimmed.strip_prefix("agent:") {
+            Some(name) if !name.is_empty() => Ok(Some(Owner::Agent(name.to_owned()))),
+            Some(_) => Err(format!(
+                "expected agent:<name>, user, or bare agent name, got {raw:?}"
+            )),
+            None => Ok(Some(Owner::Agent(trimmed.to_owned()))),
+        },
+    }
+}
+
+fn task_list_field_value(t: &Task, field: &str) -> Result<serde_json::Value, String> {
+    let v = match field {
+        "id" => serde_json::Value::String(t.id.0.clone()),
+        "title" => serde_json::Value::String(t.title.clone()),
+        "brief" => serde_json::Value::String(t.brief.clone()),
+        "state" => serde_json::Value::String(t.state.as_str().to_owned()),
+        "owner" => serde_json::Value::String(t.owner.to_string()),
+        "reviewer" => match &t.reviewer {
+            Some(r) => serde_json::Value::String(r.to_string()),
+            None => serde_json::Value::Null,
+        },
+        "project" => match &t.project {
+            Some(p) => serde_json::Value::String(p.clone()),
+            None => serde_json::Value::Null,
+        },
+        "parent" => match &t.parent {
+            Some(p) => serde_json::Value::String(p.0.clone()),
+            None => serde_json::Value::Null,
+        },
+        "blockers" => serde_json::Value::Array(
+            t.blockers
+                .iter()
+                .cloned()
+                .map(serde_json::Value::String)
+                .collect(),
+        ),
+        "priority" => serde_json::Value::String(t.priority.as_str().to_owned()),
+        "created_ms" => serde_json::Value::from(t.created_ms),
+        "updated_ms" => serde_json::Value::from(t.updated_ms),
+        "done_when" => match &t.done_when {
+            Some(d) => serde_json::Value::String(d.clone()),
+            None => serde_json::Value::Null,
+        },
+        "where" => match &t.where_ {
+            Some(w) => serde_json::Value::String(w.clone()),
+            None => serde_json::Value::Null,
+        },
+        "harness" => match &t.harness {
+            Some(h) => serde_json::Value::String(h.clone()),
+            None => serde_json::Value::Null,
+        },
+        "accent" => match &t.accent {
+            Some(a) => serde_json::Value::String(a.clone()),
+            None => serde_json::Value::Null,
+        },
+        "created_by" => serde_json::Value::String(t.created_by.clone()),
+        other => {
+            let valid: Vec<&str> = TASK_LIST_DEFAULT_FIELDS
+                .iter()
+                .chain(TASK_LIST_EXTRA_FIELDS.iter())
+                .copied()
+                .collect();
+            return Err(format!(
+                "unknown field `{other}`; valid fields: {}",
+                valid.join(", ")
+            ));
+        }
+    };
+    Ok(v)
+}
+
+fn resolve_task_list_fields(fields: Option<Vec<String>>) -> Result<Vec<String>, String> {
+    let Some(requested) = fields else {
+        return Ok(TASK_LIST_DEFAULT_FIELDS
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect());
+    };
+    let mut out = vec!["id".to_owned()];
+    for f in requested {
+        let f = f.trim().to_owned();
+        if f.is_empty() {
+            continue;
+        }
+        if !TASK_LIST_DEFAULT_FIELDS.contains(&f.as_str())
+            && !TASK_LIST_EXTRA_FIELDS.contains(&f.as_str())
+        {
+            let valid: Vec<&str> = TASK_LIST_DEFAULT_FIELDS
+                .iter()
+                .chain(TASK_LIST_EXTRA_FIELDS.iter())
+                .copied()
+                .collect();
+            return Err(format!(
+                "unknown field `{f}`; valid fields: {}",
+                valid.join(", ")
+            ));
+        }
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    Ok(out)
+}
+
+/// Arguments for [`TaskListTool`].
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct TaskListArgs {
+    /// Only tasks in this project (exact match).
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Filter by one state (`"doing"`) or a list of states (`["todo", "doing", "blocked"]`).
+    #[serde(default)]
+    pub state: Option<StateFilterArg>,
+    /// Filter by owner (`agent:<name>`, `user`, or bare agent name).
+    #[serde(default)]
+    pub owner: Option<String>,
+    /// Filter by parent task id (full id; returns direct children of that task).
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// Filter by reviewer (`agent:<name>`, `user`, or bare agent name).
+    #[serde(default)]
+    pub reviewer: Option<String>,
+    /// Maximum rows to return (default 200, max 1000). Ordered by `updated_ms` descending.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Optional subset of columns to include per row (`id` is always included).
+    #[serde(default)]
+    pub fields: Option<Vec<String>>,
+}
+
+/// `task_list`: structured, read-only query over tasks visible on the caller's reporting line.
+pub struct TaskListTool;
+
+#[async_trait::async_trait]
+impl Tool for TaskListTool {
+    const NAME: &'static str = "task_list";
+    const RISK: Risk = Risk::ReadOnly;
+    const RETURNS: &'static str = "dict";
+    const CONSUMES_SECRETS: bool = false;
+    type Args = TaskListArgs;
+
+    fn description(&self) -> String {
+        "List tasks across your reporting line (read-only) with structured JSON output and compact text. \
+         The user and `agent:theuth` see all tasks; other agents see tasks owned by or reviewed by \
+         themselves or any agent reporting (transitively) to them. Filter by `project`, `state` (string \
+         or list of strings), `owner` / `reviewer` (`agent:<name>`, `user`, or bare agent name), or \
+         `parent` (full task id). Ordered by `updated_ms` descending; default limit 200 (max 1000), \
+         reporting `truncated` and `total`. Each row includes full `id`, `title`, `brief`, `state`, \
+         `owner`, `reviewer`, `project`, `parent`, `blockers` (full ids), `priority`, `created_ms`, \
+         `updated_ms`, and `done_when`; pass `fields` to restrict columns (`id` is always kept)."
+            .into()
+    }
+
+    async fn call(&self, a: TaskListArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let actor = actor()?;
+        let me = caller(&actor, &cx).await;
+        let owner = match parse_flexible_owner(a.owner.as_deref()) {
+            Ok(o) => o,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let reviewer = match parse_flexible_owner(a.reviewer.as_deref()) {
+            Ok(r) => r,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let fields = match resolve_task_list_fields(a.fields) {
+            Ok(f) => f,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let project = a
+            .project
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty());
+        let parent = a
+            .parent
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty())
+            .map(TaskId);
+        let limit = a
+            .limit
+            .unwrap_or(TASK_LIST_DEFAULT_LIMIT)
+            .clamp(1, TASK_LIST_MAX_LIMIT) as usize;
+        let query = crate::ledger::TaskListQuery {
+            project,
+            state: a.state.map(StateFilterArg::into_vec),
+            owner,
+            reviewer,
+            parent,
+            limit,
+        };
+        let page = match flat(actor.ask(QueryTaskList { query, actor: me }).await) {
+            Ok(p) => p,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let mut rows = Vec::with_capacity(page.tasks.len());
+        let mut lines = Vec::with_capacity(page.tasks.len() + 1);
+        if page.truncated {
+            lines.push(format!(
+                "[truncated: showing {} of {} tasks; raise limit or narrow filters]",
+                page.tasks.len(),
+                page.total
+            ));
+        }
+        for t in &page.tasks {
+            let mut map = serde_json::Map::with_capacity(fields.len());
+            for col in &fields {
+                let val = match task_list_field_value(t, col) {
+                    Ok(v) => v,
+                    Err(e) => return Ok(ToolOutput::err(e)),
+                };
+                map.insert(col.clone(), val);
+            }
+            rows.push(serde_json::Value::Object(map));
+            let mut line = format!(
+                "- {} [{}] {} · owner {}",
+                t.id,
+                t.state.as_str(),
+                t.title,
+                t.owner
+            );
+            if let Some(p) = &t.project {
+                line.push_str(&format!(" · project {p}"));
+            }
+            if !t.blockers.is_empty() {
+                line.push_str(&format!(" · blocked on {}", t.blockers.join(", ")));
+            }
+            lines.push(line);
+        }
+        let text = if page.tasks.is_empty() {
+            "no matching tasks".to_owned()
+        } else {
+            lines.join("\n")
+        };
+        let structured = serde_json::json!({
+            "tasks": rows,
+            "count": page.tasks.len(),
+            "total": page.total,
+            "truncated": page.truncated,
+        });
+        Ok(ToolOutput {
+            structured: Some(structured),
+            ..ToolOutput::ok(text)
+        })
+    }
+}
+
+/// Arguments for [`TaskEventsTool`].
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct TaskEventsArgs {
+    /// Full task id (mutually exclusive with `project`).
+    #[serde(default)]
+    pub task: Option<String>,
+    /// Project label (mutually exclusive with `task`).
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Optional lower bound timestamp (ms since epoch, inclusive).
+    #[serde(default)]
+    pub since_ms: Option<u64>,
+    /// Filter by event kind(s) (`comment`, `note`, `state`, `owner`, `wake`, `checkout`, …).
+    #[serde(default)]
+    pub kinds: Option<StringOrList>,
+    /// Maximum rows to return (default 500, max 2000). Ordered by `at_ms` ascending.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// `task_events`: structured, read-only event and full-comment timeline for a task or project.
+pub struct TaskEventsTool;
+
+#[async_trait::async_trait]
+impl Tool for TaskEventsTool {
+    const NAME: &'static str = "task_events";
+    const RISK: Risk = Risk::ReadOnly;
+    const RETURNS: &'static str = "dict";
+    const CONSUMES_SECRETS: bool = false;
+    type Args = TaskEventsArgs;
+
+    fn description(&self) -> String {
+        "Read the structured event timeline for one task or an entire project (read-only; pass exactly \
+         one of `task` or `project`). Enforces the caller's reporting-line visibility. Rows carry full \
+         `task_id`, `at_ms`, `actor`, `kind` (`comment` | `note` | `state` | `owner` | `wake` | \
+         `checkout` | …), `text` (full comment/note text from `task_thread_entries` when present, else \
+         the event diff), and `truncated` (`true` when only a legacy 80-char snippet exists). Filter \
+         with optional `since_ms` (inclusive) and `kinds`; ordered by `at_ms` ascending, default limit 500."
+            .into()
+    }
+
+    async fn call(&self, a: TaskEventsArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let actor = actor()?;
+        let me = caller(&actor, &cx).await;
+        let task = a
+            .task
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
+            .map(TaskId);
+        let project = a
+            .project
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty());
+        match (&task, &project) {
+            (Some(_), Some(_)) => {
+                return Ok(ToolOutput::err(
+                    "pass exactly one of `task` or `project`, not both",
+                ));
+            }
+            (None, None) => {
+                return Ok(ToolOutput::err("pass exactly one of `task` or `project`"));
+            }
+            _ => {}
+        }
+        let kinds = a.kinds.map(|k| {
+            k.into_vec()
+                .into_iter()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        });
+        let limit = a
+            .limit
+            .unwrap_or(TASK_EVENTS_DEFAULT_LIMIT)
+            .clamp(1, TASK_EVENTS_MAX_LIMIT) as usize;
+        let query = crate::ledger::TaskEventsQuery {
+            task,
+            project,
+            since_ms: a.since_ms,
+            kinds,
+            limit,
+        };
+        let page = match flat(actor.ask(QueryTaskEvents { query, actor: me }).await) {
+            Ok(p) => p,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let mut lines = Vec::with_capacity(page.events.len() + 1);
+        if page.truncated {
+            lines.push(format!(
+                "[truncated: showing {} of {} events; pass since_ms or raise limit]",
+                page.events.len(),
+                page.total
+            ));
+        }
+        for ev in &page.events {
+            let ts = chrono::DateTime::from_timestamp_millis(ev.at_ms as i64)
+                .map(|d| {
+                    d.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M:%S")
+                        .to_string()
+                })
+                .unwrap_or_else(|| ev.at_ms.to_string());
+            let suffix = if ev.truncated { " [truncated]" } else { "" };
+            lines.push(format!(
+                "- {ts} {} [{}] {}: {}{suffix}",
+                ev.task_id, ev.kind, ev.actor, ev.text
+            ));
+        }
+        let text = if page.events.is_empty() {
+            "no matching events".to_owned()
+        } else {
+            lines.join("\n")
+        };
+        let structured = serde_json::json!({
+            "events": page.events,
+            "count": page.events.len(),
+            "total": page.total,
+            "truncated": page.truncated,
+        });
+        Ok(ToolOutput {
+            structured: Some(structured),
+            ..ToolOutput::ok(text)
+        })
     }
 }
 
