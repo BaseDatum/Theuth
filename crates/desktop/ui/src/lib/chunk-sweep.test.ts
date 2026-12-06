@@ -14,6 +14,8 @@ import {
   formatReport,
   groupFailures,
   isExpectedError,
+  TINY_CHUNK_BYTES,
+  isTinyChunk,
   selectRepresentatives,
   staticImports,
 } from '../../scripts/chunk-sweep-lib'
@@ -87,19 +89,63 @@ test('discoverChunks walks assets recursively, JS only, sorted', () => {
   }
 })
 
-test('collapses chunks with the same ordered static import list, keeps every distinct one', () => {
+/** Writes `assets/<name>` of exactly `bytes` bytes (the source padded with a trailing comment). */
+const writeChunk = (dist: string, name: string, src: string, bytes = src.length) =>
+  writeFileSync(join(dist, 'assets', name), src + '/'.repeat(Math.max(0, bytes - src.length)))
+const withDist = (fn: (dist: string) => void) => {
   const dist = mkdtempSync(join(tmpdir(), 'chunk-sweep-test-'))
   try {
     mkdirSync(join(dist, 'assets'))
-    const w = (f: string, src: string) => writeFileSync(join(dist, 'assets', f), src)
-    w('i1.js', 'import"./rt.js";import{t as e}from"./icon.js";export{e as default};')
-    w('i2.js', 'import"./rt.js";import{t as e}from"./icon.js";export{e as default};')
-    w('swapped.js', 'import{t as e}from"./icon.js";import"./rt.js";export{e as default};')
-    w('costs.js', 'import"./rt.js";import{n as a}from"./vendor-recharts.js";a();export*from"./extra.js";import("./lazy.js")')
-    w('leaf.js', 'export default 1')
-    expect(staticImports('import"./rt.js";import{t as e}from"./icon.js";import("./lazy.js")')).toEqual(['./rt.js', './icon.js'])
-    expect(selectRepresentatives(dist, discoverChunks(dist))).toEqual(['assets/costs.js', 'assets/i1.js', 'assets/leaf.js', 'assets/swapped.js'])
+    fn(dist)
   } finally {
     rmSync(dist, { recursive: true, force: true })
   }
+}
+const ICON = 'import"./rt.js";import{t as e}from"./icon.js";export{e as default};'
+
+test('staticImports lists ordered static imports and ignores dynamic ones', () => {
+  expect(staticImports('import"./rt.js";import{t as e}from"./icon.js";import("./lazy.js")')).toEqual(['./rt.js', './icon.js'])
+})
+
+test('two tiny chunks with the same ordered import list collapse to one; order and content of the list matter', () =>
+  withDist((dist) => {
+    writeChunk(dist, 'i1.js', ICON)
+    writeChunk(dist, 'i2.js', ICON)
+    writeChunk(dist, 'swapped.js', 'import{t as e}from"./icon.js";import"./rt.js";export{e as default};')
+    expect(selectRepresentatives(dist, discoverChunks(dist))).toEqual(['assets/i1.js', 'assets/swapped.js'])
+  }))
+
+test('a tiny chunk with a different import list is kept', () =>
+  withDist((dist) => {
+    writeChunk(dist, 'i1.js', ICON)
+    writeChunk(dist, 'i2.js', ICON)
+    writeChunk(dist, 'costs.js', 'import"./rt.js";import{n as a}from"./vendor-recharts.js";a();')
+    writeChunk(dist, 'leaf.js', 'export default 1')
+    expect(selectRepresentatives(dist, discoverChunks(dist))).toEqual(['assets/costs.js', 'assets/i1.js', 'assets/leaf.js'])
+  }))
+
+test('large chunks with the same import list are all kept, even next to a tiny one with that list', () =>
+  withDist((dist) => {
+    writeChunk(dist, 'a-route.js', ICON, TINY_CHUNK_BYTES + 100)
+    writeChunk(dist, 'b-route.js', ICON, TINY_CHUNK_BYTES + 100)
+    writeChunk(dist, 'c-tiny.js', ICON)
+    writeChunk(dist, 'd-tiny.js', ICON)
+    expect(selectRepresentatives(dist, discoverChunks(dist))).toEqual(['assets/a-route.js', 'assets/b-route.js', 'assets/c-tiny.js'])
+  }))
+
+test('the tiny threshold is exclusive: TINY_CHUNK_BYTES - 1 collapses, TINY_CHUNK_BYTES is always imported', () =>
+  withDist((dist) => {
+    writeChunk(dist, 'a1.js', ICON, TINY_CHUNK_BYTES - 1)
+    writeChunk(dist, 'a2.js', ICON, TINY_CHUNK_BYTES - 1)
+    writeChunk(dist, 'b1.js', ICON, TINY_CHUNK_BYTES)
+    writeChunk(dist, 'b2.js', ICON, TINY_CHUNK_BYTES)
+    expect(isTinyChunk(dist, 'assets/a1.js')).toBe(true)
+    expect(isTinyChunk(dist, 'assets/b1.js')).toBe(false)
+    expect(selectRepresentatives(dist, discoverChunks(dist))).toEqual(['assets/a1.js', 'assets/b1.js', 'assets/b2.js'])
+  }))
+
+test('the report says how many tiny leaf chunks were collapsed', () => {
+  const o: SweepOutcome = { total: 3, discovered: 10, tiny: { total: 8, kept: 1 }, results: [ok('a'), ok('b'), ok('c')] }
+  expect(formatReport(o)).toContain('3/3 chunks ok (10 in dist, 8 tiny leaf chunks collapsed to 1)')
+  expect(formatReport({ ...o, tiny: undefined })).not.toContain('collapsed')
 })

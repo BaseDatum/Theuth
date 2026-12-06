@@ -3,7 +3,8 @@
 // Builds the UI (or sweeps an existing --dist), serves it on 127.0.0.1, then opens a FRESH Chrome page per lazy chunk
 // and `import()`s that one chunk alone. One shared page would mask the bug: the first import initialises the vendor
 // cycle for every later one. Only index-*.js ending in "#root missing" is expected (the sweep page has no #root).
-// Chunks with the same static import list are equivalent for this bug class, so one per list is imported (--all: every chunk).
+// Every chunk of TINY_CHUNK_BYTES or more is imported (same import list does not mean same module-level code); only tiny
+// leaf chunks (Lucide icons, small data/language chunks) sharing an ordered static import list collapse to one (--all: every chunk).
 // Drives headless Chrome over the DevTools protocol (WebSocket); no npm dependency.
 // Exit 0 all chunks import, 1 chunk failures, 2 infrastructure (no Chrome, build failed, zero chunks).
 
@@ -19,7 +20,9 @@ import {
   type ChunkResult,
   EXIT_INFRA,
   type SweepOutcome,
+  TINY_CHUNK_BYTES,
   discoverChunks,
+  isTinyChunk,
   selectRepresentatives,
   exitCodeFor,
   failures,
@@ -269,9 +272,14 @@ async function main(): Promise<number> {
     dist = resolve(dist)
     const discovered = discoverChunks(dist)
     if (discovered.length === 0) throw new InfraError(`no assets/**/*.js chunks found in ${dist}`)
-    const chunks = has('--all') ? discovered : selectRepresentatives(dist, discovered)
-    console.log(`chunk-sweep: ${discovered.length} chunks in ${dist}, importing ${chunks.length}${has('--all') ? ' (--all)' : ' (one per distinct import list)'}`)
-    outcome = { total: chunks.length, discovered: discovered.length, results: [] }
+    const all = has('--all')
+    const chunks = all ? discovered : selectRepresentatives(dist, discovered)
+    const root = dist
+    const tiny = { total: discovered.filter((c) => isTinyChunk(root, c)).length, kept: chunks.filter((c) => isTinyChunk(root, c)).length }
+    console.log(
+      `chunk-sweep: ${discovered.length} chunks in ${dist}, importing ${chunks.length}${all ? ' (--all)' : ` (every chunk >= ${TINY_CHUNK_BYTES} B; ${tiny.total} tiny leaf chunks collapsed to ${tiny.kept})`}`,
+    )
+    outcome = { total: chunks.length, discovered: discovered.length, ...(all ? {} : { tiny }), results: [] }
 
     const exe = findChrome()
     const profile = join(scratch, 'profile')

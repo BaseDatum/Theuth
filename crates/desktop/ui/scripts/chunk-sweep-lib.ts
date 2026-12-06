@@ -1,7 +1,7 @@
 // Pure parts of scripts/chunk-sweep.ts (chunk discovery, expected-error whitelist, grouping, report, exit codes).
 // No browser, no network: unit-tested in src/lib/chunk-sweep.test.ts.
 
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, posix } from 'node:path'
 
 /** Exit codes: 0 every chunk imported (or failed only as whitelisted), 1 chunk failures, 2 infrastructure error. */
@@ -24,8 +24,10 @@ export type ChunkResult = {
 export type SweepOutcome = {
   /** Number of chunks the sweep was supposed to import. */
   total: number
-  /** Chunks found in dist; `total` is smaller when equivalent chunks were collapsed (see `selectRepresentatives`). */
+  /** Chunks found in dist; `total` is smaller when tiny leaf chunks were collapsed (see `selectRepresentatives`). */
   discovered?: number
+  /** Tiny chunks in dist and how many of them were imported; set with `discovered` when collapsing was active. */
+  tiny?: { total: number; kept: number }
   results: ChunkResult[]
   /** Set when the sweep could not run (no Chrome, build failed, ...). */
   infraError?: string
@@ -61,18 +63,35 @@ export function staticImports(source: string): string[] {
 }
 
 /**
- * One chunk per distinct ordered static-import list. Evaluation-order bugs come from the module graph a chunk pulls in
- * (which dependency is still unbound when its body runs), and that graph is fixed by this list, so chunks sharing it
- * fail or pass together. A Vite build has ~3000 chunks, ~1800 of them one-line Lucide icons importing the same two
- * modules; importing all of them costs minutes and adds no coverage. `--all` sweeps every chunk.
+ * A chunk smaller than this has no module-level logic worth testing of its own: Lucide icon chunks and tiny
+ * language/data chunks. Only these are eligible for collapsing; every chunk at or above it is always imported.
+ */
+export const TINY_CHUNK_BYTES = 4096
+
+export function isTinyChunk(dist: string, chunk: string): boolean {
+  return statSync(join(dist, chunk)).size < TINY_CHUNK_BYTES
+}
+
+/**
+ * Chunks to import by default: every chunk of TINY_CHUNK_BYTES or more (two route chunks with the same import list can
+ * still differ in what they read at module init, so one passing proves nothing about the other), plus one tiny chunk per
+ * distinct ordered static-import list. A Vite build has ~3000 chunks, ~2800 of them tiny leaves (one-line Lucide icons
+ * importing the same two modules); importing all of them costs minutes and adds no coverage. `--all` sweeps every chunk.
  */
 export function selectRepresentatives(dist: string, chunks: string[]): string[] {
-  const reps = new Map<string, string>()
+  const seenTiny = new Set<string>()
+  const selected: string[] = []
   for (const chunk of chunks) {
+    if (!isTinyChunk(dist, chunk)) {
+      selected.push(chunk)
+      continue
+    }
     const key = staticImports(readFileSync(join(dist, chunk), 'utf8')).join('\n')
-    if (!reps.has(key)) reps.set(key, chunk)
+    if (seenTiny.has(key)) continue
+    seenTiny.add(key)
+    selected.push(chunk)
   }
-  return [...reps.values()]
+  return selected
 }
 
 /**
@@ -143,7 +162,9 @@ export function formatReport(o: SweepOutcome): string {
   const missing = o.total - o.results.length
   const notes = [
     expected ? `${expected} expected: index "#root missing"` : '',
-    o.discovered !== undefined && o.discovered > o.total ? `${o.discovered} in dist, one per distinct import list` : '',
+    o.discovered !== undefined && o.tiny && o.tiny.kept < o.tiny.total
+      ? `${o.discovered} in dist, ${o.tiny.total} tiny leaf chunks collapsed to ${o.tiny.kept}`
+      : '',
     missing > 0 ? `${missing} never imported` : '',
   ].filter(Boolean)
   lines.push('', `${ok}/${o.total} chunks ok${notes.length ? ` (${notes.join('; ')})` : ''}`)
