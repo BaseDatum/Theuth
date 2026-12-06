@@ -380,6 +380,7 @@ export function SessionMenu({ session }: { session: string }) {
             variant="ghost"
             className="size-9 rounded-lg text-fg-secondary"
             aria-label="Session menu"
+            data-trace="session-menu"
           >
             <MoreHorizontal className="size-5" />
           </Button>

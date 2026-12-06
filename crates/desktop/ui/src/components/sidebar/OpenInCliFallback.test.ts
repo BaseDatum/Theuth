@@ -101,6 +101,50 @@ describe('Open in CLI never fails silently', () => {
     }
   })
 
+  const exits = () =>
+    (window as unknown as { __theuthTrace: Array<Record<string, unknown>> }).__theuthTrace.filter((r) => r.k === 'cli.exit')
+
+  test('with the trace on, an id with shell syntax exits with reason unsafe-id before anything else happens', async () => {
+    setTrace(true, false)
+    try {
+      tiling(['A'])
+      const { api, client } = fakes()
+      expect(await openInCli({ api, client: client as never, sessionId: 'x;rm -rf' })).toBeNull()
+      expect(exits()).toMatchObject([{ reason: 'unsafe-id' }])
+      expect(api.engine_shell).not.toHaveBeenCalled()
+    } finally {
+      resetTrace()
+    }
+  })
+
+  test('with the trace on, another engine selected exits with reason needs-local-engine and says which condition failed', async () => {
+    setTrace(true, false)
+    try {
+      tiling(['A'])
+      useEngines.setState({ active: 'peer-9' })
+      const { api, client } = fakes()
+      expect(await openInCli({ api, client: client as never, sessionId: 'B' })).toBeNull()
+      expect(exits()).toMatchObject([{ reason: 'needs-local-engine', localActive: false }])
+      expect(api.engine_shell).not.toHaveBeenCalled()
+    } finally {
+      resetTrace()
+    }
+  })
+
+  test('with the trace on, a rejected shell records reason exception with the error name only, never its message', async () => {
+    setTrace(true, false)
+    try {
+      tiling(['A'])
+      const { api, client } = fakes()
+      api.engine_shell.mockRejectedValueOnce(new TypeError('hunter2 refused'))
+      expect(await openInCli({ api, client: client as never, sessionId: 'B' })).toBeNull()
+      expect(exits()).toMatchObject([{ reason: 'exception', error: 'TypeError' }])
+      expect(JSON.stringify((window as unknown as { __theuthTrace: unknown[] }).__theuthTrace)).not.toContain('hunter2')
+    } finally {
+      resetTrace()
+    }
+  })
+
   test('a tile queued for a workspace that never mounted (`pendingDrop`) is not left behind: a toast and nothing typed', async () => {
     // Workspace not mounted and a chat to re-enter through: `openCreatedInPane` queues the tile and navigates; the route never lands.
     useEngines.setState({ active: LOCAL })

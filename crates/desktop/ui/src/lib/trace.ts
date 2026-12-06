@@ -18,8 +18,8 @@
  *
  * ── what a record says ────────────────────────────────────────────────────────────────────────────────────────────────────────
  *   ptr.down / ptr.up / ptr.click   window-capture view of a pointer event: `tag` (target), `part` (Trellis `data-trellis-part`: `tab`,
- *                                   `tab-close`, …), `role`, `item` (`data-trace` of the closest marked element, e.g. `open-in-cli`), `view`
- *                                   (tab/tile id), `trusted`, `same` (the target is the node the press began on), `down` (that node is
+ *                                   `tab-close`, …), `role`, `item` (`data-trace` of the closest marked element, `open-in-cli`, `session-menu`), `view`
+ *                                   (tab/tile id, kind only: a view tile's route is dropped), `trusted`, `same` (the target is the node the press began on), `down` (that node is
  *                                   still in the document), `dp` (defaultPrevented once the event finished), `stopped` (propagation cut)
  *   key                             keydown: `key` (named keys only), `item`, `role`, `trusted`
  *   focus.in / focus.out            document focus moves: the node gaining or losing it, `active` = document.activeElement's role/tag
@@ -137,6 +137,8 @@ export function traceVia(): string {
   return performance.now() - last.at > CAUSE_MS || last.kind === 'none' ? 'none' : `${last.kind}${last.what ? `:${last.what}` : ''}`
 }
 
+const viewLabel = (id: string | null | undefined): string | null => (id ? leafLabel(id) : null)
+
 /** The roles of `el` that name it without its text: Trellis part, ARIA role, `data-trace`, tag. */
 function describe(el: EventTarget | null): { tag: string; part: string | null; role: string | null; item: string | null; view: string | null } {
   if (!(el instanceof Element)) return { tag: el === window ? 'window' : el === document ? 'document' : 'null', part: null, role: null, item: null, view: null }
@@ -145,7 +147,7 @@ function describe(el: EventTarget | null): { tag: string; part: string | null; r
     part: el.closest('[data-trellis-part]')?.getAttribute('data-trellis-part') ?? null,
     role: el.closest('[role]')?.getAttribute('role') ?? null,
     item: el.closest('[data-trace]')?.getAttribute('data-trace') ?? null,
-    view: el.closest('[data-view]')?.getAttribute('data-view') ?? null,
+    view: viewLabel(el.closest('[data-view]')?.getAttribute('data-view')),
   }
 }
 
