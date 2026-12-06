@@ -58,6 +58,25 @@ impl Harness {
     fn rpc_server(&self) -> rpc_core::Server {
         rpc_core::Server::new(self.rt.clone())
     }
+
+    /// Register the root `theuth` desk s0 plus a forked stream and inherited subagent.
+    fn theuth_callers(&self) -> (runtime::SessionId, [(&'static str, runtime::SessionId); 3]) {
+        let desk = runtime::SessionId::new();
+        self.shared.set_desk(AgentName::DEFAULT, desk);
+        let stream = runtime::SessionId::new();
+        self.shared
+            .register_stream(stream, desk, "s1", AgentName::DEFAULT);
+        let subagent = runtime::SessionId::new();
+        self.shared.inherit(desk, subagent);
+        (
+            desk,
+            [
+                ("desk s0", desk),
+                ("stream", stream),
+                ("subagent", subagent),
+            ],
+        )
+    }
 }
 
 impl Drop for Harness {
@@ -972,33 +991,34 @@ fn desk_cannot_change_budget_but_owner_chat_can_and_other_fields_stay_editable()
         )
         .await;
         let owner_chat = runtime::SessionId::new();
-        let theuth_desk = runtime::SessionId::new();
-        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+        let (theuth_desk, desk_callers) = h.theuth_callers();
         let tool = AgentPutTool(h.shared.clone());
 
         let before = h.actor.ask(GetAgent("ops".into())).await.unwrap();
         let disk_before = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
 
-        // Changing or clearing budget from theuth desk is refused.
-        for bad_budget in ["100 USD/month", "none", ""] {
-            let args: AgentPutArgs = serde_json::from_value(serde_json::json!({
-                "name": "ops",
-                "title": "Ops",
-                "charter": "You run production.",
-                "budget": bad_budget
-            }))
-            .unwrap();
-            let out = tool.call(args, h.cx(theuth_desk)).await.unwrap();
-            assert!(
-                out.is_error,
-                "desk budget change ({bad_budget:?}) must fail: {}",
-                out.content
-            );
-            assert!(
-                out.content.contains("budget belongs to the owner"),
-                "{}",
-                out.content
-            );
+        // Changing or clearing budget from theuth desk (s0, stream, or subagent) is refused.
+        for (caller_label, session) in desk_callers {
+            for bad_budget in ["100 USD/month", "none", ""] {
+                let args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+                    "name": "ops",
+                    "title": "Ops",
+                    "charter": "You run production.",
+                    "budget": bad_budget
+                }))
+                .unwrap();
+                let out = tool.call(args, h.cx(session)).await.unwrap();
+                assert!(
+                    out.is_error,
+                    "{caller_label} budget change ({bad_budget:?}) must fail: {}",
+                    out.content
+                );
+                assert!(
+                    out.content.contains("budget belongs to the owner"),
+                    "{caller_label}: {}",
+                    out.content
+                );
+            }
         }
         assert_eq!(h.actor.ask(GetAgent("ops".into())).await.unwrap(), before);
         assert_eq!(
@@ -1083,8 +1103,7 @@ fn desk_cannot_unpause_agent_over_budget_cap_and_pause_logs_actor() {
         )
         .await;
         let owner_chat = runtime::SessionId::new();
-        let theuth_desk = runtime::SessionId::new();
-        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+        let (theuth_desk, desk_callers) = h.theuth_callers();
         let tool = AgentPutTool(h.shared.clone());
 
         let month = budget::month(now_ms());
@@ -1099,36 +1118,42 @@ fn desk_cannot_unpause_agent_over_budget_cap_and_pause_logs_actor() {
 
         let disk_before = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
 
-        // Desk un-pause on an over-cap paused agent is refused BEFORE PutAgent rewrites the file.
-        let unpause_args: AgentPutArgs = serde_json::from_value(serde_json::json!({
-            "name": "ops",
-            "title": "Ops Should Not Write",
-            "charter": "You run production.",
-            "paused": false
-        }))
-        .unwrap();
-        let refused = tool.call(unpause_args, h.cx(theuth_desk)).await.unwrap();
-        assert!(refused.is_error, "over-cap desk un-pause must fail");
-        assert!(
-            refused.content.contains("over its budget cap")
-                && refused.content.contains("Agents view"),
-            "unexpected error: {}",
-            refused.content
-        );
-        let ops_after = h.actor.ask(GetAgent("ops".into())).await.unwrap();
-        assert!(ops_after.paused, "ops must stay paused");
-        assert_eq!(
-            ops_after.title, "Ops",
-            "file must not be rewritten when pause preflight fails"
-        );
-        assert_eq!(
-            std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap(),
-            disk_before
-        );
-        assert!(
-            !h.store.has_override("ops", &month).await.unwrap(),
-            "desk refusal must not record a budget override"
-        );
+        // Desk un-pause (s0, stream, or subagent) on an over-cap paused agent is refused
+        // BEFORE PutAgent rewrites the file.
+        for (caller_label, session) in desk_callers {
+            let unpause_args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+                "name": "ops",
+                "title": "Ops Should Not Write",
+                "charter": "You run production.",
+                "paused": false
+            }))
+            .unwrap();
+            let refused = tool.call(unpause_args, h.cx(session)).await.unwrap();
+            assert!(
+                refused.is_error,
+                "{caller_label}: over-cap desk un-pause must fail"
+            );
+            assert!(
+                refused.content.contains("over its budget cap")
+                    && refused.content.contains("Agents view"),
+                "{caller_label}: unexpected error: {}",
+                refused.content
+            );
+            let ops_after = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+            assert!(ops_after.paused, "{caller_label}: ops must stay paused");
+            assert_eq!(
+                ops_after.title, "Ops",
+                "{caller_label}: file must not be rewritten when pause preflight fails"
+            );
+            assert_eq!(
+                std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap(),
+                disk_before
+            );
+            assert!(
+                !h.store.has_override("ops", &month).await.unwrap(),
+                "{caller_label}: desk refusal must not record a budget override"
+            );
+        }
 
         #[derive(kameo::Actor)]
         struct ActivitySink(tokio::sync::mpsc::UnboundedSender<tasks::activity::Record>);
@@ -1198,8 +1223,7 @@ fn desk_cannot_unpause_agent_over_budget_cap_and_pause_logs_actor() {
 fn desk_cannot_edit_pending_proposal_until_approved() {
     with_engine_lock(async {
         let h = Harness::start("desk-pending-proposal", &[]).await;
-        let theuth_desk = runtime::SessionId::new();
-        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+        let (theuth_desk, desk_callers) = h.theuth_callers();
 
         let proposed = AgentProposeTool(h.shared.clone())
             .call(
@@ -1212,27 +1236,32 @@ fn desk_cannot_edit_pending_proposal_until_approved() {
         let disk_before = std::fs::read_to_string(h.data.join("agents/scout.md")).unwrap();
 
         let tool = AgentPutTool(h.shared.clone());
-        let refused = tool
-            .call(
-                AgentPutArgs {
-                    agent: propose_args("scout", "Scout Edited", Some("theuth"), "Updated."),
-                    paused: None,
-                },
-                h.cx(theuth_desk),
-            )
-            .await
-            .unwrap();
-        assert!(refused.is_error, "desk edit of pending proposal must fail");
-        assert!(
-            refused.content.contains("awaits the owner's approval")
-                && refused.content.contains("Agents view"),
-            "unexpected error: {}",
-            refused.content
-        );
-        assert_eq!(
-            std::fs::read_to_string(h.data.join("agents/scout.md")).unwrap(),
-            disk_before
-        );
+        for (caller_label, session) in desk_callers {
+            let refused = tool
+                .call(
+                    AgentPutArgs {
+                        agent: propose_args("scout", "Scout Edited", Some("theuth"), "Updated."),
+                        paused: None,
+                    },
+                    h.cx(session),
+                )
+                .await
+                .unwrap();
+            assert!(
+                refused.is_error,
+                "{caller_label}: desk edit of pending proposal must fail"
+            );
+            assert!(
+                refused.content.contains("awaits the owner's approval")
+                    && refused.content.contains("Agents view"),
+                "{caller_label}: unexpected error: {}",
+                refused.content
+            );
+            assert_eq!(
+                std::fs::read_to_string(h.data.join("agents/scout.md")).unwrap(),
+                disk_before
+            );
+        }
 
         // Once the owner approves the proposal (clearing proposed_by), theuth desk can edit it.
         h.actor

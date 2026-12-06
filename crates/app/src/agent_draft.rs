@@ -125,8 +125,11 @@ fn then(desk: Option<&str>) -> String {
              and files a `hire_agent` approval up your line; the user approves it in the Agents view); \
              `replace` (existing agent) → `{}` with that draft's fields (`paused: {}`; pass the clear value for every \
              field the draft leaves unset — `\"\"` for `model`, `effort`, `tools`, `capabilities`, `memory_model`, \
-             `memory_effort`; `[\"*\"]` for `mcp`; `false` for `isolated_memory`; omit `budget` since desks cannot \
-             change budget — so the result equals the draft); `discard` → nothing.",
+             `memory_effort`; `[\"*\"]` for `mcp`; `false` for `isolated_memory` — so the fields `agent_put` applies \
+             match the draft; omit `budget` because a desk does not apply a budget: when the draft's budget differs \
+             from the stored one, tell the owner the budget was not changed and to set it in the Agents view. Replace \
+             is also refused while the agent's hire approval is pending, or when it would un-pause an agent past its \
+             budget cap — in either case, tell the owner instead of retrying); `discard` → nothing.",
             hire.tool, paused.paused, replace.tool, replace.paused
         ),
         Some(d) => format!(
@@ -395,9 +398,21 @@ pub fn source(
             ));
         }
         if exists {
+            let note = if desk == Some(AgentName::DEFAULT) {
+                format!(
+                    "`{0}` is already on the roster — *Replace* overwrites agents/{0}.md with this draft, \
+                     except budget: a desk's *Replace* does not change budgets; the owner sets them in the Agents view.",
+                    d.name
+                )
+            } else {
+                format!(
+                    "`{0}` is already on the roster — *Replace* overwrites agents/{0}.md with this draft.",
+                    d.name
+                )
+            };
             out.push_str(&format!(
                 "{c}_note = TextContent({}, \"small\")\n",
-                lit(&format!("`{0}` is already on the roster — *Replace* overwrites agents/{0}.md with this draft.", d.name))
+                lit(&note)
             ));
         }
         out.push_str(&format!(
@@ -624,6 +639,10 @@ mod tests {
             receipt.contains("`replace` (existing agent) → `agent_put`"),
             "theuth desk replace stays agent_put: {receipt}"
         );
+        assert!(
+            !receipt.contains("result equals the draft"),
+            "theuth desk replace receipt must not claim the result equals the draft: {receipt}"
+        );
         for needle in [
             "\"\"",
             "`model`",
@@ -637,10 +656,16 @@ mod tests {
             "`false`",
             "`isolated_memory`",
             "omit `budget`",
+            "does not apply a budget",
+            "budget was not changed",
+            "Agents view",
+            "hire approval is pending",
+            "past its budget cap",
+            "instead of retrying",
         ] {
             assert!(
                 receipt.contains(needle),
-                "theuth desk replace receipt must document clear value {needle}: {receipt}"
+                "theuth desk replace receipt must document {needle}: {receipt}"
             );
         }
         let existing: BTreeSet<String> = ["cto".to_owned()].into();
@@ -658,6 +683,49 @@ mod tests {
             src.contains("proposed by agent `theuth`")
                 && src.contains("*Replace* updates an existing agent"),
             "{src}"
+        );
+        assert!(
+            src.contains(
+                "`cto` is already on the roster — *Replace* overwrites agents/cto.md with this draft, \
+                 except budget: a desk's *Replace* does not change budgets; the owner sets them in the Agents view."
+            ),
+            "theuth desk Replace card must note that budgets are set in the Agents view: {src}"
+        );
+
+        // Owner's own chat (desk = None) stays unchanged: Replace applies budget and does not
+        // carry the desk-only budget/Agents-view disclaimers in either receipt or card.
+        let owner_receipt = then(None);
+        assert!(
+            owner_receipt.contains("result equals the draft"),
+            "owner receipt should stay unchanged: {owner_receipt}"
+        );
+        for desk_only in [
+            "does not apply a budget",
+            "budget was not changed",
+            "Agents view",
+            "hire approval is pending",
+            "past its budget cap",
+        ] {
+            assert!(
+                !owner_receipt.contains(desk_only),
+                "owner receipt must not contain desk-only note {desk_only}: {owner_receipt}"
+            );
+        }
+        let (owner_src, _) = source(
+            &[draft("ops", "theuth"), draft("cto", "theuth")],
+            &existing,
+            "",
+            None,
+        );
+        assert!(
+            owner_src.contains(
+                "`cto` is already on the roster — *Replace* overwrites agents/cto.md with this draft.\""
+            ),
+            "owner Replace card note should stay unchanged: {owner_src}"
+        );
+        assert!(
+            !owner_src.contains("does not change budgets") && !owner_src.contains("Agents view"),
+            "owner Replace card must not carry desk-only budget/Agents-view note: {owner_src}"
         );
     }
 
