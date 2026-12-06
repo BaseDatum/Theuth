@@ -6079,6 +6079,7 @@ pub fn actor() -> Option<ActorRef<Roster>> {
 mod tests {
     use super::*;
 
+    mod desk_roster_edits;
     mod mcp_live;
 
     #[test]
