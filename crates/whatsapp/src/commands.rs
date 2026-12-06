@@ -512,7 +512,7 @@ async fn status(cx: &Cx<'_>) -> anyhow::Result<String> {
 
 fn whatsapp_status(s: &WhatsAppStatus) -> String {
     let link = match &s.state {
-        None if s.registered => "registered".to_owned(),
+        None if s.is_live_linked() => "registered".to_owned(),
         None => "not linked".to_owned(),
         Some(WhatsAppEvent::LinkUrl { .. }) => "linking; /whatsapp link for the QR".to_owned(),
         Some(WhatsAppEvent::Linked { number }) => format!("linked as {number}"),
@@ -1268,5 +1268,25 @@ mod tests {
         for arg in ["refresh", "zzz", "rm"] {
             assert_eq!(provider_cmd(arg).await.unwrap(), usage, "{arg}");
         }
+    }
+
+    #[test]
+    fn whatsapp_status_text_reflects_live_link_state() {
+        let mut s = status();
+        assert!(whatsapp_status(&s).starts_with("link: connected\n"));
+
+        s.state = None;
+        s.registered = false;
+        s.number = None;
+        assert!(whatsapp_status(&s).starts_with("link: not linked\n"));
+
+        s.state = Some(WhatsAppEvent::LinkUrl {
+            url: "2@qr".into(),
+            expires_at_ms: 0,
+        });
+        assert!(whatsapp_status(&s).starts_with("link: linking; /whatsapp link for the QR\n"));
+
+        s.state = Some(WhatsAppEvent::Unlinked);
+        assert!(whatsapp_status(&s).starts_with("link: unlinked\n"));
     }
 }

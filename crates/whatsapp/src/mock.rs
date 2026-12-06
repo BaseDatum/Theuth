@@ -108,6 +108,7 @@ struct Inner {
     media_blobs: Mutex<std::collections::HashMap<String, Vec<u8>>>,
     lid_to_pn: Mutex<std::collections::HashMap<Jid, Jid>>,
     pn_to_lid: Mutex<std::collections::HashMap<Jid, Jid>>,
+    touch_store_on_connect: Mutex<bool>,
 }
 
 /// Scriptable in-memory [`WhatsAppTransport`] for unit tests.
@@ -144,8 +145,16 @@ impl MockTransport {
                 media_blobs: Mutex::new(std::collections::HashMap::new()),
                 lid_to_pn: Mutex::new(std::collections::HashMap::new()),
                 pn_to_lid: Mutex::new(std::collections::HashMap::new()),
+                touch_store_on_connect: Mutex::new(false),
             }),
         }
+    }
+
+    /// Simulates `SqliteStore::open` creating `wa.db` (plus `-wal`/`-shm`) on
+    /// every `connect()`, including unpaired pairing cycles.
+    pub fn with_touch_store_on_connect(self, enabled: bool) -> Self {
+        *lock(&self.inner.touch_store_on_connect) = enabled;
+        self
     }
 
     /// Configures `connect()` to immediately authenticate as `jid` (simulating
@@ -253,6 +262,20 @@ impl MockTransport {
 impl WhatsAppTransport for MockTransport {
     async fn connect(&self, store_path: &Path) -> Result<()> {
         lock(&self.inner.ops).push(RecordedOp::Connect(store_path.to_path_buf()));
+        if *lock(&self.inner.touch_store_on_connect) {
+            if let Some(parent) = store_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(store_path, b"mock-sqlite");
+            let mut wal = store_path.as_os_str().to_os_string();
+            wal.push("-wal");
+            let _ = std::fs::write(PathBuf::from(wal), b"mock-wal");
+            let mut shm = store_path.as_os_str().to_os_string();
+            shm.push("-shm");
+            let _ = std::fs::write(PathBuf::from(shm), b"mock-shm");
+        }
         let saved = lock(&self.inner.initial_linked_jid).clone();
         match saved {
             Some(jid) => {

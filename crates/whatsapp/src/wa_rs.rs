@@ -6,6 +6,7 @@
 //! (`vendor/libsqlite3-sys`) instead of pulling a conflicting `0.40`.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
@@ -48,6 +49,7 @@ struct ActiveSession {
 struct Inner {
     device_name: String,
     session: AsyncMutex<Option<ActiveSession>>,
+    session_gen: AtomicU64,
     state_tx: watch::Sender<LinkState>,
     state_rx: watch::Receiver<LinkState>,
     event_sink: StdMutex<Option<mpsc::UnboundedSender<TransportEvent>>>,
@@ -57,11 +59,23 @@ struct Inner {
 }
 
 impl Inner {
+    fn next_session_gen(&self) -> u64 {
+        self.session_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn is_current_session(&self, session_gen: u64) -> bool {
+        self.session_gen.load(Ordering::SeqCst) == session_gen
+    }
     fn set_state(&self, state: LinkState) {
         if *self.state_rx.borrow() != state {
             let _ = self.state_tx.send(state.clone());
             self.emit(TransportEvent::LinkStateChanged { state });
         }
+    }
+
+    fn force_state(&self, state: LinkState) {
+        let _ = self.state_tx.send(state.clone());
+        self.emit(TransportEvent::LinkStateChanged { state });
     }
 
     fn emit(&self, event: TransportEvent) {
@@ -132,6 +146,7 @@ impl WaRsTransport {
             inner: Arc::new(Inner {
                 device_name,
                 session: AsyncMutex::new(None),
+                session_gen: AtomicU64::new(0),
                 state_tx,
                 state_rx,
                 event_sink: StdMutex::new(None),
@@ -177,6 +192,7 @@ impl WhatsAppTransport for WaRsTransport {
         }
 
         // Tear down any previous session cleanly before opening a new one.
+        let session_gen = self.inner.next_session_gen();
         if let Some(prev) = self.inner.session.lock().await.take() {
             let report = prev.handle.shutdown().await;
             tracing::debug!(?report, "previous whatsapp-rust session shut down");
@@ -198,6 +214,9 @@ impl WhatsAppTransport for WaRsTransport {
             .on_event(move |event, client| {
                 let inner = inner_ev.clone();
                 async move {
+                    if !inner.is_current_session(session_gen) {
+                        return;
+                    }
                     handle_wa_event(&inner, &event, &client).await;
                 }
             })
@@ -209,6 +228,9 @@ impl WhatsAppTransport for WaRsTransport {
         let inner_cs = self.inner.clone();
         let chatstate_sub = client.subscribe_chatstate_handler(Arc::new(
             move |cs: ChatStateEvent| {
+                if !inner_cs.is_current_session(session_gen) {
+                    return;
+                }
                 inner_cs.emit(TransportEvent::Typing(TypingEvent {
                     chat: wa_jid_to_neutral(&cs.chat),
                     sender: cs.participant.as_ref().map(wa_jid_to_neutral),
@@ -217,11 +239,11 @@ impl WhatsAppTransport for WaRsTransport {
             },
         ));
 
-        if client.is_logged_in() {
-            self.inner.set_state(LinkState::Disconnected {
-                reason: Some("connecting".into()),
-            });
-        } else {
+        // Only enter Pairing immediately when the store has no saved companion
+        // identity. When a saved identity exists, wait for `Event::Connected`
+        // (or `Event::LoggedOut` / `Event::ConnectFailure` if revoked on the phone)
+        // rather than emitting `Disconnected` synchronously during `connect()`.
+        if !client.is_logged_in() && client.pn().is_none() && client.lid().is_none() {
             self.inner.set_state(LinkState::Pairing);
         }
 
@@ -235,6 +257,7 @@ impl WhatsAppTransport for WaRsTransport {
     }
 
     async fn disconnect(&self) -> Result<()> {
+        let _ = self.inner.next_session_gen();
         let active = self.inner.session.lock().await.take();
         self.inner.clear_qr_stream();
         if let Some(session) = active {
@@ -480,6 +503,7 @@ impl WhatsAppTransport for WaRsTransport {
     }
 
     async fn unlink(&self) -> Result<()> {
+        let _ = self.inner.next_session_gen();
         let active = self.inner.session.lock().await.take();
         self.inner.clear_qr_stream();
         if let Some(session) = active {
@@ -543,13 +567,13 @@ async fn handle_wa_event(inner: &Inner, event: &Event, client: &Client) {
         Event::LoggedOut(logout) => {
             tracing::warn!(reason = ?logout.reason, "whatsapp session logged out");
             inner.clear_qr_stream();
-            inner.set_state(LinkState::Unlinked);
+            inner.force_state(LinkState::Unlinked);
         }
         Event::ConnectFailure(fail) => {
             tracing::warn!(reason = ?fail.reason, message = ?fail.message, "whatsapp connect failure");
             if fail.reason.is_logged_out() {
                 inner.clear_qr_stream();
-                inner.set_state(LinkState::Unlinked);
+                inner.force_state(LinkState::Unlinked);
             } else {
                 inner.set_state(LinkState::Disconnected {
                     reason: Some(format!("{:?}", fail.reason)),
