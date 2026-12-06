@@ -319,6 +319,77 @@ test('Defaults legacy fallback: without memory_defaults_*, reads/writes endless 
   expect(defaultsSaved).not.toHaveBeenCalled()
 })
 
+/** One segmented picker as rendered: its tag (for `title`/`disabled`) and each item's label, pressed and disabled state. */
+function picker(html: string, label: string) {
+  const m = html.match(new RegExp(`<div[^>]*aria-label="${label}"[^>]*>(.*?)</div>`, 's'))
+  if (!m) return null
+  const items = [...m[1]!.matchAll(/<button([^>]*)>([^<]*)<\/button>/g)].map((b) => ({
+    label: b[2]!,
+    on: /data-state="on"/.test(b[1]!),
+    disabled: /disabled=""/.test(b[1]!),
+  }))
+  return { tag: m[0].slice(0, m[0].indexOf('>') + 1), items }
+}
+const pressed = (html: string, label: string) => picker(html, label)?.items.filter((i) => i.on).map((i) => i.label)
+
+test('Subagents default row: after Meetings, Epochs while unset (engine default), Fractal when stored as endless', async () => {
+  const unset = await render()
+  expect(unset.indexOf('aria-label="Meetings"')).toBeLessThan(unset.indexOf('aria-label="Subagents"'))
+  expect(picker(unset, 'Subagents')?.items.map((i) => i.label)).toEqual(['Epochs', 'Fractal', 'Log'])
+  expect(pressed(unset, 'Subagents')).toEqual(['Epochs'])
+  expect(unset).toContain('Default mode for subagents')
+
+  defaultsServed = { ...defaultModes, subagent: 'endless' }
+  const stored = await render()
+  expect(pressed(stored, 'Subagents')).toEqual(['Fractal'])
+  // The other rows are unaffected by it.
+  expect(pressed(stored, 'Chats')).toEqual(['Fractal'])
+  expect(pressed(stored, 'Meetings')).toEqual(['Epochs'])
+})
+
+test('Subagents row saves through memory_defaults_set with the fetched chat/desk/meeting; other rows carry a stored subagent unchanged', async () => {
+  defaultsServed = { chat: 'epochs', desk: 'endless', meeting: 'log' }
+  await render()
+  controls['toggle:Subagents']?.onValueChange?.('endless')
+  await vi.waitFor(() => expect(defaultsSaved).toHaveBeenCalledTimes(1))
+  expect(defaultsSaved).toHaveBeenCalledWith({ chat: 'epochs', desk: 'endless', meeting: 'log', subagent: 'endless' })
+
+  defaultsSaved.mockClear()
+  defaultsServed = { chat: 'epochs', desk: 'endless', meeting: 'epochs', subagent: 'log' }
+  await render()
+  controls['toggle:Meetings']?.onValueChange?.('endless')
+  await vi.waitFor(() => expect(defaultsSaved).toHaveBeenCalledTimes(1))
+  expect(defaultsSaved).toHaveBeenCalledWith({ chat: 'epochs', desk: 'endless', meeting: 'endless', subagent: 'log' })
+})
+
+test('Subagents row on a legacy engine is disabled with the newer-engine title and nothing about subagents is written', async () => {
+  conn.discovery = discoveryWith(['endless_settings_get', 'endless_settings_set', 'list_models', 'set_compact_style', 'set_model_favorite', 'test_summary_call', 'title_model'])
+  served = { ...config, default_chat: false, default_desk: true, default_meeting: false }
+  const html = await render()
+  const row = picker(html, 'Subagents')
+  expect(row?.tag).toContain('title="Needs a newer engine"')
+  expect(row?.items.every((i) => i.disabled)).toBe(true)
+  expect(pressed(html, 'Subagents')).toEqual(['Epochs'])
+
+  controls['toggle:Subagents']?.onValueChange?.('endless')
+  await vi.waitFor(() => expect(saved).toHaveBeenCalledTimes(1))
+  controls['toggle:Chats']?.onValueChange?.('endless')
+  await vi.waitFor(() => expect(saved).toHaveBeenCalledTimes(2))
+  expect(defaultsSaved).not.toHaveBeenCalled()
+  expect(JSON.stringify(saved.mock.calls)).not.toMatch(/subagent/i)
+})
+
+test('Subagents row disables Log when the log index is off, like the other rows, and keeps Epochs and Fractal enabled', async () => {
+  logServed = { ...LOG_DEFAULTS, index: false }
+  const html = await render({ initialTab: 'epochs' })
+  expect(picker(html, 'Subagents')?.items.map((i) => [i.label, i.disabled])).toEqual([
+    ['Epochs', false],
+    ['Fractal', false],
+    ['Log', true],
+  ])
+  expect(html.match(/title="Log index is off[^"]*"/g)).toHaveLength(4)
+})
+
 test('Defaults disables Log when log index is off and shows a hint linking to the Log tab while keeping the Log tab accessible', async () => {
   logServed = { ...LOG_DEFAULTS, index: false }
   const html = await render({ initialTab: 'epochs' })

@@ -167,3 +167,18 @@ test('setMemoryDefaults falls back to endless_settings_set on legacy engines and
 
   await expect(setMemoryDefaults({ chat: 'log', desk: 'endless', meeting: 'epochs' })).rejects.toThrow(/newer engine/i)
 })
+
+test('setMemoryDefaults sends subagent on modern engines and never writes it on the legacy path', async () => {
+  const setDefaults = vi.fn(async (d: MemoryDefaults) => d)
+  state.discovery = discoveryWith(['memory_defaults_get', 'memory_defaults_set'])
+  state.api = { memory_defaults_set: setDefaults }
+  await setMemoryDefaults({ chat: 'epochs', desk: 'endless', meeting: 'epochs', subagent: 'log' })
+  expect(setDefaults).toHaveBeenCalledWith({ chat: 'epochs', desk: 'endless', meeting: 'epochs', subagent: 'log' })
+
+  const setEndless = vi.fn(async (next: Parameters<Api['endless_settings_set']>[0]) => receiveComponent('method.agent.output.EndlessConfig', next))
+  state.discovery = discoveryWith(['endless_settings_get', 'endless_settings_set'])
+  state.api = { endless_settings_get: async () => baseEndless, endless_settings_set: setEndless }
+  const saved = await setMemoryDefaults({ chat: 'endless', desk: 'epochs', meeting: 'epochs', subagent: 'endless' })
+  expect(saved.subagent).toBeUndefined()
+  expect(JSON.stringify(setEndless.mock.calls)).not.toMatch(/subagent/i)
+})
