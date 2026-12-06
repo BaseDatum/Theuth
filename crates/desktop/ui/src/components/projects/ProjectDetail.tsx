@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { isRootChat } from '@/lib/remote-roots'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { Archive, ArchiveRestore, Hourglass, MessageSquare, Network, Palette, StickyNote, Trash2 } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
@@ -33,7 +34,7 @@ export function ProjectDetail({ name }: { name: string }) {
   const sessions = useQuery({ enabled: can, queryKey: queryKeys.sessions, queryFn: () => api.list_sessions() })
   const tasks = useTasks().data?.filter((t) => t.project === name) ?? []
   const notes = useNotes().data?.filter((d) => d.project === name) ?? []
-  const chats = sessions.data?.filter((s) => !s.parent && s.project === name) ?? []
+  const chats = sessions.data?.filter((s, _, all) => isRootChat(s, all) && s.project === name) ?? []
   const counts: ProjectCounts = { chats: chats.length, tasks: tasks.length, notes: notes.length }
   const [styling, setStyling] = useState(false)
   const [deleting, setDeleting] = useState(false)

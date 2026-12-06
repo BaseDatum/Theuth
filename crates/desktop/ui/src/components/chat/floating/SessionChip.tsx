@@ -1,5 +1,6 @@
 // Shared session picker pill for floating chat docks (Whiteboard and Task Graph).
 
+import { isRootChat } from '@/lib/remote-roots'
 import { useQuery } from '@tanstack/react-query'
 import { Check, ExternalLink, Link2, Plus, Unlink } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
@@ -38,7 +39,7 @@ export function filterOtherSessions(
   limit = 8,
 ): FloatingSessionItem[] {
   return sessions
-    .filter((s) => !s.archived && !s.parent && !excludeIds.has(s.id) && s.kind !== 'observed')
+    .filter((s) => !s.archived && isRootChat(s, sessions) && !excludeIds.has(s.id) && s.kind !== 'observed')
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
     .slice(0, limit)
     .map((s) => ({ session: s.id, title: s.title || s.name }))

@@ -1,4 +1,5 @@
 import { age, shortId as shortTaskId } from '@/components/tasks/helpers'
+import { foldMirrored, isRootChat } from '@/lib/remote-roots'
 import type { ActivityEntry } from "@/rpc/bindings/method.roster.output"
 import type { AgentSummary } from "@/rpc/bindings/method.roster.output"
 import type { AttentionItem } from "@/rpc/bindings/method.roster.output"
@@ -277,8 +278,8 @@ const LIVE_WINDOW_MS = 2 * 60_000
 const ACTIVE_WINDOW_MS = 30 * 60_000
 const NO_CONTEXTS: ReadonlyMap<string, Ctx> = new Map()
 
-/** A root chat: no parent, not an advisor, not a desk, not archived (Revision 4 adds the advisor rule). */
-const isChat = (s: SessionSummary) => s.parent === null && s.kind !== 'advisor' && !s.desk && !s.archived
+/** A root chat: no parent (and not a mirrored remote root), not an advisor, not a desk, not archived (Revision 4 adds the advisor rule). */
+const isChat = (s: SessionSummary, sessions: readonly SessionSummary[]) => isRootChat(s, sessions) && s.kind !== 'advisor' && !s.desk && !s.archived
 const isActive = (s: SessionSummary, now: number) => s.running || now - Date.parse(s.updated_at) <= ACTIVE_WINDOW_MS
 
 export type RootPresence = { s: SessionSummary; children: Child[]; runningChildren: number }
@@ -291,9 +292,10 @@ export type RootPresence = { s: SessionSummary; children: Child[]; runningChildr
 export function sessionPresence(sessions: readonly SessionSummary[], now: number): RootPresence[] {
   const byParent = new Map<string, SessionSummary[]>()
   for (const s of sessions) if (s.parent !== null) byParent.set(s.parent, [...(byParent.get(s.parent) ?? []), s])
+  foldMirrored(byParent, sessions)
   const descendants = (id: string): SessionSummary[] => (byParent.get(id) ?? []).flatMap((c) => [c, ...descendants(c.id)])
   return sessions
-    .filter(isChat)
+    .filter((s) => isChat(s, sessions))
     .map((s): RootPresence => {
       const live = descendants(s.id).filter((d) => !d.archived && isActive(d, now))
       return { s, children: live.map((d) => ({ id: d.id, title: d.name ?? d.title, running: d.running })), runningChildren: live.filter((d) => d.running).length }
@@ -350,7 +352,7 @@ export function rings(agents: readonly AgentSummary[], sessions: readonly Sessio
   const midnight = startOfDay(now)
   type R0 = Omit<Ring, 'x' | 'y'>
   const out: R0[] = []
-  const chats = sessions.filter((s) => isChat(s) && touchedToday(s, midnight))
+  const chats = sessions.filter((s) => isChat(s, sessions) && touchedToday(s, midnight))
   const newest = Math.max(0, ...chats.map((s) => Date.parse(s.updated_at)))
   const self = agents.find((a) => a.file.name === THEUTH)
   // Revision 2: the desk session's context gauge rides on the sub-label and the ring's outer track.

@@ -1,6 +1,7 @@
 // Pure logic for the Task Graph floating composer: compact context payload, session partitioning,
 // per-project session targeting, placeholder text, and send orchestration (tested in node).
 
+import { isRootChat } from '@/lib/remote-roots'
 import type { FloatingSessionItem } from '@/components/chat/floating/SessionChip'
 import type { TaskGraphSendContext } from '@/rpc/bindings/method.agent.input'
 import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
@@ -48,7 +49,7 @@ export function partitionGraphSessions(
   recentLimit = 8,
 ): { bound: FloatingSessionItem[]; recent: FloatingSessionItem[] } {
   const live = sessions
-    .filter((s) => !s.archived && !s.parent && s.kind !== 'observed')
+    .filter((s) => !s.archived && isRootChat(s, sessions) && s.kind !== 'observed')
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
   const bound =
     project !== null

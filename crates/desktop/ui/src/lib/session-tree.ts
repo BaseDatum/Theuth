@@ -6,6 +6,7 @@ import type { AgentInfo } from '@/store/ui-events'
 import type { AgentState } from "@/rpc/bindings/method.agent.output"
 import type { CostBucket } from "@/rpc/bindings/method.agent.output"
 import { costShort, usd } from './money'
+import { mirrorsOf } from './remote-roots'
 
 /** How many subagent rows any parent shows before `Show more`. */
 export const TREE_CAP = 5
@@ -203,14 +204,19 @@ export function withAncestors(rows: Readonly<Record<string, AgentInfo>>, ids: It
   return out
 }
 
-/** The top-level ancestor of `id` (itself when top-level or unknown). */
+/**
+ * The top-level ancestor of `id` (itself when top-level or unknown). A mirrored remote root (`remote-roots`) is no
+ * top-level row: it lives in the tree of the proxy that stands for it, so the walk continues through the proxy.
+ */
 export function rootOf(sessions: readonly SessionSummary[], id: string | undefined): string | undefined {
+  const { byId, roots } = mirrorsOf(sessions)
   let cur = id
-  for (;;) {
-    const parent = sessions.find((s) => s.id === cur)?.parent
+  for (let hops = 0; hops <= sessions.length; hops++) {
+    const parent = (cur === undefined ? undefined : (byId.get(cur)?.parent ?? roots.get(cur)?.id)) ?? undefined
     if (!parent) return cur
     cur = parent
   }
+  return cur
 }
 
 /**

@@ -14,6 +14,7 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { modelLabel } from '@/components/agents/sessions'
 import { cappedTree, childrenOf, isStream, live, notAdvisor, observedLabel, streamColor, streamTaskLabel, withAncestors } from '@/lib/session-tree'
 import { backgroundColors } from '@/lib/background-colors'
+import { foldMirrored, mirrorsOf, treeRowOf } from '@/lib/remote-roots'
 import { cn } from '@/lib/utils'
 import type { CostBucket } from "@/rpc/bindings/method.agent.output"
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
@@ -24,6 +25,9 @@ import { SidebarPopoutButton } from './SidebarPopoutButton'
 import type { Ticks } from '@/lib/selection'
 import { HarnessGlyph, harnessKey, shortModel } from './harnessGlyph'
 import { MachineChip } from './SessionItem'
+
+/** The list before it loads: one identity, so the memos keyed on it hold. */
+const NO_SESSIONS: readonly SessionSummary[] = []
 
 export const GLYPH: Record<AgentState['state'], ReactNode> = {
   running: '●',
@@ -91,6 +95,7 @@ export const SubagentRow = memo(function SubagentRow({
   tick,
   machine,
   taskLabel,
+  opens = row.id,
 }: {
   row: AgentInfo
   active: boolean
@@ -106,9 +111,11 @@ export const SubagentRow = memo(function SubagentRow({
   machine?: { owner: string; epoch: number; here: boolean }
   /** 238: checked-out task title for a stream row, when known. */
   taskLabel?: string
+  /** The session a click opens, when not the row's own: a remote child's proxy opens its remote root (`remote-roots`). */
+  opens?: string
 }) {
   const sidebar = useOptionalSidebar()
-  const drag = useSessionDrag(row.id, row.name)
+  const drag = useSessionDrag(opens, row.name)
   const observed = row.observed ?? undefined
   const resting = observed && (observed.state === 'idle' || observed.state === 'pending' || observed.state === 'unknown')
   const stream = isStream(row)
@@ -223,12 +230,12 @@ export const SubagentRow = memo(function SubagentRow({
   const content = (
     <Link
       to="/c/$session"
-      params={{ session: row.id }}
+      params={{ session: opens }}
       {...drag}
       {...look}
       onClick={() => {
         if (sidebar?.isMobile) {
-          usePanes.getState().show(row.id)
+          usePanes.getState().show(opens)
           sidebar.setOpenMobile(false)
         }
       }}
@@ -239,7 +246,7 @@ export const SubagentRow = memo(function SubagentRow({
   return popout ? (
     <div className="group/popout-row relative">
       {content}
-      <SidebarPopoutButton target={{ kind: 'chat', session: row.id }} className="top-1 right-1" />
+      <SidebarPopoutButton target={{ kind: 'chat', session: opens }} className="top-1 right-1" />
     </div>
   ) : content
 })
@@ -299,6 +306,8 @@ export function descendantKey(sessions: readonly SessionSummary[], root: string)
     if (list) list.push(s)
     else byParent.set(s.parent, [s])
   }
+  // A mirrored remote root's children belong to the proxy row that stands for it.
+  foldMirrored(byParent, sessions)
   const out: string[] = []
   const seen = new Set([root])
   const queue = [root]
@@ -332,11 +341,12 @@ export function AgentTree({ session, active, liveOnly = false, tick }: { session
   const api = useApi()
   const children = useSessionField(session, 'children')
   // The sidebar keeps `list_sessions` warm; it lends `updated_at`/`created_at` to the ranking.
-  const { data: sessions = [] } = useQuery({ enabled: canQuery1, queryKey: queryKeys.sessions, queryFn: () => api.list_sessions() })
+  const { data: sessions = NO_SESSIONS } = useQuery({ enabled: canQuery1, queryKey: queryKeys.sessions, queryFn: () => api.list_sessions() })
   const { data: tasks } = useTasks()
   const tree = useMemo(() => descendantKey(sessions, session), [sessions, session])
   // Each row's engine for its machine badge: its own `list_sessions` row, else the root's (a child runs where it was spawned).
   const byId = useMemo(() => new Map(sessions.map((s) => [s.id, s])), [sessions])
+  const mirrors = mirrorsOf(sessions)
   // The last fetch: a new session seeds at once, a changed subtree refetches after 300 ms of quiet.
   const fetched = useRef<{ api: typeof api; session: string; tree: string } | null>(null)
   useEffect(() => {
@@ -362,8 +372,10 @@ export function AgentTree({ session, active, liveOnly = false, tick }: { session
     const all = Object.values(rows)
     const wanted = liveOnly ? withAncestors(rows, all.filter((r) => live(r.state.state)).map((r) => r.id)) : null
     const kept = wanted ? all.filter((r) => wanted.has(r.id)) : all
-    return { byParent: childrenOf(kept), keep: withAncestors(rows, active ? [active] : []), some: kept.length > 0 }
-  }, [children, liveOnly, active])
+    // The open chat may be a mirrored remote root: its row in this tree is the proxy's.
+    const open = active === undefined ? undefined : treeRowOf(active, sessions)
+    return { byParent: foldMirrored(childrenOf(kept), sessions), keep: withAncestors(rows, open ? [open] : []), some: kept.length > 0 }
+  }, [children, liveOnly, active, sessions])
   // The rows' `ago`: a tree per desk, per tree row and in the rail popover, so each clock re-renders its whole tree.
   // It runs only while rows show, by the second only while one of them reads seconds, never in a hidden window.
   const [now, setNow] = useState(Date.now())
@@ -388,11 +400,13 @@ export function AgentTree({ session, active, liveOnly = false, tick }: { session
         keep={keep}
         unit={12}
         moreClass="flex h-7 items-center gap-1.5 rounded-md pr-2 text-xs text-fg-tertiary hover:bg-sidebar-accent"
-        render={(r, sub) => (
+        render={(r, sub) => {
+          const opens = mirrors.opens.get(r.id) ?? r.id
+          return (
           <>
             <SubagentRow
               row={r}
-              active={r.id === active}
+              active={r.id === active || opens === active}
               now={now}
               cost={cost?.children.find((c) => c.session === r.id)?.total}
               popout={!tick}
@@ -400,10 +414,12 @@ export function AgentTree({ session, active, liveOnly = false, tick }: { session
               tick={tick?.toggle}
               machine={byId.get(r.id) ?? byId.get(session)}
               taskLabel={isStream(r) ? streamTaskLabel(r.id, tasks) : undefined}
+              opens={opens}
             />
             {sub}
           </>
-        )}
+          )
+        }}
       />
     </div>
   )

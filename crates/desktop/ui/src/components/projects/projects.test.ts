@@ -1,4 +1,5 @@
 import '@/components/settings/test-dom'
+import { summary } from '@/lib/remote-roots-fixture'
 import { QueryClient, QueryClientProvider, notifyManager } from '@tanstack/react-query'
 import { RouterProvider, createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router'
 import { act, createElement as h, type ReactElement } from 'react'
@@ -158,7 +159,7 @@ test('an implicit label explains that the first save creates the project; sectio
 })
 
 test('counts skip child sessions and unlabelled items; metadata drops blank keys and trims', () => {
-  expect(projectCounts([{ project: 'a', parent: null }, { project: 'a', parent: 'x' }, { project: null, parent: null }], [{ project: 'a' }, { project: 'b' }], [{ project: 'b' }])).toEqual({
+  expect(projectCounts([summary({ id: '1', project: 'a' }), summary({ id: '2', project: 'a', parent: 'x' }), summary({ id: '3' })], [{ project: 'a' }, { project: 'b' }], [{ project: 'b' }])).toEqual({
     a: { chats: 1, tasks: 1, notes: 0 },
     b: { chats: 0, tasks: 1, notes: 1 },
   })

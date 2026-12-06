@@ -1,4 +1,5 @@
 import { layout as L, useOptionalView, ViewType, Workspace, type Keymap, type MenuEntry, type WorkspaceHandle } from '@danfessler/trellis-react'
+import { isRootChat } from '@/lib/remote-roots'
 import '@danfessler/trellis/style.css'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
@@ -116,7 +117,7 @@ export function workspaceChatTarget(): string | null {
     (focused !== null && laid.includes(focused) ? focused : null) ??
     laid[0] ??
     storedChatLeaves().find(ok) ??
-    sessions.find((s) => s.parent === null && s.desk == null && !s.archived)?.id ??
+    sessions.find((s) => isRootChat(s, sessions) && s.desk == null && !s.archived)?.id ??
     sessions[0]?.id ??
     null
   )

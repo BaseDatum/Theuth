@@ -1,6 +1,7 @@
 // Pure logic for the NodeTerminal floating composer: filtering sessions owned by the terminal's
 // machine, resolving shell cwd with graceful fallback, and delivering new/existing session messages.
 
+import { isRootChat } from '@/lib/remote-roots'
 import type { FloatingSessionItem } from '@/components/chat/floating/SessionChip'
 import { type AttachRef, compose, parse } from '@/lib/attach'
 import { harnessGroups, resolveHarnessOptionValue } from '@/lib/harness-options'
@@ -133,7 +134,7 @@ export function sessionsForEngine(
   limit = 12,
 ): FloatingSessionItem[] {
   return sessions
-    .filter((s) => !s.archived && !s.parent && s.kind !== 'observed' && !s.desk && isSessionOnEngine(s, engine, selfId))
+    .filter((s) => !s.archived && isRootChat(s, sessions) && s.kind !== 'observed' && !s.desk && isSessionOnEngine(s, engine, selfId))
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
     .slice(0, limit)
     .map((s) => ({ session: s.id, title: s.title || s.name }))

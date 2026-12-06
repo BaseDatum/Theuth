@@ -28,6 +28,7 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { useLinger } from '@/lib/sidebar-linger'
 import { takeReveal, useSidebarReveal } from '@/lib/sidebar-reveal'
 import { cn } from '@/lib/utils'
+import { isRootChat } from '@/lib/remote-roots'
 import { notAdvisor, notStudy, rootOf, subtrees } from '@/lib/session-tree'
 import { nextSelection, type SelectMode, type Ticks } from '@/lib/selection'
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
@@ -243,7 +244,7 @@ export function buildRows(
   }
   // A roster desk (`desk` set) is never a chat row — pinned, archived or in a project; the Desks group is its place. Nor is an
   // advisor (125 §8.5), nor an autoresearch study session (140 §13 Revision 2: the Study view is its place).
-  const all = sessions.filter((s) => s.parent === null && s.desk == null && notAdvisor(s) && notStudy(s)).sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+  const all = sessions.filter((s) => isRootChat(s, sessions) && s.desk == null && notAdvisor(s) && notStudy(s)).sort((a, b) => b.updated_at.localeCompare(a.updated_at))
   const hot = all.filter((s) => active.has(s.id))
   const warm = all.filter((s) => !active.has(s.id) && recent.has(s.id)).sort((a, b) => recent.get(b.id)! - recent.get(a.id)!)
   if (hot.length || warm.length) {
@@ -365,7 +366,7 @@ export function useSidebarSessions() {
   const activeLens = useActiveLens()
   const { data: allSessions = [] } = useQuery({ enabled: canQuery1, queryKey: queryKeys.sessions, queryFn: () => api.list_sessions() })
   const allSubs = useMemo(() => subtrees(allSessions), [allSessions])
-  const allRoots = useMemo(() => allSessions.filter((s) => s.parent === null), [allSessions])
+  const allRoots = useMemo(() => allSessions.filter((s) => isRootChat(s, allSessions)), [allSessions])
   const approvals = useApprovals((s) => s.pending)
   const asks = useAsks((s) => s.pending)
   const secrets = useSecretRequests((s) => s.pending)

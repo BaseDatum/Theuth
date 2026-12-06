@@ -14,6 +14,7 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { openAcrossLenses } from '@/lib/cross-space'
 import { revealSection } from '@/lib/sidebar-reveal'
 import { chatLeaves, isDraft, storedChatLeaves, usePanes } from '@/lib/panes'
+import { isRootChat } from '@/lib/remote-roots'
 import { live, notAdvisor, notStudy, rootOf } from '@/lib/session-tree'
 import { isHarnessSession } from '@/lib/sessionCaps'
 import { HarnessGlyph } from './harnessGlyph'
@@ -557,7 +558,7 @@ export function workspaceTarget({
   if (focused !== null && laid.includes(focused)) return focused
   const leaf = newest(laid, sessions) ?? newest(stored.filter(ok), sessions)
   if (leaf) return leaf
-  const roots = sessions.filter((s) => s.parent === null && s.desk == null && !s.archived && notAdvisor(s) && notStudy(s))
+  const roots = sessions.filter((s) => isRootChat(s, sessions) && s.desk == null && !s.archived && notAdvisor(s) && notStudy(s))
   return newest(roots.map((s) => s.id), roots) ?? null
 }
 
