@@ -311,6 +311,7 @@ fn desk_suggestions_gate() {
             stream_kind: bool,
             channel: bool,
             talking: bool,
+            seed_history: bool,
             input: &'static str,
         }
         impl Default for DeskCase {
@@ -322,6 +323,7 @@ fn desk_suggestions_gate() {
                     stream_kind: false,
                     channel: false,
                     talking: false,
+                    seed_history: false,
                     input: "Check the deploy logs",
                 }
             }
@@ -330,6 +332,16 @@ fn desk_suggestions_gate() {
         let run = |c: DeskCase| async move {
             let mut h = Harness::new(Fake::harvest_held(Duration::ZERO)).await;
             h.store.set_desk(h.id, Some("ops")).await.unwrap();
+            if c.seed_history {
+                h.store
+                    .append(h.id, &ChatMessage::user("Earlier person ask"))
+                    .await
+                    .unwrap();
+                h.store
+                    .append(h.id, &ChatMessage::assistant("Earlier reply"))
+                    .await
+                    .unwrap();
+            }
             let cfg = AgentConfig {
                 suggestions: !c.global_off,
                 ..AgentConfig::default()
@@ -450,14 +462,24 @@ fn desk_suggestions_gate() {
                 "<schedule name=\"daily\" at=\"2026-12-06T10:00:00Z\" quiet=\"false\">\ncheck metrics\n</schedule>",
             ),
             (
+                "stream opening notice",
+                "<stream>\nYou are parallel stream `s1` of agent `ops`'s desk (stream 0 is `s0`, `session:00000000-0000-0000-0000-000000000000`). Live sibling streams: s0 (session:00000000-0000-0000-0000-000000000000). You share this desk's log (`log_search(scope=\"desk\")`), desk-level ledger, and knowledge bundle; reach siblings directly with `send_message` / `discover_peers` when coordinating. Never write the desk journal (only `s0` writes the journal) — finish your assigned request and stop.\n</stream>\n\nWake: task t-1 — Fix CI. Reason: assigned. Do not switch to another task until this wake is handled.",
+            ),
+            (
+                "stream opening notice (bare)",
+                "<stream>\nYou are parallel stream `s1` of agent `ops`'s desk (stream 0 is `s0`, `session:00000000-0000-0000-0000-000000000000`). Live sibling streams: s0 (session:00000000-0000-0000-0000-000000000000). You share this desk's log (`log_search(scope=\"desk\")`), desk-level ledger, and knowledge bundle; reach siblings directly with `send_message` / `discover_peers` when coordinating. Never write the desk journal (only `s0` writes the journal) — finish your assigned request and stop.\n</stream>",
+            ),
+            (
                 "stream-done notice",
                 "<stream s1 done> checked CI, 2 turns, $0.05",
             ),
+            ("sibling note", "<sibling s1> checked out t-1"),
             ("desk nudge", "<nudge>\nmove the task\n</nudge>"),
             ("desk journal", "<journal>\nWrite your journal.\n</journal>"),
         ] {
             assert_eq!(
                 run(DeskCase {
+                    seed_history: true,
                     input,
                     ..DeskCase::default()
                 })
@@ -504,6 +526,70 @@ fn desk_suggestions_gate() {
             None,
             "talk turn"
         );
+    });
+}
+
+/// Forked desk stream opening notices (`<stream>\n…\n</stream>`), stream-done
+/// notices (`<stream s1 done> …`), and `<sibling …>` notes must not set
+/// `Turn.user_opened`; unrelated `<streamer>` tags and normal user input must.
+#[test]
+fn stream_notice_turn_does_not_set_user_opened() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("stream-notice-user-opened");
+        let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
+        tools::registry::start(&reg_rt).await.unwrap();
+
+        let stream_notice = "<stream>\nYou are parallel stream `s1` of agent `ops`'s desk (stream 0 is `s0`, `session:00000000-0000-0000-0000-000000000000`). Live sibling streams: s0 (session:00000000-0000-0000-0000-000000000000). You share this desk's log (`log_search(scope=\"desk\")`), desk-level ledger, and knowledge bundle; reach siblings directly with `send_message` / `discover_peers` when coordinating. Never write the desk journal (only `s0` writes the journal) — finish your assigned request and stop.\n</stream>";
+        let stream_first_input = format!(
+            "{stream_notice}\n\nWake: task t-1 — Fix CI. Reason: assigned. Do not switch to another task until this wake is handled."
+        );
+        let done_notice = "<stream s1 done> checked CI, 2 turns, $0.05";
+        let sibling_note = "<sibling s1> checked out t-1";
+
+        for (why, input, kind, want_user_opened) in [
+            (
+                "stream opening notice + wake",
+                stream_first_input.as_str(),
+                SessionKind::Stream,
+                false,
+            ),
+            (
+                "bare stream opening notice",
+                stream_notice,
+                SessionKind::Stream,
+                false,
+            ),
+            ("stream-done notice", done_notice, SessionKind::Chat, false),
+            ("sibling note", sibling_note, SessionKind::Chat, false),
+            (
+                "unrelated <streamer> tag",
+                "<streamer> hello",
+                SessionKind::Chat,
+                true,
+            ),
+            (
+                "person-typed message",
+                "Check the deploy logs",
+                SessionKind::Chat,
+                true,
+            ),
+        ] {
+            let mut h = Harness::new(Fake::harvest_held(Duration::ZERO)).await;
+            h.store.set_desk(h.id, Some("ops")).await.unwrap();
+            let (mut turn, tid) = h.turn("openai/textonly", CancellationToken::new()).await;
+            turn.shared.kind = kind;
+            turn.settle_open_turns(tid).await;
+            turn.take_input(h.input(input, false)).await;
+            assert_eq!(turn.user_opened, want_user_opened, "{why}");
+            let mut state = turn.drive(tid, None).await;
+            h.drain().await;
+            if let Some(t) = state.title_task.take() {
+                let _ = t.await;
+            }
+            if let Some(t) = state.suggest_task.take() {
+                let _ = t.await;
+            }
+        }
     });
 }
 

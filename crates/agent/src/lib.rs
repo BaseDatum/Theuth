@@ -141,6 +141,11 @@ pub mod local;
 pub mod log_index;
 pub mod loop_;
 pub mod notebook_context;
+
+/// Whether `text` is a harness/wake opener rather than a person's typed chat message.
+pub fn is_harness_opener(text: &str) -> bool {
+    loop_::is_wake_or_harness_input(text)
+}
 pub mod notebooks;
 #[cfg(not(target_os = "ios"))]
 pub mod overview_audio;

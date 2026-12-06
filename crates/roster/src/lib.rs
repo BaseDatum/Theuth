@@ -3097,10 +3097,8 @@ impl Roster {
         if let Err(e) = agents.ask(ledger_msg).await {
             tracing::debug!(agent = %name, stream = %stream.label, "238: desk ledger summary not appended: {e}");
         }
-        let done_note = format!(
-            "<stream {} done> {summary_clean}, {} turns, ${cost_usd:.2}",
-            stream.label, stream.turns
-        );
+        let done_note =
+            desk::stream_done_notice(&stream.label, &summary_clean, stream.turns, cost_usd);
         #[cfg(test)]
         self.test_notes.push((desk_session, done_note.clone()));
         if let Err(e) = agents
