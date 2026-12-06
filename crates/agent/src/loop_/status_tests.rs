@@ -507,6 +507,292 @@ fn desk_suggestions_gate() {
     });
 }
 
+/// Regression guard for `user_opened` on desk sessions with prior person-typed
+/// history: `suggest::digest` skips `<…>` rows and falls back to the seeded
+/// earlier user turn, so `user_opened` (and structural peer/passive exclusions)
+/// is the only guard stopping wake-opened turns from publishing `Suggestions`.
+#[test]
+fn desk_suggestions_wakes_with_seeded_history() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("desk-suggestions-wakes-reg");
+        let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
+        tools::registry::start(&reg_rt).await.unwrap();
+
+        enum WakeInput {
+            Text(String),
+            Peer {
+                sender: &'static str,
+                body: &'static str,
+                child: bool,
+                request_id: Option<String>,
+            },
+        }
+
+        let run_after_seed = |wake: WakeInput| async move {
+            let mut h = Harness::new(Fake::harvest_held(Duration::ZERO)).await;
+            h.store.set_desk(h.id, Some("ops")).await.unwrap();
+
+            // Seed an earlier person-typed turn so `suggest::digest` has history
+            // to fall back on when a later wake turn starts with `<…>`.
+            let (seed_turn, seed_tid) = h.turn("openai/textonly", CancellationToken::new()).await;
+            seed_turn.shared.desk_suggestions.store(true, Relaxed);
+            let mut seed_state = seed_turn
+                .run(seed_tid, vec![h.input("Check the deploy logs", false)])
+                .await;
+            h.drain().await;
+            if let Some(t) = seed_state.title_task.take() {
+                let _ = t.await;
+            }
+            let (_, _, seeded_history) = h.store.frame(h.id).await.unwrap();
+            assert!(
+                suggest::digest(&seeded_history).is_some(),
+                "seeded person-typed turn must give suggest::digest history to fall back on"
+            );
+
+            // Build the second turn's opening input (struct-level PeerMeta for
+            // peer messages and child results, matching production intake).
+            let mut _policy_guard = None;
+            let opener = match wake {
+                WakeInput::Text(text) => h.input(&text, false),
+                WakeInput::Peer {
+                    sender,
+                    body,
+                    child,
+                    request_id,
+                } => {
+                    use crate::communication::{PeerScope, Policy};
+                    let sender_id = SessionId::new();
+                    let mut policy = Policy::new(true, "config");
+                    policy.record_root(h.id, PeerScope::Owner).unwrap();
+                    if child {
+                        h.store
+                            .create_session(
+                                sender_id,
+                                "openai/textonly",
+                                Some(h.id),
+                                Some("worker"),
+                                None,
+                            )
+                            .await
+                            .unwrap();
+                        policy.record_child(sender_id, h.id).unwrap();
+                    } else {
+                        h.store
+                            .create_session(sender_id, "openai/textonly", None, None, None)
+                            .await
+                            .unwrap();
+                        policy.record_root(sender_id, PeerScope::Owner).unwrap();
+                    }
+                    let generation = policy.route(sender_id, h.id).unwrap();
+                    let sender_key = if child {
+                        format!("session:{sender_id}")
+                    } else {
+                        sender.to_owned()
+                    };
+                    let recipient_key = format!("session:{}", h.id);
+                    let receipt = h
+                        .store
+                        .accept_exchange(&crate::store::communication::AcceptExchange {
+                            sender: &sender_key,
+                            recipient: &recipient_key,
+                            sender_session: Some(sender_id),
+                            recipient_session: Some(h.id),
+                            request_id: request_id.as_deref(),
+                            reply_to: None,
+                            request_scope: None,
+                            generation: i64::try_from(generation.revision()).unwrap(),
+                            body,
+                        })
+                        .await
+                        .unwrap();
+                    let record = h
+                        .store
+                        .peer_record(h.id, receipt.id)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let text = peer_wrapper(&record, false, chrono::Local::now());
+                    _policy_guard = Some(policy);
+                    Input {
+                        text,
+                        peer: Some(PeerMeta {
+                            id: record.receipt.id,
+                            generation,
+                            isolated: false,
+                            contact: None,
+                        }),
+                        ..h.input("", false)
+                    }
+                }
+            };
+
+            let cfg = AgentConfig {
+                suggestions: true,
+                ..AgentConfig::default()
+            };
+            let (turn, tid) = h
+                .turn_with("openai/textonly", CancellationToken::new(), cfg)
+                .await;
+            turn.shared.desk_suggestions.store(true, Relaxed);
+            let mut state = turn.run(tid, vec![opener]).await;
+            let events = h.drain().await;
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, AgentEvent::Suggestions { .. })),
+                "never before TurnFinished"
+            );
+            if let Some(t) = state.title_task.take() {
+                let _ = t.await;
+            }
+            // Confirm the second turn actually ran and committed new rows (not refused/dropped).
+            let (_, _, after_history) = h.store.frame(h.id).await.unwrap();
+            assert!(
+                after_history.len() > seeded_history.len(),
+                "turn 2 must consume its opening input and reply"
+            );
+            state.suggest_task.take()?.await.unwrap();
+            let late = h
+                .drain_until(|e| matches!(e, AgentEvent::Suggestions { .. }))
+                .await;
+            match late.last() {
+                Some(AgentEvent::Suggestions {
+                    session,
+                    turn,
+                    items,
+                }) => {
+                    assert_eq!((*session, *turn), (h.id, tid));
+                    Some(items.clone())
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+
+        // Control: a person-typed follow-up turn with seeded history DOES publish Suggestions.
+        assert_eq!(
+            run_after_seed(WakeInput::Text(
+                "Follow up on the staging alerts".to_owned()
+            ))
+            .await,
+            Some(vec![super::vision_fallback_tests::FINAL.to_owned()]),
+            "person-typed follow-up with seeded history must publish Suggestions"
+        );
+
+        let now = chrono::Local::now();
+        let cases: Vec<(&'static str, WakeInput)> = vec![
+            (
+                "reminder",
+                WakeInput::Text(crate::supervisor::reminder(
+                    "r1",
+                    60,
+                    "2026-12-06T10:00:00Z",
+                    false,
+                    "check deploy",
+                    now,
+                )),
+            ),
+            (
+                "peer <message>",
+                WakeInput::Peer {
+                    sender: "agent:qa",
+                    body: "status?",
+                    child: false,
+                    request_id: None,
+                },
+            ),
+            (
+                "<job_result>",
+                WakeInput::Text(crate::supervisor::job_result(
+                    &tools::JobId("j1".into()),
+                    "ls",
+                    &tools::JobExit::Exited(0),
+                    1,
+                    "ok",
+                    tools::JobKind::Shell,
+                    now,
+                )),
+            ),
+            (
+                "<schedule>",
+                WakeInput::Text(
+                    "<schedule name=\"daily\" at=\"2026-12-06T10:00:00Z\" quiet=\"false\">\ncheck metrics\n</schedule>"
+                        .to_owned(),
+                ),
+            ),
+            (
+                "stream notice (<stream>)",
+                WakeInput::Text(
+                    "<stream s1 done> fix deploy → review: checked CI, 2 turns, $0.05".to_owned(),
+                ),
+            ),
+            (
+                "stream notice (<sibling>)",
+                WakeInput::Text("<sibling s1> touched src/lib.rs".to_owned()),
+            ),
+            (
+                "<nudge>",
+                WakeInput::Text(
+                    "<nudge>\nTask t-1 is still todo. Move it or close it.\n</nudge>".to_owned(),
+                ),
+            ),
+            (
+                "journal",
+                WakeInput::Text(
+                    "<journal>\nWrite your journal: Done / Open / Next / Notes, ≤ 8 KiB. Answer with the journal text only.\n</journal>"
+                        .to_owned(),
+                ),
+            ),
+            (
+                "<job_idle>",
+                WakeInput::Text(crate::supervisor::job_idle(
+                    &tools::JobId("j4".into()),
+                    "tail -f app.log",
+                    None,
+                    63,
+                    912,
+                    1,
+                    None,
+                    "",
+                    ">>> \ncursor: row 1 col 5",
+                    now,
+                )),
+            ),
+            (
+                "<cell_result>",
+                WakeInput::Text(
+                    "<cell_result run=\"r1\" name=\"check\" exit=\"0\" secs=\"1\" cwd=\"~\" interpreter=\"python\" edited=\"false\" pressed=\"user\" at=\"10:01\">\nok\n</cell_result>"
+                        .to_owned(),
+                ),
+            ),
+            (
+                "<surface_error>",
+                WakeInput::Text(surface::surface_error_final(1)),
+            ),
+            (
+                "subagent result",
+                WakeInput::Peer {
+                    sender: "",
+                    body: "Finished checking the deploy logs; all green.",
+                    child: true,
+                    request_id: Some(format!("result:{}", TurnId::new())),
+                },
+            ),
+        ];
+
+        let mut failures = Vec::new();
+        for (why, input) in cases {
+            if let Some(items) = run_after_seed(input).await {
+                failures.push(format!("{why}: unexpectedly published {items:?}"));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "wake turns published Suggestions with seeded history:\n{}",
+            failures.join("\n")
+        );
+    });
+}
+
 /// The main model's script, by tool results so far: `steps[n]` is the call after `n`
 /// results (`None` = the final reply). Every request's messages are kept.
 struct Script {

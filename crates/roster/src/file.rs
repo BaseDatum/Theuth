@@ -916,6 +916,62 @@ mod tests {
     }
 
     #[test]
+    fn agent_file_json_round_trip() {
+        // Every field set to a non-default value (and every Option set to Some)
+        // so custom Deserialize via `AgentFileDe` cannot silently drop a field.
+        let hired = AgentFile {
+            name: AgentName::new("ops").unwrap(),
+            title: "Ops: prod".into(),
+            reports_to: "cto".into(),
+            model: Some("anthropic/claude-opus-5-5".into()),
+            effort: Some("high".into()),
+            tools: Some("mutating".into()),
+            mcp: Some(vec![
+                "grafana".into(),
+                "argocd_prod.list_applications".into(),
+            ]),
+            budget: Budget::Monthly {
+                amount: 40.0,
+                currency: "USD".into(),
+            },
+            capabilities: Some("Production health. Not \"code\" review.".into()),
+            paused: true,
+            proposed_by: Some("agent:cto".into()),
+            runs_in: RunsIn::Vm("lab".into()),
+            memory: Some(agent::MemoryMode::Endless),
+            isolated_memory: true,
+            view_bytes: Some(96_000),
+            tail_mode: Some(agent::TailMode::Fixed),
+            tail_low_bytes: Some(16_000),
+            tail_high_bytes: Some(48_000),
+            tail_low_share: Some(0.1),
+            tail_high_share: Some(0.25),
+            profile: Some(agent::Profile::Standard),
+            memory_model: Some("anthropic/claude-haiku-5-5".into()),
+            memory_effort: Some("8000".into()),
+            streams: 3,
+            suggestions: true,
+            body: "You are Ops.\n\nYour charter is production.".into(),
+        };
+        let hired_json = serde_json::to_string(&hired).unwrap();
+        let hired_back: AgentFile = serde_json::from_str(&hired_json).unwrap();
+        assert_eq!(hired_back, hired);
+
+        // Built-in `theuth` defaults to `suggestions: true`, so `suggestions: false`
+        // is its non-default value; verify every other field survives too.
+        let theuth = AgentFile {
+            name: AgentName::theuth(),
+            title: "Theuth: custom".into(),
+            reports_to: "owner".into(),
+            suggestions: false,
+            ..hired
+        };
+        let theuth_json = serde_json::to_string(&theuth).unwrap();
+        let theuth_back: AgentFile = serde_json::from_str(&theuth_json).unwrap();
+        assert_eq!(theuth_back, theuth);
+    }
+
+    #[test]
     fn set_key_rewrites_one_line() {
         let text = "---\ntitle: Ops\npaused: false\n---\ncharter\n";
         assert_eq!(
