@@ -51,6 +51,7 @@ tempfile = "3"
 figment = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 serde_yaml = { workspace = true }
+qrcode = { workspace = true }
 
 [features]
 ts = ["dep:ts-rs", "runtime/ts", "tools/ts", "agent/ts", "artifact/ts"]
