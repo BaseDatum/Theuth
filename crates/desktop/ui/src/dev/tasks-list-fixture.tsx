@@ -1,5 +1,5 @@
 // Board | List toggle visual check, dev only: `bunx vite` then open `/src/dev/tasks-list-fixture.html?mock=1` (`/src/dev/tasks-list-phone.html?mock=1` frames it at 360 px) (dark; `&light`
-// for light; `&filter=not-blocked|active|needs-you|not-blocked-prio` starts with that preset, `&mascot` adds a stand-in for the shell's floating round button, `&popover` opens the Filters popover; `&view=list|board` forces a view, else the URL carries none and a phone-width window opens the list). The real
+// for light; `&filter=not-blocked|active|needs-you|not-blocked-prio` starts with that preset, `&filter=review-only|review-blocked|owner|projects|legacy-hide` starts with that show-only selection (`legacy-hide` is the old `hide=` URL, converted on parse),  `&mascot` adds a stand-in for the shell's floating round button, `&popover` opens the Filters popover (the Filters sheet, with the State/Owner/Project lists, at phone width), `&popover=state|owner|project` that list's popover (desktop); `&view=list|board` forces a view, else the URL carries none and a phone-width window opens the list). The real
 // Board on the mock tasks of `tasks/mock.ts` plus a few more so the list scrolls; no engine (discovery `legacy`).
 import '@/styles.css'
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -68,10 +68,16 @@ const tasks = createRoute({ getParentRoute: () => root, path: '/tasks' })
 const index = createRoute({ getParentRoute: () => tasks, path: '/', component: Board, validateSearch: parseBoardSearch })
 const view = query.get('view')
 const FILTERS: Record<string, string> = {
-  'not-blocked': '&hide=%5B%22blocked%22%5D&unblocked=true',
-  active: '&hide=%5B%22backlog%22%2C%22blocked%22%2C%22done%22%2C%22cancelled%22%5D',
+  'not-blocked': '&states=%5B%22backlog%22%2C%22todo%22%2C%22doing%22%2C%22review%22%2C%22done%22%2C%22cancelled%22%5D&unblocked=true',
+  active: '&states=%5B%22todo%22%2C%22doing%22%2C%22review%22%5D',
   'needs-you': '&needsYou=true',
-  'not-blocked-prio': '&hide=%5B%22blocked%22%5D&unblocked=true&prio=%5B%22urgent%22%2C%22high%22%5D',
+  'not-blocked-prio': '&states=%5B%22backlog%22%2C%22todo%22%2C%22doing%22%2C%22review%22%2C%22done%22%2C%22cancelled%22%5D&unblocked=true&prio=%5B%22urgent%22%2C%22high%22%5D',
+  'review-only': '&states=%5B%22review%22%5D',
+  'review-blocked': '&states=%5B%22review%22%2C%22blocked%22%5D',
+  owner: '&states=%5B%22review%22%2C%22blocked%22%5D&owners=%5B%22agent%3Awriter%22%5D',
+  projects: '&projects=%5B%22launch%22%5D',
+  // The old URL form: `hide=` / `state=` / `agent=` are read as show-only lists and never written back.
+  'legacy-hide': '&hide=%5B%22done%22%2C%22cancelled%22%5D&agent=agent%3Aops',
 }
 const router = createRouter({
   routeTree: root.addChildren([tasks.addChildren([index])]),
@@ -83,7 +89,14 @@ if (query.has('mascot')) {
   m.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:60;width:48px;height:48px;border-radius:9999px;background:#161412;color:#fff;display:flex;align-items:center;justify-content:center;border:2px solid #fff'
   document.body.append(m)
 }
-if (query.has('popover')) setTimeout(() => document.querySelector<HTMLButtonElement>('button[aria-label^="Filters"]')?.click(), 1500)
+// `&popover`: the Filters button; `&popover=state|owner|project`: that show-only list's own button (desktop bar).
+if (query.has('popover'))
+  setTimeout(() => {
+    const list = query.get('popover')
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('button')]
+    const target = list ? buttons.find((b) => b.textContent?.toLowerCase().startsWith(list)) : document.querySelector<HTMLButtonElement>('button[aria-label^="Filters"]')
+    target?.click()
+  }, 1500)
 
 createRoot(document.getElementById('root') as HTMLElement).render(
   <StrictMode>

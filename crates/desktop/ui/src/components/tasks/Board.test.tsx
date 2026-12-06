@@ -58,14 +58,16 @@ const ALL = [
 ]
 
 let unmount = async () => {}
-async function titles(search: BoardSearch): Promise<string[]> {
+let lastHost: HTMLElement = document.body
+async function titles(search: BoardSearch, data: Task[] = ALL): Promise<string[]> {
   env.search = search
-  env.all = ALL
+  env.all = data
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
   await act(async () => root.render(createElement(Board)))
   unmount = () => act(async () => root.unmount())
+  lastHost = host
   const cards = search.view === 'list' ? host.querySelectorAll('li a') : host.querySelectorAll('[data-task-id]')
   return [...cards].map((c) => c.textContent ?? '')
 }
@@ -78,7 +80,7 @@ afterEach(async () => {
 })
 
 test.each(['list', 'board'] as const)("%s view: 'Not blocked' hides a row blocked by a task the owner filter excludes", async (view) => {
-  const shown = await titles({ agent: 'user', unblocked: true, view })
+  const shown = await titles({ owners: ['user'], unblocked: true, view })
   expect(has(shown, 'Waits for the writer')).toBe(false)
   expect(has(shown, 'Nothing in the way')).toBe(true)
 })
@@ -93,4 +95,70 @@ test.each(['list', 'board'] as const)("%s view: 'Not blocked' hides a review row
   const shown = await titles({ unblocked: true, view })
   expect(has(shown, 'Free text blocker')).toBe(false)
   expect(has(shown, 'Nothing in the way')).toBe(true)
+})
+
+// ---- the filters select what to SHOW ---------------------------------------------------------------------------------
+
+const backendA = { type: 'agent', name: 'backend-a' } as const
+const qa = { type: 'agent', name: 'qa' } as const
+const MIX = [
+  task({ id: 'm1', title: 'Talk tail fix', state: 'review', owner: backendA, project: 'sre' }),
+  task({ id: 'm2', title: 'Tool tiers', state: 'blocked', owner: qa, project: 'ops' }),
+  task({ id: 'm3', title: 'Companion tags', state: 'review', owner: qa, project: 'ops' }),
+  task({ id: 'm4', title: 'Write the docs', state: 'todo', owner: backendA, project: 'sre' }),
+  task({ id: 'm5', title: 'Ship it', state: 'doing', owner: { type: 'user' }, project: 'sre' }),
+]
+const columnsShown = () => [...lastHost.querySelectorAll('section[data-state]')].map((c) => c.getAttribute('data-state'))
+
+test.each(['list', 'board'] as const)('%s view: states [review] shows only review tasks', async (view) => {
+  const shown = await titles({ states: ['review'], view }, MIX)
+  expect(shown).toHaveLength(2)
+  expect(has(shown, 'Talk tail fix')).toBe(true)
+  expect(has(shown, 'Companion tags')).toBe(true)
+  expect(has(shown, 'Tool tiers') || has(shown, 'Write the docs') || has(shown, 'Ship it')).toBe(false)
+  if (view === 'board') expect(columnsShown()).toEqual(['review'])
+})
+
+test('board view: states [review, blocked] renders just those two columns', async () => {
+  await titles({ states: ['review', 'blocked'], view: 'board' }, MIX)
+  expect(columnsShown()).toEqual(['review', 'blocked'])
+  await unmount()
+  await titles({ view: 'board' }, MIX)
+  expect(columnsShown()).toEqual(['backlog', 'todo', 'doing', 'review', 'blocked', 'done'])
+})
+
+test.each(['list', 'board'] as const)('%s view: owners [agent:backend-a] shows only that owner; two owners show both', async (view) => {
+  const one = await titles({ owners: ['agent:backend-a'], view }, MIX)
+  expect(one.filter((t) => t.includes('Talk tail fix') || t.includes('Write the docs'))).toHaveLength(2)
+  expect(one).toHaveLength(2)
+  await unmount()
+  const two = await titles({ owners: ['agent:backend-a', 'user'], view }, MIX)
+  expect(two).toHaveLength(3)
+  expect(has(two, 'Ship it')).toBe(true)
+  expect(has(two, 'Tool tiers')).toBe(false)
+})
+
+test.each(['list', 'board'] as const)('%s view: projects [ops] shows only that project when the view spans projects', async (view) => {
+  const shown = await titles({ project: '', projects: ['ops'], view }, MIX)
+  expect(shown).toHaveLength(2)
+  expect(has(shown, 'Tool tiers')).toBe(true)
+})
+
+test('a stale project list is ignored (and not offered) once one project is the scope', async () => {
+  const shown = await titles({ project: 'sre', projects: ['ops'], view: 'list' }, MIX)
+  expect(shown).toHaveLength(3)
+  const triggers = [...lastHost.querySelectorAll('button')].map((b) => b.textContent ?? '')
+  expect(triggers.some((t) => t.startsWith('Project:') || t === 'Project')).toBe(false)
+  expect(lastHost.querySelector('[data-slot="filter-chips"]')?.textContent).not.toContain('project:')
+})
+
+test('the bar offers State, Owner and Project show-only buttons that name the selection; the old single selects are gone', async () => {
+  await titles({ project: '', states: ['review', 'blocked'], owners: ['agent:qa'], view: 'list' }, MIX)
+  const buttons = [...lastHost.querySelectorAll('button')].map((b) => b.textContent ?? '')
+  expect(buttons).toContain('State: review, blocked')
+  expect(buttons).toContain('Owner: agent:qa')
+  expect(buttons).toContain('Project')
+  expect(lastHost.querySelector('[aria-label="Agent"]')).toBeNull()
+  expect(lastHost.querySelector('[aria-label="State"]')).toBeNull()
+  expect(lastHost.querySelector('[data-slot="filter-chips"]')?.textContent).toContain('state: review, blocked')
 })

@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
-import type { Task } from '@/rpc/bindings/method.roster.output'
+import type { Task, TaskState } from '@/rpc/bindings/method.roster.output'
 import { receiveComponent } from '@/rpc/bindings/receive'
+import { STATES, needsYou } from './helpers'
 import {
   BOARD_KEY, type BoardSearch, type BoardStore, PRESETS, activePreset, applyBaseFilters, applyFilters, applyPreset, boardEntryRedirect, filterCount, hasOpenBlocker, parseBoardSearch, recallBoard,
   rememberBoard, rememberOpenedTask, resolveView, takeOpenedTask,
@@ -12,15 +13,15 @@ const store = (): BoardStore & { map: Map<string, string> } => {
 }
 
 test('parseBoardSearch keeps the known keys and drops the rest', () => {
-  expect(parseBoardSearch({ project: 'launch', agent: 'agent:ops', engine: 'mini', state: 'review', cancelled: true })).toEqual({
-    project: 'launch', agent: 'agent:ops', engine: 'mini', state: 'review', cancelled: true,
+  expect(parseBoardSearch({ project: 'launch', owners: ['agent:ops'], engine: 'mini', states: ['review'], cancelled: true })).toEqual({
+    project: 'launch', owners: ['agent:ops'], engine: 'mini', states: ['review'], cancelled: true,
   })
   expect(parseBoardSearch({ project: '' })).toEqual({ project: '' })
   expect(parseBoardSearch({ agent: '', engine: '' })).toEqual({})
   expect(parseBoardSearch({ state: 'nope' })).toEqual({})
   expect(parseBoardSearch({ cancelled: 'true' })).toEqual({})
   expect(parseBoardSearch({ cancelled: false })).toEqual({})
-  expect(parseBoardSearch({ project: 1, agent: ['x'], engine: {}, state: 2, mock: '1' })).toEqual({})
+  expect(parseBoardSearch({ project: 1, agent: ['x'], engine: {}, state: 2, owners: 'x', projects: [1, ''], mock: '1' })).toEqual({})
   expect(parseBoardSearch({})).toEqual({})
 })
 
@@ -35,9 +36,9 @@ test('182: `machine` (a home engine id) is kept like the other filters, dropped 
 
 test('rememberBoard / recallBoard round-trip through storage, {} included', () => {
   const s = store()
-  rememberBoard({ project: 'launch', state: 'review' }, s)
-  expect(s.map.get(BOARD_KEY)).toBe('{"project":"launch","state":"review"}')
-  expect(recallBoard(s)).toEqual({ project: 'launch', state: 'review' })
+  rememberBoard({ project: 'launch', states: ['review'] }, s)
+  expect(s.map.get(BOARD_KEY)).toBe('{"project":"launch","states":["review"]}')
+  expect(recallBoard(s)).toEqual({ project: 'launch', states: ['review'] })
   rememberBoard({}, s)
   expect(s.map.get(BOARD_KEY)).toBe('{}')
   expect(recallBoard(s)).toEqual({})
@@ -69,11 +70,11 @@ test('recallBoard re-validates and survives junk', () => {
 })
 
 test('boardEntryRedirect restores only a bare entry with something remembered', () => {
-  const remembered = { project: 'launch', state: 'review' as const }
+  const remembered = { project: 'launch', states: ['review' as const] }
   expect(boardEntryRedirect('enter', {}, remembered)).toEqual(remembered)
   expect(boardEntryRedirect('enter', {}, {})).toBeNull()
   expect(boardEntryRedirect('enter', { project: '' }, remembered)).toBeNull()
-  expect(boardEntryRedirect('enter', { agent: 'agent:ops' }, remembered)).toBeNull()
+  expect(boardEntryRedirect('enter', { owners: ['agent:ops'] }, remembered)).toBeNull()
   expect(boardEntryRedirect('stay', {}, remembered)).toBeNull()
   expect(boardEntryRedirect('stay', { project: 'sre' }, remembered)).toBeNull()
   expect(boardEntryRedirect('preload', {}, remembered)).toBeNull()
@@ -126,12 +127,52 @@ test('resolveView: an explicit URL or saved choice wins, otherwise a phone gets 
 
 // ---- 242: richer filters -------------------------------------------------------------------------------------------
 
-test('hide keeps known states once each, in column order; empty or junk is dropped', () => {
-  expect(parseBoardSearch({ hide: ['done', 'blocked', 'nope', 'done', 7] })).toEqual({ hide: ['blocked', 'done'] })
-  expect(parseBoardSearch({ hide: ['cancelled', 'backlog'] })).toEqual({ hide: ['backlog', 'cancelled'] })
-  expect(parseBoardSearch({ hide: [] })).toEqual({})
+test('states keeps known states once each, in column order; empty or junk is dropped', () => {
+  expect(parseBoardSearch({ states: ['done', 'blocked', 'nope', 'done', 7] })).toEqual({ states: ['blocked', 'done'] })
+  expect(parseBoardSearch({ states: ['cancelled', 'backlog'] })).toEqual({ states: ['backlog', 'cancelled'] })
+  expect(parseBoardSearch({ states: [] })).toEqual({})
+  expect(parseBoardSearch({ states: ['nope'] })).toEqual({})
+  expect(parseBoardSearch({ states: 'done' })).toEqual({})
+})
+
+test('owners and projects keep non-empty text once each, in the order given; empty or junk is dropped', () => {
+  expect(parseBoardSearch({ owners: ['user', 'agent:b', 'user', '', 3], projects: ['x', 'y', 'x'] })).toEqual({ owners: ['user', 'agent:b'], projects: ['x', 'y'] })
+  expect(parseBoardSearch({ owners: [], projects: [''] })).toEqual({})
+})
+
+test('old `hide` reads as every state but those and is never written back', () => {
+  const parsed = parseBoardSearch({ hide: ['done', 'cancelled'] })
+  expect(parsed).toEqual({ states: ['backlog', 'todo', 'doing', 'review', 'blocked'] })
+  expect('hide' in parsed).toBe(false)
+  // every state hidden drops the filter rather than showing nothing
+  expect(parseBoardSearch({ hide: [...STATES] })).toEqual({})
+  // junk hide is ignored; hide plus states intersect; an empty intersection drops the filter
   expect(parseBoardSearch({ hide: ['nope'] })).toEqual({})
-  expect(parseBoardSearch({ hide: 'done' })).toEqual({})
+  expect(parseBoardSearch({ hide: ['done'], states: ['todo', 'done'] })).toEqual({ states: ['todo'] })
+  expect(parseBoardSearch({ hide: ['done'], states: ['done'] })).toEqual({})
+  // parsing is idempotent, so the router re-validating its own output changes nothing
+  expect(parseBoardSearch(parsed as Record<string, unknown>)).toEqual(parsed)
+})
+
+test('old single `state` and `agent` become one-element lists, merged with the lists without duplicates', () => {
+  expect(parseBoardSearch({ state: 'review', agent: 'agent:x' })).toEqual({ states: ['review'], owners: ['agent:x'] })
+  expect(parseBoardSearch({ state: 'review', states: ['todo', 'review'], agent: 'agent:x', owners: ['user', 'agent:x'] })).toEqual({
+    states: ['todo', 'review'], owners: ['user', 'agent:x'],
+  })
+  expect(parseBoardSearch({ state: 'nope', agent: '' })).toEqual({})
+})
+
+test('a saved board with `hide`, `state` or `agent` is converted by recallBoard, and written back in the new form', () => {
+  const s = store()
+  s.map.set(BOARD_KEY, '{"project":"sre","hide":["done","cancelled"],"view":"list"}')
+  const recalled = recallBoard(s)
+  expect(recalled).toEqual({ project: 'sre', states: ['backlog', 'todo', 'doing', 'review', 'blocked'], view: 'list' })
+  rememberBoard(recalled, s)
+  expect(s.map.get(BOARD_KEY)).not.toContain('hide')
+  s.map.set(BOARD_KEY, '{"state":"review","agent":"agent:x"}')
+  expect(recallBoard(s)).toEqual({ states: ['review'], owners: ['agent:x'] })
+  s.map.set(BOARD_KEY, '{"hide":["backlog","todo","doing","review","blocked","done","cancelled"]}')
+  expect(recallBoard(s)).toEqual({})
 })
 
 test('unblocked and needsYou are only ever `true`', () => {
@@ -157,12 +198,12 @@ test('prio keeps the real priorities once each, most urgent first; there is no "
 
 test('filters survive a reload: they round-trip per Space and one Space never sees the other', () => {
   const s = store()
-  const a: BoardSearch = { project: 'sre', hide: ['blocked', 'done'], unblocked: true, q: 'deploy', prio: ['urgent', 'high'], needsYou: true, view: 'list' }
+  const a: BoardSearch = { project: 'sre', states: ['todo', 'review'], owners: ['user'], projects: ['sre', 'ops'], unblocked: true, q: 'deploy', prio: ['urgent', 'high'], needsYou: true, view: 'list' }
   rememberBoard(a, s, 'space-a')
-  rememberBoard({ hide: ['backlog'] }, s, 'space-b')
+  rememberBoard({ states: ['backlog'] }, s, 'space-b')
   rememberBoard({ unblocked: true }, s)
   expect(recallBoard(s, 'space-a')).toEqual(a)
-  expect(recallBoard(s, 'space-b')).toEqual({ hide: ['backlog'] })
+  expect(recallBoard(s, 'space-b')).toEqual({ states: ['backlog'] })
   expect(recallBoard(s)).toEqual({ unblocked: true })
   // a bare entry restores them, like `view`
   expect(boardEntryRedirect('enter', {}, recallBoard(s, 'space-a'))).toEqual(a)
@@ -170,8 +211,8 @@ test('filters survive a reload: they round-trip per Space and one Space never se
 
 test('recallBoard re-validates the new fields', () => {
   const s = store()
-  s.map.set(BOARD_KEY, '{"hide":["done","bogus"],"prio":["normal"],"q":" ","unblocked":false}')
-  expect(recallBoard(s)).toEqual({ hide: ['done'] })
+  s.map.set(BOARD_KEY, '{"states":["done","bogus"],"prio":["normal"],"q":" ","unblocked":false}')
+  expect(recallBoard(s)).toEqual({ states: ['done'] })
 })
 
 const task = (t: Partial<Task>): Task =>
@@ -203,7 +244,7 @@ const ids = (s: BoardSearch) => applyFilters(TASKS, s, byId(TASKS)).map((t) => t
 
 test("applyFilters: 'Not blocked' drops the blocked state AND any task with an open blocker, keeps the rest", () => {
   const search = applyPreset({}, 'not-blocked')
-  expect(search).toEqual({ hide: ['blocked'], unblocked: true })
+  expect(search).toEqual({ states: ['backlog', 'todo', 'doing', 'review', 'done', 'cancelled'], unblocked: true })
   expect(ids(search)).toEqual(['todo-resolved', 'todo-free', DOING, 'review-me', 'review-other', 'done', 'backlog'])
   // the cancelled switch is separate: off, cancelled is out; on, it is back
   expect(ids({ ...search, cancelled: true })).toContain('cancelled')
@@ -211,7 +252,7 @@ test("applyFilters: 'Not blocked' drops the blocked state AND any task with an o
 
 test("applyFilters: 'unblocked' alone hides open blockers whatever the state, not the blocked state", () => {
   expect(ids({ unblocked: true })).toEqual(['todo-resolved', 'todo-free', DOING, 'review-me', 'review-other', 'done', 'backlog'])
-  expect(ids({ hide: ['blocked'] })).toEqual(['todo-open', 'todo-resolved', 'todo-free', DOING, 'review-me', 'review-other', 'done', 'backlog'])
+  expect(ids({ states: ['backlog', 'todo', 'doing', 'review', 'done'] })).toEqual(['todo-open', 'todo-resolved', 'todo-free', DOING, 'review-me', 'review-other', 'done', 'backlog'])
 })
 
 test("applyFilters: 'Active' shows only todo, doing and review", () => {
@@ -222,10 +263,43 @@ test("applyFilters: 'Needs you' is what the queue counts: blocked on a decision 
   expect(ids(applyPreset({}, 'needs-you'))).toEqual(['blocked-person', 'review-me'])
 })
 
-test('applyFilters: hide combinations, cancelled via hide equals the switch off', () => {
-  expect(ids({ hide: ['done', 'backlog', 'blocked'] })).toEqual(['todo-open', 'todo-resolved', 'todo-free', DOING, 'review-me', 'review-other'])
-  expect(ids({ cancelled: true, hide: ['cancelled'] })).toEqual(ids({}))
+test('applyFilters: states are the ones to show; cancelled in states still needs the switch', () => {
+  expect(ids({ states: ['todo', 'doing', 'review'] })).toEqual(['todo-open', 'todo-resolved', 'todo-free', DOING, 'review-me', 'review-other'])
+  expect(ids({ states: ['review'] })).toEqual(['review-me', 'review-other'])
+  expect(ids({ states: ['cancelled'] })).toEqual([])
+  expect(ids({ cancelled: true, states: ['cancelled'] })).toEqual(['cancelled'])
+  expect(ids({ cancelled: true, states: ['todo', 'doing', 'review'] })).not.toContain('cancelled')
   expect(ids({ cancelled: true })).toContain('cancelled')
+})
+
+test('applyFilters: owners and projects show only those; two owners show both; empty is everyone', () => {
+  const rows = [
+    task({ id: 'u', owner: { type: 'user' }, project: 'sre' }),
+    task({ id: 'a', owner: { type: 'agent', name: 'backend-a' }, project: 'sre' }),
+    task({ id: 'b', owner: { type: 'agent', name: 'qa' }, project: 'ops' }),
+    task({ id: 'n', owner: { type: 'agent', name: 'qa' }, project: null }),
+  ]
+  const of = (s: BoardSearch) => applyFilters(rows, s, byId(rows)).map((t) => t.id)
+  expect(of({ owners: ['agent:backend-a'] })).toEqual(['a'])
+  expect(of({ owners: ['agent:backend-a', 'user'] })).toEqual(['u', 'a'])
+  expect(of({ projects: ['ops'] })).toEqual(['b'])
+  expect(of({ projects: ['ops', 'sre'], owners: ['agent:qa'] })).toEqual(['b'])
+  expect(of({})).toEqual(['u', 'a', 'b', 'n'])
+})
+
+// The old preset semantics, kept here as the reference: `hide` states, then the same flags.
+const oldHide = (hide: readonly string[], rest: { unblocked?: true; needsYou?: true } = {}) => (t: Task) =>
+  !hide.includes(t.state) && !(rest.unblocked && hasOpenBlocker(t, byId(TASKS))) && (!rest.needsYou || needsYou(t))
+
+test.each([
+  ['active', oldHide(['backlog', 'blocked', 'done', 'cancelled'])],
+  ['not-blocked', oldHide(['blocked'], { unblocked: true })],
+  ['needs-you', oldHide([], { needsYou: true })],
+] as const)('preset %s selects the same tasks as the old hide semantics', (id, old) => {
+  for (const cancelled of [false, true]) {
+    const expected = TASKS.filter((t) => (cancelled || t.state !== 'cancelled') && old(t)).map((t) => t.id)
+    expect(ids({ ...applyPreset({}, id), ...(cancelled && { cancelled: true }) })).toEqual(expected)
+  }
 })
 
 test('applyFilters: q is a case-insensitive title substring', () => {
@@ -239,33 +313,35 @@ test('applyFilters: prio keeps only the listed priorities', () => {
   expect(ids({ prio: ['urgent', 'high'] })).toEqual(['blocked-person', 'blocked-task', 'todo-free', DOING])
 })
 
-test('applyFilters composes with state, agent, machine and cancelled — a hidden state plus that state yields nothing', () => {
-  expect(ids({ state: 'todo', unblocked: true })).toEqual(['todo-resolved', 'todo-free'])
-  expect(ids({ state: 'blocked', hide: ['blocked'] })).toEqual([])
-  expect(ids({ state: 'done', hide: ['blocked'] })).toEqual(['done'])
-  expect(ids({ agent: 'agent:writer' })).toEqual(['review-other'])
-  expect(ids({ state: 'todo', q: 'triage', prio: ['urgent'], unblocked: true })).toEqual(['todo-free'])
+test('applyFilters composes with states, owners, machine and cancelled', () => {
+  expect(ids({ states: ['todo'], unblocked: true })).toEqual(['todo-resolved', 'todo-free'])
+  expect(ids({ owners: ['agent:writer'] })).toEqual(['review-other'])
+  expect(ids({ states: ['todo'], q: 'triage', prio: ['urgent'], unblocked: true })).toEqual(['todo-free'])
   const homed = [task({ id: 'h', home: 'M' }), task({ id: 'n', home: 'N' })]
   expect(applyFilters(homed, { machine: 'M' }, byId(homed)).map((t) => t.id)).toEqual(['h'])
 })
 
 test('filterCount counts each active filter once; presets are those fields too', () => {
   expect(filterCount({})).toBe(0)
-  expect(filterCount({ project: 'sre', state: 'todo', view: 'list' })).toBe(0)
-  expect(filterCount({ hide: ['done', 'blocked'], unblocked: true, q: 'x', prio: ['low'], needsYou: true })).toBe(6)
+  expect(filterCount({ project: 'sre', machine: 'M', cancelled: true, view: 'list' })).toBe(0)
+  expect(filterCount({ states: ['done', 'blocked'], owners: ['user', 'agent:x'], projects: ['a', 'b'], unblocked: true, q: 'x', prio: ['low'], needsYou: true })).toBe(7)
 })
 
 test('presets: applyPreset replaces the filter fields only; activePreset needs an exact match; q is not part of a preset', () => {
   expect(PRESETS.map((p) => p.id)).toEqual(['active', 'not-blocked', 'needs-you'])
-  expect(applyPreset({}, 'active')).toEqual({ hide: ['backlog', 'blocked', 'done', 'cancelled'] })
-  const base: BoardSearch = { project: 'sre', view: 'list', q: 'x', prio: ['low'], hide: ['done'] }
-  expect(applyPreset(base, 'not-blocked')).toEqual({ project: 'sre', view: 'list', q: 'x', hide: ['blocked'], unblocked: true })
+  expect(applyPreset({}, 'active')).toEqual({ states: ['todo', 'doing', 'review'] })
+  const base: BoardSearch = { project: 'sre', view: 'list', q: 'x', prio: ['low'], states: ['done'], owners: ['user'] }
+  const notBlocked: TaskState[] = ['backlog', 'todo', 'doing', 'review', 'done', 'cancelled']
+  expect(applyPreset(base, 'not-blocked')).toEqual({ project: 'sre', view: 'list', q: 'x', owners: ['user'], states: notBlocked, unblocked: true })
   expect(activePreset({})).toBeNull()
-  expect(activePreset({ hide: ['cancelled', 'done', 'backlog', 'blocked'] })).toBe('active')
-  expect(activePreset({ hide: ['blocked'], unblocked: true, project: 'sre', q: 'x' })).toBe('not-blocked')
+  expect(activePreset({ states: ['review', 'todo', 'doing'] })).toBe('active')
+  expect(activePreset({ states: notBlocked, unblocked: true, project: 'sre', q: 'x' })).toBe('not-blocked')
   expect(activePreset({ needsYou: true })).toBe('needs-you')
-  expect(activePreset({ hide: ['blocked'] })).toBeNull()
-  expect(activePreset({ hide: ['blocked'], unblocked: true, prio: ['high'] })).toBeNull()
+  expect(activePreset({ states: notBlocked })).toBeNull()
+  expect(activePreset({ states: ['todo', 'doing', 'review'], prio: ['high'] })).toBeNull()
+  // an old saved "Active" / "Not blocked" board (hide lists) still lights its preset after parsing
+  expect(activePreset(parseBoardSearch({ hide: ['backlog', 'blocked', 'done', 'cancelled'] }))).toBe('active')
+  expect(activePreset(parseBoardSearch({ hide: ['blocked'], unblocked: true }))).toBe('not-blocked')
 })
 
 // 882: the engine counts a blocker as open only while its task exists and is not done/cancelled; the raw list keeps closed and deleted ones.
@@ -353,7 +429,7 @@ test('byId built from the filtered rows loses a hidden blocker: the failure mode
   const blocker = task({ id: uuid(26), state: 'doing', owner: { type: 'agent', name: 'writer' } })
   const mine = task({ id: 'mine', state: 'todo', blockers: [uuid(26)], owner: { type: 'user' } })
   const rows = [blocker, mine]
-  const filtered = applyBaseFilters(rows, { agent: 'user' })
-  expect(applyFilters(filtered, { agent: 'user', unblocked: true }, byId(rows))).toEqual([])
-  expect(applyFilters(filtered, { agent: 'user', unblocked: true }, byId(filtered)).map((t) => t.id)).toEqual(['mine'])
+  const filtered = applyBaseFilters(rows, {}).filter((t) => t.owner.type === 'user')
+  expect(applyFilters(filtered, { unblocked: true }, byId(rows))).toEqual([])
+  expect(applyFilters(filtered, { unblocked: true }, byId(filtered)).map((t) => t.id)).toEqual(['mine'])
 })
