@@ -356,7 +356,7 @@ impl ScreensApiServer for Server {
             .await;
         }
         let wid = parse_window_id(&bare_wid)?;
-        hub.focus_window(&wid, pop_out.unwrap_or(false), caller)
+        hub.focus_window(&wid, pop_out.unwrap_or(false), None, caller)
             .await
             .map_err(map_host_err)
     }
