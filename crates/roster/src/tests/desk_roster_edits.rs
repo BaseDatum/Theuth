@@ -568,3 +568,86 @@ fn desk_manual_reflects_root_and_non_root_agent_put_policy() {
         "non-root desk manual should forbid agent_put and point to agent_propose: {ops_manual}"
     );
 }
+
+#[test]
+fn unchanged_orphan_reports_to_passes_on_unrelated_save() {
+    with_engine_lock(async {
+        let h = Harness::start(
+            "unchanged-orphan-reports-to",
+            &[("x", "---\ntitle: X\nreports_to: ghost\n---\nYou are X.\n")],
+        )
+        .await;
+        let theuth_desk = runtime::SessionId::new();
+        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+
+        // Reload picked up the hand-written orphan manager.
+        let mut x = h.actor.ask(GetAgent("x".into())).await.unwrap();
+        assert_eq!(x.reports_to, "ghost");
+
+        // PutAgent with only the title changed succeeds and preserves reports_to: ghost.
+        x.title = "X Updated".into();
+        h.actor.ask(PutAgent(x)).await.unwrap();
+        let after_put = h.actor.ask(GetAgent("x".into())).await.unwrap();
+        assert_eq!(after_put.title, "X Updated");
+        assert_eq!(after_put.reports_to, "ghost");
+        let on_disk = std::fs::read_to_string(h.data.join("agents/x.md")).unwrap();
+        assert!(on_disk.contains("reports_to: ghost\n"), "{on_disk}");
+
+        // agent_put tool from theuth's desk with unchanged orphan reports_to also succeeds.
+        let out = AgentPutTool(h.shared.clone())
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("x", "X Desk Updated", Some("ghost"), "You are X."),
+                    paused: false,
+                },
+                h.cx(theuth_desk),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "expected ok, got: {}", out.content);
+        let after_tool = h.actor.ask(GetAgent("x".into())).await.unwrap();
+        assert_eq!(after_tool.title, "X Desk Updated");
+        assert_eq!(after_tool.reports_to, "ghost");
+    });
+}
+
+#[test]
+fn unchanged_cyclic_reports_to_passes_on_unrelated_save() {
+    with_engine_lock(async {
+        let h = Harness::start(
+            "unchanged-cyclic-reports-to",
+            &[
+                ("a", "---\ntitle: A\nreports_to: b\n---\nAgent A.\n"),
+                ("b", "---\ntitle: B\nreports_to: a\n---\nAgent B.\n"),
+            ],
+        )
+        .await;
+        let theuth_desk = runtime::SessionId::new();
+        h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
+
+        // PutAgent on `a` with only the charter changed succeeds despite pre-existing a <-> b cycle.
+        let mut a = h.actor.ask(GetAgent("a".into())).await.unwrap();
+        assert_eq!(a.reports_to, "b");
+        a.body = "Updated charter for A.".into();
+        h.actor.ask(PutAgent(a)).await.unwrap();
+        let after_put = h.actor.ask(GetAgent("a".into())).await.unwrap();
+        assert_eq!(after_put.body, "Updated charter for A.");
+        assert_eq!(after_put.reports_to, "b");
+
+        // agent_put tool from theuth's desk with unchanged cyclic reports_to also succeeds.
+        let out = AgentPutTool(h.shared.clone())
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("a", "A", Some("b"), "Desk-updated charter for A."),
+                    paused: false,
+                },
+                h.cx(theuth_desk),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "expected ok, got: {}", out.content);
+        let after_tool = h.actor.ask(GetAgent("a".into())).await.unwrap();
+        assert_eq!(after_tool.body, "Desk-updated charter for A.");
+        assert_eq!(after_tool.reports_to, "b");
+    });
+}
