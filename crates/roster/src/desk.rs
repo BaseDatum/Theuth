@@ -423,7 +423,7 @@ pub fn wake_text_in(
     wake_text_with_comments(wake, task, data_dir, &[])
 }
 
-/// [`wake_text_in`] plus new comment(s) carried by a `comment` wake inside a
+/// [`wake_text_in`] plus any new comment(s) carried by the wake inside a
 /// `<comments>` block after `<task>`.
 pub fn wake_text_with_comments(
     wake: &tasks::Wake,
@@ -509,7 +509,7 @@ pub fn wake_text_with_comments(
         }
         s.push_str("\n</task>");
     }
-    if wake.reason == tasks::WakeReason::Comment && !comments.is_empty() {
+    if !comments.is_empty() {
         let block = format_wake_comments(comments, WAKE_COMMENTS_MAX_CHARS);
         if !block.is_empty() {
             s.push_str("\n\n<comments>\n");

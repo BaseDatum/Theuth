@@ -191,7 +191,7 @@ pub struct Delivery {
     pub wake: Wake,
     /// Its task.
     pub task: Option<Task>,
-    /// For `WakeReason::Comment`: new comments since the desk's last wake on this task.
+    /// New comments since the desk's last wake on this task (excluding the woken agent's own).
     pub comments: Vec<WakeComment>,
 }
 
@@ -3021,6 +3021,7 @@ impl Ledger {
             created_ms: u64,
             to_holder: bool,
             delivery: Delivery,
+            absorbed: Vec<String>,
         }
         let mut candidates: HashMap<String, Vec<Candidate>> = HashMap::new();
         for (w, task) in &wakes {
@@ -3145,10 +3146,93 @@ impl Ledger {
                         task: task.clone(),
                         comments: Vec::new(),
                     },
+                    absorbed: Vec::new(),
                 });
         }
         let mut out = Vec::new();
-        for (agent, mut list) in candidates {
+        for (agent, raw_list) in candidates {
+            // Defense-in-depth coalescing for multiple unclaimed wakes on the same
+            // `(agent, task)` (e.g. after `release_wake` or mesh replication):
+            // absorb `Comment` / `Mention` chatter into a co-occurring wake on the
+            // same `(agent, task)` (highest priority, oldest on tie) while keeping
+            // distinct non-absorbable lifecycle wakes separate so no reason is lost.
+            let mut by_task: HashMap<TaskId, usize> = HashMap::new();
+            let mut groups: Vec<Vec<Candidate>> = Vec::with_capacity(raw_list.len());
+            for cand in raw_list {
+                if let Some(tid) = cand.delivery.wake.task.clone() {
+                    if let Some(&idx) = by_task.get(&tid) {
+                        groups[idx].push(cand);
+                    } else {
+                        by_task.insert(tid, groups.len());
+                        groups.push(vec![cand]);
+                    }
+                } else {
+                    groups.push(vec![cand]);
+                }
+            }
+            let mut list: Vec<Candidate> = Vec::with_capacity(groups.len());
+            for group in groups {
+                if group.len() == 1 {
+                    list.extend(group);
+                    continue;
+                }
+                let mut lifecycle: Vec<Candidate> = Vec::new();
+                let mut absorbable: Vec<Candidate> = Vec::new();
+                for cand in group {
+                    if cand.delivery.wake.reason.is_absorbable() {
+                        absorbable.push(cand);
+                    } else {
+                        lifecycle.push(cand);
+                    }
+                }
+                if !lifecycle.is_empty() {
+                    if !absorbable.is_empty() {
+                        let anchor_idx = lifecycle
+                            .iter()
+                            .enumerate()
+                            .max_by(|(_, a), (_, b)| {
+                                a.delivery
+                                    .wake
+                                    .reason
+                                    .priority()
+                                    .cmp(&b.delivery.wake.reason.priority())
+                                    .then_with(|| b.created_ms.cmp(&a.created_ms))
+                            })
+                            .map(|(i, _)| i)
+                            .unwrap_or(0);
+                        let anchor = &mut lifecycle[anchor_idx];
+                        for extra in absorbable {
+                            anchor.delivery.wake.count = anchor
+                                .delivery
+                                .wake
+                                .count
+                                .saturating_add(extra.delivery.wake.count);
+                            anchor.absorbed.push(extra.delivery.wake.id);
+                        }
+                    }
+                    list.extend(lifecycle);
+                } else if let Some((best_idx, _)) =
+                    absorbable.iter().enumerate().max_by(|(_, a), (_, b)| {
+                        a.delivery
+                            .wake
+                            .reason
+                            .priority()
+                            .cmp(&b.delivery.wake.reason.priority())
+                            .then_with(|| b.created_ms.cmp(&a.created_ms))
+                    })
+                {
+                    let mut winner = absorbable.swap_remove(best_idx);
+                    for extra in absorbable {
+                        winner.delivery.wake.count = winner
+                            .delivery
+                            .wake
+                            .count
+                            .saturating_add(extra.delivery.wake.count);
+                        winner.absorbed.push(extra.delivery.wake.id);
+                    }
+                    list.push(winner);
+                }
+            }
             list.sort_by(|a, b| {
                 b.key
                     .cmp(&a.key)
@@ -3174,6 +3258,7 @@ impl Ledger {
                 if let Some(tid) = &cand.delivery.wake.task {
                     picked_tasks.insert(tid.clone());
                 }
+                let absorbed = cand.absorbed;
                 let mut d = cand.delivery;
                 let use_desk = in_flight == 0 && picked_for_agent == 0 && !cand.to_holder;
                 picked_for_agent += 1;
@@ -3189,27 +3274,29 @@ impl Ledger {
                     .claim(&d.wake.id, Some(&claim), now)
                     .await
                     .map_err(db)?;
+                for old_id in absorbed {
+                    self.retry.remove(&old_id);
+                    self.misplaced.remove(&old_id);
+                    self.store.finish_wake(&old_id).await.map_err(db)?;
+                }
                 d.wake.claimed_by = Some(claim.clone());
                 if let Some(t) = &d.task {
                     let latest_id = self.store.latest_thread_entry_id(&t.id).await.map_err(db)?;
-                    let thread_cursor = if d.wake.reason == WakeReason::Comment {
-                        let cursor = self
-                            .store
-                            .wake_cursor(&d.wake.agent, &t.id)
-                            .await
-                            .map_err(db)?;
-                        let self_actor = format!("agent:{}", d.wake.agent);
-                        let rows = self
-                            .store
-                            .comments_since(&t.id, cursor, &self_actor)
-                            .await
-                            .map_err(db)?;
-                        let end = rows.last().map_or(latest_id, |(id, _)| *id);
-                        d.comments = rows.into_iter().map(|(_, c)| c).collect();
-                        end
-                    } else {
-                        latest_id
-                    };
+                    let cursor = self
+                        .store
+                        .wake_cursor(&d.wake.agent, &t.id)
+                        .await
+                        .map_err(db)?;
+                    let self_actor = format!("agent:{}", d.wake.agent);
+                    let rows = self
+                        .store
+                        .comments_since(&t.id, cursor, &self_actor)
+                        .await
+                        .map_err(db)?;
+                    let thread_cursor = rows
+                        .last()
+                        .map_or(latest_id, |(id, _)| (*id).max(latest_id));
+                    d.comments = rows.into_iter().map(|(_, c)| c).collect();
                     self.delivered.insert(
                         d.wake.id.clone(),
                         DeliveredWake {
@@ -5605,20 +5692,25 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!((w1.id.as_str(), w1.count, w2.count), (w2.id.as_str(), 1, 2));
-        r.ledger
+        let w3 = r
+            .ledger
             .store
             .raise("ops", Some(&id), WakeReason::Mention, 3)
             .await
             .unwrap();
+        assert_eq!(
+            (w3.id.as_str(), w3.reason, w3.count),
+            (w1.id.as_str(), WakeReason::Mention, 3)
+        );
         r.ledger
             .store
             .raise("ops", None, WakeReason::Manual, 4)
             .await
             .unwrap();
         let all = r.ledger.wakes().await.unwrap();
-        assert_eq!(all.len(), 3);
-        assert_eq!(all[0].key, format!("ops|{id}|comment"));
-        assert_eq!(all[2].key, "ops||manual");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].key, format!("ops|{id}|mention"));
+        assert_eq!(all[1].key, "ops||manual");
     }
 
     #[tokio::test]
@@ -6010,17 +6102,18 @@ pub(crate) mod tests {
             .comment(&t.id, "looks off", false, "user", None)
             .await
             .unwrap();
-        let reasons: Vec<_> = r
-            .ledger
-            .wakes()
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|w| (w.agent, w.reason))
-            .collect();
+        let wakes = r.ledger.wakes().await.unwrap();
+        let reasons: Vec<_> = wakes.iter().map(|w| (w.agent.clone(), w.reason)).collect();
         assert!(reasons.contains(&("ops".into(), WakeReason::Comment)));
-        assert!(reasons.contains(&("lead".into(), WakeReason::Comment)));
+        // `lead` already had an unclaimed `review` wake, so the comment coalesces into it
+        // (`review > comment`) instead of queueing a duplicate row.
         assert!(reasons.contains(&("lead".into(), WakeReason::Review)));
+        assert!(!reasons.contains(&("lead".into(), WakeReason::Comment)));
+        let lead_wake = wakes.iter().find(|w| w.agent == "lead").unwrap();
+        assert!(
+            lead_wake.count >= 2,
+            "comment coalesced into lead's review wake: {lead_wake:?}"
+        );
         let doc = t.thread.unwrap();
         let blocks = r.thread.0.lock().unwrap().get(&doc).cloned().unwrap();
         assert!(
@@ -6407,11 +6500,19 @@ pub(crate) mod tests {
             r.tick(10_000);
         }
         let wakes = r.ledger.wakes().await.unwrap();
-        assert_eq!(wakes.len(), 2, "raised, nothing lost");
+        // `Assigned` + `Comment` on the same paused `(agent, task)` coalesce into
+        // one unclaimed `Assigned` row with summed count 2 (carrying the comment on unpause).
+        assert_eq!(
+            wakes.len(),
+            1,
+            "coalesced into one unclaimed row: {wakes:?}"
+        );
+        assert_eq!(wakes[0].reason, WakeReason::Assigned);
+        assert_eq!(wakes[0].count, 2, "both raises counted, nothing lost");
         assert!(wakes.iter().all(|w| w.claimed_by.is_none()), "{wakes:?}");
         assert!(r.ledger.retry.is_empty(), "no back-off accrued");
         assert!(r.router.delivered.lock().unwrap().is_empty());
-        assert_eq!(r.ledger.held_wakes("ops").await.unwrap(), 2);
+        assert_eq!(r.ledger.held_wakes("ops").await.unwrap(), 1);
     }
 
     /// 179 D3: an un-pause forgets the back-off a wake had from before the
@@ -8042,6 +8143,9 @@ pub(crate) mod tests {
     async fn mention_comments_and_wakes_owner() {
         let mut r = rig().await;
         let t = r.task("agent:ops").await;
+        // While `Assigned` is still unclaimed, `mention` records the comment in the
+        // thread and coalesces into the unclaimed `Assigned` wake (carrying the
+        // comment text in `<comments>`).
         r.ledger.mention(&t.id, "any news?", "user").await.unwrap();
         let doc = t.thread.clone().unwrap();
         assert!(
@@ -8049,6 +8153,15 @@ pub(crate) mod tests {
                 .iter()
                 .any(|b| b.starts_with("**user**") && b.ends_with("any news?"))
         );
+        let first = r.ledger.dispatch().await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].wake.reason, WakeReason::Assigned);
+        assert_eq!(first[0].wake.count, 2);
+        assert!(first[0].comments.iter().any(|c| c.text == "any news?"));
+        r.ledger.delivered(&first[0].wake, None).await.unwrap();
+        r.ledger.finish_wake(&first[0].wake).await.unwrap();
+        // Once no higher-priority wake is unclaimed, `mention` raises a `Mention` wake.
+        r.ledger.mention(&t.id, "follow up?", "user").await.unwrap();
         assert!(
             r.ledger
                 .wakes()
@@ -9958,24 +10071,26 @@ pub(crate) mod tests {
             "bare word 'frontend' must not record a wake line: {blocks:?}"
         );
 
-        // User comment with bare agent name still wakes the owner (Comment), never frontend (Mention).
+        // User comment with bare agent name still wakes the owner (coalesced into its
+        // pending `Assigned` wake since `Assigned > Comment`), never frontend (Mention).
         r.ledger
             .comment(&t.id, "plain note about frontend", false, "user", None)
             .await
             .unwrap();
-        let wakes: Vec<_> = r
-            .ledger
-            .wakes()
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|w| (w.agent, w.reason))
-            .collect();
-        assert!(wakes.contains(&("ops".into(), WakeReason::Comment)));
+        let wakes = r.ledger.wakes().await.unwrap();
+        let ops_wake = wakes
+            .iter()
+            .find(|w| w.agent == "ops" && w.task.as_ref() == Some(&t.id))
+            .expect("owner ops must have a pending wake");
+        assert_eq!(ops_wake.reason, WakeReason::Assigned);
+        assert!(
+            ops_wake.count >= 2,
+            "user comment must coalesce into ops's pending assigned wake: {ops_wake:?}"
+        );
         assert!(
             !wakes
                 .iter()
-                .any(|(a, reason)| a == "frontend" && *reason == WakeReason::Mention),
+                .any(|w| w.agent == "frontend" && w.reason == WakeReason::Mention),
             "user comment with bare 'frontend' must not wake frontend: {wakes:?}"
         );
     }

@@ -2875,9 +2875,7 @@ mod review_gate_tests {
         let mut r = rig().await;
         let desk_session = runtime::SessionId::new();
         let mut router = crate::ledger::tests::MemRouter::default();
-        router
-            .managers
-            .insert("backend-c".into(), "lead".into());
+        router.managers.insert("backend-c".into(), "lead".into());
         router
             .sessions
             .insert(desk_session.to_string(), "backend-c".into());
@@ -2928,7 +2926,11 @@ mod review_gate_tests {
             }))
             .await
             .unwrap();
-        assert!(!prog.is_error, "progress task_note failed: {}", prog.content);
+        assert!(
+            !prog.is_error,
+            "progress task_note failed: {}",
+            prog.content
+        );
         let wakes_after_progress = store.wakes().await.unwrap();
         assert!(
             wakes_after_progress.is_empty(),

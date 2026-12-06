@@ -986,12 +986,28 @@ impl Harness {
                 w
             }
         });
-        if let Some(want) = want
-            && current_model(&options).as_deref() != Some(want.as_str())
-        {
-            match set_option(&link.cx, &session, &options, "model", &want).await {
-                Ok(o) => options = o,
-                Err(e) => tracing::warn!("acp model `{want}` not applied: {e}"),
+        if let Some(want) = want {
+            let matched = resolve_model_value(&options, &want);
+            let target = matched.as_deref().unwrap_or(want.as_str());
+            if current_model(&options).as_deref() == Some(target) {
+                tracing::info!(
+                    requested = %want,
+                    applied = %target,
+                    "acp model already active"
+                );
+            } else {
+                match set_option(&link.cx, &session, &options, "model", target).await {
+                    Ok(o) => {
+                        let applied = current_model(&o).unwrap_or_else(|| target.to_owned());
+                        tracing::info!(
+                            requested = %want,
+                            applied = %applied,
+                            "acp model applied"
+                        );
+                        options = o;
+                    }
+                    Err(e) => tracing::warn!("acp model `{want}` not applied: {e}"),
+                }
             }
         }
         // The effort option may only exist once the model is set (opencode
@@ -1007,7 +1023,9 @@ impl Harness {
         // 232 §8: under theuth's outer OS guard, switch Codex ACP to full-access mode so its
         // inner Seatbelt/Landlock sandbox does not nest (macOS exit 71).
         if disable_inner_sandbox {
-            let cmd_str = config.as_ref().map(|c| c.command().to_string_lossy().into_owned());
+            let cmd_str = config
+                .as_ref()
+                .map(|c| c.command().to_string_lossy().into_owned());
             let args_slice: &[String] = config.as_ref().map_or(&[], |c| c.arguments());
             let is_codex = crate::HarnessKind::detect(
                 harness_key.as_deref(),
@@ -1016,19 +1034,20 @@ impl Harness {
                 agent.as_ref().map(|a| a.name.as_str()),
             ) == Some(crate::HarnessKind::Codex);
             if is_codex
-                && let Some((opt_id, val)) = options.iter().map(ConfigOption::from).find_map(|opt| {
-                    let is_mode = opt.category.as_deref() == Some("mode") || opt.id == "mode";
-                    if !is_mode {
-                        return None;
-                    }
-                    opt.options.into_iter().find_map(|v| {
-                        matches!(
-                            v.value.as_str(),
-                            "agent-full-access" | "danger-full-access" | "full-access"
-                        )
-                        .then(|| (opt.id.clone(), v.value))
+                && let Some((opt_id, val)) =
+                    options.iter().map(ConfigOption::from).find_map(|opt| {
+                        let is_mode = opt.category.as_deref() == Some("mode") || opt.id == "mode";
+                        if !is_mode {
+                            return None;
+                        }
+                        opt.options.into_iter().find_map(|v| {
+                            matches!(
+                                v.value.as_str(),
+                                "agent-full-access" | "danger-full-access" | "full-access"
+                            )
+                            .then(|| (opt.id.clone(), v.value))
+                        })
                     })
-                })
                 && current_value(&options, &opt_id).as_deref() != Some(val.as_str())
             {
                 match set_option(&link.cx, &session, &options, &opt_id, &val).await {
@@ -1201,11 +1220,9 @@ impl Harness {
                 ))
             }
             crate::steer_native::NativeSteer::ClaudePromptQueueing
-            | crate::steer_native::NativeSteer::AntigravityConcurrentPrompt => {
-                Some(crate::steer_native::SteerDelivery::ConcurrentPrompt(
-                    self.prompt(text),
-                ))
-            }
+            | crate::steer_native::NativeSteer::AntigravityConcurrentPrompt => Some(
+                crate::steer_native::SteerDelivery::ConcurrentPrompt(self.prompt(text)),
+            ),
         }
     }
 
@@ -1314,6 +1331,53 @@ fn find_option<'a>(
     })
 }
 
+/// Match a requested model id `want` against a harness's `offered` model values:
+/// 1. Exact match (`v == want`).
+/// 2. If `want` has a leading `<provider>/` prefix, match an offered value equal
+///    to the bare suffix after `/`.
+/// 3. Symmetrically, match an offered value whose suffix after leading `<provider>/`
+///    equals `want`.
+///
+/// Fallback matches only succeed when exactly one candidate in `offered` matches;
+/// ambiguous or unmatched requests return `None`.
+#[must_use]
+pub fn match_model_option<'a>(want: &str, offered: &[&'a str]) -> Option<&'a str> {
+    if let Some(&exact) = offered.iter().find(|&&v| v == want) {
+        return Some(exact);
+    }
+    let bare = want
+        .split_once('/')
+        .filter(|(provider, suffix)| !provider.is_empty() && !suffix.is_empty())
+        .map(|(_, suffix)| suffix);
+    let mut matched: Option<&'a str> = None;
+    for &v in offered {
+        let stripped_want_match = bare.is_some_and(|b| v == b);
+        let stripped_offered_match = v
+            .split_once('/')
+            .filter(|(provider, suffix)| !provider.is_empty() && !suffix.is_empty())
+            .is_some_and(|(_, suffix)| suffix == want);
+        if stripped_want_match || stripped_offered_match {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(v);
+        }
+    }
+    matched
+}
+
+/// Resolve `want` against the offered values of the `model` option in `options`,
+/// if the harness advertises a select list for it.
+fn resolve_model_value(options: &[SessionConfigOption], want: &str) -> Option<String> {
+    let o = find_option(options, "model").ok()?;
+    let view = ConfigOption::from(o);
+    if view.options.is_empty() {
+        return None;
+    }
+    let offered: Vec<&str> = view.options.iter().map(|v| v.value.as_str()).collect();
+    match_model_option(want, &offered).map(str::to_owned)
+}
+
 /// The request setting `key` to `value` (75 §8), or the refusal: a missing
 /// option or a value the option does not list, each naming the list. A
 /// boolean option takes `true`/`false`; a select with no listed values takes
@@ -1325,8 +1389,8 @@ fn resolve(
 ) -> Result<(SessionConfigId, SessionConfigOptionValue, String), String> {
     let o = find_option(options, key)?;
     let view = ConfigOption::from(o);
-    let values: Vec<&str> = view.options.iter().map(|v| v.value.as_str()).collect();
-    let values = values.join(", ");
+    let offered: Vec<&str> = view.options.iter().map(|v| v.value.as_str()).collect();
+    let values = offered.join(", ");
     let v = match &o.kind {
         SessionConfigKind::Boolean(_) => match value {
             "true" | "false" => SessionConfigOptionValue::Boolean {
@@ -1340,13 +1404,21 @@ fn resolve(
             }
         },
         _ => {
-            if !view.options.is_empty() && !view.options.iter().any(|v| v.value == value) {
-                return Err(format!(
-                    "unknown value `{value}` for {} (has: {values})",
-                    view.id
-                ));
-            }
-            SessionConfigOptionValue::value_id(SessionConfigValueId::new(value))
+            let matched = if !offered.is_empty() {
+                let is_model =
+                    o.category == Some(SessionConfigOptionCategory::Model) || key == "model";
+                let found = if is_model {
+                    match_model_option(value, &offered)
+                } else {
+                    offered.iter().copied().find(|&v| v == value)
+                };
+                found.ok_or_else(|| {
+                    format!("unknown value `{value}` for {} (has: {values})", view.id)
+                })?
+            } else {
+                value
+            };
+            SessionConfigOptionValue::value_id(SessionConfigValueId::new(matched))
         }
     };
     Ok((o.id.clone(), v, values))
@@ -1473,7 +1545,17 @@ pub async fn probe(transport: Transport, stderr_log: PathBuf) -> ProbeResult {
             Err(status) => return Err((status, Vec::new())),
         };
         let r = link
-            .open(config.as_ref(), &cwd, None, None, &[], false, None, None, false)
+            .open(
+                config.as_ref(),
+                &cwd,
+                None,
+                None,
+                &[],
+                false,
+                None,
+                None,
+                false,
+            )
             .await;
         let auth_methods = auth_methods_info(&link.auth_methods);
         match r {
@@ -1877,7 +1959,10 @@ mod tests {
 
         // 1. Exact match (both bare and prefixed)
         let agy = model_opts(&["gemini-4-neon", "claude-opus-5-5"]);
-        assert_eq!(resolved_val(&agy, "gemini-4-neon").unwrap(), "gemini-4-neon");
+        assert_eq!(
+            resolved_val(&agy, "gemini-4-neon").unwrap(),
+            "gemini-4-neon"
+        );
         let mixed = model_opts(&["google/gemini-4-neon", "gemini-4-neon"]);
         assert_eq!(
             resolved_val(&mixed, "google/gemini-4-neon").unwrap(),
@@ -1924,6 +2009,58 @@ mod tests {
         assert!(resolved_val(&utf8_bare, "/モデル-α").is_err());
         assert!(resolved_val(&utf8_bare, "日本語/").is_err());
         assert!(resolved_val(&utf8_bare, "").is_err());
+    }
+
+    #[test]
+    fn match_model_option_exact_prefixed_bare_ambiguous_utf8() {
+        assert_eq!(
+            match_model_option("gemini-4-neon", &["gemini-4-neon", "claude-opus-5-5"]),
+            Some("gemini-4-neon")
+        );
+        assert_eq!(
+            match_model_option(
+                "google/gemini-4-neon",
+                &["google/gemini-4-neon", "gemini-4-neon"]
+            ),
+            Some("google/gemini-4-neon")
+        );
+        assert_eq!(
+            match_model_option(
+                "google/gemini-4-neon",
+                &["gemini-4-neon", "claude-opus-5-5"]
+            ),
+            Some("gemini-4-neon")
+        );
+        assert_eq!(
+            match_model_option(
+                "gemini-4-neon",
+                &["google/gemini-4-neon", "anthropic/claude-opus-5-5"]
+            ),
+            Some("google/gemini-4-neon")
+        );
+        assert_eq!(
+            match_model_option(
+                "gemini-4-neon",
+                &["google/gemini-4-neon", "vertex/gemini-4-neon"]
+            ),
+            None
+        );
+        assert_eq!(
+            match_model_option("日本語/モデル-α", &["モデル-α", "élan-β"]),
+            Some("モデル-α")
+        );
+        assert_eq!(
+            match_model_option("モデル-α", &["プロバイダ/モデル-α", "🔥/élan-β"]),
+            Some("プロバイダ/モデル-α")
+        );
+        assert_eq!(
+            match_model_option("モデル-α", &["プロバイダ/モデル-α", "別/モデル-α"]),
+            None
+        );
+        assert_eq!(match_model_option("/モデル-α", &["モデル-α"]), None);
+        assert_eq!(match_model_option("日本語/", &["モデル-α"]), None);
+        assert_eq!(match_model_option("", &["モデル-α"]), None);
+        assert_eq!(match_model_option("gemini-4-neon", &[]), None);
     }
 
     /// A recorded frame (crates/acp/fixtures, live smoke 2026-10-03).
@@ -2425,7 +2562,10 @@ exit 3
         // Idempotent when merged a second time.
         let again = merge_claude_plugin_meta(Some(fresh), dir);
         assert_eq!(
-            again["claudeCode"]["options"]["plugins"].as_array().unwrap().len(),
+            again["claudeCode"]["options"]["plugins"]
+                .as_array()
+                .unwrap()
+                .len(),
             1
         );
 
@@ -2466,7 +2606,9 @@ exit 3
                     let Ok(req) = serde_json::from_str::<serde_json::Value>(&line) else {
                         continue;
                     };
-                    seen.lock().unwrap_or_else(|p| p.into_inner()).push(req.clone());
+                    seen.lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push(req.clone());
                     let Some(id) = req.get("id").cloned() else {
                         continue;
                     };
