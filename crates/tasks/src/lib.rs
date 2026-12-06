@@ -2281,7 +2281,7 @@ mod tests {
     }
 
     /// A stale `doing` checkout with a probe that asks back into the actor.
-    async fn asking_rig() -> (ActorRef<Tasks>, Arc<AskingProbe>, TaskId) {
+    async fn asking_rig() -> (ActorRef<Tasks>, Arc<AskingProbe>, TaskId, tempfile::TempDir) {
         let mut r = ledger::tests::rig().await;
         let t = r.task("agent:ops").await;
         r.ledger
@@ -2300,7 +2300,7 @@ mod tests {
             escalations: Default::default(),
         });
         probe.tasks.set(actor.clone()).ok().unwrap();
-        (actor, probe, t.id)
+        (actor, probe, t.id, r._dir)
     }
 
     async fn orphaned(actor: &ActorRef<Tasks>, id: &TaskId) -> bool {
@@ -2319,7 +2319,7 @@ mod tests {
     /// the probe runs off it, the inbound ask answers and the sweep applies.
     #[tokio::test]
     async fn sweep_probe_may_ask_tasks_back() {
-        let (actor, probe, id) = asking_rig().await;
+        let (actor, probe, id, _dir) = asking_rig().await;
         probe.gate.notify_one();
         actor.tell(Sweep).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), probe.asked.notified())
@@ -2339,7 +2339,7 @@ mod tests {
     /// probe is still out (its ask into tasks pending behind the gate).
     #[tokio::test]
     async fn episode_closing_answers_while_probe_is_out() {
-        let (actor, probe, id) = asking_rig().await;
+        let (actor, probe, id, _dir) = asking_rig().await;
         actor.tell(Sweep).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), probe.asked.notified())
             .await

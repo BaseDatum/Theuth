@@ -278,10 +278,11 @@ impl Store {
                 .collect::<Vec<_>>()
                 .join(", ")
         });
+        let mut conn = self.pool.acquire().await?;
         let prev_hlc_text: Option<String> =
             sqlx::query_scalar("SELECT hlc FROM tasks WHERE id = ?")
                 .bind(&t.id.0)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *conn)
                 .await?
                 .flatten();
         let prev_hlc = prev_hlc_text.as_deref().and_then(replica::Hlc::parse);
@@ -336,7 +337,7 @@ impl Store {
         if reopen {
             q = q.bind(prev_hlc_text.as_deref());
         }
-        q.execute(&self.pool).await?;
+        q.execute(&mut *conn).await?;
         Ok(())
     }
 

@@ -3762,7 +3762,7 @@ pub(crate) mod tests {
         pub router: Arc<MemRouter>,
         pub taker: Arc<MemTaker>,
         pub probe: Arc<MemProbe>,
-        _dir: tempfile::TempDir,
+        pub _dir: tempfile::TempDir,
     }
 
     pub async fn rig() -> Rig {
