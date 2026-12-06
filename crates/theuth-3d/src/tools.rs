@@ -698,6 +698,7 @@ async fn find_artifact(
         .ask(artifact::List {
             session: Some(session),
             descendants: true,
+            ..Default::default()
         })
         .await
         .map_err(|e| format!("list artifacts: {e}"))?;

@@ -24,7 +24,8 @@ use tokio_util::sync::CancellationToken;
 use winstream::{
     BridgedWindowStream, ClientControlMsg, ClosedPayload, ControlMode, ControlModeReply,
     ErrorPayload, Frame, FrameHeader, FrameType, GeometryPayload, HEADER_LEN, HeldModifiers, Host,
-    HostConfig, HostError, HostPlatform, KeyModifiers, LocalHost, MAX_QUEUED_FRAMES, QualityUpdate,
+    HostConfig, HostError, HostPlatform, KeyModifiers, LocalHost, MAX_QUEUED_FRAMES, PointerTarget,
+    QualityUpdate,
     REASON_APP_QUIT, RestoreJournal, StreamConfig, WindowBridge, WindowId,
     WindowInfo, WindowInputEvent, WindowInputReply, WindowOpenReply, WindowOpenReq,
     WindowResizeResult, WindowSummary, split_engine_prefix,
@@ -1443,11 +1444,14 @@ impl WindowHub {
         Ok(res)
     }
 
-    /// Focus/raise `window_id` (optionally popping out back to main display).
+    /// Focus/raise `window_id` (optionally popping out back to main display), then, when
+    /// `warp_to` is set, warp the host pointer into it. The warp is best-effort: a failure is
+    /// logged and never fails the focus.
     pub async fn focus_window(
         self: &Arc<Self>,
         window_id: &WindowId,
         pop_out: bool,
+        warp_to: Option<PointerTarget>,
         caller: CallerKind,
     ) -> Result<(), HostError> {
         check_mutate_policy(caller, self.cfg.remote_windows)?;
@@ -1457,7 +1461,13 @@ impl WindowHub {
         let (_gen_id, host, driver_pid) = self.acquire_host().await?;
         self.reject_if_self_window(&host, driver_pid, window_id)
             .await?;
-        host.focus_window(window_id, pop_out).await
+        host.focus_window(window_id, pop_out).await?;
+        if let Some(target) = warp_to
+            && let Err(e) = host.warp_pointer(window_id, target).await
+        {
+            tracing::warn!(error = %e, window_id = %window_id, "pointer warp after focus failed");
+        }
+        Ok(())
     }
 
     /// Switch input control mode (`pid` ↔ `hid`), clamping to `hid` when `!capabilities.background_input`.
@@ -1534,13 +1544,13 @@ impl WindowHub {
                 let _ = self.resize_window(window_id, width, height, caller).await?;
                 Ok(())
             }
-            ClientControlMsg::Focus { pop_out } => {
+            ClientControlMsg::Focus { pop_out, warp_to } => {
                 if !interactive {
                     return Err(HostError::PermissionDenied(
                         REMOTE_INPUT_DISABLED.to_owned(),
                     ));
                 }
-                self.focus_window(window_id, pop_out, caller).await
+                self.focus_window(window_id, pop_out, warp_to, caller).await
             }
             ClientControlMsg::ControlMode { mode } => {
                 if !interactive {
@@ -3213,6 +3223,8 @@ pub(crate) mod test_support {
         pub fail_list_windows: AtomicBool,
         pub fail_restore: AtomicBool,
         pub open_count: AtomicUsize,
+        /// Ordered `focus(<pop_out>)` / `warp(<x>,<y>)` host calls.
+        pub focus_log: Mutex<Vec<String>>,
         next_stream: AtomicU64,
     }
 
@@ -3232,6 +3244,7 @@ pub(crate) mod test_support {
                 fail_list_windows: AtomicBool::new(false),
                 fail_restore: AtomicBool::new(false),
                 open_count: AtomicUsize::new(0),
+                focus_log: Mutex::new(Vec::new()),
                 next_stream: AtomicU64::new(1),
             })
         }
@@ -3394,7 +3407,20 @@ pub(crate) mod test_support {
             })
         }
 
-        async fn focus_window(&self, _window_id: &WindowId, _pop_out: bool) -> Result<(), HostError> {
+        async fn focus_window(&self, _window_id: &WindowId, pop_out: bool) -> Result<(), HostError> {
+            self.focus_log.lock().await.push(format!("focus({pop_out})"));
+            Ok(())
+        }
+
+        async fn warp_pointer(
+            &self,
+            _window_id: &WindowId,
+            target: PointerTarget,
+        ) -> Result<(), HostError> {
+            self.focus_log
+                .lock()
+                .await
+                .push(format!("warp({},{})", target.x, target.y));
             Ok(())
         }
 
@@ -4092,6 +4118,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn focus_warps_pointer_only_when_warp_to_is_set() {
+        let _approval_guard = crate::tools::tests::APPROVAL_TEST_LOCK.read().await;
+        let dir = tempfile::tempdir().unwrap();
+        let host = MockHost::macos_default();
+        host.windows.lock().await.push(sample_window(
+            WindowId::MacOs(42),
+            "TextEdit",
+            "Doc",
+            4242,
+        ));
+        let hub = WindowHub::with_host(
+            test_runtime(dir.path()),
+            &ComputerConfig::default(),
+            OwnOrigins::new("127.0.0.1:7777", None),
+            Arc::clone(&host) as Arc<dyn Host>,
+        );
+        let opened = hub
+            .open_local_stream_session(make_open_req("w-42"), CallerKind::Local)
+            .await
+            .unwrap();
+
+        hub.handle_client_control(
+            &opened.stream_id,
+            &opened.window_id,
+            CallerKind::Local,
+            true,
+            ClientControlMsg::Focus {
+                pop_out: false,
+                warp_to: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(*host.focus_log.lock().await, vec!["focus(false)"]);
+
+        host.focus_log.lock().await.clear();
+        hub.handle_client_control(
+            &opened.stream_id,
+            &opened.window_id,
+            CallerKind::Local,
+            true,
+            ClientControlMsg::Focus {
+                pop_out: true,
+                warp_to: Some(PointerTarget { x: 0.5, y: 0.25 }),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            *host.focus_log.lock().await,
+            vec!["focus(true)", "warp(0.5,0.25)"],
+            "focus first, then exactly one warp with the requested target"
+        );
+        hub.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn held_modifiers_in_hub_blocks_split_chords_and_releases_on_close() {
         let _approval_guard = crate::tools::tests::APPROVAL_TEST_LOCK.read().await;
         let dir = tempfile::tempdir().unwrap();
@@ -4434,7 +4517,10 @@ mod tests {
                 width: 800.0,
                 height: 600.0,
             },
-            ClientControlMsg::Focus { pop_out: false },
+            ClientControlMsg::Focus {
+                pop_out: false,
+                warp_to: None,
+            },
             ClientControlMsg::ControlMode {
                 mode: ControlMode::Hid,
             },

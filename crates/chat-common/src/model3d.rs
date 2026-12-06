@@ -550,6 +550,7 @@ mod tests {
             origin: None,
             media: None,
             created_at: 0,
+            rowid: None,
             project: None,
         }
     }

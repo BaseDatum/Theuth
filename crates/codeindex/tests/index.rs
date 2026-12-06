@@ -2845,3 +2845,265 @@ async fn map_render_badges_cache_and_changed_mode() {
     assert!(call(args(Some("changed"), true)).await.unwrap().is_error);
     assert!(call(args(Some("delta"), false)).await.unwrap().is_error);
 }
+
+/// Regression: `code_outline` must return the current on-disk line count and
+/// symbol ranges even when more than `sync_limit` files changed (which sends
+/// the full repo reconcile to the background) and with multi-byte UTF-8 lines
+/// inserted above the target symbol.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn code_outline_fresh_after_large_batch_edit() {
+    use codeindex::tools::{CodeOutlineArgs, CodeOutlineTool};
+    use tools::Tool;
+
+    let repo = tempdir();
+    let d = repo.path().canonicalize().unwrap();
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    std::fs::write(
+        d.join("Cargo.toml"),
+        "[package]\nname = \"fixture-outline-batch\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    let initial = "pub fn prelude() {}\n\npub enum Sink {\n    Audio,\n    Text,\n}\n";
+    let lib = d.join("src/lib.rs");
+    std::fs::write(&lib, initial).unwrap();
+    for i in 0..4 {
+        std::fs::write(
+            d.join(format!("src/m{i}.rs")),
+            format!("pub fn f{i}() -> i32 {{ {i} }}\n"),
+        )
+        .unwrap();
+    }
+
+    let data = tempdir();
+    let cfg = CodeindexConfig {
+        sync_limit: 2,
+        ..CodeindexConfig::default()
+    };
+    let ix = Arc::new(Codeindex::new(cfg, data.path()).unwrap());
+    let cx = || tools::ToolCx {
+        session: runtime::SessionId::new(),
+        call_id: String::new(),
+        quiet: false,
+        resources: tools::SessionResources::durable_arc(data.path()),
+        cancel: tools::CancellationToken::new(),
+        promote_after: None,
+    };
+    let outline = || async {
+        let out = CodeOutlineTool(ix.clone())
+            .call(
+                CodeOutlineArgs {
+                    path: "src/lib.rs".into(),
+                    root: Some(d.clone()),
+                    budget: None,
+                },
+                cx(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        out.structured.unwrap()
+    };
+    let sink_line = |v: &serde_json::Value| -> i64 {
+        v["symbols"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "Sink")
+            .unwrap_or_else(|| panic!("Sink missing from {v}"))["line_start"]
+            .as_i64()
+            .unwrap()
+    };
+
+    // First call indexes the whole fixture synchronously.
+    let v0 = outline().await;
+    assert_eq!(v0["lines"], 6, "{v0}");
+    assert_eq!(sink_line(&v0), 3, "{v0}");
+
+    // Edit src/lib.rs (insert multi-byte UTF-8 lines above Sink, making it
+    // longer) AND modify > sync_limit sibling files so reconcile defers to
+    // the background.
+    let updated = concat!(
+        "// 日本語コメント — café 🚀\n",
+        "// deuxième ligne avec accents: éàü\n",
+        "pub fn added_before_sink() -> &'static str {\n",
+        "    \"héllo 🌍\"\n",
+        "}\n",
+        "\n",
+        "pub fn prelude() {}\n",
+        "\n",
+        "pub enum Sink {\n",
+        "    Audio,\n",
+        "    Text,\n",
+        "}\n",
+    );
+    std::fs::write(&lib, updated).unwrap();
+    for i in 0..4 {
+        std::fs::write(
+            d.join(format!("src/m{i}.rs")),
+            format!("// changed {i}\npub fn f{i}() -> i32 {{ {} }}\n", i + 10),
+        )
+        .unwrap();
+    }
+
+    let expected_lines = updated.lines().count() as i64;
+    let expected_sink = updated
+        .lines()
+        .enumerate()
+        .find_map(|(i, l)| l.contains("pub enum Sink").then_some(i as i64 + 1))
+        .unwrap();
+    assert_eq!(expected_lines, 12);
+    assert_eq!(expected_sink, 9);
+
+    let v1 = outline().await;
+    assert_eq!(
+        v1["lines"].as_i64().unwrap(),
+        expected_lines,
+        "outline line count must match edited file on disk: {v1}"
+    );
+    assert_eq!(
+        sink_line(&v1),
+        expected_sink,
+        "Sink line_start must move to grep-correct line: {v1}"
+    );
+}
+
+/// Regression: `code_outline` (and `code_find`) must detect edits that keep
+/// the exact same byte size and land within the same second / identical mtime,
+/// including with multi-byte UTF-8 characters before the symbol.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn code_outline_fresh_after_same_size_same_mtime_edit() {
+    use codeindex::tools::{CodeFindArgs, CodeFindTool, CodeOutlineArgs, CodeOutlineTool};
+    use tools::Tool;
+
+    let repo = tempdir();
+    let d = repo.path().canonicalize().unwrap();
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    std::fs::write(
+        d.join("Cargo.toml"),
+        "[package]\nname = \"fixture-outline-mtime\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+
+    // Multi-byte UTF-8 header before `pub enum Sink` (81 bytes).
+    let before = "// café — 日本語 padding 1234567890\npub enum Sink {\n    Audio,\n    Text,\n}\n";
+    // Same exact byte length (81 bytes), with extra newlines shifting `Sink` down.
+    let after = "// café\n// 日\n// 123\n//\n//\n//\n//\n//\n//\n\npub enum Sink {\n    Audio,\n    Text,\n}\n";
+    assert_eq!(
+        before.len(),
+        after.len(),
+        "test fixture must keep identical byte size ({} vs {})",
+        before.len(),
+        after.len()
+    );
+    let lib = d.join("src/lib.rs");
+    std::fs::write(&lib, before).unwrap();
+    let before_mtime = std::fs::metadata(&lib).unwrap().modified().unwrap();
+
+    let data = tempdir();
+    let ix = Arc::new(Codeindex::new(CodeindexConfig::default(), data.path()).unwrap());
+    let cx = || tools::ToolCx {
+        session: runtime::SessionId::new(),
+        call_id: String::new(),
+        quiet: false,
+        resources: tools::SessionResources::durable_arc(data.path()),
+        cancel: tools::CancellationToken::new(),
+        promote_after: None,
+    };
+    let outline = || async {
+        let out = CodeOutlineTool(ix.clone())
+            .call(
+                CodeOutlineArgs {
+                    path: "src/lib.rs".into(),
+                    root: Some(d.clone()),
+                    budget: None,
+                },
+                cx(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        out.structured.unwrap()
+    };
+    let sink_line = |v: &serde_json::Value| -> i64 {
+        v["symbols"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "Sink")
+            .unwrap_or_else(|| panic!("Sink missing from {v}"))["line_start"]
+            .as_i64()
+            .unwrap()
+    };
+
+    let v0 = outline().await;
+    assert_eq!(v0["lines"], 5, "{v0}");
+    assert_eq!(sink_line(&v0), 2, "{v0}");
+
+    // Same-second / identical-mtime edit with identical byte length.
+    std::fs::write(&lib, after).unwrap();
+    f_restore(&lib, before_mtime);
+
+    let expected_lines = after.lines().count() as i64;
+    let expected_sink = after
+        .lines()
+        .enumerate()
+        .find_map(|(i, l)| l.contains("pub enum Sink").then_some(i as i64 + 1))
+        .unwrap();
+    assert_eq!(expected_lines, 14);
+    assert_eq!(expected_sink, 11);
+
+    let v1 = outline().await;
+    assert_eq!(v1["stale"], false, "{v1}");
+    assert_eq!(
+        v1["lines"].as_i64().unwrap(),
+        expected_lines,
+        "same-size same-mtime edit must update outline line count: {v1}"
+    );
+    assert_eq!(
+        sink_line(&v1),
+        expected_sink,
+        "same-size same-mtime edit must update Sink line_start: {v1}"
+    );
+
+    // `code_find` sees the updated line too.
+    let found = CodeFindTool(ix.clone())
+        .call(
+            CodeFindArgs {
+                name: "Sink".into(),
+                kind: None,
+                exact: Some(true),
+                root: Some(d.clone()),
+                budget: None,
+            },
+            cx(),
+        )
+        .await
+        .unwrap()
+        .structured
+        .unwrap();
+    assert_eq!(found["rows"][0]["line_start"], expected_sink, "{found}");
+
+    // Also cover a same-size edit whose preserved mtime is strictly older than
+    // the racy window (e.g., restored from an older timestamp).
+    let older = before_mtime - std::time::Duration::from_secs(120);
+    std::fs::write(&lib, before).unwrap();
+    f_restore(&lib, older);
+    let v2 = outline().await;
+    assert_eq!(v2["lines"], 5, "{v2}");
+    assert_eq!(sink_line(&v2), 2, "{v2}");
+
+    std::fs::write(&lib, after).unwrap();
+    f_restore(&lib, older);
+    let v3 = outline().await;
+    assert_eq!(v3["stale"], false, "{v3}");
+    assert_eq!(
+        v3["lines"].as_i64().unwrap(),
+        expected_lines,
+        "old-mtime same-size edit must update outline line count: {v3}"
+    );
+    assert_eq!(
+        sink_line(&v3),
+        expected_sink,
+        "old-mtime same-size edit must update Sink line_start: {v3}"
+    );
+}

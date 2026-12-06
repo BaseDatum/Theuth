@@ -11,6 +11,7 @@
 //! converge on the full row.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 use anyhow::Context as _;
@@ -18,7 +19,7 @@ use sqlx::Row as _;
 
 use crate::engine::{Attached, Engine, SKEW_WARN_EVERY, quote};
 use crate::store;
-use crate::types::{Change, ChangeBatch, Hlc};
+use crate::types::{Change, ChangeBatch, ColumnMerge, ColumnMergeContext, Hlc};
 use crate::value::Val;
 
 /// 180: parked change sets kept per `(origin, table)`; the oldest go first.
@@ -563,6 +564,7 @@ impl Engine {
             .execute(&mut *book)
             .await?;
         let now = self.now_ms();
+        let policies = self.column_merges_for(table);
         let mut skipped = Vec::new();
         let mut table_skipped_insert = false;
         let mut stashed = false;
@@ -571,6 +573,7 @@ impl Engine {
             attached,
             table,
             rows,
+            &policies,
             book,
             &mut skipped,
             &mut table_skipped_insert,
@@ -1167,6 +1170,7 @@ async fn apply_table(
     attached: &Attached,
     table: &str,
     rows: &BTreeMap<&str, Vec<&Change>>,
+    policies: &HashMap<String, Arc<dyn ColumnMerge>>,
     book: &mut sqlx::SqliteConnection,
     skipped: &mut Vec<String>,
     skipped_insert: &mut bool,
@@ -1189,6 +1193,7 @@ async fn apply_table(
                 table,
                 pk,
                 changes,
+                policies,
                 &mut tx,
                 book,
                 skipped,
@@ -1261,6 +1266,7 @@ async fn apply_row(
     table: &str,
     pk: &str,
     changes: &[&Change],
+    policies: &HashMap<String, Arc<dyn ColumnMerge>>,
     tx: &mut sqlx::SqliteConnection,
     book: &mut sqlx::SqliteConnection,
     skipped: &mut Vec<String>,
@@ -1339,6 +1345,64 @@ async fn apply_row(
             {
                 h.insert(col.to_owned());
             }
+        } else if let Some(policy) = policies.get(col)
+            && let Some(local_hlc) = local_clock.filter(|k| **k != stand_in)
+        {
+            if *local_hlc == c.hlc {
+                continue;
+            }
+            let incoming_val = Val::decode(c.value.as_deref())?;
+            let local_val = match winners.get(col) {
+                Some((_, v)) => Some(v.clone()),
+                None => read_column_value(attached, table, pk, col, tx).await?,
+            };
+            if let Some(local_val) = local_val {
+                let mut context: HashMap<&str, Val> = HashMap::new();
+                for &ctx_col in policy.context_columns() {
+                    if !attached.info.columns.iter().any(|k| k == ctx_col) {
+                        continue;
+                    }
+                    let mut best: Option<(Hlc, Val)> = match winners.get(ctx_col) {
+                        Some((w_ch, w_val)) => Some((w_ch.hlc.clone(), w_val.clone())),
+                        None => read_column_value(attached, table, pk, ctx_col, tx)
+                            .await?
+                            .map(|v| {
+                                let clk = clocks
+                                    .get(ctx_col)
+                                    .cloned()
+                                    .unwrap_or_else(Hlc::stand_in);
+                                (clk, v)
+                            }),
+                    };
+                    for ch in changes {
+                        if ch.deleted || ch.column.as_deref() != Some(ctx_col) {
+                            continue;
+                        }
+                        if tomb.as_ref().is_some_and(|t| *t >= ch.hlc) {
+                            continue;
+                        }
+                        if best.as_ref().is_none_or(|(b_clk, _)| ch.hlc > *b_clk) {
+                            best = Some((ch.hlc.clone(), Val::decode(ch.value.as_deref())?));
+                        }
+                    }
+                    if let Some((_, v)) = best {
+                        context.insert(ctx_col, v);
+                    }
+                }
+                let ctx = ColumnMergeContext {
+                    local_value: &local_val,
+                    local_hlc,
+                    incoming_value: &incoming_val,
+                    incoming_hlc: &c.hlc,
+                    context: &context,
+                };
+                if !policy.wins(&ctx) {
+                    continue;
+                }
+            }
+            clocks.insert(col.to_owned(), c.hlc.clone());
+            winners.insert(col, (*c, incoming_val));
+            continue;
         } else if local_clock.is_some_and(|k| *k >= c.hlc) {
             continue;
         }
@@ -1459,6 +1523,30 @@ async fn apply_row(
         }
     }
     Ok(lost_delete)
+}
+
+/// Read a single column value of row `pk` (`None` when the row does not exist).
+async fn read_column_value(
+    attached: &Attached,
+    table: &str,
+    pk: &str,
+    col: &str,
+    tx: &mut sqlx::SqliteConnection,
+) -> anyhow::Result<Option<Val>> {
+    let sql = format!(
+        "SELECT {} FROM {} WHERE {} = ?",
+        quote(col),
+        quote(table),
+        quote(&attached.info.pk)
+    );
+    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(pk)
+        .fetch_optional(&mut *tx)
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Val::from_row(&row, 0)?))
 }
 
 /// The replicated columns of row `pk` holding a non-NULL value (empty when the

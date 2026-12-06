@@ -1086,6 +1086,7 @@ impl GatedHook {
 impl ::tools::secrets::Secrets for GatedHook {
     fn expand(&self, args: &mut serde_json::Value) -> Result<usize, String> {
         if !::tools::secrets::mentions(args) {
+            crate::vault::unescape_placeholders(args);
             return Ok(0);
         }
         self.open()?.expand(args)
@@ -1097,6 +1098,7 @@ impl ::tools::secrets::Secrets for GatedHook {
         fetched: &::tools::secrets::Fetched,
     ) -> Result<usize, String> {
         if fetched.is_empty() && !::tools::secrets::mentions(args) {
+            crate::vault::unescape_placeholders(args);
             return Ok(0);
         }
         self.open()?.expand_with(args, fetched)

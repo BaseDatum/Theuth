@@ -32,6 +32,7 @@ pub use fallback::UnsupportedHost;
 pub use frame::{
     ClientControlMsg, ClosedPayload, CodecKind, ErrorPayload, Frame, FrameError, FrameFlags,
     FrameHeader, FrameType, GeometryPayload, HEADER_LEN, MAX_PAYLOAD_BYTES, MAX_QUEUED_FRAMES,
+    PointerTarget,
     REASON_APP_QUIT, REASON_DRIVER_EXITED, REASON_REVOKED, REASON_WINDOW_CLOSED, ServerControlMsg,
     VideoConfigPayload, WIRE_VERSION, WindowOpenAck,
 };
@@ -43,7 +44,7 @@ pub use host::{
     WindowCapabilities, WindowId, WindowIdError, WindowInfo, WindowInputEvent, WindowInputReply,
     WindowOpenReply, WindowOpenReq, WindowResizeReply, WindowResizeResult, WindowSummary,
     check_input_allowed, is_refused_chord, is_refused_chord_with_modifiers, is_refused_key_event,
-    modifier_key_for_dom_code, split_engine_prefix,
+    modifier_key_for_dom_code, pointer_target_point, split_engine_prefix,
 };
 pub use restore::{
     RESTORE_JOURNAL_FILE, RESTORE_JOURNAL_VERSION, RestoreJournal, RestoreJournalData,
@@ -152,6 +153,14 @@ impl Host for LocalHost {
 
     async fn focus_window(&self, window_id: &WindowId, pop_out: bool) -> Result<(), HostError> {
         self.inner.focus_window(window_id, pop_out).await
+    }
+
+    async fn warp_pointer(
+        &self,
+        window_id: &WindowId,
+        target: PointerTarget,
+    ) -> Result<(), HostError> {
+        self.inner.warp_pointer(window_id, target).await
     }
 
     async fn set_control_mode(

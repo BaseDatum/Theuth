@@ -881,6 +881,7 @@ mod tests {
             origin: None,
             media: None,
             created_at,
+            rowid: None,
             project: None,
         }
     }

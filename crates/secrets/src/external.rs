@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::SecretsActor;
-use crate::vault::{Vault, placeholder_re};
+use crate::vault::{Vault, is_escaped, placeholder_re};
 
 /// The backend ids the placeholder grammar knows (221 §3.2). A reference naming any other backend
 /// that no registered connection serves fails with `unknown secret backend x`.
@@ -831,6 +831,12 @@ fn external_placeholders(args: &serde_json::Value) -> Vec<Found> {
         match v {
             serde_json::Value::String(s) if s.contains("{{secret:") => {
                 for c in placeholder_re().captures_iter(s) {
+                    let Some(m) = c.get(0) else {
+                        continue;
+                    };
+                    if is_escaped(s, m.start()) {
+                        continue;
+                    }
                     let (Some(backend), Some(rest)) = (c.get(1), c.get(2)) else {
                         continue;
                     };
@@ -1141,6 +1147,12 @@ impl ::tools::secrets::Secrets for Hook {
             match v {
                 serde_json::Value::String(s) if s.contains("{{secret:") => {
                     for c in placeholder_re().captures_iter(s) {
+                        let Some(m) = c.get(0) else {
+                            continue;
+                        };
+                        if is_escaped(s, m.start()) {
+                            continue;
+                        }
                         if let (Some(backend), Some(rest)) = (c.get(1), c.get(2)) {
                             let back = c.get(5).map_or(0, |m| m.as_str().parse().unwrap_or(0));
                             if let Ok(r) = parse_ref(
@@ -1855,5 +1867,59 @@ pub(crate) mod tests {
         // With a placeholder → refused while sealed.
         let err = gated_sealed.resolve_external_mcp(&aws_args).await.unwrap_err();
         assert!(err.contains("sealed"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn escaped_placeholders_ignored_by_external_secret_reads_and_sealed_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hook, vault) = hook(dir.path()).await;
+        vault
+            .set("LOCAL", "local-secret-value-99", None, "user")
+            .await
+            .unwrap();
+        let hook = Arc::new(hook);
+
+        let escaped = json!({
+            "cmd": r"doc \{{secret:LOCAL}} and \{{secret:fake/c/x}} and \{{secret:fake/nope/y}}"
+        });
+        assert!(hook.external_access("shell", &escaped).is_empty());
+        assert!(hook.secret_reads("shell", &escaped, true).is_empty());
+        assert!(
+            hook.resolve_external(&escaped, cx())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut args = escaped.clone();
+        assert_eq!(hook.expand_with(&mut args, &Fetched::default()).unwrap(), 0);
+        assert_eq!(
+            args["cmd"],
+            "doc {{secret:LOCAL}} and {{secret:fake/c/x}} and {{secret:fake/nope/y}}"
+        );
+
+        // Even through a sealed GatedHook, escaped-only args unescape without requiring unlock.
+        let gate_dir = tempfile::tempdir().unwrap();
+        let gate = crate::seal::Gate::boot(gate_dir.path(), KeyStore::Sealed)
+            .await
+            .unwrap();
+        gate.add_password(Zeroizing::new("esc-seal-passphrase".into()))
+            .await
+            .unwrap();
+        drop(gate);
+        let sealed_gate = crate::seal::Gate::boot(gate_dir.path(), KeyStore::Sealed)
+            .await
+            .unwrap();
+        assert!(sealed_gate.is_sealed());
+        let gated = crate::seal::GatedHook::new(sealed_gate);
+        gated.set(hook);
+        let mut sealed_args = json!({"a": r"é\{{secret:MISSING}}→"});
+        assert_eq!(
+            gated
+                .expand_with(&mut sealed_args, &Fetched::default())
+                .unwrap(),
+            0
+        );
+        assert_eq!(sealed_args["a"], "é{{secret:MISSING}}→");
     }
 }

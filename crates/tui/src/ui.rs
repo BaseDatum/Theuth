@@ -1279,6 +1279,7 @@ mod tests {
             mime: "text/markdown".into(), bytes: 5, version: 1,
             path: PathBuf::from("/missing-theuth-wire-artifact.md"),
             source: None, preview: None, pages: None, origin: None, media: None, created_at: 0,
+            rowid: None, project: None,
         };
         let hydrate = |model: &mut Model, generation| {
             model.apply(UiEvent::Component(LocalReply {
@@ -1336,6 +1337,7 @@ mod tests {
             archived: false,
             parent: None,
             root: None,
+            project: None,
         };
         let mut page = SearchPage::ready(vec![session], 10);
         page.has_more = true;

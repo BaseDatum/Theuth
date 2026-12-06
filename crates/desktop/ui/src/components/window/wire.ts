@@ -212,7 +212,8 @@ export interface ErrorPayload {
 export type ClientControlMsg =
   | { op: 'input'; event: WindowInputEvent }
   | { op: 'resize'; width: number; height: number }
-  | { op: 'focus'; pop_out: boolean }
+  /** `warp_to`: target pointer position as fractions 0..1 of the window bounds, origin top-left (host clamps); absent = no pointer move. */
+  | { op: 'focus'; pop_out: boolean; warp_to?: { x: number; y: number } }
   | { op: 'control_mode'; mode: ControlMode }
   | { op: 'request_idr' }
   | { op: 'quality'; max_edge?: number | null; fps?: number | null; scale?: number | null }
