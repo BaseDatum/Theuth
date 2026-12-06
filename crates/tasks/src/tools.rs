@@ -2179,4 +2179,140 @@ mod review_gate_tests {
             (None, 0)
         );
     }
+
+    #[tokio::test]
+    async fn task_get_reads_without_mutating_and_filters_since_ms() {
+        struct UnregisterGuard;
+        impl Drop for UnregisterGuard {
+            fn drop(&mut self) {
+                let mut reg = kameo::registry::ACTOR_REGISTRY
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                reg.remove(crate::TASKS_ACTOR);
+                reg.remove(::tools::REGISTRY_ACTOR);
+                reg.remove(::tools::APPROVAL_ACTOR);
+                reg.remove(::tools::ASK_ACTOR);
+                reg.remove(::tools::JOBS_ACTOR);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let mut r = rig().await;
+        let parent = r.task("agent:lead").await;
+        let blocker = r.task("agent:lead").await;
+        let child = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "inspect me".into(),
+                    brief: "brief body".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: Some(parent.id.clone()),
+                    project: Some("ops".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: Some("verified".into()),
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![blocker.id.0.clone()],
+                    accent: None,
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        r.tick(1_000);
+        let t1_ms = (r.ledger.clock)();
+        r.ledger
+            .comment(&child.id, "first comment before cutoff", false, "user", None)
+            .await
+            .unwrap();
+        r.tick(5_000);
+        let t2_ms = (r.ledger.clock)();
+        r.ledger
+            .comment(&child.id, "second comment after cutoff", false, "user", None)
+            .await
+            .unwrap();
+        let before = r.ledger.get(&child.id).await.unwrap();
+
+        let _guard = UnregisterGuard;
+        let tasks_actor = Tasks::spawn(Tasks {
+            ledger: r.ledger,
+            escalations: Default::default(),
+        });
+        tasks_actor.register(crate::TASKS_ACTOR).unwrap();
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        crate::tools::register(&reg).await;
+
+        let specs = reg.ask(::tools::ListTools(None)).await.unwrap();
+        let spec = specs
+            .iter()
+            .find(|s| s.name == "task_get")
+            .expect("task_get must be registered in ToolRegistry");
+        assert_eq!(spec.risk, Risk::ReadOnly);
+
+        let session = runtime::SessionId::new();
+        let full = reg
+            .ask(::tools::Invoke(::tools::ToolCall {
+                id: "c1".into(),
+                name: "task_get".into(),
+                args: serde_json::json!({ "id": child.id }),
+                session,
+                quiet: true,
+            }))
+            .await
+            .unwrap();
+        assert!(!full.is_error, "task_get failed: {}", full.content);
+        assert!(full.content.contains("inspect me"), "{}", full.content);
+        assert!(full.content.contains("--- hierarchy ---"), "{}", full.content);
+        assert!(full.content.contains(&parent.id.0), "{}", full.content);
+        assert!(full.content.contains(&blocker.id.0), "{}", full.content);
+        assert!(full.content.contains("--- thread ---"), "{}", full.content);
+        assert!(
+            full.content.contains("first comment before cutoff"),
+            "{}",
+            full.content
+        );
+        assert!(
+            full.content.contains("second comment after cutoff"),
+            "{}",
+            full.content
+        );
+
+        let after = flat(tasks_actor.ask(GetTask(child.id.clone())).await).unwrap();
+        assert_eq!(after.state, before.state);
+        assert_eq!(after.updated_ms, before.updated_ms);
+        assert_eq!(after.checkout, None);
+
+        let filtered = reg
+            .ask(::tools::Invoke(::tools::ToolCall {
+                id: "c2".into(),
+                name: "task_get".into(),
+                args: serde_json::json!({ "id": child.id, "since_ms": t2_ms }),
+                session,
+                quiet: true,
+            }))
+            .await
+            .unwrap();
+        assert!(!filtered.is_error, "task_get(since_ms) failed: {}", filtered.content);
+        assert!(
+            !filtered.content.contains("first comment before cutoff"),
+            "older comment (at {t1_ms}) must be excluded by since_ms={t2_ms}: {}",
+            filtered.content
+        );
+        assert!(
+            filtered.content.contains("second comment after cutoff"),
+            "newer comment (at {t2_ms}) must be included: {}",
+            filtered.content
+        );
+
+        tasks_actor.kill();
+        reg.kill();
+    }
 }

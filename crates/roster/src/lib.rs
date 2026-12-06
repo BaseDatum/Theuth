@@ -9718,4 +9718,224 @@ mod tests {
             let _ = std::fs::remove_dir_all(&data);
         });
     }
+
+    #[test]
+    fn comment_wake_carries_new_comments_and_truncates_utf8_safely() {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            let data = tmp("comment-wake-text");
+            std::fs::write(data.join(file::DIR).join("ops.md"), "Ops.\n").unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+            let sink = Sink::spawn(Sink { tx });
+            rt.subscribe::<Sink, agent::AgentEvent>(&sink).await;
+
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let shared = r.shared.clone();
+            let roster_actor = Roster::spawn(r);
+            roster_actor.register(ROSTER_ACTOR).unwrap();
+            tasks_actor
+                .ask(tasks::RegisterDeskRouter(Arc::new(Desks(shared))))
+                .await
+                .unwrap();
+
+            let next_wake_text = async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<agent::AgentEvent>| {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while let Some(ev) = rx.recv().await {
+                        if let agent::AgentEvent::TurnStarted { session, text, .. } = ev
+                            && session == s0
+                            && text.starts_with("Wake:")
+                        {
+                            return text;
+                        }
+                    }
+                    panic!("event channel closed before Wake TurnStarted");
+                })
+                .await
+                .expect("timed out waiting for Wake TurnStarted on desk")
+            };
+
+            let finish_active_wake = async |tasks_actor: &ActorRef<tasks::Tasks>,
+                                            roster_actor: &ActorRef<Roster>,
+                                            task_id: &tasks::TaskId,
+                                            reply: bool| {
+                if reply {
+                    tasks_actor
+                        .ask(tasks::CommentTask {
+                            id: task_id.clone(),
+                            text: "acknowledged".into(),
+                            progress: false,
+                            actor: "agent:ops".into(),
+                            session: Some(s0.to_string()),
+                        })
+                        .await
+                        .unwrap();
+                } else {
+                    tasks_actor
+                        .ask(tasks::NoteDisposition {
+                            id: task_id.clone(),
+                            text: "continuing:child".into(),
+                            actor: "agent:ops".into(),
+                            session: Some(s0.to_string()),
+                        })
+                        .await
+                        .unwrap();
+                }
+                roster_actor
+                    .tell(agent::AgentEvent::TurnFinished {
+                        session: s0,
+                        turn: runtime::TurnId::new(),
+                        stop_reason: "end_turn".into(),
+                        usage: agent::Usage::default(),
+                        context: 0,
+                    })
+                    .await
+                    .unwrap();
+                // Wait for Roster's TurnFinished handler to finish the wake on Tasks.
+                for _ in 0..50 {
+                    if tasks_actor
+                        .ask(tasks::ClaimedWake(s0.to_string()))
+                        .await
+                        .unwrap()
+                        .is_none()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+
+            // 1. Create task in todo and drain the initial `assigned` wake.
+            let task = ops_task(&tasks_actor).await;
+            tasks_actor
+                .tell(tasks::Unpaused("ops".into()))
+                .await
+                .unwrap();
+            let assigned_text = next_wake_text(&mut events).await;
+            assert!(assigned_text.contains("Reason: assigned."), "{assigned_text}");
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: task.id.clone(),
+                    session: s0.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            finish_active_wake(&tasks_actor, &roster_actor, &task.id, false).await;
+
+            // 2. Single comment from another actor produces a comment wake carrying the text.
+            tasks_actor
+                .ask(tasks::CommentTask {
+                    id: task.id.clone(),
+                    text: "Please check staging cert expiry.".into(),
+                    progress: false,
+                    actor: "user".into(),
+                    session: None,
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .tell(tasks::Unpaused("ops".into()))
+                .await
+                .unwrap();
+            let one_text = next_wake_text(&mut events).await;
+            assert!(one_text.contains("Reason: comment."), "{one_text}");
+            assert!(
+                one_text.contains("Please check staging cert expiry."),
+                "comment wake must include the comment text: {one_text}"
+            );
+            assert!(one_text.contains("user"), "comment wake must include author: {one_text}");
+            finish_active_wake(&tasks_actor, &roster_actor, &task.id, true).await;
+
+            // 3. Two comments before dispatch → both included, and prior already-woken comment is not repeated.
+            tasks_actor
+                .ask(tasks::CommentTask {
+                    id: task.id.clone(),
+                    text: "Second note: keep replicas at 3.".into(),
+                    progress: false,
+                    actor: "user".into(),
+                    session: None,
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .ask(tasks::CommentTask {
+                    id: task.id.clone(),
+                    text: "Third note: ping lead when done.".into(),
+                    progress: false,
+                    actor: "agent:lead".into(),
+                    session: None,
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .tell(tasks::Unpaused("ops".into()))
+                .await
+                .unwrap();
+            let two_text = next_wake_text(&mut events).await;
+            assert!(two_text.contains("Reason: comment."), "{two_text}");
+            assert!(two_text.contains("Second note: keep replicas at 3."), "{two_text}");
+            assert!(two_text.contains("Third note: ping lead when done."), "{two_text}");
+            assert!(
+                !two_text.contains("Please check staging cert expiry."),
+                "older already-delivered comment should not repeat: {two_text}"
+            );
+            finish_active_wake(&tasks_actor, &roster_actor, &task.id, true).await;
+
+            // 4. Multi-byte UTF-8 cap/truncation: earlier comment omitted, newest truncated safely on char boundary.
+            tasks_actor
+                .ask(tasks::CommentTask {
+                    id: task.id.clone(),
+                    text: "Earlier short comment that must be omitted.".into(),
+                    progress: false,
+                    actor: "user".into(),
+                    session: None,
+                })
+                .await
+                .unwrap();
+            let big = "é→ü".repeat(2000);
+            tasks_actor
+                .ask(tasks::CommentTask {
+                    id: task.id.clone(),
+                    text: big,
+                    progress: false,
+                    actor: "user".into(),
+                    session: None,
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .tell(tasks::Unpaused("ops".into()))
+                .await
+                .unwrap();
+            let cap_text = next_wake_text(&mut events).await;
+            assert!(cap_text.contains("<comments>"), "{cap_text}");
+            assert!(cap_text.contains("omitted"), "must report omitted count: {cap_text}");
+            assert!(
+                !cap_text.contains("Earlier short comment that must be omitted."),
+                "older comment should be omitted under cap: {cap_text}"
+            );
+            assert!(cap_text.contains("é→ü"), "newest multi-byte comment must appear: {cap_text}");
+            let start = cap_text.find("<comments>").unwrap();
+            let end = cap_text.find("</comments>").unwrap();
+            let body = &cap_text[start + "<comments>".len()..end];
+            assert!(
+                body.chars().count() <= 4200,
+                "comments block must be capped: {} chars",
+                body.chars().count()
+            );
+
+            roster_actor.kill();
+            tasks_actor.kill();
+            agents.kill();
+            unregister(&[ROSTER_ACTOR, tasks::TASKS_ACTOR, agent::AGENT_ACTOR]);
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
 }

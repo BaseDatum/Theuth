@@ -9360,4 +9360,52 @@ pub(crate) mod tests {
 
         tools::project_gate::set_archived_projects(Vec::<String>::new());
     }
+
+    #[tokio::test]
+    async fn same_session_recheckout_is_idempotent() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        let first = r.ledger.checkout(&t.id, "s-ops", "agent:ops").await.unwrap();
+        assert_eq!(first.state, TaskState::Doing);
+        assert_eq!(first.checkout.as_ref().unwrap().epoch, 1);
+        let doc = first.thread.clone().unwrap();
+        let checkout_lines_before = r.thread.0.lock().unwrap()[&doc]
+            .iter()
+            .filter(|b| b.contains("checkout:"))
+            .count();
+        let events_before = r.ledger.events(&t.id).await.unwrap().len();
+
+        r.tick(10_000);
+        let second = r
+            .ledger
+            .checkout(&t.id, "s-ops", "agent:ops")
+            .await
+            .expect("same-session re-checkout must succeed without conflict");
+        assert_eq!(second.state, TaskState::Doing);
+        assert_eq!(second.checkout.as_ref().unwrap().epoch, 1);
+        assert_eq!(second.updated_ms, first.updated_ms);
+        let checkout_lines_after = r.thread.0.lock().unwrap()[&doc]
+            .iter()
+            .filter(|b| b.contains("checkout:"))
+            .count();
+        assert_eq!(
+            checkout_lines_after, checkout_lines_before,
+            "same-session re-checkout must not append a second checkout thread line"
+        );
+        assert_eq!(
+            r.ledger.events(&t.id).await.unwrap().len(),
+            events_before,
+            "same-session re-checkout must not record a new event"
+        );
+
+        let err = r
+            .ledger
+            .checkout(&t.id, "s-other", "agent:ops")
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("conflict: checked out by s-ops on mac (epoch 1)"),
+            "{err}"
+        );
+    }
 }
