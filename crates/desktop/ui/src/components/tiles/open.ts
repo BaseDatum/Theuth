@@ -163,14 +163,19 @@ export const openPluginTile = (host: string, p: PluginTileProps): string | null 
   openTile({ kind: 'plugin', host, key: `${p.plugin}/${p.placement}`, props: p satisfies PluginTileProps })
 
 /** A standalone `view` tile: any app route (`/tasks`, `/notebooks`, `/costs`, …) rendered inside a pane. */
-export type ViewProps = { path: string; title?: string }
+export type ViewProps = {
+  path: string
+  title?: string
+  /** A terminal opened by Open in CLI: closing its tile ends the shell (`lib/tile-shell`). Persisted with the layout. */
+  endsOnClose?: boolean
+}
 /** Open (or focus/retarget) a standalone `view` tile at `path`. Works without requiring a chat session owner (`session: ''`). */
 export function openViewTile(
   props: ViewProps,
   opts?: { target?: string; edge?: Edge; host?: string },
 ): string | null {
   const path = normalizeViewPath(props.path)
-  const clean: ViewProps = props.title ? { path, title: props.title } : { path }
+  const clean: ViewProps = { path, ...(props.title ? { title: props.title } : {}), ...(props.endsOnClose ? { endsOnClose: true } : {}) }
   const { ws, leaves, focused, selected } = usePanes.getState()
   if (!ws) return null
   const id = tileId('view', '', path)

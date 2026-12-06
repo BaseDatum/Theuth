@@ -6,6 +6,8 @@ import { clearPendingDrop, hasPendingDrop, openStandalonePayload, payloadLeafAnd
 import { container, isDesktop } from '@/lib/platform'
 import type { RpcClient } from '@/rpc/client'
 import { terminalPath, type UserTerminal } from '@/store/terminals'
+// Registers the close hook that ends the shell of the tile opened here (`endsOnClose`).
+import '@/lib/tile-shell'
 import { createUserTerminal, type EngineShellApi, type TerminalNavigate } from './CreateTerminal'
 
 /** The longest a fresh shell is waited on for its first output before the command is typed anyway. */
@@ -59,7 +61,7 @@ export function useCanOpenInCli(): boolean {
  * workspace is opened directly. `false` when none of that worked (the queue is then dropped, so no tile appears later).
  */
 async function tileOpened(term: UserTerminal): Promise<boolean> {
-  const payload = { kind: 'view', path: terminalPath(term), title: term.name } as const
+  const payload = { kind: 'view', path: terminalPath(term), title: term.name, endsOnClose: true } as const
   const { leaf } = payloadLeafAndSpec(payload)
   const laid = () => usePanes.getState().leaves.includes(leaf)
   const deadline = Date.now() + TILE_READY_MS
@@ -129,7 +131,7 @@ export async function openInCli(o: {
       o.api,
       { id: '', name: o.machine ?? 'This machine', self: true, reachable: true, status: 'this machine' },
       o.navigate,
-      { isMobile: false },
+      { isMobile: false, endsOnClose: true },
     )
     if (!(await tileOpened(term))) {
       toast.error('Could not open the terminal tile.')

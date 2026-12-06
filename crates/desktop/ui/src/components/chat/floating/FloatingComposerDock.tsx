@@ -79,6 +79,12 @@ export type FloatingComposerDockProps = {
   pinned?: AttachRef
   /** Optional class merged onto the dock / collapsed pill positioning wrapper (e.g. a bottom offset above a footer). */
   dockClassName?: string
+  /**
+   * Lay the expanded dock out in its parent's flex column (full width, its own height, after the content it serves)
+   * instead of floating bottom-right over it: the content shrinks by the dock's height and nothing is covered. The
+   * parent must be a flex column. The collapsed pill still floats (with its `clearanceClassName` spacer).
+   */
+  inFlow?: boolean
   /** Controlled collapse/expand toggle: renders a compact glass pill when collapsed and appends a collapse chevron when expanded. */
   collapsible?: FloatingComposerCollapsible
 }
@@ -113,6 +119,7 @@ export function FloatingComposerDock({
   targetEngine,
   pinned,
   dockClassName,
+  inFlow = false,
   collapsible,
 }: FloatingComposerDockProps) {
   const tileHost = useTileHost()
@@ -298,7 +305,7 @@ export function FloatingComposerDock({
         data-task-graph-composer={marker === 'task-graph' ? '' : undefined}
         data-terminal-composer={marker === 'terminal' ? '' : undefined}
         data-note-composer={marker === 'note' ? '' : undefined}
-        className={cn('wb-dock absolute z-30 [&_[data-composer]]:shadow-lg', dockClassName)}
+        className={cn(inFlow ? 'relative z-30 w-full min-w-0 shrink-0' : 'wb-dock absolute z-30', '[&_[data-composer]]:shadow-lg', dockClassName)}
         onPointerDown={(e) => e.stopPropagation()}
       >
         <Composer

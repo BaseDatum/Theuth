@@ -52,6 +52,8 @@ import { isApple, label, matches } from '@/lib/chord'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useShortcuts } from '@/lib/shortcuts'
 import { closeAllTiles } from '@/lib/tiles'
+// Registers the close hook that ends an Open in CLI terminal's shell with its tile (restored layouts included).
+import '@/lib/tile-shell'
 import { cn } from '@/lib/utils'
 import { crossLayout } from '@/lib/web-arrival'
 import { useWebViews } from '@/lib/web-views'

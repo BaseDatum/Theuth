@@ -25,7 +25,8 @@ export const INSET_TARGET = '__inset__'
 /** What is being dragged from the sidebar or a section band onto the panes. */
 export type DragPayload =
   | { kind: 'chat'; session: string }
-  | { kind: 'view'; path: string; title: string }
+  /** `endsOnClose`: closing the tile ends the terminal's shell it shows (`lib/tile-shell`); only Open in CLI sets it. */
+  | { kind: 'view'; path: string; title: string; endsOnClose?: true }
   /** `session`: the chat the tile belongs to (an artifact, a terminal, …: `openTile`'s owner); none for a sidebar tile. */
   | { kind: 'tile'; tileKind: string; props: unknown; key?: string; title: string; session?: string }
 /** A pane drop target and edge returned by a deferred-creation drag (`startDeferredDrag`/`endDeferredDrag`). */
@@ -872,7 +873,7 @@ export function payloadLeafAndSpec(payload: DragPayload): { leaf: string; spec: 
   if (payload.kind === 'view') {
     const path = normalizeViewPath(payload.path)
     const leaf = tileLeaf(makeTileId('view', '', path))
-    const props = payload.title ? { path, title: payload.title } : { path }
+    const props = { path, ...(payload.title ? { title: payload.title } : {}), ...(payload.endsOnClose ? { endsOnClose: true } : {}) }
     return { leaf, spec: tileSpec('view', '', props) }
   }
   const session = payload.session ?? ''
@@ -1476,6 +1477,17 @@ export function revealView(leaf: string): void {
   if (selected !== null && selected !== leaf && panel.views.includes(selected)) usePanes.setState({ selected: leaf })
 }
 
+/** Runs for every view the user closes for good in the mounted workspace (the one removal point: a tile's ×, a tab's
+ * close, ⌥⌘W, a pane closed by a layout op), with Trellis's record of it; never for the workspace unmounting, a
+ * workspace switch, a move between panes, nor the layout closing it (`closeLeaves`' `byLayout`). Returning `true` says
+ * the view is gone for good: it is not remembered in `closed` (Reopen closed tab would bring back a dead surface). */
+type LeafClosedHook = (v: ViewInfo) => boolean | void
+const leafClosedHooks = new Set<LeafClosedHook>()
+export function onLeafClosed(hook: LeafClosedHook): () => void {
+  leafClosedHooks.add(hook)
+  return () => void leafClosedHooks.delete(hook)
+}
+
 /** `closed` runs when pane `leaf` is closed for good on purpose (its ×, ⌥⌘W, a layout op) in `ws` — never on the
  * workspace unmounting (another page), a workspace switch (`switchWorkspace`), nor the layout closing it
  * (`closeLeaves`' `byLayout`: the phone layout). Returns the unsubscribe. */
@@ -1642,7 +1654,9 @@ export function attachWorkspace(ws: WorkspaceHandle, navigate?: (session: string
       used.delete(v.id)
       if (switchingWorkspace) return
       if (isWeb(v.id) && !useWebViews.getState().views[webId(v.id)]?.popped) useWebViews.getState().close(webId(v.id))
-      const remember = !unrecorded.delete(v.id)
+      let spent = false
+      if (!relayout) for (const hook of leafClosedHooks) spent = hook(v) === true || spent
+      const remember = !unrecorded.delete(v.id) && !spent
       if (remember && isTile(v.id) && panel && slot) {
         const entry: ClosedTile = { leaf: v.id, spec: { type: v.type, params: v.params }, title: slot.title, panelId: panel, index: slot.index }
         const { closed } = usePanes.getState()
