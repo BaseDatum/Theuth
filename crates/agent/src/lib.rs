@@ -71,6 +71,8 @@ pub mod rpc_suffixes;
 pub mod rpc_support;
 /// 232: Terminal history owner RPCs, remote fetch seam, and retention GC task.
 pub mod rpc_terminals;
+/// Owner-wide preferred time zones RPC (`timezones_get` / `timezones_set`).
+pub mod rpc_timezones;
 /// Tooling RPC methods and typed clients.
 pub mod rpc_tooling;
 /// Turn RPC server and client methods.
@@ -97,6 +99,7 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
         rpc_skills::rpc_module(server.clone()),
         rpc_prompts::rpc_module(server.clone()),
         rpc_suffixes::rpc_module(server.clone()),
+        rpc_timezones::rpc_module(server.clone()),
         rpc_whiteboards::rpc_module(server.clone()),
         projects::rpc_module(server.clone()),
         workspaces::rpc_module(server.clone()),
