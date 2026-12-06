@@ -55,6 +55,26 @@ export function tree(agents: readonly AgentSummary[], remote: readonly RemoteAge
   return root
 }
 
+/**
+ * Who `name` may report to: `theuth` first, then every other roster agent by name, minus `name` itself and everyone who
+ * reports to it directly or through a chain, so no choice can close a loop. The chain walk keeps a seen-set, so a roster
+ * that is already cyclic still terminates. An unknown `name` has no descendants: every other agent is offered.
+ */
+export function managerChoices(agents: readonly AgentSummary[], name: string): string[] {
+  const manager: Record<string, string> = {}
+  for (const a of agents) manager[a.file.name] = a.file.reports_to
+  const below = (from: string): boolean => {
+    const seen: Record<string, true> = {}
+    for (let p: string | undefined = manager[from]; p !== undefined && !seen[p]; p = manager[p]) {
+      if (p === name) return true
+      seen[p] = true
+    }
+    return false
+  }
+  const others = [...new Set(Object.keys(manager))].filter((n) => n !== THEUTH && n !== name && !below(n)).sort()
+  return [...(name === THEUTH ? [] : [THEUTH]), ...others]
+}
+
 /** Budget fraction for the bar; `null` when `budget: none`. */
 export function budgetUsed(a: AgentSummary): number | null {
   const b = a.file.budget
