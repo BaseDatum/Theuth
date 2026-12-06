@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use crate::{Artifact, Kind};
 use ::search::{Coverage, FuzzyMatcher, SearchNotice, SearchPage, SearchText, TextMatch};
@@ -718,6 +719,14 @@ struct Inner {
     pending: Option<PendingSlot>,
 }
 
+/// Maximum time a concurrent artifact search waits for the matching permit
+/// before failing.
+#[cfg(not(test))]
+const MATCH_QUEUE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Short bound under tests so timeout behavior is exercised without a 30 s sleep.
+#[cfg(test)]
+const MATCH_QUEUE_TIMEOUT: Duration = Duration::from_millis(250);
+
 /// The store's derived index: generation counter, one publication, shared
 /// bodies, one build task, one matching permit (49 §4.3).
 pub struct Cache {
@@ -772,17 +781,21 @@ impl Cache {
     }
 
     /// Run `f` on the blocking pool under the single matching permit;
-    /// `Err` when a match is already running.
+    /// concurrent callers wait their turn up to [`MATCH_QUEUE_TIMEOUT`] before
+    /// failing.
     pub async fn matched<T, F>(&self, f: F) -> Result<T, String>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let permit = self
-            .matching
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| "artifact search is busy; retry".to_owned())?;
+        let permit =
+            tokio::time::timeout(MATCH_QUEUE_TIMEOUT, self.matching.clone().acquire_owned())
+                .await
+                .map_err(|_| {
+                    "timed out waiting for another artifact search to finish; retry shortly"
+                        .to_owned()
+                })?
+                .map_err(|_| "artifact search semaphore closed".to_owned())?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             f()
@@ -1194,7 +1207,11 @@ mod tests {
         let index = ready(&cache, rows_fetch(rows)).await;
 
         let page = index.search("cluster-seven", 10);
-        assert!(matches!(page.coverage, Coverage::Complete), "{:?}", page.notices);
+        assert!(
+            matches!(page.coverage, Coverage::Complete),
+            "{:?}",
+            page.notices
+        );
         assert_eq!(page.hits.len(), 1);
         assert_eq!(page.hits[0].artifact.call_id, "mail1");
         assert_eq!(page.hits[0].r#match.field, "content");
@@ -1283,12 +1300,7 @@ mod tests {
 
         // 1. Live root session beats source_doc, notebook, and snapshot.
         assert_eq!(
-            lookup.resolve(
-                live_session,
-                Some("doc-1"),
-                Some("nb-1"),
-                Some("SnapProj"),
-            ),
+            lookup.resolve(live_session, Some("doc-1"), Some("nb-1"), Some("SnapProj"),),
             Some("LiveProj".into())
         );
         // 1b. Subagent resolves via its root session project.
@@ -1379,7 +1391,11 @@ mod tests {
         // Unscoped with limit 3 returns only Project A hits (B is ranked 9th).
         let top = index.search_scoped("roadmap", 3, &::search::SearchScope::default(), &lookup);
         assert_eq!(top.hits.len(), 3);
-        assert!(top.hits.iter().all(|h| h.project.as_deref() == Some("Project A")));
+        assert!(
+            top.hits
+                .iter()
+                .all(|h| h.project.as_deref() == Some("Project A"))
+        );
         assert!(top.has_more);
 
         // Scoped to Project B with limit 3 still finds b-0 (filter applied BEFORE limit).
@@ -1392,13 +1408,21 @@ mod tests {
         assert_eq!(scoped.hits.len(), 1);
         assert_eq!(scoped.hits[0].artifact.call_id, "b-0");
         assert_eq!(scoped.hits[0].project.as_deref(), Some("Project B"));
-        assert_eq!(scoped.hits[0].artifact.project.as_deref(), Some("Project B"));
+        assert_eq!(
+            scoped.hits[0].artifact.project.as_deref(),
+            Some("Project B")
+        );
 
         // Moving sess_b to Project C updates search results immediately on the SAME cached Index.
         lookup
             .session_projects
             .insert(sess_b, Some("Project C".into()));
-        assert!(index.search_scoped("roadmap", 3, &scope_b, &lookup).hits.is_empty());
+        assert!(
+            index
+                .search_scoped("roadmap", 3, &scope_b, &lookup)
+                .hits
+                .is_empty()
+        );
         let scope_c = ::search::SearchScope {
             projects: Some(vec!["Project C".into()]),
             include_unfiled: None,
@@ -1408,5 +1432,97 @@ mod tests {
         assert_eq!(moved.hits.len(), 1);
         assert_eq!(moved.hits[0].artifact.call_id, "b-0");
         assert_eq!(moved.hits[0].project.as_deref(), Some("Project C"));
+    }
+
+    /// Concurrent artifact searches wait their turn on the single matching
+    /// permit instead of failing with "artifact search is busy".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_artifact_searches_queue_instead_of_failing() {
+        use ::search::PageState;
+
+        let dir = tempfile::tempdir().unwrap();
+        let queries = ["alpha", "beta", "gamma", "café ✓ 日本"];
+        let mut records = Vec::with_capacity(queries.len());
+        let mut expected = Vec::with_capacity(queries.len());
+        for (i, q) in queries.iter().enumerate() {
+            let call_id = format!("c-{i}");
+            let a = art(
+                dir.path(),
+                &call_id,
+                &format!("doc-{i}.md"),
+                1,
+                10 + i as i64,
+            );
+            std::fs::write(&a.path, format!("{q} artifact runbook\n")).unwrap();
+            records.push(a);
+            expected.push((*q, call_id));
+        }
+
+        let cache = Arc::new(Cache::default());
+        let index = ready(&cache, rows_fetch(Arc::new(Mutex::new(records)))).await;
+
+        // Hold the single matching permit while firing 4 concurrent searches so
+        // every caller genuinely contends for the semaphore.
+        let held = cache.matching.clone().acquire_owned().await.unwrap();
+        let releaser = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(held);
+        });
+
+        let pages = futures::future::join_all(expected.iter().map(|(q, _)| {
+            let index = index.clone();
+            let query = (*q).to_owned();
+            cache.matched(move || index.search(&query, 10))
+        }))
+        .await;
+        releaser.await.unwrap();
+
+        for ((q, id), res) in expected.iter().zip(pages) {
+            let page =
+                res.unwrap_or_else(|e| panic!("query `{q}` failed instead of queueing: {e}"));
+            assert_eq!(
+                page.state,
+                PageState::Ready,
+                "query `{q}` did not return ready (notices: {:?})",
+                page.notices
+            );
+            assert!(
+                page.notices.is_empty(),
+                "query `{q}` had notices: {:?}",
+                page.notices
+            );
+            assert_eq!(page.hits.len(), 1, "query `{q}` expected 1 hit");
+            assert_eq!(page.hits[0].artifact.call_id, *id);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn artifact_search_times_out_when_permit_held_past_bound() {
+        use ::search::PageState;
+
+        let dir = tempfile::tempdir().unwrap();
+        let a = art(dir.path(), "c-timeout", "timeout.md", 1, 10);
+        std::fs::write(&a.path, "alpha artifact runbook\n").unwrap();
+        let cache = Arc::new(Cache::default());
+        let index = ready(&cache, rows_fetch(Arc::new(Mutex::new(vec![a])))).await;
+
+        let held = cache.matching.clone().acquire_owned().await.unwrap();
+        let idx = index.clone();
+        let err = cache
+            .matched(move || idx.search("alpha", 10))
+            .await
+            .expect_err("held permit past bound must time out");
+        assert!(
+            err.contains("timed out waiting for another artifact search to finish; retry shortly"),
+            "unexpected timeout error: {err}"
+        );
+        drop(held);
+
+        let page = cache
+            .matched(move || index.search("alpha", 10))
+            .await
+            .expect("search succeeds once permit is released");
+        assert_eq!(page.state, PageState::Ready);
+        assert_eq!(page.hits.len(), 1);
     }
 }
