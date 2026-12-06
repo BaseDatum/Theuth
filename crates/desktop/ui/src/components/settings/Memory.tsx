@@ -28,11 +28,15 @@ const DEFAULT_ROWS: readonly (readonly [keyof MemoryDefaults, string, string])[]
   ['chat', 'Chats', "Default mode for new chats; each draft can still pick its own mode."],
   ['desk', 'Agents', "Default mode for agent desks whose agent file does not pick a mode; a running desk switches when idle."],
   ['meeting', 'Meetings', "Default mode for new meetings; the meeting start form can still pick its own mode."],
+  ['subagent', 'Subagents', 'Default mode for subagents an agent or chat starts; Log becomes Epochs when the log index is off or the parent chat is private.'],
 ]
+
+/** What the engine applies to a native subagent while `memory_defaults_get` leaves `subagent` unset. */
+const SUBAGENT_UNSET: MemoryMode = 'epochs'
 
 /**
  * Settings › Agent › Context (tab id `memory`):
- * - Top Defaults section: 3-way segmented pickers (`Epochs | Fractal | Log`) for Chats, Agents, Meetings.
+ * - Top Defaults section: 3-way segmented pickers (`Epochs | Fractal | Log`) for Chats, Agents, Meetings, Subagents.
  * - Line sub-tabs: `Epochs | Fractal | Log` grouping each mode's settings, with shared Tail and Ledger in Fractal and Log.
  * `focus`: `model` focuses the compactor model; `spend` opens Advanced on the daily spend cap (both select Fractal).
  */
@@ -105,35 +109,40 @@ export function Memory({ focus = null, initialTab }: { focus?: string | null; in
                 id: 'memory-defaults',
                 label: 'Context defaults',
                 value: defaults,
-                format: (v) => `chats ${MEMORY_MODE_LABELS[v.chat]}, agents ${MEMORY_MODE_LABELS[v.desk]}, meetings ${MEMORY_MODE_LABELS[v.meeting]}`,
+                format: (v) => `chats ${MEMORY_MODE_LABELS[v.chat]}, agents ${MEMORY_MODE_LABELS[v.desk]}, meetings ${MEMORY_MODE_LABELS[v.meeting]}, subagents ${MEMORY_MODE_LABELS[v.subagent ?? SUBAGENT_UNSET]}`,
                 plan: (v) => ({ kind: 'calls', calls: [{ method: 'memory_defaults_set', args: [v] }] }),
                 read: fromGetter('memory_defaults_get', (raw) => raw as MemoryDefaults),
               })
             : undefined
         }
       >
-        {DEFAULT_ROWS.map(([kind, label, description]) => (
-          <Row key={kind} label={label} description={description}>
-            <ToggleGroup
-              type="single"
-              variant="outline"
-              size="sm"
-              aria-label={label}
-              value={defaults?.[kind] ?? ''}
-              disabled={defaultsBusy}
-              onValueChange={(v) => v && updateDefaults({ [kind]: v as MemoryMode })}
-            >
-              {MEMORY_MODES.map(([mode, modeLabel]) => {
-                const disabled = mode === 'log' && logDisabled
-                return (
-                  <ToggleGroupItem key={mode} value={mode} disabled={disabled} title={mode === 'log' ? logTitle : undefined}>
-                    {modeLabel}
-                  </ToggleGroupItem>
-                )
-              })}
-            </ToggleGroup>
-          </Row>
-        ))}
+        {DEFAULT_ROWS.map(([kind, label, description]) => {
+          // Legacy engines keep no subagent default: the row is shown, not editable.
+          const unsupported = kind === 'subagent' && defaultsQuery.legacy
+          return (
+            <Row key={kind} label={label} description={description}>
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                aria-label={label}
+                title={unsupported ? 'Needs a newer engine' : undefined}
+                value={defaults ? (defaults[kind] ?? SUBAGENT_UNSET) : ''}
+                disabled={defaultsBusy || unsupported}
+                onValueChange={(v) => v && updateDefaults({ [kind]: v as MemoryMode })}
+              >
+                {MEMORY_MODES.map(([mode, modeLabel]) => {
+                  const disabled = mode === 'log' && logDisabled
+                  return (
+                    <ToggleGroupItem key={mode} value={mode} disabled={disabled} title={mode === 'log' ? logTitle : undefined}>
+                      {modeLabel}
+                    </ToggleGroupItem>
+                  )
+                })}
+              </ToggleGroup>
+            </Row>
+          )
+        })}
         <p className="mt-2 text-[13px] text-fg-tertiary">Used when a chat, agent or meeting doesn&apos;t pick its own mode.</p>
         {logIndexOff && (
           <p className="mt-1.5 text-[13px] text-fg-secondary">
