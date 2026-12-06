@@ -75,6 +75,7 @@ pub mod suffixes;
 pub mod terminals;
 pub mod title_guard;
 pub mod turn_usage;
+pub mod ui_settings;
 pub mod whiteboards;
 pub mod workspaces;
 pub use capture::ATTACHED;
@@ -1300,6 +1301,7 @@ impl Store {
         tables.extend(suffixes::SUFFIX_TABLES);
         tables.extend(project_envs::PROJECT_ENV_TABLES);
         tables.extend(workspaces::WORKSPACE_TABLES);
+        tables.extend(ui_settings::UI_SETTINGS_TABLES);
         tables.extend(TERMINAL_REPLICA_TABLES);
         tables
     }

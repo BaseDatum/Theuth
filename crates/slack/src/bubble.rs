@@ -662,6 +662,9 @@ struct Call {
     finished: Option<Instant>,
     error: bool,
     first_line: String,
+    /// Human-readable body rows for deliverable tools whose line 1 is a machine header
+    /// (currently `show_time`, where lines 2..n carry the converted zone rows).
+    body: Option<String>,
     lines: usize,
     /// Inner tool names in call order (`×n` folded at render).
     inner: Vec<String>,
@@ -677,6 +680,7 @@ impl Call {
             finished: None,
             error: false,
             first_line: String::new(),
+            body: None,
             lines: 0,
             inner: Vec::new(),
         }
@@ -1048,10 +1052,13 @@ impl Batch {
     /// frozen by `close` in a message that closes, and its whole output for
     /// [`Shown::sent`].
     fn chunk(&self, close: Option<Close>, status: Option<&str>) -> (Chunk, String) {
-        let full = if self.plain().is_some() {
-            String::new()
-        } else {
-            cap_output(&self.settled_output()).into_owned()
+        let full = match self.plain() {
+            Some(c) => c
+                .body
+                .as_deref()
+                .map(|b| cap_output(b).into_owned())
+                .unwrap_or_default(),
+            None => cap_output(&self.settled_output()).into_owned(),
         };
         // 212 §12: the agent's status names only the live card; a frozen one keeps `thinking`.
         let (mut title, mut status) = (
@@ -1085,11 +1092,12 @@ impl Batch {
 
     /// The update-mode message (110 §4.6): header bold, list in a fence.
     fn markdown(&self, status: Option<&str>) -> String {
-        let mut md = format!(
-            "**{}**\n```\n{}\n```",
-            self.title(status),
-            self.lines().join("\n")
-        );
+        let body = self
+            .plain()
+            .and_then(|c| c.body.as_deref())
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.lines().join("\n"));
+        let mut md = format!("**{}**\n```\n{body}\n```", self.title(status));
         if !self.sources.is_empty() {
             md.push('\n');
             md.push_str(
@@ -1634,7 +1642,16 @@ impl Turn {
         let c = self.call_mut(i, j);
         c.finished = Some(Instant::now());
         c.error |= is_error;
-        c.first_line = first_line(output).unwrap_or_default();
+        if c.name == "show_time"
+            && !is_error
+            && let Some(rows) = show_time_rows(output)
+        {
+            c.first_line = truncate_chars(rows[0], DETAILS_MAX);
+            c.body = Some(rows.join("\n"));
+        } else {
+            c.first_line = first_line(output).unwrap_or_default();
+            c.body = None;
+        }
         c.lines = output.trim_end().lines().count();
         self.batches[i].add_sources(output);
         self.touch(i);
@@ -2650,6 +2667,18 @@ impl Segment {
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+/// Extract human rows (lines 2..n) from a `show_time v1` receipt so Slack displays the converted
+/// zone times instead of only the UTC machine header on line 1.
+fn show_time_rows(output: &str) -> Option<Vec<&str>> {
+    let mut lines = output.lines();
+    let header = lines.next()?.trim();
+    if header != "show_time v1" && !header.starts_with("show_time v1 |") {
+        return None;
+    }
+    let rows: Vec<&str> = lines.map(str::trim).filter(|l| !l.is_empty()).collect();
+    (!rows.is_empty()).then_some(rows)
 }
 
 /// The first non-empty line of `s`, trimmed and capped at [`DETAILS_MAX`].
@@ -5266,5 +5295,58 @@ pub(crate) mod tests {
         assert_eq!(fmt_thought(120_000).as_deref(), Some("2m"));
         assert_eq!(fmt_thought(3_720_000).as_deref(), Some("1h 2m"));
         assert_eq!(thought_title(500), "Thought");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn show_time_renders_converted_zone_rows_in_slack_output() {
+        let receipt = "show_time v1 | t1=2026-12-05T18:09:01.000Z | t2=2026-12-05T02:00:00.000Z\n\
+                       - t1: 2026-12-05T18:09:01Z → 2026-12-05T18:09:01.000Z (rfc3339) · 13:09:01 EST, 03:09:01 JST (+1d)\n\
+                       - t2: 2026-12-05T02:00:00Z → 2026-12-05T02:00:00.000Z (rfc3339) · 21:00:00 EST (-1d), 11:00:00 JST";
+
+        // Stream mode: card output and details carry the converted human rows, not just line 1.
+        let api = FakeApi::new();
+        let mut t = turn(&api, ToolCards::All);
+        t.tool_started(
+            "st1",
+            "show_time",
+            &serde_json::json!({"times": ["2026-12-05T18:09:01Z", "2026-12-05T02:00:00Z"]}),
+        )
+        .await;
+        t.tool_finished("st1", receipt, false).await;
+        t.finish(footer()).await;
+        let card = last_card(&api, "st1");
+        assert_eq!(card.status, TaskStatus::Complete);
+        let details = card.details.as_deref().unwrap_or_default();
+        assert!(details.contains("13:09:01 EST"), "{details}");
+        assert!(details.contains("03:09:01 JST (+1d)"), "{details}");
+        let output = card.output.as_deref().unwrap_or_default();
+        assert!(output.contains("13:09:01 EST"), "{output}");
+        assert!(output.contains("03:09:01 JST (+1d)"), "{output}");
+        assert!(output.contains("21:00:00 EST (-1d)"), "{output}");
+        assert!(output.contains("11:00:00 JST"), "{output}");
+
+        // Update mode: posted card markdown carries the converted human rows.
+        let api = FakeApi::new();
+        let mut t = turn(&api, ToolCards::All);
+        api.fail("start", "channel_type_not_supported");
+        t.tool_started(
+            "st2",
+            "show_time",
+            &serde_json::json!({"times": ["2026-12-05T18:09:01Z", "2026-12-05T02:00:00Z"]}),
+        )
+        .await;
+        t.tool_finished("st2", receipt, false).await;
+        t.finish(footer()).await;
+        let card_md = api
+            .calls()
+            .into_iter()
+            .find_map(|c| match c {
+                Call::Post { md } | Call::Update { md, .. } if md.contains("show_time") => Some(md),
+                _ => None,
+            })
+            .expect("show_time card posted in update mode");
+        assert!(card_md.contains("13:09:01 EST"), "{card_md}");
+        assert!(card_md.contains("03:09:01 JST (+1d)"), "{card_md}");
+        assert!(card_md.contains("21:00:00 EST (-1d)"), "{card_md}");
     }
 }

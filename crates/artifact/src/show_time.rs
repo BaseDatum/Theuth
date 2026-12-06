@@ -10,10 +10,14 @@
 //!   <instant> is UTC RFC 3339 with millisecond precision and `Z`, e.g. 2026-12-05T18:09:01.000Z,
 //!   or the literal ERR when the value could not be parsed. Order = input order.
 //! Lines 2..n (human rows, one per input):
-//!   - <label>: <input> → <instant> (<format>[; assumed <what>])
+//!   - <label>: <input> → <instant> (<format>[; assumed <what>])[ · <HH:MM:SS ABBR[ (+1d)| (-1d)]>, ...]
 //!   - <label>: <input> → error: <reason>
 //!   <format> ∈ rfc3339 | epoch_s | epoch_ms | epoch_us | syslog | clf
 //!   `assumed` appears when the year (syslog) or zone (syslog / naive) was not in the value, e.g. "assumed year 2026, zone UTC".
+//!   When preferred non-UTC zones are set (`ui.timezones`), each parsed human row ends with ` · `
+//!   followed by comma-separated `HH:MM:SS ABBR` conversions (plus ` (+1d)` / ` (-1d)` when that
+//!   zone's date differs from the UTC date). `"UTC"` is skipped, ERR rows are unchanged, and
+//!   line 1 is unaffected by zone preferences.
 //! Epoch unit by magnitude of the integer part: < 1e11 → seconds (fractional allowed), < 1e14 → ms, otherwise µs.
 
 #![allow(clippy::doc_lazy_continuation)]
@@ -24,6 +28,7 @@ use chrono::{
     DateTime, Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat,
     TimeZone, Utc,
 };
+use chrono_tz::Tz;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tools::{Risk, Tool, ToolCx, ToolOutput};
@@ -117,10 +122,11 @@ impl Tool for ShowTimeTool {
             "  <instant> is UTC RFC 3339 with millisecond precision and `Z`, e.g. 2026-12-05T18:09:01.000Z,\n",
             "  or the literal ERR when the value could not be parsed. Order = input order.\n",
             "Lines 2..n (human rows, one per input):\n",
-            "  - <label>: <input> → <instant> (<format>[; assumed <what>])\n",
+            "  - <label>: <input> → <instant> (<format>[; assumed <what>])[ · <HH:MM:SS ABBR[ (+1d)| (-1d)]>, ...]\n",
             "  - <label>: <input> → error: <reason>\n",
             "  <format> ∈ rfc3339 | epoch_s | epoch_ms | epoch_us | syslog | clf\n",
             "  `assumed` appears when the year (syslog) or zone (syslog / naive) was not in the value, e.g. \"assumed year 2026, zone UTC\".\n",
+            "  When preferred non-UTC zones are set (`ui.timezones`), parsed human rows append ` · ` with comma-separated `HH:MM:SS ABBR` conversions (plus ` (+1d)`/` (-1d)` on date change). `UTC` is skipped, ERR rows are unchanged, and line 1 is never altered.\n",
             "Epoch unit by magnitude of the integer part: < 1e11 → seconds (fractional allowed), < 1e14 → ms, otherwise µs."
         )
         .to_owned()
@@ -137,7 +143,12 @@ impl Tool for ShowTimeTool {
             },
             None => Utc::now(),
         };
-        Ok(ToolOutput::ok(render_receipt(&args.times, reference)))
+        let zones = agent::rpc_timezones::current_timezones().await;
+        Ok(ToolOutput::ok(render_receipt(
+            &args.times,
+            reference,
+            &zones,
+        )))
     }
 }
 
@@ -187,8 +198,9 @@ pub fn parse_one(
     Err("unrecognised timestamp format".to_owned())
 }
 
-/// Render the v1 receipt for `times` anchored to `reference`.
-pub fn render_receipt(times: &[TimeArg], reference: DateTime<Utc>) -> String {
+/// Render the v1 receipt for `times` anchored to `reference`, appending converted times for
+/// non-UTC `zones` to parsed human rows while keeping line 1 byte-identical.
+pub fn render_receipt(times: &[TimeArg], reference: DateTime<Utc>, zones: &[String]) -> String {
     let mut header = String::from("show_time v1");
     let mut rows = String::new();
 
@@ -217,6 +229,9 @@ pub fn render_receipt(times: &[TimeArg], reference: DateTime<Utc>) -> String {
                         );
                     }
                 }
+                if let Some(suffix) = format_zone_suffix(parsed.instant, zones) {
+                    let _ = write!(rows, " · {suffix}");
+                }
             }
             Err(reason) => {
                 let _ = write!(header, " | {label}=ERR");
@@ -227,6 +242,33 @@ pub fn render_receipt(times: &[TimeArg], reference: DateTime<Utc>) -> String {
 
     header.push_str(&rows);
     header
+}
+
+fn format_zone_suffix(instant: DateTime<Utc>, zones: &[String]) -> Option<String> {
+    let utc_date = instant.date_naive();
+    let mut entries: Vec<String> = Vec::new();
+    for raw in zones {
+        let name = raw.trim();
+        if name == "UTC" {
+            continue;
+        }
+        let Ok(tz) = name.parse::<Tz>() else {
+            continue;
+        };
+        if tz == Tz::UTC {
+            continue;
+        }
+        let local = instant.with_timezone(&tz);
+        let day_diff = local.date_naive().signed_duration_since(utc_date).num_days();
+        let mut entry = local.format("%H:%M:%S %Z").to_string();
+        if day_diff > 0 {
+            let _ = write!(entry, " (+{day_diff}d)");
+        } else if day_diff < 0 {
+            let _ = write!(entry, " ({day_diff}d)");
+        }
+        entries.push(entry);
+    }
+    (!entries.is_empty()).then(|| entries.join(", "))
 }
 
 fn sanitize_label(raw: Option<&str>, one_based_index: usize) -> String {
@@ -780,7 +822,7 @@ mod tests {
             TimeArg::Bare("not a time".to_owned()),
         ];
 
-        let receipt = render_receipt(&times, reference);
+        let receipt = render_receipt(&times, reference, &["UTC".to_owned()]);
         let lines: Vec<&str> = receipt.lines().collect();
         assert_eq!(lines.len(), 4);
         assert_eq!(
@@ -807,11 +849,60 @@ mod tests {
                 zone_hint: None,
             }],
             reference,
+            &[],
         );
         let first_line = sanitized.lines().next().unwrap();
         assert_eq!(
             first_line,
             "show_time v1 | a_b_c_d=2026-12-05T18:09:01.000Z"
+        );
+    }
+
+    #[test]
+    fn receipt_appends_zone_conversions_on_human_rows_and_preserves_line_1() {
+        let reference = ref_dt();
+        let times = vec![
+            TimeArg::Bare("2026-12-05T18:09:01Z".to_owned()),
+            TimeArg::Bare("2026-12-05T02:00:00Z".to_owned()),
+            TimeArg::Bare("not a time".to_owned()),
+        ];
+        let zones = vec!["America/New_York".to_owned(), "Asia/Tokyo".to_owned()];
+
+        let with_zones = render_receipt(&times, reference, &zones);
+        let utc_only = render_receipt(&times, reference, &["UTC".to_owned()]);
+
+        let z_lines: Vec<&str> = with_zones.lines().collect();
+        let u_lines: Vec<&str> = utc_only.lines().collect();
+
+        // Line 1 is byte-identical.
+        assert_eq!(z_lines[0], u_lines[0]);
+
+        // Parsed row 1: EST same day, JST next day (+1d).
+        assert_eq!(
+            z_lines[1],
+            "- t1: 2026-12-05T18:09:01Z → 2026-12-05T18:09:01.000Z (rfc3339) · 13:09:01 EST, 03:09:01 JST (+1d)"
+        );
+        assert!(z_lines[1].contains("13:09:01 EST"));
+        assert!(z_lines[1].contains("03:09:01 JST (+1d)"));
+
+        // Parsed row 2: EST previous day (-1d), JST same day.
+        assert_eq!(
+            z_lines[2],
+            "- t2: 2026-12-05T02:00:00Z → 2026-12-05T02:00:00.000Z (rfc3339) · 21:00:00 EST (-1d), 11:00:00 JST"
+        );
+
+        // ERR row is unchanged.
+        assert_eq!(z_lines[3], u_lines[3]);
+
+        // UTC is skipped even when mixed with other zones.
+        let mixed = render_receipt(
+            &[TimeArg::Bare("2026-12-05T18:09:01Z".to_owned())],
+            reference,
+            &["UTC".to_owned(), "America/New_York".to_owned()],
+        );
+        assert_eq!(
+            mixed.lines().nth(1).unwrap(),
+            "- t1: 2026-12-05T18:09:01Z → 2026-12-05T18:09:01.000Z (rfc3339) · 13:09:01 EST"
         );
     }
 

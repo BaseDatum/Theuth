@@ -856,6 +856,8 @@
   "test_summary_call",
   "theuth_agent_effort",
   "theuth_agent_model",
+  "timezones_get",
+  "timezones_set",
   "title_effort",
   "title_model",
   "transcribe",

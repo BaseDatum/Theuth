@@ -1,0 +1,224 @@
+//! Owner-wide synced UI settings (`ui_settings`, migration 0096).
+//!
+//! Each setting occupies one row under a fixed key (e.g. [`TIMEZONES_KEY`] = `"ui.timezones"`),
+//! never keyed by anything an individual engine creates itself. The table rides the stage-1
+//! record replica ([`Store::replicate_records`]) with per-column LWW, so an update on one engine
+//! replicates cleanly to every peer without touching `SESSIONS_WIRE_SCHEMA`.
+
+use chrono_tz::Tz;
+
+use super::Store;
+
+/// Replicated record table attached by [`Store::replicate_records`].
+pub const UI_SETTINGS_TABLES: [&str; 1] = ["ui_settings"];
+
+/// Fixed row key for the user's preferred IANA time zones.
+pub const TIMEZONES_KEY: &str = "ui.timezones";
+
+/// Maximum number of preferred time zones stored in [`TIMEZONES_KEY`].
+pub const MAX_TIMEZONES: usize = 6;
+
+/// Default time zone returned when [`TIMEZONES_KEY`] is unset or all entries are invalid.
+pub const DEFAULT_TIMEZONE: &str = "UTC";
+
+/// Default preferred time zone list (`["UTC"]`).
+#[must_use]
+pub fn default_timezones() -> Vec<String> {
+    vec![DEFAULT_TIMEZONE.to_owned()]
+}
+
+/// Clean a candidate time zone list: drop names `chrono-tz` cannot parse, dedupe keeping the
+/// first occurrence, and truncate to [`MAX_TIMEZONES`]. An empty or all-invalid list becomes
+/// `["UTC"]`.
+#[must_use]
+pub fn clean_timezones(zones: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(zones.len().min(MAX_TIMEZONES));
+    for raw in zones {
+        let name = raw.trim();
+        if name.parse::<Tz>().is_err() {
+            continue;
+        }
+        if out.iter().any(|existing| existing == name) {
+            continue;
+        }
+        out.push(name.to_owned());
+        if out.len() >= MAX_TIMEZONES {
+            break;
+        }
+    }
+    if out.is_empty() {
+        default_timezones()
+    } else {
+        out
+    }
+}
+
+impl Store {
+    /// Read the owner-wide preferred time zones (`ui.timezones`), defaulting to `["UTC"]` when
+    /// unset or unreadable.
+    pub async fn timezones(&self) -> anyhow::Result<Vec<String>> {
+        let raw: Option<Option<String>> =
+            sqlx::query_scalar("SELECT value FROM ui_settings WHERE key = ?")
+                .bind(TIMEZONES_KEY)
+                .fetch_optional(&self.read)
+                .await?;
+        let Some(Some(json)) = raw else {
+            return Ok(default_timezones());
+        };
+        let Ok(parsed) = serde_json::from_str::<Vec<String>>(&json) else {
+            return Ok(default_timezones());
+        };
+        Ok(clean_timezones(&parsed))
+    }
+
+    /// Clean and store the owner-wide preferred time zones (`ui.timezones`), returning the stored
+    /// cleaned list.
+    pub async fn set_timezones(&self, zones: &[String]) -> anyhow::Result<Vec<String>> {
+        let cleaned = clean_timezones(zones);
+        let json = serde_json::to_string(&cleaned)?;
+        sqlx::query(
+            "INSERT INTO ui_settings (key, value) VALUES (?, ?) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(TIMEZONES_KEY)
+        .bind(&json)
+        .execute(&self.write)
+        .await?;
+        Ok(cleaned)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn open_in(dir: &std::path::Path) -> Store {
+        Store::open(&dir.join("sessions.sqlite"), None)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn timezones_setting_clean_default_and_reopen() {
+        let dir = crate::test_dir("ui-tz-rt");
+        let store = open_in(dir.path()).await;
+
+        // Unset -> ["UTC"].
+        assert_eq!(store.timezones().await.unwrap(), vec!["UTC"]);
+
+        // Clean: drop bogus, dedupe keeping first, preserve order.
+        let stored = store
+            .set_timezones(&[
+                "Asia/Tokyo".to_owned(),
+                "Bogus/Zone".to_owned(),
+                "Asia/Tokyo".to_owned(),
+                "Europe/Kyiv".to_owned(),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(stored, vec!["Asia/Tokyo", "Europe/Kyiv"]);
+        assert_eq!(
+            store.timezones().await.unwrap(),
+            vec!["Asia/Tokyo", "Europe/Kyiv"]
+        );
+
+        // Survives store reopen.
+        drop(store);
+        let reopened = open_in(dir.path()).await;
+        assert_eq!(
+            reopened.timezones().await.unwrap(),
+            vec!["Asia/Tokyo", "Europe/Kyiv"]
+        );
+
+        // All-invalid list stores ["UTC"].
+        let fallback = reopened
+            .set_timezones(&["Bogus/One".to_owned(), "Not/A/Zone".to_owned()])
+            .await
+            .unwrap();
+        assert_eq!(fallback, vec!["UTC"]);
+        assert_eq!(reopened.timezones().await.unwrap(), vec!["UTC"]);
+
+        // Truncates to MAX_TIMEZONES (6), keeping first.
+        let many: Vec<String> = [
+            "UTC",
+            "America/New_York",
+            "Europe/London",
+            "Europe/Kyiv",
+            "Asia/Tokyo",
+            "Asia/Kolkata",
+            "Australia/Sydney",
+            "Pacific/Auckland",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let capped = reopened.set_timezones(&many).await.unwrap();
+        assert_eq!(capped.len(), MAX_TIMEZONES);
+        assert_eq!(
+            capped,
+            vec![
+                "UTC",
+                "America/New_York",
+                "Europe/London",
+                "Europe/Kyiv",
+                "Asia/Tokyo",
+                "Asia/Kolkata",
+            ]
+        );
+    }
+
+    /// Two peers on the real record replica: `ui.timezones` set on A is read on B, and a later
+    /// update on A overwrites B under the fixed `"ui.timezones"` row key.
+    #[tokio::test]
+    async fn timezones_setting_replicates_across_two_peers() {
+        let open_peer = |name: &'static str| async move {
+            let dir = crate::test_dir(name);
+            let store = open_in(dir.path()).await;
+            let engine = replica::Engine::open(&dir.path().join("replica.sqlite"))
+                .await
+                .unwrap();
+            let handle = engine
+                .attach(&store.write, &UI_SETTINGS_TABLES)
+                .await
+                .unwrap();
+            (store, engine, handle, dir)
+        };
+
+        let (a, ea, ha, _da) = open_peer("ui-tz-rep-a").await;
+        let (b, eb, _hb, _db) = open_peer("ui-tz-rep-b").await;
+        let mut a_feed = ea.subscribe();
+        let drain = |feed: &mut tokio::sync::broadcast::Receiver<replica::ChangeBatch>| {
+            let mut out = Vec::new();
+            while let Ok(batch) = feed.try_recv() {
+                out.push(batch);
+            }
+            out
+        };
+
+        assert_eq!(b.timezones().await.unwrap(), vec!["UTC"]);
+
+        a.set_timezones(&["America/New_York".to_owned(), "Asia/Tokyo".to_owned()])
+            .await
+            .unwrap();
+        ha.flush().await.unwrap();
+        for batch in drain(&mut a_feed) {
+            eb.apply(&batch).await.unwrap();
+        }
+        assert_eq!(
+            b.timezones().await.unwrap(),
+            vec!["America/New_York", "Asia/Tokyo"]
+        );
+
+        a.set_timezones(&["Europe/Kyiv".to_owned()]).await.unwrap();
+        ha.flush().await.unwrap();
+        for batch in drain(&mut a_feed) {
+            eb.apply(&batch).await.unwrap();
+        }
+        assert_eq!(b.timezones().await.unwrap(), vec!["Europe/Kyiv"]);
+    }
+
+    #[test]
+    fn ui_settings_does_not_bump_sessions_wire_schema() {
+        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 95);
+    }
+}
