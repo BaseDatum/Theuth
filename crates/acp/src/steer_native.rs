@@ -18,8 +18,8 @@
 //!    accepts a second `session/prompt` while a turn runs and steers that turn
 //!    instead of cancelling it.
 
-use agent_client_protocol::v1::schema::{ContentBlock, InitializeResponse, Meta, SessionId};
 use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{ContentBlock, InitializeResponse, Meta, SessionId};
 use agent_client_protocol::{Agent, UntypedMessage};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
@@ -168,7 +168,10 @@ pub const fn resolve_for_entry(
 /// Uses `_meta.steering.idleBehavior = "promptRequired"` so if the active turn
 /// finishes right before the steer arrives, the adapter returns
 /// `promptRequired` instead of starting an untracked turn.
-pub fn build_extension_request(session: &SessionId, text: String) -> Result<UntypedMessage, String> {
+pub fn build_extension_request(
+    session: &SessionId,
+    text: String,
+) -> Result<UntypedMessage, String> {
     let prompt = vec![ContentBlock::from(text)];
     let params = json!({
         "sessionId": session.0,
@@ -228,10 +231,9 @@ mod tests {
 
     use agent_client_protocol::schema::ProtocolVersion;
     use agent_client_protocol::v1::schema::{
-        AgentCapabilities, Implementation, NewSessionResponse, PromptResponse,
-        SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
-        SessionConfigSelect, SessionConfigSelectOption, SessionConfigSelectOptions,
-        SessionConfigValueId, StopReason,
+        AgentCapabilities, Implementation, NewSessionResponse, PromptResponse, SessionConfigId,
+        SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelect,
+        SessionConfigSelectOption, SessionConfigSelectOptions, SessionConfigValueId, StopReason,
     };
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -245,9 +247,15 @@ mod tests {
     fn detect_codex_claude_antigravity_and_fallback() {
         // 1. codex-acp: top-level _meta.steering.supported = true
         let mut codex = InitializeResponse::new(ProtocolVersion::V1);
-        codex.agent_info = Some(Implementation::new("@agentclientprotocol/codex-acp", "2.12.1"));
+        codex.agent_info = Some(Implementation::new(
+            "@agentclientprotocol/codex-acp",
+            "2.12.1",
+        ));
         codex.meta = Some(meta_from(json!({ "steering": { "supported": true } })));
-        assert_eq!(detect(&codex, None, &[]), Some(NativeSteer::ExtensionMethod));
+        assert_eq!(
+            detect(&codex, None, &[]),
+            Some(NativeSteer::ExtensionMethod)
+        );
 
         // 2. claude-agent-acp 0.113: advertises both _meta.steering.supported AND
         //    agentCapabilities._meta.claudeCode.promptQueueing -> prefers _session/steering
@@ -257,8 +265,9 @@ mod tests {
             "0.113.0",
         ));
         claude_new.meta = Some(meta_from(json!({ "steering": { "supported": true } })));
-        claude_new.agent_capabilities =
-            AgentCapabilities::new().meta(meta_from(json!({ "claudeCode": { "promptQueueing": true } })));
+        claude_new.agent_capabilities = AgentCapabilities::new().meta(meta_from(
+            json!({ "claudeCode": { "promptQueueing": true } }),
+        ));
         assert_eq!(
             detect(&claude_new, None, &[]),
             Some(NativeSteer::ExtensionMethod)
@@ -266,8 +275,9 @@ mod tests {
 
         // 3. claude-agent-acp with only promptQueueing (no _meta.steering)
         let mut claude_queue = InitializeResponse::new(ProtocolVersion::V1);
-        claude_queue.agent_capabilities =
-            AgentCapabilities::new().meta(meta_from(json!({ "claudeCode": { "promptQueueing": true } })));
+        claude_queue.agent_capabilities = AgentCapabilities::new().meta(meta_from(
+            json!({ "claudeCode": { "promptQueueing": true } }),
+        ));
         assert_eq!(
             detect(&claude_queue, None, &[]),
             Some(NativeSteer::ClaudePromptQueueing)
@@ -322,7 +332,11 @@ mod tests {
             EffectiveSteer::Native(NativeSteer::ExtensionMethod)
         );
         assert_eq!(
-            resolve_for_entry(None, Some(Variant::Cli), Some(NativeSteer::AntigravityConcurrentPrompt)),
+            resolve_for_entry(
+                None,
+                Some(Variant::Cli),
+                Some(NativeSteer::AntigravityConcurrentPrompt)
+            ),
             EffectiveSteer::Native(NativeSteer::AntigravityConcurrentPrompt)
         );
         assert_eq!(
@@ -350,7 +364,9 @@ mod tests {
             SteerOutcome::StartedNewTurn
         );
         assert_eq!(
-            parse_extension_outcome(&json!({"outcome": "promptRequired", "reason": "noRunningTurn"})),
+            parse_extension_outcome(
+                &json!({"outcome": "promptRequired", "reason": "noRunningTurn"})
+            ),
             SteerOutcome::PromptRequired
         );
         assert_eq!(
@@ -455,13 +471,19 @@ mod tests {
         let init_req = fake.next().await;
         assert_eq!(init_req["method"], "initialize");
         let mut init = InitializeResponse::new(ProtocolVersion::V1);
-        init.agent_info = Some(Implementation::new("@agentclientprotocol/codex-acp", "2.12.1"));
+        init.agent_info = Some(Implementation::new(
+            "@agentclientprotocol/codex-acp",
+            "2.12.1",
+        ));
         init.meta = Some(meta_from(json!({ "steering": { "supported": true } })));
         fake.respond(&init_req["id"], init);
 
         let new_req = fake.next().await;
         assert_eq!(new_req["method"], "session/new");
-        fake.respond(&new_req["id"], NewSessionResponse::new(SessionId::new("s1")));
+        fake.respond(
+            &new_req["id"],
+            NewSessionResponse::new(SessionId::new("s1")),
+        );
 
         let harness = connect_task.await.unwrap().expect("connected");
         assert_eq!(harness.native_steer(), Some(NativeSteer::ExtensionMethod));
@@ -555,8 +577,11 @@ mod tests {
 
         // Verify model-id normalisation before `session/set_config_option`
         let h_clone = harness.clone();
-        let set_task =
-            tokio::spawn(async move { h_clone.set_config_option("model", "gemini-4-neon-high").await });
+        let set_task = tokio::spawn(async move {
+            h_clone
+                .set_config_option("model", "gemini-4-neon-high")
+                .await
+        });
         let set_req = fake.next().await;
         assert_eq!(set_req["method"], "session/set_config_option");
         assert_eq!(set_req["params"]["configId"], "model");
@@ -582,20 +607,28 @@ mod tests {
 
         let init_req = fake.next().await;
         let mut init = InitializeResponse::new(ProtocolVersion::V1);
-        init.agent_capabilities = AgentCapabilities::new()
-            .meta(meta_from(json!({ "claudeCode": { "promptQueueing": true } })));
+        init.agent_capabilities = AgentCapabilities::new().meta(meta_from(
+            json!({ "claudeCode": { "promptQueueing": true } }),
+        ));
         fake.respond(&init_req["id"], init);
 
         let new_req = fake.next().await;
-        fake.respond(&new_req["id"], NewSessionResponse::new(SessionId::new("c1")));
+        fake.respond(
+            &new_req["id"],
+            NewSessionResponse::new(SessionId::new("c1")),
+        );
 
         let harness = connect_task.await.unwrap().expect("connected");
-        assert_eq!(harness.native_steer(), Some(NativeSteer::ClaudePromptQueueing));
+        assert_eq!(
+            harness.native_steer(),
+            Some(NativeSteer::ClaudePromptQueueing)
+        );
 
         let first_task = tokio::spawn(harness.prompt("work".to_owned()));
         let first_req = fake.next().await;
-        let SteerDelivery::ConcurrentPrompt(second) =
-            harness.steer("queued steer".to_owned()).expect("promptQueueing steer")
+        let SteerDelivery::ConcurrentPrompt(second) = harness
+            .steer("queued steer".to_owned())
+            .expect("promptQueueing steer")
         else {
             panic!("expected ConcurrentPrompt");
         };

@@ -548,10 +548,7 @@ async fn partition_divergent_moves_converge_without_duplicates() {
     let by_id: HashMap<&str, &BoardRow> = rows_a.iter().map(|r| (r.id.as_str(), r)).collect();
     assert_eq!(by_id[t1.id.0.as_str()].state, "review");
     assert_eq!(by_id[t2.id.0.as_str()].state, "backlog");
-    assert_eq!(
-        by_id[t2.id.0.as_str()].title,
-        "shared two (renamed on A)"
-    );
+    assert_eq!(by_id[t2.id.0.as_str()].title, "shared two (renamed on A)");
     assert_eq!(by_id[t3.id.0.as_str()].title, "created on A");
     assert_eq!(by_id[t4.id.0.as_str()].title, "created on B");
 }

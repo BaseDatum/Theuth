@@ -397,7 +397,11 @@ pub fn apply_theuth_overrides(f: &mut AgentFile, o: &crate::config::TheuthOverri
         }
     }
     if let Some(m) = trimmed(o.memory.clone()) {
-        let wire = if m == "fractal" { "endless" } else { m.as_str() };
+        let wire = if m == "fractal" {
+            "endless"
+        } else {
+            m.as_str()
+        };
         match wire.parse::<agent::MemoryMode>() {
             Ok(mode) => f.memory = Some(mode),
             Err(_) => tracing::warn!(
@@ -416,7 +420,10 @@ pub fn apply_theuth_overrides(f: &mut AgentFile, o: &crate::config::TheuthOverri
         if (1..=8).contains(&s) {
             f.streams = s;
         } else {
-            tracing::warn!(streams = s, "roster.theuth.streams: expected 1..=8; ignoring");
+            tracing::warn!(
+                streams = s,
+                "roster.theuth.streams: expected 1..=8; ignoring"
+            );
         }
     }
     if let Some(b) = o.view_bytes {
@@ -557,9 +564,7 @@ pub fn validate_theuth_runtime(f: &AgentFile) -> Result<crate::config::TheuthOve
     if let Some(lo) = f.tail_low_bytes
         && !(8_000..=256_000).contains(&lo)
     {
-        return Err(format!(
-            "tail_low_bytes: expected 8000..=256000, got {lo}"
-        ));
+        return Err(format!("tail_low_bytes: expected 8000..=256000, got {lo}"));
     }
     if let Some(hi) = f.tail_high_bytes
         && !(16_000..=512_000).contains(&hi)

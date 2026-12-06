@@ -271,19 +271,14 @@ impl HarnessKind {
         {
             return Some(Self::Claude);
         }
-        if matches!(
-            t,
-            "codex" | "codex-acp" | "@agentclientprotocol/codex-acp"
-        ) || t.contains("codex-acp")
+        if matches!(t, "codex" | "codex-acp" | "@agentclientprotocol/codex-acp")
+            || t.contains("codex-acp")
             || t.starts_with("codex-")
             || t.starts_with("codex_")
         {
             return Some(Self::Codex);
         }
-        if matches!(t, "omp" | "oh-my-pi")
-            || t.starts_with("omp-")
-            || t.starts_with("omp_")
-        {
+        if matches!(t, "omp" | "oh-my-pi") || t.starts_with("omp-") || t.starts_with("omp_") {
             return Some(Self::Omp);
         }
         None
@@ -897,7 +892,12 @@ omp:
             Some(HarnessKind::Antigravity)
         );
         assert_eq!(
-            HarnessKind::detect(Some("opencode"), Some("opencode"), &args(&["acp"]), Some("OpenCode")),
+            HarnessKind::detect(
+                Some("opencode"),
+                Some("opencode"),
+                &args(&["acp"]),
+                Some("OpenCode")
+            ),
             None
         );
     }

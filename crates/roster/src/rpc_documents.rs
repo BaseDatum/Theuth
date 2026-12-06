@@ -1,11 +1,11 @@
 use crate as roster;
+use agent::rpc_document::doc_forward;
+use document::rpc_support::{doc_send, documents};
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 use rpc_core::Server;
-use agent::rpc_document::doc_forward;
-use document::rpc_support::{doc_send, documents};
 
 /// Documents RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "roster", descriptors = rpc_descriptors, audience = "owner")]
@@ -23,7 +23,6 @@ pub trait RosterDocumentsApi {
 
 #[async_trait]
 impl RosterDocumentsApiServer for Server {
-
     async fn doc_ensure(
         &self,
         ext: &Extensions,
@@ -51,6 +50,9 @@ impl RosterDocumentsApiServer for Server {
 }
 
 pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::DescribedModule::new(RosterDocumentsApiServer::into_rpc(server), rpc_descriptors())
-        .expect("roster RPC descriptors")
+    rpc_core::DescribedModule::new(
+        RosterDocumentsApiServer::into_rpc(server),
+        rpc_descriptors(),
+    )
+    .expect("roster RPC descriptors")
 }

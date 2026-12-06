@@ -1,14 +1,13 @@
 use crate as roster;
-use std::collections::HashSet;
 use jsonrpsee::core::RpcResult;
 use kameo::actor::ActorRef;
 use rpc_core::lookup;
+use std::collections::HashSet;
 
 /// The roster actor; absent when the plugin is not loaded or its store failed (67 §6).
 pub fn roster_actor() -> RpcResult<ActorRef<roster::Roster>> {
     lookup::<roster::Roster>(roster::ROSTER_ACTOR)
 }
-
 
 /// The attention actor; absent when the roster plugin is not loaded (70 HUD).
 pub fn attention_actor() -> RpcResult<ActorRef<roster::attention::Attention>> {
