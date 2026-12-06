@@ -1,6 +1,6 @@
 // Master kill switch visual check, dev only: `bunx vite` then open `/src/dev/pause-all-fixture.html` with
-// `?view=bar|phone|settings|chat&state=idle|paused&theme=light|dark&open=1` (`open=1` opens the bar/phone guard popover;
-// `ios=1` styles the bar as the iPad's).
+// `?view=bar|phone|settings|chat|routine&state=idle|paused|unknown&theme=light|dark&open=1` (`open=1` opens the bar/phone guard popover;
+// `ios=1` styles the bar as the iPad's). `state=unknown`: `pause_all_get` always rejects, as an engine that does not answer.
 // The REAL StatusBar, PhoneStatusLine, Settings › Agent loop and Composer against a MOCKED engine: `pause_all_get` /
 // `pause_all_set` answer from memory (a set also emits `PauseAllChanged` through the real dispatcher, as the engine
 // does). No socket is ever opened and nothing here can reach a real engine. Phone views want a 390 px window.
@@ -10,6 +10,7 @@ import { StrictMode, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Composer } from '@/components/chat/Composer'
 import { modelRequirements } from '@/components/chat/requirements'
+import { RoutineChat } from '@/components/routines/RoutineChat'
 import { Loop } from '@/components/settings/Loop'
 import { PhoneStatusLine } from '@/components/status/PhoneStatusLine'
 import { StatusBar } from '@/components/status/StatusBar'
@@ -39,7 +40,7 @@ const emit = () => dispatch([{ key: 'agent.events@1', event: { type: 'PauseAllCh
 const ok = <T,>(v: T) => Promise.resolve(v)
 const OPUS: ModelInfo = { id: 'anthropic/claude-opus-4-8', name: 'Claude Opus 4.8', provider: 'anthropic', context: 200_000, reasoning: true, image: true, efforts: ['low', 'medium', 'high'], budget_min: null, budget_max: null, local: false }
 const base: Record<string, (...a: never[]) => Promise<unknown>> = {
-  pause_all_get: () => ok(engine),
+  pause_all_get: () => (query.get('state') === 'unknown' ? Promise.reject(new Error('engine busy')) : ok(engine)),
   pause_all_set: (paused: boolean) => {
     engine = paused ? { paused: true, since_ms: Date.now(), set_by: '333' } : { paused: false, since_ms: null, set_by: null }
     setTimeout(emit, 0)
@@ -125,6 +126,16 @@ function Settings() {
   )
 }
 
+function Routine() {
+  return (
+    <StoresProvider stores={st}>
+      <div className="mx-auto h-dvh max-w-xl bg-background">
+        <RoutineChat session={null} onSession={() => {}} onClose={() => {}} />
+      </div>
+    </StoresProvider>
+  )
+}
+
 function Chat() {
   return (
     <StoresProvider stores={st}>
@@ -140,7 +151,7 @@ function Chat() {
 }
 
 const root = createRootRoute({
-  component: () => <TooltipProvider>{view === 'phone' ? <Phone /> : view === 'settings' ? <Settings /> : view === 'chat' ? <Chat /> : <Bar />}</TooltipProvider>,
+  component: () => <TooltipProvider>{view === 'phone' ? <Phone /> : view === 'settings' ? <Settings /> : view === 'chat' ? <Chat /> : view === 'routine' ? <Routine /> : <Bar />}</TooltipProvider>,
 })
 const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/'] }) })
 

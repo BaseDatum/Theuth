@@ -8,15 +8,13 @@ import { usePauseAll } from '@/store/pause-all'
  */
 export function PauseAllBanner() {
   const p = usePauseAll()
-  if (!p.available || !p.paused) return null
+  if (!p.available || !p.paused || p.unknown) return null
   return (
     <div data-pause-all-banner="" className="mb-2 flex flex-col gap-1">
-      <div
-        role="status"
-        className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-[color-mix(in_oklab,var(--share-amber)_50%,transparent)] bg-[color-mix(in_oklab,var(--share-amber)_14%,transparent)] px-3 py-2 text-sm"
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-[color-mix(in_oklab,var(--share-amber)_50%,transparent)] bg-[color-mix(in_oklab,var(--share-amber)_14%,transparent)] px-3 py-2 text-sm"
       >
         <Pause className="size-4 shrink-0 text-[var(--share-amber)]" aria-hidden="true" />
-        <span className="min-w-0 flex-1 basis-48 text-foreground">Everything is paused. Messages you send wait until you resume.</span>
+        <span role="status" className="min-w-0 flex-1 basis-48 text-foreground">Everything is paused. Messages you send wait until you resume.</span>
         <Button type="button" size="sm" variant="outline" className="pointer-coarse:min-h-11" disabled={p.pending} onClick={() => void p.set(false)}>
           Resume
         </Button>

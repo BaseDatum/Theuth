@@ -1,6 +1,7 @@
 // The master kill switch in the status bar (desktop and iPad) and on the phone line. Idle: a small "Pause" button whose
 // popover is the stray-hit guard (pausing ends running turns, and they are not replayed). Paused: one "Everything
-// paused · Resume" chip. Both read and write only through `usePauseAll`, so Settings and the chat banner follow.
+// paused · Resume" chip. Unknown (the read failed): one quiet "Pause state unknown · Retry" button, and no Pause, so
+// nobody pauses blind. All read and write only through `usePauseAll`, so Settings and the chat banner follow.
 
 import { Pause } from 'lucide-react'
 import { useState } from 'react'
@@ -17,13 +18,14 @@ const FOCUS = 'outline-hidden focus-visible:ring-2 focus-visible:ring-ring'
 /** Whether the bar or line is tinted: the switch is available and thrown. */
 export function usePausedTint(): boolean {
   const p = usePauseAll()
-  return p.available && p.paused
+  return p.available && p.paused && !p.unknown
 }
 
 /** `phone`: the 14 px line's sizing and a finger-sized target around the chip or button. */
 export function PauseAllStatus({ phone = false }: { phone?: boolean }) {
   const p = usePauseAll()
   if (!p.available) return null
+  if (p.unknown) return <UnknownButton p={p} phone={phone} />
   return p.paused ? <ResumeChip p={p} phone={phone} /> : <PauseButton p={p} phone={phone} />
 }
 
@@ -46,7 +48,7 @@ function PauseButton({ p, phone }: { p: PauseAllView; phone: boolean }) {
         <button
           type="button"
           data-pause-all="pause"
-          aria-label="Pause everything"
+          aria-label="Pause agents"
           className={cn(
             'relative inline-flex shrink-0 items-center gap-1 rounded px-1.5 font-medium text-fg-secondary hover:bg-layer-2 hover:text-foreground',
             phone ? 'h-[14px] text-[10px]' : 'h-[16px] text-[11px] ios:text-[10px]',
@@ -79,28 +81,53 @@ function PauseButton({ p, phone }: { p: PauseAllView; phone: boolean }) {
   )
 }
 
+function UnknownButton({ p, phone }: { p: PauseAllView; phone: boolean }) {
+  return (
+    <button
+      type="button"
+      data-pause-all="unknown"
+      title="The engine did not answer for the pause state. Retry reads it again."
+      aria-busy={p.retrying}
+      disabled={p.retrying}
+      onClick={() => void p.retry()}
+      className={cn(
+        'relative inline-flex shrink-0 items-center gap-1 rounded px-1.5 font-medium whitespace-nowrap text-fg-tertiary hover:bg-layer-2 hover:text-foreground disabled:opacity-60',
+        phone ? 'h-[14px] text-[10px]' : 'h-[16px] text-[11px] ios:text-[10px]',
+        FOCUS,
+      )}
+    >
+      <Reach phone={phone} />
+      Pause state unknown · Retry
+    </button>
+  )
+}
+
 function ResumeChip({ p, phone }: { p: PauseAllView; phone: boolean }) {
   return (
     <>
-      <span role="status" data-pause-all="paused" className="inline-flex shrink-0">
-        <button
-          type="button"
-          title={`${pausedWhen(p)} · click to resume`}
-          disabled={p.pending}
-          onClick={() => void p.set(false)}
-          className={cn(
-            'relative inline-flex shrink-0 items-center gap-1 rounded border border-[color-mix(in_oklab,var(--share-amber)_60%,transparent)] bg-[color-mix(in_oklab,var(--share-amber)_24%,transparent)] px-1.5 font-medium whitespace-nowrap text-foreground hover:bg-[color-mix(in_oklab,var(--share-amber)_36%,transparent)] disabled:opacity-60',
-            phone ? 'h-[14px] text-[10px]' : 'h-[16px] text-[11px] ios:text-[10px]',
-            FOCUS,
-          )}
-        >
-          <Reach phone={phone} />
-          <Pause aria-hidden className={phone ? 'size-2.5' : 'size-3 ios:size-2.5'} />
-          {/* A crowded desktop bar (narrow end, 768–800 px) drops the prefix first; "Resume" stays. The phone line has room. */}
-          <span className={phone ? undefined : 'max-[800px]:hidden'}>Everything paused · </span>
-          Resume
-        </button>
+      {/* The live region sits beside the button, not around it: a status role over a control hides its own name. */}
+      <span role="status" className="sr-only">
+        Everything paused · {pausedWhen(p)}
       </span>
+      <button
+        type="button"
+        data-pause-all="paused"
+        aria-label="Resume everything"
+        title={`${pausedWhen(p)} · click to resume`}
+        disabled={p.pending}
+        onClick={() => void p.set(false)}
+        className={cn(
+          'relative inline-flex shrink-0 items-center gap-1 rounded border border-[color-mix(in_oklab,var(--share-amber)_60%,transparent)] bg-[color-mix(in_oklab,var(--share-amber)_24%,transparent)] px-1.5 font-medium whitespace-nowrap text-foreground hover:bg-[color-mix(in_oklab,var(--share-amber)_36%,transparent)] disabled:opacity-60',
+          phone ? 'h-[14px] text-[10px]' : 'h-[16px] text-[11px] ios:text-[10px]',
+          FOCUS,
+        )}
+      >
+        <Reach phone={phone} />
+        <Pause aria-hidden className={phone ? 'size-2.5' : 'size-3 ios:size-2.5'} />
+        {/* A crowded desktop bar (narrow end, 768–800 px) drops the prefix first; "Resume" stays. The phone line has room. */}
+        <span className={phone ? undefined : 'max-[800px]:hidden'}>Everything paused · </span>
+        Resume
+      </button>
       {p.error && (
         <span role="alert" className="max-w-56 shrink truncate text-danger" title={p.error}>
           {p.error}

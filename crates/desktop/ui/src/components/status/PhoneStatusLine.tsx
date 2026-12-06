@@ -56,7 +56,7 @@ function EngineLine({ defaultOpen }: { defaultOpen: boolean }) {
   const { notice, leaving } = useShownNotice()
   const pause = usePauseAll()
   // The chip stands where the rate text did.
-  const paused = pause.available && pause.paused
+  const paused = pause.available && pause.paused && !pause.unknown
   const now = Date.now()
   const rate = `${s.state === 'open' ? formatRate(s.rate) : '–'} ev/s`
   const offline = isDown(s.state)
