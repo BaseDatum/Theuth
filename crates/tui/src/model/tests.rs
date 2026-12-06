@@ -7171,6 +7171,8 @@
     #[test]
     fn unclaimed_tool_toggle_keeps_generic_output_and_skips_unfinished_calls() {
         let mut model = Model::new(String::new(), false);
+        // Unfolded: a folded pair would toggle as one run (`fold::tests`).
+        model.tool_runs_unfolded = true;
         model.entries = vec![
             Entry::Tool {
                 call_id: "finished".into(), name: "shell".into(), args: Vec::new(),

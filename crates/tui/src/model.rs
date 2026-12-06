@@ -219,6 +219,12 @@ pub struct Model {
     pub pending_send: Option<String>,
     /// When Esc last cancelled (133 §5): three within [`ESC_TAPS_WINDOW`] stop the subtree too.
     esc_taps: Vec<std::time::Instant>,
+    /// `tui.fold_tools = false`: every tool call keeps its own row.
+    pub tool_runs_unfolded: bool,
+    /// Runs opened with Ctrl+O, by their first call's id.
+    pub(crate) expanded_runs: std::collections::HashSet<String>,
+    /// The call Enter shows or hides the output of, in an open run.
+    pub(crate) call_cursor: Option<String>,
 }
 
 mod agents;
@@ -226,6 +232,7 @@ mod approvals;
 mod catalog;
 mod components;
 mod events;
+mod fold;
 mod history;
 mod lifecycle;
 pub(crate) use lifecycle::markdown_options;
@@ -239,6 +246,8 @@ mod submission;
 mod transcript;
 mod updates;
 
+pub use fold::{fold_runs, Item, Row, Run, Tone};
+pub(crate) use fold::Role;
 pub use agents::observed_word;
 use agents::harness_word;
 pub use approvals::Ask;

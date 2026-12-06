@@ -17,24 +17,17 @@ impl Model {
         self.entries.insert(at, e);
     }
 
-    /// Expand or collapse the most recent card or finished tool call (Ctrl+O).
+    /// Expand or collapse the most recent card, finished tool call or run of
+    /// folded calls (Ctrl+O).
     pub fn toggle_card(&mut self) {
-        let Some(index) = self.entries.iter().rposition(|e| {
-            if let Some(toggleable) = e.key().and_then(|key| self.components.entry_toggleable(key)) { return toggleable; }
-            matches!(
-                e,
-                Entry::Card { .. }
-                    | Entry::Tool {
-                        result: Some(_),
-                        ..
-                    }
-                    | Entry::Compacted {
-                        summary: Some(_),
-                        ..
-                    }
-            )
-        }) else {
-            return;
+        let target = self.items().into_iter().rev().find_map(|item| match item {
+            Item::Run(run) => Some(Err(run)),
+            Item::Entry(i) => self.toggleable(i).then_some(Ok(i)),
+        });
+        let index = match target {
+            Some(Ok(index)) => index,
+            Some(Err(run)) => return self.toggle_run(&run),
+            None => return,
         };
         if self.component_entry_action(index, crate::components::EntryOperation::Toggle) { return; }
         let e = &mut self.entries[index];
@@ -54,6 +47,18 @@ impl Model {
             }
             _ => {}
         }
+    }
+
+    /// Ctrl+O has something to open on entry `i`.
+    fn toggleable(&self, i: usize) -> bool {
+        let e = &self.entries[i];
+        if let Some(toggleable) = e.key().and_then(|key| self.components.entry_toggleable(key)) {
+            return toggleable;
+        }
+        matches!(
+            e,
+            Entry::Card { .. } | Entry::Tool { result: Some(_), .. } | Entry::Compacted { summary: Some(_), .. }
+        )
     }
 }
 
@@ -289,14 +294,12 @@ impl Entry {
                 text_rows(text, width)
             }
             Entry::Pending { .. } => 2,
-            Entry::Tool {
-                args,
-                expanded,
-                ..
-            } => {
-                5 + args.len()
-                    + expanded.as_ref().map_or(0, |t| md(t, inner))
+            // A deliverable keeps its bordered card; every other call is one row
+            // (`fold::tool_rows`) plus its opened output.
+            Entry::Tool { name, args, expanded, .. } if crate::deliverable::is_deliverable(name, args) => {
+                5 + args.len() + expanded.as_ref().map_or(0, |t| md(t, inner))
             }
+            Entry::Tool { .. } => 1 + super::fold::output_len(self),
             Entry::Compacted {
                 summary, expanded, ..
             } => {
@@ -576,11 +579,18 @@ impl Model {
     /// from the top with the first `top` rows of `from` above the fold.
     pub fn window(&self, view: usize, width: usize) -> Window {
         let budget = view * 2;
+        let roles = self.roles();
+        let h = |i: usize| self.role_height(&roles[i], i, width);
         if let Some((i, r)) = self.anchor.filter(|(i, _)| *i < self.entries.len()) {
-            let mut total = self.entry_height(&self.entries[i], width).saturating_sub(r);
+            // A run that grew over the anchored entry is drawn from its head.
+            let (mut i, mut r) = (i, r);
+            while i > 0 && matches!(roles[i], Role::Member) {
+                (i, r) = (i - 1, 0);
+            }
+            let mut total = h(i).saturating_sub(r);
             let mut to = i + 1;
             while total < budget && to < self.entries.len() {
-                total += self.entry_height(&self.entries[to], width);
+                total += h(to);
                 to += 1;
             }
             return Window {
@@ -604,8 +614,9 @@ impl Model {
     /// when that entry alone is taller than the window.
     pub(super) fn tail(&self, lines: usize, width: usize) -> (usize, usize) {
         let mut total = 0;
+        let roles = self.roles();
         for (i, e) in self.entries.iter().enumerate().rev() {
-            let h = self.entry_height(e, width);
+            let h = self.role_height(&roles[i], i, width);
             if total + h < lines {
                 total += h;
                 continue;
@@ -635,7 +646,8 @@ impl Model {
     /// window at `width`. Heights are the same estimates `window` draws by.
     /// Reaching the bottom re-pins; the top stops at the first entry.
     pub fn scroll(&mut self, delta: isize, view: usize, width: usize) {
-        let h = |i: usize| self.entry_height(&self.entries[i], width);
+        let roles = self.roles();
+        let h = |i: usize| self.role_height(&roles[i], i, width);
         let len = self.entries.len();
         let (mut i, mut r) = match self.anchor.filter(|(i, _)| *i < len) {
             Some(a) => a,

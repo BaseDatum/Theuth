@@ -19,6 +19,7 @@ use crate::model::{
     TurnAction, UiEvent, describe,
     now_ms, result_line, window,
 };
+use crate::model::{Role, Row, Tone};
 use crate::pathac;
 
 /// Channels handed to the app through iocraft context (owned so the receiver
@@ -42,6 +43,8 @@ pub struct Links {
     pub resume: Option<runtime::SessionId>,
     /// For `<data_dir>/attachments/` (17 §4).
     pub data_dir: PathBuf,
+    /// `tui.fold_tools` from config: consecutive tool calls fold into one line.
+    pub fold_tools: bool,
 }
 
 /// Rows a menu shows at most.
@@ -106,6 +109,7 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
     let default_model = links.default_model.clone();
     let default_effort = links.default_effort.clone();
     let approvals = links.approvals;
+    let fold_tools = links.fold_tools;
     let catalog = links.catalog.clone();
     let component_commands = links.commands.clone();
     let mut model = hooks.use_state({
@@ -113,6 +117,7 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
         let components = links.components.take();
         move || {
             let mut m = Model::with_components(default_model, approvals, components.expect("first render owns the registry"));
+            m.tool_runs_unfolded = !fold_tools;
             m.effort = default_effort.clone();
             m.default_effort = default_effort;
             m.catalog = Some(catalog);
@@ -429,6 +434,17 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                     _ => {}
                 }
             }
+            // An open run of folded calls: Tab walks its calls, Enter shows or hides the
+            // selected call's output. Only while the editor is empty, so typing and
+            // submitting are untouched.
+            if m.input_focused() && input.read().is_empty() && modifiers.is_empty() {
+                match code {
+                    KeyCode::Tab if m.select_call(1) => return,
+                    KeyCode::BackTab if m.select_call(-1) => return,
+                    KeyCode::Enter if m.toggle_call_output() => return,
+                    _ => {}
+                }
+            }
             // Owners open the newest available entry at the existing empty-editor shortcut.
             if code == KeyCode::Char('o')
                 && modifiers.is_empty()
@@ -546,13 +562,19 @@ fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
         extra_rows,
     );
     let win = m.window(view, usize::from(width));
+    let roles = m.roles();
     let entries = m.entries[win.from..win.to]
         .iter()
         .enumerate()
-        .map(|(i, e)| {
-            let decorations = e.key().map(|key| m.component_views(Surface::Entry { key, skipped: 0 },
-                usize::from(width), m.entry_height(e, usize::from(width)))).unwrap_or_default();
-            entry(e, m.spinner(), if i == 0 { win.skip } else { 0 }, width, decorations, m.entry_summary(e))
+        .filter_map(|(i, e)| match &roles[win.from + i] {
+            // A folded run is drawn by its first entry.
+            Role::Member => None,
+            Role::Head(run) => Some(rows_element(m.run_rows(run, m.spinner(), usize::from(width)))),
+            Role::Own => {
+                let decorations = e.key().map(|key| m.component_views(Surface::Entry { key, skipped: 0 },
+                    usize::from(width), m.entry_height(e, usize::from(width)))).unwrap_or_default();
+                Some(entry(e, m.spinner(), if i == 0 { win.skip } else { 0 }, width, decorations, m.entry_summary(e)))
+            }
         });
     let transcript = if m.anchor.is_some() {
         // Anchored: the first `top` rows of the first entry sit above the fold.
@@ -947,9 +969,43 @@ fn queued_text(text: &str) -> String {
     }
 }
 
+fn tone_color(tone: Tone) -> Option<Color> {
+    match tone {
+        Tone::Dim => Some(SAND),
+        Tone::Plain => None,
+        Tone::Tool => Some(TOOL),
+        Tone::Ok => Some(MALACHITE),
+        Tone::Err => Some(CARNELIAN),
+        Tone::Busy => Some(OCHRE),
+    }
+}
+
+/// One folded-transcript row: no wrapping, `fold` built it to fit.
+fn row_element(row: Row) -> AnyElement<'static> {
+    let contents: Vec<MixedTextContent> = row
+        .segs
+        .into_iter()
+        .map(|(text, tone)| {
+            let c = MixedTextContent::new(text);
+            match tone_color(tone) {
+                Some(color) => c.color(color),
+                None => c,
+            }
+        })
+        .collect();
+    element!(MixedText(contents: contents, wrap: TextWrap::NoWrap)).into_any()
+}
+
+fn rows_element(rows: Vec<Row>) -> AnyElement<'static> {
+    element!(View(flex_direction: FlexDirection::Column) {
+        #(rows.into_iter().map(row_element))
+    })
+    .into_any()
+}
+
 /// One transcript entry. `skip` drops that many leading rendered lines of a
 /// reply (`Model::window`): the part that cannot reach the screen.
-fn entry(e: &Entry, spinner: &str, skip: usize, _width: u16, decorations: Vec<crate::components::View>, summary: Option<String>) -> AnyElement<'static> {
+fn entry(e: &Entry, spinner: &str, skip: usize, width: u16, decorations: Vec<crate::components::View>, summary: Option<String>) -> AnyElement<'static> {
     if let Some(index) = decorations.iter().rposition(|view| matches!(view, crate::components::View::Element { replace: true, .. })) {
         return element!(View(flex_direction: FlexDirection::Column) {
             #(decorations.into_iter().skip(index).filter_map(|view| match view { crate::components::View::Element { element, .. } => Some(element), _ => None }))
@@ -1040,7 +1096,18 @@ fn entry(e: &Entry, spinner: &str, skip: usize, _width: u16, decorations: Vec<cr
             }
             .into_any()
         }
-        // Tool calls: a card in the tool colour; name, arguments, then result.
+        // A lone tool call: one borderless row, arguments summarised, then its opened output.
+        Entry::Tool { name, args, .. } if !crate::deliverable::is_deliverable(name, args) => {
+            let rows = Model::tool_rows(e, spinner, summary, usize::from(width));
+            element! {
+                View(flex_direction: FlexDirection::Column) {
+                    #(rows.into_iter().map(row_element))
+                    #(decorations.into_iter().filter_map(|view| match view { crate::components::View::Element { element, .. } => Some(element), _ => None }))
+                }
+            }
+            .into_any()
+        }
+        // A deliverable: a card in the tool colour; name, arguments, then result.
         Entry::Tool {
             name,
             args,
@@ -1224,12 +1291,112 @@ mod tests {
     use runtime::SessionId;
     use crate::components::search_attach::{SearchAttach, Msg as SearchMsg, state::{self as search, Focus}};
 
+    /// A turn as the owner mock shows it: 12 reads and greps, a shell that
+    /// failed run apart, a `show` card, a run still going, an `ask_user`, the answer.
+    fn fold_fixture() -> Model {
+        let call = |id: &str, name: &str, args: &[&str], result: Option<(&str, bool)>| Entry::Tool {
+            call_id: id.into(),
+            name: name.into(),
+            args: args.iter().map(|s| (*s).to_owned()).collect(),
+            result: result.map(|(o, e)| (o.to_owned(), e)),
+            expanded: None,
+        };
+        let mut m = Model::new(String::new(), false);
+        m.entries.push(Entry::User { text: "why is the build slow?".into(), turn: None });
+        for i in 0..12 {
+            m.entries.push(match i % 3 {
+                0 => call(&format!("r{i}"), "read_file", &["path: justfile", "numbers: false"], Some(("214 lines", false))),
+                1 => call(&format!("g{i}"), "grep", &["pattern: CARGO_BUILD_JOBS", "path: .github"], Some(("6 matches", false))),
+                _ => call(&format!("s{i}"), "shell", &["$ cargo build -p tui"], Some(("Finished dev in 42 s", false))),
+            });
+        }
+        m.entries.push(call("show1", "show", &["name: report.md", "title: Report", "content: (3 lines, 40 bytes)"], Some(("shown report.md", false))));
+        m.entries.push(call("e1", "read_file", &["path: a.rs"], Some(("10 lines", false))));
+        m.entries.push(call("e2", "edit", &["path: a.rs"], Some(("edited", false))));
+        m.entries.push(call("e3", "shell", &["$ cargo build"], Some(("error[E0599]: no method named `x`\n  --> src/a.rs:1", true))));
+        m.entries.push(Entry::Assistant(Box::new(markdown::Text::complete("Building failed; retrying."))));
+        m.entries.push(call("p1", "read_file", &["path: b.rs"], Some(("9 lines", false))));
+        m.entries.push(call("p2", "shell", &["$ cargo test -p tui"], None));
+        m.entries.push(call("ask1", "ask_user", &["question: Merge now?"], None));
+        m.entries.push(Entry::Assistant(Box::new(markdown::Text::complete("The slowest step is the cold cache…"))));
+        m
+    }
+
+    /// Every drawn item of `m` rendered at `width`: the text, and per folded
+    /// item `(rows drawn, rows the layout reserved)`.
+    fn render_fold(m: &Model, width: u16) -> (String, Vec<(usize, usize)>) {
+        let roles = m.roles();
+        let (mut text, mut rows) = (String::new(), Vec::new());
+        for (i, e) in m.entries.iter().enumerate() {
+            let mut element = match &roles[i] {
+                Role::Member => continue,
+                Role::Head(run) => rows_element(m.run_rows(run, "⠹", usize::from(width))),
+                Role::Own => entry(e, "⠹", 0, width, Vec::new(), m.entry_summary(e)),
+            };
+            let canvas = element.render(Some(usize::from(width)));
+            // Only the folded kinds are exact; the bordered cards are the older estimate.
+            let folded = match (&roles[i], e) {
+                (Role::Head(_), _) => true,
+                (_, Entry::Tool { name, args, .. }) => !crate::deliverable::is_deliverable(name, args),
+                _ => false,
+            };
+            if folded {
+                rows.push((canvas.height(), m.role_height(&roles[i], i, usize::from(width))));
+            }
+            for line in canvas.to_string().lines() {
+                text.push_str(line.trim_end());
+                text.push('\n');
+            }
+        }
+        (text, rows)
+    }
+
+    #[test]
+    fn folded_item_heights_equal_the_rows_drawn() {
+        for width in [60u16, 80, 120] {
+            for open in [false, true] {
+                let mut m = fold_fixture();
+                if open {
+                    let keys: Vec<String> = m.items().iter().filter_map(|i| match i { crate::model::Item::Run(r) => Some(r.key.clone()), _ => None }).collect();
+                    m.expanded_runs.extend(keys);
+                    m.select_call(1);
+                    m.toggle_call_output();
+                }
+                let (_, rows) = render_fold(&m, width);
+                for (n, (drawn, reserved)) in rows.iter().enumerate() {
+                    assert_eq!(drawn, reserved, "item {n} at width {width}, open: {open}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dump_the_fixture_unfolded_and_folded() {
+        let mut m = fold_fixture();
+        m.tool_runs_unfolded = true;
+        let (before, rows) = render_fold(&m, 72);
+        println!("---- unfolded (folded-kind rows: {})\n{before}", rows.iter().map(|r| r.0).sum::<usize>());
+        let mut m = fold_fixture();
+        let (after, rows) = render_fold(&m, 72);
+        println!("---- folded (folded-kind rows: {})\n{after}", rows.iter().map(|r| r.0).sum::<usize>());
+        m.toggle_card();
+        m.expanded_runs.insert("r0".into());
+        m.select_call(1);
+        m.toggle_call_output();
+        let (open, rows) = render_fold(&m, 72);
+        println!("---- first run open (folded-kind rows: {})\n{open}", rows.iter().map(|r| r.0).sum::<usize>());
+        assert!(after.contains("▸ 12 tools · read_file, grep, shell ✓"), "{after}");
+        assert!(after.contains("⠹ 2 tools · now: shell cargo test -p tui"), "{after}");
+        assert!(after.contains("▸ 3 tools · read_file, edit, shell ✗\n  shell: error[E0599]: no method named `x`"), "{after}");
+        assert!(after.contains("╭") && after.contains("show"), "deliverables stay cards: {after}");
+    }
+
     #[test]
     fn entry_summary_replaces_the_spinner_text_without_adding_rows() {
         use crate::components::web_progress::WebProgress;
         for (raw, rows, fallback) in [
             (Entry::Pending { call_id: "crawl".into(), name: "crawl".into() }, 2, "preparing crawl…"),
-            (Entry::Tool { call_id: "crawl".into(), name: "crawl".into(), args: vec!["https://example.com".into()], result: None, expanded: None }, 7, "running…"),
+            (Entry::Tool { call_id: "crawl".into(), name: "crawl".into(), args: vec!["https://example.com".into()], result: None, expanded: None }, 1, "running…"),
         ] {
             let mut model = Model::new(String::new(), false);
             model.streaming = true;
