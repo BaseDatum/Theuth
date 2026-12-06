@@ -1492,6 +1492,7 @@ impl Agents {
             mcp_allow,
             steer,
             plugin_wire,
+            remote_engine,
         ) = match (harness, entries.get(engine), node) {
             // A local harness: `model` and `effort` through its options
             // after `session/new` (67 §8, 75 §8).
@@ -1618,6 +1619,7 @@ impl Agents {
                     entry.mcp_allow.clone(),
                     entry.steer_for(Some(engine)),
                     Some((engine.to_owned(), claude_plugin_dir)),
+                    None,
                 )
             }
             // A node: native there, or its own `harness`; either way the
@@ -1645,6 +1647,7 @@ impl Agents {
                     }
                     None => (None, Vec::new()),
                 };
+                let remote_engine = dialer.engine_id().map(str::to_owned);
                 let meta = acp::SessionMeta {
                     model: pick.0.map(str::to_owned),
                     effort: pick.1.map(str::to_owned),
@@ -1666,6 +1669,7 @@ impl Agents {
                     Vec::new(),
                     acp::Steer::default(),
                     None,
+                    remote_engine,
                 )
             }
             _ => anyhow::bail!(
@@ -1729,7 +1733,15 @@ impl Agents {
         // An existing row belonged to an earlier process (see `Agents::ledger`).
         let resumed = row.is_some();
         let (parent, resume) = match row {
-            Some(row) => (row.parent.zip(row.name), self.store.acp_session(id).await?),
+            Some(row) => {
+                if row.remote_engine.is_none()
+                    && let Some(eng) = remote_engine.as_deref()
+                    && let Err(e) = self.store.set_remote_engine(id, eng).await
+                {
+                    tracing::warn!(session = %id, "set_remote_engine: {e:#}");
+                }
+                (row.parent.zip(row.name), self.store.acp_session(id).await?)
+            }
             None => {
                 self.store
                     .create_session(id, &name, parent.map(|p| p.0), parent.map(|p| p.1), None)
@@ -1740,6 +1752,12 @@ impl Agents {
                     .store
                     .set_acp(id, &name, Some(&cwd_path), &skills)
                     .await
+                {
+                    let _ = self.store.delete_session(id).await;
+                    return Err(e);
+                }
+                if let Some(eng) = remote_engine.as_deref()
+                    && let Err(e) = self.store.set_remote_engine(id, eng).await
                 {
                     let _ = self.store.delete_session(id).await;
                     return Err(e);

@@ -519,6 +519,7 @@ struct SessionRow {
     environments: Option<String>,
     remote_parent_session: Option<String>,
     remote_parent_engine: Option<String>,
+    remote_engine: Option<String>,
 }
 
 /// Scalar subquery: column `$col` of the root above the outer `sessions` row
@@ -559,7 +560,7 @@ macro_rules! session_cols {
              sessions.observed_detail, sessions.observed_cost_rule, sessions.finished_at, ",
             root_col!("mesh_id"),
             " AS mesh_id, sessions.stream_of, sessions.stream_fork_seq, sessions.environments, \
-             sessions.remote_parent_session, sessions.remote_parent_engine"
+             sessions.remote_parent_session, sessions.remote_parent_engine, sessions.remote_engine"
         )
     };
 }
@@ -580,7 +581,7 @@ macro_rules! session_cols_with_root {
          sessions.observed_cancel, sessions.observed_description, sessions.observed_tool_call, \
          sessions.observed_detail, sessions.observed_cost_rule, sessions.finished_at, \
          r.mesh_id AS mesh_id, sessions.stream_of, sessions.stream_fork_seq, sessions.environments, \
-         sessions.remote_parent_session, sessions.remote_parent_engine"
+         sessions.remote_parent_session, sessions.remote_parent_engine, sessions.remote_engine"
     };
 }
 
@@ -590,6 +591,11 @@ impl SessionRow {
     fn summary(self, me: &str) -> anyhow::Result<SessionSummary> {
         let r = self;
         let observed = r.observed()?;
+        let remote_engine = r.remote_engine.filter(|s| !s.is_empty());
+        let remote_session = remote_engine
+            .as_ref()
+            .and(r.acp_session)
+            .filter(|s| !s.is_empty());
         Ok(SessionSummary {
             id: r.id.parse().context("bad session id")?,
             created_at: r.created_at.parse().context("bad created_at")?,
@@ -648,6 +654,8 @@ impl SessionRow {
                 .unwrap_or_default(),
             remote_parent: r.remote_parent_session,
             remote_parent_engine: r.remote_parent_engine,
+            remote_session,
+            remote_engine,
         })
     }
 
@@ -827,8 +835,9 @@ const ROOT_HOPS: usize = 32;
 /// `0091_desk_streams` adds `sessions.stream_of` and `sessions.stream_fork_seq`.
 /// **92 (232):** `0092_session_environments` adds `sessions.environments`.
 /// **95:** `0095_remote_parent` adds `sessions.remote_parent_session` and
-/// `sessions.remote_parent_engine`.
-pub const SESSIONS_WIRE_SCHEMA: u32 = 95;
+/// `sessions.remote_parent_engine`. **96:** `0096_remote_engine` adds
+/// `sessions.remote_engine`.
+pub const SESSIONS_WIRE_SCHEMA: u32 = 96;
 
 impl Store {
     /// Open (creating) the database in WAL mode and run migrations. Two
@@ -2233,6 +2242,25 @@ impl Store {
             .map(|s| serde_json::from_str(&s))
             .transpose()?
             .unwrap_or_default())
+    }
+
+    /// Persist the target mesh engine id on a remote subagent proxy row.
+    /// Kept `NULL` for local sessions and local ACP harnesses so
+    /// [`SessionRow::summary`] exposes `remote_session`/`remote_engine` only
+    /// for remote mesh-node proxies.
+    pub async fn set_remote_engine(&self, id: SessionId, engine: &str) -> anyhow::Result<()> {
+        let mut tx = self.begin_write().await?;
+        let res = sqlx::query("UPDATE sessions SET remote_engine = ? WHERE id = ?")
+            .bind(engine)
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        anyhow::ensure!(
+            res.rows_affected() > 0,
+            "session {id} not found when persisting remote_engine"
+        );
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Record the harness's own session id, for `session/load` on resume.
@@ -5743,8 +5771,8 @@ mod tests {
     #[tokio::test]
     async fn sessions_wire_schema_tracks_the_replicated_columns() {
         const SNAPSHOT: (u32, &str) = (
-            95,
-            "sessions: id,created_at,title,model,parent,name,effort,cut_at,agent,acp_session,cwd,updated_at,pinned,todo_version,context_revision,scope,alias,project,archived,tags,harness_model,unattended,owner,epoch,desk,harness_commands,context_size,acp_skills,last_stop,finished_at,kind,memory,endless_base,endless_filter,endless_view_bytes,budget,observed_source,observed_state,observed_stop,observed_cancel,observed_description,observed_tool_call,observed_detail,observed_cursor,observed_cost_rule,notebook,acp_previous,endless_paused,endless_spend_override,endless_model,endless_agent_model,approvals,communication,contact_inbox,hidden_tools,endless_effort,endless_agent_effort,knowledge_identity,endless_tail_mode,endless_tail_low,endless_tail_high,always_ask,mesh_id,stream_of,stream_fork_seq,environments,remote_parent_session,remote_parent_engine
+            96,
+            "sessions: id,created_at,title,model,parent,name,effort,cut_at,agent,acp_session,cwd,updated_at,pinned,todo_version,context_revision,scope,alias,project,archived,tags,harness_model,unattended,owner,epoch,desk,harness_commands,context_size,acp_skills,last_stop,finished_at,kind,memory,endless_base,endless_filter,endless_view_bytes,budget,observed_source,observed_state,observed_stop,observed_cancel,observed_description,observed_tool_call,observed_detail,observed_cursor,observed_cost_rule,notebook,acp_previous,endless_paused,endless_spend_override,endless_model,endless_agent_model,approvals,communication,contact_inbox,hidden_tools,endless_effort,endless_agent_effort,knowledge_identity,endless_tail_mode,endless_tail_low,endless_tail_high,always_ask,mesh_id,stream_of,stream_fork_seq,environments,remote_parent_session,remote_parent_engine,remote_engine
 messages: session_id,seq,body,excluded,vision,at,thinking_ms,advisory,channel,moved,peer
 epochs: session_id,n,at_seq,tail_from,head,created_at,excluded
 todo_snapshots: session_id,at_seq,k,source,items
@@ -8828,6 +8856,93 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
         ];
         expected.sort_by_key(|(id, _, _)| id.to_string());
         assert_eq!(rp, expected);
+    }
+
+    /// 0096: a remote mesh-node proxy row exposes `remote_session` (from
+    /// `sessions.acp_session`) and `remote_engine` in `SessionSummary` and
+    /// survives reopen, while a local ACP harness (e.g. `claude-acp`) and a
+    /// native child keep both `None`.
+    #[tokio::test]
+    async fn proxy_summary_names_its_remote_root() {
+        let (store, parent, dir) = seeded().await;
+
+        let remote_root_id = SessionId::new().to_string();
+        let remote_proxy = SessionId::new();
+        store
+            .create_session(remote_proxy, "node-b", Some(parent), Some("worker"), None)
+            .await
+            .unwrap();
+        store
+            .set_acp(remote_proxy, "node-b", None, &[])
+            .await
+            .unwrap();
+        store
+            .set_remote_engine(remote_proxy, "engine-b")
+            .await
+            .unwrap();
+
+        // Before `session/new` records the remote root id, only `remote_engine` is set.
+        let pending = store.session(remote_proxy).await.unwrap().unwrap();
+        assert_eq!(pending.remote_session, None);
+        assert_eq!(pending.remote_engine.as_deref(), Some("engine-b"));
+
+        store
+            .set_acp_session(remote_proxy, &remote_root_id)
+            .await
+            .unwrap();
+
+        // Local ACP harness (claude-acp) also stores `acp_session`, which is NOT a theuth root.
+        let local_acp = SessionId::new();
+        store
+            .create_session(local_acp, "claude-acp", Some(parent), Some("coder"), None)
+            .await
+            .unwrap();
+        store
+            .set_acp(local_acp, "claude-acp", None, &[])
+            .await
+            .unwrap();
+        store
+            .set_acp_session(local_acp, "claude-session-123")
+            .await
+            .unwrap();
+
+        // Plain native child has neither.
+        let native_child = SessionId::new();
+        store
+            .create_session(native_child, "m", Some(parent), Some("helper"), None)
+            .await
+            .unwrap();
+
+        let s = store.session(remote_proxy).await.unwrap().unwrap();
+        assert_eq!(s.remote_session.as_deref(), Some(remote_root_id.as_str()));
+        assert_eq!(s.remote_engine.as_deref(), Some("engine-b"));
+
+        let local_s = store.session(local_acp).await.unwrap().unwrap();
+        assert_eq!(local_s.remote_session, None);
+        assert_eq!(local_s.remote_engine, None);
+
+        let native_s = store.session(native_child).await.unwrap().unwrap();
+        assert_eq!(native_s.remote_session, None);
+        assert_eq!(native_s.remote_engine, None);
+
+        // Drop and reopen at the same path; verify both `session()` and `list_sessions()`.
+        store.close().await;
+        drop(store);
+        let store = Store::open(&dir.path().join("sessions.sqlite"), None)
+            .await
+            .unwrap();
+
+        let listed = store.list_sessions().await.unwrap();
+        let listed_remote = listed.iter().find(|r| r.id == remote_proxy).unwrap();
+        assert_eq!(
+            listed_remote.remote_session.as_deref(),
+            Some(remote_root_id.as_str())
+        );
+        assert_eq!(listed_remote.remote_engine.as_deref(), Some("engine-b"));
+
+        let listed_local = listed.iter().find(|r| r.id == local_acp).unwrap();
+        assert_eq!(listed_local.remote_session, None);
+        assert_eq!(listed_local.remote_engine, None);
     }
 
     /// 197: a fence and a `show` source come out under the revision guard,
