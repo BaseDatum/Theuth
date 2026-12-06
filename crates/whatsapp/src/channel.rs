@@ -890,7 +890,7 @@ impl Channel {
     }
 
     async fn status(&self) -> WhatsAppStatus {
-        let registered = self.is_linked() || store_path(&self.rt.data_dir).exists();
+        let registered = self.is_linked();
         let number = self.account_number();
         let s = self.lock();
         WhatsAppStatus {
@@ -948,7 +948,7 @@ impl Channel {
                 let delay = backoff_delay(fault);
                 fault = fault.saturating_add(1);
                 if self
-                    .sleep_ctrl(ctrl, delay, &mut link_waiters, false)
+                    .sleep_ctrl(ctrl, delay, &mut link_waiters, &mut was_linked)
                     .await
                     .is_none()
                 {
@@ -1013,15 +1013,13 @@ impl Channel {
                                 self.publish(WhatsAppEvent::Connected).await;
                             }
                             LinkState::Unlinked => {
-                                {
-                                    let mut s = self.lock();
-                                    s.link_url = None;
-                                    s.linked_jid = None;
-                                }
+                                tracing::warn!(
+                                    "whatsapp device unlinked; wiping store and returning to pairing"
+                                );
+                                let _ = self.perform_unlink(&db).await;
                                 was_linked = false;
                                 connected_at = None;
-                                tracing::warn!("whatsapp device unlinked; returning to pairing");
-                                self.publish(WhatsAppEvent::Unlinked).await;
+                                expired_cycles = 0;
                                 reconnect_delay = LINK_CHAIN_PAUSE;
                                 need_reconnect = true;
                             }
@@ -1111,10 +1109,7 @@ impl Channel {
                             }
                         }
                         Some(Control::Unlink(reply)) => {
-                            if !was_linked
-                                && !matches!(self.transport.link_state(), LinkState::Linked { .. })
-                                && !db.exists()
-                            {
+                            if !was_linked && !self.is_linked() {
                                 let _ = reply.send(Err("not linked".into()));
                             } else {
                                 let res = self.perform_unlink(&db).await;
@@ -1134,7 +1129,7 @@ impl Channel {
             drop(stream);
             if !reconnect_delay.is_zero()
                 && self
-                    .sleep_ctrl(ctrl, reconnect_delay, &mut link_waiters, was_linked)
+                    .sleep_ctrl(ctrl, reconnect_delay, &mut link_waiters, &mut was_linked)
                     .await
                     .is_none()
             {
@@ -1151,7 +1146,7 @@ impl Channel {
         ctrl: &mut mpsc::UnboundedReceiver<Control>,
         delay: Duration,
         link_waiters: &mut Vec<oneshot::Sender<Result<String, String>>>,
-        was_linked: bool,
+        was_linked: &mut bool,
     ) -> Option<()> {
         let db = store_path(&self.rt.data_dir);
         let sleep = tokio::time::sleep(delay);
@@ -1162,7 +1157,7 @@ impl Channel {
                 () = &mut sleep => return Some(()),
                 c = ctrl.recv() => match c {
                     Some(Control::Link(reply)) => {
-                        if was_linked {
+                        if *was_linked {
                             let _ = reply.send(Err(self.already_linked()));
                         } else {
                             link_waiters.push(reply);
@@ -1170,10 +1165,11 @@ impl Channel {
                         }
                     }
                     Some(Control::Unlink(reply)) => {
-                        if !was_linked && !db.exists() {
+                        if !*was_linked && !self.is_linked() {
                             let _ = reply.send(Err("not linked".into()));
                         } else {
                             let res = self.perform_unlink(&db).await;
+                            *was_linked = false;
                             let _ = reply.send(res);
                             return Some(());
                         }
@@ -3091,6 +3087,178 @@ mod tests {
         f.handle.unlink().await.unwrap();
         f.until(|f| f.events().contains(&WhatsAppEvent::Unlinked))
             .await;
+
+        rt.shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn phone_logout_wipes_store_clears_registered_and_relinks_with_qr() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store_path(dir.path());
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        std::fs::write(&db, b"stale-wa-db").unwrap();
+        std::fs::write(dir.path().join("whatsapp/wa.db-wal"), b"stale-wal").unwrap();
+        std::fs::write(dir.path().join("whatsapp/wa.db-shm"), b"stale-shm").unwrap();
+
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let rec = Recorder::spawn_with_mailbox(
+            Recorder {
+                events: Arc::clone(&events),
+            },
+            runtime::subscriber_mailbox(),
+        );
+        rt.subscribe::<Recorder, WhatsAppEvent>(&rec).await;
+
+        let transport = MockTransport::new().with_saved_session(Jid::parse(BOT_PN).unwrap());
+        let stub = Arc::new(Stub {
+            session: SessionId::new(),
+            calls: Mutex::new(Vec::new()),
+            origins: Mutex::new(Vec::new()),
+            parents: Mutex::new(HashMap::new()),
+        });
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let handle = Handle {
+            chan: Arc::new(Channel::new(
+                Arc::new(transport.clone()),
+                cfg(),
+                rt.clone(),
+                Arc::clone(&stub) as Arc<dyn Port>,
+                tx,
+            )),
+        };
+        let f = Fixture {
+            transport: transport.clone(),
+            stub,
+            chan: Arc::clone(&handle.chan),
+            handle,
+            events,
+            _dir: dir,
+        }
+        .start();
+
+        f.until(|f| f.events().contains(&WhatsAppEvent::Connected))
+            .await;
+        assert!(f.handle.status().await.registered);
+        assert!(db.exists());
+
+        // Phone-side logout: script the fresh QR for the upcoming pairing cycle,
+        // then simulate `LoggedOut` / logged-out `ConnectFailure` (`LinkState::Unlinked`).
+        transport.script_qr("2@fresh-qr-after-logout", 60);
+        transport.set_link_state(LinkState::Unlinked);
+
+        f.until(|f| f.events().contains(&WhatsAppEvent::Unlinked))
+            .await;
+
+        assert!(
+            !db.exists(),
+            "wa.db must be wiped on phone-side logout before reconnecting"
+        );
+        assert!(!f._dir.path().join("whatsapp/wa.db-wal").exists());
+        assert!(!f._dir.path().join("whatsapp/wa.db-shm").exists());
+
+        let after_logout = f.handle.status().await;
+        assert!(
+            !after_logout.registered,
+            "registered must be false after phone-side logout"
+        );
+        assert_eq!(after_logout.number, None);
+
+        // `link()` wakes the reconnect pause and returns the new pairing QR.
+        let qr = f.handle.link().await.expect("fresh QR after logout");
+        assert_eq!(qr, "2@fresh-qr-after-logout");
+
+        let pairing = f.handle.status().await;
+        assert!(!pairing.registered);
+        assert!(matches!(
+            pairing.state,
+            Some(WhatsAppEvent::LinkUrl { ref url, .. }) if url == "2@fresh-qr-after-logout"
+        ));
+
+        rt.shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn local_unlink_reconnecting_into_pairing_keeps_registered_false_despite_store_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store_path(dir.path());
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let rec = Recorder::spawn_with_mailbox(
+            Recorder {
+                events: Arc::clone(&events),
+            },
+            runtime::subscriber_mailbox(),
+        );
+        rt.subscribe::<Recorder, WhatsAppEvent>(&rec).await;
+
+        // Simulate `SqliteStore::open` recreating `wa.db` on every `connect()`,
+        // including unpaired pairing cycles after local unlink.
+        let transport = MockTransport::new()
+            .with_saved_session(Jid::parse(BOT_PN).unwrap())
+            .with_touch_store_on_connect(true);
+        let stub = Arc::new(Stub {
+            session: SessionId::new(),
+            calls: Mutex::new(Vec::new()),
+            origins: Mutex::new(Vec::new()),
+            parents: Mutex::new(HashMap::new()),
+        });
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let handle = Handle {
+            chan: Arc::new(Channel::new(
+                Arc::new(transport.clone()),
+                cfg(),
+                rt.clone(),
+                Arc::clone(&stub) as Arc<dyn Port>,
+                tx,
+            )),
+        };
+        let f = Fixture {
+            transport: transport.clone(),
+            stub,
+            chan: Arc::clone(&handle.chan),
+            handle,
+            events,
+            _dir: dir,
+        }
+        .start();
+
+        f.until(|f| f.events().contains(&WhatsAppEvent::Connected))
+            .await;
+        assert!(db.exists());
+        assert!(f.handle.status().await.registered);
+
+        transport.script_qr("2@fresh-qr-after-local-unlink", 60);
+        f.handle.unlink().await.unwrap();
+
+        f.until(|f| {
+            f.events().iter().any(|e| {
+                matches!(
+                    e,
+                    WhatsAppEvent::LinkUrl { url, .. } if url == "2@fresh-qr-after-local-unlink"
+                )
+            })
+        })
+        .await;
+
+        assert!(
+            db.exists(),
+            "test precondition: pairing connect recreated wa.db on disk"
+        );
+        let st = f.handle.status().await;
+        assert!(
+            !st.registered,
+            "recreating wa.db during pairing must not report registered=true"
+        );
+        assert_eq!(st.number, None);
+        assert_eq!(
+            f.handle.link().await.unwrap(),
+            "2@fresh-qr-after-local-unlink"
+        );
+        assert!(
+            f.handle.unlink().await.unwrap_err().contains("not linked"),
+            "second unlink while pairing must report not linked"
+        );
 
         rt.shutdown.cancel();
     }

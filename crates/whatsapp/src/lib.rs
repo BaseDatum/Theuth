@@ -174,6 +174,23 @@ pub struct WhatsAppStatus {
     pub threads: Vec<(String, SessionId)>,
 }
 
+impl WhatsAppStatus {
+    /// Whether this snapshot represents a live linked account rather than a
+    /// stale on-disk store file.
+    #[must_use]
+    pub fn is_live_linked(&self) -> bool {
+        match &self.state {
+            Some(WhatsAppEvent::Linked { .. } | WhatsAppEvent::Connected) => true,
+            Some(
+                WhatsAppEvent::LinkUrl { .. }
+                | WhatsAppEvent::Unlinked
+                | WhatsAppEvent::DaemonOnly,
+            ) => false,
+            Some(WhatsAppEvent::Disconnected { .. }) | None => self.registered,
+        }
+    }
+}
+
 /// `ask` → `Result<String, String>`: start linking if not registered and
 /// return the current QR payload. Completion arrives as
 /// [`WhatsAppEvent::Linked`]. Terminal mode answers `Err` with the CLI hint.
@@ -331,7 +348,7 @@ impl Message<Status> for WhatsApp {
             Some(h) => h.status().await,
             None => WhatsAppStatus {
                 state: Some(WhatsAppEvent::DaemonOnly),
-                registered: store_path(&self.data_dir).exists(),
+                registered: false,
                 number: None,
                 device_name: effective_device_name(&self.cfg.device_name),
                 owner: self.cfg.owner.clone(),
@@ -578,6 +595,13 @@ async fn link_oneshot_with(
                     return Ok(number);
                 }
                 TransportEvent::LinkStateChanged {
+                    state: LinkState::Unlinked,
+                } => {
+                    let _ = transport.unlink().await;
+                    reconnect = true;
+                    break;
+                }
+                TransportEvent::LinkStateChanged {
                     state: LinkState::Disconnected { .. },
                 } => {
                     reconnect = true;
@@ -758,7 +782,7 @@ pub fn render_status(s: &WhatsAppStatus) -> String {
     let device = effective_device_name(&s.device_name);
     let mut out = format!(
         "state: {state}\nregistered: {}\nnumber: {}\ndevice: {device}\nowner: {}\nallowed: {}\n",
-        s.registered,
+        s.is_live_linked(),
         s.number.as_deref().unwrap_or("-"),
         if s.owner.is_empty() { "-" } else { &s.owner },
         if s.allowed.is_empty() {
@@ -878,5 +902,58 @@ mod tests {
             "blank device_name should fall back to default: {fallback}"
         );
         assert!(fallback.contains("threads: -"), "{fallback}");
+    }
+
+    #[tokio::test]
+    async fn daemon_only_status_does_not_infer_registered_from_store_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = store_path(dir.path());
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        std::fs::write(&db, b"unpaired-store").unwrap();
+
+        let actor = WhatsApp::spawn(WhatsApp {
+            handle: None,
+            cfg: WhatsAppConfig::default(),
+            data_dir: dir.path().to_path_buf(),
+            config_path: dir.path().join("config.yaml"),
+        });
+        let st = actor.ask(Status).await.unwrap();
+        assert_eq!(st.state, Some(WhatsAppEvent::DaemonOnly));
+        assert!(
+            !st.registered,
+            "daemon-only status must not treat wa.db existence as registered"
+        );
+        assert!(render_status(&st).contains("registered: false\n"));
+    }
+
+    #[test]
+    fn render_status_uses_live_link_state_over_stale_registered_flag() {
+        let pairing = WhatsAppStatus {
+            state: Some(WhatsAppEvent::LinkUrl {
+                url: "2@qr".into(),
+                expires_at_ms: 0,
+            }),
+            registered: true,
+            number: None,
+            device_name: "theuth".into(),
+            owner: String::new(),
+            allowed: Vec::new(),
+            threads: Vec::new(),
+        };
+        assert!(render_status(&pairing).contains("registered: false\n"));
+
+        let unlinked = WhatsAppStatus {
+            state: Some(WhatsAppEvent::Unlinked),
+            registered: true,
+            ..pairing.clone()
+        };
+        assert!(render_status(&unlinked).contains("registered: false\n"));
+
+        let connected = WhatsAppStatus {
+            state: Some(WhatsAppEvent::Connected),
+            registered: false,
+            ..pairing
+        };
+        assert!(render_status(&connected).contains("registered: true\n"));
     }
 }
