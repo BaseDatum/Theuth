@@ -37,16 +37,14 @@ pub mod rpc_hub;
 
 /// Assemble this plugin's RPC methods.
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::merge_described([
-        rpc::rpc_module(server.clone()),
-        rpc_hub::rpc_module(server),
-    ]).expect("talk RPC composition")
+    rpc_core::merge_described([rpc::rpc_module(server.clone()), rpc_hub::rpc_module(server)])
+        .expect("talk RPC composition")
 }
 
 mod policy;
 /// Speech, dictation and live-conversation RPC methods.
 pub mod rpc;
-pub use rpc::{SpeechApiClient};
+pub use rpc::SpeechApiClient;
 pub mod rpc_support;
 
 /// Registry name of the [`Talk`] actor.
@@ -225,8 +223,10 @@ pub struct PushAudio {
     pub id: TalkId,
     /// The samples.
     pub pcm: Vec<i16>,
-    /// Highest `seq` of the current utterance the client has finished playing.
+    /// Highest `seq` of the utterance the client has finished playing.
     pub played_seq: Option<u32>,
+    /// Utterance `played_seq` belongs to (`None` = current utterance, for older clients).
+    pub played_speech: Option<SpeechId>,
 }
 
 /// Stop `id`: stops speech, ends the audio task, returns the engine lease.
@@ -481,7 +481,7 @@ struct Live {
     /// The remote PCM inbox ([`Sink::Client`]).
     remote: Option<Remote>,
     /// Generation per [`Timer`]; a stale [`Fired`] is dropped.
-    timers: [u64; 3],
+    timers: [u64; 4],
     /// `Voice::Pause` is in effect.
     paused: bool,
     /// Stop requested; `TalkFinished` follows when the task hands the engine back.
@@ -540,6 +540,7 @@ fn slot(t: Timer) -> usize {
         Timer::EndOfTurn => 0,
         Timer::Hold => 1,
         Timer::Decide => 2,
+        Timer::PlaybackTimeout => 3,
     }
 }
 
@@ -952,7 +953,7 @@ impl Message<StartTalk> for Talk {
             cancel,
             vad_threshold,
             remote,
-            timers: [0; 3],
+            timers: [0; 4],
             paused: false,
             ending: None,
             turn_started: None,
@@ -1013,7 +1014,14 @@ impl Message<PushAudio> for Talk {
         }
         if let Some(seq) = m.played_seq {
             let me = ctx.actor_ref().clone();
-            self.step(&me, Input::PlayedSeq(seq)).await;
+            self.step(
+                &me,
+                Input::PlayedSeq {
+                    seq,
+                    speech: m.played_speech,
+                },
+            )
+            .await;
         }
         Ok(())
     }
@@ -1026,6 +1034,24 @@ impl Message<StopTalk> for Talk {
             self.end(EndReason::Stopped).await;
         }
         Ok(())
+    }
+}
+
+/// Snapshot of the live (non-ending) talk without querying dictation model state.
+pub(crate) struct LiveTalk;
+
+impl Message<LiveTalk> for Talk {
+    type Reply = Option<Active>;
+    async fn handle(&mut self, _: LiveTalk, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.active
+            .as_ref()
+            .filter(|l| l.ending.is_none())
+            .map(|l| Active {
+                id: l.id,
+                session: l.session,
+                state: l.policy.state,
+                aec: l.aec,
+            })
     }
 }
 

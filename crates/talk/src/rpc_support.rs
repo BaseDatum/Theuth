@@ -3,7 +3,7 @@
 use crate as talk;
 use jsonrpsee::{Extensions, core::RpcResult, types::ErrorObjectOwned};
 use kameo::actor::ActorRef;
-use rpc_core::{lookup, peer, send, failed, NOT_RUNNING};
+use rpc_core::{NOT_RUNNING, failed, lookup, peer, send};
 
 /// The voice actor; absent when `voice.enabled: false` or the plugin is not loaded.
 pub fn voice() -> RpcResult<ActorRef<voice::Voice>> {

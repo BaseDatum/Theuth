@@ -1,15 +1,15 @@
-use std::path::PathBuf;
 use crate as talk;
 use crate::rpc_support::{dictation, history_store, talk, transcriber, voice};
-use agent::{Agents, Polish, PolishReply, Rewrite};
+use ::voice::{SpeechId, VoiceStatus};
 use agent::rpc_support::RpcServerExt;
+use agent::{Agents, Polish, PolishReply, Rewrite};
 use base64::Engine as _;
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use rpc_core::{Server, ask, failed, peer, send};
 use runtime::SessionId;
-use ::voice::{SpeechId, VoiceStatus};
+use std::path::PathBuf;
 
 #[rpc_core_macros::rpc_descriptors(owner = "talk", descriptors = rpc_descriptors, audience = "owner")]
 #[rpc(server, client)]
@@ -183,13 +183,16 @@ pub trait SpeechApi {
     /// Feed a `sink: "client"` talk (76 §5.3): `pcm` is base64 of little-endian
     /// mono i16 samples at the rate given to `talk_start`, ~100 ms per call;
     /// `played_seq` is the highest `SpeechAudio.seq` whose playback ended on
-    /// the client since the last call — the heard-prefix position.
+    /// the client since the last call — the heard-prefix position;
+    /// `played_speech` names the utterance `played_seq` belongs to (`null`
+    /// keeps the legacy meaning: the current utterance).
     #[method(name = "talk_audio", with_extensions)]
     async fn talk_audio(
         &self,
         id: talk::TalkId,
         pcm: String,
         played_seq: Option<u32>,
+        played_speech: Option<SpeechId>,
     ) -> RpcResult<()>;
     /// The running talk, if any, and the streaming model's state (76 §5.1).
     /// Open to relay peers.
@@ -199,7 +202,6 @@ pub trait SpeechApi {
 
 #[async_trait]
 impl SpeechApiServer for Server {
-
     async fn speak(
         &self,
         ext: &Extensions,
@@ -207,17 +209,11 @@ impl SpeechApiServer for Server {
         text: String,
     ) -> RpcResult<SpeechId> {
         self.authorize(ext, session).await?;
-        // 43's button: a replacing utterance the client plays (76 §0.3 keeps this exactly).
-        send(
-            &voice()?,
-            voice::Speak {
-                session,
-                text,
-                queue: false,
-                sink: voice::Sink::Client,
-            },
-        )
-        .await
+        let active = match talk() {
+            Ok(t) => send(&t, talk::LiveTalk).await.ok().flatten(),
+            Err(_) => None,
+        };
+        send(&voice()?, speak_message(session, text, active.as_ref())).await
     }
 
     async fn stop_speaking(&self, id: Option<SpeechId>) -> RpcResult<()> {
@@ -448,7 +444,10 @@ impl SpeechApiServer for Server {
     }
 
     async fn set_shape_enabled(&self, enabled: bool) -> RpcResult<()> {
-        self.write_voice_config(&["shape", "enabled"], if enabled { "true" } else { "false" })?;
+        self.write_voice_config(
+            &["shape", "enabled"],
+            if enabled { "true" } else { "false" },
+        )?;
         send(&dictation()?, voice::Setting::ShapeEnabled(enabled)).await
     }
 
@@ -573,6 +572,7 @@ impl SpeechApiServer for Server {
         id: talk::TalkId,
         pcm: String,
         played_seq: Option<u32>,
+        played_speech: Option<SpeechId>,
     ) -> RpcResult<()> {
         peer(ext)?;
         let bytes = base64::engine::general_purpose::STANDARD
@@ -593,6 +593,7 @@ impl SpeechApiServer for Server {
                 id,
                 pcm,
                 played_seq,
+                played_speech,
             },
         )
         .await
@@ -619,11 +620,88 @@ impl SpeechConfigExt for Server {
         }
         .map_err(|e| failed(format!("config.yaml: {e}")))
     }
+}
 
+/// Build the `voice::Speak` command for the `speak` RPC.
+///
+/// Outside a live talk this keeps 43's replacing utterance (`queue: false`).
+/// While a live talk is active, it queues behind the talk (`queue: true`) so
+/// `speak` never flushes a live talk's queue.
+fn speak_message(
+    session: SessionId,
+    text: String,
+    live_talk: Option<&talk::Active>,
+) -> voice::Speak {
+    let queue = live_talk.is_some_and(|a| a.state != talk::State::Idle);
+    voice::Speak {
+        session,
+        text,
+        queue,
+        sink: voice::Sink::Client,
+    }
 }
 
 /// Build this domain's RPC module.
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
     rpc_core::DescribedModule::new(SpeechApiServer::into_rpc(server), rpc_descriptors())
         .expect("talk RPC descriptors")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speak_rpc_does_not_flush_a_live_talk() {
+        let session = SessionId::new();
+        let other = SessionId::new();
+        let live = talk::Active {
+            id: talk::TalkId::new(),
+            session,
+            state: talk::State::Speaking,
+            aec: talk::Aec::None,
+        };
+
+        // Live talk on the same session: queued, never flushed.
+        let cmd = speak_message(session, "Read aloud.".into(), Some(&live));
+        assert!(cmd.queue, "speak during a live talk must queue, not flush");
+        assert_eq!(cmd.session, session);
+        assert_eq!(cmd.sink, voice::Sink::Client);
+
+        // Live talk on another session shares the voice queue: still queued.
+        let cmd_other = speak_message(other, "Elsewhere.".into(), Some(&live));
+        assert!(
+            cmd_other.queue,
+            "speak while another session has a live talk must not flush the shared queue"
+        );
+
+        // No live talk (or idle): preserves 43's replacing button behavior.
+        let cmd_none = speak_message(session, "Read aloud.".into(), None);
+        assert!(!cmd_none.queue);
+        let idle = talk::Active {
+            state: talk::State::Idle,
+            ..live
+        };
+        let cmd_idle = speak_message(session, "Read aloud.".into(), Some(&idle));
+        assert!(!cmd_idle.queue);
+    }
+
+    #[test]
+    fn talk_audio_descriptor_includes_optional_played_speech() {
+        let desc = rpc_descriptors()
+            .methods
+            .into_iter()
+            .find(|m| m.name == "talk_audio")
+            .expect("talk_audio descriptor");
+        let names: Vec<(&str, bool)> = desc.params.iter().map(|p| (p.name, p.optional)).collect();
+        assert_eq!(
+            names,
+            vec![
+                ("id", false),
+                ("pcm", false),
+                ("played_seq", true),
+                ("played_speech", true),
+            ]
+        );
+    }
 }
