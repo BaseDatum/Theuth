@@ -2901,6 +2901,9 @@ impl Message<RestartTurn> for Session {
         m: RestartTurn,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        if self.shared.rt.is_paused_all() {
+            return Err(runtime::PAUSED_ERROR.into());
+        }
         if !self.idle() {
             return Err("turn in flight".into());
         }
@@ -3040,6 +3043,20 @@ impl Message<SteerAdvisory> for Session {
     type Reply = ();
 
     async fn handle(&mut self, m: SteerAdvisory, ctx: &mut Context<Self, Self::Reply>) {
+        if self.shared.rt.is_paused_all() {
+            if let Some(ticket) = m.ticket {
+                continuation::notify(InputDropped {
+                    session: self.shared.id,
+                    ticket,
+                })
+                .await;
+            }
+            tracing::debug!(
+                session = %self.shared.id,
+                "pause_all: refusing SteerAdvisory while engine is paused"
+            );
+            return;
+        }
         let blocker = m
             .advisory
             .notes
@@ -3558,6 +3575,10 @@ impl Message<CompactNow> for Session {
     async fn handle(&mut self, m: CompactNow, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
+        if self.shared.rt.is_paused_all() {
+            tx.send(Err(runtime::PAUSED_ERROR.into()));
+            return reply;
+        }
         let Some(state) = self.claim().await.filter(|_| self.inflight.is_none()) else {
             // 201 (P5): an endless chat trims at its next turn boundary.
             if let Some(e) = self.shared.endless.as_ref().filter(|e| {
@@ -3633,6 +3654,10 @@ impl Message<HarvestNow> for Session {
     async fn handle(&mut self, _: HarvestNow, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
+        if self.shared.rt.is_paused_all() {
+            tx.send(Err(runtime::PAUSED_ERROR.into()));
+            return reply;
+        }
         let Some(state) = self.claim().await.filter(|_| self.inflight.is_none()) else {
             tx.send(Err("turn in flight".into()));
             return reply;

@@ -243,162 +243,172 @@ fn pause_all_stops_native_and_acp_subagents() {
             native_cancelled,
             "native subagent {native_child} turn should be cancelled on pause_all"
         );
+
+        let _ = agents.ask(PauseAllSet { paused: false }).await.unwrap();
     });
 }
 
 /// Item 7: while paused, a mock provider sees ZERO calls — including direct
 /// `Backend::stream` and `SideCall` (side call returns the paused error and is not retried).
-#[tokio::test]
-async fn pause_all_blocks_provider_and_side_calls() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
-        .mount(&server)
-        .await;
+#[test]
+fn pause_all_blocks_provider_and_side_calls() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
 
-    let (_scratch, mut a) = agents_with(true).await;
-    attach_mock_gateway(&mut a, &server);
-    let auth_clone = a.auth.clone();
-    let client_clone = a.client.clone();
-    let resolved = a
-        .catalog
-        .resolve("mockgw/fake-model", &|ns| ns == "mockgw")
-        .unwrap();
-    let (agents, root) = rooted(a).await;
+        let (_scratch, mut a) = agents_with(true).await;
+        attach_mock_gateway(&mut a, &server);
+        let auth_clone = a.auth.clone();
+        let client_clone = a.client.clone();
+        let resolved = a
+            .catalog
+            .resolve("mockgw/fake-model", &|ns| ns == "mockgw")
+            .unwrap();
+        let (agents, root) = rooted(a).await;
 
-    // Engage pause_all.
-    let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
-    assert!(st.paused);
+        // Engage pause_all.
+        let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
+        assert!(st.paused);
 
-    // 1. SideCall through Agents must fail fast with the paused error.
-    let side_err = agents
-        .ask(SideCall {
-            session: root,
-            role: crate::ModelRole::Title,
-            system: "title".into(),
-            user: "hello".into(),
-            budget: Duration::from_secs(5),
-            kind: crate::cost::CallKind::Title,
-        })
-        .await
-        .unwrap_err();
-    assert!(
-        runtime::is_paused_error(&side_err.to_string()),
-        "expected paused error from SideCall, got: {side_err}"
-    );
+        // 1. SideCall through Agents must fail fast with the paused error.
+        let side_err = agents
+            .ask(SideCall {
+                session: root,
+                role: crate::ModelRole::Title,
+                system: "title".into(),
+                user: "hello".into(),
+                budget: Duration::from_secs(5),
+                kind: crate::cost::CallKind::Title,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            runtime::is_paused_error(&side_err.to_string()),
+            "expected paused error from SideCall, got: {side_err}"
+        );
 
-    // 2. SideCallable must also report paused.
-    let callable_err = agents
-        .ask(SideCallable { session: root })
-        .await
-        .unwrap_err();
-    assert!(
-        runtime::is_paused_error(&callable_err.to_string()),
-        "expected paused error from SideCallable, got: {callable_err}"
-    );
+        // 2. SideCallable must also report paused.
+        let callable_err = agents
+            .ask(SideCallable { session: root })
+            .await
+            .unwrap_err();
+        assert!(
+            runtime::is_paused_error(&callable_err.to_string()),
+            "expected paused error from SideCallable, got: {callable_err}"
+        );
 
-    // 3. Provider-client chokepoint (`Backend::stream`) backstop must refuse with paused error.
-    let backend = crate::backend::Backend::for_model(&resolved, &client_clone, &auth_clone);
-    let req = genai::chat::ChatRequest::new(vec![genai::chat::ChatMessage::user("ping")]);
-    let stream_err = backend
-        .stream(&resolved, req, &genai::chat::ChatOptions::default(), root)
-        .await
-        .err()
-        .expect("Backend::stream must fail while paused");
-    assert!(
-        runtime::is_paused_error(&stream_err),
-        "expected paused error from Backend::stream, got: {stream_err}"
-    );
+        // 3. Provider-client chokepoint (`Backend::stream`) backstop must refuse with paused error.
+        let backend = crate::backend::Backend::for_model(&resolved, &client_clone, &auth_clone);
+        let req = genai::chat::ChatRequest::new(vec![genai::chat::ChatMessage::user("ping")]);
+        let stream_err = backend
+            .stream(&resolved, req, &genai::chat::ChatOptions::default(), root)
+            .await
+            .err()
+            .expect("Backend::stream must fail while paused");
+        assert!(
+            runtime::is_paused_error(&stream_err),
+            "expected paused error from Backend::stream, got: {stream_err}"
+        );
 
-    // Zero HTTP requests reached the mock provider.
-    assert_eq!(
-        server.received_requests().await.unwrap().len(),
-        0,
-        "mock provider must see ZERO calls while pause_all is ON"
-    );
+        // Zero HTTP requests reached the mock provider.
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            0,
+            "mock provider must see ZERO calls while pause_all is ON"
+        );
+
+        let _ = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+    });
 }
 
 /// Item 8: paused state survives an engine restart, and a shutdown-suspended
 /// turn does NOT resume when the engine restarts while paused.
-#[tokio::test]
-async fn pause_all_survives_restart_and_skips_suspended_turn_resume() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
-        .mount(&server)
-        .await;
+#[test]
+fn pause_all_survives_restart_and_skips_suspended_turn_resume() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
 
-    let scratch = crate::test_dir("pause-restart");
-    let dir = scratch.path().to_path_buf();
+        let scratch = crate::test_dir("pause-restart");
+        let dir = scratch.path().to_path_buf();
 
-    // First engine boot: create a session with a shutdown-suspended open turn,
-    // engage pause_all, then drop the engine.
-    let sid = SessionId::new();
-    let turn = TurnId::new();
-    let persisted_state = {
-        let rt = Runtime::new(figment::Figment::new(), dir.clone());
-        let mut a = bare_agents(rt, Some("eng-1"), true).await;
-        attach_mock_gateway(&mut a, &server);
-        a.store
-            .create_session(sid, "mockgw/fake-model", None, None, None)
-            .await
-            .unwrap();
-        a.store
-            .step(
-                sid,
-                turn,
-                StepKind::InputAccepted,
-                None,
-                &serde_json::json!({ "source": "user" }),
-            )
-            .await
-            .unwrap();
-        a.store
-            .step(
-                sid,
-                turn,
-                StepKind::Suspended,
-                None,
-                &serde_json::json!({ "reason": "shutdown", "ran_ms": 100 }),
-            )
-            .await
-            .unwrap();
-        let agents = Agents::spawn(a);
-        let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
-        assert!(st.paused);
-        agents.kill();
-        agents.wait_for_shutdown().await;
-        st
-    };
+        // First engine boot: create a session with a shutdown-suspended open turn,
+        // engage pause_all, then drop the engine.
+        let sid = SessionId::new();
+        let turn = TurnId::new();
+        let persisted_state = {
+            let rt = Runtime::new(figment::Figment::new(), dir.clone());
+            let mut a = bare_agents(rt, Some("eng-1"), true).await;
+            attach_mock_gateway(&mut a, &server);
+            a.store
+                .create_session(sid, "mockgw/fake-model", None, None, None)
+                .await
+                .unwrap();
+            a.store
+                .step(
+                    sid,
+                    turn,
+                    StepKind::InputAccepted,
+                    None,
+                    &serde_json::json!({ "source": "user" }),
+                )
+                .await
+                .unwrap();
+            a.store
+                .step(
+                    sid,
+                    turn,
+                    StepKind::Suspended,
+                    None,
+                    &serde_json::json!({ "reason": "shutdown", "ran_ms": 100 }),
+                )
+                .await
+                .unwrap();
+            let agents = Agents::spawn(a);
+            let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
+            assert!(st.paused);
+            agents.kill();
+            agents.wait_for_shutdown().await;
+            st
+        };
 
-    // Second engine boot on the SAME data_dir: must come back paused and NOT resume the turn.
-    let rt2 = Runtime::new(figment::Figment::new(), dir.clone());
-    assert!(
-        rt2.is_paused_all(),
-        "new Runtime must load paused state from <data_dir>/pause_all.json"
-    );
-    assert_eq!(rt2.pause_all_state(), persisted_state);
+        // Second engine boot on the SAME data_dir: must come back paused and NOT resume the turn.
+        let rt2 = Runtime::new(figment::Figment::new(), dir.clone());
+        assert!(
+            rt2.is_paused_all(),
+            "new Runtime must load paused state from <data_dir>/pause_all.json"
+        );
+        assert_eq!(rt2.pause_all_state(), persisted_state);
 
-    let mut a2 = bare_agents(rt2, Some("eng-1"), true).await;
-    attach_mock_gateway(&mut a2, &server);
-    let open = a2.open_here().await;
-    assert_eq!(open.len(), 1, "open shutdown-suspended turn must exist");
-    let plan = a2.store.resume_plan(sid, turn).await.unwrap();
-    assert_eq!(plan.kind, ResumeKind::Suspended);
+        let mut a2 = bare_agents(rt2, Some("eng-1"), true).await;
+        attach_mock_gateway(&mut a2, &server);
+        let open = a2.open_here().await;
+        assert_eq!(open.len(), 1, "open shutdown-suspended turn must exist");
+        let plan = a2.store.resume_plan(sid, turn).await.unwrap();
+        assert_eq!(plan.kind, ResumeKind::Suspended);
 
-    // Run boot scan: must skip resuming while paused.
-    a2.resume_scan(&open).await;
-    let agents2 = Agents::spawn(a2);
-    assert_eq!(agents2.ask(PauseAllGet).await.unwrap(), persisted_state);
+        // Run boot scan: must skip resuming while paused.
+        a2.resume_scan(&open).await;
+        let agents2 = Agents::spawn(a2);
+        assert_eq!(agents2.ask(PauseAllGet).await.unwrap(), persisted_state);
 
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(
-        server.received_requests().await.unwrap().len(),
-        0,
-        "shutdown-suspended turn must NOT resume when engine restarts while paused"
-    );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            0,
+            "shutdown-suspended turn must NOT resume when engine restarts while paused"
+        );
+
+        let _ = agents2.ask(PauseAllSet { paused: false }).await.unwrap();
+    });
 }
 
 /// Item 9: a chat message sent while paused is recorded in the transcript immediately,
@@ -611,4 +621,177 @@ async fn pause_all_changed_serializes_exact_wire_frame_with_nulls() {
         })
     );
     rt.shutdown.cancel();
+}
+
+/// B9: `compact::classify` classifies the paused error as `Deterministic` (never retried).
+#[test]
+fn pause_all_error_classified_deterministic() {
+    assert_eq!(
+        crate::compact::classify(runtime::PAUSED_ERROR),
+        crate::compact::Failure::Deterministic,
+        "exact PAUSED_ERROR must classify as Deterministic"
+    );
+    assert_eq!(
+        crate::compact::classify("provider refused: engine is paused"),
+        crate::compact::Failure::Deterministic,
+        "wrapped PAUSED_ERROR must classify as Deterministic"
+    );
+}
+
+/// B9: While paused, `Regenerate`/`EditTurn`/`RestartTurn`, `Compact`/`CompactNow`,
+/// and blocker `SteerAdvisory` refuse cleanly and start NO turn.
+#[test]
+fn pause_all_refuses_restart_compact_and_steer_advisory() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let store = a.store.clone();
+        let mut rx = tap(&rt).await;
+        let (agents, root) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        // Seed a completed turn in the transcript so Regenerate/EditTurn have a valid opener seq.
+        let opener_seq = store
+            .append(root, &genai::chat::ChatMessage::user("first turn"))
+            .await
+            .unwrap();
+        store
+            .append(root, &genai::chat::ChatMessage::assistant("first reply"))
+            .await
+            .unwrap();
+        // Materialize the live native session actor.
+        let native = agents
+            .ask(With(move |a: &mut Agents| {
+                a.live(root).and_then(|actor| actor.native().ok().cloned())
+            }))
+            .await
+            .unwrap()
+            .expect("rooted session is live native");
+
+        // Engage pause_all.
+        let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
+        assert!(st.paused);
+
+        // Drain events so far.
+        while tokio::time::timeout(Duration::from_millis(20), rx.recv())
+            .await
+            .is_ok()
+        {}
+
+        // 1. Regenerate -> paused error.
+        let regen_err = agents
+            .ask(crate::Regenerate {
+                session: root,
+                turn: opener_seq,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            runtime::is_paused_error(&regen_err.to_string()),
+            "Regenerate while paused must fail with paused error, got: {regen_err}"
+        );
+
+        // 2. EditTurn -> paused error.
+        let edit_err = agents
+            .ask(crate::EditTurn {
+                session: root,
+                turn: opener_seq,
+                text: "edited".into(),
+                files: Vec::new(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            runtime::is_paused_error(&edit_err.to_string()),
+            "EditTurn while paused must fail with paused error, got: {edit_err}"
+        );
+
+        // 3. Direct Session RestartTurn -> paused error.
+        let restart_err = native
+            .ask(crate::loop_::RestartTurn {
+                turn: opener_seq,
+                input: Some(("direct restart".into(), Vec::new())),
+                ticket: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            runtime::is_paused_error(&restart_err.to_string()),
+            "RestartTurn while paused must fail with paused error, got: {restart_err}"
+        );
+
+        // 4. Compact and direct CompactNow -> paused error.
+        let compact_err = agents
+            .ask(crate::Compact {
+                session: root,
+                style: None,
+                head: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            runtime::is_paused_error(&compact_err.to_string()),
+            "Compact while paused must fail with paused error, got: {compact_err}"
+        );
+        let compact_now_err = native
+            .ask(crate::loop_::CompactNow {
+                style: None,
+                head: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            runtime::is_paused_error(&compact_now_err.to_string()),
+            "CompactNow while paused must fail with paused error, got: {compact_now_err}"
+        );
+
+        // 5. Blocker SteerAdvisory must start NO turn while paused.
+        let adv = crate::Advisory {
+            advisor: SessionId::new(),
+            step: 1,
+            turn: Some(opener_seq),
+            at_ms: 1_000,
+            notes: vec![crate::AdvisoryNote {
+                severity: crate::AdvisorSeverity::Blocker,
+                note: "stop and fix".into(),
+            }],
+            kind: crate::AdvisoryKind::Review,
+        };
+        native
+            .tell(crate::loop_::SteerAdvisory {
+                advisory: adv,
+                text: "blocker steer".into(),
+                ticket: None,
+            })
+            .await
+            .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut turn_started = false;
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(20), rx.recv()).await {
+            if matches!(ev, AgentEvent::TurnStarted { session, .. } if session == root) {
+                turn_started = true;
+            }
+        }
+        assert!(
+            !turn_started,
+            "RestartTurn/CompactNow/SteerAdvisory must NOT emit TurnStarted while paused"
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            0,
+            "zero provider requests while paused"
+        );
+
+        let _ = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+    });
 }

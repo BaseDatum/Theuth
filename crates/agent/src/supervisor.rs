@@ -5469,6 +5469,9 @@ impl Message<Regenerate> for Agents {
     type Reply = Result<(), String>;
 
     async fn handle(&mut self, m: Regenerate, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        if self.rt.is_paused_all() {
+            return Err(runtime::PAUSED_ERROR.into());
+        }
         self.check_session_project_active(m.session).await?;
         self.search.invalidate();
         let actor = self.actor(m.session).await?.native()?.clone();
@@ -5496,6 +5499,9 @@ impl Message<EditTurn> for Agents {
     type Reply = Result<(), String>;
 
     async fn handle(&mut self, m: EditTurn, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        if self.rt.is_paused_all() {
+            return Err(runtime::PAUSED_ERROR.into());
+        }
         self.check_session_project_active(m.session).await?;
         check_files(&m.files).await?;
         self.search.invalidate();
@@ -6088,6 +6094,10 @@ impl Message<Compact> for Agents {
     async fn handle(&mut self, m: Compact, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
+        if self.rt.is_paused_all() {
+            tx.send(Err(runtime::PAUSED_ERROR.into()));
+            return reply;
+        }
         let actor = match self
             .actor(m.session)
             .await
@@ -11809,6 +11819,10 @@ impl Message<EndlessFold> for Agents {
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
+        if self.rt.is_paused_all() {
+            tx.send(Err(runtime::PAUSED_ERROR.into()));
+            return reply;
+        }
         if let Err(e) = self.stored(m.session).await {
             tx.send(Err(e));
             return reply;

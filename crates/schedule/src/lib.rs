@@ -3411,6 +3411,9 @@ impl Schedule {
         name: &str,
         overrides: Option<&FireOverrides>,
     ) -> Result<SessionId, String> {
+        if self.rt.is_paused_all() {
+            return Err(runtime::PAUSED_ERROR.to_owned());
+        }
         let e = self.entries.get(name).ok_or("no such schedule")?;
         let spec = e.spec.as_ref().map_err(Clone::clone)?;
         if !spec.enabled {
@@ -3452,6 +3455,9 @@ impl Schedule {
         now: DateTime<Local>,
         event: &TriggerEventPayload,
     ) -> Result<TriggerTarget, String> {
+        if self.rt.is_paused_all() {
+            return Err(runtime::PAUSED_ERROR.to_owned());
+        }
         let e = self.entries.get(name).ok_or("no such schedule")?;
         let spec = e.spec.as_ref().map_err(Clone::clone)?;
         if !spec.enabled {
@@ -4536,6 +4542,70 @@ mod fire_tests {
             1,
             "schedule must not replay extra missed fires on subsequent ticks"
         );
+    }
+
+    /// B9: `run-now` (`fire_now`, `Fire`, `FireWith`, `fire_trigger`) refuses with the
+    /// paused error while `pause_all` is ON and creates no run/task.
+    #[tokio::test]
+    async fn pause_all_refuses_run_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, rec) = actor(
+            dir.path(),
+            &[(
+                "minute_job",
+                "---\nevery: 1m\nagent: ops\n---\ncheck status\n",
+            )],
+        )
+        .await;
+        s.rt.pause_all_gate()
+            .set(runtime::PauseAll::active(1_000, "test-engine"))
+            .unwrap();
+
+        let err_now = s
+            .fire_now("minute_job", None)
+            .await
+            .expect_err("fire_now must be refused while paused");
+        assert!(
+            runtime::is_paused_error(&err_now),
+            "expected paused error from fire_now, got: {err_now}"
+        );
+
+        let err_with = s
+            .fire_now("minute_job", Some(&FireOverrides::default()))
+            .await
+            .expect_err("fire_now with overrides must be refused while paused");
+        assert!(
+            runtime::is_paused_error(&err_with),
+            "expected paused error from fire_now(overrides), got: {err_with}"
+        );
+
+        let err_trig = s
+            .fire_trigger(
+                "minute_job",
+                Local::now(),
+                &TriggerEventPayload {
+                    source: "deck".into(),
+                    source_id: "d1".into(),
+                    trigger_id: "t1".into(),
+                    payload: serde_json::json!({}),
+                },
+            )
+            .await
+            .expect_err("fire_trigger must be refused while paused");
+        assert!(
+            runtime::is_paused_error(&err_trig),
+            "expected paused error from fire_trigger, got: {err_trig}"
+        );
+
+        assert_eq!(
+            rec.calls.lock().unwrap().len(),
+            0,
+            "refused run-now must create zero tasks/runs"
+        );
+
+        s.rt.pause_all_gate()
+            .set(runtime::PauseAll::inactive())
+            .unwrap();
     }
 
     #[tokio::test]
