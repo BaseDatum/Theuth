@@ -36,6 +36,7 @@ import { CharterEditor } from './CharterEditor'
 import { AccessFields, BudgetField, Field, RuntimeFields, agentPutPayload, budgetError, rootRefusal } from './RuntimeAccessFields'
 import { ActiveSwitch, ActivityChip, AgentAvatar, BudgetBar, PausedChip } from './identity'
 import { MemoryBadge } from './MemoryBadge'
+import { ReplySuggestionsSwitch } from './ReplySuggestions'
 import { useAgentActions, useAgentFile } from './queries'
 import { type Draft, STREAMS_DEFAULT, streamsError } from './wizard'
 import { TABS, type Tab } from './tabs'
@@ -137,7 +138,8 @@ export function AgentDetail({ name, tab }: { name: string; tab: Tab }) {
             <div className="min-h-0 flex-1 overflow-y-auto">
               {currentTab === 'overview' && <Overview file={file.data} summary={summary} agents={agents.data ?? []} />}
               {currentTab === 'charter' && <Charter file={file.data} />}
-              {currentTab === 'runtime' && <Runtime key={JSON.stringify(file.data)} file={file.data} agents={agents.data} />}
+              {/* The form remounts from the fetched file, except for `suggestions`: its switch saves alone and must not drop unsaved edits. */}
+              {currentTab === 'runtime' && <Runtime key={JSON.stringify({ ...file.data, suggestions: undefined })} file={file.data} agents={agents.data} />}
               {currentTab === 'memory' && isolated && <AgentMemory key={name} name={name} />}
               {currentTab === 'runs' && <Runs name={name} desk={summary?.desk ?? null} />}
               {currentTab === 'tasks' && <TasksTab name={name} />}
@@ -464,7 +466,9 @@ function Runtime({ file: f, agents }: { file: AgentFile; agents: AgentSummary[] 
   const [d, setD] = useState<Draft & Pick<AgentFile, 'paused' | 'proposed_by'>>(f)
   const [memoryError, setMemoryError] = useState<string>()
   const [refusal, setRefusal] = useState<string>()
-  const dirty = JSON.stringify(d) !== JSON.stringify(f)
+  // `suggestions` saves on its own (ReplySuggestionsSwitch): the draft always carries the saved value, never a stale one.
+  const draft = 'suggestions' in f ? { ...d, suggestions: f.suggestions } : d
+  const dirty = JSON.stringify(draft) !== JSON.stringify(f)
   const invalid = streamsError(d.streams) !== null || (root && budgetError(d) !== undefined)
   const edit = <K extends keyof Draft>(k: K, v: Draft[K]) => {
     setRefusal(undefined)
@@ -491,6 +495,10 @@ function Runtime({ file: f, agents }: { file: AgentFile; agents: AgentSummary[] 
             edit(k, v)
           }} />
         </section>
+        <section>
+          <h4 className="mb-3 text-sm font-semibold">Replies</h4>
+          <ReplySuggestionsSwitch file={f} />
+        </section>
         {root && (
           <section>
             <h4 className="mb-3 text-sm font-semibold">Budget</h4>
@@ -512,7 +520,7 @@ function Runtime({ file: f, agents }: { file: AgentFile; agents: AgentSummary[] 
         <Button variant="ghost" size="sm" disabled={!dirty || put.isPending} onClick={() => { setD(f); setMemoryError(undefined); setRefusal(undefined) }}>
           Discard
         </Button>
-        <Button size="sm" disabled={!dirty || invalid || put.isPending} onClick={() => put.mutate(agentPutPayload(d), {
+        <Button size="sm" disabled={!dirty || invalid || put.isPending} onClick={() => put.mutate(agentPutPayload(draft), {
           onError: (error) => {
             const rejected = rootRefusal(error)
             const message = memoryRefusal(error)
