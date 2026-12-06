@@ -50749,7 +50749,7 @@
         "properties": {
           "chain": {
             "default": 0,
-            "description": "183 §6.5: the sender's chain count, so the 256 limit holds across\nengines; 0 from an older sender.",
+            "description": "183 §6.5: the sender's chain count, checked against the receiver's\n`agent.peer_chain_limit`; 0 from an older sender.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -191968,6 +191968,27 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "peer_chain_limit",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x-theuth-receiverSchema": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "peer_deliver",
       "paramStructure": "by-position",
       "params": [
@@ -197994,6 +198015,38 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "rpc-compose"
+    },
+    {
+      "name": "set_peer_chain_limit",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "limit",
+          "required": true,
+          "schema": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x-theuth-receiverSchema": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
     },
     {
       "name": "set_peer_scope",
