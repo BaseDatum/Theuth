@@ -26,11 +26,83 @@ use serde::{Deserialize, Serialize};
 use tools::{JOBS_ACTOR, Jobs, PauseAllJobs};
 
 use super::{Agents, Held, LiveActor};
+use crate::communication::PeerAddress;
 use crate::continuation::InputOrigin;
-use crate::loop_::{RecordPausedUser, StartPausedTurn};
-use crate::{AgentEvent, ChannelOrigin, Delivery, PauseAllGet, PauseAllSet};
+use crate::loop_::{PeerInput, RecordPausedUser, StartPausedTurn};
+use crate::{AgentEvent, ChannelOrigin, Delivery, PauseAllGet, PauseAllSet, PeerRecord};
 
 const PAUSE_ALL_QUEUED_FILE: &str = "pause_all_queued.json";
+const PAUSE_ALL_HELD_FILE: &str = "pause_all_held.json";
+
+/// Persisted representation of held automatic / peer wakes across a paused restart.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) enum PersistedHeld {
+    Routed {
+        session: SessionId,
+        id: Option<InputId>,
+        text: String,
+        files: Vec<PathBuf>,
+        channel: Option<ChannelOrigin>,
+        scope: Option<uuid::Uuid>,
+        defer: bool,
+    },
+    Peer {
+        session: SessionId,
+        record: Box<PeerRecord>,
+        request_scope: Option<uuid::Uuid>,
+        isolated: bool,
+        reply_expected: bool,
+    },
+}
+
+impl PersistedHeld {
+    fn from_live(session: SessionId, item: &Held) -> Self {
+        match item {
+            Held::Routed {
+                id,
+                text,
+                files,
+                channel,
+                scope,
+                defer,
+                ..
+            } => Self::Routed {
+                session,
+                id: *id,
+                text: text.clone(),
+                files: files.clone(),
+                channel: channel.clone(),
+                scope: *scope,
+                defer: *defer,
+            },
+            Held::Peer(p) => Self::Peer {
+                session,
+                record: Box::new(p.record.clone()),
+                request_scope: p.request_scope,
+                isolated: p.isolated,
+                reply_expected: p.reply_expected,
+            },
+        }
+    }
+}
+
+/// Load held wakes persisted while `pause_all` was active.
+pub(super) fn load_held(data_dir: &Path) -> Vec<PersistedHeld> {
+    let path = data_dir.join(PAUSE_ALL_HELD_FILE);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    match serde_json::from_str::<Vec<PersistedHeld>>(&raw) {
+        Ok(list) => list,
+        Err(e) => {
+            tracing::warn!(
+                path = %path.display(),
+                "pause_all: ignoring corrupt held wakes file: {e}"
+            );
+            Vec::new()
+        }
+    }
+}
 
 /// One owner message recorded while `pause_all` is active.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -346,9 +418,126 @@ impl Agents {
             }
         }
 
-        // 3. Replay held non-owner wakes/inputs, coalescing duplicate routed texts per session.
+        // 3. Replay held non-owner wakes/inputs (both persisted across restart and
+        // held in memory during this boot), coalescing duplicate routed texts per
+        // session and deduping peer exchanges by receipt id.
+        let persisted_held = std::mem::take(&mut self.pause_all_held_persisted);
         let held = std::mem::take(&mut self.pause_all_held);
+        self.persist_pause_all_held();
+
         let mut seen_routed: HashSet<(SessionId, String)> = HashSet::new();
+        let mut seen_peers: HashSet<uuid::Uuid> = HashSet::new();
+
+        for item in persisted_held {
+            match item {
+                PersistedHeld::Routed {
+                    session,
+                    id,
+                    text,
+                    files,
+                    channel,
+                    scope,
+                    defer,
+                } => {
+                    if !seen_routed.insert((session, text.clone())) {
+                        continue;
+                    }
+                    let ticket = self.ledger.admit(session, InputOrigin::Automatic, id);
+                    if let Some(scope) = scope
+                        && !self.network_input_queued(scope, ticket).await
+                    {
+                        self.ledger.release(session, ticket);
+                        continue;
+                    }
+                    self.replay(
+                        session,
+                        vec![Held::Routed {
+                            id,
+                            text,
+                            files,
+                            channel,
+                            ticket,
+                            scope,
+                            defer,
+                        }],
+                    )
+                    .await;
+                }
+                PersistedHeld::Peer {
+                    session,
+                    record,
+                    request_scope,
+                    isolated,
+                    reply_expected,
+                } => {
+                    let receipt_id = record.receipt.id;
+                    if !seen_peers.insert(receipt_id) {
+                        continue;
+                    }
+                    let sender = PeerAddress::local(&record.from);
+                    let generation = match sender {
+                        Some(from) => {
+                            self.mirror(from).await;
+                            self.mirror(session).await;
+                            self.communication.0.write().route(from, session)
+                        }
+                        None => {
+                            self.mirror(session).await;
+                            let contact = self.network.is_contact(&record.from);
+                            self.remote_generation(session, contact)
+                        }
+                    };
+                    let generation = match generation {
+                        Ok(g) => g,
+                        Err(e) => {
+                            tracing::warn!(
+                                session = %session,
+                                %receipt_id,
+                                "pause_all: held peer message route unavailable on resume: {e}"
+                            );
+                            continue;
+                        }
+                    };
+                    match self
+                        .store_for(session)
+                        .readmit_exchange(receipt_id, generation.revision() as i64)
+                        .await
+                    {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(e) => {
+                            tracing::warn!(
+                                session = %session,
+                                %receipt_id,
+                                "pause_all: readmit held peer exchange failed: {e:#}"
+                            );
+                            continue;
+                        }
+                    }
+                    let ticket = self.ledger.admit_chained(session, None, sender, 0);
+                    if let Some(scope) = request_scope
+                        && !self.network_input_queued(scope, ticket).await
+                    {
+                        self.ledger.release(session, ticket);
+                        continue;
+                    }
+                    self.enqueued.insert(receipt_id);
+                    self.replay(
+                        session,
+                        vec![Held::Peer(Box::new(PeerInput {
+                            record: *record,
+                            generation,
+                            ticket,
+                            request_scope,
+                            isolated,
+                            reply_expected,
+                        }))],
+                    )
+                    .await;
+                }
+            }
+        }
+
         for (sid, item) in held {
             match &item {
                 Held::Routed { text, .. } => {
@@ -356,9 +545,44 @@ impl Agents {
                         continue;
                     }
                 }
-                Held::Peer(_) => {}
+                Held::Peer(p) => {
+                    if !seen_peers.insert(p.record.receipt.id) {
+                        continue;
+                    }
+                }
             }
             self.replay(sid, vec![item]).await;
+        }
+    }
+
+    /// Hold an automatic/peer wake while `pause_all` is ON and persist it to disk
+    /// so a restart while paused never drops it.
+    pub(super) fn hold_while_paused(&mut self, sid: SessionId, item: Held) {
+        self.pause_all_held.push((sid, item));
+        self.persist_pause_all_held();
+    }
+
+    fn persist_pause_all_held(&self) {
+        let path = self.rt.data_dir.join(PAUSE_ALL_HELD_FILE);
+        if self.pause_all_held_persisted.is_empty() && self.pause_all_held.is_empty() {
+            if let Err(e) = std::fs::remove_file(&path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(path = %path.display(), "pause_all: remove held file: {e}");
+            }
+            return;
+        }
+        let mut all = Vec::with_capacity(
+            self.pause_all_held_persisted.len() + self.pause_all_held.len(),
+        );
+        all.extend(self.pause_all_held_persisted.iter().cloned());
+        all.extend(
+            self.pause_all_held
+                .iter()
+                .map(|(sid, item)| PersistedHeld::from_live(*sid, item)),
+        );
+        if let Err(e) = write_json_atomic(&path, &all) {
+            tracing::warn!(path = %path.display(), "pause_all: persist held wakes: {e}");
         }
     }
 

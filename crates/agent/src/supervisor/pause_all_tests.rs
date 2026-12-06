@@ -1344,3 +1344,156 @@ fn pause_all_queued_owner_input_survives_restart_native_and_acp() {
         assert_eq!(assistant_count, 1, "expected 1 assistant reply on native chat");
     });
 }
+
+/// B5 (agent half): A held peer message and a held automatic routed wake survive
+/// a restart while paused and are each delivered exactly once after resume.
+#[test]
+fn pause_all_held_peer_and_routed_wake_survive_restart() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let scratch = crate::test_dir("pause-held-restart");
+        let dir = scratch.path().to_path_buf();
+
+        // Boot 1: create sender, peer receiver, and routed-wake receiver; pause; hold both; stop.
+        let (peer_receiver, routed_receiver) = {
+            let rt1 = Runtime::new(figment::Figment::new(), dir.clone());
+            let mut a1 = bare_agents(rt1.clone(), Some("eng-1"), true).await;
+            attach_mock_gateway(&mut a1, &server);
+            let agents1 = Agents::spawn(a1);
+            rt1.subscribe::<Agents, AgentEvent>(&agents1).await;
+
+            let sender = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            let peer_receiver = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            let routed_receiver = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+
+            let st = agents1.ask(PauseAllSet { paused: true }).await.unwrap();
+            assert!(st.paused);
+
+            // Hold a peer message while paused.
+            let receipt = agents1
+                .ask(super::Deliver {
+                    from: sender,
+                    to: format!("session:{peer_receiver}"),
+                    text: "held peer message across restart".into(),
+                    await_reply: false,
+                    reply_to: None,
+                    request_id: None,
+                    admitted: tokio_util::sync::CancellationToken::new(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(receipt.receipt.state, crate::PeerMessageState::Accepted);
+
+            // Hold an automatic routed wake (job_result) while paused.
+            agents1
+                .tell(super::Notice::TerminalResult {
+                    session: routed_receiver,
+                    event: tools::JobEvent::Finished {
+                        session: routed_receiver,
+                        id: tools::JobId("j-held".into()),
+                        command: "echo wake".into(),
+                        exit: tools::JobExit::Exited(0),
+                        secs: 1,
+                        output: "held routed wake across restart".into(),
+                        inline: false,
+                        pty: false,
+                        kind: tools::JobKind::Shell,
+                        files: Vec::new(),
+                        structured: None,
+                    },
+                })
+                .await
+                .unwrap();
+
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(server.received_requests().await.unwrap().len(), 0);
+
+            agents1.kill();
+            agents1.wait_for_shutdown().await;
+            (peer_receiver, routed_receiver)
+        };
+
+        // Boot 2 on the same data_dir: still paused, then resume -> both delivered once.
+        let rt2 = Runtime::new(figment::Figment::new(), dir.clone());
+        assert!(rt2.is_paused_all(), "Boot 2 must come back paused");
+        tools::registry::start(&rt2).await.unwrap();
+        let mut a2 = bare_agents(rt2.clone(), Some("eng-1"), true).await;
+        attach_mock_gateway(&mut a2, &server);
+        let store2 = a2.store.clone();
+        let mut rx = tap(&rt2).await;
+        let agents2 = Agents::spawn(a2);
+        rt2.subscribe::<Agents, AgentEvent>(&agents2).await;
+
+        let off = agents2.ask(PauseAllSet { paused: false }).await.unwrap();
+        assert_eq!(off, PauseAll::inactive());
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut peer_finished = 0usize;
+        let mut routed_finished = 0usize;
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == peer_receiver => {
+                    peer_finished += 1;
+                }
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == routed_receiver => {
+                    routed_finished += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if peer_finished >= 1 && routed_finished >= 1 => break,
+                Err(_) => {}
+            }
+        }
+        assert_eq!(
+            peer_finished, 1,
+            "held peer message must survive restart and deliver once after resume"
+        );
+        assert_eq!(
+            routed_finished, 1,
+            "held routed wake must survive restart and deliver once after resume"
+        );
+
+        let peer_msgs = store2.messages(peer_receiver).await.unwrap();
+        let has_peer_text = peer_msgs.iter().any(|(_, m)| {
+            m.content
+                .joined_texts()
+                .is_some_and(|t| t.contains("held peer message across restart"))
+        });
+        assert!(has_peer_text, "peer receiver transcript must contain held peer text");
+
+        let routed_msgs = store2.messages(routed_receiver).await.unwrap();
+        let has_routed_text = routed_msgs.iter().any(|(_, m)| {
+            m.content
+                .joined_texts()
+                .is_some_and(|t| t.contains("held routed wake across restart"))
+        });
+        assert!(has_routed_text, "routed receiver transcript must contain held job output");
+    });
+}

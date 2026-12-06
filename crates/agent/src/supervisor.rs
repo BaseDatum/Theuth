@@ -293,6 +293,8 @@ pub struct Agents {
     pause_all_queued: HashMap<SessionId, Vec<pause_all::PauseAllOwnerInput>>,
     /// Automatic / peer inputs held while `pause_all` is ON; replayed (coalesced) on resume.
     pause_all_held: Vec<(SessionId, Held)>,
+    /// Held automatic / peer wakes loaded from `<data_dir>/pause_all_held.json` across a paused restart.
+    pause_all_held_persisted: Vec<pause_all::PersistedHeld>,
     /// The communication policy (50 §2.1, §8), shared read-only with the
     /// tool registry; every mutation and admission happens in this mailbox.
     pub(crate) communication: SharedPolicy,
@@ -2116,7 +2118,7 @@ impl Agents {
                     .await;
             }
             let ticket = self.ledger.admit(sid, origin, id);
-            self.pause_all_held.push((
+            self.hold_while_paused(
                 sid,
                 Held::Routed {
                     id,
@@ -2127,7 +2129,7 @@ impl Agents {
                     scope: None,
                     defer,
                 },
-            ));
+            );
             return Ok(());
         }
         // 179 D6: a person writing to a paused agent's session is told so
@@ -2616,7 +2618,7 @@ impl Agents {
                 tracing::info!(session = %to, "{from}: result dropped, its request scope is closed");
                 return;
             }
-            self.pause_all_held.push((
+            self.hold_while_paused(
                 to,
                 Held::Routed {
                     id: None,
@@ -2627,7 +2629,7 @@ impl Agents {
                     scope,
                     defer: false,
                 },
-            ));
+            );
             return;
         }
         if !wake && scope.is_none() {
@@ -2799,7 +2801,7 @@ impl Agents {
                 self.network_input_dropped(p.ticket).await;
             }
             if self.rt.is_paused_all() {
-                self.pause_all_held.push((
+                self.hold_while_paused(
                     sid,
                     Held::Routed {
                         id: None,
@@ -2810,7 +2812,7 @@ impl Agents {
                         scope,
                         defer: false,
                     },
-                ));
+                );
                 continue;
             }
             // A failure is already an `AgentEvent::Error` on `sid`.
@@ -3168,7 +3170,7 @@ impl Agents {
                 self.ledger.release(to, ticket);
                 return Err("canceled: the request scope is closed".into());
             }
-            self.pause_all_held.push((
+            self.hold_while_paused(
                 to,
                 Held::Peer(Box::new(PeerInput {
                     record,
@@ -3178,7 +3180,7 @@ impl Agents {
                     isolated,
                     reply_expected,
                 })),
-            ));
+            );
             return Ok(());
         }
         // 179 D6: no actor for a paused agent's tree — the accepted exchange
@@ -16299,6 +16301,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             pause_all_applied: rt.pause_all_state(),
             pause_all_queued: pause_all::load_queued(&rt.data_dir),
             pause_all_held: Vec::new(),
+            pause_all_held_persisted: pause_all::load_held(&rt.data_dir),
             communication: communication.clone(),
             network: network::NetworkState::default(),
             waits: HashMap::new(),
@@ -17644,6 +17647,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         pause_all_applied,
         pause_all_queued: pause_all::load_queued(&dir),
         pause_all_held: Vec::new(),
+        pause_all_held_persisted: pause_all::load_held(&dir),
         communication: SharedPolicy::new(Policy::new(communication, "config")),
         network: network::NetworkState::default(),
         waits: HashMap::new(),
