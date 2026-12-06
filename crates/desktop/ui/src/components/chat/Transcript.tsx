@@ -325,6 +325,8 @@ export function Transcript({
   const vRef = useRef<Scroller | null>(null)
   const anchorEl = useRef<Element | null>(null)
   const restTimer = useRef(0)
+  /** A width bucket changed since the last settled re-measure: the next rest re-reads the mounted rows once more. */
+  const settle = useRef(false)
   const touching = useRef(false)
   const touchEnd = useRef(0)
   const touchY = useRef<number | null>(null)
@@ -523,6 +525,24 @@ export function Transcript({
   v.shouldAdjustScrollPositionOnItemSizeChange = predicate
   const totalSize = v.getTotalSize()
 
+  /** Re-read every connected row's live height through the library (a no-op for rows whose size is unchanged). */
+  const remeasureMounted = () => {
+    for (const el of [...v.elementsCache.values()]) if (el.isConnected) v.measureElement(el)
+  }
+
+  // The in-flow footer (notes, "Next:", activity) follows the column, whose height is the cached `totalSize`. A mounted
+  // last row that outgrew its cached height (reflow without an observer entry) must never spill over the footer:
+  // lift the column to the row's real bottom edge until the cache catches up. Imperative (React never owns `min-height`).
+  useLayoutEffect(() => {
+    const col = column.current
+    if (!col) return
+    const last = rows.length - 1
+    const el = last >= 0 ? v.elementsCache.get(v.options.getItemKey(last)) : undefined
+    const start = v.measurementsCache[last]?.start
+    const bottom = el?.isConnected && start !== undefined ? start + (el as HTMLElement).offsetHeight : 0
+    col.style.minHeight = bottom > totalSize ? `${bottom}px` : ''
+  })
+
   // Re-pin to bottom when the user sends a message from any composer for this session (explicit signal, plus
   // fallback detection for a newly appended user message or voice note). Runs before `followContent` so the
   // same commit immediately pins and follows.
@@ -651,6 +671,10 @@ export function Transcript({
     const el = ref.current
     if (!el) return
     if (v.isScrolling || touching.current || Date.now() - touchEnd.current < 100) return armRest()
+    if (settle.current) {
+      settle.current = false
+      remeasureMounted()
+    }
     track(true)
     if (width) for (const key of fresh.current) {
       const h = v.itemSizeCache.get(key)
@@ -710,6 +734,7 @@ export function Transcript({
         fresh.current.clear()
         reseedMountedHeights(v, rowsRef.current, fresh.current)
         setWidth(b)
+        settle.current = true
       }
       armRest()
     }
@@ -718,6 +743,13 @@ export function Transcript({
     ro.observe(col)
     return () => ro.disconnect()
   }, [])
+  // A new bucket reseeds from rows that are still reflowing (panel animation, markdown, code): measure again once
+  // the commit at the new width has painted its layout. `rest` measures a last time when the width stops changing.
+  useLayoutEffect(() => {
+    if (!width) return
+    const frame = requestAnimationFrame(remeasureMounted)
+    return () => cancelAnimationFrame(frame)
+  }, [width])
   // User scroll intent + touch state: any upward user gesture immediately unsticks (even within 80 px),
   // clears programmatic-scroll suppression, and re-arms rest on touchend.
   useEffect(() => {
