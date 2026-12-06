@@ -882,9 +882,7 @@ impl WriterWorker {
                 r.get(0)
             }) {
                 Ok(v) => v,
-                Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
-                    if msg.contains("no such table") =>
-                {
+                Err(ref e) if sqlite_msg_contains(e, "no such table") => {
                     self.refresh_status_counts(Some(LogIndexState::Ready));
                     return Ok(false);
                 }
@@ -1125,9 +1123,7 @@ impl WriterWorker {
                         live.insert(id, (title, stream_of, stream_label));
                     }
                 }
-                Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
-                    if msg.contains("no such column") =>
-                {
+                Err(ref e) if sqlite_msg_contains(e, "no such column") => {
                     if let Ok(mut stmt) = sconn.prepare_cached("SELECT id, title FROM sessions") {
                         let rows = stmt.query_map([], |r| {
                             Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
@@ -1138,8 +1134,7 @@ impl WriterWorker {
                         }
                     }
                 }
-                Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
-                    if msg.contains("no such table") => {}
+                Err(ref e) if sqlite_msg_contains(e, "no such table") => {}
                 Err(e) => return Err(e).context("read live sessions for reconciliation"),
             }
 
@@ -1160,9 +1155,7 @@ impl WriterWorker {
                         stats.insert(sid, SourceSessionStats { max_seq, count });
                     }
                 }
-                Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
-                    if msg.contains("no such table") =>
-                {
+                Err(ref e) if sqlite_msg_contains(e, "no such table") => {
                     return Ok(());
                 }
                 Err(e) => return Err(e).context("read message stats for reconciliation"),
@@ -1214,7 +1207,8 @@ impl WriterWorker {
         let meta_updates: Vec<SessionMetaUpdate> = local_by_uuid
             .values()
             .filter_map(|local| {
-                let (src_title, src_stream_of, src_stream_label) = live_sessions.get(&local.uuid)?;
+                let (src_title, src_stream_of, src_stream_label) =
+                    live_sessions.get(&local.uuid)?;
                 let next_title = match src_title.as_deref() {
                     Some(t) if !t.is_empty() => Some(t.to_owned()),
                     _ => local.title.clone(),
@@ -2056,6 +2050,30 @@ struct RawMessage {
     body: String,
 }
 
+/// Returns `true` when `e` is a SQLite engine error whose message contains `needle`.
+///
+/// Handles both `rusqlite::Error::SqliteFailure(_, Some(msg))` and, when workspace
+/// feature unification turns on `rusqlite/modern_sqlite`, `rusqlite::Error::SqlInputError`.
+/// Because `SqlInputError` is `#[cfg(feature = "modern_sqlite")]`-gated inside `rusqlite`
+/// itself and `agent` builds both with and without that dependency feature, we cannot name
+/// the variant here; instead we identify it as a non-`SqliteFailure` error whose
+/// `std::error::Error::source()` is a `rusqlite::ffi::Error` and inspect its formatted
+/// message.
+fn sqlite_msg_contains(e: &rusqlite::Error, needle: &str) -> bool {
+    match e {
+        rusqlite::Error::SqliteFailure(_, Some(msg)) => msg.contains(needle),
+        rusqlite::Error::SqliteFailure(_, None)
+        | rusqlite::Error::FromSqlConversionFailure(..)
+        | rusqlite::Error::ToSqlConversionFailure(..) => false,
+        other => {
+            let has_ffi_source = std::error::Error::source(other)
+                .and_then(|src| src.downcast_ref::<rusqlite::ffi::Error>())
+                .is_some();
+            has_ffi_source && other.to_string().contains(needle)
+        }
+    }
+}
+
 fn is_sqlite_busy_or_locked(err: &rusqlite::Error) -> bool {
     matches!(
         err,
@@ -2153,7 +2171,7 @@ fn lookup_session_meta(sconn: &Connection, uuid: &str) -> Result<SessionMeta> {
                 },
             });
         }
-        Err(rusqlite::Error::SqliteFailure(_, Some(ref msg))) if msg.contains("no such table") => {
+        Err(ref e) if sqlite_msg_contains(e, "no such table") => {
             return Ok(SessionMeta {
                 title: None,
                 kind: None,
@@ -2162,7 +2180,7 @@ fn lookup_session_meta(sconn: &Connection, uuid: &str) -> Result<SessionMeta> {
                 stream_label: None,
             });
         }
-        Err(rusqlite::Error::SqliteFailure(_, Some(ref msg))) if msg.contains("no such column") => {
+        Err(ref e) if sqlite_msg_contains(e, "no such column") => {
             // Fall back for synthetic test databases without 238 columns.
         }
         Err(e) => return Err(e).context("prepare sessions metadata lookup"),
@@ -2316,7 +2334,7 @@ fn resolve_tool_result(
                 });
             }
         }
-        Err(rusqlite::Error::SqliteFailure(_, Some(ref msg))) if msg.contains("no such table") => {}
+        Err(ref e) if sqlite_msg_contains(e, "no such table") => {}
         Err(e) => return Err(e).context("prepare tool_calls lookup"),
     }
 
@@ -2363,6 +2381,60 @@ fn remove_db_files(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sqlite_msg_contains_matches_sqlite_failure_and_rejects_other_variants() {
+        let col_err = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+            Some("no such column: stream_of".to_owned()),
+        );
+        assert!(sqlite_msg_contains(&col_err, "no such column"));
+        assert!(!sqlite_msg_contains(&col_err, "no such table"));
+
+        let no_msg = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+            None,
+        );
+        assert!(!sqlite_msg_contains(&no_msg, "no such column"));
+        assert!(!sqlite_msg_contains(&no_msg, "SQL"));
+
+        let non_sqlite = rusqlite::Error::InvalidColumnName("no such column: stream_of".to_owned());
+        assert!(!sqlite_msg_contains(&non_sqlite, "no such column"));
+
+        let from_sql = rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            Box::new(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR)),
+        );
+        assert!(!sqlite_msg_contains(&from_sql, "SQL"));
+    }
+
+    #[test]
+    fn sqlite_msg_contains_matches_prepare_errors_under_both_feature_sets() {
+        // Under `rusqlite/modern_sqlite`, `prepare` returns `Error::SqlInputError`;
+        // without it, `prepare` returns `Error::SqliteFailure`. Both must match.
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY);")
+            .expect("create table");
+
+        let col_err = conn.prepare("SELECT stream_of FROM t").unwrap_err();
+        assert!(
+            sqlite_msg_contains(&col_err, "no such column"),
+            "expected 'no such column' match for {col_err:?}"
+        );
+        assert!(!sqlite_msg_contains(&col_err, "no such table"));
+
+        let tbl_err = conn.prepare("SELECT 1 FROM nonexistent_table").unwrap_err();
+        assert!(
+            sqlite_msg_contains(&tbl_err, "no such table"),
+            "expected 'no such table' match for {tbl_err:?}"
+        );
+        assert!(!sqlite_msg_contains(&tbl_err, "no such column"));
+
+        let syntax_err = conn.prepare("SELECT * FROM").unwrap_err();
+        assert!(!sqlite_msg_contains(&syntax_err, "no such column"));
+        assert!(!sqlite_msg_contains(&syntax_err, "no such table"));
+    }
 
     #[test]
     fn backfill_pace_sleep_respects_duty_cycle_and_bounds() {
