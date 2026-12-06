@@ -6,13 +6,13 @@
 //!   running turn (root chats + agent desks), stops every subagent (native and
 //!   external ACP harness) with descendants, drops queued spawns, SIGSTOPs
 //!   agent-started jobs/PTYs and holds reminders via [`tools::PauseAllJobs`],
-//!   and broadcasts [`PauseAllChanged`] engine-wide.
+//!   and broadcasts [`AgentEvent::PauseAllChanged`] engine-wide.
 //! - While paused: owner messages are persisted to the transcript immediately
 //!   and queued without starting a turn; automatic/peer inputs are held.
 //! - OFF: flips the gate off, replicates, SIGCONTs the exact stopped process
 //!   groups and re-arms held reminders via [`tools::PauseAllJobs`], starts
 //!   exactly one turn per chat with queued owner input, replays held wakes
-//!   (coalescing duplicates), and broadcasts [`PauseAllChanged`].
+//!   (coalescing duplicates), and broadcasts [`AgentEvent::PauseAllChanged`].
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -26,7 +26,7 @@ use tools::{JOBS_ACTOR, Jobs, PauseAllJobs};
 use super::{Agents, Held, LiveActor};
 use crate::continuation::InputOrigin;
 use crate::loop_::{RecordPausedUser, StartPausedTurn};
-use crate::{AgentEvent, ChannelOrigin, Delivery, PauseAllChanged, PauseAllGet, PauseAllSet};
+use crate::{AgentEvent, ChannelOrigin, Delivery, PauseAllGet, PauseAllSet};
 
 /// One owner message recorded while `pause_all` is active.
 pub(super) struct PauseAllOwnerInput {
@@ -104,12 +104,18 @@ impl Agents {
 
         if state.paused && !was_paused {
             self.pause_all_engage().await;
-            self.rt.publish(PauseAllChanged::from(state.clone())).await;
+            self.rt
+                .publish(AgentEvent::pause_all_changed(state.clone()))
+                .await;
         } else if !state.paused && was_paused {
             self.pause_all_release().await;
-            self.rt.publish(PauseAllChanged::from(state.clone())).await;
+            self.rt
+                .publish(AgentEvent::pause_all_changed(state.clone()))
+                .await;
         } else if metadata_changed {
-            self.rt.publish(PauseAllChanged::from(state.clone())).await;
+            self.rt
+                .publish(AgentEvent::pause_all_changed(state.clone()))
+                .await;
         }
 
         Ok(state)

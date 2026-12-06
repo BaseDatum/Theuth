@@ -2534,6 +2534,19 @@ use std::time::Duration;
         .0;
         assert_eq!(first_tree["type"], "PendingPrompts");
 
+        let mut sub_topics = methods
+            .subscribe(
+                "subscribe_topics",
+                [
+                    serde_json::json!(["agent.events"]),
+                    serde_json::json!(unrelated_tree_session),
+                    serde_json::json!(true),
+                ],
+                64,
+            )
+            .await
+            .unwrap();
+
         async fn next_pause_all(
             sub: &mut jsonrpsee::Subscription,
             label: &str,
@@ -2553,6 +2566,27 @@ use std::time::Duration;
             })
             .await
             .unwrap_or_else(|_| panic!("{label}: PauseAllChanged in time"))
+        }
+
+        async fn next_pause_all_topic(
+            sub: &mut jsonrpsee::Subscription,
+            label: &str,
+        ) -> serde_json::Value {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let frame = sub
+                        .next::<serde_json::Value>()
+                        .await
+                        .expect("topic stream open")
+                        .expect("json")
+                        .0;
+                    if frame["event"]["type"] == "PauseAllChanged" {
+                        return frame;
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{label}: topic PauseAllChanged in time"))
         }
 
         // 1. Initial `pause_all_get []` -> inactive.
@@ -2579,6 +2613,20 @@ use std::time::Duration;
             assert_eq!(ev_on["since_ms"], serde_json::json!(on.since_ms));
             assert_eq!(ev_on["set_by"], serde_json::json!(on.set_by));
         }
+        let topic_on = next_pause_all_topic(&mut sub_topics, "topics(on)").await;
+        assert_eq!(
+            topic_on,
+            serde_json::json!({
+                "topic": "agent.events",
+                "version": 1,
+                "event": {
+                    "type": "PauseAllChanged",
+                    "paused": true,
+                    "since_ms": on.since_ms,
+                    "set_by": on.set_by
+                }
+            })
+        );
 
         // 3. `pause_all_get []` reflects active state; `pause_all_set [true]` is idempotent.
         let got_on: runtime::PauseAll = methods
@@ -2601,11 +2649,40 @@ use std::time::Duration;
 
         for (label, sub) in [("single", &mut sub_single), ("tree", &mut sub_tree)] {
             let ev_off = next_pause_all(sub, label).await;
-            assert_eq!(ev_off["type"], "PauseAllChanged", "{label}: {ev_off}");
-            assert_eq!(ev_off["paused"], false, "{label}: {ev_off}");
-            assert!(ev_off["since_ms"].is_null());
-            assert!(ev_off["set_by"].is_null());
+            assert_eq!(
+                ev_off,
+                serde_json::json!({
+                    "type": "PauseAllChanged",
+                    "paused": false,
+                    "since_ms": null,
+                    "set_by": null
+                }),
+                "{label}: {ev_off}"
+            );
+            let obj = ev_off.as_object().expect("event object");
+            assert!(obj.contains_key("since_ms") && obj["since_ms"].is_null());
+            assert!(obj.contains_key("set_by") && obj["set_by"].is_null());
         }
+        let topic_off = next_pause_all_topic(&mut sub_topics, "topics(off)").await;
+        assert_eq!(
+            topic_off,
+            serde_json::json!({
+                "topic": "agent.events",
+                "version": 1,
+                "event": {
+                    "type": "PauseAllChanged",
+                    "paused": false,
+                    "since_ms": null,
+                    "set_by": null
+                }
+            })
+        );
+        let raw_topic_off = serde_json::to_string(&topic_off).unwrap();
+        assert!(
+            raw_topic_off.contains(r#""since_ms":null"#)
+                && raw_topic_off.contains(r#""set_by":null"#),
+            "explicit nulls must be present on wire: {raw_topic_off}"
+        );
 
         agents.kill();
         agents.wait_for_shutdown().await;

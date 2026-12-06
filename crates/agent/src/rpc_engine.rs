@@ -857,7 +857,7 @@ impl EngineApiServer for Server {
             .set(next.clone())
             .map_err(|e| failed(format!("pause_all persist: {e}")))?;
         self.rt
-            .publish(crate::PauseAllChanged::from(next.clone()))
+            .publish(crate::AgentEvent::pause_all_changed(next.clone()))
             .await;
         Ok(next)
     }

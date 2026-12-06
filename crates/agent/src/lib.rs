@@ -4392,6 +4392,17 @@ pub enum AgentEvent {
         /// Canonical model ids, in the order they were starred.
         models: Vec<String>,
     },
+    /// The owner's master kill switch changed, on this engine or another engine of the mesh.
+    /// Global, no session; sent to every connection whatever its session filter.
+    PauseAllChanged {
+        /// Every agent is paused.
+        paused: bool,
+        /// When it was paused (Unix ms); `None` while not paused.
+        #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+        since_ms: Option<u64>,
+        /// Name of the engine the switch was flipped on; `None` while not paused.
+        set_by: Option<String>,
+    },
     /// An external harness (ACP child, design doc 06 §8.2) reported the LLM
     /// model its session runs on — at connect, or when it switched
     /// mid-session. `TurnStarted.model` stays the harness name.
@@ -4798,6 +4809,7 @@ impl wire::WireEvent for AgentEvent {
     fn policy(json: &serde_json::Value) -> wire::EventPolicy {
         let mut policy = wire::EventPolicy::legacy_fields(json);
         match json.get("type").and_then(serde_json::Value::as_str) {
+            Some("PauseAllChanged") => policy.always_wanted = true,
             Some("SubagentSpawned" | "ObservedChildChanged") => policy.announces_child = true,
             Some("StreamForked") => {
                 policy.announces_child = true;
@@ -4877,7 +4889,20 @@ impl AgentEvent {
             Self::StreamForked { stream, .. } => Some(*stream),
             Self::DefaultModelChanged { .. }
             | Self::DefaultEffortChanged { .. }
-            | Self::FavoriteModelsChanged { .. } => None,
+            | Self::FavoriteModelsChanged { .. }
+            | Self::PauseAllChanged { .. } => None,
+        }
+    }
+
+    /// Build [`AgentEvent::PauseAllChanged`] from a [`runtime::PauseAll`] snapshot,
+    /// enforcing that `since_ms` and `set_by` are `None` while not paused.
+    #[must_use]
+    pub fn pause_all_changed(p: runtime::PauseAll) -> Self {
+        let p = p.normalized();
+        Self::PauseAllChanged {
+            paused: p.paused,
+            since_ms: p.since_ms,
+            set_by: p.set_by,
         }
     }
 }
@@ -5383,44 +5408,6 @@ impl Default for SubagentsConfig {
     }
 }
 
-/// Event: engine-wide master kill switch (`pause_all`) changed, here or via mesh replication.
-/// Delivered to every `subscribe_events` connection regardless of its session filter.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[schemars(transform = wire::serde_type_tag::<Self>)]
-#[serde(tag = "type")]
-pub struct PauseAllChanged {
-    /// Whether the master kill switch is active.
-    pub paused: bool,
-    /// Unix epoch milliseconds when `pause_all` was turned on; `None` while not paused.
-    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
-    pub since_ms: Option<u64>,
-    /// Display name of the engine where `pause_all` was flipped; `None` while not paused.
-    pub set_by: Option<String>,
-}
-
-impl From<runtime::PauseAll> for PauseAllChanged {
-    fn from(p: runtime::PauseAll) -> Self {
-        let p = p.normalized();
-        Self {
-            paused: p.paused,
-            since_ms: p.since_ms,
-            set_by: p.set_by,
-        }
-    }
-}
-
-impl wire::WireEvent for PauseAllChanged {
-    const TOPIC: &'static str = "agent.pause-all";
-
-    fn policy(json: &serde_json::Value) -> wire::EventPolicy {
-        wire::EventPolicy {
-            always_wanted: true,
-            ..wire::EventPolicy::legacy_fields(json)
-        }
-    }
-}
-
 /// `ask` → [`runtime::PauseAll`]: read the engine's current `pause_all` state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PauseAllGet;
@@ -5452,7 +5439,6 @@ pub async fn declare_wire(rt: &runtime::Runtime) -> anyhow::Result<()> {
         .await?;
     rt.register_wire_event::<workspaces::WorkspacesChanged>()
         .await?;
-    rt.register_wire_event::<PauseAllChanged>().await?;
     Ok(())
 }
 

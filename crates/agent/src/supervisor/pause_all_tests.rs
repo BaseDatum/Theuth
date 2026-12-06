@@ -522,3 +522,93 @@ fn pause_all_queues_owner_chat_message_and_runs_one_turn_on_resume() {
         );
     });
 }
+
+/// Wire contract check: `AgentEvent::PauseAllChanged` serializes onto `agent.events` v1
+/// with explicit `null`s for `since_ms` and `set_by` while not paused, `session() == None`,
+/// and `policy.always_wanted == true`.
+#[tokio::test]
+async fn pause_all_changed_serializes_exact_wire_frame_with_nulls() {
+    use wire::RuntimeWire as _;
+    let dir = tempfile::tempdir().unwrap();
+    let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+    crate::declare_wire(&rt).await.unwrap();
+    let mut feed = rt.wire_events();
+
+    let inactive_ev = AgentEvent::pause_all_changed(PauseAll::inactive());
+    assert_eq!(inactive_ev.session(), None);
+    rt.publish(inactive_ev).await;
+
+    let frame = tokio::time::timeout(Duration::from_secs(2), feed.recv())
+        .await
+        .expect("inactive frame in time")
+        .expect("wire feed open");
+    let desc = frame.descriptor.as_ref().expect("event descriptor");
+    assert_eq!(desc.topic, "agent.events");
+    assert_eq!(desc.version, 1);
+    assert!(frame.policy.always_wanted);
+    assert_eq!(frame.policy.session, None);
+
+    let envelope = serde_json::json!({
+        "topic": desc.topic,
+        "version": desc.version,
+        "event": frame.event,
+    });
+    assert_eq!(
+        envelope,
+        serde_json::json!({
+            "topic": "agent.events",
+            "version": 1,
+            "event": {
+                "type": "PauseAllChanged",
+                "paused": false,
+                "since_ms": null,
+                "set_by": null
+            }
+        })
+    );
+    let obj = envelope["event"].as_object().expect("event is object");
+    assert!(obj.contains_key("since_ms") && obj["since_ms"].is_null());
+    assert!(obj.contains_key("set_by") && obj["set_by"].is_null());
+
+    let raw_event = serde_json::to_string(&frame.event).unwrap();
+    assert!(
+        raw_event.contains(r#""type":"PauseAllChanged""#),
+        "{raw_event}"
+    );
+    assert!(raw_event.contains(r#""paused":false"#), "{raw_event}");
+    assert!(raw_event.contains(r#""since_ms":null"#), "{raw_event}");
+    assert!(raw_event.contains(r#""set_by":null"#), "{raw_event}");
+
+    let active_ev =
+        AgentEvent::pause_all_changed(PauseAll::active(1_700_000_000_000, "mac-studio"));
+    assert_eq!(active_ev.session(), None);
+    rt.publish(active_ev).await;
+
+    let frame_on = tokio::time::timeout(Duration::from_secs(2), feed.recv())
+        .await
+        .expect("active frame in time")
+        .expect("wire feed open");
+    let desc_on = frame_on
+        .descriptor
+        .as_ref()
+        .expect("active event descriptor");
+    let envelope_on = serde_json::json!({
+        "topic": desc_on.topic,
+        "version": desc_on.version,
+        "event": frame_on.event,
+    });
+    assert_eq!(
+        envelope_on,
+        serde_json::json!({
+            "topic": "agent.events",
+            "version": 1,
+            "event": {
+                "type": "PauseAllChanged",
+                "paused": true,
+                "since_ms": 1_700_000_000_000u64,
+                "set_by": "mac-studio"
+            }
+        })
+    );
+    rt.shutdown.cancel();
+}
