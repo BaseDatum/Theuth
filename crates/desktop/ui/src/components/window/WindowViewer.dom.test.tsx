@@ -566,6 +566,52 @@ describe('trackpad mode in the viewer', () => {
     expect(mouseMsgs(ws).slice(3)).toEqual(['mouse_down:left:1@270,250', 'mouse_up:left:1@270,250'])
   })
 
+  test('a tap clicks at the drawn cursor on a non-centre row: y fraction 0.2 -> 100, 0.85 -> 425 (never mirrored)', async () => {
+    stubCoarsePointer()
+    localStorage.setItem(MODE_KEY, 'trackpad')
+    const { ws, canvas, viewport } = await mountViewer()
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(rect500())
+    const { advance } = installClock()
+
+    // Slow vertical drag (5 px / 100 ms = 0.05 px/ms, gain 1) that parks the cursor `dy` px away from where it was.
+    const dragY = async (from: number, dy: number) => {
+      const f = (y: number): Finger => ({ id: 1, x: 300, y })
+      await act(async () => touch(viewport, 'touchstart', [f(from)], [f(from)]))
+      await advance(200)
+      const sign = dy < 0 ? -1 : 1
+      for (let i = 1; i <= Math.abs(dy) / 5; i++) {
+        await advance(100)
+        await act(async () => touch(viewport, 'touchmove', [f(from + sign * 5 * i)], [f(from + sign * 5 * i)]))
+      }
+      await act(async () => touch(viewport, 'touchend', [], [f(from + dy)]))
+      await advance(1000)
+    }
+    const tapAt = async (x: number, y: number) => {
+      const f: Finger = { id: 1, x, y }
+      await act(async () => touch(viewport, 'touchstart', [f], [f]))
+      await advance(50)
+      await act(async () => touch(viewport, 'touchend', [], [f]))
+      await advance(1000)
+    }
+    // Percent of the surface: jsdom has no layout, so the painted rect is unmeasured.
+    const cursorEl = container!.querySelector<HTMLElement>('[data-window-trackpad-cursor]')!
+
+    // Cursor 0.5 -> 0.2 (150 px up). The finger taps at the bottom of the window, far from the cursor.
+    await dragY(400, -150)
+    const moves = mouseMsgs(ws)
+    expect(moves[moves.length - 1]).toBe('move@250,100')
+    await tapAt(250, 480)
+    expect(mouseMsgs(ws).slice(moves.length)).toEqual(['mouse_down:left:1@250,100', 'mouse_up:left:1@250,100'])
+    expect(parseFloat(cursorEl.style.top)).toBeCloseTo(20, 6)
+
+    // Cursor 0.2 -> 0.85 (325 px down). The finger taps at the top.
+    await dragY(20, 325)
+    await tapAt(250, 5)
+    const all = mouseMsgs(ws)
+    expect(all.slice(-2)).toEqual(['mouse_down:left:1@250,425', 'mouse_up:left:1@250,425'])
+    expect(parseFloat(cursorEl.style.top)).toBeCloseTo(85, 6)
+  })
+
   test('two-finger move scrolls at the cursor', async () => {
     stubCoarsePointer()
     localStorage.setItem(MODE_KEY, 'trackpad')

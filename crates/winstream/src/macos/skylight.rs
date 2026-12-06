@@ -394,7 +394,7 @@ impl SkyLight {
 
         match event {
             WindowInputEvent::Move { x, y } => {
-                let local = window_local_to_appkit_point(*x, *y, bounds);
+                let local = window_location_point(*x, *y);
                 let global = window_local_to_global_point(*x, *y, bounds);
                 let ev = CGEvent::new_mouse_event(
                     source,
@@ -413,7 +413,7 @@ impl SkyLight {
                 click_count,
                 modifiers,
             } => {
-                let local = window_local_to_appkit_point(*x, *y, bounds);
+                let local = window_location_point(*x, *y);
                 let global = window_local_to_global_point(*x, *y, bounds);
                 if degraded_inplace {
                     occluded_by_self = Some(self.is_point_occluded_by_self(wid, global));
@@ -442,7 +442,7 @@ impl SkyLight {
                 click_count,
                 modifiers,
             } => {
-                let local = window_local_to_appkit_point(*x, *y, bounds);
+                let local = window_location_point(*x, *y);
                 let global = window_local_to_global_point(*x, *y, bounds);
                 let (ev_type, cg_btn) = mouse_up_types(*button);
                 let ev = CGEvent::new_mouse_event(source, ev_type, global, cg_btn)
@@ -459,7 +459,7 @@ impl SkyLight {
                 pixel_delta,
                 modifiers,
             } => {
-                let local = window_local_to_appkit_point(*x, *y, bounds);
+                let local = window_location_point(*x, *y);
                 let global = window_local_to_global_point(*x, *y, bounds);
                 // `MouseMoved` primer before `ScrollWheel` (§2.1).
                 if let Some(primer) = CGEvent::new_mouse_event(
@@ -955,11 +955,14 @@ pub fn dispatch_hid_with_poster(
     })
 }
 
-/// Convert window-local top-left DOM coordinates `(x, y)` into AppKit bottom-left
-/// window coordinates (`NSEvent.locationInWindow`) expected by `CGEventSetWindowLocation`.
+/// Window-local top-left DOM coordinates `(x, y)` as the point stamped with `CGEventSetWindowLocation`.
+///
+/// That SPI takes the Quartz window-local point (origin top-left, same as the DOM and as the global
+/// point minus the window origin), NOT AppKit's bottom-left `locationInWindow`: AppKit flips it
+/// itself. Flipping here too posts every click on the vertical mirror (`H - y`) of the intended row.
 #[must_use]
-pub(crate) fn window_local_to_appkit_point(x: f64, y: f64, bounds: WindowBounds) -> CGPoint {
-    CGPoint::new(x, bounds.height - y)
+pub(crate) fn window_location_point(x: f64, y: f64) -> CGPoint {
+    CGPoint::new(x, y)
 }
 
 /// Ensure the target app/window is frontmost before posting HID keyboard events, since
@@ -1465,25 +1468,21 @@ mod tests {
     }
 
     #[test]
-    fn window_location_converts_top_left_dom_y_to_appkit_bottom_left_y() {
-        // Regression test for hosts #3: CGEventSetWindowLocation uses AppKit bottom-left
-        // coordinates (y = bounds.height - dom_y), NOT Quartz/DOM top-left coordinates.
+    fn pid_window_location_is_the_click_point_not_its_vertical_mirror() {
+        // Trackpad cursor at y fraction 0.2 and 0.85 of a 600 pt window (and a mirror-symmetric 0.5):
+        // the window location stamped on a PID-routed event is the Quartz window-local point, i.e.
+        // the global click point minus the window origin. `H - y` lands the click on the mirror row.
         let bounds = WindowBounds {
             x: 1920.0,
             y: 1080.0,
             width: 800.0,
             height: 600.0,
         };
-        let top_left = window_local_to_appkit_point(10.0, 0.0, bounds);
-        assert_eq!(top_left.x, 10.0);
-        assert_eq!(top_left.y, 600.0);
-
-        let bottom_left = window_local_to_appkit_point(10.0, 600.0, bounds);
-        assert_eq!(bottom_left.x, 10.0);
-        assert_eq!(bottom_left.y, 0.0);
-
-        let interior = window_local_to_appkit_point(125.0, 42.0, bounds);
-        assert_eq!(interior.x, 125.0);
-        assert_eq!(interior.y, 558.0);
+        for (x, y) in [(125.0, 120.0), (125.0, 510.0), (125.0, 300.0)] {
+            let global = window_local_to_global_point(x, y, bounds);
+            let local = window_location_point(x, y);
+            assert_eq!(local.x, global.x - bounds.x, "x at y={y}");
+            assert_eq!(local.y, global.y - bounds.y, "y at y={y}");
+        }
     }
 }
