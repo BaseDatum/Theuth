@@ -7197,6 +7197,101 @@ pub(crate) mod tests {
         );
     }
 
+    /// Every steer path logs its resolved mode: in `SteerMode::Queue` (such as
+    /// Antigravity `agy` by default), arriving mid-turn peer input logs
+    /// `"steer: queued until turn end"` with `mode = "queue"` rather than
+    /// returning silently.
+    #[tokio::test]
+    async fn queue_mode_logs_steer_queued_until_turn_end() {
+        use std::fmt::Write as _;
+        use std::sync::{Mutex, OnceLock};
+        use tracing::field::{Field, Visit};
+        use tracing::span::{Attributes, Id, Record};
+        use tracing::{Event, Metadata, Subscriber};
+
+        #[derive(Default)]
+        struct FieldFmt(String);
+        impl Visit for FieldFmt {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                let _ = write!(self.0, "{}={value:?} ", field.name());
+            }
+            fn record_str(&mut self, field: &Field, value: &str) {
+                let _ = write!(self.0, "{}={value} ", field.name());
+            }
+        }
+
+        struct GlobalCapture;
+        static CAPTURED: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+        impl Subscriber for GlobalCapture {
+            fn enabled(&self, _: &Metadata<'_>) -> bool {
+                true
+            }
+            fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
+                Some(tracing::metadata::LevelFilter::INFO)
+            }
+            fn new_span(&self, _: &Attributes<'_>) -> Id {
+                Id::from_u64(1)
+            }
+            fn record(&self, _: &Id, _: &Record<'_>) {}
+            fn record_follows_from(&self, _: &Id, _: &Id) {}
+            fn event(&self, event: &Event<'_>) {
+                if let Some(buf) = CAPTURED.get() {
+                    let mut fmt = FieldFmt::default();
+                    event.record(&mut fmt);
+                    buf.lock().unwrap().push(fmt.0);
+                }
+            }
+            fn enter(&self, _: &Id) {}
+            fn exit(&self, _: &Id) {}
+        }
+
+        let buf = CAPTURED.get_or_init(|| Mutex::new(Vec::new()));
+        let _ = tracing::subscriber::set_global_default(GlobalCapture);
+        tracing::callsite::rebuild_interest_cache();
+
+        let entry: acp::Entry = serde_yaml::from_str(
+            "command: /opt/homebrew/bin/agy
+args: [acp]
+description: Antigravity CLI 1.5.20
+reports:
+  permission: true
+  turn_end: true
+  session_load: true
+",
+        )
+        .unwrap();
+        let steer = entry.steer_for(Some("agy"));
+        assert_eq!(steer.mode, acp::SteerMode::Queue);
+
+        let mut rig = Rig::tuned(
+            Duration::from_secs(3600),
+            move |c| {
+                c.name = "agy".into();
+                c.steer = steer;
+            },
+            true,
+        )
+        .await;
+        rig.input("build it").await;
+        let (first, _) = rig.fake.prompt().await;
+        rig.peer("check in").await;
+
+        let sid = format!("session={}", rig.session);
+        let captured = buf.lock().unwrap().clone();
+        assert!(
+            captured.iter().any(|line| line.contains(&sid)
+                && line.contains("harness=agy")
+                && line.contains("mode=queue")
+                && line.contains("steer: queued until turn end")),
+            "expected queue-mode steer log line for {sid}, got: {captured:#?}"
+        );
+
+        rig.fake.end_turn(&first);
+        assert_eq!(stop_reasons(&rig.until_finished().await), ["end_turn"]);
+        let (_, text) = rig.fake.prompt().await;
+        assert!(text.contains("check in"), "{text}");
+    }
+
     /// 06 §8.6: a steer prompt that draws no streaming within
     /// `nudge_after` is nudged once — `session/cancel`, then the same turn
     /// re-prompted with the nudge note — and after the cap one `Error`
