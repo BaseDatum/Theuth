@@ -1740,6 +1740,11 @@ impl Roster {
     /// Refuses any change to identity/non-runtime fields (`body`, `paused`,
     /// `reports_to`, `title`, `capabilities`, `proposed_by`, `isolated_memory`,
     /// `model`, `effort`) before writing anything to `config.yaml`.
+    ///
+    /// An empty or whitespace-only `body` means "charter not part of this save"
+    /// and skips the `body` comparison so runtime saves are not rejected when
+    /// `prompt.md` changed after the caller loaded the file. Any non-empty
+    /// `body` that differs from the current charter is still refused.
     async fn put_theuth(&mut self, mut f: AgentFile) -> Result<(), String> {
         let current = self.theuth_file();
         let norm = |s: &Option<String>| {
@@ -1748,7 +1753,8 @@ impl Roster {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
         };
-        if f.body.trim() != current.body.trim() {
+        let body = f.body.trim();
+        if !body.is_empty() && body != current.body.trim() {
             return Err(
                 "theuth is the built-in default agent: edit prompt.md to change its charter".into(),
             );
@@ -10226,6 +10232,89 @@ mod tests {
                 "refused puts must not modify config.yaml"
             );
             assert!(!actor.ask(GetAgent("theuth".into())).await.unwrap().paused);
+
+            actor.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    #[test]
+    fn theuth_put_agent_with_empty_body_after_prompt_change_persists_runtime() {
+        with_engine_lock(async {
+            use figment::providers::Format;
+            let data = tmp("theuth-put-empty-body");
+            std::fs::write(data.join("prompt.md"), "Initial root charter.\n").unwrap();
+            let r = roster(&data).await;
+            let actor = Roster::spawn(r);
+
+            let loaded = actor.ask(GetAgent("theuth".into())).await.unwrap();
+            assert_eq!(loaded.body, "Initial root charter.");
+            assert_eq!(loaded.streams, 1);
+
+            // Simulate theuth rewriting prompt.md after the UI tab loaded.
+            std::fs::write(data.join("prompt.md"), "Rewritten root charter.\n").unwrap();
+
+            // PutAgent with empty body skips the charter check and persists runtime edits.
+            let mut partial = loaded.clone();
+            partial.body = String::new();
+            partial.streams = 2;
+            actor.ask(PutAgent(partial)).await.unwrap();
+
+            let yaml = std::fs::read_to_string(data.join("config.yaml")).unwrap();
+            assert!(yaml.contains("theuth:"), "{yaml}");
+            assert!(yaml.contains("streams: 2"), "{yaml}");
+
+            let got = actor.ask(GetAgent("theuth".into())).await.unwrap();
+            assert_eq!(got.streams, 2);
+            assert_eq!(got.body, "Rewritten root charter.");
+
+            // Reads back from config.yaml on a fresh Roster reload.
+            let fig = figment::Figment::new()
+                .merge(figment::providers::Yaml::file(data.join("config.yaml")));
+            let cfg: RosterConfig = fig.extract_inner("roster").unwrap();
+            let store2 = store::Store::open(&data.join(DB)).await.unwrap();
+            let reloaded = Roster::load(
+                Runtime::new(fig, data.clone()),
+                cfg,
+                data.join(file::DIR),
+                store2,
+                Arc::new(Shared::default()),
+            )
+            .await;
+            let reloaded_theuth = reloaded.shared.file("theuth").unwrap();
+            assert_eq!(reloaded_theuth.streams, 2);
+            assert_eq!(reloaded_theuth.body, "Rewritten root charter.");
+
+            // Whitespace-only body is also treated as omitted.
+            let mut ws = loaded.clone();
+            ws.body = "  \n\t ".into();
+            ws.streams = 3;
+            actor.ask(PutAgent(ws)).await.unwrap();
+            assert_eq!(
+                actor.ask(GetAgent("theuth".into())).await.unwrap().streams,
+                3
+            );
+
+            // Sending the stale non-empty body is still refused with the charter message.
+            let yaml_before = std::fs::read_to_string(data.join("config.yaml")).unwrap();
+            let mut stale = loaded;
+            stale.streams = 4;
+            let err = actor.ask(PutAgent(stale)).await.unwrap_err().to_string();
+            assert!(
+                err.contains(
+                    "theuth is the built-in default agent: edit prompt.md to change its charter"
+                ),
+                "{err}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(data.join("config.yaml")).unwrap(),
+                yaml_before,
+                "refused stale-body put must not modify config.yaml"
+            );
+            assert_eq!(
+                actor.ask(GetAgent("theuth".into())).await.unwrap().streams,
+                3
+            );
 
             actor.kill();
             let _ = std::fs::remove_dir_all(&data);

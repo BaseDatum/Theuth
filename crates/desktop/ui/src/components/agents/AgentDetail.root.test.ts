@@ -112,7 +112,7 @@ test('the root Runtime tab edits tools, MCP, budget, context mode and streams, a
   expect(document.body.textContent).toContain('Tools, MCP servers, budget, context mode and streams are configured below')
 })
 
-test('Save sends the whole fetched file with only the edited accepted keys changed', async () => {
+test('Save sends the fetched file with an empty body and only the edited accepted keys changed', async () => {
   await mountRuntime()
   await click(item('MCP servers', 'None'))
   await click(item('Budget', 'Monthly cap'))
@@ -121,9 +121,10 @@ test('Save sends the whole fetched file with only the edited accepted keys chang
   await click(button('Save changes'))
   await vi.waitFor(() => expect(puts()).toHaveLength(1))
   const sent = puts()[0]!
-  expect(sent).toEqual({ ...rootFile, mcp: [], budget: { type: 'monthly', amount: 5, currency: 'USD' } })
-  for (const k of ['model', 'effort', 'body', 'paused', 'reports_to', 'title', 'capabilities', 'proposed_by', 'isolated_memory'])
+  expect(sent).toEqual({ ...rootFile, body: '', mcp: [], budget: { type: 'monthly', amount: 5, currency: 'USD' } })
+  for (const k of ['model', 'effort', 'paused', 'reports_to', 'title', 'capabilities', 'proposed_by', 'isolated_memory'])
     expect(JSON.stringify(sent[k]), k).toBe(JSON.stringify(rootFile[k]))
+  expect(sent.body).toBe('')
   expect(Object.keys(sent).sort()).toEqual(Object.keys(rootFile).sort())
 })
 
@@ -161,7 +162,7 @@ test('the root Budget card sets a cap through agent_put and never says the root 
   await type(document.getElementById('bc-amount') as HTMLInputElement, '7.5')
   await click(button('Set budget'))
   await vi.waitFor(() => expect(puts()).toHaveLength(1))
-  expect(puts()[0]).toEqual({ ...rootFile, budget: { type: 'monthly', amount: 7.5, currency: 'USD' } })
+  expect(puts()[0]).toEqual({ ...rootFile, body: '', budget: { type: 'monthly', amount: 7.5, currency: 'USD' } })
 })
 
 test('over its cap the root says wakes are held, never that it is paused, and the cap can be changed or removed', async () => {
@@ -177,5 +178,5 @@ test('over its cap the root says wakes are held, never that it is paused, and th
   await click(button('Change budget'))
   await click(button('Remove cap'))
   await vi.waitFor(() => expect(puts()).toHaveLength(1))
-  expect(puts()[0]).toEqual({ ...rootFile, budget: { type: 'none' } })
+  expect(puts()[0]).toEqual({ ...rootFile, body: '', budget: { type: 'none' } })
 })
