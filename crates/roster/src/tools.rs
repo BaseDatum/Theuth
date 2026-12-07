@@ -345,6 +345,36 @@ pub struct AgentPutArgs {
     pub paused: Option<bool>,
 }
 
+/// Resolved caller identity for [`AgentPutTool`].
+#[derive(Debug, PartialEq, Eq)]
+enum AgentPutCaller {
+    /// Session mapped by the roster to an agent desk/stream/subagent (`agent:<name>`).
+    Desk(String),
+    /// Session positively verified as an owner's own interactive root chat (`agent::IsOwnerChat`).
+    Owner,
+    /// Non-owner session (`schedule:<name>` or fail-closed `unknown:<session>`).
+    Refused(String),
+}
+
+/// Fail-closed caller resolution for `agent_put`, reusing the task tools'
+/// non-agent ladder (`tasks::tools::resolve_non_agent_caller`):
+/// 1. `agent:<name>` when the roster maps `session` to an agent;
+/// 2. `schedule:<name>` for a schedule run → refused;
+/// 3. `"user"` only on a positive `agent::IsOwnerChat` answer → owner;
+/// 4. anything else (including failed lookups) → `unknown:<session>` → refused.
+async fn resolve_agent_put_caller(shared: &Shared, session: runtime::SessionId) -> AgentPutCaller {
+    if let Some(desk) = shared.agent_of(session) {
+        return AgentPutCaller::Desk(desk);
+    }
+    let session_str = session.to_string();
+    let who = tasks::tools::resolve_non_agent_caller(None, &session_str).await;
+    if who == "user" {
+        AgentPutCaller::Owner
+    } else {
+        AgentPutCaller::Refused(who)
+    }
+}
+
 /// `agent_put`: write `agents/<name>.md` on the user's approval (create or
 /// replace). The owner's own chat may create or edit any agent; the root
 /// `theuth` desk may edit existing agents directly (new hires still go through
@@ -378,7 +408,15 @@ impl Tool for AgentPutTool {
         let Some(roster) = crate::actor() else {
             return Ok(ToolOutput::err("roster is not running"));
         };
-        let caller = self.0.agent_of(cx.session);
+        let caller = match resolve_agent_put_caller(&self.0, cx.session).await {
+            AgentPutCaller::Desk(desk) => Some(desk),
+            AgentPutCaller::Owner => None,
+            AgentPutCaller::Refused(who) => {
+                return Ok(ToolOutput::err(format!(
+                    "agent_put needs the owner's own chat; this session is not one ({who}) — desks use agent_propose"
+                )));
+            }
+        };
         if let Some(desk) = caller.as_deref()
             && desk != AgentName::DEFAULT
         {
