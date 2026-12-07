@@ -355,8 +355,9 @@ pub use models::LimitSource;
 pub use supervisor::{
     ActivityOf, AgentLimitGate, Agents, Broadcast, DeliverParkedChildResult, Identity,
     IdentitySource, InboxPersona, InstallIdentitySource, InstallLimitGate, LimitDecision,
-    ListActivity, LiveChildInfo, ReparentChild, SessionLineage, SuspendForBackground,
-    ThawFromBackground, suspend_engine, suspended, thaw_engine,
+    ListActivity, LiveChildInfo, OwnerStopSubagent, ReparentChild, SessionLineage, StopChild,
+    StopChildReceipt, StopChildStatus, SuspendForBackground, ThawFromBackground, suspend_engine,
+    suspended, thaw_engine,
 };
 #[cfg(not(target_os = "ios"))]
 pub use supervisor::{RegisterNode, UnregisterNode};

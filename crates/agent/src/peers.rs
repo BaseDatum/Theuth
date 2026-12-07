@@ -1022,7 +1022,8 @@ impl Tool for StopSubagentTool {
     }
 
     fn description(&self) -> String {
-        "Stop one of your direct subagents (and any descendants or queued spawns). \
+        "Stop one of your direct subagents (or any descendant in the tree when called from \
+         the root `theuth` desk or an owner chat), along with any descendants or queued spawns. \
          Cancels in-flight turns and discards queued follow-up inputs so nothing restarts. \
          By default (`kill_jobs=true`), also kills background shell jobs/PTYs and cancels \
          pending reminders across the stopped subtree. Set `force=true` to immediately \

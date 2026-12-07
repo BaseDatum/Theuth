@@ -5,9 +5,9 @@ use agent::rpc_support::RpcServerExt;
 use agent::rpc_support::{cost_service, owner_root};
 use agent::{
     AgentInfo, Agents, CloseResult, DeleteSession, LeaveSession, ListAgents, ListProjectStyles,
-    ListSessions, LoadSession, Loaded, PinSession, ProjectStyle, ResumePrivate, SessionCost,
-    SessionCostQuery, SessionOpen, SessionSummary, SetProjectStyle, SetSessionProject, SpendReport,
-    SpendReportQuery, UserRenameSession,
+    ListSessions, LoadSession, Loaded, OwnerStopSubagent, PinSession, ProjectStyle, ResumePrivate,
+    SessionCost, SessionCostQuery, SessionOpen, SessionSummary, SetProjectStyle, SetSessionProject,
+    SpendReport, SpendReportQuery, StopChildReceipt, UserRenameSession,
 };
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
@@ -83,6 +83,16 @@ pub trait AgentSessionsApi {
     /// follows on the stream. Refused while any of them is mid-turn.
     #[method(name = "delete_session", with_extensions)]
     async fn delete_session(&self, session: SessionId) -> RpcResult<()>;
+    /// Stop any session (and its descendants / queued spawns) as the owner: cancels
+    /// in-flight turns, drains queued follow-ups, unloads idle actors, and by default
+    /// (`kill_jobs: true`) kills background jobs/PTYs and cancels pending reminders.
+    #[method(name = "subagent_stop", with_extensions)]
+    async fn subagent_stop(
+        &self,
+        session: SessionId,
+        force: Option<bool>,
+        kill_jobs: Option<bool>,
+    ) -> RpcResult<StopChildReceipt>;
     /// Rebind a private root to this connection within the reconnect window
     /// (51 §4.3): same `view`, the current `lease_secret`; rotates the secret.
     #[method(name = "resume_private", with_extensions)]
@@ -238,6 +248,31 @@ impl AgentSessionsApiServer for Server {
             return Ok(r);
         }
         ask::<Agents, _>(agent::AGENT_ACTOR, DeleteSession { session }).await
+    }
+
+    async fn subagent_stop(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+        force: Option<bool>,
+        kill_jobs: Option<bool>,
+    ) -> RpcResult<StopChildReceipt> {
+        rpc_core::owner(ext)?;
+        self.authorize_fwd(ext, session).await?;
+        if let Some(r) =
+            forward::route(ext, session, "subagent_stop", (session, force, kill_jobs)).await?
+        {
+            return Ok(r);
+        }
+        ask::<Agents, _>(
+            agent::AGENT_ACTOR,
+            OwnerStopSubagent {
+                session,
+                force: force.unwrap_or(false),
+                kill_jobs: kill_jobs.unwrap_or(true),
+            },
+        )
+        .await
     }
 
     async fn resume_private(
