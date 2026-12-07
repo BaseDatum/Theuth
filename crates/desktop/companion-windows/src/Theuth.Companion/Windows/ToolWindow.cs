@@ -27,6 +27,21 @@ internal abstract partial class ToolWindow : Window
     private int minWidth = 1;
     private int minHeight = 1;
     private bool minimumLogged;
+    private bool noNonClient;
+
+    /// <summary>01a24f60-3bfd: a window shaped by <c>SetWindowRgn</c> that floats on nothing (the rail): no non-client frame (its style bits are cleared and
+    /// <c>WM_NCCALCSIZE</c> keeps the client area equal to the window, so XAML content and the region share one origin), and the DWM border colour and
+    /// corner preference from <paramref name="chrome"/>. Call from the derived constructor, before the first show.</summary>
+    protected void UseChrome(WindowChrome chrome)
+    {
+        if (chrome.NonClientInset == 0)
+        {
+            noNonClient = true;
+            Win32.ClearStyleBits(Hwnd, WindowChrome.FrameStyleMask);
+        }
+        Shape.ApplyChrome(Hwnd, chrome, Title);
+        Win32.FrameChanged(Hwnd);
+    }
 
     protected ToolWindow(string title, WINDOW_EX_STYLE extra, bool excludeFromCapture)
     {
@@ -155,6 +170,7 @@ internal abstract partial class ToolWindow : Window
             }
             return r;
         }
+        if (msg == 0x0083 /* WM_NCCALCSIZE */ && noNonClient) return default; // client == window: no frame area, wParam TRUE or FALSE
         if (msg == PInvoke.WM_ACTIVATE)
         {
             var r = PInvoke.DefSubclassProc(h, msg, w, l);
