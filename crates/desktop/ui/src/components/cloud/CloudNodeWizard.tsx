@@ -537,7 +537,7 @@ export function CloudNodeWizard({ entry, onDone, onClose, initial }: { entry: Wi
     return (
       <div
         data-cloud-wizard={entry}
-        className="flex min-h-full w-full min-w-0 max-w-full flex-col bg-background text-foreground md:items-center md:px-6 md:pt-10 md:pb-10"
+        className="flex min-h-full w-full min-w-0 max-w-full flex-col bg-background text-foreground md:items-center md:px-6 md:pt-[max(1rem,calc(2.5rem-var(--safe-top)))] md:pb-[max(1rem,calc(2.5rem-var(--safe-bottom)))]"
       >
         <div className="flex w-full min-w-0 max-w-full flex-1 flex-col px-4 pt-2 pb-4 md:my-auto md:max-w-[500px] md:flex-none md:rounded-2xl md:border md:border-border-subtle md:bg-elevated md:px-7 md:pt-5 md:pb-7 md:shadow-lg">
           <header className="flex h-9 shrink-0 items-center justify-between">
