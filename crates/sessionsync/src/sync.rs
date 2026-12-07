@@ -204,11 +204,23 @@ pub struct Node {
     /// Sender side: per-`(remote, origin)` durable chunked-snapshot resume
     /// cursor reported by `remote` via `Msg::Hello` or `Msg::SnapshotAck`.
     peer_snapshot_resumes: Mutex<HashMap<(PeerId, PeerId), SnapshotCursor>>,
+    /// Sender side: per-`remote` active or resumable chunked-snapshot log pin
+    /// for our own origin (`self.me`), holding back `prune` from deleting
+    /// `session_log` below `start_seq` while the snapshot progresses or waits
+    /// for a reconnect within [`crate::prune::SNAPSHOT_PIN_TTL`].
+    snapshot_pins: Mutex<HashMap<PeerId, SnapshotPin>>,
     /// Sender side: per-`(remote, origin)` circuit breaker backing off
     /// exponentially when snapshot attempts fail, time out, or go unacked.
     snapshot_backoff: Mutex<HashMap<(PeerId, PeerId), SnapshotBackoff>>,
     /// `(min, max)` bounds for [`Self::snapshot_backoff`].
     snapshot_backoff_bounds: Mutex<(Duration, Duration)>,
+    /// Tests: synthetic forward offset applied to `Instant::now()` when
+    /// evaluating chunked-snapshot pin TTLs.
+    #[cfg(test)]
+    snapshot_pin_clock_offset: Mutex<Duration>,
+    /// Tests: override [`crate::prune::SNAPSHOT_PIN_MAX_ROWS`] when `Some`.
+    #[cfg(test)]
+    snapshot_pin_max_rows: Mutex<Option<i64>>,
     /// Tests: origins whose shipping fails on purpose.
     #[cfg(test)]
     fail_ship: Mutex<HashSet<PeerId>>,
@@ -242,6 +254,14 @@ pub struct Node {
     /// Tests: optional hook invoked after each `Msg::SnapshotAck` on sender.
     #[cfg(test)]
     on_snapshot_chunk_ack: Mutex<Option<Arc<dyn Fn(u64, &SnapshotCursor, bool) + Send + Sync>>>,
+}
+
+/// Sender-side prune-floor pin for an in-progress or resumable chunked
+/// snapshot of our own origin (`Node::me`).
+#[derive(Clone, Copy, Debug)]
+struct SnapshotPin {
+    start_seq: u64,
+    last_progress: Instant,
 }
 
 /// Sender-side circuit breaker state for `(remote, origin)` snapshot attempts.
@@ -316,8 +336,13 @@ impl Node {
             db_path: Mutex::new(db_path),
             peer_confirmed: Mutex::default(),
             peer_snapshot_resumes: Mutex::default(),
+            snapshot_pins: Mutex::default(),
             snapshot_backoff: Mutex::default(),
             snapshot_backoff_bounds: Mutex::new((SNAPSHOT_BACKOFF_MIN, SNAPSHOT_BACKOFF_MAX)),
+            #[cfg(test)]
+            snapshot_pin_clock_offset: Mutex::new(Duration::ZERO),
+            #[cfg(test)]
+            snapshot_pin_max_rows: Mutex::default(),
             #[cfg(test)]
             fail_ship: Mutex::default(),
             #[cfg(test)]
@@ -442,6 +467,107 @@ impl Node {
             .remove(&(remote.clone(), origin.clone()));
     }
 
+    fn pin_now(&self) -> Instant {
+        #[cfg(test)]
+        {
+            Instant::now() + *self.snapshot_pin_clock_offset.lock()
+        }
+        #[cfg(not(test))]
+        {
+            Instant::now()
+        }
+    }
+
+    /// Pin `session_log` pruning at or below `start_seq` for an active or
+    /// resumable chunked snapshot of `self.me` to `remote`, refreshing its
+    /// progress timestamp.
+    pub(crate) fn pin_snapshot(&self, remote: &PeerId, start_seq: u64) {
+        let now = self.pin_now();
+        self.snapshot_pins.lock().insert(
+            remote.clone(),
+            SnapshotPin {
+                start_seq,
+                last_progress: now,
+            },
+        );
+    }
+
+    /// Clear `remote`'s chunked-snapshot prune pin once its snapshot (and
+    /// post-snapshot log replay) is finished.
+    pub(crate) fn clear_snapshot_pin(&self, remote: &PeerId) {
+        self.snapshot_pins.lock().remove(remote);
+    }
+
+    /// Minimum `start_seq` pinned by active or resumable chunked snapshots of
+    /// `self.me`, dropping any pin idle for at least `ttl` or whose gap from
+    /// `head` exceeds `max_pin_rows`.
+    pub(crate) fn snapshot_pin_floor(
+        &self,
+        head: i64,
+        ttl: Duration,
+        max_pin_rows: i64,
+    ) -> Option<i64> {
+        #[cfg(test)]
+        let max_pin_rows = self.snapshot_pin_max_rows.lock().unwrap_or(max_pin_rows);
+        let now = self.pin_now();
+        let mut expired: Vec<(PeerId, u64, Duration)> = Vec::new();
+        let mut exceeded: Vec<(PeerId, u64, i64)> = Vec::new();
+        let floor = {
+            let mut pins = self.snapshot_pins.lock();
+            pins.retain(|remote, pin| {
+                let idle = now.saturating_duration_since(pin.last_progress);
+                if idle >= ttl {
+                    expired.push((remote.clone(), pin.start_seq, idle));
+                    return false;
+                }
+                let start_seq = i64::try_from(pin.start_seq).unwrap_or(i64::MAX);
+                let gap = head.saturating_sub(start_seq);
+                if gap > max_pin_rows {
+                    exceeded.push((remote.clone(), pin.start_seq, gap));
+                    return false;
+                }
+                true
+            });
+            pins.values()
+                .map(|p| i64::try_from(p.start_seq).unwrap_or(i64::MAX))
+                .min()
+        };
+        for (remote, start_seq, idle) in expired {
+            tracing::info!(
+                "sessions: expired chunked snapshot log pin for {remote} at start_seq {start_seq} \
+                 after {} s without progress (ttl {} s)",
+                idle.as_secs(),
+                ttl.as_secs(),
+            );
+        }
+        for (remote, start_seq, gap) in exceeded {
+            tracing::warn!(
+                "sessions: dropping chunked snapshot log pin for {remote} at start_seq {start_seq}: \
+                 log gap {gap} rows exceeds safety ceiling {max_pin_rows} rows (head {head}); \
+                 snapshot will restart from zero if not yet finished",
+            );
+        }
+        floor
+    }
+
+    /// Tests: advance the synthetic clock used to check chunked-snapshot pin TTLs.
+    #[cfg(test)]
+    pub(crate) fn advance_snapshot_pin_clock(&self, by: Duration) {
+        *self.snapshot_pin_clock_offset.lock() += by;
+    }
+
+    /// Tests: override [`crate::prune::SNAPSHOT_PIN_MAX_ROWS`].
+    #[cfg(test)]
+    pub(crate) fn set_snapshot_pin_max_rows(&self, max_rows: i64) {
+        *self.snapshot_pin_max_rows.lock() = Some(max_rows);
+    }
+
+    /// Tests: inspect `remote`'s currently pinned `start_seq`, if any.
+    #[cfg(test)]
+    pub(crate) fn snapshot_pin(&self, remote: &PeerId) -> Option<u64> {
+        self.snapshot_pins.lock().get(remote).map(|p| p.start_seq)
+    }
+
     /// Cached on-disk `sessions.sqlite` path for dedicated read-snapshot
     /// connections (resolved once if not already seeded from `Runtime::data_dir`).
     async fn snapshot_db_path(&self) -> anyhow::Result<std::path::PathBuf> {
@@ -463,6 +589,12 @@ impl Node {
             confirmed.retain(|(r, _), _| r != remote);
             for (origin, seq) in theirs {
                 confirmed.insert((remote.clone(), origin.clone()), *seq);
+                if *origin == self.me {
+                    let mut pins = self.snapshot_pins.lock();
+                    if pins.get(remote).is_some_and(|p| *seq > p.start_seq) {
+                        pins.remove(remote);
+                    }
+                }
             }
             let mut map = self.snapshot_backoff.lock();
             for (origin, seq) in theirs {
@@ -507,6 +639,12 @@ impl Node {
         let mut map = self.snapshot_backoff.lock();
         if map.get(&key).is_some_and(|e| seq >= e.target_seq) {
             map.remove(&key);
+        }
+        if *origin == self.me {
+            let mut pins = self.snapshot_pins.lock();
+            if pins.get(remote).is_some_and(|p| seq > p.start_seq) {
+                pins.remove(remote);
+            }
         }
         advanced
     }
@@ -2054,6 +2192,15 @@ async fn send_snapshot_chunked(
     };
 
     let db_path = node.snapshot_db_path().await?;
+    let own_origin = *origin == node.me;
+    // Pin `session_log` pruning at `start_seq` before opening chunk 1's read
+    // transaction so a concurrent prune cannot delete `S0` mid-copy or while a
+    // resumed transfer is picking up after reconnect.
+    if own_origin {
+        let initial_pin = cursor.as_ref().map_or(expected_seq, |c| c.start_seq);
+        node.pin_snapshot(remote, initial_pin);
+    }
+
     let mut chunks_sent = 0u64;
     let mut chunks_acked = 0u64;
     let mut total_left_out = 0u64;
@@ -2070,6 +2217,9 @@ async fn send_snapshot_chunked(
         {
             Ok(c) => c,
             Err(e) => {
+                if own_origin && cursor.is_none() && chunks_sent == 0 {
+                    node.clear_snapshot_pin(remote);
+                }
                 if e.downcast_ref::<snapshot::ReadTxExpired>().is_some() {
                     attempt.set_reason("read-tx lifetime cap exceeded");
                     return Err(Broken(e.to_string()).into());
@@ -2080,6 +2230,9 @@ async fn send_snapshot_chunked(
         };
         total_left_out += chunk.left_out;
         let next_cursor = chunk.next_cursor;
+        if own_origin {
+            node.pin_snapshot(remote, next_cursor.start_seq);
+        }
         let done = chunk.done;
         let msg = Msg::SnapshotChunk {
             origin: origin.clone(),
@@ -2088,6 +2241,9 @@ async fn send_snapshot_chunked(
             done,
         };
         if let Err(e) = out.send(msg).await {
+            if own_origin && cursor.is_none() && chunks_sent == 0 {
+                node.clear_snapshot_pin(remote);
+            }
             if e.downcast_ref::<Broken>().is_some() {
                 attempt.set_reason("stream broken during chunked transfer");
             }
@@ -2104,6 +2260,9 @@ async fn send_snapshot_chunked(
             return Err(e);
         }
         chunks_acked += 1;
+        if own_origin {
+            node.pin_snapshot(remote, next_cursor.start_seq);
+        }
         if chunks_acked == 1 {
             // Real durable progress confirmed: disarm failure backoff so any
             // later transient drop resumes immediately from the last acked chunk.
@@ -2135,10 +2294,18 @@ async fn send_snapshot_chunked(
             }
             // Immediately replay log rows committed after `start_seq` (`S0`)
             // while the chunked snapshot was running so concurrent writes are
-            // never lost.
+            // never lost, holding the prune pin until `ship_log` finishes.
             let head = u64::try_from(node.store.log_head()).unwrap_or(0);
-            if *origin == node.me && seq < head && !ship_log(node, remote, out, seq).await? {
-                return Ok(false);
+            if own_origin {
+                let shipped = if seq < head {
+                    ship_log(node, remote, out, seq).await?
+                } else {
+                    true
+                };
+                node.clear_snapshot_pin(remote);
+                if !shipped {
+                    return Ok(false);
+                }
             }
             return Ok(true);
         }
@@ -5378,5 +5545,408 @@ mod tests {
             .map(|(_, _, t)| t)
             .collect();
         assert_eq!(fenced_texts, vec!["authoritative-on-b".to_owned()]);
+    }
+
+    /// Prune-pin test 1: writing past `max_log_rows` and running a prune tick
+    /// mid-copy does not prune `S0` while a chunked catch-up is active; the
+    /// catch-up converges (`behind_out == 0`, all rows equal) without
+    /// restarting from zero.
+    #[tokio::test]
+    async fn chunked_catchup_pins_log_past_prune_cap_and_converges() {
+        let switch = Arc::new(Switch::default());
+        let a = node("A", &switch).await;
+        let b = node("B", &switch).await;
+        link(&switch, &a, &b, true);
+
+        let id = SessionId::new();
+        a.store
+            .create_session(id, "m", None, None, None)
+            .await
+            .unwrap();
+        a.store.append(id, &user("seed")).await.unwrap();
+        let seed_seq = a.store.log_head();
+        until("B catches seed", || async {
+            acked(&b.store, "A", "").await == Some(seed_seq)
+        })
+        .await;
+
+        link(&switch, &a, &b, false);
+        until("stream down", || async {
+            !sync_of(&a, "B").up && !sync_of(&b, "A").up
+        })
+        .await;
+        for n in 0..24 {
+            a.store
+                .append(id, &user(&format!("pre-{n:02}")))
+                .await
+                .unwrap();
+        }
+        let s0 = a.store.log_head();
+        a.store.prune_log_below(s0).await.unwrap();
+
+        a.shipper.node().set_snapshot_chunk_max_rows(2);
+        a.shipper
+            .node()
+            .set_snapshot_per_row_delay(Duration::from_millis(30));
+
+        let trigger = Arc::new(tokio::sync::Notify::new());
+        let trigger_cb = trigger.clone();
+        let done_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_seen_cb = done_seen.clone();
+        let triggered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        *a.shipper.node().on_snapshot_chunk_ack.lock() =
+            Some(Arc::new(move |acked_n, _cur, done| {
+                if done {
+                    done_seen_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+                } else if acked_n == 2 && !triggered.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    trigger_cb.notify_one();
+                }
+            }));
+
+        let store_a = a.store.clone();
+        let me_a = a.me();
+        let node_a = a.shipper.node().clone();
+        let done_seen_writer = done_seen.clone();
+        let new_sid = SessionId::new();
+        let writer = tokio::spawn(async move {
+            trigger.notified().await;
+            for n in 0..10 {
+                store_a
+                    .append(id, &user(&format!("during-{n:02}")))
+                    .await
+                    .unwrap();
+            }
+            store_a
+                .create_session(new_sid, "m", None, None, None)
+                .await
+                .unwrap();
+            store_a
+                .append(new_sid, &asst("during-new-session"))
+                .await
+                .unwrap();
+            let final_head = store_a.log_head();
+            // More than `cap = 4` rows were written since `s0`; prune mid-copy.
+            let pruned = crate::prune::tick_with_cap(&store_a, &me_a, 7, 4, Some(node_a.as_ref()))
+                .await
+                .unwrap();
+            let was_done_after_prune = done_seen_writer.load(std::sync::atomic::Ordering::SeqCst);
+            (was_done_after_prune, final_head, pruned)
+        });
+
+        link(&switch, &a, &b, true);
+        let (was_done_after_prune, final_head, _pruned) = writer.await.unwrap();
+        assert!(
+            !was_done_after_prune,
+            "writes and prune tick must execute while chunked snapshot is still in progress"
+        );
+        assert!(final_head >= s0 + 12);
+
+        // Once the final chunk is acked, nudge shipper on each poll: if `S0`
+        // had been pruned, post-snapshot `ship_log(S0)` returns false and
+        // `ship_now` triggers an immediate fresh snapshot restart instead of
+        // waiting for `HARNESS_RETRY`.
+        until("B converges including writes past prune cap", || async {
+            if done_seen.load(std::sync::atomic::Ordering::SeqCst) {
+                a.shipper.ship_now();
+            }
+            acked(&b.store, "A", "").await == Some(final_head)
+                && acked(&a.store, "A", "B").await == Some(final_head)
+        })
+        .await;
+
+        assert_eq!(
+            a.shipper
+                .node()
+                .snapshot_builds
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "chunked catch-up must converge without restarting from zero"
+        );
+        assert_eq!(sync_of(&a, "B").behind_out, Some(0));
+        assert_eq!(texts(&b.store, id).await, texts(&a.store, id).await);
+        assert_eq!(texts(&b.store, id).await.len(), 35);
+        assert_eq!(
+            texts(&b.store, new_sid).await,
+            texts(&a.store, new_sid).await
+        );
+        assert_eq!(texts(&b.store, new_sid).await.len(), 1);
+        assert_eq!(
+            a.shipper.node().snapshot_pin(&b.me()),
+            None,
+            "snapshot pin must be cleared once chunked catch-up completes"
+        );
+    }
+
+    /// Prune-pin test 2: breaking the stream mid-copy, writing past the prune
+    /// cap, pruning, and reconnecting within the TTL still resumes from the
+    /// acked cursor rather than restarting from zero.
+    #[tokio::test]
+    async fn chunked_catchup_resumes_after_stream_break_and_prune_within_ttl() {
+        let switch = Arc::new(Switch::default());
+        let a = node("A", &switch).await;
+        let b = node("B", &switch).await;
+        link(&switch, &a, &b, true);
+
+        let id = SessionId::new();
+        a.store
+            .create_session(id, "m", None, None, None)
+            .await
+            .unwrap();
+        a.store.append(id, &user("seed")).await.unwrap();
+        let seed_seq = a.store.log_head();
+        until("B catches seed", || async {
+            acked(&b.store, "A", "").await == Some(seed_seq)
+        })
+        .await;
+
+        link(&switch, &a, &b, false);
+        until("stream down", || async {
+            !sync_of(&a, "B").up && !sync_of(&b, "A").up
+        })
+        .await;
+        for n in 0..24 {
+            a.store
+                .append(id, &user(&format!("pre-{n:02}")))
+                .await
+                .unwrap();
+        }
+        let s0 = a.store.log_head();
+        a.store.prune_log_below(s0).await.unwrap();
+
+        a.shipper.node().set_snapshot_chunk_max_rows(2);
+        a.shipper
+            .node()
+            .set_snapshot_per_row_delay(Duration::from_millis(20));
+
+        let severed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let severed_cb = severed.clone();
+        let switch_cb = switch.clone();
+        let a_ev = a.transport.events.clone();
+        let b_ev = b.transport.events.clone();
+        let pa = a.me();
+        let pb = b.me();
+        *a.shipper.node().on_snapshot_chunk_ack.lock() =
+            Some(Arc::new(move |acked_n, _cur, done| {
+                if !done
+                    && acked_n == 3
+                    && !severed_cb.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    switch_cb
+                        .links
+                        .lock()
+                        .retain(|(x, y)| !((*x == pa && *y == pb) || (*x == pb && *y == pa)));
+                    let _ = a_ev.send(PeerEvent::Disconnected(pb.clone()));
+                    let _ = b_ev.send(PeerEvent::Disconnected(pa.clone()));
+                }
+            }));
+
+        link(&switch, &a, &b, true);
+        until("stream severed after 3 acked chunks", || async {
+            severed.load(std::sync::atomic::Ordering::SeqCst)
+                && !sync_of(&a, "B").up
+                && !sync_of(&b, "A").up
+        })
+        .await;
+        *a.shipper.node().on_snapshot_chunk_ack.lock() = None;
+
+        let saved = crate::snapshot::load_resumes(&b.store, None).await.unwrap();
+        let (_, saved_cursor) = saved
+            .iter()
+            .find(|(o, _)| o.0 == "A")
+            .expect("B must have durably persisted a resume cursor for A")
+            .clone();
+        assert_eq!(saved_cursor.start_seq, u64::try_from(s0).unwrap());
+        assert!(
+            saved_cursor.table_idx >= 1 && saved_cursor.last_rowid > 0,
+            "expected resume cursor mid-messages table, got {saved_cursor:?}"
+        );
+        assert_eq!(
+            a.shipper.node().snapshot_pin(&b.me()),
+            Some(u64::try_from(s0).unwrap())
+        );
+        let chunks_before_resume = a
+            .shipper
+            .node()
+            .snapshot_chunks_sent
+            .load(std::sync::atomic::Ordering::Relaxed);
+
+        // Write past the prune cap while disconnected, then prune within TTL.
+        for n in 0..12 {
+            a.store
+                .append(id, &user(&format!("offline-{n:02}")))
+                .await
+                .unwrap();
+        }
+        let final_head = a.store.log_head();
+        assert!(final_head >= s0 + 12);
+        crate::prune::tick_with_cap(&a.store, &a.me(), 7, 4, Some(a.shipper.node().as_ref()))
+            .await
+            .unwrap();
+        assert!(
+            can_replay_from(a.shipper.node(), u64::try_from(s0).unwrap())
+                .await
+                .unwrap(),
+            "pin must keep S0 replayable across prune within TTL"
+        );
+
+        // Reconnect within TTL: must resume from `saved_cursor`, not restart from zero.
+        link(&switch, &a, &b, true);
+        until("B converges after resuming across prune", || async {
+            acked(&b.store, "A", "").await == Some(final_head)
+                && acked(&a.store, "A", "B").await == Some(final_head)
+        })
+        .await;
+
+        let resumed_cursors = a.shipper.node().snapshot_resumed_from.lock().clone();
+        assert_eq!(
+            resumed_cursors.first(),
+            Some(&saved_cursor),
+            "first resumed cursor must match B's last durably acked chunk"
+        );
+        let total_chunks = a
+            .shipper
+            .node()
+            .snapshot_chunks_sent
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let resumed_chunks = total_chunks - chunks_before_resume;
+        assert!(
+            resumed_chunks < 13,
+            "resumed transfer sent {resumed_chunks} chunks (before={chunks_before_resume}, total={total_chunks}); expected strict progress without restarting from zero"
+        );
+        assert_eq!(sync_of(&a, "B").behind_out, Some(0));
+        assert_eq!(texts(&b.store, id).await, texts(&a.store, id).await);
+        assert_eq!(texts(&b.store, id).await.len(), 37);
+        assert!(
+            crate::snapshot::load_resumes(&b.store, None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(a.shipper.node().snapshot_pin(&b.me()), None);
+    }
+
+    /// Prune-pin test 3: once the pin TTL elapses without progress, prune
+    /// drops the expired pin and advances past `start_seq`.
+    #[tokio::test]
+    async fn expired_snapshot_pin_does_not_hold_back_prune() {
+        let switch = Arc::new(Switch::default());
+        let a = node("A", &switch).await;
+        let b = node("B", &switch).await;
+        link(&switch, &a, &b, true);
+
+        let id = SessionId::new();
+        a.store
+            .create_session(id, "m", None, None, None)
+            .await
+            .unwrap();
+        a.store.append(id, &user("seed")).await.unwrap();
+        let seed_seq = a.store.log_head();
+        until("B catches seed", || async {
+            acked(&b.store, "A", "").await == Some(seed_seq)
+        })
+        .await;
+
+        link(&switch, &a, &b, false);
+        until("stream down", || async {
+            !sync_of(&a, "B").up && !sync_of(&b, "A").up
+        })
+        .await;
+        for n in 0..24 {
+            a.store
+                .append(id, &user(&format!("pre-{n:02}")))
+                .await
+                .unwrap();
+        }
+        let s0 = a.store.log_head();
+        a.store.prune_log_below(s0).await.unwrap();
+
+        a.shipper.node().set_snapshot_chunk_max_rows(2);
+        a.shipper
+            .node()
+            .set_snapshot_per_row_delay(Duration::from_millis(20));
+
+        let severed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let severed_cb = severed.clone();
+        let switch_cb = switch.clone();
+        let a_ev = a.transport.events.clone();
+        let b_ev = b.transport.events.clone();
+        let pa = a.me();
+        let pb = b.me();
+        *a.shipper.node().on_snapshot_chunk_ack.lock() =
+            Some(Arc::new(move |acked_n, _cur, done| {
+                if !done
+                    && acked_n == 3
+                    && !severed_cb.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    switch_cb
+                        .links
+                        .lock()
+                        .retain(|(x, y)| !((*x == pa && *y == pb) || (*x == pb && *y == pa)));
+                    let _ = a_ev.send(PeerEvent::Disconnected(pb.clone()));
+                    let _ = b_ev.send(PeerEvent::Disconnected(pa.clone()));
+                }
+            }));
+
+        link(&switch, &a, &b, true);
+        until("stream severed after 3 acked chunks", || async {
+            severed.load(std::sync::atomic::Ordering::SeqCst)
+                && !sync_of(&a, "B").up
+                && !sync_of(&b, "A").up
+        })
+        .await;
+        *a.shipper.node().on_snapshot_chunk_ack.lock() = None;
+
+        assert_eq!(
+            a.shipper.node().snapshot_pin(&b.me()),
+            Some(u64::try_from(s0).unwrap())
+        );
+
+        for n in 0..12 {
+            a.store
+                .append(id, &user(&format!("after-drop-{n:02}")))
+                .await
+                .unwrap();
+        }
+        let final_head = a.store.log_head();
+
+        // Before TTL elapses, the pin holds back pruning.
+        let pruned_fresh =
+            crate::prune::tick_with_cap(&a.store, &a.me(), 7, 4, Some(a.shipper.node().as_ref()))
+                .await
+                .unwrap();
+        assert_eq!(pruned_fresh, 0);
+        assert!(
+            can_replay_from(a.shipper.node(), u64::try_from(s0).unwrap())
+                .await
+                .unwrap()
+        );
+
+        // Once TTL elapses without progress, prune expires the pin and drops rows past `s0`.
+        a.shipper
+            .node()
+            .advance_snapshot_pin_clock(crate::prune::SNAPSHOT_PIN_TTL + Duration::from_secs(1));
+        let pruned_expired =
+            crate::prune::tick_with_cap(&a.store, &a.me(), 7, 4, Some(a.shipper.node().as_ref()))
+                .await
+                .unwrap();
+        assert!(
+            pruned_expired > 0,
+            "expired pin must no longer hold back prune"
+        );
+        assert_eq!(a.shipper.node().snapshot_pin(&b.me()), None);
+        assert!(
+            !can_replay_from(a.shipper.node(), u64::try_from(s0).unwrap())
+                .await
+                .unwrap(),
+            "S0 should be pruned after pin expiry"
+        );
+        let rows = a.store.log_page(0, 100).await.unwrap();
+        assert!(
+            rows.len() <= 5,
+            "expected at most cap + 1 rows remaining, got {}",
+            rows.len()
+        );
+        assert_eq!(rows.last().map(|r| r.seq), Some(final_head));
     }
 }

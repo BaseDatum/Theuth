@@ -48,6 +48,15 @@
 //!    `sqlite3changegroup` and persisted in `session_snapshot_resume.fenced_json`
 //!    so fencing survives reconnects/restarts; child-table chunks also drop
 //!    rows for any session whose local fence names a different owner.
+//! 8. Prune-floor pin: for snapshots of the sender's own origin, the sender
+//!    pins `session_log` pruning at `S0` in [`crate::sync::Node`] memory from
+//!    the first chunk (refreshed on every [`Msg::SnapshotAck`], cleared once
+//!    the final chunk and post-snapshot `ship_log(after = S0)` finish).
+//!    [`crate::prune::tick_node`] never prunes below the minimum active pin
+//!    even past [`crate::prune::MAX_LOG_ROWS`], so a long copy on a busy hub
+//!    cannot prune `S0` mid-copy and livelock. Pins expire after
+//!    [`crate::prune::SNAPSHOT_PIN_TTL`] without progress and are dropped with
+//!    a warning if `head - S0` exceeds [`crate::prune::SNAPSHOT_PIN_MAX_ROWS`].
 //!
 //! ## Legacy single-transaction fallback
 //!
