@@ -9716,9 +9716,10 @@ impl Message<PeerTurnFinished> for Agents {
             m.stop_reason.as_str(),
             "cancelled" | "timed_out" | "interrupted" | "suspended"
         );
+        let limit_gate = self.limit_gate.read().clone();
         if completed
             && is_subagent
-            && let Some(gate) = self.limit_gate.read().clone()
+            && let Some(gate) = limit_gate
         {
             let lineage = self.lineage_of(m.session).await;
             gate.record_completed_turn(m.session, &lineage, true, &m.tools, &m.text);
