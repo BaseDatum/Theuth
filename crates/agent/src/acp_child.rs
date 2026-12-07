@@ -987,9 +987,11 @@ impl AcpChild {
             }
         } else {
             let mut parts = Vec::with_capacity(q.files.len() + 1);
-            if !q.text.trim().is_empty() {
-                parts.push(genai::chat::ContentPart::Text(q.text.clone()));
-            }
+            // Keep part 0 as the user-text slot even when blank so file
+            // attachments always sit at part >= 1 (`user_text_of`, `context.rs`,
+            // and `vision.rs` recognize text attachments only at `part > 0`).
+            // The wire sanitizer drops blank text parts before sending.
+            parts.push(genai::chat::ContentPart::Text(q.text.clone()));
             for f in &q.files {
                 parts.push(match crate::loop_::attachment_part(f).await {
                     Ok(p) => p,
@@ -998,11 +1000,6 @@ impl AcpChild {
                         f.display()
                     )),
                 });
-            }
-            if parts.is_empty() {
-                parts.push(genai::chat::ContentPart::Text(
-                    crate::frame::EMPTY_PLACEHOLDER.to_owned(),
-                ));
             }
             ChatMessage::user(MessageContent::from_parts(parts))
         };

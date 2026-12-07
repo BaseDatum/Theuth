@@ -12661,17 +12661,16 @@ async fn user_message(
     let mut parts = Vec::with_capacity(context.len() + files.len() + 1);
     // 137 R1-D1: a parent's view blocks ride as their own parts before the text.
     parts.extend(context.into_iter().map(ContentPart::Text));
-    if !text.trim().is_empty() {
-        parts.push(ContentPart::Text(text));
-    }
+    // Keep the user-text slot even when blank so file attachments always sit at
+    // part >= 1 (`user_text_of`, `context.rs`, and `vision.rs` recognize text
+    // attachments only at `part > 0`). The wire sanitizer drops blank text
+    // parts before sending.
+    parts.push(ContentPart::Text(text));
     for f in files {
         parts.push(match attachment_part(&f).await {
             Ok(p) => p,
             Err(e) => ContentPart::Text(format!("[file {} unreadable: {e}]", f.display())),
         });
-    }
-    if parts.is_empty() {
-        parts.push(ContentPart::Text(frame::EMPTY_PLACEHOLDER.to_owned()));
     }
     ChatMessage::user(MessageContent::from_parts(parts))
 }

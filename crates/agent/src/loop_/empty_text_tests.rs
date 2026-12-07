@@ -99,7 +99,10 @@ async fn capture_wire_body(
         .await;
 
     let endpoint = match kind {
-        AdapterKind::Anthropic => format!("{}/v1/", server.uri()),
+        AdapterKind::Anthropic
+        | AdapterKind::MiniMax
+        | AdapterKind::OpenCodeGo
+        | AdapterKind::Baidu => format!("{}/v1/", server.uri()),
         AdapterKind::Vertex => format!("{}/v1/projects/p/locations/global/", server.uri()),
         AdapterKind::BedrockApi | AdapterKind::BedrockSigv4 => format!("{}/", server.uri()),
         other => panic!("unexpected adapter kind {other:?}"),
@@ -385,6 +388,33 @@ fn bedrock_resolved() -> Resolved {
     }
 }
 
+fn minimax_resolved() -> Resolved {
+    Resolved {
+        id: "minimax/MiniMax-M2.5".into(),
+        genai: "minimax::MiniMax-M2.5".into(),
+        provider: Some("minimax".into()),
+        model: None,
+    }
+}
+
+fn baidu_anthropic_resolved() -> Resolved {
+    Resolved {
+        id: "baidu/claude-sonnet-4-5".into(),
+        genai: "baidu-coding-anthropic::claude-sonnet-4-5".into(),
+        provider: Some("baidu".into()),
+        model: None,
+    }
+}
+
+fn opencode_go_minimax_resolved() -> Resolved {
+    Resolved {
+        id: "opencode-go/minimax-m2.5".into(),
+        genai: "opencode_go::minimax-m2.5".into(),
+        provider: Some("opencode-go".into()),
+        model: None,
+    }
+}
+
 fn empty_input(text: &str, files: Vec<PathBuf>) -> Input {
     Input {
         text: text.to_owned(),
@@ -402,30 +432,35 @@ fn empty_input(text: &str, files: Vec<PathBuf>) -> Input {
     }
 }
 
-/// Source reproduction: sending an image attachment with empty or whitespace-only
-/// text (the common case within 5 minutes of the last `<time>` stamp) persisted
-/// `ContentPart::Text("")` / `ContentPart::Text("   \n")` next to the binary part.
+/// `user_message` keeps part 0 as a `Text` slot beside file attachments so the
+/// UI bubble and context guards always see attachments at `part >= 1`, while
+/// the wire filter strips that blank text before sending to Claude.
 #[tokio::test]
-async fn source_user_message_omits_empty_text_beside_attachment() {
+async fn user_message_keeps_part_zero_text_beside_attachment_and_strips_on_wire() {
     let dir = crate::test_dir("empty-text-attach-src");
     let png = dir.path().join("shot.png");
     std::fs::write(&png, tiny_png_bytes()).unwrap();
 
     for raw in ["", "   ", "\n\t "] {
         let msg = user_message(empty_input(raw, vec![png.clone()])).await;
-        for part in msg.content.parts() {
-            if let ContentPart::Text(t) = part {
-                assert!(
-                    !t.trim().is_empty(),
-                    "user_message persisted empty/whitespace text part {t:?} for raw={raw:?}: {:?}",
-                    msg.content.parts()
-                );
-            }
-        }
         assert!(
-            msg.content.iter().any(ContentPart::is_binary),
-            "binary attachment must be preserved"
+            matches!(msg.content.parts().first(), Some(ContentPart::Text(t)) if t == raw),
+            "part 0 must stay the user text slot ({raw:?}): {:?}",
+            msg.content.parts()
         );
+        assert!(
+            matches!(msg.content.parts().get(1), Some(ContentPart::Binary(_))),
+            "binary attachment must sit at part 1: {:?}",
+            msg.content.parts()
+        );
+        let body = capture_wire_body(
+            AdapterKind::Anthropic,
+            Transport::Anthropic,
+            &anthropic_resolved(),
+            &[msg],
+        )
+        .await;
+        assert_valid_anthropic_wire(&format!("attach_only_png/{raw:?}"), &body);
     }
 
     // Empty/whitespace user input with no files gets the non-empty placeholder, never "".
@@ -442,6 +477,166 @@ async fn source_user_message_omits_empty_text_beside_attachment() {
     with_ctx.context = vec![String::new(), "   ".into(), "parent view".into()];
     let msg = user_message(with_ctx).await;
     assert_eq!(msg.content.texts(), vec!["parent view", "hi"]);
+}
+
+/// Regression test (round 2): sending EMPTY user text with a `.txt` attachment
+/// or a pointer/archive attachment (`.zip`) — no context blocks, no `<time>`
+/// stamp — must keep part 0 as `Text("")` so:
+/// 1. `user_text_of` returns `""` (never dumping raw attachment markdown into the bubble);
+/// 2. `context::attachments`, the active-context inventory (`Active::snapshot`),
+///    `attachment_at` (`Active::plan`), `context::project`, and `vision::images`
+///    all recognize the attachment at `part == 1`;
+/// 3. the wire request sent to Anthropic has no empty text block.
+#[tokio::test]
+async fn text_attachment_with_empty_user_text_keeps_part_zero_guards_and_wire_valid() {
+    use crate::context::{Active, BinaryAt, ContextKind, ContextOwner, ContextTarget, Mask};
+
+    let dir = crate::test_dir("empty-text-txt-attach");
+    let txt = dir.path().join("notes.txt");
+    std::fs::write(&txt, "hello from notes\nsecond line\n").unwrap();
+    let zip = dir.path().join("bundle.zip");
+    std::fs::write(&zip, b"PK\x03\x04dummy-archive-bytes").unwrap();
+    let png = dir.path().join("shot.png");
+    std::fs::write(&png, tiny_png_bytes()).unwrap();
+
+    for (label, path, expected_name) in [
+        ("txt_inline", &txt, "notes.txt"),
+        ("zip_pointer", &zip, "bundle.zip"),
+    ] {
+        let msg = user_message(empty_input("", vec![path.clone()])).await;
+
+        // 1. Part 0 is the empty user-text slot; bubble text is "" (no attachment markdown).
+        assert!(
+            matches!(msg.content.parts().first(), Some(ContentPart::Text(t)) if t.is_empty()),
+            "{label}: expected empty Text at part 0, got {:?}",
+            msg.content.parts()
+        );
+        let bubble = user_text_of(&msg.content);
+        assert_eq!(
+            bubble, "",
+            "{label}: user_text_of leaked attachment markdown into bubble: {bubble:?}"
+        );
+
+        // 2. context::attachments lists the attachment chip at part 1.
+        let owner = ContextOwner::Message { seq: 1 };
+        let atts = crate::context::attachments(owner, &msg, &Mask::default());
+        assert_eq!(
+            atts.len(),
+            1,
+            "{label}: expected 1 attachment chip, got {atts:?}"
+        );
+        assert_eq!(
+            atts[0].name, expected_name,
+            "{label}: wrong attachment name"
+        );
+        let expected_target = ContextTarget::Binary {
+            owner,
+            part: 1,
+            image: None,
+        };
+        assert_eq!(atts[0].target, expected_target, "{label}: wrong target");
+
+        // 3. Active-context inventory lists the attachment as a Document item.
+        let active = Active {
+            rows: vec![(1, msg.clone(), Mask::default())],
+            ..Default::default()
+        };
+        let groups = active.groups();
+        let snap = active.snapshot("rev-1", &groups);
+        assert!(
+            snap.items
+                .iter()
+                .any(|item| item.target == expected_target && item.kind == ContextKind::Document),
+            "{label}: inventory missing Document item for {expected_target:?}: {:?}",
+            snap.items
+        );
+
+        // 4. Active::plan (via attachment_at) accepts removal of the attachment,
+        //    and context::project drops the row once its only attachment is masked.
+        let plan = active
+            .plan(&[expected_target], &groups)
+            .unwrap_or_else(|e| panic!("{label}: attachment_at rejected {expected_target:?}: {e}"));
+        assert_eq!(plan.documents, 1, "{label}: expected 1 removed document");
+        assert!(
+            crate::context::project(&msg, &plan.rows[&1]).is_none(),
+            "{label}: masking the only attachment should drop the row"
+        );
+
+        // 5. Wire request strips the stored "" part and emits no empty text block.
+        let body = capture_wire_body(
+            AdapterKind::Anthropic,
+            Transport::Anthropic,
+            &anthropic_resolved(),
+            &[msg],
+        )
+        .await;
+        assert_valid_anthropic_wire(&format!("empty_text_attach/{label}"), &body);
+    }
+
+    // 6. vision::images offset accounting: masking the .txt attachment at part 1
+    //    shifts the following PNG from part 2 to effective part 1.
+    let mixed = user_message(empty_input("", vec![txt.clone(), png.clone()])).await;
+    let owner = ContextOwner::Message { seq: 2 };
+    let mask = Mask {
+        binaries: vec![BinaryAt {
+            part: 1,
+            image: None,
+        }],
+        ..Default::default()
+    };
+    let imgs = crate::vision::images(owner, &mixed, &mask);
+    assert_eq!(imgs.len(), 1, "expected 1 unmasked image: {imgs:?}");
+    assert_eq!(
+        imgs[0].part, 1,
+        "masking part-1 text attachment must shift part-2 image to effective part 1"
+    );
+}
+
+/// Fold-in: every AdapterKind that serializes via genai's `AnthropicAdapter`
+/// (`MiniMax`, `Baidu` `baidu-coding-anthropic`, `OpenCodeGo` `minimax-*`) must
+/// be covered by `sanitize_for_wire`'s Claude-wire guard so a thinking-only
+/// assistant turn with a foreign signature gets `"(empty)"` instead of `[]`.
+#[tokio::test]
+async fn anthropic_adapter_providers_guard_thinking_only_assistant_turns() {
+    let history = vec![
+        ChatMessage::user("think"),
+        ChatMessage::assistant(MessageContent::from_parts(vec![
+            sig(AdapterKind::OpenAIResp, "openai", "sig-foreign"),
+            ContentPart::ReasoningContent("foreign thoughts".into()),
+        ])),
+        ChatMessage::user("answer?"),
+    ];
+
+    for (pname, kind, resolved) in [
+        ("minimax", AdapterKind::MiniMax, minimax_resolved()),
+        (
+            "baidu-coding-anthropic",
+            AdapterKind::Baidu,
+            baidu_anthropic_resolved(),
+        ),
+        (
+            "opencode_go-minimax",
+            AdapterKind::OpenCodeGo,
+            opencode_go_minimax_resolved(),
+        ),
+    ] {
+        let body = capture_wire_body(kind, Transport::Plain, &resolved, &history).await;
+        assert_valid_anthropic_wire(&format!("{pname}/foreign_thinking_only"), &body);
+        let assistant_content = &body["messages"][1]["content"];
+        let has_placeholder = match assistant_content {
+            Value::String(s) => s == crate::frame::EMPTY_PLACEHOLDER,
+            Value::Array(blocks) => blocks.iter().any(|b| {
+                b["type"].as_str() == Some("text")
+                    && b["text"].as_str() == Some(crate::frame::EMPTY_PLACEHOLDER)
+            }),
+            _ => false,
+        };
+        assert!(
+            has_placeholder,
+            "{pname}: expected placeholder {:?} in assistant turn, got {body}",
+            crate::frame::EMPTY_PLACEHOLDER
+        );
+    }
 }
 
 /// Source fix for assistant turns: `strip_empty_text_parts` drops empty/whitespace

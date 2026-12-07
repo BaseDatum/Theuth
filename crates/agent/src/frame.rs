@@ -506,27 +506,37 @@ pub(crate) fn sanitize_messages(messages: &mut [ChatMessage]) {
     }
 }
 
+/// Whether `kind` can serialize through genai's Anthropic Messages API builder
+/// (`Anthropic`, `Vertex`, `MiniMax`, `OpenCodeGo` `minimax-*`, `Baidu`
+/// `baidu-coding-anthropic`) or Bedrock Converse (`BedrockSigv4`, `BedrockApi`),
+/// both of which reject messages whose remaining parts serialize to `content: []`.
+fn speaks_claude_wire(kind: AdapterKind) -> bool {
+    matches!(
+        kind,
+        AdapterKind::Anthropic
+            | AdapterKind::Vertex
+            | AdapterKind::BedrockSigv4
+            | AdapterKind::BedrockApi
+            | AdapterKind::MiniMax
+            | AdapterKind::OpenCodeGo
+            | AdapterKind::Baidu
+    )
+}
+
 /// Wire-sanitize `req` for `kind` / `thought_connection` at the backend choke
 /// point (`Backend::stream`). Runs [`sanitize_messages`] for every adapter and,
-/// for Claude-speaking adapters (`Anthropic`, `Vertex`, `BedrockSigv4`,
-/// `BedrockApi`), also guards messages whose only remaining parts would be
-/// dropped by genai's wire serializer (e.g., an assistant turn holding only a
-/// foreign or untagged `ThoughtSignature` + `ReasoningContent`), appending
-/// [`EMPTY_PLACEHOLDER`] so no empty `content: []` is sent and roles keep
-/// alternating.
+/// for Claude-wire adapters ([`speaks_claude_wire`]), also guards messages
+/// whose only remaining parts would be dropped by genai's wire serializer
+/// (e.g., an assistant turn holding only a foreign or untagged
+/// `ThoughtSignature` + `ReasoningContent`), appending [`EMPTY_PLACEHOLDER`] so
+/// no empty `content: []` is sent and roles keep alternating.
 pub(crate) fn sanitize_for_wire(
     req: &mut ChatRequest,
     kind: AdapterKind,
     thought_connection: Option<&str>,
 ) {
     sanitize_messages(&mut req.messages);
-    if !matches!(
-        kind,
-        AdapterKind::Anthropic
-            | AdapterKind::Vertex
-            | AdapterKind::BedrockSigv4
-            | AdapterKind::BedrockApi
-    ) {
+    if !speaks_claude_wire(kind) {
         return;
     }
     for m in &mut req.messages {
