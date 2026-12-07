@@ -314,9 +314,11 @@ pub(crate) async fn fetch(
             };
             #[cfg(test)]
             let url = format!("{}/api/v1/key", base_url.unwrap_or("https://openrouter.ai"));
+            #[cfg(test)]
+            let url = url.as_str();
             #[cfg(not(test))]
             let url = "https://openrouter.ai/api/v1/key";
-            let v = get_json(http, &url, &[bearer(&k)], None).await?;
+            let v = get_json(http, url, &[bearer(&k)], None).await?;
             parse_openrouter(&v).map(Some).map_err(PollError::Hard)
         }
         Source::OpencodeGo => {
