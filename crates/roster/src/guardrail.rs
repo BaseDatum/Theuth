@@ -169,15 +169,15 @@ impl GuardrailTracker {
             return None;
         }
 
-        let id = GuardrailAlert::attention_id(GuardrailKind::Pacer, session);
-        if st.alerts.contains_key(&id) {
-            return None;
-        }
-
         let sample = history
             .back()
             .map(|t| t.sample_reply.clone())
             .unwrap_or_default();
+
+        let id = GuardrailAlert::attention_id(GuardrailKind::Pacer, session);
+        if st.alerts.contains_key(&id) {
+            return None;
+        }
         let agent = lineage.iter().find_map(|s| shared.agent_of(*s));
         let who = match &agent {
             Some(a) => format!("subagent of `{a}` (session:{session})"),
