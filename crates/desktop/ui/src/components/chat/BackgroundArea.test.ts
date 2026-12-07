@@ -885,7 +885,8 @@ test('mobile touch hit-area expanders on grabber/dashes and 16px LinksCard searc
   setReplies(replies(10))
   await mount()
   const grabber = button('Show background activity')
-  expect(grabber.className).toContain('after:-inset-y-2.5')
+  // A 44 px box (h-11, -my-2.5 keeps 24 px of layout), no longer a pseudo-element over a 24 px one.
+  expect(grabber.className).toContain('h-11')
   const dash = document.querySelector<HTMLElement>('[data-links-dash]')!
   expect(dash.className).toContain('after:-inset-y-2.5')
   await run(() => dash.click())
