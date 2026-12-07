@@ -791,8 +791,7 @@ internal sealed partial class AgentsPanelWindow : ToolWindow
         {
             case PanelAnchorKind.Rail:
                 probe = new PointInt32((anchor.Rect.left + anchor.Rect.right) / 2, (anchor.Rect.top + anchor.Rect.bottom) / 2);
-                x = anchor.LeftSide ? anchor.Rect.right + gap : anchor.Rect.left - gap - w;
-                y = probe.Y - h / 2;
+                (x, y) = anchor.RailOrigin(w, h, gap); // beside a left/right rail, below a Top one
                 break;
             case PanelAnchorKind.Tray:
                 probe = new PointInt32((anchor.Rect.left + anchor.Rect.right) / 2, (anchor.Rect.top + anchor.Rect.bottom) / 2);

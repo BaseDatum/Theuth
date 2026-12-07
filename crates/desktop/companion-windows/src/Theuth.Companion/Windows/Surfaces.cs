@@ -70,14 +70,14 @@ internal sealed class Surfaces : IDisposable
 
         // 149 WW2 (§3.1–3.3, D23): the pills rail replaces W2's strip and the peek card (an agent dot opens the agents panel).
         store.InstallWw2();
-        rail = new RailPillsWindow(store, settings.RailPresence, settings.RailSide, visible: settings.RailPills);
+        rail = new RailPillsWindow(store, settings.RailPresence, settings.RailSide, visible: settings.RailPills, shape: settings.CollapsedShape);
         strip = new RailWindow(store, settings.RailPresence, settings.RailSide, visible: !settings.RailPills);
         strip.MarkClicked += OnStripMark;
         panel = new AttentionPanelWindow(store) { ProbeMode = probe };
         agents = new AgentsPanelWindow(store, dispatcher) { ProbeMode = probe };
-        rail.InboxClicked += pillRect => OpenInbox(new PanelAnchor(PanelAnchorKind.Rail, pillRect, rail.Side == "left"));
-        rail.DotClicked += (dot, pillRect) => OpenAgents(new PanelAnchor(PanelAnchorKind.Rail, pillRect, rail.Side == "left"), dot.Session);
-        rail.AgentsClicked += pillRect => OpenAgents(new PanelAnchor(PanelAnchorKind.Rail, pillRect, rail.Side == "left"), null);
+        rail.InboxClicked += pillRect => OpenInbox(rail.AnchorFor(pillRect));
+        rail.DotClicked += (dot, pillRect) => OpenAgents(rail.AnchorFor(pillRect), dot.Session);
+        rail.AgentsClicked += pillRect => OpenAgents(rail.AnchorFor(pillRect), null);
         rail.AskClicked += _ => { if (!probe) store.Perform(Intent.AskBar); };
         rail.PointClicked += () => { Log.Write("rail: point pressed"); PointRequested?.Invoke(null); };
         rail.DotHovered += session => store.HoveredSession = session;
@@ -195,7 +195,7 @@ internal sealed class Surfaces : IDisposable
     {
         store.Keys = s.Keys;
         store.UndoDelay = s.UndoDelay;
-        rail.Apply(s.RailPresence, s.RailSide);
+        rail.Apply(s.RailPresence, s.RailSide, s.CollapsedShape);
         strip.Apply(s.RailPresence, s.RailSide);
         // 149 §3.8 escape hatch (recheck N4), live: one of the two rail windows is shown, the other suspended.
         if (s.RailPills)

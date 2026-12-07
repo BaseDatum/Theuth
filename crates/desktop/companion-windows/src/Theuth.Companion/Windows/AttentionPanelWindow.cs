@@ -23,9 +23,19 @@ namespace Theuth.Companion.Ui;
 /// <summary>Where the panel opens (design 134 §4.2): above the tray icon, beside the rail mark, or top-centre of the display under the mouse.</summary>
 internal enum PanelAnchorKind { Tray, Rail, Mouse }
 
-internal readonly record struct PanelAnchor(PanelAnchorKind Kind, RECT Rect, bool LeftSide = false)
+internal readonly record struct PanelAnchor(PanelAnchorKind Kind, RECT Rect, bool LeftSide = false, bool Below = false)
 {
     public static PanelAnchor Mouse => new(PanelAnchorKind.Mouse, default);
+
+    /// <summary>The rail's dock edge this anchor belongs to: a Top rail opens its panels below it.</summary>
+    public RailDock Dock => Below ? RailDock.Top : LeftSide ? RailDock.Left : RailDock.Right;
+
+    /// <summary>The top-left corner of a panel of this size opening from the rail anchor (before clamping to the work area).</summary>
+    public (int X, int Y) RailOrigin(int w, int h, int gap)
+    {
+        var o = RailGeometry.AttachedPanelOrigin(Dock, new RailRect(Rect.left, Rect.top, Rect.right - Rect.left, Rect.bottom - Rect.top), new RailSize(w, h), gap);
+        return ((int)Math.Round(o.X), (int)Math.Round(o.Y));
+    }
 }
 
 /// <summary>
@@ -1016,8 +1026,7 @@ internal sealed partial class AttentionPanelWindow : ToolWindow
                 break;
             case PanelAnchorKind.Rail:
                 probe = new PointInt32((a.Rect.left + a.Rect.right) / 2, (a.Rect.top + a.Rect.bottom) / 2);
-                x = a.LeftSide ? a.Rect.right + gap : a.Rect.left - gap - w;
-                y = probe.Y - h / 2;
+                (x, y) = a.RailOrigin(w, h, gap); // beside a left/right rail, below a Top one
                 break;
             default:
             {
