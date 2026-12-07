@@ -275,8 +275,12 @@ pub(crate) fn register_live_task_creator(creator: Arc<dyn TaskCreator>) {
 
 type BoxFut<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 type AsyncCheckFn<A> = Arc<dyn Fn(A) -> BoxFut<Result<(), String>> + Send + Sync>;
+type AsyncPairCheckFn = Arc<dyn Fn(String, String) -> BoxFut<Result<(), String>> + Send + Sync>;
 type AsyncBoolFn<A> = Arc<dyn Fn(A) -> BoxFut<bool> + Send + Sync>;
 type AsyncPathFn = Arc<dyn Fn() -> BoxFut<Option<String>> + Send + Sync>;
+type SyncCheckFn = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+type SecretExistsFn = Arc<dyn Fn(&str, u8) -> bool + Send + Sync>;
+type ConnCheckFn = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 
 /// Injectable lookup table for [`preflight`].
 ///
@@ -286,16 +290,16 @@ type AsyncPathFn = Arc<dyn Fn() -> BoxFut<Option<String>> + Send + Sync>;
 #[derive(Clone)]
 pub struct PreflightCtx {
     model: AsyncCheckFn<String>,
-    effort: Arc<dyn Fn(String, String) -> BoxFut<Result<(), String>> + Send + Sync>,
+    effort: AsyncPairCheckFn,
     cwd_is_dir: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
     agent_exists: AsyncBoolFn<String>,
     engine_known: Arc<dyn Fn(&str) -> bool + Send + Sync>,
-    sensor_resolve: Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>,
+    sensor_resolve: SyncCheckFn,
     until_path: AsyncPathFn,
     until_exec: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
     vault_sealed: Arc<dyn Fn() -> bool + Send + Sync>,
-    secret_exists: Arc<dyn Fn(&str, u8) -> bool + Send + Sync>,
-    connection_configured: Arc<dyn Fn(&str, &str) -> bool + Send + Sync>,
+    secret_exists: SecretExistsFn,
+    connection_configured: ConnCheckFn,
     environments: AsyncCheckFn<Vec<String>>,
 }
 
