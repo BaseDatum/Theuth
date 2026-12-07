@@ -413,12 +413,20 @@ impl Agents {
                 },
             );
             let row = self.store.session(child).await.ok().flatten();
+            // Quiet children (N1): an idle child with `last_stop` set and no
+            // open turn keeps its `child_result` wait across restart without
+            // being mid-turn — mirror `respawn_acp_children`'s `last_stop`
+            // filter so `rebuild_peer_waits` agrees with boot respawn.
+            let has_open_turn = self.store.open_turn(child).await.ok().flatten().is_some();
+            let has_child_wait = child_rows.iter().any(|c| c.target == w.target)
+                && !matches!(self.store.last_stop(child).await, Ok(Some(_)));
             let candidate = row.is_some()
                 && (self
                     .sessions
                     .get(&child)
                     .is_some_and(|l| l.actor.is_alive())
-                    || child_rows.iter().any(|c| c.target == w.target)
+                    || has_open_turn
+                    || has_child_wait
                     || self.store.midprompt(child).await.unwrap_or(false));
             if !candidate {
                 let why = if row.is_none() {
