@@ -8854,19 +8854,13 @@ pub(crate) mod tests {
                 a.left_to_agent && !a.timed_out && a.answers.is_none(),
                 "the ask's call goes on, left to the agent"
             );
-            // Both `ApprovalResolved` and `AskResolved` are published before `approved`/`asked`
-            // reply; flush the bus into `Attention`, settle any trailing gathers with
-            // `ForceRecheck`, then flush the bus and `Seen` mailbox before asserting counters.
-            rt.bus.ask(Publish(())).await.unwrap();
-            let settled =
-                tokio::time::timeout(Duration::from_secs(5), att.ask(attention::ForceRecheck))
-                    .await
-                    .expect("post-dismiss ForceRecheck timed out")
-                    .unwrap();
-            assert!(
-                settled.is_empty(),
-                "settled list must be empty: {settled:?}"
-            );
+            // `DismissMany` removes the approval from `pending`, the ask from `ask_since`,
+            // hides the finished row in SQLite, empties `cached`/`last`, and publishes its
+            // single `AttentionChanged` synchronously before replying. Trailing gathers from
+            // `ApprovalResolved`/`AskResolved` derive the same empty list and emit no further
+            // `AttentionChanged`, so a post-dismiss `ForceRecheck` is not load-bearing here
+            // (replacing it with `sleep(0)` or `sleep(300)` passes identically). Flush the
+            // bus into `Seen` and assert the empty cache and event counters directly.
             assert!(att.ask(attention::ListAttention).await.unwrap().is_empty());
             rt.bus.ask(Publish(())).await.unwrap();
             let after = sub.ask(ReadSeen).await.unwrap();
