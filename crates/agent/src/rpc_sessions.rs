@@ -258,11 +258,15 @@ impl AgentSessionsApiServer for Server {
         kill_jobs: Option<bool>,
     ) -> RpcResult<StopChildReceipt> {
         rpc_core::owner(ext)?;
-        self.authorize_fwd(ext, session).await?;
-        if let Some(r) =
-            forward::route(ext, session, "subagent_stop", (session, force, kill_jobs)).await?
-        {
-            return Ok(r);
+        if forward::hooks_installed() {
+            self.authorize_fwd(ext, session).await?;
+            if let Some(r) =
+                forward::route(ext, session, "subagent_stop", (session, force, kill_jobs)).await?
+            {
+                return Ok(r);
+            }
+        } else {
+            self.authorize(ext, session).await?;
         }
         ask::<Agents, _>(
             agent::AGENT_ACTOR,

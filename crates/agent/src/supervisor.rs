@@ -34994,19 +34994,13 @@ for line in sys.stdin:
 
         // Create an idle child with an idle grandchild, plus three busy children
         // (running turn, pending approval, live wait).
-        let (idle_child, idle_gc, busy_child, approval_child, waiting_child) = agents
-            .ask(With(move |a: &mut Agents| {
-                // Handled in async below; return ids first.
-                (
-                    SessionId::new(),
-                    SessionId::new(),
-                    SessionId::new(),
-                    SessionId::new(),
-                    SessionId::new(),
-                )
-            }))
-            .await
-            .unwrap();
+        let (idle_child, idle_gc, busy_child, approval_child, waiting_child) = (
+            SessionId::new(),
+            SessionId::new(),
+            SessionId::new(),
+            SessionId::new(),
+            SessionId::new(),
+        );
 
         // Enable communication so we can obtain a real `Generation` for the live wait.
         agents
@@ -35055,14 +35049,16 @@ for line in sys.stdin:
         let (idle_epoch_before, busy_epoch_before) = agents
             .ask(With(move |a: &mut Agents| {
                 a.running.insert(busy_child);
-                a.approvals
-                    .insert(approval_child, ("shell".into(), Utc::now()));
+                a.approvals.insert(
+                    approval_child,
+                    (ApprovalId(Uuid::new_v4()), "shell".into(), 0),
+                );
                 let wait_id = Uuid::new_v4();
                 let (tx, _rx) = oneshot::channel();
                 {
                     let mut policy = a.communication.0.write();
-                    policy.record_root(parent);
-                    policy.record_child(waiting_child, parent);
+                    let _ = policy.record_root(parent, PeerScope::Owner);
+                    let _ = policy.record_child(waiting_child, parent);
                 }
                 let generation = a
                     .communication
