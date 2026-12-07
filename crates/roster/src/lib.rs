@@ -5835,6 +5835,170 @@ impl knowledge::Scoper for Desks {
                 .collect(),
         })
     }
+
+    fn manager_for(&self, owner: &str) -> Option<String> {
+        let agent = owner.strip_prefix("agent:")?;
+        if agent == AgentName::DEFAULT {
+            return None;
+        }
+        let boss = self.0.file(agent)?.reports_to;
+        if boss == "user" || boss == AgentName::DEFAULT {
+            None
+        } else {
+            Some(format!("agent:{boss}"))
+        }
+    }
+}
+
+/// Comment `outcome` on a knowledge review task and close it (`Done` when
+/// approved, `Cancelled` when withdrawn/deleted). Best effort.
+async fn close_knowledge_review_task(concept_id: &str, task_id: String, outcome: &str) {
+    let Some(t) = tasks::actor() else { return };
+    let id = tasks::TaskId(task_id);
+    let target_state = if outcome.starts_with("approved") {
+        tasks::TaskState::Done
+    } else {
+        tasks::TaskState::Cancelled
+    };
+    let r = match t
+        .ask(tasks::CommentTask {
+            id: id.clone(),
+            text: outcome.to_owned(),
+            progress: false,
+            actor: "user".into(),
+            session: None,
+        })
+        .await
+    {
+        Ok(()) => t
+            .ask(tasks::UpdateTask {
+                id,
+                patch: tasks::TaskPatch {
+                    state: Some(target_state),
+                    ..Default::default()
+                },
+                actor: "user".into(),
+                session: None,
+            })
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    if let Err(e) = r {
+        tracing::debug!(concept_id, "knowledge review task not closed: {e}");
+    }
+}
+
+async fn notify_attention_recheck() {
+    if let Ok(Some(att)) = ActorRef::<attention::Attention>::lookup(attention::ATTENTION_ACTOR) {
+        let _ = att.tell(attention::ForceRecheck).await;
+    }
+}
+
+#[async_trait::async_trait]
+impl knowledge::ReviewNotifier for Desks {
+    async fn proposed(&self, p: knowledge::KnowledgeProposal) {
+        let Some(store) = self.0.store.get() else {
+            tracing::debug!(id = %p.id, "knowledge proposal skipped: roster store not ready");
+            return;
+        };
+        let (reviewer_owner, reviewer_str) = match p
+            .manager
+            .as_deref()
+            .and_then(|m| m.strip_prefix("agent:"))
+            .filter(|m| !m.is_empty() && *m != AgentName::DEFAULT && *m != "user")
+        {
+            Some(mgr) => (tasks::Owner::Agent(mgr.to_owned()), format!("agent:{mgr}")),
+            None => (tasks::Owner::User, "user".to_owned()),
+        };
+
+        // Deduplicate against an existing open proposal for the same concept id
+        // so repeated edits before approval never file a second review task or
+        // wake the manager again.
+        if let Ok(Some(existing)) = store.get_knowledge_proposal(&p.id).await {
+            let still_open = match tasks::actor() {
+                Some(t) => match t.ask(tasks::GetTask(tasks::TaskId(existing.task_id.clone()))).await
+                {
+                    Ok(task) => !matches!(
+                        task.state,
+                        tasks::TaskState::Done | tasks::TaskState::Cancelled
+                    ),
+                    Err(_) => true,
+                },
+                None => true,
+            };
+            if still_open {
+                let _ = store
+                    .update_knowledge_proposal_meta(
+                        &p.id,
+                        &p.title,
+                        &p.type_,
+                        p.visibility.as_str(),
+                    )
+                    .await;
+                if existing.reviewer == "user" {
+                    notify_attention_recheck().await;
+                }
+                return;
+            }
+        }
+
+        let input = proposals::knowledge_review_task(&p, reviewer_owner);
+        let task_id = match tasks::actor() {
+            Some(t) => match t
+                .ask(tasks::CreateTask {
+                    input,
+                    created_by: p.by.clone(),
+                    session: None,
+                })
+                .await
+            {
+                Ok(task) => task.id.0,
+                Err(e) => {
+                    tracing::warn!(id = %p.id, "knowledge review task not filed: {e}");
+                    uuid::Uuid::now_v7().to_string()
+                }
+            },
+            None => {
+                tracing::debug!(id = %p.id, "knowledge review task not filed: tasks plugin is not running");
+                uuid::Uuid::now_v7().to_string()
+            }
+        };
+
+        let row = store::KnowledgeProposalRow {
+            concept_id: p.id.clone(),
+            owner: p.owner,
+            reviewer: reviewer_str.clone(),
+            task_id,
+            title: p.title,
+            type_: p.type_,
+            visibility: p.visibility.as_str().to_owned(),
+            created_ms: now_ms(),
+        };
+        if let Err(e) = store.insert_knowledge_proposal(&row).await {
+            tracing::warn!(id = %p.id, "knowledge proposal row not stored: {e:#}");
+        }
+        if reviewer_str == "user" {
+            notify_attention_recheck().await;
+        }
+    }
+
+    async fn resolved(&self, id: &str, outcome: &str) {
+        let Some(store) = self.0.store.get() else {
+            return;
+        };
+        match store.delete_knowledge_proposal(id).await {
+            Ok(Some(row)) => {
+                close_knowledge_review_task(id, row.task_id, outcome).await;
+                if row.reviewer == "user" {
+                    notify_attention_recheck().await;
+                }
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(id, "knowledge proposal row not removed: {e:#}"),
+        }
+    }
 }
 
 /// Declare wire contracts before starting producers.
@@ -6027,9 +6191,9 @@ impl runtime::Plugin for RosterPlugin {
                 .lookup_when::<knowledge::KnowledgeActor>(knowledge::KNOWLEDGE_ACTOR)
                 .await
             {
-                let _ = k
-                    .ask(knowledge::RegisterScoper(Arc::new(Desks(scoper))))
-                    .await;
+                let desks = Arc::new(Desks(scoper));
+                let _ = k.ask(knowledge::RegisterScoper(desks.clone())).await;
+                let _ = k.ask(knowledge::RegisterReviewNotifier(desks)).await;
             }
         });
         let rt2 = rt.clone();
@@ -10836,6 +11000,264 @@ pub(crate) mod tests {
             roster_actor.kill();
             tasks_actor.kill();
             agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// End-to-end knowledge approval review wake through `Desks` (`Scoper` +
+    /// `ReviewNotifier`), `roster.sqlite`, `tasks::Tasks`, and `attention::derive`:
+    /// - Agent reporting to manager M wakes M's desk with ONE review task;
+    ///   repeated edits before approval deduplicate; approval closes the task.
+    /// - Agent reporting to `theuth` routes to owner (`Owner::User` task +
+    ///   `AttentionKind::Review` item with `NeedsYou` alert); approval clears it.
+    #[test]
+    fn knowledge_proposal_wakes_manager_once_deduplicates_and_routes_root_reports_to_owner() {
+        with_engine_lock(async {
+            use knowledge::{Knowledge, Put, ReviewNotifier as _, Scoper as _, Source, Visibility};
+            use runtime::Plugin as _;
+
+            let _guard = RegistryGuard::new(&[tasks::TASKS_ACTOR, tasks::activity::ACTIVITY_ACTOR]);
+            let data = tmp("knowledge-approval-wake");
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let store = store::Store::open(&data.join(DB)).await.unwrap();
+            let shared = Arc::new(Shared::default());
+            let _ = shared.store.set(store.clone());
+
+            let mut files = BTreeMap::new();
+            files.insert("cto".into(), file::parse("cto", "CTO."));
+            files.insert(
+                "ops".into(),
+                file::parse("ops", "---\nreports_to: cto\n---\nOps."),
+            );
+            files.insert(
+                "dev".into(),
+                file::parse("dev", "---\nreports_to: cto\n---\nDev."),
+            );
+            files.insert("solo".into(), file::parse("solo", "Solo."));
+            shared.set_files(files, file::default_agent(&data, None));
+
+            let (ops_s, dev_s, cto_s, solo_s, theuth_s) = (
+                runtime::SessionId::new(),
+                runtime::SessionId::new(),
+                runtime::SessionId::new(),
+                runtime::SessionId::new(),
+                runtime::SessionId::new(),
+            );
+            shared.set_desk("ops", ops_s);
+            shared.set_desk("dev", dev_s);
+            shared.set_desk("cto", cto_s);
+            shared.set_desk("solo", solo_s);
+            shared.set_desk("theuth", theuth_s);
+
+            let desks = Arc::new(Desks(shared.clone()));
+            assert_eq!(desks.manager_for("agent:ops").as_deref(), Some("agent:cto"));
+            assert_eq!(desks.manager_for("agent:solo"), None);
+            assert_eq!(desks.manager_for("agent:theuth"), None);
+            assert_eq!(desks.scope_for(theuth_s), None);
+
+            // Boot a real `tasks::Tasks` actor via `TasksPlugin` so `CreateTask` / `GetTask` / `UpdateTask` run.
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+
+            let k = Knowledge::open(&data, rt.clone()).await.unwrap();
+            k.set_scoper(desks.clone());
+            k.set_review_notifier(desks.clone());
+
+            // 1. `ops` (`reports_to: cto`) shares a procedure → ONE review task for `cto`.
+            k.put_for(
+                Put {
+                    id: "procedures/run-pacer".into(),
+                    type_: "procedure".into(),
+                    title: "Bad pacer procedure".into(),
+                    body: "Spawn sleeping children".into(),
+                    visibility: Some(Visibility::Shared),
+                    ..Put::default()
+                },
+                Source::Model,
+                Some(ops_s),
+            )
+            .await
+            .unwrap();
+
+            let open_tasks = tasks_actor
+                .ask(tasks::ListTasks(tasks::TaskFilter::default()))
+                .await
+                .unwrap();
+            let cto_reviews: Vec<_> = open_tasks
+                .iter()
+                .filter(|t| {
+                    t.owner == tasks::Owner::Agent("cto".into())
+                        && t.title.contains("procedures/run-pacer")
+                })
+                .collect();
+            assert_eq!(cto_reviews.len(), 1, "expected 1 review task for cto: {open_tasks:?}");
+            let first_task_id = cto_reviews[0].id.clone();
+
+            // Verify hint gate and approval authorization through real `Desks`:
+            // hinted to `ops`, hidden from sibling `dev`; `dev` refused on approve.
+            let empty = std::collections::BTreeSet::new();
+            assert_eq!(
+                k.hint_for("bad pacer procedure", &data, &empty, 10, Some(ops_s))
+                    .await
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert!(
+                k.hint_for("bad pacer procedure", &data, &empty, 10, Some(dev_s))
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(k.approve("procedures/run-pacer", Some(dev_s)).await.is_err());
+
+            // 2. Two more edits before approval + direct duplicate notification → STILL 1 review task.
+            for body in ["Revised 1", "Revised 2"] {
+                k.put_for(
+                    Put {
+                        id: "procedures/run-pacer".into(),
+                        type_: "procedure".into(),
+                        title: "Bad pacer procedure".into(),
+                        body: body.into(),
+                        ..Put::default()
+                    },
+                    Source::Model,
+                    Some(ops_s),
+                )
+                .await
+                .unwrap();
+            }
+            desks
+                .proposed(knowledge::KnowledgeProposal {
+                    id: "procedures/run-pacer".into(),
+                    type_: "procedure".into(),
+                    title: "Bad pacer procedure".into(),
+                    description: "dup".into(),
+                    owner: "agent:ops".into(),
+                    visibility: Visibility::Shared,
+                    by: "agent:ops".into(),
+                    manager: Some("agent:cto".into()),
+                    reverted: false,
+                })
+                .await;
+            let after_edits = tasks_actor
+                .ask(tasks::ListTasks(tasks::TaskFilter::default()))
+                .await
+                .unwrap();
+            assert_eq!(
+                after_edits
+                    .iter()
+                    .filter(|t| t.title.contains("procedures/run-pacer"))
+                    .count(),
+                1,
+                "deduplication must keep exactly one review task"
+            );
+
+            // 3. `cto` approves → task closes (`Done`), proposal row removed, and `dev` gets the hint.
+            k.approve("procedures/run-pacer", Some(cto_s))
+                .await
+                .unwrap();
+            assert_eq!(
+                k.hint_for("bad pacer procedure", &data, &empty, 10, Some(dev_s))
+                    .await
+                    .unwrap()
+                    .len(),
+                1
+            );
+            let closed = tasks_actor
+                .ask(tasks::GetTask(first_task_id))
+                .await
+                .unwrap();
+            assert_eq!(closed.state, tasks::TaskState::Done);
+            assert!(
+                store
+                    .get_knowledge_proposal("procedures/run-pacer")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+
+            // 4. `ops` edits after approval → reverted to `proposed`, ONE new review task for `cto`.
+            k.put_for(
+                Put {
+                    id: "procedures/run-pacer".into(),
+                    type_: "procedure".into(),
+                    title: "Bad pacer procedure v2".into(),
+                    body: "Changed after approval".into(),
+                    ..Put::default()
+                },
+                Source::Model,
+                Some(ops_s),
+            )
+            .await
+            .unwrap();
+            let after_revert = tasks_actor
+                .ask(tasks::ListTasks(tasks::TaskFilter::default()))
+                .await
+                .unwrap();
+            assert_eq!(
+                after_revert
+                    .iter()
+                    .filter(|t| {
+                        t.owner == tasks::Owner::Agent("cto".into())
+                            && t.state == tasks::TaskState::Todo
+                            && t.title.contains("procedures/run-pacer")
+                    })
+                    .count(),
+                1
+            );
+
+            // 5. `solo` (reports to `theuth`, no non-root manager) shares a warning →
+            //    routed to owner (`Owner::User` task + `AttentionKind::Review` item).
+            k.put_for(
+                Put {
+                    id: "warnings/solo-warn".into(),
+                    type_: "warning".into(),
+                    title: "Solo warning".into(),
+                    body: "Watch out for flaky port".into(),
+                    visibility: Some(Visibility::Shared),
+                    ..Put::default()
+                },
+                Source::Model,
+                Some(solo_s),
+            )
+            .await
+            .unwrap();
+            let owner_rows = store::Store::list_owner_knowledge_proposals(store.pool())
+                .await
+                .unwrap();
+            assert_eq!(owner_rows.len(), 1);
+            assert_eq!(owner_rows[0].concept_id, "warnings/solo-warn");
+            assert_eq!(owner_rows[0].reviewer, "user");
+
+            let all_tasks = tasks_actor
+                .ask(tasks::ListTasks(tasks::TaskFilter::default()))
+                .await
+                .unwrap();
+            let items = attention::derive(
+                &attention::Inputs {
+                    tasks: all_tasks,
+                    knowledge_proposals: owner_rows,
+                    ..Default::default()
+                },
+                now_ms(),
+            );
+            let rev = items
+                .iter()
+                .find(|i| i.id == "knowledge_review:warnings/solo-warn")
+                .expect("owner attention inbox must surface knowledge_review item");
+            assert_eq!(rev.kind, attention::AttentionKind::Review);
+            assert_eq!(rev.agent.as_deref(), Some("solo"));
+            assert_eq!(alert::class_of(rev), Some(alert::AlertClass::NeedsYou));
+
+            // Owner approves → proposal cleared and Attention item disappears.
+            k.approve("warnings/solo-warn", None).await.unwrap();
+            let owner_rows_after = store::Store::list_owner_knowledge_proposals(store.pool())
+                .await
+                .unwrap();
+            assert!(owner_rows_after.is_empty());
+
+            tasks_actor.kill();
             let _ = std::fs::remove_dir_all(&data);
         });
     }

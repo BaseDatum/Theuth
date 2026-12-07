@@ -17,7 +17,7 @@ use crate::KnowledgeConfig;
 use crate::store::Knowledge;
 #[cfg(not(target_os = "ios"))]
 use crate::types::AgentScope;
-use crate::types::{Concept, Meta, Put, Source, Visibility};
+use crate::types::{Concept, Meta, Put, Source, Status, Visibility};
 
 /// Name of [`GetTool`]; the loop counts its calls for harvest cadence (10 §5.1).
 pub const GET: &str = "knowledge_get";
@@ -117,6 +117,9 @@ pub async fn register(
     let _ = reg.ask(RegisterTool(Arc::new(ListTool(k.clone())))).await;
     let _ = reg.ask(RegisterTool(Arc::new(PutTool(k.clone())))).await;
     let _ = reg.ask(RegisterTool(Arc::new(ShareTool(k.clone())))).await;
+    let _ = reg
+        .ask(RegisterTool(Arc::new(ApproveTool(k.clone()))))
+        .await;
     let _ = reg.ask(RegisterTool(Arc::new(DeleteTool(k.clone())))).await;
     let _ = reg
         .ask(RegisterTool(Arc::new(HistoryTool(k.clone()))))
@@ -188,6 +191,9 @@ async fn consolidating(k: &Knowledge, name: &str, cx: &ToolCx) -> anyhow::Result
 
 fn meta_line(s: &mut String, m: &Meta) {
     s.push_str(&format!("`{}` — {} [{}]", m.id, m.title, m.type_));
+    if m.status == Status::Proposed {
+        s.push_str(" [proposed]");
+    }
     if !m.description.is_empty() {
         s.push_str(": ");
         s.push_str(&m.description);
@@ -734,7 +740,12 @@ impl Tool for PutTool {
         };
         let (meta, created) = k.put_for(p, source, Some(cx.session)).await?;
         let how = if created { "new" } else { "updated" };
-        Ok(ToolOutput::ok(format!("put {} ({how})", meta.id)))
+        let note = if meta.status == Status::Proposed {
+            "; status: proposed (awaiting manager or owner approval before hinting to others)"
+        } else {
+            ""
+        };
+        Ok(ToolOutput::ok(format!("put {} ({how}{note})", meta.id)))
     }
 }
 
@@ -760,7 +771,9 @@ impl Tool for ShareTool {
     fn description(&self) -> String {
         "Change who may read a knowledge concept: `private` (you alone), `team` (you, your managers and the \
          agents reporting to you) or `shared` (everyone). Concepts you record are private by default; share \
-         what your team or everyone should know. Only the owner or someone in its reporting line may change it."
+         what your team or everyone should know. Only the owner or someone in its reporting line may change it. \
+         Shared `procedure` and `warning` concepts written by agents land as `proposed` until approved by the \
+         author's manager or the owner."
             .into()
     }
 
@@ -768,11 +781,56 @@ impl Tool for ShareTool {
         let k = self.0.for_session(cx.session).await?;
         writable(&cx)?;
         let meta = k.share(&a.id, a.visibility, Some(cx.session)).await?;
+        let note = if meta.status == Status::Proposed {
+            " (status: proposed; awaiting manager or owner approval before hinting to others)"
+        } else {
+            ""
+        };
         Ok(ToolOutput::ok(format!(
-            "{} is now {}",
+            "{} is now {}{note}",
             meta.id,
             meta.visibility.as_str()
         )))
+    }
+}
+
+/// Arguments for [`ApproveTool`].
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ApproveArgs {
+    /// Concept id (`dir/slug`) of the proposed shared procedure or warning.
+    pub id: String,
+}
+
+/// `knowledge_approve`: approve a proposed shared `procedure` or `warning`.
+pub struct ApproveTool(pub Arc<Knowledge>);
+
+#[async_trait::async_trait]
+impl Tool for ApproveTool {
+    const NAME: &'static str = "knowledge_approve";
+    // ReadOnly like `knowledge_share`: a `read_only` manager desk must be able to approve proposals.
+    const RISK: Risk = Risk::ReadOnly;
+    const RETURNS: &'static str = "dict";
+    type Args = ApproveArgs;
+
+    fn description(&self) -> String {
+        "Approve a proposed shared `procedure` or `warning` concept so it becomes live and eligible for \
+         <knowledge> hints across other agents. Allowed only for the author's manager (`reports_to` on the \
+         roster) or the owner. Inspect the concept with knowledge_get(id) first, then call knowledge_approve(id)."
+            .into()
+    }
+
+    async fn call(&self, a: ApproveArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let k = self.0.for_session(cx.session).await?;
+        writable(&cx)?;
+        let meta = k.approve(&a.id, Some(cx.session)).await?;
+        let by = meta
+            .approved_by
+            .as_deref()
+            .unwrap_or(crate::types::USER_OWNER);
+        Ok(structured(
+            format!("approved {} (approved_by: {by})", meta.id),
+            &meta,
+        ))
     }
 }
 
@@ -871,7 +929,9 @@ impl Tool for RestoreTool {
     async fn call(&self, a: RestoreArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
         let k = self.0.for_session(cx.session).await?;
         writable(&cx)?;
-        let c = k.restore(&a.id, a.commit.as_deref()).await?;
+        let c = k
+            .restore_for(&a.id, a.commit.as_deref(), Some(cx.session))
+            .await?;
         Ok(ToolOutput::ok(format!(
             "restored {} from {}",
             a.id, c.commit
@@ -2040,6 +2100,155 @@ mod tests {
         assert!(
             rest.starts_with(" Before reading hinted concepts"),
             "{rest}"
+        );
+    }
+
+    #[tokio::test]
+    async fn approve_tool_and_search_mark_proposed() {
+        struct OrgScopes {
+            a: runtime::SessionId,
+            b: runtime::SessionId,
+            m: runtime::SessionId,
+        }
+        #[async_trait::async_trait]
+        impl crate::Scoper for OrgScopes {
+            fn scope_for(&self, s: runtime::SessionId) -> Option<crate::AgentScope> {
+                let owner = if s == self.a {
+                    "agent:a"
+                } else if s == self.b {
+                    "agent:b"
+                } else if s == self.m {
+                    "agent:m"
+                } else {
+                    return None;
+                };
+                Some(crate::AgentScope {
+                    owner: owner.into(),
+                    line: Default::default(),
+                })
+            }
+            async fn bundle_for(
+                &self,
+                _: runtime::SessionId,
+            ) -> std::result::Result<Option<String>, String> {
+                Ok(None)
+            }
+            fn manager_for(&self, owner: &str) -> Option<String> {
+                (owner == "agent:a" || owner == "agent:b").then(|| "agent:m".into())
+            }
+        }
+
+        let scratch = crate::test_dir("kapprove-tool");
+        let dir = scratch.path().to_path_buf();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir);
+        let k = Knowledge::open(&rt.data_dir, rt).await.unwrap();
+        let (a_cx, b_cx, m_cx, owner_cx) = (cx(false), cx(false), cx(false), cx(false));
+        k.set_scoper(Arc::new(OrgScopes {
+            a: a_cx.session,
+            b: b_cx.session,
+            m: m_cx.session,
+        }));
+
+        let out = PutTool(k.clone())
+            .call(
+                Put {
+                    id: "procedures/triage".into(),
+                    type_: "procedure".into(),
+                    title: "Triage alert".into(),
+                    body: "Check dashboard before paging".into(),
+                    visibility: Some(Visibility::Shared),
+                    ..Put::default()
+                },
+                a_cx.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(out.content.contains("status: proposed"), "{}", out.content);
+
+        // SearchTool and ListTool mark proposed concepts clearly for sibling B.
+        let search = SearchTool(k.clone())
+            .call(
+                SearchArgs {
+                    query: "dashboard paging".into(),
+                    limit: None,
+                },
+                b_cx.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(search.content.contains("[proposed]"), "{}", search.content);
+        let list = ListTool(k.clone())
+            .call(
+                ListArgs {
+                    prefix: Some("procedures/".into()),
+                    type_: None,
+                    tag: None,
+                    limit: None,
+                },
+                b_cx.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(list.content.contains("[proposed]"), "{}", list.content);
+
+        // ApproveTool refuses sibling B, succeeds for manager M.
+        let err = ApproveTool(k.clone())
+            .call(
+                ApproveArgs {
+                    id: "procedures/triage".into(),
+                },
+                b_cx,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("agent:m"), "{err}");
+
+        let ok = ApproveTool(k.clone())
+            .call(
+                ApproveArgs {
+                    id: "procedures/triage".into(),
+                },
+                m_cx,
+            )
+            .await
+            .unwrap();
+        assert!(
+            ok.content
+                .contains("approved procedures/triage (approved_by: agent:m)"),
+            "{}",
+            ok.content
+        );
+
+        // Owner session can also approve via ApproveTool.
+        PutTool(k.clone())
+            .call(
+                Put {
+                    id: "warnings/owner-check".into(),
+                    type_: "warning".into(),
+                    title: "Owner check".into(),
+                    body: "Verify backups".into(),
+                    visibility: Some(Visibility::Shared),
+                    ..Put::default()
+                },
+                a_cx,
+            )
+            .await
+            .unwrap();
+        let owner_ok = ApproveTool(k.clone())
+            .call(
+                ApproveArgs {
+                    id: "warnings/owner-check".into(),
+                },
+                owner_cx,
+            )
+            .await
+            .unwrap();
+        assert!(
+            owner_ok
+                .content
+                .contains("approved warnings/owner-check (approved_by: user)"),
+            "{}",
+            owner_ok.content
         );
     }
 }

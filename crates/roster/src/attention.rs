@@ -702,6 +702,8 @@ pub struct Inputs {
     pub deadlines: HashMap<String, u64>,
     /// 207: weights and timers.
     pub config: crate::config::AttentionConfig,
+    /// Pending shared knowledge (`procedure`/`warning`) proposals routed to the owner.
+    pub knowledge_proposals: Vec<crate::store::KnowledgeProposalRow>,
 }
 
 /// 207: where a session sits in its tree.
@@ -1189,6 +1191,39 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
             }
             _ => {}
         }
+    }
+
+    // Pending shared knowledge proposals routed to the owner (author has no
+    // non-theuth manager), mirroring `hire:` items above.
+    for kp in &inputs.knowledge_proposals {
+        let task = inputs
+            .tasks
+            .iter()
+            .find(|t| t.id.0 == kp.task_id)
+            .map(|t| t.id.clone());
+        let agent = kp.owner.strip_prefix("agent:").map(str::to_owned);
+        let session = agent
+            .as_deref()
+            .and_then(|n| inputs.agents.iter().find(|x| x.file.name.as_str() == n))
+            .and_then(|x| x.desk.clone());
+        out.push(AttentionItem {
+            task,
+            agent,
+            session,
+            ..item(
+                format!("knowledge_review:{}", kp.concept_id),
+                AttentionKind::Review,
+                format!(
+                    "{} proposes sharing {} ({})",
+                    kp.owner, kp.concept_id, kp.title
+                ),
+                Some(format!(
+                    "{} \u{b7} {} \u{b7} approve with knowledge_approve",
+                    kp.type_, kp.visibility
+                )),
+                kp.created_ms,
+            )
+        });
     }
 
     for a in &inputs.agents {
@@ -1905,6 +1940,14 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
             _ => vec![],
         }
     };
+    let knowledge_proposals_fut = async {
+        crate::store::Store::list_owner_knowledge_proposals(&snap.pool)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("attention: knowledge_proposals: {e:#}");
+                vec![]
+            })
+    };
     let external_fut = async {
         if snap.sources.is_empty() {
             return Vec::new();
@@ -1937,6 +1980,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         activity,
         store,
         homes_offline,
+        knowledge_proposals,
         external,
     ) = tokio::join!(
         tasks_fut,
@@ -1953,6 +1997,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         activity_fut,
         store_fut,
         homes_offline_fut,
+        knowledge_proposals_fut,
         external_fut,
     );
     let states = states_res.map_err(|e| e.to_string())?;
@@ -2288,6 +2333,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         blocks: blocks_map(&activity),
         deadlines: deadlines.clone(),
         config,
+        knowledge_proposals,
     };
     Ok(GatherOutput {
         inputs,
