@@ -56,6 +56,7 @@ async fn scenario() {
         ticket: None,
         scope: None,
         defer: false,
+        origin: None,
     };
     // A small first turn: the provider's usage is what `fixed` is read from.
     actor.tell(input("First question.".into())).await.unwrap();

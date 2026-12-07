@@ -1963,6 +1963,7 @@ impl Schedule {
                 delivery: agent::Delivery::default(),
                 id: None,
                 channel: None,
+                origin: Some(agent::InputOrigin::Harness),
             })
             .await
             .map_err(|e| format!("agent: {e}"))?;

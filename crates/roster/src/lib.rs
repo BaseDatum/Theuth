@@ -2357,6 +2357,7 @@ impl Roster {
                 delivery: agent::Delivery::default(),
                 id: None,
                 channel: None,
+                origin: Some(agent::InputOrigin::Harness),
             })
             .await
         {
@@ -2773,6 +2774,7 @@ impl Roster {
                         delivery: agent::Delivery::default(),
                         id: None,
                         channel: None,
+                        origin: Some(agent::InputOrigin::Harness),
                     })
                     .await
                     .is_ok()
@@ -3033,6 +3035,7 @@ impl Roster {
                         delivery: agent::Delivery::default(),
                         id: None,
                         channel: None,
+                        origin: Some(agent::InputOrigin::Harness),
                     })
                     .await
                     .is_ok()
@@ -4231,6 +4234,7 @@ impl Message<DeliverWake> for Roster {
                     delivery: agent::Delivery::default(),
                     id: None,
                     channel: None,
+                    origin: Some(agent::InputOrigin::Wake),
                 })
                 .await
                 .map_err(|e| e.to_string())?;
@@ -4255,6 +4259,7 @@ impl Message<DeliverWake> for Roster {
                     delivery: agent::Delivery::default(),
                     id: None,
                     channel: None,
+                    origin: Some(agent::InputOrigin::Wake),
                 })
                 .await
                 .map_err(|e| e.to_string())?;
@@ -4323,6 +4328,7 @@ impl Message<DeliverWake> for Roster {
                     delivery: agent::Delivery::default(),
                     id: None,
                     channel: None,
+                    origin: Some(agent::InputOrigin::Wake),
                 })
                 .await
             {
@@ -4359,6 +4365,7 @@ impl Message<DeliverWake> for Roster {
                 delivery: agent::Delivery::default(),
                 id: None,
                 channel: None,
+                origin: Some(agent::InputOrigin::Wake),
             })
             .await
             .map_err(|e| e.to_string())?;
@@ -8340,6 +8347,7 @@ pub(crate) mod tests {
                     delivery: agent::Delivery::default(),
                     id: None,
                     channel: None,
+                    origin: Some(agent::InputOrigin::User),
                 })
                 .await
                 .unwrap_err()
@@ -8361,6 +8369,7 @@ pub(crate) mod tests {
                         delivery: agent::Delivery::default(),
                         id: None,
                         channel: None,
+                        origin: Some(agent::InputOrigin::User),
                     })
                     .await
                     .is_ok(),
