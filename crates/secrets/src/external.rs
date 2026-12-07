@@ -1930,4 +1930,36 @@ pub(crate) mod tests {
         );
         assert_eq!(sealed_args["a"], "é{{secret:MISSING}}→");
     }
+
+    #[tokio::test]
+    async fn hook_has_secret_and_has_connection_reflect_vault_and_externals() {
+        let dir = tempfile::tempdir().unwrap();
+        let (h, vault) = hook(dir.path()).await;
+
+        assert_eq!(h.has_secret("TOKEN", 0), Some(false));
+        assert_eq!(h.has_secret("TOKEN", 1), Some(false));
+
+        vault
+            .set("TOKEN", "first-secret-value", None, "test")
+            .await
+            .unwrap();
+        assert_eq!(h.has_secret("TOKEN", 0), Some(true));
+        assert_eq!(h.has_secret("TOKEN", 1), Some(false));
+        assert_eq!(h.has_secret("ABSENT", 0), Some(false));
+
+        vault
+            .set("TOKEN", "second-secret-value", None, "test")
+            .await
+            .unwrap();
+        assert_eq!(h.has_secret("TOKEN", 0), Some(true));
+        assert_eq!(h.has_secret("TOKEN", 1), Some(true));
+        assert_eq!(h.has_secret("TOKEN", 2), Some(false));
+
+        vault.delete("TOKEN").await.unwrap();
+        assert_eq!(h.has_secret("TOKEN", 0), Some(false));
+
+        assert_eq!(h.has_connection("fake", "c"), Some(true));
+        assert_eq!(h.has_connection("fake", "missing"), Some(false));
+        assert_eq!(h.has_connection("aws", "c"), Some(false));
+    }
 }

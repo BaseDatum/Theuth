@@ -356,7 +356,7 @@ pub trait Secrets: Send + Sync {
 
 static INSTALLED: OnceLock<Arc<dyn Secrets>> = OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct TestLockState {
     readers: usize,
     writer: bool,
@@ -376,13 +376,13 @@ struct TestLockState {
 ///   wait on work that might acquire the same lock on the same thread).
 /// - **Lock order**: whenever a test needs both [`TEST_GRANTS_LOCK`] and
 ///   [`TEST_OVERRIDE_LOCK`], always acquire [`TEST_GRANTS_LOCK`] first.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct TestLock {
     state: std::sync::Mutex<TestLockState>,
     ready: std::sync::Condvar,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl TestLock {
     const fn new() -> Self {
         Self {
@@ -442,10 +442,10 @@ impl TestLock {
 
 /// Shared reader guard for a [`TestLock`]; allows concurrent readers while
 /// excluding any writer override until dropped.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) struct TestReadGuard(&'static TestLock);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for TestReadGuard {
     fn drop(&mut self) {
         let mut st = self
@@ -460,10 +460,10 @@ impl Drop for TestReadGuard {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct TestLockGuard(&'static TestLock);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for TestLockGuard {
     fn drop(&mut self) {
         let mut st = self
@@ -476,10 +476,10 @@ impl Drop for TestLockGuard {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_OVERRIDE_LOCK: TestLock = TestLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_OVERRIDE: std::sync::RwLock<Option<Arc<dyn Secrets>>> = std::sync::RwLock::new(None);
 
 /// Hold shared read access to [`TEST_OVERRIDE_LOCK`] so no concurrent test can
@@ -499,12 +499,12 @@ pub(crate) fn test_secrets_try_read() -> Option<TestReadGuard> {
 /// Scoped test-only override for [`INSTALLED`]; serializes tests that install an
 /// override and restores `None` on drop before releasing the lock.
 /// Not re-entrant: acquiring a second guard on the same thread while one is held deadlocks.
-#[cfg(test)]
-pub(crate) struct TestSecretsGuard {
+#[cfg(any(test, feature = "test-support"))]
+pub struct TestSecretsGuard {
     _lock: TestLockGuard,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for TestSecretsGuard {
     fn drop(&mut self) {
         if let Ok(mut g) = TEST_OVERRIDE.write() {
@@ -513,15 +513,17 @@ impl Drop for TestSecretsGuard {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn test_override(s: Arc<dyn Secrets>) -> TestSecretsGuard {
+/// Install a scoped test-only [`Secrets`] override for the current process, serialized
+/// against other callers and cleared when the returned guard drops.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_override(s: Arc<dyn Secrets>) -> TestSecretsGuard {
     let lock = TEST_OVERRIDE_LOCK.lock();
     *TEST_OVERRIDE.write().expect("test secrets lock") = Some(s);
     TestSecretsGuard { _lock: lock }
 }
 
 fn active() -> Option<Arc<dyn Secrets>> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Ok(g) = TEST_OVERRIDE.read()
         && let Some(s) = g.as_ref()
     {
@@ -907,5 +909,36 @@ mod tests {
             .expect("queued writer should acquire lock after reader drops");
         waiter.join().expect("waiter thread panicked");
         assert!(LOCAL_LOCK.try_read().is_some());
+    }
+
+    #[test]
+    fn has_secret_and_has_connection_delegate_to_active_hook() {
+        struct FakeHook;
+        impl Secrets for FakeHook {
+            fn expand(&self, _: &mut serde_json::Value) -> Result<usize, String> {
+                Ok(0)
+            }
+            fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
+                Cow::Borrowed(text)
+            }
+            fn redact_value(&self, _: &mut serde_json::Value) {}
+            fn redact_spans(&self, _: &str) -> Vec<Range<usize>> {
+                Vec::new()
+            }
+            fn has_secret(&self, name: &str, back: u8) -> Option<bool> {
+                Some(name == "PRESENT" && back == 0)
+            }
+            fn has_connection(&self, backend: &str, conn: &str) -> Option<bool> {
+                Some(backend == "aws" && conn == "prod")
+            }
+        }
+
+        let _guard = test_override(Arc::new(FakeHook));
+        assert_eq!(has_secret("PRESENT", 0), Some(true));
+        assert_eq!(has_secret("PRESENT", 1), Some(false));
+        assert_eq!(has_secret("MISSING", 0), Some(false));
+        assert_eq!(has_connection("aws", "prod"), Some(true));
+        assert_eq!(has_connection("aws", "staging"), Some(false));
+        assert_eq!(has_connection("bw", "prod"), Some(false));
     }
 }
