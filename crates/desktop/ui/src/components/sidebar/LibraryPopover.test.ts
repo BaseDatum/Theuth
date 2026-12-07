@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   createWhiteboard: vi.fn(),
   createDeckMutate: vi.fn(),
   engineShell: vi.fn(),
+  terminalsList: vi.fn(async (): Promise<unknown[]> => []),
   notes: [] as DocSummary[],
   boards: [] as DocSummary[],
   decks: [] as DeckSummary[],
@@ -50,9 +51,14 @@ vi.mock('@/rpc/discovery', async (original) => ({
   supports: () => true,
 }))
 
+vi.mock('@/rpc/capabilities', async (original) => ({
+  ...(await original<typeof import('@/rpc/capabilities')>()),
+  useQuerySupport: () => true,
+}))
+
 vi.mock('@/lib/rpc', async (original) => ({
   ...(await original<typeof import('@/lib/rpc')>()),
-  useApi: () => ({ engine_shell: mocks.engineShell }),
+  useApi: () => ({ engine_shell: mocks.engineShell, terminals_list: mocks.terminalsList }),
 }))
 
 vi.mock('@/components/notes/create', () => ({
@@ -247,6 +253,21 @@ describe('LibraryPopover', () => {
     expect(railTrigger.getAttribute('data-tour')).toBe('nav-library')
     expect(railTrigger.querySelector('.lucide-landmark')).not.toBeNull()
     expect(railTrigger.querySelector('.lucide-library')).toBeNull()
+  })
+
+  test("after a relaunch (empty local store) a live engine shell is a Recent terminal row, and an agent's PTY job is not", async () => {
+    mocks.terminalsList.mockResolvedValue([
+      { id: 'term-live', opener: { kind: 'owner' }, engine: 'self-1', command: '/bin/zsh -l', name: null },
+      { id: 'j1', opener: { kind: 'agent', session: 's1' }, engine: 'self-1', command: 'make', name: null },
+    ])
+    const host = await mountRow()
+    await openExpandedPopover(host)
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    const terminals = [...document.body.querySelectorAll<HTMLElement>('[data-library-recent="terminal"]')]
+    expect(terminals).toHaveLength(1)
+    expect(terminals[0]!.textContent).toContain('/bin/zsh -l')
   })
 
   test('search input filters New and Recent rows by title and resets highlight', async () => {

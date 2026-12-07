@@ -85,7 +85,7 @@ internal sealed record VoiceView(string Phase, string Live, string Status, strin
 /// UIA: root <c>island</c>, <c>island-pill</c>, <c>island-clock</c>, <c>island-topics</c>, topics <c>island-topic-&lt;n&gt;</c>,
 /// <c>island-brief-title</c>, <c>island-request</c>, <c>island-voice</c>.
 /// </summary>
-internal sealed partial class IslandWindow : ToolWindow
+internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
 {
     public const double PillWidth = 300;
     public const double PillHeight = 36;
@@ -127,6 +127,8 @@ internal sealed partial class IslandWindow : ToolWindow
     private DateTimeOffset lastGripPress;
     private bool wantsKey;
     private bool hiddenFromCapture;
+    private readonly CaptureAffinityGate affinityGate;
+    private readonly IslandShowSequence affinitySequence;
     private Rectangle? micBar, sysBar;
     private float micLevel, sysLevel;
     private string? oracleMode;
@@ -198,6 +200,8 @@ internal sealed partial class IslandWindow : ToolWindow
         dragTimer = Timer(16, DragTick);
         dragTimer.IsRepeating = true;
         hiddenFromCapture = ExcludedFromCapture;
+        affinityGate = new CaptureAffinityGate(ExcludedFromCapture);
+        affinitySequence = new IslandShowSequence(affinityGate, this);
         subclass149 = Subclass149;
         if (!PInvoke.SetWindowSubclass(Hwnd, subclass149, Subclass149Id, 0)) Log.Write($"island: SetWindowSubclass failed {Win32.LastError()}");
         Render();
@@ -229,11 +233,32 @@ internal sealed partial class IslandWindow : ToolWindow
     public void SetHiddenFromCapture(bool hidden)
     {
         hiddenFromCapture = hidden;
+        // White-ghost fix (01a24e17): never change the affinity of an island that was never shown — DWM would compose its never-painted
+        // surface as a white, immovable rectangle until the process exits. Privacy rule (01a24f13-a183): once it has been shown, an
+        // EXCLUDE is applied at once even while hidden (never after a later show); only a NONE may wait for the next show.
+        if (!affinitySequence.SetExcluded(hidden, IsShown) && affinityGate.Pending)
+        {
+            Log.Write($"island: capture affinity {(hidden ? "exclude" : "none")} deferred until the island is shown (everShown={affinityGate.EverShown})");
+        }
+        Render();
+    }
+
+    /// <summary>The island's affinity is applied by <see cref="OnBeforeShow"/>/<see cref="OnAfterShow"/> around every show (ShowPassive and ShowActive), never by a caller.</summary>
+    protected override void OnBeforeShow() => affinitySequence.BeforeShow();
+
+    protected override void OnAfterShow() => affinitySequence.AfterShow();
+
+    void IAffinityTarget.ApplyAffinity(bool exclude) => ApplyAffinity(exclude);
+
+    // The raw show the hooks wrap; the island itself is shown with ShowPassive/ShowActive, which run the hooks.
+    void IAffinityTarget.Show() => AppWindow.Show(false);
+
+    private void ApplyAffinity(bool hidden)
+    {
         if (!PInvoke.SetWindowDisplayAffinity(Hwnd, hidden ? WINDOW_DISPLAY_AFFINITY.WDA_EXCLUDEFROMCAPTURE : WINDOW_DISPLAY_AFFINITY.WDA_NONE))
         {
             Log.Write($"island: SetWindowDisplayAffinity({(hidden ? "exclude" : "none")}) failed {Win32.LastError()}");
         }
-        Render();
     }
 
     private DispatcherQueueTimer Timer(int ms, Action tick)
@@ -266,7 +291,7 @@ internal sealed partial class IslandWindow : ToolWindow
         Relayout();
         if (!IsShown)
         {
-            ShowPassive();
+            ShowPassive(); // the show hooks apply the pending affinity: an EXCLUDE before the show, the rest right after it
             dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => { root.InvalidateMeasure(); root.UpdateLayout(); Render(); });
             Log.Write($"island shown: rect={Win32.Text(ScreenRect)} on {m.Device} mode={model.Mode} exstyle={Win32.ExStyleText(Win32.ExStyle(Hwnd))} affinity=0x{Win32.DisplayAffinity(Hwnd):X}");
         }

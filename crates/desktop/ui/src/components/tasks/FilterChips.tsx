@@ -131,8 +131,11 @@ export function FilterChips({
   )
 }
 
-/** Whether the phone's chips row shows: the user's chevron choice when they made one, else only while a filter is on. */
-export const chipsRowOpen = (search: BoardSearch, toggled: boolean | null): boolean => toggled ?? filterCount(search) > 0
+/**
+ * Whether the phone's chips row shows: only while a filter is on (with none it would hold nothing but the count, and
+ * its chevron an empty drawer), then the user's chevron choice when they made one, else open.
+ */
+export const chipsRowOpen = (search: BoardSearch, toggled: boolean | null): boolean => filterCount(search) > 0 && (toggled ?? true)
 
 /**
  * The chips row the page carries under the filter bar. Desktop: always. Phone: only when `chipsRowOpen`, as one scrolling

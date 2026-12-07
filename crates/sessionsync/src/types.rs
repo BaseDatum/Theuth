@@ -10,6 +10,34 @@ use serde::{Deserialize, Serialize};
 /// Largest frame either side accepts (a snapshot table or one epoch head).
 pub const MAX_FRAME: usize = 64 * 1024 * 1024;
 
+/// Capability bit in [`Msg::Hello::caps`]: peer understands chunked,
+/// resumable snapshots ([`Msg::SnapshotChunk`] / [`Msg::SnapshotAck`]) and
+/// persists resume cursors across stream drops.
+pub const CAP_CHUNKED_SNAPSHOT: u32 = 1 << 0;
+
+/// Durable resume position for a chunked snapshot of one `origin`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotCursor {
+    /// Non-zero random identifier of this chunked snapshot run. A new
+    /// `snapshot_id` tells the receiver a fresh run started so any prior
+    /// fenced-session set is cleared.
+    pub snapshot_id: u64,
+    /// Origin's log head (`S0`) captured when this chunked snapshot began.
+    /// When the final chunk applies, the receiver moves
+    /// `session_cursors(origin, '')` to `max(existing, start_seq)` and the
+    /// sender replays log rows after `start_seq`.
+    pub start_seq: u64,
+    /// Highest `main.sessions.rowid` shipped during table 0 (`sessions`).
+    /// Child tables (`table_idx > 0`) filter to sessions with
+    /// `rowid <= sessions_max_rowid` so sessions created after table 0 arrive
+    /// in commit order via post-snapshot log replay from `start_seq`.
+    pub sessions_max_rowid: i64,
+    /// Next table index into `agent::store::ATTACHED` (`0..=ATTACHED.len()`).
+    pub table_idx: u16,
+    /// Last `rowid` already shipped in `ATTACHED[table_idx]` (`0` at table start).
+    pub last_rowid: i64,
+}
+
 /// One `session_log` row as shipped: `agent::store::LogRow` without the
 /// local `orphaned` flag (orphans never ship).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +88,14 @@ pub enum Msg {
         /// Sender's agent schema version; trailer, see above.
         #[serde(skip)]
         schema: Option<u32>,
+        /// Protocol capability bitmask (second trailer after `schema`; `0` on
+        /// pre-chunked peers).
+        #[serde(skip)]
+        caps: u32,
+        /// Receiver's durable in-progress chunked-snapshot resume cursors
+        /// (second trailer after `caps`; empty on pre-chunked peers).
+        #[serde(skip)]
+        snapshot_resumes: Vec<(PeerId, SnapshotCursor)>,
     },
     /// Log rows of one origin, in seq order (own or relayed).
     Log {
@@ -187,6 +223,30 @@ pub enum Msg {
         /// The owner's words.
         why: String,
     },
+    /// Chunked, resumable snapshot chunk: extracted in one short read
+    /// transaction bounded by time and row/byte budgets, applied and acked
+    /// individually via [`Msg::SnapshotAck`]. Only sent to peers advertising
+    /// [`CAP_CHUNKED_SNAPSHOT`].
+    SnapshotChunk {
+        /// Whose rows.
+        origin: PeerId,
+        /// Resume position *after* this chunk is durably applied.
+        next_cursor: SnapshotCursor,
+        /// `(table, changeset)` pairs extracted in this chunk.
+        tables: Vec<(String, Vec<u8>)>,
+        /// `true` on the final chunk of this snapshot run; advances
+        /// `session_cursors(origin, '')` to `max(existing, next_cursor.start_seq)`.
+        done: bool,
+    },
+    /// Receiver → sender: durable acknowledgement of one [`Msg::SnapshotChunk`].
+    SnapshotAck {
+        /// Whose snapshot.
+        origin: PeerId,
+        /// The durably committed resume cursor (echoes `next_cursor`).
+        cursor: SnapshotCursor,
+        /// Echoes `done` from the acknowledged chunk.
+        done: bool,
+    },
 }
 
 impl Msg {
@@ -207,21 +267,35 @@ impl Msg {
             Self::Watch { .. } => 11,
             Self::Bus { .. } => 12,
             Self::Refused { .. } => 13,
+            Self::SnapshotChunk { .. } => 14,
+            Self::SnapshotAck { .. } => 15,
         }
     }
 
-    /// One frame body: tag + postcard (+ the trailing schema version on
-    /// [`Msg::Hello`] and [`Msg::Release`] when present; see [`Msg::Hello`]).
+    /// One frame body: tag + postcard (+ the trailing schema version and
+    /// optional capabilities/resume cursors on [`Msg::Hello`], or schema
+    /// version on [`Msg::Release`]; see [`Msg::Hello`]).
     pub fn encode(&self) -> anyhow::Result<Bytes> {
         let mut body = postcard::to_allocvec(self)?;
-        if let Self::Hello {
-            schema: Some(v), ..
-        }
-        | Self::Release {
-            schema: Some(v), ..
-        } = self
-        {
-            body.extend(postcard::to_allocvec(v)?);
+        match self {
+            Self::Hello {
+                schema: Some(v),
+                caps,
+                snapshot_resumes,
+                ..
+            } => {
+                body.extend(postcard::to_allocvec(v)?);
+                if *caps != 0 || !snapshot_resumes.is_empty() {
+                    body.extend(postcard::to_allocvec(caps)?);
+                    body.extend(postcard::to_allocvec(snapshot_resumes)?);
+                }
+            }
+            Self::Release {
+                schema: Some(v), ..
+            } => {
+                body.extend(postcard::to_allocvec(v)?);
+            }
+            _ => {}
         }
         let mut b = BytesMut::with_capacity(1 + body.len());
         b.extend_from_slice(&[self.tag()]);
@@ -237,10 +311,31 @@ impl Msg {
         let (mut msg, rest): (Self, &[u8]) = postcard::take_from_bytes(body)?;
         anyhow::ensure!(msg.tag() == tag, "frame tag {tag} does not match {msg:?}");
         // A pre-183 peer's frame ends with the last serde field: `schema` stays `None`.
-        if !rest.is_empty()
-            && let Self::Hello { schema, .. } | Self::Release { schema, .. } = &mut msg
-        {
-            *schema = Some(postcard::from_bytes(rest)?);
+        if !rest.is_empty() {
+            match &mut msg {
+                Self::Hello {
+                    schema,
+                    caps,
+                    snapshot_resumes,
+                    ..
+                } => {
+                    let (v, rest): (u32, &[u8]) = postcard::take_from_bytes(rest)?;
+                    *schema = Some(v);
+                    if !rest.is_empty() {
+                        let (c, rest): (u32, &[u8]) = postcard::take_from_bytes(rest)?;
+                        *caps = c;
+                        if !rest.is_empty() {
+                            let (r, _): (Vec<(PeerId, SnapshotCursor)>, &[u8]) =
+                                postcard::take_from_bytes(rest)?;
+                            *snapshot_resumes = r;
+                        }
+                    }
+                }
+                Self::Release { schema, .. } => {
+                    *schema = Some(postcard::from_bytes(rest)?);
+                }
+                _ => {}
+            }
         }
         Ok(msg)
     }
@@ -339,7 +434,9 @@ mod tests {
             Msg::decode(&old_hello).unwrap(),
             Msg::Hello {
                 cursors: cursors.clone(),
-                schema: None
+                schema: None,
+                caps: 0,
+                snapshot_resumes: Vec::new(),
             }
         );
         let old_release = [3, 3, 1, b's'];
@@ -351,10 +448,12 @@ mod tests {
             }
         );
 
-        // A new frame is the old frame plus one varint, and the old type reads it.
+        // A new frame with no caps/resumes is the old frame plus one varint, and the old type reads it.
         let hello = Msg::Hello {
             cursors: cursors.clone(),
             schema: Some(53),
+            caps: 0,
+            snapshot_resumes: Vec::new(),
         };
         let f = hello.encode().unwrap();
         assert_eq!(&f[..], [0, 0, 1, 1, b'a', 7, 53]);
@@ -381,6 +480,61 @@ mod tests {
         // The old encoder's own bytes for the same values.
         let bytes = postcard::to_allocvec(&Old::Hello { cursors }).unwrap();
         assert_eq!(bytes, old_hello[1..]);
+    }
+
+    /// A `Hello` carrying `CAP_CHUNKED_SNAPSHOT` and durable resume cursors
+    /// round-trips on new peers and still decodes `cursors` + `schema` on a
+    /// previous-release (schema-96, pre-chunked) decoder that only reads one
+    /// trailing `u32` via `postcard::from_bytes`.
+    #[test]
+    fn chunked_snapshot_hello_trailer_and_frames_are_wire_compatible() {
+        let cur = SnapshotCursor {
+            snapshot_id: 0xdead_beef_cafe_babe,
+            start_seq: 3_285_515,
+            sessions_max_rowid: 42,
+            table_idx: 1,
+            last_rowid: 999,
+        };
+        let hello = Msg::Hello {
+            cursors: vec![(PeerId("a".into()), 2_954_617)],
+            schema: Some(96),
+            caps: CAP_CHUNKED_SNAPSHOT,
+            snapshot_resumes: vec![(PeerId("a".into()), cur.clone())],
+        };
+        let encoded = hello.encode().unwrap();
+        assert_eq!(encoded[0], 0);
+        assert_eq!(Msg::decode(&encoded).unwrap(), hello);
+
+        // Simulate the previous release's decoder: take_from_bytes(Old) then
+        // postcard::from_bytes::<u32>(rest) (ignores bytes after `schema`).
+        let (old_msg, rest): (Old, &[u8]) = postcard::take_from_bytes(&encoded[1..]).unwrap();
+        assert_eq!(
+            old_msg,
+            Old::Hello {
+                cursors: vec![(PeerId("a".into()), 2_954_617)]
+            }
+        );
+        let old_schema: u32 = postcard::from_bytes(rest).unwrap();
+        assert_eq!(old_schema, 96);
+
+        let chunk = Msg::SnapshotChunk {
+            origin: PeerId("a".into()),
+            next_cursor: cur.clone(),
+            tables: vec![("messages".into(), vec![1, 2, 3])],
+            done: false,
+        };
+        let f = chunk.encode().unwrap();
+        assert_eq!(f[0], 14);
+        assert_eq!(Msg::decode(&f).unwrap(), chunk);
+
+        let ack = Msg::SnapshotAck {
+            origin: PeerId("a".into()),
+            cursor: cur,
+            done: true,
+        };
+        let f = ack.encode().unwrap();
+        assert_eq!(f[0], 15);
+        assert_eq!(Msg::decode(&f).unwrap(), ack);
     }
 
     #[test]

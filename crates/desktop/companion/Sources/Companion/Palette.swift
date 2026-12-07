@@ -1,4 +1,5 @@
 import AppKit
+import CompanionCore
 import SwiftUI
 
 /// 149n — fully native: system semantic colours only. The web palette (bone/soot, gold, faience, malachite, carnelian,
@@ -90,8 +91,16 @@ enum Settings {
         let v = UserDefaults.standard.object(forKey: "undoDelay") as? Double ?? 3
         return min(5, max(0, v))
     }
-    /// `"right"` (default) or `"left"`.
-    static var railSide: String { UserDefaults.standard.string(forKey: "railSide") ?? "right" }
+    /// The effective dock edge: the live Settings value (a probe's `--dock` wins), `top` degrading to the default in 130's one-strip mode.
+    @MainActor static var railDock: RailDock {
+        let v = SettingsModel.shared.value
+        return RailGeometry.effectiveDock(Flags.probeDock ?? v.railDock, separatePills: v.railPills)
+    }
+    /// The collapsed shape: the live Settings value (a probe's `--collapsed-shape` wins); the one-strip mode always has a sliver (`RailGeometry.effectiveShape`).
+    @MainActor static var railShape: RailCollapsedShape {
+        let v = SettingsModel.shared.value
+        return RailGeometry.effectiveShape(Flags.probeShape ?? v.railCollapsedShape, separatePills: v.railPills)
+    }
 }
 
 // MARK: 149n — the visual language, native
@@ -128,6 +137,17 @@ extension Flags {
         return args[i + 1]
     }()
     static var w1Probe: Bool { probeRail != nil || probeAgents != nil || probePanel != nil }
+    /// `--probe-rail` only: `--dock left|right|top`, `--collapsed-shape sliver|dot`, `--rail-phase expanded|collapsed`
+    /// override the Settings and hold one phase for the whole probe (screenshots).
+    static let probeDock: RailDock? = probeRail == nil ? nil : value(after: "--dock").flatMap(RailDock.init(rawValue:))
+    static let probeShape: RailCollapsedShape? = probeRail == nil ? nil : value(after: "--collapsed-shape").flatMap(RailCollapsedShape.init(rawValue:))
+    static let probeRailPhase: String? = probeRail == nil ? nil : value(after: "--rail-phase")
+    /// `--backdrop light|dark`: a plain page behind the rail (and that appearance) so a screenshot never captures the user's screen.
+    static let probeBackdrop: String? = probeRail == nil ? nil : value(after: "--backdrop")
+    private static func value(after flag: String) -> String? {
+        guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
+        return args[i + 1]
+    }
     static var w1ProbeName: String? { probeRail != nil ? "rail" : probeAgents != nil ? "agents" : probePanel != nil ? "panel" : nil }
 }
 

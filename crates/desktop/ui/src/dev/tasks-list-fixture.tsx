@@ -1,5 +1,5 @@
 // Board | List toggle visual check, dev only: `bunx vite` then open `/src/dev/tasks-list-fixture.html?mock=1` (`/src/dev/tasks-list-phone.html?mock=1` frames it at 360 px) (dark; `&light`
-// for light; `&filter=not-blocked|active|needs-you|not-blocked-prio` starts with that preset, `&filter=review-only|review-blocked|owner|projects|legacy-hide` starts with that show-only selection (`legacy-hide` is the old `hide=` URL, converted on parse),  `&mascot` adds a stand-in for the shell's floating round button, `&popover` opens the Filters popover (the Filters sheet, with the State/Owner/Project lists, at phone width), `&popover=state|owner|project` that list's popover (desktop); `&view=list|board` forces a view, else the URL carries none and a phone-width window opens the list). The real
+// for light; `&filter=not-blocked|active|needs-you|not-blocked-prio` starts with that preset, `&filter=review-only|review-blocked|owner|projects|legacy-hide` starts with that show-only selection (`legacy-hide` is the old `hide=` URL, converted on parse),  `&n=500` appends 500 more tasks (the list is virtual: a window of rows renders), `&menu` opens the first row's state menu, `&scroll=PX` scrolls the list pane, `&mascot` adds a stand-in for the shell's floating round button, `&popover` opens the Filters popover (the Filters sheet, with the State/Owner/Project lists, at phone width), `&popover=state|owner|project` that list's popover (desktop); `&view=list|board` forces a view, else the URL carries none and a phone-width window opens the list). The real
 // Board on the mock tasks of `tasks/mock.ts` plus a few more so the list scrolls; no engine (discovery `legacy`).
 import '@/styles.css'
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -10,7 +10,8 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { Board } from '@/components/tasks/Board'
 import { parseBoardSearch } from '@/components/tasks/boardMemory'
-import { TASKS } from '@/components/tasks/mock'
+import { MESH, TASKS } from '@/components/tasks/mock'
+import type { Task } from '@/rpc/bindings/method.roster.output'
 import type { Api } from '@/rpc/bindings/client'
 import type { RpcClient } from '@/rpc/client'
 import { active } from '@/store/engine-scope'
@@ -53,6 +54,21 @@ more.forEach((m, i) => {
   })
 })
 
+// The list's columns: children under the first task (progress `2/5`: two done), one task homed on a paired machine
+// (muted, its state menu disabled), one with an accent colour.
+const parent = TASKS[0]
+if (parent) {
+  const kid = (n: number, state: Task['state']) => TASKS.push({ ...parent, id: `0192a000-0000-7000-8000-${String(300 + n).padStart(12, '0')}`, title: `Subtask ${n}: ${['wire the flag', 'backfill the rows', 'update the dashboards', 'announce the change'][n % 4]}`, state, parent: parent.id, checkout: null, blockers: [], updated_ms: Date.now() - (n + 1) * H })
+  ;(['done', 'done', 'doing', 'todo', 'backlog'] as const).forEach((state, n) => kid(n, state))
+}
+if (TASKS[3]) TASKS[3] = { ...TASKS[3], home: MESH.peers[0]?.id ?? null }
+if (TASKS[4]) TASKS[4] = { ...TASKS[4], accent: 'lapis' }
+const bulk = Number(query.get('n') ?? 0)
+for (let i = 0; i < bulk; i++) {
+  const base = TASKS[i % 9]
+  if (base) TASKS.push({ ...base, id: `0192a000-0000-7000-8000-${String(1000 + i).padStart(12, '0')}`, title: `Bulk task ${i}: ${base.title}`, parent: null, priority: (['urgent', 'high', 'medium', 'low'] as const)[i % 4] ?? 'medium', updated_ms: Date.now() - i * 60_000 })
+}
+
 const root = createRootRoute({
   component: () => (
     <TooltipProvider>
@@ -89,6 +105,17 @@ if (query.has('mascot')) {
   m.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:60;width:48px;height:48px;border-radius:9999px;background:#161412;color:#fff;display:flex;align-items:center;justify-content:center;border:2px solid #fff'
   document.body.append(m)
 }
+// `&menu`: the first row's state menu; `&scroll=PX`: the list pane (the first `overflow-y-auto` ancestor of the rows) scrolled.
+if (query.has('menu') || query.has('scroll'))
+  setTimeout(() => {
+    const scroll = Number(query.get('scroll') ?? 0)
+    if (scroll) {
+      let el = document.querySelector('[data-task-id]')?.parentElement ?? null
+      while (el && !/auto|scroll/.test(getComputedStyle(el).overflowY)) el = el.parentElement
+      el?.scrollTo({ top: scroll })
+    }
+    if (query.has('menu')) document.querySelector<HTMLButtonElement>('button[data-slot="state-trigger"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  }, 1500)
 // `&popover`: the Filters button; `&popover=state|owner|project`: that show-only list's own button (desktop bar).
 if (query.has('popover'))
   setTimeout(() => {

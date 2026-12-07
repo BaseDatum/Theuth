@@ -283,8 +283,7 @@ final class PanelController {
             p = NSPoint(x: f.midX - size.width / 2, y: f.minY - size.height - 4)
         case .rail(let f):
             screen = NSScreen.screens.first { $0.frame.contains(NSPoint(x: f.midX, y: f.midY)) } ?? NSScreen.main!
-            let x = Settings.railSide == "left" ? f.maxX + 8 : f.minX - 8 - size.width
-            p = NSPoint(x: x, y: f.midY - size.height / 2)
+            p = RailGeometry.attachedPanelOrigin(dock: Settings.railDock, anchor: f, size: size)
         case .mouse:
             let m = NSEvent.mouseLocation
             screen = NSScreen.screens.first { $0.frame.contains(m) } ?? NSScreen.main!

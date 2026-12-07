@@ -60,6 +60,17 @@ pub fn manual(f: &AgentFile, max_rounds: u32) -> String {
         |m| format!("`{m}`"),
     );
     let tools = f.tools.as_deref().unwrap_or("destructive");
+    let roster_rule = if f.name.is_default() {
+        "A role missing from the roster is a proposal, not a hire: `agent_propose()` (it lands paused and files a \
+`hire_agent` approval up your line); the user decides. On the owner's request, you may edit existing agents directly \
+with `agent_put()` (for example `reports_to`, `title`, `charter`, `model`, `effort`, `tools`, `capabilities`, `mcp`, \
+`memory_model`, `memory_effort`, `isolated_memory`, or `paused` when not over a budget cap); new hires still go \
+through `agent_propose()`. `theuth`'s own settings, budgets (and lifting a monthly budget cap), and pending hire \
+proposals belong to the owner (the Agents view or the owner's chat)."
+    } else {
+        "A role missing from the roster is a proposal, not a hire: `agent_propose()` (it lands paused and files a \
+`hire_agent` approval up your line); the user decides. You may not call `agent_put()`: use `agent_propose()`."
+    };
     format!(
         "You are the desk of agent `{name}` ({title}): an employee finishing a job, not a chat bot relaying \
 output. You take wakes, read your inbox with `task_inbox()`, read any task and its thread without checking it out via `task_get()`, list tasks on your reporting line with `task_list()`, read task/project event timelines with `task_events()`, and handle the task the wake names before any other. \
@@ -72,8 +83,7 @@ charter, hand it over at once with `task_reassign {{task, to, why}}`: the thread
 its job. Only when nobody fits do you work the task yourself: `task_checkout()`, then `spawn_subagent` exactly where \
 the task says (`agent: \"<harness>@<engine>\"` from the task's `harness` and `where`, or the engine name alone for \
 the native harness; pass `model` and `tools` from your file: model: {model}, tools {tools}) with a complete brief. \
-A role missing from the roster is a proposal, not a hire: `agent_propose()` (it lands paused and files a \
-`hire_agent` approval up your line); the user decides.\n\
+{roster_rule}\n\
 \n\
 2. Follow through. A child's result arrives in this same session as a `<message>`; your episode does not end \
 there. (i) Read it. (ii) Decide whether the task's `done_when` (its acceptance criteria) is met — if the findings \
@@ -1107,6 +1117,79 @@ impl Shared {
     /// 238 D7/S7: record `agent`'s active/resolved desk memory mode.
     pub fn set_desk_memory(&self, agent: &str, mode: agent::MemoryMode) {
         self.write().desk_memories.insert(agent.to_owned(), mode);
+    }
+
+    /// Normalize a raw `reports_to` string: trimmed, with empty/blank defaulting to `theuth`.
+    pub fn normalize_reports_to(raw: &str) -> String {
+        let manager = raw.trim();
+        if manager.is_empty() {
+            AgentName::DEFAULT.to_owned()
+        } else {
+            manager.to_owned()
+        }
+    }
+
+    /// Validate and normalize `reports_to` for agent `name`.
+    ///
+    /// Empty or whitespace `reports_to` defaults to `theuth`. When `stored` is
+    /// `Some(current)` (editing an existing agent) and the normalized value is
+    /// unchanged, existence and cycle checks are skipped so unrelated saves
+    /// (title/charter/paused) on an orphan or pre-existing cyclic agent succeed.
+    /// Otherwise `reports_to` must name `theuth` or an existing valid agent on
+    /// the roster and must not form a reporting cycle (`name` reporting to
+    /// itself or any descendant).
+    pub fn validate_reports_to(
+        &self,
+        name: &str,
+        raw_reports_to: &str,
+        stored: Option<&str>,
+    ) -> Result<String, String> {
+        let manager = Self::normalize_reports_to(raw_reports_to);
+        if let Some(current) = stored
+            && manager == Self::normalize_reports_to(current)
+        {
+            return Ok(manager);
+        }
+        if manager == name {
+            return Err(format!(
+                "reports_to cycle: {name} → {name} (an agent cannot report to itself)"
+            ));
+        }
+        if manager == AgentName::DEFAULT {
+            return Ok(AgentName::DEFAULT.to_owned());
+        }
+        let s = self.read();
+        if !s.files.get(manager.as_str()).is_some_and(Result::is_ok) {
+            return Err(format!(
+                "reports_to {manager:?}: no such agent (see agents_list); use `theuth` or an existing name"
+            ));
+        }
+        let mut chain = vec![name.to_owned(), manager.clone()];
+        let mut visited = HashSet::new();
+        visited.insert(name.to_owned());
+        visited.insert(manager.clone());
+        let mut cur = manager.clone();
+        while let Some(next) = s
+            .files
+            .get(&cur)
+            .and_then(|r| r.as_ref().ok())
+            .map(|f| f.reports_to.trim())
+            .filter(|r| !r.is_empty() && *r != AgentName::DEFAULT && *r != "user")
+        {
+            chain.push(next.to_owned());
+            if next == name {
+                return Err(format!(
+                    "reports_to cycle: {} (cannot form a reporting cycle)",
+                    chain.join(" → ")
+                ));
+            }
+            if !visited.insert(next.to_owned()) {
+                // Pre-existing loop elsewhere that does not contain `name`; stop walking and accept.
+                break;
+            }
+            cur = next.to_owned();
+        }
+        Ok(manager)
     }
 
     /// The agent's reporting line, up and down (67 §9): its managers to the

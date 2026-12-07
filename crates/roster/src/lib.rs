@@ -117,6 +117,25 @@ pub struct PauseAgent {
     pub paused: bool,
 }
 
+/// Crate-internal `PauseAgent` with explicit actor attribution and budget-override
+/// policy: used by `agent_put` so desk callers log `agent:<desk>` and cannot lift
+/// a monthly budget cap, without altering the public `PauseAgent` / RPC wire.
+pub(crate) struct PauseAgentAs {
+    pub name: String,
+    pub paused: bool,
+    pub actor: String,
+    pub allow_budget_override: bool,
+}
+
+/// Crate-internal read-only preflight for [`PauseAgentAs`]: runs the pause
+/// validation (including the over-budget-cap refusal for desk callers) before
+/// `PutAgent` rewrites the file on disk.
+pub(crate) struct CheckPauseAgent {
+    pub name: String,
+    pub paused: bool,
+    pub allow_budget_override: bool,
+}
+
 /// `ask` → `Result<(), String>`: approve a proposal (67 §6.5): clears
 /// `proposed_by`, sets `paused: false`, drops the `proposals` row.
 /// `Err("no such agent" | "not a proposal")`.
@@ -3549,15 +3568,79 @@ impl Roster {
         }
     }
 
+    /// Whether `name` has reached or exceeded its monthly budget cap for `month`.
+    /// Single source of truth for over-cap checks (`PauseAgent`, desk un-pause
+    /// refusal, and `root_budget_held`).
+    async fn over_budget_cap(&self, name: &str, month: &str) -> Option<(f64, f64, String)> {
+        let Budget::Monthly { amount, currency } = self.shared.file(name)?.budget else {
+            return None;
+        };
+        let spent = self.store.spent_month(name, month).await.unwrap_or(0.0);
+        (spent >= amount).then_some((spent, amount, currency))
+    }
+
+    /// Check whether un-pausing `name` hits the monthly budget cap override path.
+    /// Returns `Ok(Some(month))` when over cap and allowed (or already overridden),
+    /// `Ok(None)` when not over cap, or `Err` when a non-owner caller would need
+    /// to write a budget override.
+    async fn check_unpause_budget_override(
+        &self,
+        name: &str,
+        allow_budget_override: bool,
+    ) -> Result<Option<String>, String> {
+        let month = budget::month(now_ms());
+        let Some((spent, amount, currency)) = self.over_budget_cap(name, &month).await else {
+            return Ok(None);
+        };
+        if !allow_budget_override && !self.store.has_override(name, &month).await.unwrap_or(false) {
+            return Err(format!(
+                "cannot un-pause `{name}`: it is over its budget cap ({spent:.2} of {amount:.2} {currency} for {month}); the owner lifts it in the Agents view"
+            ));
+        }
+        Ok(Some(month))
+    }
+
+    /// Shared `PauseAgent` implementation with caller-supplied activity actor
+    /// and budget-override permission.
+    async fn pause_agent(
+        &mut self,
+        name: &str,
+        paused: bool,
+        actor: &str,
+        allow_budget_override: bool,
+    ) -> Result<(), String> {
+        if name == AgentName::DEFAULT {
+            return Err("theuth cannot be paused: it is the built-in default agent".into());
+        }
+        // 67 §6.4: un-pausing an agent past its cap is the manager's override
+        // for the month; the cap does not pause it again.
+        if !paused
+            && let Some(month) = self
+                .check_unpause_budget_override(name, allow_budget_override)
+                .await?
+            && allow_budget_override
+            && let Err(e) = self.store.set_override(name, &month, now_ms()).await
+        {
+            tracing::warn!(agent = %name, "budget override not recorded: {e:#}");
+        }
+        self.set_paused(name, paused).await?;
+        tasks::activity::record(
+            &self.rt,
+            tasks::activity::ActivityKind::AgentPaused,
+            actor,
+            name,
+            format!("{} {}", if paused { "paused" } else { "un-paused" }, name),
+        )
+        .await;
+        // 179: applied before the reply — a queued `Reconcile` left the desk
+        // open (judged, nudged, woken) until it ran.
+        self.sync_desks().await;
+        Ok(())
+    }
+
     /// Whether new wakes to the built-in `theuth` root agent are held because
     /// it reached its monthly budget cap without an override.
     async fn root_budget_held(&self) -> bool {
-        let Some(f) = self.shared.theuth() else {
-            return false;
-        };
-        let Budget::Monthly { amount, .. } = f.budget else {
-            return false;
-        };
         let month = budget::month(now_ms());
         if self
             .store
@@ -3567,11 +3650,9 @@ impl Roster {
         {
             return false;
         }
-        self.store
-            .spent_month(AgentName::DEFAULT, &month)
+        self.over_budget_cap(AgentName::DEFAULT, &month)
             .await
-            .unwrap_or(0.0)
-            >= amount
+            .is_some()
     }
 }
 
@@ -4906,6 +4987,11 @@ impl Message<PutAgent> for Roster {
         // switch's and the approval's — a stale copy (the budget card, a
         // second window) never flips them. A new file ("Hire paused") sets them.
         let old = self.shared.file(m.0.name.as_str());
+        m.0.reports_to = self.shared.validate_reports_to(
+            m.0.name.as_str(),
+            &m.0.reports_to,
+            old.as_ref().map(|o| o.reports_to.as_str()),
+        )?;
         if let Some(o) = &old {
             m.0.paused = o.paused;
             m.0.proposed_by.clone_from(&o.proposed_by);
@@ -4985,38 +5071,38 @@ impl Message<PauseAgent> for Roster {
     type Reply = Result<(), String>;
 
     async fn handle(&mut self, m: PauseAgent, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.pause_agent(&m.name, m.paused, "user", true).await
+    }
+}
+
+impl Message<PauseAgentAs> for Roster {
+    type Reply = Result<(), String>;
+
+    async fn handle(&mut self, m: PauseAgentAs, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.pause_agent(&m.name, m.paused, &m.actor, m.allow_budget_override)
+            .await
+    }
+}
+
+impl Message<CheckPauseAgent> for Roster {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        m: CheckPauseAgent,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         if m.name == AgentName::DEFAULT {
             return Err("theuth cannot be paused: it is the built-in default agent".into());
         }
-        // 67 §6.4: un-pausing an agent past its cap is the manager's override
-        // for the month; the cap does not pause it again.
-        if !m.paused
-            && let Some(Budget::Monthly { amount, .. }) =
-                self.shared.file(&m.name).map(|f| f.budget)
-        {
-            let month = budget::month(now_ms());
-            if self.store.spent_month(&m.name, &month).await.unwrap_or(0.0) >= amount
-                && let Err(e) = self.store.set_override(&m.name, &month, now_ms()).await
-            {
-                tracing::warn!(agent = %m.name, "budget override not recorded: {e:#}");
-            }
+        if self.shared.file(&m.name).is_none() {
+            return Err("no such agent".into());
         }
-        self.set_paused(&m.name, m.paused).await?;
-        tasks::activity::record(
-            &self.rt,
-            tasks::activity::ActivityKind::AgentPaused,
-            "user",
-            &m.name,
-            format!(
-                "{} {}",
-                if m.paused { "paused" } else { "un-paused" },
-                m.name
-            ),
-        )
-        .await;
-        // 179: applied before the reply — a queued `Reconcile` left the desk
-        // open (judged, nudged, woken) until it ran.
-        self.sync_desks().await;
+        if !m.paused {
+            let _ = self
+                .check_unpause_budget_override(&m.name, m.allow_budget_override)
+                .await?;
+        }
         Ok(())
     }
 }
@@ -5253,6 +5339,12 @@ impl Message<ProposeAgent> for Roster {
                 f.name
             ));
         }
+        let old = self.shared.file(f.name.as_str());
+        f.reports_to = self.shared.validate_reports_to(
+            f.name.as_str(),
+            &f.reports_to,
+            old.as_ref().map(|o| o.reports_to.as_str()),
+        )?;
         f.paused = true;
         f.proposed_by = Some(m.proposed_by.clone());
         // 194 R1: the same `memory_effort` rules as `PutAgent` (a new file).
@@ -6078,6 +6170,7 @@ pub fn actor() -> Option<ActorRef<Roster>> {
 pub(crate) mod tests {
     use super::*;
 
+    mod desk_roster_edits;
     mod mcp_live;
 
     #[test]
