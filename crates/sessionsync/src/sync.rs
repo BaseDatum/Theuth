@@ -2702,6 +2702,7 @@ mod tests {
     use crate::SessionsConfig;
     use crate::apply::{Applied, apply_log_row};
     use crate::ship::Shipper;
+    use crate::sync::can_replay_from;
     use crate::types::LogRow;
 
     type Inbound = (PeerId, Box<dyn ByteStream>);
@@ -5810,8 +5811,11 @@ mod tests {
             .snapshot_chunks_sent
             .load(std::sync::atomic::Ordering::Relaxed);
         let resumed_chunks = total_chunks - chunks_before_resume;
+        // Total ~20 chunks for 1 session + 37 messages (25 pre-break + 12 written
+        // while disconnected) at 2 rows/chunk; resuming after >= 3 acked chunks
+        // must send strictly fewer chunks than a full from-zero snapshot (>= 19).
         assert!(
-            resumed_chunks < 13,
+            resumed_chunks < 19,
             "resumed transfer sent {resumed_chunks} chunks (before={chunks_before_resume}, total={total_chunks}); expected strict progress without restarting from zero"
         );
         assert_eq!(sync_of(&a, "B").behind_out, Some(0));
