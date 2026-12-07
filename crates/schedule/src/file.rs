@@ -731,7 +731,7 @@ pub fn parse(name: &str, text: &str) -> Result<Spec, String> {
         return Err("max_runs: at least 1".into());
     }
     let has_stop = until.is_some() || fm.max_runs.is_some();
-    let cwd = match fm.cwd.as_deref().map(str::trim) {
+    let cwd = match fm.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         None => None,
         Some(c) => {
             let path = match c.strip_prefix('~') {
@@ -740,9 +740,6 @@ pub fn parse(name: &str, text: &str) -> Result<Spec, String> {
                     .join(rest.trim_start_matches('/')),
                 _ => PathBuf::from(c),
             };
-            if !path.is_dir() {
-                return Err(format!("cwd: not a directory: {}", path.display()));
-            }
             Some(path)
         }
     };
@@ -2435,10 +2432,11 @@ mod tests {
             parse("x", &md("at: 2099-01-01T10:00\nuntil: ./done.sh", "p")).unwrap_err(),
             "at: a one-shot has no loop to stop"
         );
-        assert!(
-            parse("x", &md("every: 1h\ncwd: /definitely/not/here", "p"))
-                .unwrap_err()
-                .starts_with("cwd: not a directory")
+        // Non-existent `cwd` parses cleanly; directory existence is verified at preflight.
+        let missing_cwd = parse("x", &md("every: 1h\ncwd: /definitely/not/here", "p")).unwrap();
+        assert_eq!(
+            missing_cwd.cwd.as_deref(),
+            Some(Path::new("/definitely/not/here"))
         );
         assert_eq!(
             parse("x", &md("every: 1h\nmax_runs: 0", "p")).unwrap_err(),

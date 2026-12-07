@@ -15,14 +15,83 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use futures::future::BoxFuture;
+use regex::Regex;
 use runtime::SessionId;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::ToolOutput;
+
+/// Regex source for a `{{secret:…}}` placeholder (221 §3.1).
+/// External: group 1 = backend, group 2 = `CONN/REF`, group 3 = `#KEY`.
+/// Local: group 4 = name. Both: group 5 = versions back (`1..=4`).
+pub const PLACEHOLDER: &str = r"\{\{secret:(?:([A-Za-z0-9_.\-]+)/([A-Za-z0-9/_+=.@\-]{1,600}?)(?:#([^}]{1,128}?))?|([A-Za-z0-9_.\-]+))(?::-([1-4]))?\}\}";
+
+/// Compiled [`PLACEHOLDER`] regex.
+pub fn placeholder_re() -> &'static Regex {
+    static RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(PLACEHOLDER).expect("PLACEHOLDER is a valid regex"));
+    &RE
+}
+
+/// One unescaped `{{secret:…}}` placeholder extracted from text.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Placeholder {
+    /// Local vault secret (`{{secret:NAME}}` or `{{secret:NAME:-N}}`).
+    Local {
+        /// Secret name.
+        name: String,
+        /// Versions back (`0` = current, `1..=4` = historical).
+        back: u8,
+    },
+    /// External backend reference (`{{secret:<backend>/<conn>/<id>[#key][:-N]}}`).
+    External {
+        /// Backend namespace (`aws`, `bw`, or another prefix).
+        backend: String,
+        /// Connection name (the segment before the first `/` in `rest`), if present and non-empty.
+        conn: Option<String>,
+        /// Everything after `<backend>/` (excluding `#key` and `:-N`).
+        rest: String,
+    },
+}
+
+/// Parse every unescaped `{{secret:…}}` placeholder in `text`, in order (`\{{secret:…}}` is ignored).
+pub fn placeholders(text: &str) -> Vec<Placeholder> {
+    if !text.contains("{{secret:") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for c in placeholder_re().captures_iter(text) {
+        let Some(m) = c.get(0) else {
+            continue;
+        };
+        if m.start() > 0 && text.as_bytes()[m.start() - 1] == b'\\' {
+            continue;
+        }
+        if let (Some(backend), Some(rest)) = (c.get(1), c.get(2)) {
+            let rest_str = rest.as_str();
+            let conn = rest_str
+                .split_once('/')
+                .filter(|(conn, id)| !conn.is_empty() && !id.is_empty())
+                .map(|(conn, _)| conn.to_owned());
+            out.push(Placeholder::External {
+                backend: backend.as_str().to_owned(),
+                conn,
+                rest: rest_str.to_owned(),
+            });
+        } else if let Some(name) = c.get(4) {
+            let back = c.get(5).map_or(0, |v| v.as_str().parse().unwrap_or(0));
+            out.push(Placeholder::Local {
+                name: name.as_str().to_owned(),
+                back,
+            });
+        }
+    }
+    out
+}
 
 /// Where a secret read comes from (vault or an external secret manager).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
@@ -273,6 +342,16 @@ pub trait Secrets: Send + Sync {
     fn sealed(&self) -> Option<String> {
         None
     }
+    /// Whether a local vault secret `name` (at `back` versions back, `0` = current) exists,
+    /// without reading or copying its value. `None` when the implementation cannot report existence.
+    fn has_secret(&self, _name: &str, _back: u8) -> Option<bool> {
+        None
+    }
+    /// Whether an external secret connection `(backend, conn)` (e.g. `("aws", "prod")`) is configured.
+    /// `None` when the implementation cannot report external connections.
+    fn has_connection(&self, _backend: &str, _conn: &str) -> Option<bool> {
+        None
+    }
 }
 
 static INSTALLED: OnceLock<Arc<dyn Secrets>> = OnceLock::new();
@@ -389,6 +468,18 @@ pub fn mentions(args: &serde_json::Value) -> bool {
 /// 225: `Some(text)` while this engine's vault is sealed; `None` unsealed or without a vault.
 pub fn sealed() -> Option<String> {
     active().and_then(|s| s.sealed())
+}
+
+/// Whether local vault secret `name` (`back` versions back, `0` = current) exists, without reading
+/// its value. `None` when no vault is installed or the hook cannot report existence.
+pub fn has_secret(name: &str, back: u8) -> Option<bool> {
+    active().and_then(|s| s.has_secret(name, back))
+}
+
+/// Whether external secret connection `(backend, conn)` is configured.
+/// `None` when no vault is installed or the hook cannot report external connections.
+pub fn has_connection(backend: &str, conn: &str) -> Option<bool> {
+    active().and_then(|s| s.has_connection(backend, conn))
 }
 
 /// Expand placeholders in `args`; `Ok(0)` when nothing is installed.

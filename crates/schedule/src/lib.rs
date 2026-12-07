@@ -521,6 +521,11 @@ pub trait TaskCreator: Send + Sync {
         let _ = agent;
         false
     }
+    /// Whether `agent` exists in the roster (preflight `agent` check).
+    async fn agent_exists(&self, agent: &str) -> bool {
+        let _ = agent;
+        true
+    }
     /// XTICK: the engines (mesh ids) whose roster has `agent` (182 D8);
     /// empty when unknown. Claims a legacy `agent:` file for that engine.
     async fn engines_with(&self, agent: &str) -> Vec<String> {
@@ -1275,6 +1280,7 @@ impl Message<RegisterTaskCreator> for Schedule {
         m: RegisterTaskCreator,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        validate::register_live_task_creator(m.0.clone());
         self.task_creator = Some(m.0);
     }
 }
@@ -2360,7 +2366,7 @@ async fn live_children(agents: &ActorRef<agent::Agents>, session: SessionId) -> 
 
 /// 232 §17.4 L3 & §21.3 & B9: pre-check routine `environments:` before firing.
 /// Fails CLOSED if the `EnvRuntimeHook` is not installed (never runs unguarded).
-async fn check_routine_environments(
+pub(crate) async fn check_routine_environments(
     environments: &[String],
     hook: Option<Arc<dyn agent::env_hooks::EnvRuntimeHook>>,
 ) -> Result<(), String> {
@@ -4222,6 +4228,7 @@ impl runtime::Plugin for SchedulePlugin {
             None,
             profile,
         ));
+        validate::register_live_sensors(sensors.clone());
         if let Err(e) = sensors.install_builtins() {
             tracing::warn!("sensors directory not created: {e}");
         }
