@@ -1316,6 +1316,8 @@ pub(crate) mod tests {
             }],
             priority: tasks::Priority::Medium,
             home: None,
+            cost: None,
+            cost_flag: None,
         };
         let wake = tasks::Wake {
             id: "w1".into(),
@@ -1601,6 +1603,8 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             attachments: vec![],
             priority: tasks::Priority::Medium,
             home: None,
+            cost: None,
+            cost_flag: None,
         };
         let id = t.id.clone();
         let wake = move |reason| tasks::Wake {
@@ -1799,6 +1803,8 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             attachments: vec![],
             priority: tasks::Priority::Medium,
             home: None,
+            cost: None,
+            cost_flag: None,
         }
     }
 

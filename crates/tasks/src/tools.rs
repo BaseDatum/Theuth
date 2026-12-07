@@ -622,6 +622,8 @@ const TASK_LIST_DEFAULT_FIELDS: &[&str] = &[
     "created_ms",
     "updated_ms",
     "done_when",
+    "cost",
+    "cost_flag",
 ];
 
 /// Optional extra columns accepted by `task_list(fields=...)`.
@@ -733,6 +735,8 @@ fn task_list_field_value(t: &Task, field: &str) -> Result<serde_json::Value, Str
             None => serde_json::Value::Null,
         },
         "created_by" => serde_json::Value::String(t.created_by.clone()),
+        "cost" => serde_json::to_value(&t.cost).unwrap_or(serde_json::Value::Null),
+        "cost_flag" => serde_json::to_value(&t.cost_flag).unwrap_or(serde_json::Value::Null),
         other => {
             let valid: Vec<&str> = TASK_LIST_DEFAULT_FIELDS
                 .iter()
@@ -826,7 +830,7 @@ impl Tool for TaskListTool {
          `parent` (full task id). Ordered by `updated_ms` descending; default limit 200 (max 1000), \
          reporting `truncated` and `total`. Each row includes full `id`, `title`, `brief`, `state`, \
          `owner`, `reviewer`, `project`, `parent`, `blockers` (full ids), `priority`, `created_ms`, \
-         `updated_ms`, and `done_when`; pass `fields` to restrict columns (`id` is always kept)."
+         `updated_ms`, `done_when`, `cost`, and `cost_flag`; pass `fields` to restrict columns (`id` is always kept)."
             .into()
     }
 

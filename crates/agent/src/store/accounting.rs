@@ -1666,6 +1666,167 @@ impl Store {
         }
         Ok(qb.build_query_as().fetch_all(&self.read).await?)
     }
+
+    /// Batched session-descendant lineage and per-session `model_calls` token/call
+    /// totals for `roots`, used by per-task cost rollups.
+    ///
+    /// Runs at most three indexed queries (no N+1):
+    /// 1. Recursive descendants in `cost_owners` (keeps tombstoned children).
+    /// 2. Recursive descendants in `sessions` (covers live children without a `cost_owners` row).
+    /// 3. Batched `GROUP BY owner_id` over `model_calls` excluding `not_dispatched`.
+    pub async fn session_cost_rollup_snapshot(
+        &self,
+        roots: &[String],
+    ) -> anyhow::Result<SessionRollupSnapshot> {
+        if roots.is_empty() {
+            return Ok(SessionRollupSnapshot::default());
+        }
+        let mut unique_roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+        unique_roots.sort_unstable();
+        unique_roots.dedup();
+        let roots_json = serde_json::to_string(&unique_roots)?;
+
+        let parse_ms = |ts: Option<&str>| -> Option<u64> {
+            let dt = chrono::DateTime::parse_from_rfc3339(ts?).ok()?;
+            u64::try_from(dt.timestamp_millis()).ok()
+        };
+
+        type LinkRow = (String, String, Option<String>);
+        let owner_links: Vec<LinkRow> = sqlx::query_as(
+            "WITH RECURSIVE tree(id, parent_id, depth) AS (
+                 SELECT value, NULL, 0 FROM json_each(?1)
+                 UNION ALL
+                 SELECT c.id, c.parent_id, t.depth + 1
+                 FROM cost_owners c
+                 JOIN tree t ON c.parent_id = t.id
+                 WHERE t.depth < ?2
+             )
+             SELECT DISTINCT t.id, t.parent_id, s.created_at
+             FROM tree t
+             LEFT JOIN sessions s ON s.id = t.id
+             WHERE t.parent_id IS NOT NULL",
+        )
+        .bind(&roots_json)
+        .bind(LINEAGE_MAX)
+        .fetch_all(&self.read)
+        .await?;
+
+        let session_links: Vec<LinkRow> = sqlx::query_as(
+            "WITH RECURSIVE tree(id, parent_id, depth) AS (
+                 SELECT value, NULL, 0 FROM json_each(?1)
+                 UNION ALL
+                 SELECT s.id, s.parent, t.depth + 1
+                 FROM sessions s
+                 JOIN tree t ON s.parent = t.id
+                 WHERE t.depth < ?2
+             )
+             SELECT DISTINCT t.id, t.parent_id, s.created_at
+             FROM tree t
+             LEFT JOIN sessions s ON s.id = t.id
+             WHERE t.parent_id IS NOT NULL",
+        )
+        .bind(&roots_json)
+        .bind(LINEAGE_MAX)
+        .fetch_all(&self.read)
+        .await?;
+
+        let mut links: BTreeMap<(String, String), Option<u64>> = BTreeMap::new();
+        for (id, parent_id, created_at) in owner_links.into_iter().chain(session_links) {
+            let ts = parse_ms(created_at.as_deref());
+            links
+                .entry((id, parent_id))
+                .and_modify(|prev| {
+                    if prev.is_none() {
+                        *prev = ts;
+                    }
+                })
+                .or_insert(ts);
+        }
+
+        let mut all_ids: Vec<String> = unique_roots.into_iter().map(str::to_owned).collect();
+        for (id, _) in links.keys() {
+            all_ids.push(id.clone());
+        }
+        all_ids.sort_unstable();
+        all_ids.dedup();
+        let all_json = serde_json::to_string(&all_ids)?;
+
+        type UsageRow = (String, i64, i64, i64, Option<String>);
+        let rows: Vec<UsageRow> = sqlx::query_as(
+            "SELECT
+                 owner_id,
+                 COUNT(*) AS calls,
+                 COALESCE(SUM(CASE WHEN input_tokens > 0 THEN input_tokens ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN output_tokens > 0 THEN output_tokens ELSE 0 END), 0),
+                 MIN(created_at)
+             FROM model_calls
+             WHERE owner_id IN (SELECT value FROM json_each(?1))
+               AND status <> ?2
+             GROUP BY owner_id",
+        )
+        .bind(&all_json)
+        .bind(CallStatus::NotDispatched.as_str())
+        .fetch_all(&self.read)
+        .await?;
+
+        let mut usage = HashMap::with_capacity(rows.len());
+        let mut first_call_ms: HashMap<String, u64> = HashMap::new();
+        for (owner_id, calls, input_tokens, output_tokens, first_at) in rows {
+            if let Some(ms) = parse_ms(first_at.as_deref()) {
+                first_call_ms.insert(owner_id.clone(), ms);
+            }
+            usage.insert(
+                owner_id,
+                SessionCallTotals {
+                    calls: u64::try_from(calls).unwrap_or(0),
+                    input_tokens: u64::try_from(input_tokens).unwrap_or(0),
+                    output_tokens: u64::try_from(output_tokens).unwrap_or(0),
+                },
+            );
+        }
+
+        let descendants = links
+            .into_iter()
+            .map(|((id, parent_id), created_at_ms)| SessionDescendant {
+                created_at_ms: created_at_ms.or_else(|| first_call_ms.get(&id).copied()),
+                id,
+                parent_id,
+            })
+            .collect();
+
+        Ok(SessionRollupSnapshot { descendants, usage })
+    }
+}
+
+/// One descendant link returned by [`Store::session_cost_rollup_snapshot`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionDescendant {
+    /// Child session id.
+    pub id: String,
+    /// Direct parent session id.
+    pub parent_id: String,
+    /// Spawn timestamp (epoch ms), from `sessions.created_at` or earliest `model_calls.created_at`.
+    pub created_at_ms: Option<u64>,
+}
+
+/// Per-session `model_calls` totals returned by [`Store::session_cost_rollup_snapshot`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionCallTotals {
+    /// Non-`not_dispatched` model calls.
+    pub calls: u64,
+    /// Sum of `input_tokens`.
+    pub input_tokens: u64,
+    /// Sum of `output_tokens`.
+    pub output_tokens: u64,
+}
+
+/// Batched session-tree descendants and per-session `model_calls` totals.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionRollupSnapshot {
+    /// Direct and transitive descendants of the requested root sessions.
+    pub descendants: Vec<SessionDescendant>,
+    /// Per-session totals for requested root sessions and their descendants.
+    pub usage: HashMap<String, SessionCallTotals>,
 }
 
 /// The index a [`Store::cost_call_rows`] scan runs on (160 R2), chosen by
@@ -2953,5 +3114,126 @@ mod tests {
 
         // Second call with only remote open calls remaining is a clean 0-row no-op.
         assert_eq!(b.unresolve_open_calls().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn session_cost_rollup_snapshot_batches_descendants_tombstones_and_tokens() {
+        let (store, _dir) = fresh().await;
+        let root = SessionId::new();
+        let child = SessionId::new();
+        let grandchild = SessionId::new();
+        let unrelated = SessionId::new();
+
+        store
+            .create_session(root, "m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .create_session(child, "m", Some(root), Some("c1"), None)
+            .await
+            .unwrap();
+        store
+            .create_session(grandchild, "m", Some(child), Some("gc1"), None)
+            .await
+            .unwrap();
+        store
+            .create_session(unrelated, "m", None, None, None)
+            .await
+            .unwrap();
+
+        for (sid, inp, out) in [
+            (root, 100u32, 40u32),
+            (child, 200, 60),
+            (grandchild, 50, 25),
+            (unrelated, 999, 999),
+        ] {
+            let call = store
+                .reserve_call(
+                    sid,
+                    &format!("req-{sid}"),
+                    1,
+                    None,
+                    CallKind::Round,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            store
+                .settle_call(
+                    &call,
+                    CallStatus::Settled,
+                    CostObservation {
+                        input_tokens: Some(inp),
+                        output_tokens: Some(out),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        // `not_dispatched` call must be excluded.
+        let skipped = store
+            .reserve_call(root, "req-skip", 1, None, CallKind::Round, None, None)
+            .await
+            .unwrap();
+        store
+            .mark_not_dispatched(&skipped, "cancelled")
+            .await
+            .unwrap();
+
+        // Tombstone grandchild (delete its `sessions` row while keeping `cost_owners`).
+        store.delete_session(grandchild).await.unwrap();
+
+        let snap = store
+            .session_cost_rollup_snapshot(&[root.to_string()])
+            .await
+            .unwrap();
+
+        assert_eq!(snap.descendants.len(), 2);
+        let child_link = snap
+            .descendants
+            .iter()
+            .find(|d| d.id == child.to_string())
+            .expect("child descendant");
+        assert_eq!(child_link.parent_id, root.to_string());
+        assert!(child_link.created_at_ms.is_some());
+
+        let gc_link = snap
+            .descendants
+            .iter()
+            .find(|d| d.id == grandchild.to_string())
+            .expect("tombstoned grandchild descendant");
+        assert_eq!(gc_link.parent_id, child.to_string());
+        assert!(
+            gc_link.created_at_ms.is_some(),
+            "tombstoned grandchild falls back to earliest model_calls.created_at"
+        );
+
+        assert_eq!(
+            snap.usage.get(&root.to_string()),
+            Some(&SessionCallTotals {
+                calls: 1,
+                input_tokens: 100,
+                output_tokens: 40,
+            })
+        );
+        assert_eq!(
+            snap.usage.get(&child.to_string()),
+            Some(&SessionCallTotals {
+                calls: 1,
+                input_tokens: 200,
+                output_tokens: 60,
+            })
+        );
+        assert_eq!(
+            snap.usage.get(&grandchild.to_string()),
+            Some(&SessionCallTotals {
+                calls: 1,
+                input_tokens: 50,
+                output_tokens: 25,
+            })
+        );
+        assert!(!snap.usage.contains_key(&unrelated.to_string()));
     }
 }

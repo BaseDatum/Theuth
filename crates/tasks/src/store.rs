@@ -1,7 +1,7 @@
 //! `<data_dir>/tasks.sqlite`: `tasks`, `wakes`, `task_events`, `write_budget`, `packets` (67 §7, 101).
 //! Plain row access; the rules live in [`crate::ledger`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -163,6 +163,8 @@ impl From<Row> for Task {
             priority: Priority::parse(&r.priority).unwrap_or_default(),
             home: r.home,
             accent: r.accent,
+            cost: None,
+            cost_flag: None,
         }
     }
 }
@@ -1208,6 +1210,116 @@ impl Store {
             })
             .collect())
     }
+
+    /// Minimal metadata for every `done` task owned by any of `owners`, in one batched query
+    /// (indexed by `tasks_owner_state(owner, state)`). Used for per-owner cost-flag medians.
+    pub async fn done_tasks_for_owners(
+        &self,
+        owners: &[Owner],
+    ) -> anyhow::Result<Vec<DonePeerSummary>> {
+        if owners.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut owner_strs: Vec<String> = owners.iter().map(ToString::to_string).collect();
+        owner_strs.sort_unstable();
+        owner_strs.dedup();
+        let owners_json = serde_json::to_string(&owner_strs)?;
+        type R = (String, String, Option<String>, i64, i64);
+        let rows: Vec<R> = sqlx::query_as(
+            "SELECT id, owner, checkout_json, created_ms, updated_ms FROM tasks \
+             WHERE state = 'done' AND owner IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(owners_json)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(id, owner, checkout_json, created_ms, updated_ms)| DonePeerSummary {
+                    id: TaskId(id),
+                    owner: owner.parse().unwrap_or(Owner::User),
+                    checkout: checkout_json.and_then(|c| serde_json::from_str::<Checkout>(&c).ok()),
+                    created_ms: created_ms as u64,
+                    updated_ms: updated_ms as u64,
+                },
+            )
+            .collect())
+    }
+
+    /// Checkout-lifecycle events (`checkout`, `state`, `owner`) across `tasks`, ordered
+    /// causally (`hlc ASC, id ASC`), grouped by task id in one batched query.
+    pub async fn checkout_lifecycle_events(
+        &self,
+        tasks: &[TaskId],
+    ) -> anyhow::Result<HashMap<TaskId, Vec<CheckoutLifecycleEvent>>> {
+        if tasks.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut ids: Vec<&str> = tasks.iter().map(|t| t.0.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let ids_json = serde_json::to_string(&ids)?;
+        type R = (
+            String,
+            i64,
+            Option<String>,
+            String,
+            Option<String>,
+            Option<String>,
+        );
+        let rows: Vec<R> = sqlx::query_as(
+            "SELECT task, at_ms, session, field, before, after FROM task_events \
+             WHERE task IN (SELECT value FROM json_each(?1)) \
+               AND field IN ('checkout', 'state', 'owner') \
+             ORDER BY task, hlc ASC, id ASC",
+        )
+        .bind(ids_json)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out: HashMap<TaskId, Vec<CheckoutLifecycleEvent>> = HashMap::new();
+        for (task, at_ms, session, field, before, after) in rows {
+            out.entry(TaskId(task))
+                .or_default()
+                .push(CheckoutLifecycleEvent {
+                    at_ms: at_ms as u64,
+                    session,
+                    field,
+                    before,
+                    after,
+                });
+        }
+        Ok(out)
+    }
+}
+
+/// Minimal row of a `done` task needed to compute same-owner cost medians.
+#[derive(Clone, Debug)]
+pub struct DonePeerSummary {
+    /// Task id.
+    pub id: TaskId,
+    /// Task owner.
+    pub owner: Owner,
+    /// Current checkout, if any.
+    pub checkout: Option<Checkout>,
+    /// Creation timestamp (ms since epoch).
+    pub created_ms: u64,
+    /// Last update timestamp (ms since epoch).
+    pub updated_ms: u64,
+}
+
+/// One checkout-lifecycle `task_events` row (`checkout`, `state`, or `owner`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckoutLifecycleEvent {
+    /// ms since epoch.
+    pub at_ms: u64,
+    /// Session column recorded on the event, if any.
+    pub session: Option<String>,
+    /// Field name (`checkout` | `state` | `owner`).
+    pub field: String,
+    /// Previous value, if any.
+    pub before: Option<String>,
+    /// New value, if any.
+    pub after: Option<String>,
 }
 
 /// One `task_events` row with its owning task id.

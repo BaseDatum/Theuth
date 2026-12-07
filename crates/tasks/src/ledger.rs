@@ -255,6 +255,8 @@ pub struct Ledger {
     /// 214 D3: every committed change goes here as a [`TaskChanged`]; the
     /// plugin publishes it on the bus. `None` = nobody listens.
     pub changed: Option<tokio::sync::mpsc::UnboundedSender<TaskChanged>>,
+    /// Per-task model-call cost rollup provider (`None` = skip cost rollup).
+    pub cost: Option<Arc<dyn crate::cost::CostProvider>>,
 }
 
 type R<T> = Result<T, String>;
@@ -462,6 +464,7 @@ impl Ledger {
             reported_busy: HashMap::new(),
             misplaced: HashSet::new(),
             changed: None,
+            cost: None,
         }
     }
 
@@ -752,9 +755,20 @@ impl Ledger {
         self.record(t, &e, &line).await;
     }
 
-    /// Fill `blocks` (the inverse of `blockers`, computed).
+    /// Fill `cost` and `cost_flag` on `tasks` using batched store/provider queries.
+    async fn enrich_costs(&self, tasks: &mut [Task]) {
+        let Some(provider) = &self.cost else {
+            return;
+        };
+        if let Err(e) = crate::cost::enrich_tasks(&self.store, provider.as_ref(), tasks).await {
+            tracing::warn!("tasks: cost rollup failed: {e:#}");
+        }
+    }
+
+    /// Fill `blocks` (the inverse of `blockers`, computed) and cost rollup fields.
     async fn with_blocks(&self, mut t: Task) -> R<Task> {
         t.blocks = self.blocks_of(&t.id).await?;
+        self.enrich_costs(std::slice::from_mut(&mut t)).await;
         Ok(t)
     }
 
@@ -978,7 +992,9 @@ impl Ledger {
 
     /// Direct children of `id` (its `parent` names it), any state, oldest first.
     pub async fn children(&self, id: &TaskId) -> R<Vec<Task>> {
-        self.store.children(id).await.map_err(db)
+        let mut v = self.store.children(id).await.map_err(db)?;
+        self.enrich_costs(&mut v).await;
+        Ok(v)
     }
 
     /// Tasks by filter, project then oldest first; `here` keeps the ones this engine works.
@@ -987,6 +1003,7 @@ impl Ledger {
         if f.here {
             v.retain(|t| self.works(t));
         }
+        self.enrich_costs(&mut v).await;
         Ok(v)
     }
 
@@ -1162,6 +1179,8 @@ impl Ledger {
             // 182 D2: before the mesh named us, `set_engine` stamps it.
             home,
             accent,
+            cost: None,
+            cost_flag: None,
             id,
         };
         t.thread = self
@@ -4038,6 +4057,7 @@ impl Ledger {
         let total = tasks.len();
         let truncated = total > query.limit;
         tasks.truncate(query.limit);
+        self.enrich_costs(&mut tasks).await;
         Ok(TaskListPage {
             tasks,
             total,

@@ -4005,6 +4005,8 @@
             attachments: vec![],
             priority: tasks::Priority::Medium,
             home: None,
+            cost: None,
+            cost_flag: None,
         };
         assert_eq!(
             tasks_table(Some("sre"), &[task]),
