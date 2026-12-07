@@ -511,4 +511,389 @@ mod tests {
             Failure::Refused("send_message: communication disabled: off".into())
         );
     }
+
+    struct SpaceForwardFixture {
+        _a_dir: tempfile::TempDir,
+        _b_dir: tempfile::TempDir,
+        rt_b: Runtime,
+        server: tokio::task::JoinHandle<()>,
+        a_transport: Arc<Loop>,
+        agents_a: kameo::actor::ActorRef<agent::Agents>,
+        store_a: Store,
+        store_b: Store,
+        forwarded: mpsc::UnboundedReceiver<(SessionId, Option<String>)>,
+    }
+
+    impl SpaceForwardFixture {
+        async fn new<F, Fut>(seed_a_as_b: F) -> Self
+        where
+            F: FnOnce(Store) -> Fut,
+            Fut: std::future::Future<Output = ()>,
+        {
+            let (a, b) = pair();
+            let a_dir = tempfile::tempdir().unwrap();
+            let b_dir = tempfile::tempdir().unwrap();
+
+            // Seed node A's replica database with rows owned by node B before opening A's engine.
+            let a_db = a_dir.path().join("sessions.sqlite");
+            {
+                let seeded = Store::open(&a_db, Some(mesh::EngineId("b".into())))
+                    .await
+                    .unwrap();
+                seed_a_as_b(seeded.clone()).await;
+                seeded.close().await;
+            }
+
+            let rt_a = Runtime::new(figment::Figment::new(), a_dir.path().to_path_buf());
+            let agents_a = agent::spawn_engine_agents(
+                rt_a,
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                Some("a"),
+            )
+            .await;
+            let store_a = agents_a.ask(agent::DurableStore).await.unwrap();
+
+            let rt_b = Runtime::new(figment::Figment::new(), b_dir.path().to_path_buf());
+            let agents_b = agent::spawn_engine_agents(
+                rt_b.clone(),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                Some("b"),
+            )
+            .await;
+            let store_b = agents_b.ask(agent::DurableStore).await.unwrap();
+
+            let (fwd_tx, forwarded) = mpsc::unbounded_channel();
+            let mut m = jsonrpsee::RpcModule::new((agents_b, store_b.clone(), fwd_tx));
+            m.register_async_method("set_session_project", |params, ctx, _| async move {
+                let (session, project): (SessionId, Option<String>) = params.parse()?;
+                let _ = ctx.2.send((session, project.clone()));
+                admit_forwarded(&ctx.1, session).await?;
+                ctx.0
+                    .ask(agent::SetSessionProject { session, project })
+                    .await
+                    .map_err(|e| rpc_core::failed(e.to_string()))
+            })
+            .unwrap();
+            let server = tokio::spawn(serve(rt_b.clone(), b.clone(), m.into()));
+
+            Self {
+                _a_dir: a_dir,
+                _b_dir: b_dir,
+                rt_b,
+                server,
+                a_transport: a,
+                agents_a,
+                store_a,
+                store_b,
+                forwarded,
+            }
+        }
+
+        async fn shutdown(self) {
+            self.rt_b.shutdown.cancel();
+            let _ = self.server.await;
+        }
+    }
+
+    #[tokio::test]
+    async fn session_move_forwards_remote_root_to_owner() {
+        let root_id = SessionId::new();
+        let mut fx = SpaceForwardFixture::new(move |seeded| async move {
+            seeded
+                .create_session(root_id, "m", None, None, Some("OldProj"))
+                .await
+                .unwrap();
+            seeded.set_title(root_id, "Remote Root").await.unwrap();
+        })
+        .await;
+        fx.store_b
+            .create_session(root_id, "m", None, None, Some("OldProj"))
+            .await
+            .unwrap();
+        fx.store_b.set_title(root_id, "Remote Root").await.unwrap();
+
+        let res = agent::space_tools::move_sessions_via(
+            &fx.agents_a,
+            &fx.store_a,
+            Some(fx.a_transport.clone()),
+            agent::space_tools::SessionMoveArgs {
+                sessions: vec![root_id.to_string()],
+                space: None,
+                project: Some("TargetProj".into()),
+                unfile: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(res.refused.is_empty(), "{:?}", res.refused);
+        assert!(res.unchanged.is_empty());
+        assert_eq!(res.moved.len(), 1);
+        assert_eq!(res.moved[0].id, root_id.to_string());
+        assert_eq!(res.moved[0].title, "Remote Root");
+        assert_eq!(res.moved[0].old_project.as_deref(), Some("OldProj"));
+        assert_eq!(res.moved[0].new_project.as_deref(), Some("TargetProj"));
+        assert_eq!(res.moved[0].requested, None);
+        assert_eq!(res.moved[0].note, None);
+
+        assert_eq!(
+            fx.forwarded.try_recv().unwrap(),
+            (root_id, Some("TargetProj".to_owned()))
+        );
+        assert_eq!(
+            fx.store_b
+                .session(root_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .project
+                .as_deref(),
+            Some("TargetProj"),
+            "owner store must reflect the forwarded project change"
+        );
+        assert_eq!(
+            fx.store_a
+                .session(root_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .project
+                .as_deref(),
+            Some("OldProj"),
+            "calling replica should not mutate locally when forwarded"
+        );
+        fx.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn session_move_forwards_remote_child_and_reports_root_with_requested() {
+        let root_id = SessionId::new();
+        let child_id = SessionId::new();
+        let mut fx = SpaceForwardFixture::new(move |seeded| async move {
+            seeded
+                .create_session(root_id, "m", None, None, Some("OldProj"))
+                .await
+                .unwrap();
+            seeded.set_title(root_id, "Owner Root").await.unwrap();
+            seeded
+                .create_session(child_id, "m", Some(root_id), Some("worker"), None)
+                .await
+                .unwrap();
+            seeded.set_title(child_id, "Owner Child").await.unwrap();
+        })
+        .await;
+        fx.store_b
+            .create_session(root_id, "m", None, None, Some("OldProj"))
+            .await
+            .unwrap();
+        fx.store_b.set_title(root_id, "Owner Root").await.unwrap();
+        fx.store_b
+            .create_session(child_id, "m", Some(root_id), Some("worker"), None)
+            .await
+            .unwrap();
+        fx.store_b.set_title(child_id, "Owner Child").await.unwrap();
+
+        let res = agent::space_tools::move_sessions_via(
+            &fx.agents_a,
+            &fx.store_a,
+            Some(fx.a_transport.clone()),
+            agent::space_tools::SessionMoveArgs {
+                sessions: vec![child_id.to_string()],
+                space: None,
+                project: Some("TargetProj".into()),
+                unfile: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(res.refused.is_empty(), "{:?}", res.refused);
+        assert!(res.unchanged.is_empty());
+        assert_eq!(res.moved.len(), 1);
+        assert_eq!(res.moved[0].id, root_id.to_string());
+        assert_eq!(res.moved[0].title, "Owner Root");
+        assert_eq!(
+            res.moved[0].requested.as_deref(),
+            Some(child_id.to_string().as_str())
+        );
+        assert_eq!(res.moved[0].old_project.as_deref(), Some("OldProj"));
+        assert_eq!(res.moved[0].new_project.as_deref(), Some("TargetProj"));
+        assert_eq!(res.moved[0].note, None);
+
+        assert_eq!(
+            fx.forwarded.try_recv().unwrap(),
+            (root_id, Some("TargetProj".to_owned()))
+        );
+        assert_eq!(
+            fx.store_b
+                .session(root_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .project
+                .as_deref(),
+            Some("TargetProj")
+        );
+        assert_eq!(
+            fx.store_b
+                .session(child_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .project
+                .as_deref(),
+            Some("TargetProj")
+        );
+        fx.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn session_move_refuses_archived_space_before_forwarding_to_owner() {
+        let root_id = SessionId::new();
+        let mut fx = SpaceForwardFixture::new(move |seeded| async move {
+            seeded
+                .create_session(root_id, "m", None, None, Some("OldProj"))
+                .await
+                .unwrap();
+            seeded.set_title(root_id, "Remote Root").await.unwrap();
+        })
+        .await;
+        fx.store_b
+            .create_session(root_id, "m", None, None, Some("OldProj"))
+            .await
+            .unwrap();
+        fx.store_b.set_title(root_id, "Remote Root").await.unwrap();
+
+        fx.store_a
+            .create_workspace(
+                "ws-frozen",
+                "Frozen Space",
+                &["TargetProj".into()],
+                None,
+                None,
+                None,
+                1,
+            )
+            .await
+            .unwrap();
+        fx.store_a.archive_workspace("ws-frozen").await.unwrap();
+
+        for target in ["Frozen Space", "ws-frozen"] {
+            let err = agent::space_tools::move_sessions_via(
+                &fx.agents_a,
+                &fx.store_a,
+                Some(fx.a_transport.clone()),
+                agent::space_tools::SessionMoveArgs {
+                    sessions: vec![root_id.to_string()],
+                    space: Some(target.into()),
+                    project: None,
+                    unfile: false,
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(err.contains("archived"), "{target}: {err}");
+        }
+
+        assert!(
+            fx.forwarded.try_recv().is_err(),
+            "refused archived Space must never forward to owner"
+        );
+        assert_eq!(
+            fx.store_b
+                .session(root_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .project
+                .as_deref(),
+            Some("OldProj"),
+            "owner's project must remain unchanged"
+        );
+        fx.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn session_move_partial_replica_child_without_parent_forwards_child_id_to_owner() {
+        let root_id = SessionId::new();
+        let child_id = SessionId::new();
+        // Calling replica holds only the child row owned by node B; parent row is absent locally.
+        let mut fx = SpaceForwardFixture::new(move |seeded| async move {
+            seeded
+                .create_session(root_id, "m", None, None, Some("OldProj"))
+                .await
+                .unwrap();
+            seeded
+                .create_session(child_id, "m", Some(root_id), Some("worker"), None)
+                .await
+                .unwrap();
+            seeded
+                .set_title(child_id, "Orphaned Replica Child")
+                .await
+                .unwrap();
+        })
+        .await;
+        agent::space_tools::drop_session_row_raw(
+            &fx._a_dir.path().join("sessions.sqlite"),
+            root_id,
+        );
+        // Owner B holds the complete tree (root + child).
+        fx.store_b
+            .create_session(root_id, "m", None, None, Some("OldProj"))
+            .await
+            .unwrap();
+        fx.store_b.set_title(root_id, "Owner Root").await.unwrap();
+        fx.store_b
+            .create_session(child_id, "m", Some(root_id), Some("worker"), None)
+            .await
+            .unwrap();
+        fx.store_b
+            .set_title(child_id, "Orphaned Replica Child")
+            .await
+            .unwrap();
+
+        assert!(fx.store_a.session(root_id).await.unwrap().is_none());
+
+        let res = agent::space_tools::move_sessions_via(
+            &fx.agents_a,
+            &fx.store_a,
+            Some(fx.a_transport.clone()),
+            agent::space_tools::SessionMoveArgs {
+                sessions: vec![child_id.to_string()],
+                space: None,
+                project: Some("TargetProj".into()),
+                unfile: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(res.refused.is_empty(), "{:?}", res.refused);
+        assert!(res.unchanged.is_empty());
+        assert_eq!(res.moved.len(), 1);
+        assert_eq!(res.moved[0].id, child_id.to_string());
+        assert_eq!(res.moved[0].requested, None);
+        assert_eq!(
+            res.moved[0].note.as_deref(),
+            Some(agent::space_tools::UNRESOLVED_ROOT_NOTE)
+        );
+        assert_eq!(res.moved[0].new_project.as_deref(), Some("TargetProj"));
+
+        assert_eq!(
+            fx.forwarded.try_recv().unwrap(),
+            (child_id, Some("TargetProj".to_owned()))
+        );
+        assert_eq!(
+            fx.store_b
+                .session(root_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .project
+                .as_deref(),
+            Some("TargetProj"),
+            "owner must walk child -> root and update the root's project"
+        );
+        fx.shutdown().await;
+    }
 }
