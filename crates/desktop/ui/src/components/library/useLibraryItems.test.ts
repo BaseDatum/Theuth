@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
     unavailable: new Set<string>(),
   } as Discovery,
   navigate: vi.fn(),
+  terminalsList: vi.fn(async (): Promise<unknown[]> => []),
 }))
 
 vi.mock('@tanstack/react-router', async (original) => ({
@@ -47,6 +48,7 @@ vi.mock('@/lib/rpc', async (original) => ({
     notebook_list: vi.fn(async () => []),
     meeting_list: vi.fn(async () => []),
     brief_list: vi.fn(async () => []),
+    terminals_list: state.terminalsList,
   }),
 }))
 
@@ -87,6 +89,8 @@ function makeDiscovery(phase: Discovery['phase']): Discovery {
 beforeEach(() => {
   state.discovery = makeDiscovery('legacy')
   state.navigate.mockReset()
+  state.terminalsList.mockReset()
+  state.terminalsList.mockResolvedValue([])
   useUserTerminals.setState({ terminals: [] })
 })
 
@@ -185,5 +189,36 @@ describe('useLibraryItems and source adapters', () => {
     expect(latest!.items).toHaveLength(2)
     expect(latest!.items.find((r) => r.id === 'self:term-1')?.sub).toBe('live')
     expect(latest!.items.find((r) => r.id === 'hist-1')?.sub).toBe('history')
+  })
+
+  test("terminalsSource lists the engine's live shell after a relaunch (empty local store), once when a record names it too, and never an agent PTY job", async () => {
+    state.terminalsList.mockResolvedValue([
+      { id: 'term-live', opener: { kind: 'owner' }, engine: 'mac-1', command: '/bin/zsh -l', name: null },
+      { id: 'term-both', opener: { kind: 'owner' }, engine: 'mac-1', command: '/bin/zsh -l', name: null },
+      { id: 'j1', opener: { kind: 'agent', session: 's1' }, engine: 'mac-1', command: 'make', name: null },
+    ])
+    useUserTerminals.setState({ terminals: [{ engine: 'mac-1', shell: 'term-both', name: 'My Mac terminal', node: 'My Mac' }] })
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let latest: UseLibraryItemsResult | null = null
+    function Probe() {
+      latest = useLibraryItems({ sources: [terminalsSource] })
+      return null
+    }
+    unmount = async () => {
+      await act(async () => root.unmount())
+      host.remove()
+    }
+    state.discovery = makeDiscovery('legacy')
+    await act(async () => {
+      root.render(h(QueryClientProvider, { client: qc }, h(Probe)))
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(latest!.items.map((r) => r.id).sort()).toEqual(['mac-1:term-both', 'mac-1:term-live'])
+    expect(latest!.items.find((r) => r.id === 'mac-1:term-both')?.title).toBe('My Mac terminal')
+    expect(latest!.items.find((r) => r.id === 'mac-1:term-live')?.title).toBe('/bin/zsh -l')
   })
 })

@@ -1,5 +1,6 @@
 import { useNavigate } from '@tanstack/react-router'
-import { AppWindow, Loader2, Plus, Terminal } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
+import { AppWindow, Loader2, Plus, Power, Terminal } from 'lucide-react'
 import { useState } from 'react'
 import { useCreateDrag, useViewDrag } from '@/components/chat/Panes'
 import { SectionBand } from '@/components/nav/SectionBand'
@@ -14,6 +15,7 @@ import {
 import { useMesh } from '@/components/tasks/queries'
 import { Button } from '@/components/ui/button'
 import { type DropPlacement } from '@/lib/panes'
+import { endLiveTerminal, useLiveUserTerminals } from '@/lib/liveTerminals'
 import { canPopout, openPopout } from '@/lib/popout'
 import { useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
@@ -21,7 +23,6 @@ import {
   terminalKey,
   terminalName,
   terminalPath,
-  useUserTerminals,
   type UserTerminal,
 } from '@/store/terminals'
 
@@ -81,12 +82,15 @@ function NodeRow({
 function SessionTerminalRow({
   terminal,
   onOpen,
+  onEnd,
 }: {
   terminal: UserTerminal
   onOpen(terminal: UserTerminal): void
+  onEnd(terminal: UserTerminal): Promise<void>
 }) {
   const drag = useViewDrag(terminalPath(terminal), terminal.name)
   const allowWindow = canPopout()
+  const [ending, setEnding] = useState(false)
   return (
     <li className="group flex items-center gap-2 rounded-[10px] px-2.5 hover:bg-layer-2">
       <button
@@ -106,7 +110,7 @@ function SessionTerminalRow({
           size="icon-sm"
           aria-label="Open in new window"
           title="Open in new window"
-          className="opacity-0 group-hover:opacity-100 focus:opacity-100"
+          className="opacity-0 group-hover:opacity-100 focus:opacity-100 pointer-coarse:opacity-100"
           onClick={() =>
             void openPopout({
               kind: 'node-terminal',
@@ -120,6 +124,20 @@ function SessionTerminalRow({
           <AppWindow className="size-4" />
         </Button>
       )}
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="End terminal"
+        title="End terminal"
+        disabled={ending}
+        className="opacity-0 group-hover:opacity-100 focus:opacity-100 pointer-coarse:opacity-100"
+        onClick={() => {
+          setEnding(true)
+          void onEnd(terminal).finally(() => setEnding(false))
+        }}
+      >
+        {ending ? <Loader2 className="size-4 animate-spin" /> : <Power className="size-4" />}
+      </Button>
     </li>
   )
 }
@@ -129,7 +147,8 @@ export function TerminalsList() {
   const api = useApi()
   const navigate = useNavigate()
   const { data: mesh } = useMesh()
-  const terminals = useUserTerminals((s) => s.terminals)
+  const qc = useQueryClient()
+  const terminals = useLiveUserTerminals(api)
   const nodes = terminalNodes(mesh)
   const localNode = nodes[0]!
 
@@ -202,7 +221,7 @@ export function TerminalsList() {
             </h2>
             {terminals.length === 0 ? (
               <p className="px-2.5 py-4 text-sm text-fg-tertiary">
-                No terminals opened in this session yet. Pick a machine above or click New terminal to start a login shell.
+                No live terminals. Pick a machine above or click New terminal to start a login shell.
               </p>
             ) : (
               <ul>
@@ -211,6 +230,7 @@ export function TerminalsList() {
                     key={terminalKey(t)}
                     terminal={t}
                     onOpen={(term) => openTerminalPane(term, navigate)}
+                    onEnd={(term) => endLiveTerminal(api, qc, term)}
                   />
                 ))}
               </ul>
