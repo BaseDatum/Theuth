@@ -25,6 +25,7 @@ import { notify } from '@/lib/notify'
 import { notifyIfHidden } from '@/lib/os-notify'
 import { isMobileLayout } from '@/hooks/use-mobile'
 import { chatLeaves, closeWeb, pruneSessionFromAllWorkspaces, resetPanes, usePanes } from '@/lib/panes'
+import { endPoppedShell } from '@/lib/tile-shell'
 import { closeAllWebViews, installWebViewEvents, useWebViews } from '@/lib/web-views'
 import { webViewOpened } from '@/lib/web-arrival'
 import { diffViewOpened, fileViewOpened, noteViewOpened, ptyViewOpened, whiteboardViewOpened, windowViewOpened } from '@/lib/tile-arrival'
@@ -760,7 +761,7 @@ function useNodeTerminalPopoutCleanup(st: Stores): void {
     if (AUX || !isDesktop()) return
     const off = onPopoutClosed((label) => {
       const api = st.connection.getState().api
-      cleanupNodeTerminalPopout(label, api ? (shell, engine) => api.shell_close(shell, engine) : undefined)
+      cleanupNodeTerminalPopout(label, api ? (shell, engine) => endPoppedShell(api, shell, engine) : undefined)
     })
     return () => {
       void off.then((u) => u())
