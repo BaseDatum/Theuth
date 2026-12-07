@@ -587,8 +587,16 @@ impl Backend {
                 .await
             }
             Backend::Genai { client, auth } => {
-                let (client, spec, label, limit_auth, subscription) =
-                    genai_request(client, resolved, auth).await?;
+                let GenaiCall {
+                    client,
+                    spec,
+                    kind,
+                    label,
+                    limit_auth,
+                    subscription,
+                } = genai_request(client, resolved, auth).await?;
+                let mut req = req;
+                crate::frame::sanitize_for_wire(&mut req, kind, Some(&label));
                 // An Anthropic subscription call is shaped as Claude Code's
                 // (`claude_code::wire`); the reply gets theuth's tool names back.
                 let (req, names) = if subscription {
@@ -656,6 +664,16 @@ impl Backend {
     }
 }
 
+/// Resolved genai dispatch parameters for [`Backend::stream`].
+struct GenaiCall<'a> {
+    client: &'a Client,
+    spec: ModelSpec,
+    kind: AdapterKind,
+    label: String,
+    limit_auth: &'static str,
+    subscription: bool,
+}
+
 /// The client and spec `stream` sends, with the existing limits attribution,
 /// and whether the call goes out on an Anthropic subscription — the kind's own
 /// (`supervisor::client`'s resolver swaps in its bearer) or an account instance's.
@@ -663,7 +681,7 @@ async fn genai_request<'a>(
     client: &'a Client,
     resolved: &Resolved,
     auth: &Auth,
-) -> Result<(&'a Client, ModelSpec, String, &'static str, bool), String> {
+) -> Result<GenaiCall<'a>, String> {
     // 160 §5.4: `limit_auth` names the provider row the response headers feed.
     match target_for(resolved, auth) {
         Some(t) => {
@@ -694,18 +712,19 @@ async fn genai_request<'a>(
             let subscription = account.is_some()
                 && t.kind == AdapterKind::Anthropic
                 && matches!(t.auth, AuthData::RequestOverride { .. });
-            Ok((
-                crate::supervisor::protocol_client()?,
-                ServiceTarget {
+            Ok(GenaiCall {
+                client: crate::supervisor::protocol_client()?,
+                spec: ServiceTarget {
                     endpoint: t.endpoint,
                     auth: t.auth,
                     model: ModelIden::new(t.kind, target_model(resolved, t.kind).to_owned()),
                 }
                 .into(),
+                kind: t.kind,
                 label,
                 limit_auth,
                 subscription,
-            ))
+            })
         }
         None => {
             let target = client
@@ -713,13 +732,14 @@ async fn genai_request<'a>(
                 .await
                 .map_err(provider_error)?;
             let kind = target.model.adapter_kind;
-            Ok((
+            Ok(GenaiCall {
                 client,
-                resolved.genai.as_str().into(),
-                connection_label(resolved, kind),
-                crate::limits::auth_mode(kind, &target.auth, auth.login("xai")),
-                kind == AdapterKind::Anthropic && auth.login("anthropic"),
-            ))
+                spec: resolved.genai.as_str().into(),
+                kind,
+                label: connection_label(resolved, kind),
+                limit_auth: crate::limits::auth_mode(kind, &target.auth, auth.login("xai")),
+                subscription: kind == AdapterKind::Anthropic && auth.login("anthropic"),
+            })
         }
     }
 }
@@ -863,8 +883,14 @@ mod tests {
 
     async fn routed_target(resolved: &Resolved, auth: &Auth) -> ServiceTarget {
         let shared = crate::supervisor::client(auth.clone()).unwrap();
-        let (client, spec, label, limit_auth, subscription) =
-            genai_request(&shared, resolved, auth).await.unwrap();
+        let GenaiCall {
+            client,
+            spec,
+            label,
+            limit_auth,
+            subscription,
+            ..
+        } = genai_request(&shared, resolved, auth).await.unwrap();
         // Every login is in force here: only the built-in Anthropic id is
         // shaped as Claude Code's; a gateway or Zen target never is.
         assert_eq!(
@@ -1222,8 +1248,14 @@ mod tests {
             "{id} must never reach genai's inference"
         );
         let shared = crate::supervisor::client(auth.clone()).unwrap();
-        let (client, spec, label, limit_auth, subscription) =
-            genai_request(&shared, &resolved, auth).await.unwrap();
+        let GenaiCall {
+            client,
+            spec,
+            label,
+            limit_auth,
+            subscription,
+            ..
+        } = genai_request(&shared, &resolved, auth).await.unwrap();
         let target = client.resolve_service_target(spec).await.unwrap();
         (target, label, limit_auth, subscription)
     }
