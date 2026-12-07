@@ -3934,6 +3934,8 @@ struct Turn {
     hint_since: usize,
     /// Tool calls dispatched this turn, the harvest trigger (10 §5.2).
     calls: u32,
+    /// Tool invocations recorded during this turn (for flag-only pacer detection).
+    turn_tools: Vec<crate::TurnToolCall>,
     /// The session's seated working directory (140 F4E), else the process
     /// cwd; resolved once per turn.
     cwd: PathBuf,
@@ -5040,6 +5042,7 @@ impl Turn {
             risks: HashMap::new(),
             resume_call: parking_lot::Mutex::new(None),
             finished_written: false,
+            turn_tools: Vec::new(),
             resume_from: None,
             resume_lost_jobs: Vec::new(),
             view: None,
@@ -9063,6 +9066,7 @@ impl Turn {
             scope: self.scope.scope,
             text: self.result_text(),
             stop_reason: stop_reason.clone(),
+            tools: std::mem::take(&mut self.turn_tools),
         })
         .await;
         self.publish(AgentEvent::TurnFinished {
@@ -10374,6 +10378,11 @@ impl Turn {
             })) => outs,
         };
         for (i, out) in remote.into_iter().zip(outs) {
+            self.turn_tools.push(crate::TurnToolCall {
+                name: calls[i].fn_name.clone(),
+                code: None,
+                inner_calls: Vec::new(),
+            });
             outputs[i] =
                 Some(out.unwrap_or_else(|e| ToolOutput::err(format!("tool registry: {e}"))));
         }
@@ -10501,6 +10510,13 @@ impl Turn {
             crash_point(&crash::call_point(i, crash::CALL_BEFORE_FINISHED));
             self.journal_finished(&call.call_id, &out).await;
             crash_point(&crash::call_point(i, crash::CALL_AFTER_FINISHED));
+            if call.fn_name != repl::NAME {
+                self.turn_tools.push(crate::TurnToolCall {
+                    name: call.fn_name.clone(),
+                    code: None,
+                    inner_calls: Vec::new(),
+                });
+            }
             outputs[i] = Some(out);
         }
         // 109 §9.2 step 3 / 139 §6.1 step 4: a batch cut by the shutdown
@@ -10892,7 +10908,13 @@ impl Turn {
             self.state.todo_touched_round = round;
         }
         let inner_calls = std::mem::take(&mut repl.inner_calls);
+        let inner_call_names = std::mem::take(&mut repl.inner_call_names);
         let reminder_touched = std::mem::take(&mut repl.reminder_touched);
+        self.turn_tools.push(crate::TurnToolCall {
+            name: repl::NAME.to_owned(),
+            code: Some(code),
+            inner_calls: inner_call_names,
+        });
         self.state.tool_calls_since_status += inner_calls;
         self.state
             .reminder_nudge

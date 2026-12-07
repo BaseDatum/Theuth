@@ -311,6 +311,7 @@ pub use communication::{
     ListPeerMessages, ListPeers, MeshRefusal, PeerConsumed, PeerDeliver, PeerDeliverError,
     PeerDelivered, PeerEnvelope, PeerInfo, PeerIntakeFailed, PeerMessageChanged, PeerMessagePage,
     PeerMessageState, PeerOrigin, PeerPage, PeerReceipt, PeerRecord, PeerScope, PeerTurnFinished,
+    TurnToolCall,
     PeerUplink, SetCommunication, SetPeerScope, ShareMode,
 };
 pub use compact::CompactStyle;

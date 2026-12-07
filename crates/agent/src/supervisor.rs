@@ -921,6 +921,21 @@ pub trait AgentLimitGate: Send + Sync {
     /// Record the newly allocated child session id after a spawn is allowed, for breach evidence.
     fn record_spawned_child(&self, _lineage: &[SessionId], _child: SessionId) {}
 
+    /// Record the child's spawn brief for flag-only spawn-loop detection (never refuses or pauses).
+    fn record_spawn_brief(&self, _parent: SessionId, _lineage: &[SessionId], _brief: &str) {}
+
+    /// Record a completed turn's tool summary and final reply for flag-only pacer detection
+    /// (never refuses, pauses, or stops).
+    fn record_completed_turn(
+        &self,
+        _session: SessionId,
+        _lineage: &[SessionId],
+        _is_subagent: bool,
+        _tools: &[crate::TurnToolCall],
+        _reply: &str,
+    ) {
+    }
+
     /// Check before a turn issues a provider model call for `session` (`lineage[0] == session`).
     async fn check_model_call(&self, session: SessionId, lineage: &[SessionId]) -> LimitDecision;
 }
@@ -8453,6 +8468,7 @@ impl Message<SpawnChild> for Agents {
         .map_err(|e| format!("{e:#}"))?;
         if let (Some(gate), Some(lineage)) = (&limit_gate, &spawn_lineage) {
             gate.record_spawned_child(lineage, id);
+            gate.record_spawn_brief(m.parent, lineage, &m.task);
         }
         if agent_name.is_none() {
             let retention = if self.private_member.contains_key(&m.parent) {
@@ -9666,12 +9682,33 @@ impl Message<PeerTurnFinished> for Agents {
 
     async fn handle(&mut self, m: PeerTurnFinished, _: &mut Context<Self, Self::Reply>) {
         // Arrives before `TurnFinished`: `child_finished` takes the text by turn.
+        let is_subagent = match self.sessions.get(&m.session) {
+            Some(l) => l.parent.is_some() && l.kind != SessionKind::Stream,
+            None => self
+                .store_for(m.session)
+                .session(m.session)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|r| r.parent.is_some() && r.kind != SessionKind::Stream),
+        };
         if self
             .sessions
             .get(&m.session)
             .is_some_and(|l| l.parent.is_some())
         {
             self.turn_text.insert((m.session, m.turn), m.text.clone());
+        }
+        let completed = !matches!(
+            m.stop_reason.as_str(),
+            "cancelled" | "timed_out" | "interrupted" | "suspended"
+        );
+        if completed
+            && is_subagent
+            && let Some(gate) = self.limit_gate.read().clone()
+        {
+            let lineage = self.lineage_of(m.session).await;
+            gate.record_completed_turn(m.session, &lineage, true, &m.tools, &m.text);
         }
         self.network_turn_finished(&m).await;
     }
@@ -34219,6 +34256,7 @@ for line in sys.stdin:
                 scope: None,
                 text: "done".into(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();
@@ -34744,6 +34782,7 @@ for line in sys.stdin:
                 scope: None,
                 text: report_body.into(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();
@@ -34896,6 +34935,7 @@ for line in sys.stdin:
                 scope: None,
                 text: report_body.into(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();
@@ -35126,6 +35166,7 @@ for line in sys.stdin:
                 scope: None,
                 text: "finished later".into(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();
@@ -35524,5 +35565,110 @@ for line in sys.stdin:
                 .remove(crate::AGENT_ACTOR);
             agents.kill();
         });
+    }
+
+    /// Part 2 wiring: `Agents` forwards `SpawnChild.task` to `AgentLimitGate::record_spawn_brief`
+    /// and completed subagent `PeerTurnFinished` (with tools + reply) to
+    /// `AgentLimitGate::record_completed_turn`, while ignoring cancelled turns and root turns.
+    #[tokio::test]
+    async fn guardrail_hooks_receive_spawn_brief_and_completed_subagent_turn() {
+        struct RecordingGate {
+            briefs: parking_lot::Mutex<Vec<(SessionId, String)>>,
+            turns: parking_lot::Mutex<Vec<(SessionId, bool, usize, String)>>,
+        }
+        #[async_trait::async_trait]
+        impl AgentLimitGate for RecordingGate {
+            async fn check_spawn(
+                &self,
+                _parent: SessionId,
+                _lineage: &[SessionId],
+                _live_children: &[LiveChildInfo],
+            ) -> LimitDecision {
+                LimitDecision::Allow
+            }
+            async fn check_model_call(
+                &self,
+                _session: SessionId,
+                _lineage: &[SessionId],
+            ) -> LimitDecision {
+                LimitDecision::Allow
+            }
+            fn record_spawn_brief(&self, parent: SessionId, _lineage: &[SessionId], brief: &str) {
+                self.briefs.lock().push((parent, brief.to_owned()));
+            }
+            fn record_completed_turn(
+                &self,
+                session: SessionId,
+                _lineage: &[SessionId],
+                is_subagent: bool,
+                tools: &[crate::TurnToolCall],
+                reply: &str,
+            ) {
+                self.turns
+                    .lock()
+                    .push((session, is_subagent, tools.len(), reply.to_owned()));
+            }
+        }
+
+        let (_scratch, a) = agents_with(true).await;
+        let (agents, parent) = rooted(a).await;
+        let gate = Arc::new(RecordingGate {
+            briefs: parking_lot::Mutex::new(Vec::new()),
+            turns: parking_lot::Mutex::new(Vec::new()),
+        });
+        agents.ask(InstallLimitGate(gate.clone())).await.unwrap();
+
+        let (_, child, _) = agents
+            .ask(spawn(parent, "pacer", "sleep 30s and reply ok"))
+            .await
+            .unwrap();
+        assert_eq!(
+            *gate.briefs.lock(),
+            vec![(parent, "sleep 30s and reply ok".to_owned())]
+        );
+
+        // Completed subagent turn is forwarded with its tool summary and reply.
+        let tool = crate::TurnToolCall {
+            name: "python".into(),
+            code: Some("await asyncio.sleep(30)".into()),
+            inner_calls: Vec::new(),
+        };
+        agents
+            .ask(PeerTurnFinished {
+                session: child,
+                turn: TurnId::new(),
+                scope: None,
+                text: "ok".into(),
+                stop_reason: "end_turn".into(),
+                tools: vec![tool.clone()],
+            })
+            .await
+            .unwrap();
+        // Cancelled subagent turn and root turn must NOT be forwarded to pacer detector.
+        agents
+            .ask(PeerTurnFinished {
+                session: child,
+                turn: TurnId::new(),
+                scope: None,
+                text: "ok".into(),
+                stop_reason: "cancelled".into(),
+                tools: vec![tool],
+            })
+            .await
+            .unwrap();
+        agents
+            .ask(PeerTurnFinished {
+                session: parent,
+                turn: TurnId::new(),
+                scope: None,
+                text: "ok".into(),
+                stop_reason: "end_turn".into(),
+                tools: Vec::new(),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(*gate.turns.lock(), vec![(child, true, 1, "ok".to_owned())]);
+        agents.kill();
     }
 }

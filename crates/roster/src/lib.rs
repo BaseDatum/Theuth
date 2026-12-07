@@ -35,6 +35,7 @@ pub mod budget;
 pub mod config;
 pub mod desk;
 pub mod file;
+pub mod guardrail;
 pub mod handoff;
 pub mod lease;
 pub mod limits;
@@ -138,6 +139,11 @@ pub struct LiftAgentLimits {
 /// `ask` → `Vec<LimitBreach>`: active per-agent rate-limit breach episodes for the Attention inbox.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ListLimitBreaches;
+
+/// `ask` → `Vec<guardrail::GuardrailAlert>`: active flag-only behavioral guardrail alerts
+/// (pacer / spawn loop) for the Attention inbox.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ListGuardrailAlerts;
 
 /// Crate-internal `ask` → `Result<(), String>`: pause a non-exempt agent on a
 /// rolling-hour rate-limit breach, recording the reason in the activity log and
@@ -5399,6 +5405,18 @@ impl Message<ListLimitBreaches> for Roster {
     }
 }
 
+impl Message<ListGuardrailAlerts> for Roster {
+    type Reply = Vec<guardrail::GuardrailAlert>;
+
+    async fn handle(
+        &mut self,
+        _: ListGuardrailAlerts,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.limits.guardrails().alerts()
+    }
+}
+
 impl Roster {
     /// Whether `name`'s last pause came from an engine rate limit (in-memory or via activity log).
     async fn last_pause_was_limit(&self, name: &str) -> bool {
@@ -6607,6 +6625,7 @@ pub(crate) mod tests {
     use super::*;
 
     mod agent_limits;
+    mod guardrails;
     mod desk_roster_edits;
     mod mcp_live;
 
