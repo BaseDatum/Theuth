@@ -84,6 +84,7 @@ function VoiceBenchPanel() {
             </Button>
           </div>
         )}
+        {last.isError && !run && <p className="mt-3 text-xs text-fg-tertiary break-words">The last run could not be read: {errorText(last.error)}</p>}
         {running ? <Measuring /> : run && <Result run={run} />}
       </div>
     </Section>
@@ -193,7 +194,19 @@ function Advice({ c }: { c: VoiceBenchComponent }) {
     const stt = c.id !== 'tts'
     lines.push(
       <p key="switch" className="break-words">
-        <strong className="font-medium text-foreground">{sw.kind === 'mlx' ? 'Switch to MLX: ' : sw.kind === 'cloud' ? 'Use the cloud: ' : 'Use a smaller tier: '}</strong>
+        <strong className="font-medium text-foreground">
+          {sw.kind === 'mlx' ? (
+            'Switch to MLX: '
+          ) : sw.kind === 'cloud' ? (
+            'Use the cloud: '
+          ) : sw.tier ? (
+            <>
+              Use a smaller tier: <code className="break-all font-mono text-[0.92em]">{sw.tier}</code>.{' '}
+            </>
+          ) : (
+            'Use a smaller tier: '
+          )}
+        </strong>
         {sw.text}{' '}
         {sw.kind === 'cloud' && (
           <Link to="/settings/$tab" params={{ tab: cloud.tab }} search={cloud.focus ? { focus: cloud.focus } : {}} hash={cloud.hash} className={linkClass}>

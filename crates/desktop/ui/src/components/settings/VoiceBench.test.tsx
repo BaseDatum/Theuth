@@ -191,6 +191,26 @@ test('a slow component on CPU names the switch with a link to the cloud settings
   expect([...utterance.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual(['/settings/dictation'])
 })
 
+test('a smaller-tier switch names its tier in the bold lead; without a tier it shows the engine text alone', async () => {
+  const text = 'Set voice.stt_tier = "small" for a smaller model.'
+  const slow = (tier?: string) => ({ ...stored, components: [comp({ id: 'stt-utterance', rtf: 1.6, ttfaMs: 5200, verdict: 'slow', switch: { kind: 'smaller-tier', text, ...(tier ? { tier } : {}) } })] })
+  engine.last = slow('small')
+  await mount()
+  const lead = row('stt-utterance').querySelector('strong')!
+  expect(lead.textContent).toContain('Use a smaller tier')
+  expect(lead.querySelector('code')!.textContent).toBe('small')
+  expect(row('stt-utterance').textContent).toContain(text)
+  act(() => root?.unmount())
+  host?.remove()
+  engine.last = slow()
+  await mount()
+  const bare = row('stt-utterance')
+  expect(bare.querySelector('strong')!.textContent).toContain('Use a smaller tier')
+  expect(bare.querySelector('strong code')).toBeNull()
+  expect(bare.textContent).toContain(text)
+  expect(bare.textContent).not.toContain('undefined')
+})
+
 test('a missing component shows what and where, and no numbers', async () => {
   await mount()
   await click(button(/Run test/))

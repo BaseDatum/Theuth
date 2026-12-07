@@ -54,7 +54,7 @@ const cpu: VoiceBenchRun = {
       rtf: 1.6,
       ttfaMs: 5200,
       verdict: 'slow',
-      switch: { kind: 'smaller-tier', text: 'Set voice.stt_tier = "small" for a smaller model.' },
+      switch: { kind: 'smaller-tier', tier: 'small', text: 'Set voice.stt_tier = "small" for a smaller model.' },
     },
   ],
   summary: { ok: false, text: 'Speech is slower than real time on this machine. Use the suggestions above.' },
