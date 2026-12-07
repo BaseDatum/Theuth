@@ -17,6 +17,7 @@ import { usePanes } from '@/lib/panes'
 import { createOptions, PLAIN_DRAFT } from './Composer'
 import { modelRequirements } from './requirements'
 import { openSurface } from './slash'
+import { phone } from './test-rotate'
 
 const rpc = vi.hoisted(() => ({ api: {} as Record<string, unknown> }))
 vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), useApi: () => rpc.api }))
@@ -247,6 +248,37 @@ test('215 C1 composer label (ComposerModel): a model with levels is set once and
   expect(calls.at(-1)).toEqual(['set_model', 's1', 'anthropic/claude-opus-4-1'])
   expect(calls).toHaveLength(3)
   expect(isOpen()).toBe(false)
+})
+
+test('rotating the phone new chat view portrait -> landscape -> portrait does not throw: the model picker (ComposerModel, its open dialog) keeps its hooks across the 768 px layout flip', async () => {
+  engine()
+  rpc.api = { list_sessions: async () => [], list_models: async () => catalog }
+  const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
+  const view = phone({ w: 390, h: 844 })
+  try {
+    const p = await mount(createElement(QueryClientProvider, { client: qc }, createElement(ComposerModel, { session: null })))
+    const trigger = () => p.host.querySelector('button')
+    await vi.waitFor(() => expect(trigger()?.textContent).toBeTruthy())
+    // Portrait, picker open: the touch dialog (`PickerDialogContent`) is mounted.
+    await p.click(trigger()!)
+    expect(document.querySelector('[cmdk-root]')).not.toBeNull()
+    for (const [w, h] of [[844, 390], [390, 844], [844, 390]] as const) {
+      await view.rotate(w, h)
+      expect(trigger(), `${w}x${h}`).not.toBeNull()
+      expect(document.querySelector('[cmdk-root]'), `${w}x${h}`).not.toBeNull()
+    }
+    // iPad: 768 and 1024 are both at or above `md`, so the flip is not crossed there; the same turns stay clean.
+    for (const [w, h] of [[768, 1024], [1024, 768], [768, 1024]] as const) {
+      await view.rotate(w, h)
+      expect(document.querySelector('[cmdk-root]'), `${w}x${h}`).not.toBeNull()
+    }
+    // Closed too: the label alone survives a flip.
+    await act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    await view.rotate(390, 844)
+    expect(trigger()).not.toBeNull()
+  } finally {
+    view.restore()
+  }
 })
 
 // ── Knowledge harvester: the knowledge harvest's model, a level beside Advisor ──────────────────────────────────────
