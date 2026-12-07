@@ -65,7 +65,7 @@ internal sealed partial class RailPillsWindow : ToolWindow
         this.store = store;
         suspended = !visible;
         Presence = presence;
-        Side = side == "left" ? "left" : "right";
+        Side = CompanionSettings.EffectiveRailSide(side);
         animate = SystemEffects.AnimationsOn;
         root = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top, Background = Theme.Transparent };
         AutomationProperties.SetAutomationId(root, "rail");
@@ -176,7 +176,7 @@ internal sealed partial class RailPillsWindow : ToolWindow
     public void Apply(RailPresence presence, string side)
     {
         Presence = presence;
-        Side = side == "left" ? "left" : "right";
+        Side = CompanionSettings.EffectiveRailSide(side);
         quietTimer?.Stop();
         quietTimer = null;
         if (collapsed && (presence == RailPresence.Expanded || (presence == RailPresence.SliverWhenQuiet && !store.Rail.Quiet))) SetCollapsed(false);

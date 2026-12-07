@@ -78,13 +78,21 @@ struct SettingsView: View {
 
     private var rail: some View {
         Form {
-            Picker("Side", selection: $model.value.railSide) {
-                Text("Right").tag(RailDock.right.rawValue)
-                Text("Left").tag(RailDock.left.rawValue)
-                Text("Top").tag(RailDock.top.rawValue)
+            // Top and Dot need Separate pills (`RailGeometry.availableDocks/Shapes`, the rule the live rail uses too).
+            // While unavailable the pickers show the effective value; the stored keys are only written by a choice.
+            let pills = model.value.railPills
+            LabeledContent("Side") {
+                SegmentedChoice(label: "Side",
+                                options: [RailDock.right, .left, .top].map {
+                                    .init(value: $0, title: $0.title, enabled: RailGeometry.availableDocks(separatePills: pills).contains($0))
+                                },
+                                selection: model.value.effectiveRailDock,
+                                onSelect: { model.value.railSide = $0.rawValue })
             }
-            .pickerStyle(.segmented)
-            if model.value.railDock == .top {
+            if !pills {
+                Text(RailGeometry.separatePillsCaption).font(.caption).foregroundStyle(.secondary)
+            }
+            if model.value.effectiveRailDock == .top {
                 Text("Top: centred under the menu bar (below the notch on a notched display); popovers open downward.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -95,13 +103,21 @@ struct SettingsView: View {
             Picker("Rail presence", selection: $model.value.railPresence) {
                 ForEach(RailPresence.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            Picker("Collapsed shape", selection: $model.value.railCollapsedShape) {
-                ForEach(RailCollapsedShape.allCases, id: \.self) { Text($0.title).tag($0) }
+            LabeledContent("Collapsed shape") {
+                SegmentedChoice(label: "Collapsed shape",
+                                options: RailCollapsedShape.allCases.map {
+                                    .init(value: $0, title: $0.title, enabled: RailGeometry.availableShapes(separatePills: pills).contains($0))
+                                },
+                                selection: model.value.effectiveRailShape,
+                                onSelect: { model.value.railCollapsedShape = $0 })
             }
-            .pickerStyle(.segmented)
-            let shape = model.value.railCollapsedShape == .dot ? "12 pt dot" : "4 pt sliver"
+            if !pills {
+                Text(RailGeometry.separatePillsCaption).font(.caption).foregroundStyle(.secondary)
+            }
+            let effective = model.value.effectiveRailShape
+            let shape = effective == .dot ? "12 pt dot" : "4 pt sliver"
             Text(model.value.railPresence == .alwaysSliver
-                 ? "The rail stays a \(shape); the menu bar's count is the indicator. Hover the \(model.value.railCollapsedShape.title.lowercased()) to see it."
+                 ? "The rail stays a \(shape); the menu bar's count is the indicator. Hover the \(effective.title.lowercased()) to see it."
                  : "Sliver when quiet: a \(shape) after 8 s with nothing needing you and nothing working; hover reveals it.")
                 .font(.caption).foregroundStyle(.secondary)
             Text("Side and display apply on the next layout; the rail never takes focus.")

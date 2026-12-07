@@ -72,10 +72,17 @@ struct RailPillsView: View {
         }
     }
 
+    /// The one place a `RailNeutral` becomes a `Color`.
+    static func color(for neutral: RailNeutral) -> Color {
+        switch neutral.role {
+        case .tertiary: return Color.tertiary.opacity(neutral.opacity)
+        }
+    }
+
     /// Neutral single-colour sliver or dot — never tinted with status colours; the same fill for both.
     @ViewBuilder
     private var collapsedShape: some View {
-        let fill = Color.tertiary.opacity(RailGeometry.collapsedFillOpacity)
+        let fill = Self.color(for: RailGeometry.collapsedFill(shape: shape))
         let visual = RailGeometry.collapsedVisualSize(shape: shape, dock: dock)
         switch shape {
         case .sliver:

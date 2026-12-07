@@ -94,12 +94,12 @@ enum Settings {
     /// The effective dock edge: the live Settings value (a probe's `--dock` wins), `top` degrading to the default in 130's one-strip mode.
     @MainActor static var railDock: RailDock {
         let v = SettingsModel.shared.value
-        return (Flags.probeDock ?? v.railDock).effective(pills: v.railPills)
+        return RailGeometry.effectiveDock(Flags.probeDock ?? v.railDock, separatePills: v.railPills)
     }
-    /// The collapsed shape: the live Settings value (a probe's `--collapsed-shape` wins); the one-strip mode always has a sliver.
+    /// The collapsed shape: the live Settings value (a probe's `--collapsed-shape` wins); the one-strip mode always has a sliver (`RailGeometry.effectiveShape`).
     @MainActor static var railShape: RailCollapsedShape {
         let v = SettingsModel.shared.value
-        return v.railPills ? (Flags.probeShape ?? v.railCollapsedShape) : .sliver
+        return RailGeometry.effectiveShape(Flags.probeShape ?? v.railCollapsedShape, separatePills: v.railPills)
     }
 }
 
