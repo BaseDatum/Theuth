@@ -10,9 +10,25 @@
 //! - While paused: owner messages are persisted to the transcript immediately
 //!   and queued without starting a turn; automatic/peer inputs are held.
 //! - OFF: flips the gate off, replicates, SIGCONTs the exact stopped process
-//!   groups and re-arms held reminders via [`tools::PauseAllJobs`], starts
+//!   groups and re-arms held reminders via [`tools::PauseAllJobs`], resumes
+//!   suspended open turns of trees un-paused during the global pause, starts
 //!   exactly one turn per chat with queued owner input, replays held wakes
 //!   (coalescing duplicates), and broadcasts [`AgentEvent::PauseAllChanged`].
+//!
+//! ## Crash-window delivery semantics
+//! Every persisted file (`pause_all_queued.json`, `pause_all_held.json`,
+//! `pause_all_resume_trees.json`) follows deliver-then-remove-then-persist
+//! (atomic temp-file write + `sync_all` + `rename` + parent-dir `fsync`):
+//! - Held `Peer` exchanges are deduped via `enqueued` and `readmit_exchange`.
+//! - Deferred tree open-turn resumes (`pause_all_resume_trees.json`) are
+//!   excluded from normal boot `resume_scan`/`respawn_acp_children` so an
+//!   unpaused boot resumes them once rather than twice.
+//! - Owner native/ACP queued inputs, held `Routed` wakes, and held `Quiet`
+//!   deliveries are **at-least-once** across a crash inside the narrow window
+//!   between sending the `tell` and persisting the item's removal from disk
+//!   (on an unpaused reboot after such a crash, `resume_scan`/`respawn_acp_children`
+//!   may resume an already-opened turn while the leftover file still carries the
+//!   un-persisted entry).
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
@@ -33,6 +49,25 @@ use crate::{AgentEvent, ChannelOrigin, Delivery, PauseAllGet, PauseAllSet, PeerR
 
 const PAUSE_ALL_QUEUED_FILE: &str = "pause_all_queued.json";
 const PAUSE_ALL_HELD_FILE: &str = "pause_all_held.json";
+const PAUSE_ALL_RESUME_TREES_FILE: &str = "pause_all_resume_trees.json";
+
+/// Load desk trees that were un-paused (`ResumeTree`) while `pause_all` was ON.
+pub(super) fn load_resume_trees(data_dir: &Path) -> Vec<SessionId> {
+    let path = data_dir.join(PAUSE_ALL_RESUME_TREES_FILE);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    match serde_json::from_str::<Vec<SessionId>>(&raw) {
+        Ok(list) => list,
+        Err(e) => {
+            tracing::warn!(
+                path = %path.display(),
+                "pause_all: ignoring corrupt resume-trees file: {e}"
+            );
+            Vec::new()
+        }
+    }
+}
 
 /// Persisted representation of held automatic / peer wakes across a paused restart.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -396,22 +431,127 @@ impl Agents {
         self.deliver_pause_all_leftovers().await;
     }
 
-    /// Whether leftover `pause_all_queued.json` or `pause_all_held.json` files exist on disk.
+    /// Whether leftover `pause_all_queued.json`, `pause_all_held.json`, or
+    /// `pause_all_resume_trees.json` files exist on disk.
     pub(super) fn pause_all_leftover_files_exist(&self) -> bool {
         self.rt.data_dir.join(PAUSE_ALL_QUEUED_FILE).exists()
             || self.rt.data_dir.join(PAUSE_ALL_HELD_FILE).exists()
+            || self.rt.data_dir.join(PAUSE_ALL_RESUME_TREES_FILE).exists()
     }
 
-    /// Deliver queued owner inputs and held automatic/peer wakes, persisting removals only
-    /// AFTER each item is delivered so a crash mid-release never drops undelivered work.
+    /// Record a tree un-paused (`ResumeTree` or late `TreeStopped`) during global
+    /// `pause_all` so its suspended open turns resume once on global release.
+    pub(super) fn record_pause_all_resume_tree(&mut self, desk: SessionId) {
+        if !self.pause_all_resume_trees.contains(&desk) {
+            self.pause_all_resume_trees.push(desk);
+            self.persist_pause_all_resume_trees();
+        }
+    }
+
+    /// Remove `desk` from the deferred global-release resume list (e.g., if re-paused
+    /// or released/deleted before global release).
+    pub(super) fn remove_pause_all_resume_tree(&mut self, desk: SessionId) {
+        let before = self.pause_all_resume_trees.len();
+        self.pause_all_resume_trees.retain(|&d| d != desk);
+        if self.pause_all_resume_trees.len() != before {
+            self.persist_pause_all_resume_trees();
+        }
+    }
+
+    /// Whether `session` belongs to a desk tree queued in `pause_all_resume_trees`.
+    pub(super) async fn is_in_pause_all_resume_trees(&self, session: SessionId) -> bool {
+        if self.pause_all_resume_trees.is_empty() {
+            return false;
+        }
+        if self.pause_all_resume_trees.contains(&session) {
+            return true;
+        }
+        self.store
+            .root_of(session)
+            .await
+            .ok()
+            .is_some_and(|root| self.pause_all_resume_trees.contains(&root))
+    }
+
+    fn persist_pause_all_resume_trees(&self) {
+        let path = self.rt.data_dir.join(PAUSE_ALL_RESUME_TREES_FILE);
+        if self.pause_all_resume_trees.is_empty() {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    let _ = fsync_parent(&path);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        "pause_all: remove resume-trees file: {e}"
+                    );
+                }
+            }
+            return;
+        }
+        if let Err(e) = write_json_atomic(&path, &self.pause_all_resume_trees) {
+            tracing::warn!(
+                path = %path.display(),
+                "pause_all: persist resume-trees: {e}"
+            );
+        }
+    }
+
+    /// Deliver deferred tree open-turn resumes, queued owner inputs, and held
+    /// automatic/peer wakes, persisting removals only AFTER each item is delivered so a
+    /// crash mid-release never drops undelivered work.
+    ///
+    /// Delivery is at-least-once for owner native/ACP inputs, `Routed` wakes, and `Quiet`
+    /// notices if the process crashes in the window between `tell` and persisting the
+    /// removal; `Peer` exchanges dedup via `enqueued` + `readmit_exchange`, and deferred
+    /// tree resumes are excluded from normal boot `resume_scan`/`respawn_acp_children`.
+    ///
     /// Called both by [`Self::pause_all_release`] and on an unpaused boot with leftover files.
     pub(super) async fn deliver_pause_all_leftovers(&mut self) {
         #[cfg(test)]
         if self.pause_all_abort_before_deliver {
             return;
         }
+        self.deliver_pause_all_resume_trees().await;
         self.deliver_pause_all_queued().await;
+        #[cfg(test)]
+        if self.pause_all_abort_after_first_queued {
+            return;
+        }
         self.deliver_pause_all_held().await;
+    }
+
+    async fn deliver_pause_all_resume_trees(&mut self) {
+        while let Some(&desk) = self.pause_all_resume_trees.first() {
+            if self.rt.is_paused_all() {
+                return;
+            }
+            if !self.paused.contains_key(&desk) {
+                let tree = self.tree_of(desk).await;
+                let mut unpaused = Vec::with_capacity(tree.len());
+                for session in tree {
+                    if self.paused_root(session).await.is_none() {
+                        unpaused.push(session);
+                    }
+                }
+                let resumed = self.resume_open_turns(&unpaused).await;
+                if !resumed.is_empty() {
+                    tracing::info!(
+                        %desk,
+                        turns = ?resumed,
+                        "pause_all: resumed suspended open turns for tree un-paused during global pause"
+                    );
+                }
+            }
+            self.pause_all_resume_trees.remove(0);
+            self.persist_pause_all_resume_trees();
+        }
+        if self.pause_all_resume_trees.is_empty()
+            && self.rt.data_dir.join(PAUSE_ALL_RESUME_TREES_FILE).exists()
+        {
+            self.persist_pause_all_resume_trees();
+        }
     }
 
     async fn deliver_pause_all_queued(&mut self) {
@@ -484,6 +624,10 @@ impl Agents {
             // Deliver first, then remove this session's delivered entries and rewrite/delete the file.
             self.pause_all_queued.remove(&sid);
             self.persist_pause_all_queued();
+            #[cfg(test)]
+            if self.pause_all_abort_after_first_queued {
+                return;
+            }
         }
         // Clean up any empty leftover file.
         if self.pause_all_queued.is_empty() && self.rt.data_dir.join(PAUSE_ALL_QUEUED_FILE).exists()
@@ -643,6 +787,19 @@ impl Agents {
             };
             if should_deliver {
                 self.replay(sid, vec![item]).await;
+            } else {
+                // Release the coalesced duplicate's ledger ticket and network scope work.
+                match item {
+                    Held::Routed { ticket, .. } => {
+                        self.ledger.release(sid, ticket);
+                        self.network_input_dropped(ticket).await;
+                    }
+                    Held::Peer(p) => {
+                        self.ledger.release(sid, p.ticket);
+                        self.network_input_dropped(p.ticket).await;
+                    }
+                    Held::Quiet { .. } => {}
+                }
             }
             self.persist_pause_all_held();
         }
@@ -664,14 +821,29 @@ impl Agents {
     async fn pause_all_cleanup_paused_boot(&mut self) {
         let open = self.open_here().await;
         for (session, turn, _) in &open {
-            if self.paused_root(*session).await.is_some() {
+            if self.paused_root(*session).await.is_some()
+                || self.is_in_pause_all_resume_trees(*session).await
+            {
                 continue;
             }
-            if let Err(e) = self
-                .store_for(*session)
-                .finish_turn(*session, *turn, "cancelled")
+            let store = self.store_for(*session);
+            let is_acp = store
+                .session(*session)
                 .await
-            {
+                .ok()
+                .flatten()
+                .is_some_and(|r| r.agent.is_some());
+            if is_acp {
+                if let Err(e) = store.acp_turn_close(*session, "cancelled").await {
+                    tracing::warn!(
+                        session = %session,
+                        %turn,
+                        "pause_all: failed to close skipped boot ACP turn: {e:#}"
+                    );
+                }
+                self.last_stop
+                    .insert(*session, ("cancelled".into(), chrono::Utc::now()));
+            } else if let Err(e) = store.finish_turn(*session, *turn, "cancelled").await {
                 tracing::warn!(
                     session = %session,
                     %turn,

@@ -75,8 +75,8 @@ pub struct ResumeReport {
 
 /// A pause still draining: its drain deadline and the un-pauses waiting.
 pub(super) struct Pausing {
-    deadline: Instant,
-    waiting: Vec<kameo::reply::ReplySender<ResumeReport>>,
+    pub(super) deadline: Instant,
+    pub(super) waiting: Vec<kameo::reply::ReplySender<ResumeReport>>,
 }
 
 /// `ask` → `bool` (179 D9): a turn of `desk`'s tree is open — the Agents
@@ -102,10 +102,10 @@ pub struct ReleaseTree {
 /// Internal `ask` from the pause's drain task: the drained actors are
 /// stopped — forget the ones still registered (a session re-created since
 /// is kept), then answer the un-pauses that arrived meanwhile.
-struct TreeStopped {
-    desk: SessionId,
+pub(super) struct TreeStopped {
+    pub(super) desk: SessionId,
     /// `(session, the actor stopped, a turn was cut)`.
-    stopped: Vec<(SessionId, LiveActor, bool)>,
+    pub(super) stopped: Vec<(SessionId, LiveActor, bool)>,
 }
 
 /// The agent file's front matter (`agents/<name>.md`, 67 §6.1) as the
@@ -289,7 +289,7 @@ fn same(a: &LiveActor, b: &LiveActor) -> bool {
 }
 
 impl Agents {
-    async fn tree_of(&self, desk: SessionId) -> Vec<SessionId> {
+    pub(super) async fn tree_of(&self, desk: SessionId) -> Vec<SessionId> {
         tree_in(&self.store, desk).await
     }
 
@@ -370,7 +370,10 @@ impl Agents {
     /// Resume each of `sessions`' open turns. A live native actor (one
     /// loaded while paused, by a model change say) resumes its suspended
     /// turn in place; a live ACP child's harness continues on its own.
-    async fn resume_open_turns(&mut self, sessions: &[SessionId]) -> Vec<(SessionId, TurnId)> {
+    pub(super) async fn resume_open_turns(
+        &mut self,
+        sessions: &[SessionId],
+    ) -> Vec<(SessionId, TurnId)> {
         let slots = Arc::new(Semaphore::new(self.cfg.durability.resume_parallel.max(1)));
         let mut resumed = Vec::new();
         for &session in sessions {
@@ -398,9 +401,11 @@ impl Agents {
         let tree = self.tree_of(desk).await;
         if self.rt.is_paused_all() {
             // Global kill switch is ON: lift this agent's per-agent hold without
-            // starting any turn or prompting any ACP harness. Re-arm reminders into
-            // Jobs (which keeps them held while pause_all is ON) and transfer held
+            // starting any turn or prompting any ACP harness. Record this tree durably
+            // so its suspended open turns resume once on global release, re-arm reminders
+            // into Jobs (which keeps them held while pause_all is ON), and transfer held
             // work into pause_all's durable hold for delivery after global resume.
+            self.record_pause_all_resume_tree(desk);
             for &session in &tree {
                 self.rearm_reminders_for(Some(session)).await;
             }
@@ -521,6 +526,7 @@ impl Message<PauseTree> for Agents {
     /// asks this actor. The hold is in place before anything is drained.
     async fn handle(&mut self, m: PauseTree, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
+        self.remove_pause_all_resume_tree(m.desk);
         self.paused.entry(m.desk).or_default();
         let deadline = Instant::now() + Duration::from_secs(self.cfg.durability.drain_secs);
         self.pausing.entry(m.desk).or_insert_with(|| Pausing {
@@ -619,10 +625,14 @@ impl Message<TreeStopped> for Agents {
             for tx in waiting {
                 tx.send(report.clone());
             }
-        } else if !self.paused.contains_key(&m.desk) && !self.rt.is_paused_all() {
-            let tree = self.tree_of(m.desk).await;
-            let resumed = self.resume_open_turns(&tree).await;
-            tracing::info!(desk = %m.desk, turns = ?resumed, "179: the late stop is done; its turns resumed");
+        } else if !self.paused.contains_key(&m.desk) {
+            if self.rt.is_paused_all() {
+                self.record_pause_all_resume_tree(m.desk);
+            } else {
+                let tree = self.tree_of(m.desk).await;
+                let resumed = self.resume_open_turns(&tree).await;
+                tracing::info!(desk = %m.desk, turns = ?resumed, "179: the late stop is done; its turns resumed");
+            }
         }
     }
 }
@@ -724,6 +734,7 @@ impl Message<ReleaseTree> for Agents {
     type Reply = ();
 
     async fn handle(&mut self, m: ReleaseTree, _: &mut Context<Self, Self::Reply>) {
+        self.remove_pause_all_resume_tree(m.desk);
         if self.paused.remove(&m.desk).is_none() {
             return;
         }

@@ -1271,6 +1271,9 @@ pub struct Schedule {
     /// Stands in for [`mesh::is_paired`] in tests (no endpoint there).
     #[cfg(test)]
     fake_paired: Option<fn(&str) -> Option<bool>>,
+    /// Test-only hook: abort `ResumePauseAll` before delivering held webhook/debounced items.
+    #[cfg(test)]
+    pause_all_abort_before_deliver: bool,
 }
 
 impl Message<RegisterTaskCreator> for Schedule {
@@ -1360,6 +1363,8 @@ impl Schedule {
             fake_sensor: None,
             #[cfg(test)]
             fake_paired: None,
+            #[cfg(test)]
+            pause_all_abort_before_deliver: false,
         }
     }
 
@@ -3891,50 +3896,83 @@ impl Message<ResumePauseAll> for Schedule {
                 let _ = me.tell(check.await).await;
             });
         }
-        let debounced = std::mem::take(&mut self.paused_debounced);
-        let debounced_blocks = std::mem::take(&mut self.paused_debounced_blocks);
-        let events = std::mem::take(&mut self.paused_events);
-        self.persist_paused_schedule();
-        for (routine, key, r#gen) in debounced {
-            self.fire_debounced(&routine, &key, r#gen, now).await;
+        #[cfg(test)]
+        if self.pause_all_abort_before_deliver {
+            return;
         }
-        if !debounced_blocks.is_empty() {
+        // Deliver each held item BEFORE removing it and persisting to disk, matching
+        // `agent::supervisor::pause_all::deliver_pause_all_held` so a crash mid-release
+        // never drops undelivered webhook events or debounced slots.
+        while let Some((routine, key, r#gen)) = self.paused_debounced.first().cloned() {
+            if self.rt.is_paused_all() {
+                return;
+            }
+            self.fire_debounced(&routine, &key, r#gen, now).await;
+            self.paused_debounced.remove(0);
+            self.persist_paused_schedule();
+        }
+        if !self.paused_debounced_blocks.is_empty() {
             let hub = mesh::is_hub();
             let me = mesh::self_id().or_else(|| self.me.clone());
-            for (routine, block) in debounced_blocks {
-                let Some(entry) = self.entries.get(&routine) else {
-                    continue;
-                };
-                if !self.fires_here(entry, hub, me.as_deref()) {
-                    continue;
+            while let Some((routine, block)) = self.paused_debounced_blocks.first().cloned() {
+                if self.rt.is_paused_all() {
+                    return;
                 }
-                let Some(on) = entry
-                    .spec
-                    .as_ref()
-                    .ok()
-                    .and_then(file::Spec::on_event)
-                    .cloned()
-                else {
-                    continue;
-                };
-                let _ = self.fire_event_now(&routine, &on, &block, now).await;
+                if let Some(entry) = self.entries.get(&routine)
+                    && self.fires_here(entry, hub, me.as_deref())
+                    && let Some(on) = entry
+                        .spec
+                        .as_ref()
+                        .ok()
+                        .and_then(file::Spec::on_event)
+                        .cloned()
+                {
+                    let _ = self.fire_event_now(&routine, &on, &block, now).await;
+                }
+                self.paused_debounced_blocks.remove(0);
+                self.persist_paused_schedule();
             }
         }
         let mut seen = std::collections::HashSet::new();
-        for ev in events {
+        while let Some(ev) = self.paused_events.first().cloned() {
+            if self.rt.is_paused_all() {
+                return;
+            }
             let dedup = (
                 ev.event.endpoint.clone(),
                 ev.event.delivery_id.clone(),
                 ev.event.event_type.clone(),
                 ev.only.clone(),
             );
-            if !ev.event.delivery_id.is_empty() && !seen.insert(dedup) {
-                continue;
+            if ev.event.delivery_id.is_empty() || seen.insert(dedup) {
+                let _ = self.dispatch_event(ev, now, Some(ctx.actor_ref())).await;
             }
-            let _ = self.dispatch_event(ev, now, Some(ctx.actor_ref())).await;
+            self.paused_events.remove(0);
+            self.persist_paused_schedule();
+        }
+        if self.paused_events.is_empty()
+            && self.paused_debounced.is_empty()
+            && self.paused_debounced_blocks.is_empty()
+            && self.rt.data_dir.join(PAUSE_ALL_SCHEDULE_HELD_FILE).exists()
+        {
+            self.persist_paused_schedule();
         }
     }
 }
+
+fn fsync_parent(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+static PAUSE_ALL_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 const PAUSE_ALL_SCHEDULE_HELD_FILE: &str = "schedule_pause_all_held.json";
 
@@ -3976,10 +4014,14 @@ impl Schedule {
             }
         }
         if self.paused_events.is_empty() && debounced.is_empty() {
-            if let Err(e) = std::fs::remove_file(&path)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(path = %path.display(), "pause_all: remove schedule held file: {e}");
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    let _ = fsync_parent(&path);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), "pause_all: remove schedule held file: {e}");
+                }
             }
             return;
         }
@@ -3995,10 +4037,12 @@ impl Schedule {
         {
             let _ = std::fs::create_dir_all(parent);
         }
+        let seq = PAUSE_ALL_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = path.with_extension(format!(
-            "json.tmp.{}.{}",
+            "json.tmp.{}.{}.{}",
             std::process::id(),
-            runtime::pause_all::now_ms()
+            runtime::pause_all::now_ms(),
+            seq
         ));
         let write_res = (|| -> std::io::Result<()> {
             let mut f = std::fs::File::create(&tmp)?;
@@ -4006,6 +4050,7 @@ impl Schedule {
             f.sync_all()?;
             drop(f);
             std::fs::rename(&tmp, &path)?;
+            fsync_parent(&path)?;
             Ok(())
         })();
         if let Err(e) = write_res {
@@ -4442,6 +4487,9 @@ impl runtime::Plugin for SchedulePlugin {
         let mut pause_watch = rt.pause_all_watch();
         tokio::spawn(async move {
             let mut was_paused = pause_watch.borrow().paused;
+            if !was_paused && rt2.data_dir.join(PAUSE_ALL_SCHEDULE_HELD_FILE).exists() {
+                let _ = me.tell(ResumePauseAll).await;
+            }
             loop {
                 let Ok(wake) = me.ask(NextWake).await else {
                     break;
@@ -4779,6 +4827,89 @@ mod fire_tests {
         );
         actor_ref.kill();
         actor_ref.wait_for_shutdown().await;
+    }
+
+    /// Round-4 Blocking 4: crashing mid-`ResumePauseAll` (before delivery completes) must
+    /// NOT lose held webhook events — `schedule_pause_all_held.json` survives on disk and
+    /// the next release delivers the held event exactly once and removes the file.
+    #[tokio::test]
+    async fn pause_all_schedule_crash_mid_resume_preserves_and_delivers_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let routine = "---\non:\n  event: gh\n  type: push\nagent: ops\n---\nhandle push\n";
+        let held_file = dir.path().join(PAUSE_ALL_SCHEDULE_HELD_FILE);
+
+        // Boot 1: pause, hold a webhook event, unpause, and enter ResumePauseAll with the
+        // crash hook active before delivery completes.
+        {
+            let (mut s1, rec1) = actor(dir.path(), &[("gh_push", routine)]).await;
+            s1.rt
+                .pause_all_gate()
+                .set(runtime::PauseAll::active(1_000, "test-engine"))
+                .unwrap();
+
+            let ev = InboundEvent {
+                endpoint: "gh".into(),
+                event_type: "push".into(),
+                event_id: "ev_crash_1".into(),
+                delivery_id: "del-crash-1".into(),
+                received_ms: 1_796_083_200_000,
+                body: serde_json::json!({"ref": "refs/heads/main"}),
+            };
+            let matches = s1
+                .dispatch_event(
+                    DispatchEvent {
+                        event: ev,
+                        dry_run: false,
+                        only: None,
+                    },
+                    Local::now(),
+                    None,
+                )
+                .await;
+            assert!(matches.is_empty(), "event must be held while paused");
+            assert!(
+                held_file.exists(),
+                "held file must exist after holding event"
+            );
+
+            s1.pause_all_abort_before_deliver = true;
+            let rt1 = s1.rt.clone();
+            let actor1 = Schedule::spawn(s1);
+            rt1.pause_all_gate()
+                .set(runtime::PauseAll::inactive())
+                .unwrap();
+            actor1.ask(ResumePauseAll).await.unwrap();
+
+            assert_eq!(
+                rec1.calls.lock().unwrap().len(),
+                0,
+                "aborted ResumePauseAll must not have dispatched"
+            );
+            assert!(
+                held_file.exists(),
+                "ResumePauseAll must NOT delete schedule_pause_all_held.json before delivering items"
+            );
+            actor1.kill();
+            actor1.wait_for_shutdown().await;
+        }
+
+        // Boot 2 (unpaused): held event survives on disk, delivers once on release, file removed.
+        let (s2, rec2) = actor(dir.path(), &[("gh_push", routine)]).await;
+        assert!(!s2.rt.is_paused_all());
+        let actor2 = Schedule::spawn(s2);
+        actor2.ask(ResumePauseAll).await.unwrap();
+
+        assert_eq!(
+            rec2.calls.lock().unwrap().len(),
+            1,
+            "held webhook event must survive mid-resume crash and fire exactly once on next release"
+        );
+        assert!(
+            !held_file.exists(),
+            "schedule_pause_all_held.json must be removed after delivery completes"
+        );
+        actor2.kill();
+        actor2.wait_for_shutdown().await;
     }
 
     #[tokio::test]

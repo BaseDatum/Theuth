@@ -295,6 +295,9 @@ pub struct Agents {
     pause_all_held: Vec<(SessionId, Held)>,
     /// Held automatic / peer wakes loaded from `<data_dir>/pause_all_held.json` across a paused restart.
     pause_all_held_persisted: Vec<pause_all::PersistedHeld>,
+    /// Agent desk trees un-paused (`ResumeTree`) while global `pause_all` was ON; their
+    /// suspended open turns resume once on global release (persisted to `pause_all_resume_trees.json`).
+    pause_all_resume_trees: Vec<SessionId>,
     /// True when this engine booted while `pause_all` was ON, so resume must close
     /// skipped boot turns (native and ACP) without replaying them and deliver spared child results.
     pause_all_boot_pending: bool,
@@ -302,6 +305,10 @@ pub struct Agents {
     /// queued or held item to simulate a crash mid-release after the gate was saved unpaused.
     #[cfg(test)]
     pause_all_abort_before_deliver: bool,
+    /// Test-only hook: stop inside `deliver_pause_all_queued` after delivering and persisting
+    /// the first queued session to test mid-batch crash recovery.
+    #[cfg(test)]
+    pause_all_abort_after_first_queued: bool,
     /// The communication policy (50 §2.1, §8), shared read-only with the
     /// tool registry; every mutation and admission happens in this mailbox.
     pub(crate) communication: SharedPolicy,
@@ -4459,6 +4466,27 @@ impl Message<ActivityRegistered> for Agents {
             self.mark_observed_lost().await;
             return;
         }
+        // Trees recorded in `pause_all_resume_trees` (un-paused while global pause_all was ON,
+        // left over across a crash mid-release) are resumed once by `deliver_pause_all_leftovers`
+        // below; exclude them from the normal boot `resume_scan`/`respawn_acp_children` pass so
+        // an unpaused boot never resumes them a second time.
+        let (_acp_open, native) = if self.pause_all_resume_trees.is_empty() {
+            (_acp_open, native)
+        } else {
+            let mut keep_acp = Vec::with_capacity(_acp_open.len());
+            for row in _acp_open {
+                if !self.is_in_pause_all_resume_trees(row.1).await {
+                    keep_acp.push(row);
+                }
+            }
+            let mut keep_native = Vec::with_capacity(native.len());
+            for row in native {
+                if !self.is_in_pause_all_resume_trees(row.0).await {
+                    keep_native.push(row);
+                }
+            }
+            (keep_acp, keep_native)
+        };
         self.resume_scan(&native).await;
         #[cfg(not(target_os = "ios"))]
         {
@@ -4472,11 +4500,13 @@ impl Message<ActivityRegistered> for Agents {
         self.mark_observed_lost().await;
         // 109 §7.2: the spared child results, after the open turns are queued.
         self.deliver_spared_results(&open).await;
-        // Deliver any leftover queued owner inputs / held wakes persisted before a crash
-        // mid-release (gate saved unpaused before delivery finished), then remove the files.
+        // Deliver any leftover queued owner inputs / held wakes / deferred tree resumes persisted
+        // before a crash mid-release (gate saved unpaused before delivery finished), then remove
+        // the files.
         if !self.pause_all_queued.is_empty()
             || !self.pause_all_held_persisted.is_empty()
             || !self.pause_all_held.is_empty()
+            || !self.pause_all_resume_trees.is_empty()
             || self.pause_all_leftover_files_exist()
         {
             self.deliver_pause_all_leftovers().await;
@@ -8288,44 +8318,70 @@ impl Agents {
                     files,
                     from,
                     raw_text,
-                } => match self.quiet(child, text).await {
-                    Ok(()) => {
-                        self.rt
-                            .publish(AgentEvent::MessageDelivered {
-                                session: child,
+                } => {
+                    // 179 D6: if the recipient's tree is still individually paused after a global
+                    // `pause_all` release, move the item into that agent's own hold.
+                    if let Some(root) = self.paused_root(child).await {
+                        self.hold(
+                            root,
+                            child,
+                            Held::Quiet {
+                                text,
+                                files,
                                 from,
-                                text: raw_text,
-                                contact: false,
+                                raw_text,
+                            },
+                        );
+                        continue;
+                    }
+                    match self.quiet(child, text).await {
+                        Ok(()) => {
+                            self.rt
+                                .publish(AgentEvent::MessageDelivered {
+                                    session: child,
+                                    from,
+                                    text: raw_text,
+                                    contact: false,
+                                })
+                                .await;
+                        }
+                        Err(wrapped) => {
+                            let ticket = self.ledger.admit(child, InputOrigin::Automatic, None);
+                            let _ = self
+                                .route(child, None, wrapped, files, None, ticket, None, false)
+                                .await;
+                            self.rt
+                                .publish(AgentEvent::MessageDelivered {
+                                    session: child,
+                                    from,
+                                    text: raw_text,
+                                    contact: false,
+                                })
+                                .await;
+                        }
+                    }
+                }
+                Held::Peer(input) => {
+                    // 179 D6: if the recipient's tree is still individually paused after a global
+                    // `pause_all` release, move the peer exchange into that agent's own hold
+                    // (same hold `enqueue_peer` would have used).
+                    if let Some(root) = self.paused_root(child).await {
+                        self.hold(root, child, Held::Peer(input));
+                        continue;
+                    }
+                    match self.actor(child).await {
+                        Ok(actor) => self.offer_peer(actor, child, *input),
+                        Err(reason) => {
+                            self.peer_intake_failed(PeerIntakeFailed {
+                                session: child,
+                                id: input.record.receipt.id,
+                                ticket: input.ticket,
+                                reason,
                             })
                             .await;
+                        }
                     }
-                    Err(wrapped) => {
-                        let ticket = self.ledger.admit(child, InputOrigin::Automatic, None);
-                        let _ = self
-                            .route(child, None, wrapped, files, None, ticket, None, false)
-                            .await;
-                        self.rt
-                            .publish(AgentEvent::MessageDelivered {
-                                session: child,
-                                from,
-                                text: raw_text,
-                                contact: false,
-                            })
-                            .await;
-                    }
-                },
-                Held::Peer(input) => match self.actor(child).await {
-                    Ok(actor) => self.offer_peer(actor, child, *input),
-                    Err(reason) => {
-                        self.peer_intake_failed(PeerIntakeFailed {
-                            session: child,
-                            id: input.record.receipt.id,
-                            ticket: input.ticket,
-                            reason,
-                        })
-                        .await;
-                    }
-                },
+                }
             }
         }
     }
@@ -13786,6 +13842,9 @@ impl Message<ResumeChild> for Agents {
     type Reply = Result<ChildResumed, String>;
 
     async fn handle(&mut self, m: ResumeChild, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        if self.rt.is_paused_all() {
+            return Err(runtime::PAUSED_ERROR.into());
+        }
         let row = self.stored(m.session).await?;
         if row.observed.is_some() {
             return Err(OBSERVED.into());
@@ -16411,9 +16470,12 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             pause_all_queued: pause_all::load_queued(&rt.data_dir),
             pause_all_held: Vec::new(),
             pause_all_held_persisted: pause_all::load_held(&rt.data_dir),
+            pause_all_resume_trees: pause_all::load_resume_trees(&rt.data_dir),
             pause_all_boot_pending: rt.is_paused_all(),
             #[cfg(test)]
             pause_all_abort_before_deliver: false,
+            #[cfg(test)]
+            pause_all_abort_after_first_queued: false,
             communication: communication.clone(),
             network: network::NetworkState::default(),
             waits: HashMap::new(),
@@ -17759,10 +17821,13 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         pause_all_boot_pending: pause_all_applied.paused,
         #[cfg(test)]
         pause_all_abort_before_deliver: false,
+        #[cfg(test)]
+        pause_all_abort_after_first_queued: false,
         pause_all_applied,
         pause_all_queued: pause_all::load_queued(&dir),
         pause_all_held: Vec::new(),
         pause_all_held_persisted: pause_all::load_held(&dir),
+        pause_all_resume_trees: pause_all::load_resume_trees(&dir),
         communication: SharedPolicy::new(Policy::new(communication, "config")),
         network: network::NetworkState::default(),
         waits: HashMap::new(),

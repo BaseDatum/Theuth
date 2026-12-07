@@ -2572,6 +2572,17 @@ fn pause_all_paused_boot_closes_acp_open_turn_without_reprompting() {
                 .await
                 .unwrap()
                 .session;
+            store1
+                .set_acp_session(acp_sid, "fake-sid-b8")
+                .await
+                .unwrap();
+            store1
+                .append(
+                    acp_sid,
+                    &genai::chat::ChatMessage::user("interrupted acp prompt"),
+                )
+                .await
+                .unwrap();
 
             let acp_turn = TurnId::new();
             store1
@@ -2589,6 +2600,7 @@ fn pause_all_paused_boot_closes_acp_open_turn_without_reprompting() {
             assert!(st.paused);
             agents1.kill();
             agents1.wait_for_shutdown().await;
+            store1.close().await;
             (acp_sid, acp_turn)
         };
 
@@ -2624,6 +2636,1149 @@ fn pause_all_paused_boot_closes_acp_open_turn_without_reprompting() {
             plan_after.last,
             crate::durability::LastStep::Finished,
             "ACP turn journal must be closed as Finished"
+        );
+        // Non-blocking 9: ACP journal closed as `"cancelled"` + `last_stop` updated so a
+        // subsequent `ResumeChild` sees cancelled and returns `Idle` without re-prompting.
+        let resumed = agents2
+            .ask(super::ResumeChild { session: acp_sid })
+            .await
+            .unwrap();
+        assert_eq!(
+            resumed,
+            super::ChildResumed::Idle,
+            "after paused-boot ACP cleanup, ResumeChild must reconnect Idle without re-prompting"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            count_acp_prompts(&acp_log),
+            0,
+            "ResumeChild after paused-boot ACP cleanup must send 0 prompts"
+        );
+    });
+}
+
+/// Round-4 Blocking 1: `ResumeChild` must be refused with `PAUSED_ERROR` while `pause_all`
+/// is ON (including after a paused boot with an ACP child mid-prompt), sending 0 prompts
+/// to the stub harness.
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn pause_all_resume_child_refused_while_paused_with_zero_prompts() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("pause-r4-resume-child");
+        let dir = scratch.path().to_path_buf();
+        let acp_log = super::tests::install_py_fake_harness(&dir);
+
+        // Boot 1: create an ACP child with a stored harness session id and a dangling user
+        // prompt (`midprompt == true`), engage pause_all, and stop.
+        let acp_sid = {
+            let rt1 = Runtime::new(figment::Figment::new(), dir.clone());
+            let a1 = bare_agents(rt1.clone(), Some("eng-1"), true).await;
+            let store1 = a1.store.clone();
+            let agents1 = Agents::spawn(a1);
+            rt1.subscribe::<Agents, AgentEvent>(&agents1).await;
+
+            let acp_sid = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions {
+                        harness: Some("pyfake".into()),
+                        ..Default::default()
+                    },
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            store1.set_acp_session(acp_sid, "fake-sid-1").await.unwrap();
+            store1
+                .append(acp_sid, &genai::chat::ChatMessage::user("interrupted work"))
+                .await
+                .unwrap();
+            assert!(
+                store1.midprompt(acp_sid).await.unwrap(),
+                "test setup: ACP child must read midprompt == true"
+            );
+
+            let st = agents1.ask(PauseAllSet { paused: true }).await.unwrap();
+            assert!(st.paused);
+            agents1.kill();
+            agents1.wait_for_shutdown().await;
+            acp_sid
+        };
+
+        // Boot 2 (paused): `ResumeChild` must return PAUSED_ERROR and send 0 prompts.
+        let rt2 = Runtime::new(figment::Figment::new(), dir.clone());
+        assert!(rt2.is_paused_all(), "Boot 2 must start paused");
+        tools::registry::start(&rt2).await.unwrap();
+        let a2 = bare_agents(rt2.clone(), Some("eng-1"), true).await;
+        let agents2 = Agents::spawn(a2);
+        rt2.subscribe::<Agents, AgentEvent>(&agents2).await;
+        agents2.tell(super::ActivityRegistered).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        let res = agents2.ask(super::ResumeChild { session: acp_sid }).await;
+        match res {
+            Ok(_) => panic!("ResumeChild must fail with PAUSED_ERROR while pause_all is ON"),
+            Err(err) => {
+                let msg = err.to_string();
+                assert!(
+                    msg.contains(runtime::PAUSED_ERROR),
+                    "expected PAUSED_ERROR from ResumeChild while paused, got: {msg}"
+                );
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            count_acp_prompts(&acp_log),
+            0,
+            "ResumeChild while pause_all is ON must send 0 prompts to the stub harness"
+        );
+    });
+}
+
+/// Round-4 Blocking 2: a peer message held during global `pause_all` for an individually
+/// paused agent must NOT start a turn on global resume (179 D6); it moves into that
+/// agent's per-agent hold and runs exactly once when `ResumeTree` lifts the per-agent pause.
+#[test]
+fn pause_all_held_peer_respects_per_agent_pause_on_global_resume() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let mut rx = tap(&rt).await;
+        let agents = Agents::spawn(a);
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        let desk_x = agents
+            .ask(crate::CreateSession {
+                options: crate::CreateSessionOptions::default(),
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+        let sender = agents
+            .ask(crate::CreateSession {
+                options: crate::CreateSessionOptions::default(),
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+
+        // 1. Individually pause X, then engage global pause_all.
+        let _ = agents.ask(super::PauseTree { desk: desk_x }).await.unwrap();
+        let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
+        assert!(st.paused);
+
+        // 2. Deliver a peer message to X while BOTH per-agent pause and global pause_all are ON.
+        agents
+            .ask(super::Deliver {
+                from: sender,
+                to: format!("session:{desk_x}"),
+                text: "peer message for paused agent X".into(),
+                await_reply: false,
+                reply_to: None,
+                request_id: None,
+                admitted: tokio_util::sync::CancellationToken::new(),
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(server.received_requests().await.unwrap().len(), 0);
+
+        while tokio::time::timeout(Duration::from_millis(20), rx.recv())
+            .await
+            .is_ok()
+        {}
+
+        // 3. Global resume: X is STILL individually paused -> 0 turns on X!
+        let off = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+        assert_eq!(off, PauseAll::inactive());
+        tokio::time::sleep(Duration::from_millis(350)).await;
+
+        let mut started_while_x_paused = 0usize;
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(20), rx.recv()).await {
+            if matches!(ev, AgentEvent::TurnStarted { session, .. } if session == desk_x) {
+                started_while_x_paused += 1;
+            }
+        }
+        assert_eq!(
+            started_while_x_paused, 0,
+            "global resume must NOT start a turn on individually paused agent X"
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            0,
+            "global resume must send 0 provider requests for still-paused agent X"
+        );
+
+        // 4. Now lift X's per-agent pause (`ResumeTree`): peer message runs exactly once.
+        let _ = agents
+            .ask(super::ResumeTree { desk: desk_x })
+            .await
+            .unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut x_finished = 0usize;
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == desk_x => {
+                    x_finished += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if x_finished >= 1 => break,
+                Err(_) => {}
+            }
+        }
+        assert_eq!(
+            x_finished, 1,
+            "ResumeTree X must deliver the held peer message exactly once"
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            1,
+            "expected exactly 1 provider request on X after ResumeTree"
+        );
+    });
+}
+
+/// Round-4 Blocking 3: when a desk has a running turn suspended by `PauseTree`, global
+/// `pause_all` engages, and `ResumeTree` happens during global `pause_all`, the suspended
+/// open turn must NOT run during the pause and must resume EXACTLY ONCE on global resume.
+#[test]
+fn pause_all_resume_tree_with_open_turn_resumes_once_on_global_release() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        // First request hangs so PauseTree suspends the turn mid-flight; second succeeds quickly.
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_secs(30))
+                    .set_body_raw(SSE_OK, "text/event-stream"),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        {
+            let cfg = std::sync::Arc::make_mut(&mut a.cfg);
+            cfg.durability.drain_secs = 1;
+            cfg.auto_title = false;
+            cfg.suggestions = false;
+            cfg.knowledge_peek = false;
+        }
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let store = a.store.clone();
+        let mut rx = tap(&rt).await;
+        let (agents, desk) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        // 1. Start a running turn on `desk`.
+        agents
+            .ask(SendInput {
+                session: Some(desk),
+                text: "open turn before PauseTree".into(),
+                files: Vec::new(),
+                delivery: Delivery::default(),
+                id: None,
+                channel: None,
+            })
+            .await
+            .unwrap();
+        wait_for_requests(&server, 1, Duration::from_secs(5)).await;
+
+        // 2. PauseTree suspends the running turn and leaves it open in SQLite.
+        let report = agents.ask(super::PauseTree { desk }).await.unwrap();
+        assert_eq!(
+            report.suspended.len(),
+            1,
+            "PauseTree must suspend the running turn"
+        );
+        assert!(
+            store.open_turn(desk).await.unwrap().is_some(),
+            "suspended turn must remain open in SQLite"
+        );
+
+        // 3. Engage global pause_all, then ResumeTree during global pause_all.
+        let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
+        assert!(st.paused);
+
+        while tokio::time::timeout(Duration::from_millis(20), rx.recv())
+            .await
+            .is_ok()
+        {}
+
+        let _ = agents.ask(super::ResumeTree { desk }).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(350)).await;
+
+        let mut paused_activity = Vec::new();
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(20), rx.recv()).await {
+            if matches!(
+                ev,
+                AgentEvent::TurnStarted { session, .. }
+                    | AgentEvent::TurnResumed { session, .. }
+                    if session == desk
+            ) {
+                paused_activity.push(format!("{ev:?}"));
+            }
+        }
+        assert!(
+            paused_activity.is_empty(),
+            "ResumeTree during global pause_all must NOT resume open turn while paused: {paused_activity:?}"
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            1,
+            "must send 0 new provider requests while global pause_all is ON"
+        );
+
+        // 4. Global resume: the suspended open turn must resume and finish EXACTLY ONCE.
+        let off = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+        assert_eq!(off, PauseAll::inactive());
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut finished = 0usize;
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnFinished {
+                    session,
+                    stop_reason,
+                    ..
+                })) if session == desk && stop_reason != "cancelled" => {
+                    finished += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if finished >= 1 => break,
+                Err(_) => {}
+            }
+        }
+        assert_eq!(
+            finished, 1,
+            "suspended open turn from ResumeTree during pause_all must resume exactly once on global release"
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            2,
+            "expected 1 initial suspended request + 1 resumed request"
+        );
+        assert!(
+            store.open_turn(desk).await.unwrap().is_none(),
+            "resumed turn must be closed after finishing"
+        );
+    });
+}
+
+/// Round-4 Blocking 3 (unpaused boot dedup): if the engine crashes mid-release with
+/// `pause_all_resume_trees.json` on disk (gate already saved unpaused), the unpaused boot
+/// must resume the recorded desk's suspended open turn ONCE (not twice via `resume_scan` +
+/// `deliver_pause_all_leftovers`) and remove the leftover file.
+#[test]
+fn pause_all_resume_tree_unpaused_boot_resumes_open_turn_once() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_secs(30))
+                    .set_body_raw(SSE_OK, "text/event-stream"),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let scratch = crate::test_dir("pause-r4-resume-tree-unpaused-boot");
+        let dir = scratch.path().to_path_buf();
+
+        let desk = {
+            let rt1 = Runtime::new(figment::Figment::new(), dir.clone());
+            let mut a1 = bare_agents(rt1.clone(), Some("eng-1"), true).await;
+            {
+                let cfg = std::sync::Arc::make_mut(&mut a1.cfg);
+                cfg.durability.drain_secs = 1;
+                cfg.auto_title = false;
+                cfg.suggestions = false;
+                cfg.knowledge_peek = false;
+            }
+            attach_mock_gateway(&mut a1, &server);
+            let agents1 = Agents::spawn(a1);
+            rt1.subscribe::<Agents, AgentEvent>(&agents1).await;
+
+            let desk = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+
+            agents1
+                .ask(SendInput {
+                    session: Some(desk),
+                    text: "suspended turn across unpaused boot".into(),
+                    files: Vec::new(),
+                    delivery: Delivery::default(),
+                    id: None,
+                    channel: None,
+                })
+                .await
+                .unwrap();
+            wait_for_requests(&server, 1, Duration::from_secs(5)).await;
+
+            let report = agents1.ask(super::PauseTree { desk }).await.unwrap();
+            assert_eq!(report.suspended.len(), 1);
+            let st = agents1.ask(PauseAllSet { paused: true }).await.unwrap();
+            assert!(st.paused);
+            let _ = agents1.ask(super::ResumeTree { desk }).await.unwrap();
+            assert!(
+                dir.join("pause_all_resume_trees.json").exists(),
+                "ResumeTree during global pause_all must persist pause_all_resume_trees.json"
+            );
+
+            // Simulate crash right after saving gate unpaused and before leftovers run.
+            agents1
+                .ask(With(|a: &mut Agents| {
+                    a.pause_all_abort_before_deliver = true;
+                }))
+                .await
+                .unwrap();
+            let _ = agents1.ask(PauseAllSet { paused: false }).await.unwrap();
+            assert!(dir.join("pause_all_resume_trees.json").exists());
+            agents1.kill();
+            agents1.wait_for_shutdown().await;
+            desk
+        };
+
+        // Boot 2 (unpaused): must resume the open turn ONCE (total requests == 2) and delete file.
+        let rt2 = Runtime::new(figment::Figment::new(), dir.clone());
+        assert!(!rt2.is_paused_all());
+        tools::registry::start(&rt2).await.unwrap();
+        let mut a2 = bare_agents(rt2.clone(), Some("eng-1"), true).await;
+        {
+            let cfg = std::sync::Arc::make_mut(&mut a2.cfg);
+            cfg.auto_title = false;
+            cfg.suggestions = false;
+            cfg.knowledge_peek = false;
+        }
+        attach_mock_gateway(&mut a2, &server);
+        let mut rx = tap(&rt2).await;
+        let agents2 = Agents::spawn(a2);
+        rt2.subscribe::<Agents, AgentEvent>(&agents2).await;
+        agents2.tell(super::ActivityRegistered).await.unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut finished = 0usize;
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnFinished {
+                    session,
+                    stop_reason,
+                    ..
+                })) if session == desk && stop_reason != "cancelled" => {
+                    finished += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if finished >= 1 => break,
+                Err(_) => {}
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(
+            finished, 1,
+            "unpaused boot with leftover pause_all_resume_trees.json must resume open turn ONCE"
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            2,
+            "expected 1 initial suspended request + 1 resumed request (no double resume)"
+        );
+        assert!(
+            !dir.join("pause_all_resume_trees.json").exists(),
+            "pause_all_resume_trees.json must be removed after delivery"
+        );
+    });
+}
+
+/// Round-4 Non-blocking 5: crashing after delivering and persisting the first queued session
+/// preserves the second queued session on disk; Boot 2 delivers ONLY the remaining session
+/// and removes `pause_all_queued.json`.
+#[test]
+fn pause_all_crash_after_first_queued_delivery_delivers_remaining_once() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let scratch = crate::test_dir("pause-r4-crash-after-one");
+        let dir = scratch.path().to_path_buf();
+
+        let (s1, s2, boot1_done) = {
+            let rt1 = Runtime::new(figment::Figment::new(), dir.clone());
+            let mut a1 = bare_agents(rt1.clone(), Some("eng-1"), true).await;
+            attach_mock_gateway(&mut a1, &server);
+            let mut rx1 = tap(&rt1).await;
+            let agents1 = Agents::spawn(a1);
+            rt1.subscribe::<Agents, AgentEvent>(&agents1).await;
+
+            let s1 = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            let s2 = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+
+            let _ = agents1.ask(PauseAllSet { paused: true }).await.unwrap();
+            for (sid, msg) in [(s1, "queued one"), (s2, "queued two")] {
+                agents1
+                    .ask(SendInput {
+                        session: Some(sid),
+                        text: msg.into(),
+                        files: Vec::new(),
+                        delivery: Delivery::default(),
+                        id: None,
+                        channel: None,
+                    })
+                    .await
+                    .unwrap();
+            }
+
+            // Abort right after delivering + persisting the FIRST session.
+            agents1
+                .ask(With(|a: &mut Agents| {
+                    a.pause_all_abort_after_first_queued = true;
+                }))
+                .await
+                .unwrap();
+            let _ = agents1.ask(PauseAllSet { paused: false }).await.unwrap();
+
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let mut first_done = None;
+            while tokio::time::Instant::now() < deadline {
+                if let Ok(Some(AgentEvent::TurnFinished { session, .. })) =
+                    tokio::time::timeout(Duration::from_millis(150), rx1.recv()).await
+                    && (session == s1 || session == s2)
+                {
+                    first_done = Some(session);
+                    break;
+                }
+            }
+            let first_done = first_done.expect("first session must finish before crash");
+            assert!(
+                dir.join("pause_all_queued.json").exists(),
+                "second session must still be persisted in pause_all_queued.json"
+            );
+            agents1.kill();
+            agents1.wait_for_shutdown().await;
+            (s1, s2, first_done)
+        };
+
+        let remaining = if boot1_done == s1 { s2 } else { s1 };
+        let rt2 = Runtime::new(figment::Figment::new(), dir.clone());
+        assert!(!rt2.is_paused_all());
+        tools::registry::start(&rt2).await.unwrap();
+        let mut a2 = bare_agents(rt2.clone(), Some("eng-1"), true).await;
+        {
+            let cfg = std::sync::Arc::make_mut(&mut a2.cfg);
+            cfg.auto_title = false;
+            cfg.suggestions = false;
+            cfg.knowledge_peek = false;
+        }
+        attach_mock_gateway(&mut a2, &server);
+        let mut rx2 = tap(&rt2).await;
+        let agents2 = Agents::spawn(a2);
+        rt2.subscribe::<Agents, AgentEvent>(&agents2).await;
+        agents2.tell(super::ActivityRegistered).await.unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut boot2_finished = Vec::new();
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx2.recv()).await {
+                Ok(Some(AgentEvent::TurnFinished { session, .. }))
+                    if session == s1 || session == s2 =>
+                {
+                    boot2_finished.push(session);
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if !boot2_finished.is_empty() => break,
+                Err(_) => {}
+            }
+        }
+        assert_eq!(
+            boot2_finished,
+            vec![remaining],
+            "Boot 2 must deliver ONLY the remaining un-persisted session"
+        );
+        assert!(
+            !dir.join("pause_all_queued.json").exists(),
+            "pause_all_queued.json must be removed once all sessions are delivered"
+        );
+    });
+}
+
+/// Round-4 Non-blocking 6: coalesced duplicate automatic wakes held while `pause_all` is ON
+/// must release their dropped ledger ticket (and network scope work) on global release.
+#[test]
+fn pause_all_coalesced_duplicate_releases_ledger_ticket_and_scope() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let mut rx = tap(&rt).await;
+        let (agents, root) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
+        assert!(st.paused);
+
+        // Enqueue two identical automatic wakes for the same session so the 2nd is coalesced.
+        for _ in 0..2 {
+            agents
+                .tell(super::Notice::TerminalResult {
+                    session: root,
+                    event: tools::JobEvent::Finished {
+                        session: root,
+                        id: tools::JobId("j-dup".into()),
+                        command: "echo dup".into(),
+                        exit: tools::JobExit::Exited(0),
+                        secs: 1,
+                        output: "same output".into(),
+                        inline: false,
+                        pty: false,
+                        kind: tools::JobKind::Shell,
+                        files: Vec::new(),
+                        structured: None,
+                    },
+                })
+                .await
+                .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        let pending_before = agents
+            .ask(With(move |a: &mut Agents| a.ledger.pending_for_test(root)))
+            .await
+            .unwrap();
+        assert_eq!(
+            pending_before.len(),
+            2,
+            "both held wakes must hold ledger tickets while paused"
+        );
+        let mut ticket_ids: Vec<u64> = pending_before.into_iter().map(|(id, _)| id).collect();
+        ticket_ids.sort_unstable();
+        let dup_ticket_id = ticket_ids[1];
+
+        let _ = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut finished = 0usize;
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == root => {
+                    finished += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if finished >= 1 => break,
+                Err(_) => {}
+            }
+        }
+        assert_eq!(
+            finished, 1,
+            "duplicate automatic wakes must coalesce to 1 turn"
+        );
+        let pending_after = agents
+            .ask(With(move |a: &mut Agents| a.ledger.pending_for_test(root)))
+            .await
+            .unwrap();
+        assert!(
+            !pending_after.iter().any(|(id, _)| *id == dup_ticket_id),
+            "coalesced duplicate wake must release its ledger ticket {dup_ticket_id}; still pending: {pending_after:?}"
+        );
+    });
+}
+
+/// Round-4 Non-blocking 8a: `SpawnChild` during `pause_all` exercises the `start_child_turn`
+/// gate (`supervisor.rs:8080`) — holds the brief with no cap timer armed (`timer.is_none()`),
+/// sends 0 provider requests while paused, and runs once on global resume.
+#[test]
+fn pause_all_gate_start_child_turn_8080() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let mut rx = tap(&rt).await;
+        let (agents, root) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
+        assert!(st.paused);
+
+        let (_, child, _) = agents
+            .ask(SpawnChild {
+                parent: root,
+                name: Some("paused-spawn".into()),
+                task: "brief during global pause".into(),
+                agent: None,
+                cwd: None,
+                model: None,
+                effort: None,
+                cap: None,
+                skills: Vec::new(),
+                call_id: String::new(),
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            0,
+            "SpawnChild while pause_all is ON must send 0 provider requests"
+        );
+        let timer_armed = agents
+            .ask(With(move |a: &mut Agents| {
+                a.child_turns
+                    .get(&child)
+                    .is_some_and(|ct| ct.timer.is_some())
+            }))
+            .await
+            .unwrap();
+        assert!(
+            !timer_armed,
+            "start_child_turn gate must NOT arm the child runtime timer while pause_all is ON"
+        );
+
+        let _ = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut child_done = 0usize;
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == child => {
+                    child_done += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if child_done >= 1 => break,
+                Err(_) => {}
+            }
+        }
+        assert_eq!(
+            child_done, 1,
+            "held SpawnChild brief must run once after global resume"
+        );
+    });
+}
+
+/// Round-4 Non-blocking 8b: `AdvisorInput` during `pause_all` exercises the `route()` gate
+/// (`supervisor.rs:2220`) — holds the update with 0 turns while paused and delivers once
+/// on global resume.
+#[test]
+fn pause_all_gate_route_advisor_input_2220() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let mut rx = tap(&rt).await;
+        let agents = Agents::spawn(a);
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        let advisor = agents
+            .ask(crate::CreateSession {
+                options: crate::CreateSessionOptions::default(),
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+
+        let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
+        assert!(st.paused);
+        while tokio::time::timeout(Duration::from_millis(20), rx.recv())
+            .await
+            .is_ok()
+        {}
+
+        agents
+            .tell(crate::advisor::AdvisorInput {
+                advisor,
+                text: "advisor update while paused".into(),
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        let mut paused_turns = Vec::new();
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(20), rx.recv()).await {
+            if matches!(
+                ev,
+                AgentEvent::TurnStarted { session, .. }
+                    | AgentEvent::TurnFinished { session, .. }
+                    if session == advisor
+            ) {
+                paused_turns.push(format!("{ev:?}"));
+            }
+        }
+        assert!(
+            paused_turns.is_empty(),
+            "route() gate must hold AdvisorInput without starting any turn while pause_all is ON; saw: {paused_turns:?}"
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            0,
+            "route() gate must hold AdvisorInput with 0 provider requests while pause_all is ON"
+        );
+
+        let _ = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut finished = 0usize;
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnFinished {
+                    session,
+                    stop_reason,
+                    ..
+                })) if session == advisor && stop_reason != "cancelled" => {
+                    finished += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if finished >= 1 => break,
+                Err(_) => {}
+            }
+        }
+        assert_eq!(
+            finished, 1,
+            "held AdvisorInput must run once after global resume"
+        );
+        assert!(
+            !server.received_requests().await.unwrap().is_empty(),
+            "held AdvisorInput must reach the provider after global resume"
+        );
+    });
+}
+
+/// Round-4 Non-blocking 8c: `replay()` during `pause_all` exercises the `replay()` gate
+/// (`supervisor.rs:8268`) — re-holds items into `pause_all_held` without delivering them.
+#[test]
+fn pause_all_gate_replay_8268() {
+    crate::with_test_registry(async {
+        let (_scratch, mut a) = agents_with(true).await;
+        let rt = a.rt.clone();
+        let mut rx = tap(&rt).await;
+        let sid = SessionId::new();
+        a.store
+            .create_session(sid, &a.default_model, None, None, None)
+            .await
+            .unwrap();
+
+        a.apply_pause_all(PauseAll::active(1_000, "test-engine"), false)
+            .await
+            .unwrap();
+        while tokio::time::timeout(Duration::from_millis(20), rx.recv())
+            .await
+            .is_ok()
+        {}
+
+        a.replay(
+            sid,
+            vec![super::Held::Quiet {
+                text: "<job_result>quiet during replay</job_result>".into(),
+                files: Vec::new(),
+                from: "job replay-1".into(),
+                raw_text: "quiet during replay".into(),
+            }],
+        )
+        .await;
+
+        assert_eq!(
+            a.pause_all_held.len(),
+            1,
+            "replay() gate must re-hold items into pause_all_held while pause_all is ON"
+        );
+        let mut delivered = false;
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await {
+            if matches!(ev, AgentEvent::MessageDelivered { session, .. } if session == sid) {
+                delivered = true;
+            }
+        }
+        assert!(
+            !delivered,
+            "replay() gate must NOT deliver Quiet items while pause_all is ON"
+        );
+    });
+}
+
+/// Round-4 Non-blocking 8d: late `TreeStopped` (after `self.paused` was lifted) while
+/// `pause_all` is ON exercises `pause.rs:622` — records the tree for global release instead
+/// of attempting to resume immediately during the pause.
+#[test]
+fn pause_all_gate_tree_stopped_622() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let store = a.store.clone();
+        let mut rx = tap(&rt).await;
+        let agents = Agents::spawn(a);
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        let desk = agents
+            .ask(crate::CreateSession {
+                options: crate::CreateSessionOptions::default(),
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+        // Seed a suspended open turn on `desk` (as left by a draining PauseTree).
+        let turn = TurnId::new();
+        let _ = store
+            .append(desk, &genai::chat::ChatMessage::user("late stop turn"))
+            .await
+            .unwrap();
+        store
+            .step(
+                desk,
+                turn,
+                StepKind::InputAccepted,
+                None,
+                &serde_json::json!({ "source": "user", "text": "late stop turn" }),
+            )
+            .await
+            .unwrap();
+        store
+            .step(
+                desk,
+                turn,
+                StepKind::Suspended,
+                None,
+                &serde_json::json!({ "reason": super::pause::PAUSED, "ran_ms": 100 }),
+            )
+            .await
+            .unwrap();
+
+        let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
+        assert!(st.paused);
+
+        // Simulate overdue un-pause (`self.paused` no longer contains `desk`, `self.pausing`
+        // still awaits the late `TreeStopped` with empty `waiting`).
+        agents
+            .ask(With(move |a: &mut Agents| {
+                a.pausing.insert(
+                    desk,
+                    super::pause::Pausing {
+                        deadline: std::time::Instant::now(),
+                        waiting: Vec::new(),
+                    },
+                );
+            }))
+            .await
+            .unwrap();
+        agents
+            .ask(super::pause::TreeStopped {
+                desk,
+                stopped: Vec::new(),
+            })
+            .await
+            .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            0,
+            "late TreeStopped during pause_all must NOT start a turn while paused"
+        );
+        let recorded = agents
+            .ask(With(move |a: &mut Agents| {
+                a.pause_all_resume_trees.contains(&desk)
+            }))
+            .await
+            .unwrap();
+        assert!(
+            recorded,
+            "pause.rs:622 gate must record late-stopped unpaused tree for global release"
+        );
+
+        let _ = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut finished = 0usize;
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnFinished {
+                    session,
+                    stop_reason,
+                    ..
+                })) if session == desk && stop_reason != "cancelled" => {
+                    finished += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if finished >= 1 => break,
+                Err(_) => {}
+            }
+        }
+        assert_eq!(
+            finished, 1,
+            "late-stopped tree recorded by pause.rs:622 must resume once on global release"
+        );
+    });
+}
+
+/// Round-4 Non-blocking 8e: `deliver_spared` for a remote-owned parent while `pause_all` is ON
+/// exercises `waits.rs:312` — refuses remote forwarding, clears `enqueued`, and leaves the
+/// exchange row `Accepted` (instead of failing it via an attempted `forward_peer`).
+#[test]
+fn pause_all_gate_deliver_spared_remote_312() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("pause-r4-gate-waits-312");
+        let dir = scratch.path().to_path_buf();
+        let db = dir.join("sessions.sqlite");
+        let parent = SessionId::new();
+        let child = SessionId::new();
+
+        // Seed `parent` (owned by `remote-engine`), `child`, and an accepted exchange under
+        // `remote-engine`, then reopen on `local-engine` so `remote_owner(parent)` is `Some`.
+        let (from, receipt) = {
+            let remote_store = Store::open(&db, Some(mesh::EngineId("remote-engine".into())))
+                .await
+                .unwrap();
+            remote_store
+                .create_session(parent, "mockgw/fake-model", None, None, None)
+                .await
+                .unwrap();
+            remote_store
+                .create_session(child, "mockgw/fake-model", Some(parent), None, None)
+                .await
+                .unwrap();
+            let from = format!("session:{child}");
+            let to = format!("session:{parent}");
+            let receipt = remote_store
+                .accept_exchange(&crate::store::communication::AcceptExchange {
+                    sender: &from,
+                    recipient: &to,
+                    sender_session: Some(child),
+                    recipient_session: Some(parent),
+                    request_id: None,
+                    reply_to: None,
+                    request_scope: None,
+                    generation: 1,
+                    body: "spared result for remote parent",
+                })
+                .await
+                .unwrap();
+            remote_store.close().await;
+            (from, receipt)
+        };
+
+        let rt = Runtime::new(figment::Figment::new(), dir);
+        let mut a = bare_agents(rt, Some("local-engine"), true).await;
+        assert_eq!(
+            a.remote_owner(parent).await.as_deref(),
+            Some("remote-engine"),
+            "test setup: parent must be owned by remote-engine"
+        );
+        let record = crate::PeerRecord {
+            receipt: receipt.clone(),
+            from,
+            session: parent,
+            text: "spared result for remote parent".into(),
+            created_at: chrono::Utc::now(),
+            request_scope: None,
+            contact_mode: None,
+            files: Vec::new(),
+        };
+
+        a.apply_pause_all(PauseAll::active(1_000, "test-engine"), false)
+            .await
+            .unwrap();
+        a.deliver_spared(record).await;
+
+        assert!(
+            !a.enqueued.contains(&receipt.id),
+            "waits.rs:312 gate must remove exchange id from enqueued on paused refusal"
+        );
+        let stored = a
+            .store
+            .exchange_receipt(receipt.id)
+            .await
+            .unwrap()
+            .expect("exchange receipt must still exist");
+        assert_eq!(
+            stored.state,
+            crate::PeerMessageState::Accepted,
+            "waits.rs:312 gate must refuse remote forward and leave exchange Accepted while pause_all is ON"
         );
     });
 }
