@@ -11,15 +11,18 @@ use std::time::Instant;
 use decision::candle::Loaded;
 use decision::{Candidate, DecisionConfig, Question};
 use models::accelerator::Accelerator;
+use voice::VoiceConfig;
+use voice::bench::{BenchStore, LocalMeasurer, SPEECH, VoiceBenchVerdict, render, run_with};
 
 /// Exit code for "a model or the runtime is missing".
 pub const MISSING: i32 = 2;
 
-/// The utterance the third STT run must bring back (about 5 s spoken).
-const SPEECH: &str =
-    "The quick brown fox jumps over the lazy dog while the meeting notes are being transcribed.";
-
-pub fn run(data_dir: &Path, decision_cfg: &DecisionConfig, accelerator: Accelerator) -> i32 {
+pub fn run(
+    data_dir: &Path,
+    decision_cfg: &DecisionConfig,
+    voice_cfg: &VoiceConfig,
+    accelerator: Accelerator,
+) -> i32 {
     models::accelerator::set(accelerator);
     println!(
         "platform: {}  accelerator: {}",
@@ -27,6 +30,7 @@ pub fn run(data_dir: &Path, decision_cfg: &DecisionConfig, accelerator: Accelera
         accelerator.name()
     );
     let mut missing = false;
+    let mut synthesized_clip: Option<Vec<f32>> = None;
 
     // ONNX Runtime and the STT encoder.
     match models::onnx::ort_lib(data_dir) {
@@ -113,6 +117,7 @@ pub fn run(data_dir: &Path, decision_cfg: &DecisionConfig, accelerator: Accelera
                                     ),
                                     Err(e) => println!("stt third run: failed: {e:#}"),
                                 }
+                                synthesized_clip = Some(pcm);
                             }
                         }
                     }
@@ -170,6 +175,24 @@ pub fn run(data_dir: &Path, decision_cfg: &DecisionConfig, accelerator: Accelera
             }
         }
     }
+
+    // Shared speech benchmark (TTS, streaming STT, whole-utterance STT), persisted for RPC.
+    let mut measurer = LocalMeasurer::new(data_dir.to_owned(), voice_cfg.clone(), accelerator);
+    if let Some(clip) = synthesized_clip {
+        measurer = measurer.with_clip_16k(clip);
+    }
+    let bench_run = run_with(&measurer, None);
+    if let Err(e) = BenchStore::new(data_dir).save(&bench_run) {
+        tracing::warn!("voice bench: failed to store last run: {e:#}");
+    }
+    if bench_run
+        .components
+        .iter()
+        .any(|c| c.verdict == VoiceBenchVerdict::Missing)
+    {
+        missing = true;
+    }
+    println!("{}", render(&bench_run));
 
     if missing { MISSING } else { 0 }
 }
