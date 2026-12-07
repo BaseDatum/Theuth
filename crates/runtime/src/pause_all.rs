@@ -184,6 +184,12 @@ fn write_file_atomic(path: &Path, state: &PauseAll) -> std::io::Result<()> {
     f.sync_all()?;
     drop(f);
     std::fs::rename(&tmp, path)?;
+    #[cfg(unix)]
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
     Ok(())
 }
 

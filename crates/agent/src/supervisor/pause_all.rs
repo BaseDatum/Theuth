@@ -46,6 +46,13 @@ pub(super) enum PersistedHeld {
         scope: Option<uuid::Uuid>,
         defer: bool,
     },
+    Quiet {
+        session: SessionId,
+        text: String,
+        files: Vec<PathBuf>,
+        from: String,
+        raw_text: String,
+    },
     Peer {
         session: SessionId,
         record: Box<PeerRecord>,
@@ -74,6 +81,18 @@ impl PersistedHeld {
                 channel: channel.clone(),
                 scope: *scope,
                 defer: *defer,
+            },
+            Held::Quiet {
+                text,
+                files,
+                from,
+                raw_text,
+            } => Self::Quiet {
+                session,
+                text: text.clone(),
+                files: files.clone(),
+                from: from.clone(),
+                raw_text: raw_text.clone(),
             },
             Held::Peer(p) => Self::Peer {
                 session,
@@ -132,6 +151,18 @@ pub(super) fn load_queued(data_dir: &Path) -> HashMap<SessionId, Vec<PauseAllOwn
     }
 }
 
+fn fsync_parent(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 pub(super) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -146,6 +177,7 @@ pub(super) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> std::io
     f.sync_all()?;
     drop(f);
     std::fs::rename(&tmp, path)?;
+    fsync_parent(path)?;
     Ok(())
 }
 
@@ -354,91 +386,117 @@ impl Agents {
         }
 
         // 1b. If this engine booted while paused, close the open turns skipped at boot
-        // without replaying them, respawn ACP children, and deliver spared child results once.
+        // (native and ACP) without replaying/re-prompting them, and deliver spared child results once.
         if std::mem::take(&mut self.pause_all_boot_pending) {
             self.pause_all_cleanup_paused_boot().await;
         }
 
-        // 2. Start exactly ONE turn per chat with queued owner input.
-        let queued = std::mem::take(&mut self.pause_all_queued);
-        self.persist_pause_all_queued();
-        for (sid, entries) in queued {
-            if entries.is_empty() {
-                continue;
-            }
-            let combined_text = entries
-                .iter()
-                .map(|e| e.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            let last_id = entries.iter().rev().find_map(|e| e.id);
-            let last_channel = entries.iter().rev().find_map(|e| e.channel.clone());
-            let all_persisted = entries.iter().all(|e| e.already_persisted);
-            let files: Vec<PathBuf> = entries.into_iter().flat_map(|e| e.files).collect();
+        // 2 & 3. Deliver queued owner inputs and held automatic/peer wakes first,
+        // removing each item from disk only AFTER delivery (and deleting each file once empty).
+        self.deliver_pause_all_leftovers().await;
+    }
 
-            if all_persisted {
-                match self.session(Some(sid), None, None, (None, None)).await {
-                    Ok((_, LiveActor::Native(native))) => {
-                        let ticket = self.ledger.admit(sid, InputOrigin::External, last_id);
-                        if let Err(e) = native
-                            .tell(StartPausedTurn {
-                                id: last_id,
-                                text: combined_text,
-                                channel: last_channel,
-                                ticket: Some(ticket),
-                            })
-                            .await
-                        {
-                            self.ledger.release(sid, ticket);
-                            tracing::warn!(session = %sid, "pause_all: resume queued turn: {e}");
+    /// Whether leftover `pause_all_queued.json` or `pause_all_held.json` files exist on disk.
+    pub(super) fn pause_all_leftover_files_exist(&self) -> bool {
+        self.rt.data_dir.join(PAUSE_ALL_QUEUED_FILE).exists()
+            || self.rt.data_dir.join(PAUSE_ALL_HELD_FILE).exists()
+    }
+
+    /// Deliver queued owner inputs and held automatic/peer wakes, persisting removals only
+    /// AFTER each item is delivered so a crash mid-release never drops undelivered work.
+    /// Called both by [`Self::pause_all_release`] and on an unpaused boot with leftover files.
+    pub(super) async fn deliver_pause_all_leftovers(&mut self) {
+        #[cfg(test)]
+        if self.pause_all_abort_before_deliver {
+            return;
+        }
+        self.deliver_pause_all_queued().await;
+        self.deliver_pause_all_held().await;
+    }
+
+    async fn deliver_pause_all_queued(&mut self) {
+        let sids: Vec<SessionId> = self.pause_all_queued.keys().copied().collect();
+        for sid in sids {
+            let Some(entries) = self.pause_all_queued.get(&sid).cloned() else {
+                continue;
+            };
+            if !entries.is_empty() {
+                let combined_text = entries
+                    .iter()
+                    .map(|e| e.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                let last_id = entries.iter().rev().find_map(|e| e.id);
+                let last_channel = entries.iter().rev().find_map(|e| e.channel.clone());
+                let all_persisted = entries.iter().all(|e| e.already_persisted);
+                let files: Vec<PathBuf> = entries.into_iter().flat_map(|e| e.files).collect();
+
+                if all_persisted {
+                    match self.session(Some(sid), None, None, (None, None)).await {
+                        Ok((_, LiveActor::Native(native))) => {
+                            let ticket = self.ledger.admit(sid, InputOrigin::External, last_id);
+                            if let Err(e) = native
+                                .tell(StartPausedTurn {
+                                    id: last_id,
+                                    text: combined_text,
+                                    channel: last_channel,
+                                    ticket: Some(ticket),
+                                })
+                                .await
+                            {
+                                self.ledger.release(sid, ticket);
+                                tracing::warn!(session = %sid, "pause_all: resume queued turn: {e}");
+                            }
+                        }
+                        Ok((_, _other)) => {
+                            let ticket = self.ledger.admit(sid, InputOrigin::External, last_id);
+                            let _ = self
+                                .route(
+                                    sid,
+                                    last_id,
+                                    combined_text,
+                                    files,
+                                    last_channel,
+                                    ticket,
+                                    None,
+                                    false,
+                                )
+                                .await;
+                        }
+                        Err(e) => {
+                            tracing::warn!(session = %sid, "pause_all: load session for queued owner input: {e:#}");
                         }
                     }
-                    Ok((_, other)) => {
-                        let ticket = self.ledger.admit(sid, InputOrigin::External, last_id);
-                        let _ = self
-                            .route(
-                                sid,
-                                last_id,
-                                combined_text,
-                                files,
-                                last_channel,
-                                ticket,
-                                None,
-                                false,
-                            )
-                            .await;
-                        let _ = other;
-                    }
-                    Err(e) => {
-                        tracing::warn!(session = %sid, "pause_all: load session for queued owner input: {e:#}");
-                    }
+                } else {
+                    let _ = self
+                        .input(
+                            sid,
+                            last_id,
+                            combined_text,
+                            files,
+                            last_channel,
+                            InputOrigin::External,
+                            Delivery::Steer,
+                        )
+                        .await;
                 }
-            } else {
-                let _ = self
-                    .input(
-                        sid,
-                        last_id,
-                        combined_text,
-                        files,
-                        last_channel,
-                        InputOrigin::External,
-                        Delivery::Steer,
-                    )
-                    .await;
             }
+            // Deliver first, then remove this session's delivered entries and rewrite/delete the file.
+            self.pause_all_queued.remove(&sid);
+            self.persist_pause_all_queued();
         }
+        // Clean up any empty leftover file.
+        if self.pause_all_queued.is_empty() && self.rt.data_dir.join(PAUSE_ALL_QUEUED_FILE).exists()
+        {
+            self.persist_pause_all_queued();
+        }
+    }
 
-        // 3. Replay held non-owner wakes/inputs (both persisted across restart and
-        // held in memory during this boot), coalescing duplicate routed texts per
-        // session and deduping peer exchanges by receipt id.
-        let persisted_held = std::mem::take(&mut self.pause_all_held_persisted);
-        let held = std::mem::take(&mut self.pause_all_held);
-        self.persist_pause_all_held();
-
+    async fn deliver_pause_all_held(&mut self) {
         let mut seen_routed: HashSet<(SessionId, String)> = HashSet::new();
         let mut seen_peers: HashSet<uuid::Uuid> = HashSet::new();
 
-        for item in persisted_held {
+        while let Some(item) = self.pause_all_held_persisted.first().cloned() {
             match item {
                 PersistedHeld::Routed {
                     session,
@@ -449,29 +507,50 @@ impl Agents {
                     scope,
                     defer,
                 } => {
-                    if !seen_routed.insert((session, text.clone())) {
-                        continue;
+                    if seen_routed.insert((session, text.clone())) {
+                        let ticket = self.ledger.admit(session, InputOrigin::Automatic, id);
+                        let ok = match scope {
+                            Some(sc) => self.network_input_queued(sc, ticket).await,
+                            None => true,
+                        };
+                        if !ok {
+                            self.ledger.release(session, ticket);
+                        } else {
+                            self.replay(
+                                session,
+                                vec![Held::Routed {
+                                    id,
+                                    text,
+                                    files,
+                                    channel,
+                                    ticket,
+                                    scope,
+                                    defer,
+                                }],
+                            )
+                            .await;
+                        }
                     }
-                    let ticket = self.ledger.admit(session, InputOrigin::Automatic, id);
-                    if let Some(scope) = scope
-                        && !self.network_input_queued(scope, ticket).await
-                    {
-                        self.ledger.release(session, ticket);
-                        continue;
+                }
+                PersistedHeld::Quiet {
+                    session,
+                    text,
+                    files,
+                    from,
+                    raw_text,
+                } => {
+                    if seen_routed.insert((session, text.clone())) {
+                        self.replay(
+                            session,
+                            vec![Held::Quiet {
+                                text,
+                                files,
+                                from,
+                                raw_text,
+                            }],
+                        )
+                        .await;
                     }
-                    self.replay(
-                        session,
-                        vec![Held::Routed {
-                            id,
-                            text,
-                            files,
-                            channel,
-                            ticket,
-                            scope,
-                            defer,
-                        }],
-                    )
-                    .await;
                 }
                 PersistedHeld::Peer {
                     session,
@@ -481,104 +560,113 @@ impl Agents {
                     reply_expected,
                 } => {
                     let receipt_id = record.receipt.id;
-                    if !seen_peers.insert(receipt_id) {
-                        continue;
+                    if seen_peers.insert(receipt_id) && !self.enqueued.contains(&receipt_id) {
+                        let sender = PeerAddress::local(&record.from);
+                        let generation = match sender {
+                            Some(from) => {
+                                self.mirror(from).await;
+                                self.mirror(session).await;
+                                self.communication.0.write().route(from, session)
+                            }
+                            None => {
+                                self.mirror(session).await;
+                                let contact = self.network.is_contact(&record.from);
+                                self.remote_generation(session, contact)
+                            }
+                        };
+                        match generation {
+                            Ok(generation) => {
+                                match self
+                                    .store_for(session)
+                                    .readmit_exchange(receipt_id, generation.revision() as i64)
+                                    .await
+                                {
+                                    Ok(true) => {
+                                        let ticket =
+                                            self.ledger.admit_chained(session, None, sender, 0);
+                                        let ok = match request_scope {
+                                            Some(sc) => self.network_input_queued(sc, ticket).await,
+                                            None => true,
+                                        };
+                                        if !ok {
+                                            self.ledger.release(session, ticket);
+                                        } else {
+                                            self.enqueued.insert(receipt_id);
+                                            self.replay(
+                                                session,
+                                                vec![Held::Peer(Box::new(PeerInput {
+                                                    record: *record,
+                                                    generation,
+                                                    ticket,
+                                                    request_scope,
+                                                    isolated,
+                                                    reply_expected,
+                                                }))],
+                                            )
+                                            .await;
+                                        }
+                                    }
+                                    Ok(false) => {}
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            session = %session,
+                                            %receipt_id,
+                                            "pause_all: readmit held peer exchange failed: {e:#}"
+                                        );
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    session = %session,
+                                    %receipt_id,
+                                    "pause_all: held peer message route unavailable on resume: {e}"
+                                );
+                            }
+                        }
                     }
-                    let sender = PeerAddress::local(&record.from);
-                    let generation = match sender {
-                        Some(from) => {
-                            self.mirror(from).await;
-                            self.mirror(session).await;
-                            self.communication.0.write().route(from, session)
-                        }
-                        None => {
-                            self.mirror(session).await;
-                            let contact = self.network.is_contact(&record.from);
-                            self.remote_generation(session, contact)
-                        }
-                    };
-                    let generation = match generation {
-                        Ok(g) => g,
-                        Err(e) => {
-                            tracing::warn!(
-                                session = %session,
-                                %receipt_id,
-                                "pause_all: held peer message route unavailable on resume: {e}"
-                            );
-                            continue;
-                        }
-                    };
-                    match self
-                        .store_for(session)
-                        .readmit_exchange(receipt_id, generation.revision() as i64)
-                        .await
-                    {
-                        Ok(true) => {}
-                        Ok(false) => continue,
-                        Err(e) => {
-                            tracing::warn!(
-                                session = %session,
-                                %receipt_id,
-                                "pause_all: readmit held peer exchange failed: {e:#}"
-                            );
-                            continue;
-                        }
-                    }
-                    let ticket = self.ledger.admit_chained(session, None, sender, 0);
-                    if let Some(scope) = request_scope
-                        && !self.network_input_queued(scope, ticket).await
-                    {
-                        self.ledger.release(session, ticket);
-                        continue;
-                    }
-                    self.enqueued.insert(receipt_id);
-                    self.replay(
-                        session,
-                        vec![Held::Peer(Box::new(PeerInput {
-                            record: *record,
-                            generation,
-                            ticket,
-                            request_scope,
-                            isolated,
-                            reply_expected,
-                        }))],
-                    )
-                    .await;
                 }
             }
+            // Deliver first, then remove this delivered item and rewrite/delete the file.
+            self.pause_all_held_persisted.remove(0);
+            self.persist_pause_all_held();
         }
 
-        for (sid, item) in held {
-            match &item {
-                Held::Routed { text, .. } => {
-                    if !seen_routed.insert((sid, text.clone())) {
-                        continue;
-                    }
+        while !self.pause_all_held.is_empty() {
+            // Take from memory without touching disk yet; persist only AFTER delivery.
+            let (sid, item) = self.pause_all_held.remove(0);
+            let should_deliver = match &item {
+                Held::Routed { text, .. } | Held::Quiet { text, .. } => {
+                    seen_routed.insert((sid, text.clone()))
                 }
-                Held::Peer(p) => {
-                    if !seen_peers.insert(p.record.receipt.id) {
-                        continue;
-                    }
-                }
+                Held::Peer(p) => seen_peers.insert(p.record.receipt.id),
+            };
+            if should_deliver {
+                self.replay(sid, vec![item]).await;
             }
-            self.replay(sid, vec![item]).await;
+            self.persist_pause_all_held();
+        }
+
+        // Clean up any empty leftover file.
+        if self.pause_all_held_persisted.is_empty()
+            && self.pause_all_held.is_empty()
+            && self.rt.data_dir.join(PAUSE_ALL_HELD_FILE).exists()
+        {
+            self.persist_pause_all_held();
         }
     }
 
     /// Clean up leftovers from a paused boot on the first resume:
-    /// - Close skipped native open turns without replaying them so a later unpaused
-    ///   restart never replays interrupted turns on its own;
-    /// - Respawn ACP children skipped at paused boot;
+    /// - Close ALL unpaused open turns (both native and ACP) as `"cancelled"` without
+    ///   replaying or re-prompting them so neither this resume nor a later unpaused
+    ///   restart replays interrupted turns;
     /// - Deliver spared child results once.
     async fn pause_all_cleanup_paused_boot(&mut self) {
         let open = self.open_here().await;
-        #[cfg(not(target_os = "ios"))]
-        let (acp_open, native) = self.split_acp_turns(&open).await;
-        #[cfg(target_os = "ios")]
-        let (acp_open, native) = (Vec::new(), open.clone());
-        let (acp_open, native) = self.unpaused_turns(acp_open, native).await;
-
-        for (session, turn, _) in &native {
+        for (session, turn, _) in &open {
+            if self.paused_root(*session).await.is_some() {
+                continue;
+            }
             if let Err(e) = self
                 .store_for(*session)
                 .finish_turn(*session, *turn, "cancelled")
@@ -591,13 +679,6 @@ impl Agents {
                 );
             }
         }
-
-        #[cfg(not(target_os = "ios"))]
-        {
-            self.respawn_acp_children(0, acp_open).await;
-        }
-        #[cfg(target_os = "ios")]
-        let _ = acp_open;
 
         let remaining_open = self.open_here().await;
         self.deliver_spared_results(&remaining_open).await;
@@ -613,10 +694,14 @@ impl Agents {
     fn persist_pause_all_held(&self) {
         let path = self.rt.data_dir.join(PAUSE_ALL_HELD_FILE);
         if self.pause_all_held_persisted.is_empty() && self.pause_all_held.is_empty() {
-            if let Err(e) = std::fs::remove_file(&path)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(path = %path.display(), "pause_all: remove held file: {e}");
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    let _ = fsync_parent(&path);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), "pause_all: remove held file: {e}");
+                }
             }
             return;
         }
@@ -723,10 +808,14 @@ impl Agents {
     fn persist_pause_all_queued(&self) {
         let path = self.rt.data_dir.join(PAUSE_ALL_QUEUED_FILE);
         if self.pause_all_queued.is_empty() {
-            if let Err(e) = std::fs::remove_file(&path)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(path = %path.display(), "pause_all: remove queued file: {e}");
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    let _ = fsync_parent(&path);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), "pause_all: remove queued file: {e}");
+                }
             }
             return;
         }

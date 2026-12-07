@@ -309,6 +309,10 @@ impl Agents {
             }
         };
         if let Some(owner) = self.remote_owner(parent).await {
+            if self.rt.is_paused_all() {
+                self.enqueued.remove(&id);
+                return;
+            }
             // ponytail: a forwarded row stays `accepted` here and is re-forwarded at
             // the next boot; the owner's intake dedups on the id (`accept_exchange_as`).
             let m = super::Deliver {

@@ -296,8 +296,12 @@ pub struct Agents {
     /// Held automatic / peer wakes loaded from `<data_dir>/pause_all_held.json` across a paused restart.
     pause_all_held_persisted: Vec<pause_all::PersistedHeld>,
     /// True when this engine booted while `pause_all` was ON, so resume must close
-    /// skipped boot turns, respawn ACP children, and deliver spared child results.
+    /// skipped boot turns (native and ACP) without replaying them and deliver spared child results.
     pause_all_boot_pending: bool,
+    /// Test-only hook: stop inside `deliver_pause_all_leftovers` before delivering any
+    /// queued or held item to simulate a crash mid-release after the gate was saved unpaused.
+    #[cfg(test)]
+    pause_all_abort_before_deliver: bool,
     /// The communication policy (50 §2.1, §8), shared read-only with the
     /// tool registry; every mutation and admission happens in this mailbox.
     pub(crate) communication: SharedPolicy,
@@ -669,6 +673,14 @@ enum Held {
         ticket: InputTicket,
         scope: Option<Uuid>,
         defer: bool,
+    },
+    /// A non-waking (`wake: false`) automatic input held during `pause_all`;
+    /// replayed via [`Agents::quiet`] on resume so it stays quiet.
+    Quiet {
+        text: String,
+        files: Vec<PathBuf>,
+        from: String,
+        raw_text: String,
     },
     /// A peer exchange admitted by [`Agents::enqueue_peer`].
     Peer(Box<PeerInput>),
@@ -2203,6 +2215,23 @@ impl Agents {
             });
             return Ok(());
         }
+        // Master kill switch (`pause_all`): never start a turn or prompt an ACP
+        // harness while paused; hold durably and deliver once on global resume.
+        if self.rt.is_paused_all() {
+            self.hold_while_paused(
+                sid,
+                Held::Routed {
+                    id,
+                    text,
+                    files,
+                    channel,
+                    ticket,
+                    scope,
+                    defer,
+                },
+            );
+            return Ok(());
+        }
         // 179 D6: a paused agent's tree starts no turn; the input waits,
         // flags intact, for `ResumeTree` (the caller's receipt stands).
         if let Some(root) = self.paused_root(sid).await {
@@ -2611,8 +2640,21 @@ impl Agents {
         }
         // Master kill switch (`pause_all`): hold automatic wake-ups (job results,
         // job_idle, cell results, harness/ACP child results) without touching any
-        // native or external ACP actor, and deliver once on resume.
+        // native or external ACP actor, and deliver once on resume. Quiet results
+        // (`!wake && scope.is_none()`) stay quiet on resume.
         if self.rt.is_paused_all() {
+            if !wake && scope.is_none() {
+                self.hold_while_paused(
+                    to,
+                    Held::Quiet {
+                        text: wrapped,
+                        files,
+                        from: from.to_string(),
+                        raw_text: text,
+                    },
+                );
+                return;
+            }
             let ticket = self.ledger.admit(to, InputOrigin::Automatic, None);
             if let Some(scope) = scope
                 && !self.network_input_queued(scope, ticket).await
@@ -4430,6 +4472,15 @@ impl Message<ActivityRegistered> for Agents {
         self.mark_observed_lost().await;
         // 109 §7.2: the spared child results, after the open turns are queued.
         self.deliver_spared_results(&open).await;
+        // Deliver any leftover queued owner inputs / held wakes persisted before a crash
+        // mid-release (gate saved unpaused before delivery finished), then remove the files.
+        if !self.pause_all_queued.is_empty()
+            || !self.pause_all_held_persisted.is_empty()
+            || !self.pause_all_held.is_empty()
+            || self.pause_all_leftover_files_exist()
+        {
+            self.deliver_pause_all_leftovers().await;
+        }
     }
 }
 
@@ -8024,6 +8075,24 @@ impl Agents {
         let Ok(scope) = self.claim_child_turn(child, ticket).await else {
             return;
         };
+        // Master kill switch (`pause_all`): hold child briefs durably and do not
+        // send OpenerContext, start any turn, prompt any ACP harness, or arm the cap timer.
+        if self.rt.is_paused_all() {
+            self.hold_while_paused(
+                child,
+                Held::Routed {
+                    id: None,
+                    text,
+                    files: Vec::new(),
+                    channel: None,
+                    ticket,
+                    scope,
+                    defer: false,
+                },
+            );
+            self.arm_child_turn(child, permit, chrono::Duration::zero(), None);
+            return;
+        }
         // 137 R1-D1: a native child of an endless parent opens with the
         // parent's view before its brief (its prompt says so, R1-D1 note).
         if let Some(Live {
@@ -8196,6 +8265,10 @@ impl Agents {
     /// with their original flags, after its brief.
     async fn replay(&mut self, child: SessionId, held: Vec<Held>) {
         for h in held {
+            if self.rt.is_paused_all() {
+                self.hold_while_paused(child, h);
+                continue;
+            }
             match h {
                 Held::Routed {
                     id,
@@ -8210,6 +8283,37 @@ impl Agents {
                         .route(child, id, text, files, channel, ticket, scope, defer)
                         .await;
                 }
+                Held::Quiet {
+                    text,
+                    files,
+                    from,
+                    raw_text,
+                } => match self.quiet(child, text).await {
+                    Ok(()) => {
+                        self.rt
+                            .publish(AgentEvent::MessageDelivered {
+                                session: child,
+                                from,
+                                text: raw_text,
+                                contact: false,
+                            })
+                            .await;
+                    }
+                    Err(wrapped) => {
+                        let ticket = self.ledger.admit(child, InputOrigin::Automatic, None);
+                        let _ = self
+                            .route(child, None, wrapped, files, None, ticket, None, false)
+                            .await;
+                        self.rt
+                            .publish(AgentEvent::MessageDelivered {
+                                session: child,
+                                from,
+                                text: raw_text,
+                                contact: false,
+                            })
+                            .await;
+                    }
+                },
                 Held::Peer(input) => match self.actor(child).await {
                     Ok(actor) => self.offer_peer(actor, child, *input),
                     Err(reason) => {
@@ -8261,6 +8365,7 @@ impl Agents {
                     self.ledger.release(child, ticket);
                     self.network_input_dropped(ticket).await;
                 }
+                Held::Quiet { .. } => {}
                 Held::Peer(input) => {
                     self.peer_intake_failed(PeerIntakeFailed {
                         session: child,
@@ -16307,6 +16412,8 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             pause_all_held: Vec::new(),
             pause_all_held_persisted: pause_all::load_held(&rt.data_dir),
             pause_all_boot_pending: rt.is_paused_all(),
+            #[cfg(test)]
+            pause_all_abort_before_deliver: false,
             communication: communication.clone(),
             network: network::NetworkState::default(),
             waits: HashMap::new(),
@@ -17650,6 +17757,8 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         pausing: HashMap::new(),
         acp_cut: HashSet::new(),
         pause_all_boot_pending: pause_all_applied.paused,
+        #[cfg(test)]
+        pause_all_abort_before_deliver: false,
         pause_all_applied,
         pause_all_queued: pause_all::load_queued(&dir),
         pause_all_held: Vec::new(),

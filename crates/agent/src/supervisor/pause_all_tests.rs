@@ -1695,7 +1695,35 @@ fn pause_all_replicated_mesh_event_cancels_running_turn_and_emits_changed() {
             "replicated pause_all must emit AgentEvent::PauseAllChanged"
         );
 
-        // Replicated resume must unpause and emit PauseAllChanged { paused: false }.
+        // Queue an owner message while paused by the replicated pause, then trigger
+        // replicated resume: must emit PauseAllChanged { paused: false } AND release
+        // the queued turn (proving replicated release actually ran).
+        agents
+            .ask(SendInput {
+                session: Some(root),
+                text: "queued during replicated pause".into(),
+                files: Vec::new(),
+                delivery: Delivery::default(),
+                id: None,
+                channel: None,
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            1,
+            "queued message must not start a turn while paused by replicated pause"
+        );
+
+        // Replicated resume must unpause, emit PauseAllChanged { paused: false },
+        // and release the queued turn.
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
         rt.pause_all_gate().set(PauseAll::inactive()).unwrap();
         rt.publish(mesh::MeshEvent::Changed {
             reason: "pause_all".into(),
@@ -1703,16 +1731,33 @@ fn pause_all_replicated_mesh_event_cancels_running_turn_and_emits_changed() {
         .await;
         let resume_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let mut saw_resume_changed = false;
-        while tokio::time::Instant::now() < resume_deadline && !saw_resume_changed {
-            if let Ok(Some(AgentEvent::PauseAllChanged { paused: false, .. })) =
-                tokio::time::timeout(Duration::from_millis(50), rx.recv()).await
-            {
-                saw_resume_changed = true;
+        let mut saw_released_turn = false;
+        while tokio::time::Instant::now() < resume_deadline
+            && !(saw_resume_changed && saw_released_turn)
+        {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await {
+                match ev {
+                    AgentEvent::PauseAllChanged { paused: false, .. } => {
+                        saw_resume_changed = true;
+                    }
+                    AgentEvent::TurnFinished {
+                        session,
+                        ref stop_reason,
+                        ..
+                    } if session == root && stop_reason != "cancelled" => {
+                        saw_released_turn = true;
+                    }
+                    _ => {}
+                }
             }
         }
         assert!(
             saw_resume_changed,
             "replicated resume must emit AgentEvent::PauseAllChanged {{ paused: false }}"
+        );
+        assert!(
+            saw_released_turn,
+            "replicated resume must call pause_all_release and deliver queued work"
         );
     });
 }
@@ -1925,5 +1970,656 @@ fn pause_all_local_stop_does_not_wait_on_stalled_mesh() {
             })
             .await;
         test_mesh.shutdown().await;
+    });
+}
+
+/// Round-3 Item 1: un-pausing one agent's tree (`ResumeTree`) while global `pause_all`
+/// is ON starts NO turn on the native desk and sends NO `session/prompt` to a stub ACP
+/// child, and delivers each held item exactly once after global resume.
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn pause_all_resume_tree_during_global_pause_holds_work_until_global_resume() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let data_dir = rt.data_dir.clone();
+        let acp_log = super::tests::install_py_fake_harness(&data_dir);
+        let mut rx = tap(&rt).await;
+        let (agents, desk) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        // 1. Individually pause `desk`'s tree, then queue held work on both `desk` (native)
+        //    and a stub-ACP child under `desk`.
+        let _ = agents.ask(super::PauseTree { desk }).await.unwrap();
+
+        agents
+            .tell(super::Notice::TerminalResult {
+                session: desk,
+                event: tools::JobEvent::Finished {
+                    session: desk,
+                    id: tools::JobId("j-tree-native".into()),
+                    command: "echo tree".into(),
+                    exit: tools::JobExit::Exited(0),
+                    secs: 1,
+                    output: "held while desk paused".into(),
+                    inline: false,
+                    pty: false,
+                    kind: tools::JobKind::Shell,
+                    files: Vec::new(),
+                    structured: None,
+                },
+            })
+            .await
+            .unwrap();
+
+        let (_, acp_child, _) = agents
+            .ask(SpawnChild {
+                parent: desk,
+                name: Some("acp-tree-worker".into()),
+                task: "acp brief held while desk paused".into(),
+                agent: Some("pyfake".into()),
+                cwd: None,
+                model: None,
+                effort: None,
+                cap: None,
+                skills: Vec::new(),
+                call_id: String::new(),
+            })
+            .await
+            .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(server.received_requests().await.unwrap().len(), 0);
+        assert_eq!(count_acp_prompts(&acp_log), 0);
+
+        // 2. Engage global pause_all, then un-pause this ONE agent's tree while global pause is ON.
+        let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
+        assert!(st.paused);
+
+        while tokio::time::timeout(Duration::from_millis(20), rx.recv())
+            .await
+            .is_ok()
+        {}
+
+        let _ = agents.ask(super::ResumeTree { desk }).await.unwrap();
+
+        // Wait and verify NOTHING ran while global pause_all is ON.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let mut paused_starts = Vec::new();
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(20), rx.recv()).await {
+            if let AgentEvent::TurnStarted { session, .. } = ev {
+                paused_starts.push(session);
+            }
+        }
+        assert!(
+            paused_starts.is_empty(),
+            "ResumeTree during global pause_all must start NO turn, saw: {paused_starts:?}"
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            0,
+            "ResumeTree during global pause_all must send 0 provider requests"
+        );
+        assert_eq!(
+            count_acp_prompts(&acp_log),
+            0,
+            "ResumeTree during global pause_all must send 0 ACP session/prompt calls"
+        );
+
+        // 3. Globally resume: both held items must be delivered exactly once.
+        let off = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+        assert_eq!(off, PauseAll::inactive());
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut desk_finished = 0usize;
+        let mut acp_finished = 0usize;
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == desk => {
+                    desk_finished += 1;
+                }
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == acp_child => {
+                    acp_finished += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if desk_finished >= 1 && acp_finished >= 1 => break,
+                Err(_) => {}
+            }
+        }
+        assert_eq!(
+            desk_finished, 1,
+            "native desk held work must be delivered once after global resume"
+        );
+        assert_eq!(
+            acp_finished, 1,
+            "stub ACP child held work must be delivered once after global resume"
+        );
+        assert_eq!(
+            count_acp_prompts(&acp_log),
+            1,
+            "stub ACP child must receive exactly 1 session/prompt after global resume"
+        );
+    });
+}
+
+/// Round-3 Item 2(a): crash mid-release (after the gate is saved unpaused and before
+/// queued/held delivery completes) must preserve both persistence files and deliver
+/// every queued owner input and held wake exactly once after restart.
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn pause_all_crash_mid_release_redelivers_once_after_restart() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let scratch = crate::test_dir("pause-crash-mid-release");
+        let dir = scratch.path().to_path_buf();
+        let acp_log = super::tests::install_py_fake_harness(&dir);
+
+        // Boot 1: pause, persist queued native + ACP owner inputs and held peer + routed wakes,
+        // then simulate crash right after saving the gate unpaused and before delivery.
+        let (native_sid, acp_sid, peer_receiver, routed_receiver) = {
+            let rt1 = Runtime::new(figment::Figment::new(), dir.clone());
+            let mut a1 = bare_agents(rt1.clone(), Some("eng-1"), true).await;
+            attach_mock_gateway(&mut a1, &server);
+            let agents1 = Agents::spawn(a1);
+            rt1.subscribe::<Agents, AgentEvent>(&agents1).await;
+
+            let native_sid = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            let acp_sid = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions {
+                        harness: Some("pyfake".into()),
+                        ..Default::default()
+                    },
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            let sender = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            let peer_receiver = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            let routed_receiver = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+
+            let st = agents1.ask(PauseAllSet { paused: true }).await.unwrap();
+            assert!(st.paused);
+
+            agents1
+                .ask(SendInput {
+                    session: Some(native_sid),
+                    text: "crash-mid-release native".into(),
+                    files: Vec::new(),
+                    delivery: Delivery::default(),
+                    id: None,
+                    channel: None,
+                })
+                .await
+                .unwrap();
+            agents1
+                .ask(SendInput {
+                    session: Some(acp_sid),
+                    text: "crash-mid-release acp".into(),
+                    files: Vec::new(),
+                    delivery: Delivery::default(),
+                    id: None,
+                    channel: None,
+                })
+                .await
+                .unwrap();
+            agents1
+                .ask(super::Deliver {
+                    from: sender,
+                    to: format!("session:{peer_receiver}"),
+                    text: "crash-mid-release peer".into(),
+                    await_reply: false,
+                    reply_to: None,
+                    request_id: None,
+                    admitted: tokio_util::sync::CancellationToken::new(),
+                })
+                .await
+                .unwrap();
+            agents1
+                .tell(super::Notice::TerminalResult {
+                    session: routed_receiver,
+                    event: tools::JobEvent::Finished {
+                        session: routed_receiver,
+                        id: tools::JobId("j-crash".into()),
+                        command: "echo crash".into(),
+                        exit: tools::JobExit::Exited(0),
+                        secs: 1,
+                        output: "crash-mid-release routed".into(),
+                        inline: false,
+                        pty: false,
+                        kind: tools::JobKind::Shell,
+                        files: Vec::new(),
+                        structured: None,
+                    },
+                })
+                .await
+                .unwrap();
+
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert!(dir.join("pause_all_queued.json").exists());
+            assert!(dir.join("pause_all_held.json").exists());
+
+            // Simulate a crash mid-release: enter production `PauseAllSet { paused: false }`
+            // (which saves the gate unpaused and enters `pause_all_release`), abort right
+            // before delivery, and assert BOTH persistence files are still intact on disk.
+            agents1
+                .ask(With(|a: &mut Agents| {
+                    a.pause_all_abort_before_deliver = true;
+                }))
+                .await
+                .unwrap();
+            let off = agents1.ask(PauseAllSet { paused: false }).await.unwrap();
+            assert_eq!(off, PauseAll::inactive());
+            assert!(
+                dir.join("pause_all_queued.json").exists(),
+                "release must NOT delete pause_all_queued.json before delivering its items"
+            );
+            assert!(
+                dir.join("pause_all_held.json").exists(),
+                "release must NOT delete pause_all_held.json before delivering its items"
+            );
+            agents1.kill();
+            agents1.wait_for_shutdown().await;
+            (native_sid, acp_sid, peer_receiver, routed_receiver)
+        };
+
+        // Boot 2 (unpaused): must deliver all queued inputs and held wakes exactly once and remove files.
+        let rt2 = Runtime::new(figment::Figment::new(), dir.clone());
+        assert!(
+            !rt2.is_paused_all(),
+            "Boot 2 must start unpaused after gate save"
+        );
+        tools::registry::start(&rt2).await.unwrap();
+        let mut a2 = bare_agents(rt2.clone(), Some("eng-1"), true).await;
+        attach_mock_gateway(&mut a2, &server);
+        let mut rx = tap(&rt2).await;
+        let agents2 = Agents::spawn(a2);
+        rt2.subscribe::<Agents, AgentEvent>(&agents2).await;
+        agents2.tell(super::ActivityRegistered).await.unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let (mut n_done, mut a_done, mut p_done, mut r_done) = (0usize, 0usize, 0usize, 0usize);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == native_sid => {
+                    n_done += 1;
+                }
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == acp_sid => {
+                    a_done += 1;
+                }
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == peer_receiver => {
+                    p_done += 1;
+                }
+                Ok(Some(AgentEvent::TurnFinished { session, .. }))
+                    if session == routed_receiver =>
+                {
+                    r_done += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if n_done >= 1 && a_done >= 1 && p_done >= 1 && r_done >= 1 => break,
+                Err(_) => {}
+            }
+        }
+        assert_eq!(
+            n_done, 1,
+            "queued native owner input must be delivered once after mid-release crash"
+        );
+        assert_eq!(
+            a_done, 1,
+            "queued ACP owner input must be delivered once after mid-release crash"
+        );
+        assert_eq!(
+            p_done, 1,
+            "held peer wake must be delivered once after mid-release crash"
+        );
+        assert_eq!(
+            r_done, 1,
+            "held routed wake must be delivered once after mid-release crash"
+        );
+        assert_eq!(count_acp_prompts(&acp_log), 1, "ACP prompt must fire once");
+        assert!(
+            !dir.join("pause_all_queued.json").exists(),
+            "pause_all_queued.json must be removed once delivered"
+        );
+        assert!(
+            !dir.join("pause_all_held.json").exists(),
+            "pause_all_held.json must be removed once delivered"
+        );
+    });
+}
+
+/// Round-3 Item 2(b): an UNPAUSED boot finding leftover `pause_all_queued.json` and
+/// `pause_all_held.json` delivers each item once and removes both files.
+#[test]
+fn pause_all_unpaused_boot_with_leftover_files_delivers_once_and_removes_files() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let scratch = crate::test_dir("pause-unpaused-boot-leftovers");
+        let dir = scratch.path().to_path_buf();
+
+        // Seed sessions and leftover persistence files while the gate file is absent (unpaused).
+        let (native_sid, routed_sid) = {
+            let rt1 = Runtime::new(figment::Figment::new(), dir.clone());
+            let mut a1 = bare_agents(rt1.clone(), Some("eng-1"), true).await;
+            attach_mock_gateway(&mut a1, &server);
+            let agents1 = Agents::spawn(a1);
+            rt1.subscribe::<Agents, AgentEvent>(&agents1).await;
+
+            let native_sid = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            let routed_sid = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+
+            let _ = agents1.ask(PauseAllSet { paused: true }).await.unwrap();
+            agents1
+                .ask(SendInput {
+                    session: Some(native_sid),
+                    text: "leftover queued owner input".into(),
+                    files: Vec::new(),
+                    delivery: Delivery::default(),
+                    id: None,
+                    channel: None,
+                })
+                .await
+                .unwrap();
+            agents1
+                .tell(super::Notice::TerminalResult {
+                    session: routed_sid,
+                    event: tools::JobEvent::Finished {
+                        session: routed_sid,
+                        id: tools::JobId("j-leftover".into()),
+                        command: "echo leftover".into(),
+                        exit: tools::JobExit::Exited(0),
+                        secs: 1,
+                        output: "leftover held routed wake".into(),
+                        inline: false,
+                        pty: false,
+                        kind: tools::JobKind::Shell,
+                        files: Vec::new(),
+                        structured: None,
+                    },
+                })
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(150)).await;
+
+            agents1.kill();
+            agents1.wait_for_shutdown().await;
+            // Remove pause_all.json so Boot 2 boots cleanly UNPAUSED with leftover files.
+            let _ = std::fs::remove_file(dir.join(runtime::pause_all::PAUSE_ALL_FILE));
+            (native_sid, routed_sid)
+        };
+
+        assert!(dir.join("pause_all_queued.json").exists());
+        assert!(dir.join("pause_all_held.json").exists());
+
+        let rt2 = Runtime::new(figment::Figment::new(), dir.clone());
+        assert!(!rt2.is_paused_all());
+        tools::registry::start(&rt2).await.unwrap();
+        let mut a2 = bare_agents(rt2.clone(), Some("eng-1"), true).await;
+        attach_mock_gateway(&mut a2, &server);
+        let mut rx = tap(&rt2).await;
+        let agents2 = Agents::spawn(a2);
+        rt2.subscribe::<Agents, AgentEvent>(&agents2).await;
+        agents2.tell(super::ActivityRegistered).await.unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let (mut n_done, mut r_done) = (0usize, 0usize);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == native_sid => {
+                    n_done += 1;
+                }
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == routed_sid => {
+                    r_done += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if n_done >= 1 && r_done >= 1 => break,
+                Err(_) => {}
+            }
+        }
+        assert_eq!(
+            n_done, 1,
+            "unpaused boot must deliver leftover queued input once"
+        );
+        assert_eq!(
+            r_done, 1,
+            "unpaused boot must deliver leftover held wake once"
+        );
+        assert!(
+            !dir.join("pause_all_queued.json").exists(),
+            "leftover pause_all_queued.json must be removed"
+        );
+        assert!(
+            !dir.join("pause_all_held.json").exists(),
+            "leftover pause_all_held.json must be removed"
+        );
+    });
+}
+
+/// Non-blocking: a quiet (`wake: false`) `HarnessDeliver` held during `pause_all`
+/// stays quiet on resume (delivers `MessageDelivered` without starting a waking turn).
+#[test]
+fn pause_all_quiet_result_stays_quiet_on_resume() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let mut rx = tap(&rt).await;
+        let (agents, root) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
+        assert!(st.paused);
+
+        while tokio::time::timeout(Duration::from_millis(20), rx.recv())
+            .await
+            .is_ok()
+        {}
+
+        agents
+            .tell(super::HarnessDeliver {
+                session: root,
+                kind: "job quiet-1".into(),
+                text: "quiet body".into(),
+                wrapped: "<job_result>quiet body</job_result>".into(),
+                wake: false,
+            })
+            .await
+            .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(server.received_requests().await.unwrap().len(), 0);
+
+        let off = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+        assert_eq!(off, PauseAll::inactive());
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut delivered = false;
+        let mut started = 0usize;
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(150), rx.recv()).await {
+                Ok(Some(AgentEvent::MessageDelivered {
+                    session, ref text, ..
+                })) if session == root && text == "quiet body" => {
+                    delivered = true;
+                }
+                Ok(Some(AgentEvent::TurnStarted { session, .. })) if session == root => {
+                    started += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if delivered => break,
+                Err(_) => {}
+            }
+        }
+        assert!(delivered, "quiet result must be delivered on resume");
+        assert_eq!(
+            started, 0,
+            "quiet result must NOT start a waking turn on resume"
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            0,
+            "quiet result must trigger 0 provider requests on resume"
+        );
+    });
+}
+
+/// Non-blocking (B8): an ACP session with an open journal turn across a paused boot
+/// is closed as `"cancelled"` on resume (matching native) and NOT respawned/re-prompted.
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn pause_all_paused_boot_closes_acp_open_turn_without_reprompting() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("pause-b8-acp-boot");
+        let dir = scratch.path().to_path_buf();
+        let acp_log = super::tests::install_py_fake_harness(&dir);
+
+        // Boot 1: create an ACP session with an open journal turn, pause_all ON, stop.
+        let (acp_sid, acp_turn) = {
+            let rt1 = Runtime::new(figment::Figment::new(), dir.clone());
+            let a1 = bare_agents(rt1.clone(), Some("eng-1"), true).await;
+            let store1 = a1.store.clone();
+            let agents1 = Agents::spawn(a1);
+            rt1.subscribe::<Agents, AgentEvent>(&agents1).await;
+
+            let acp_sid = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions {
+                        harness: Some("pyfake".into()),
+                        ..Default::default()
+                    },
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+
+            let acp_turn = TurnId::new();
+            store1
+                .step(
+                    acp_sid,
+                    acp_turn,
+                    StepKind::InputAccepted,
+                    None,
+                    &serde_json::json!({ "source": "input", "text": "interrupted acp prompt" }),
+                )
+                .await
+                .unwrap();
+
+            let st = agents1.ask(PauseAllSet { paused: true }).await.unwrap();
+            assert!(st.paused);
+            agents1.kill();
+            agents1.wait_for_shutdown().await;
+            (acp_sid, acp_turn)
+        };
+
+        // Boot 2: boots paused, runs ActivityRegistered, then resumes -> ACP turn must be
+        // closed as Finished ("cancelled") with ZERO session/prompt calls.
+        let rt2 = Runtime::new(figment::Figment::new(), dir.clone());
+        assert!(rt2.is_paused_all());
+        tools::registry::start(&rt2).await.unwrap();
+        let a2 = bare_agents(rt2.clone(), Some("eng-1"), true).await;
+        let store2 = a2.store.clone();
+        let agents2 = Agents::spawn(a2);
+        rt2.subscribe::<Agents, AgentEvent>(&agents2).await;
+        agents2.tell(super::ActivityRegistered).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(count_acp_prompts(&acp_log), 0);
+
+        let off = agents2.ask(PauseAllSet { paused: false }).await.unwrap();
+        assert_eq!(off, PauseAll::inactive());
+        tokio::time::sleep(Duration::from_millis(350)).await;
+
+        assert_eq!(
+            count_acp_prompts(&acp_log),
+            0,
+            "interrupted ACP turn at a paused boot must NOT be re-prompted on resume"
+        );
+        let open_after = store2.open_turns(crate::store::Scope::Here).await.unwrap();
+        assert!(
+            open_after.is_empty(),
+            "ACP open turn must be closed on resume; still open: {open_after:?}"
+        );
+        let plan_after = store2.resume_plan(acp_sid, acp_turn).await.unwrap();
+        assert_eq!(
+            plan_after.last,
+            crate::durability::LastStep::Finished,
+            "ACP turn journal must be closed as Finished"
+        );
     });
 }
