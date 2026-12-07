@@ -412,12 +412,10 @@ impl Agents {
         }
         self.mirror(target).await;
         self.mirror(m.session).await;
-        let generation = self
-            .communication
-            .0
-            .write()
-            .route(target, m.session)
-            .map_err(|e| format!("wait_peer: {}", self.route_error(target, m.session, e)))?;
+        // The write guard drops at the end of this statement; `route_error` reads.
+        let routed = self.communication.0.write().route(target, m.session);
+        let generation =
+            routed.map_err(|e| format!("wait_peer: {}", self.route_error(target, m.session, e)))?;
         let wait_id = Uuid::now_v7();
         let (tx, rx) = oneshot::channel();
         self.activity.blocking_waits.insert(
@@ -606,7 +604,8 @@ impl Agents {
         };
         self.mirror(from_session).await;
         self.mirror(caller).await;
-        let Ok(generation) = self.communication.0.write().route(from_session, caller) else {
+        let routed = self.communication.0.write().route(from_session, caller);
+        let Ok(generation) = routed else {
             return;
         };
         if generation.revision() as i64 != row_gen {
@@ -1068,11 +1067,7 @@ impl Message<DropPeerMessageWait> for Agents {
 impl Message<ReleaseWaitedMessage> for Agents {
     type Reply = ();
 
-    async fn handle(
-        &mut self,
-        m: ReleaseWaitedMessage,
-        _: &mut Context<Self, Self::Reply>,
-    ) {
+    async fn handle(&mut self, m: ReleaseWaitedMessage, _: &mut Context<Self, Self::Reply>) {
         self.release_waited_message(m.caller, m.exchange_id).await;
     }
 }
@@ -1934,8 +1929,19 @@ mod tests {
         });
 
         // Wait on real time until `WaitPeerMessage` has finished its SQLite
-        // pre-checks and entered `tokio::time::timeout`.
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        // pre-checks, registered the waiter, and armed the 3600s timer.
+        let reg_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while agents.ask(BlockingWaitCount).await.unwrap() < 1 {
+            assert!(
+                tokio::time::Instant::now() < reg_deadline,
+                "timed out waiting for clamped wait_peer to register"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(!handle.is_finished());
 
         tokio::time::pause();
@@ -2509,75 +2515,87 @@ mod tests {
     /// `<message>` and never lost unread.
     #[tokio::test]
     async fn blocking_wait_peer_cancel_after_delivery_releases_message_and_clears_wait() {
-        let (scratch, agents, store, _rt, parent, child, _actor) = blocking_rig(true).await;
-        let cx = blocking_cx(scratch.path(), parent, "c-cancel-after-delivery");
-        let cancel = cx.cancel.clone();
-        let agents_wait = agents.clone();
-        let mut fut: std::pin::Pin<
-            Box<dyn std::future::Future<Output = anyhow::Result<tools::ToolOutput>> + Send>,
-        > = Box::pin(async move {
-            crate::peers::call_wait_peer(
-                &agents_wait,
-                crate::peers::WaitPeerArgs {
-                    to: "w1".into(),
-                    until: vec!["final".into()],
-                    timeout_secs: Some(30),
-                },
-                cx,
-            )
-            .await
-        });
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let (scratch, agents, store, _rt, parent, child, _actor) = blocking_rig(true).await;
+            let cx = blocking_cx(scratch.path(), parent, "c-cancel-after-delivery");
+            let cancel = cx.cancel.clone();
+            let agents_wait = agents.clone();
+            let mut fut: std::pin::Pin<
+                Box<dyn std::future::Future<Output = anyhow::Result<tools::ToolOutput>> + Send>,
+            > = Box::pin(async move {
+                crate::peers::call_wait_peer(
+                    &agents_wait,
+                    crate::peers::WaitPeerArgs {
+                        to: "w1".into(),
+                        until: vec!["final".into()],
+                        timeout_secs: Some(30),
+                    },
+                    cx,
+                )
+                .await
+            });
 
-        poll_until_blocking_waits(&agents, &mut fut, 1).await;
+            poll_until_blocking_waits(&agents, &mut fut, 1).await;
 
-        // Child delivers its final while `fut` is NOT being polled: `tx.send`
-        // succeeds and `deliver_result` marks the exchange directly `consumed`
-        // (with `history_seq IS NULL`) and skips `enqueue_peer`.
-        let turn = TurnId::new();
-        agents
-            .ask(crate::communication::PeerTurnFinished {
-                session: child,
-                turn,
-                scope: None,
-                text: "final delivered before cancel".into(),
-                stop_reason: "end_turn".into(),
-            })
-            .await
-            .unwrap();
-        agents
-            .ask(AgentEvent::TurnFinished {
-                session: child,
-                turn,
-                stop_reason: "end_turn".into(),
-                usage: crate::Usage::default(),
-                context: 0,
-            })
-            .await
-            .unwrap();
+            // Child delivers its final while `fut` is NOT being polled: `tx.send`
+            // succeeds and `deliver_result` marks the exchange directly `consumed`
+            // (with `history_seq IS NULL`) and skips `enqueue_peer`.
+            let turn = TurnId::new();
+            agents
+                .ask(crate::communication::PeerTurnFinished {
+                    session: child,
+                    turn,
+                    scope: None,
+                    text: "final delivered before cancel".into(),
+                    stop_reason: "end_turn".into(),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(AgentEvent::TurnFinished {
+                    session: child,
+                    turn,
+                    stop_reason: "end_turn".into(),
+                    usage: crate::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
 
-        let (pre_rec, _) = store
-            .latest_child_result(child, parent, false)
-            .await
-            .unwrap()
-            .expect("child result exchange recorded");
-        let msg_id = pre_rec.receipt.id;
-        assert_eq!(pre_rec.receipt.state, PeerMessageState::Consumed);
-        assert!(store.pending_exchanges(parent, 10).await.unwrap().is_empty());
-        assert!(store.consumed_exchanges(parent).await.unwrap().is_empty());
+            let (pre_rec, _) = store
+                .latest_child_result(child, parent, false)
+                .await
+                .unwrap()
+                .expect("child result exchange recorded");
+            let msg_id = pre_rec.receipt.id;
+            assert_eq!(pre_rec.receipt.state, PeerMessageState::Consumed);
+            assert!(
+                store
+                    .pending_exchanges(parent, 10)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(store.consumed_exchanges(parent).await.unwrap().is_empty());
 
-        // Cancel fires BEFORE `fut` is polled again: biased select takes Cancel.
-        cancel.cancel();
-        let out = fut.await.unwrap();
-        assert!(!out.is_error, "{}", out.content);
-        let s = out.structured.expect("structured cancel output");
-        assert_eq!(s["state"], "not_running");
-        assert_eq!(s["reason"], "wait cancelled");
-        assert_eq!(s["timeout_secs"], 30);
-        assert_eq!(s["clamped"], false);
-        assert_eq!(agents.ask(BlockingWaitCount).await.unwrap(), 0);
+            // Cancel fires BEFORE `fut` is polled again: biased select takes Cancel.
+            cancel.cancel();
+            let out = fut.await.unwrap();
+            assert!(!out.is_error, "{}", out.content);
+            let s = out.structured.expect("structured cancel output");
+            assert_eq!(s["state"], "not_running");
+            assert_eq!(s["reason"], "wait cancelled");
+            assert_eq!(s["timeout_secs"], 30);
+            assert_eq!(s["clamped"], false);
+            assert_eq!(agents.ask(BlockingWaitCount).await.unwrap(), 0);
 
-        // The unread exchange must have been released (pending or delivered as <message>).
-        assert_exchange_released(&store, parent, msg_id, "final delivered before cancel").await;
+            // The unread exchange must have been released (pending or delivered as <message>).
+            assert_exchange_released(&store, parent, msg_id, "final delivered before cancel").await;
+        })
+        .await
+        .expect(
+            "blocking_wait_peer_cancel_after_delivery_releases_message_and_clears_wait timed out",
+        );
     }
 
     /// Timeout race test: a child final that lands at the exact deadline (so
@@ -2585,77 +2603,76 @@ mod tests {
     /// returned by `rx.close(); try_recv()` rather than lost to `Timeout`.
     #[tokio::test]
     async fn blocking_wait_peer_timeout_race_returns_arrived_value() {
-        let (scratch, agents, store, _rt, parent, child, _actor) = blocking_rig(true).await;
-        let cx = blocking_cx(scratch.path(), parent, "c-timeout-race");
-        let agents_wait = agents.clone();
-        let mut fut: std::pin::Pin<
-            Box<dyn std::future::Future<Output = anyhow::Result<tools::ToolOutput>> + Send>,
-        > = Box::pin(async move {
-            crate::peers::call_wait_peer(
-                &agents_wait,
-                crate::peers::WaitPeerArgs {
-                    to: "w1".into(),
-                    until: vec!["final".into()],
-                    timeout_secs: Some(5),
-                },
-                cx,
-            )
-            .await
-        });
-
-        poll_until_blocking_waits(&agents, &mut fut, 1).await;
-
-        // Advance the clock past the 5 s deadline while `fut` is suspended,
-        // then deliver the child's final so BOTH `sleep` and `rx` are ready on
-        // the next poll (the biased `TimedOut` arm runs with the value in `rx`).
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(6)).await;
-        tokio::time::resume();
-
-        let turn = TurnId::new();
-        agents
-            .ask(crate::communication::PeerTurnFinished {
-                session: child,
-                turn,
-                scope: None,
-                text: "arrived right at deadline".into(),
-                stop_reason: "end_turn".into(),
-            })
-            .await
-            .unwrap();
-        agents
-            .ask(AgentEvent::TurnFinished {
-                session: child,
-                turn,
-                stop_reason: "end_turn".into(),
-                usage: crate::Usage::default(),
-                context: 0,
-            })
-            .await
-            .unwrap();
-
-        let out = fut.await.unwrap();
-        assert!(!out.is_error, "{}", out.content);
-        let s = out.structured.expect("structured result");
-        assert_eq!(
-            s["state"], "final",
-            "send at deadline must return Final, not Timeout: {s}"
-        );
-        assert_eq!(s["text"], "arrived right at deadline");
-        assert_eq!(s["timeout_secs"], 5);
-        assert_eq!(s["clamped"], false);
-        assert_eq!(agents.ask(BlockingWaitCount).await.unwrap(), 0);
-
-        let msg_id: Uuid = s["id"].as_str().unwrap().parse().unwrap();
-        assert_eq!(
-            store
-                .exchange_receipt(msg_id)
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let (scratch, agents, store, _rt, parent, child, _actor) = blocking_rig(true).await;
+            let cx = blocking_cx(scratch.path(), parent, "c-timeout-race");
+            let agents_wait = agents.clone();
+            let mut fut: std::pin::Pin<
+                Box<dyn std::future::Future<Output = anyhow::Result<tools::ToolOutput>> + Send>,
+            > = Box::pin(async move {
+                crate::peers::call_wait_peer(
+                    &agents_wait,
+                    crate::peers::WaitPeerArgs {
+                        to: "w1".into(),
+                        until: vec!["final".into()],
+                        timeout_secs: Some(5),
+                    },
+                    cx,
+                )
                 .await
-                .unwrap()
-                .unwrap()
-                .state,
-            PeerMessageState::Consumed
-        );
+            });
+
+            poll_until_blocking_waits(&agents, &mut fut, 1).await;
+
+            // Advance the clock past the 5 s deadline while `fut` is suspended,
+            // then deliver the child's final so BOTH `sleep` and `rx` are ready on
+            // the next poll (the biased `TimedOut` arm runs with the value in `rx`).
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(6)).await;
+            tokio::time::resume();
+
+            let turn = TurnId::new();
+            agents
+                .ask(crate::communication::PeerTurnFinished {
+                    session: child,
+                    turn,
+                    scope: None,
+                    text: "arrived right at deadline".into(),
+                    stop_reason: "end_turn".into(),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(AgentEvent::TurnFinished {
+                    session: child,
+                    turn,
+                    stop_reason: "end_turn".into(),
+                    usage: crate::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+
+            let out = fut.await.unwrap();
+            assert!(!out.is_error, "{}", out.content);
+            let s = out.structured.expect("structured result");
+            assert_eq!(
+                s["state"], "final",
+                "send at deadline must return Final, not Timeout: {s}"
+            );
+            assert_eq!(s["text"], "arrived right at deadline");
+            assert_eq!(s["timeout_secs"], 5);
+            assert_eq!(s["clamped"], false);
+            assert_eq!(agents.ask(BlockingWaitCount).await.unwrap(), 0);
+
+            let msg_id: Uuid = s["id"].as_str().unwrap().parse().unwrap();
+            assert_eq!(
+                store.exchange_receipt(msg_id).await.unwrap().unwrap().state,
+                PeerMessageState::Consumed
+            );
+        })
+        .await
+        .expect("blocking_wait_peer_timeout_race_returns_arrived_value timed out");
     }
 
     /// Cleanup & Drop tests (M10 + Drop unread release + Drop outside runtime):
@@ -2668,172 +2685,224 @@ mod tests {
     /// 5. Dropping `BlockingWaitGuard` outside a Tokio runtime does not panic.
     #[tokio::test]
     async fn blocking_wait_peer_drop_and_timeout_clear_blocking_waits_and_release_unread() {
-        // 1. Cancel before delivery -> blocking_waits empty; later final reaches parent.
-        let (scratch, agents, store, _rt, parent, child, _actor) = blocking_rig(true).await;
-        let cx = blocking_cx(scratch.path(), parent, "c-cancel-before");
-        let cancel = cx.cancel.clone();
-        let agents_wait = agents.clone();
-        let mut fut: std::pin::Pin<
-            Box<dyn std::future::Future<Output = anyhow::Result<tools::ToolOutput>> + Send>,
-        > = Box::pin(async move {
-            crate::peers::call_wait_peer(
-                &agents_wait,
-                crate::peers::WaitPeerArgs {
-                    to: "w1".into(),
-                    until: vec!["final".into()],
-                    timeout_secs: Some(30),
-                },
-                cx,
-            )
-            .await
-        });
-        poll_until_blocking_waits(&agents, &mut fut, 1).await;
-        cancel.cancel();
-        let out = fut.await.unwrap();
-        assert_eq!(out.structured.unwrap()["state"], "not_running");
-        assert_eq!(agents.ask(BlockingWaitCount).await.unwrap(), 0);
+        tokio::time::timeout(Duration::from_secs(30), async {
+            // Single supervisor + store with three running children (`w1`, `w2`, `w3`)
+            // so all sub-scenarios stay isolated without opening three SQLite stores.
+            let scratch = crate::test_dir("wait-peer-drop-clean");
+            let mut a = agents_on(scratch.path().to_path_buf(), Some("a"), true).await;
+            let parent = SessionId::new();
+            a.store
+                .create_session(parent, "m", None, None, None)
+                .await
+                .unwrap();
+            let mut children = Vec::new();
+            for name in ["w1", "w2", "w3"] {
+                let child = SessionId::new();
+                a.store
+                    .create_session(child, "m", Some(parent), Some(name), None)
+                    .await
+                    .unwrap();
+                let actor = AcpChild::spawn(AcpChild::new(
+                    child,
+                    "omp".into(),
+                    acp::Transport::Dial(Arc::new(Offline)),
+                    a.rt.data_dir.clone(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Duration::from_secs(60),
+                    a.store.clone(),
+                    a.rt.clone(),
+                    Default::default(),
+                    Vec::new(),
+                ));
+                a.sessions.insert(
+                    child,
+                    Live {
+                        actor: LiveActor::Acp(actor),
+                        parent: Some((parent, name.into())),
+                        kind: crate::SessionKind::Chat,
+                    },
+                );
+                a.running.insert(child);
+                a.mirror(child).await;
+                children.push(child);
+            }
+            let (child1, _child2, child3) = (children[0], children[1], children[2]);
+            let store = a.store.clone();
+            let rt = a.rt.clone();
+            let agents = Agents::spawn_with_mailbox(a, runtime::subscriber_mailbox());
+            rt.subscribe::<Agents, AgentEvent>(&agents).await;
 
-        // Final arriving AFTER cancel is not swallowed.
-        let turn = TurnId::new();
-        agents
-            .ask(crate::communication::PeerTurnFinished {
-                session: child,
-                turn,
-                scope: None,
-                text: "arrived after cancel".into(),
-                stop_reason: "end_turn".into(),
-            })
-            .await
-            .unwrap();
-        agents
-            .ask(AgentEvent::TurnFinished {
-                session: child,
-                turn,
-                stop_reason: "end_turn".into(),
-                usage: crate::Usage::default(),
-                context: 0,
-            })
-            .await
-            .unwrap();
-        let (post_rec, _) = store
-            .latest_child_result(child, parent, false)
-            .await
-            .unwrap()
-            .expect("post-cancel child result recorded");
-        assert_exchange_released(&store, parent, post_rec.receipt.id, "arrived after cancel").await;
+            // 1. Cancel before delivery -> blocking_waits empty; later final reaches parent.
+            let cx = blocking_cx(scratch.path(), parent, "c-cancel-before");
+            let cancel = cx.cancel.clone();
+            let agents_wait = agents.clone();
+            let mut fut: std::pin::Pin<
+                Box<dyn std::future::Future<Output = anyhow::Result<tools::ToolOutput>> + Send>,
+            > = Box::pin(async move {
+                crate::peers::call_wait_peer(
+                    &agents_wait,
+                    crate::peers::WaitPeerArgs {
+                        to: "w1".into(),
+                        until: vec!["final".into()],
+                        timeout_secs: Some(30),
+                    },
+                    cx,
+                )
+                .await
+            });
+            poll_until_blocking_waits(&agents, &mut fut, 1).await;
+            cancel.cancel();
+            let out = fut.await.unwrap();
+            assert_eq!(out.structured.unwrap()["state"], "not_running");
+            assert_eq!(agents.ask(BlockingWaitCount).await.unwrap(), 0);
 
-        // 2. Timeout with no delivery -> blocking_waits empty (kills M10 timeout arm).
-        let (scratch2, agents2, _store2, _rt2, parent2, _child2, _actor2) =
-            blocking_rig(true).await;
-        let cx2 = blocking_cx(scratch2.path(), parent2, "c-timeout-clean");
-        let agents_wait2 = agents2.clone();
-        let mut fut2: std::pin::Pin<
-            Box<dyn std::future::Future<Output = anyhow::Result<tools::ToolOutput>> + Send>,
-        > = Box::pin(async move {
-            crate::peers::call_wait_peer(
-                &agents_wait2,
-                crate::peers::WaitPeerArgs {
-                    to: "w1".into(),
-                    until: vec!["final".into()],
-                    timeout_secs: Some(5),
-                },
-                cx2,
-            )
-            .await
-        });
-        poll_until_blocking_waits(&agents2, &mut fut2, 1).await;
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(6)).await;
-        tokio::time::resume();
-        let out2 = fut2.await.unwrap();
-        assert_eq!(out2.structured.unwrap()["state"], "timeout");
-        assert_eq!(
-            agents2.ask(BlockingWaitCount).await.unwrap(),
-            0,
-            "blocking_waits must be empty after timeout"
-        );
+            // Final arriving AFTER cancel is not swallowed.
+            let turn = TurnId::new();
+            agents
+                .ask(crate::communication::PeerTurnFinished {
+                    session: child1,
+                    turn,
+                    scope: None,
+                    text: "arrived after cancel".into(),
+                    stop_reason: "end_turn".into(),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(AgentEvent::TurnFinished {
+                    session: child1,
+                    turn,
+                    stop_reason: "end_turn".into(),
+                    usage: crate::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            let (post_rec, _) = store
+                .latest_child_result(child1, parent, false)
+                .await
+                .unwrap()
+                .expect("post-cancel child result recorded");
+            assert_exchange_released(&store, parent, post_rec.receipt.id, "arrived after cancel")
+                .await;
 
-        // 3. Drop while pending -> BlockingWaitGuard::drop clears blocking_waits (kills M10 Drop).
-        let cx3 = blocking_cx(scratch2.path(), parent2, "c-drop-pending");
-        let agents_wait3 = agents2.clone();
-        let mut fut3: std::pin::Pin<
-            Box<dyn std::future::Future<Output = anyhow::Result<tools::ToolOutput>> + Send>,
-        > = Box::pin(async move {
-            crate::peers::call_wait_peer(
-                &agents_wait3,
-                crate::peers::WaitPeerArgs {
-                    to: "w1".into(),
-                    until: vec!["final".into()],
-                    timeout_secs: Some(30),
-                },
-                cx3,
-            )
-            .await
-        });
-        poll_until_blocking_waits(&agents2, &mut fut3, 1).await;
-        drop(fut3);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while agents2.ask(BlockingWaitCount).await.unwrap() != 0 {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "DropPeerMessageWait from BlockingWaitGuard::drop must clear blocking_waits"
+            // 2. Timeout with no delivery -> blocking_waits empty (kills M10 timeout arm).
+            let cx2 = blocking_cx(scratch.path(), parent, "c-timeout-clean");
+            let agents_wait2 = agents.clone();
+            let mut fut2: std::pin::Pin<
+                Box<dyn std::future::Future<Output = anyhow::Result<tools::ToolOutput>> + Send>,
+            > = Box::pin(async move {
+                crate::peers::call_wait_peer(
+                    &agents_wait2,
+                    crate::peers::WaitPeerArgs {
+                        to: "w2".into(),
+                        until: vec!["final".into()],
+                        timeout_secs: Some(5),
+                    },
+                    cx2,
+                )
+                .await
+            });
+            poll_until_blocking_waits(&agents, &mut fut2, 1).await;
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(6)).await;
+            tokio::time::resume();
+            let out2 = fut2.await.unwrap();
+            assert_eq!(out2.structured.unwrap()["state"], "timeout");
+            assert_eq!(
+                agents.ask(BlockingWaitCount).await.unwrap(),
+                0,
+                "blocking_waits must be empty after timeout"
             );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
 
-        // 4. Drop after delivery (unread in rx) -> Drop releases the exchange.
-        let (scratch4, agents4, store4, _rt4, parent4, child4, _actor4) =
-            blocking_rig(true).await;
-        let cx4 = blocking_cx(scratch4.path(), parent4, "c-drop-after-delivery");
-        let agents_wait4 = agents4.clone();
-        let mut fut4: std::pin::Pin<
-            Box<dyn std::future::Future<Output = anyhow::Result<tools::ToolOutput>> + Send>,
-        > = Box::pin(async move {
-            crate::peers::call_wait_peer(
-                &agents_wait4,
-                crate::peers::WaitPeerArgs {
-                    to: "w1".into(),
-                    until: vec!["final".into()],
-                    timeout_secs: Some(30),
-                },
-                cx4,
-            )
-            .await
-        });
-        poll_until_blocking_waits(&agents4, &mut fut4, 1).await;
-        let turn4 = TurnId::new();
-        agents4
-            .ask(crate::communication::PeerTurnFinished {
-                session: child4,
-                turn: turn4,
-                scope: None,
-                text: "final before future drop".into(),
-                stop_reason: "end_turn".into(),
-            })
-            .await
-            .unwrap();
-        agents4
-            .ask(AgentEvent::TurnFinished {
-                session: child4,
-                turn: turn4,
-                stop_reason: "end_turn".into(),
-                usage: crate::Usage::default(),
-                context: 0,
-            })
-            .await
-            .unwrap();
-        let (rec4, _) = store4
-            .latest_child_result(child4, parent4, false)
-            .await
-            .unwrap()
-            .expect("child4 result recorded");
-        drop(fut4);
-        assert_exchange_released(&store4, parent4, rec4.receipt.id, "final before future drop")
-            .await;
-        assert_eq!(agents4.ask(BlockingWaitCount).await.unwrap(), 0);
+            // 3. Drop while pending -> BlockingWaitGuard::drop clears blocking_waits (kills M10 Drop).
+            let cx3 = blocking_cx(scratch.path(), parent, "c-drop-pending");
+            let agents_wait3 = agents.clone();
+            let mut fut3: std::pin::Pin<
+                Box<dyn std::future::Future<Output = anyhow::Result<tools::ToolOutput>> + Send>,
+            > = Box::pin(async move {
+                crate::peers::call_wait_peer(
+                    &agents_wait3,
+                    crate::peers::WaitPeerArgs {
+                        to: "w2".into(),
+                        until: vec!["final".into()],
+                        timeout_secs: Some(30),
+                    },
+                    cx3,
+                )
+                .await
+            });
+            poll_until_blocking_waits(&agents, &mut fut3, 1).await;
+            drop(fut3);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while agents.ask(BlockingWaitCount).await.unwrap() != 0 {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "DropPeerMessageWait from BlockingWaitGuard::drop must clear blocking_waits"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
 
-        // 5. Dropping BlockingWaitGuard outside a Tokio runtime does not panic.
-        crate::peers::test_drop_guard_outside_runtime(agents4, parent4);
+            // 4. Drop after delivery (unread in rx) -> Drop releases the exchange.
+            let cx4 = blocking_cx(scratch.path(), parent, "c-drop-after-delivery");
+            let agents_wait4 = agents.clone();
+            let mut fut4: std::pin::Pin<
+                Box<dyn std::future::Future<Output = anyhow::Result<tools::ToolOutput>> + Send>,
+            > = Box::pin(async move {
+                crate::peers::call_wait_peer(
+                    &agents_wait4,
+                    crate::peers::WaitPeerArgs {
+                        to: "w3".into(),
+                        until: vec!["final".into()],
+                        timeout_secs: Some(30),
+                    },
+                    cx4,
+                )
+                .await
+            });
+            poll_until_blocking_waits(&agents, &mut fut4, 1).await;
+            let turn4 = TurnId::new();
+            agents
+                .ask(crate::communication::PeerTurnFinished {
+                    session: child3,
+                    turn: turn4,
+                    scope: None,
+                    text: "final before future drop".into(),
+                    stop_reason: "end_turn".into(),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(AgentEvent::TurnFinished {
+                    session: child3,
+                    turn: turn4,
+                    stop_reason: "end_turn".into(),
+                    usage: crate::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            let (rec4, _) = store
+                .latest_child_result(child3, parent, false)
+                .await
+                .unwrap()
+                .expect("child3 result recorded");
+            drop(fut4);
+            assert_exchange_released(&store, parent, rec4.receipt.id, "final before future drop")
+                .await;
+            assert_eq!(agents.ask(BlockingWaitCount).await.unwrap(), 0);
+
+            // 5. Dropping BlockingWaitGuard outside a Tokio runtime does not panic.
+            crate::peers::test_drop_guard_outside_runtime(agents, parent);
+        })
+        .await
+        .expect(
+            "blocking_wait_peer_drop_and_timeout_clear_blocking_waits_and_release_unread timed out",
+        );
     }
 
     /// Coverage gap (M11): when `hand_off` sees `stopped_by_parent` with
@@ -2841,120 +2910,128 @@ mod tests {
     /// waiters with `not_running` ("child was stopped by parent").
     #[tokio::test]
     async fn blocking_wait_peer_fails_not_running_when_child_stopped_by_parent() {
-        let mut rig = Rig::new().await;
-        let (child, _actor) = rig.child("w1").await;
-        rig.a.running.insert(child);
-        rig.a.mirror(child).await;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let mut rig = Rig::new().await;
+            let (child, _actor) = rig.child("w1").await;
+            rig.a.running.insert(child);
+            rig.a.mirror(child).await;
 
-        let outcome = rig
-            .a
-            .register_peer_message_wait(WaitPeerMessage {
-                session: rig.parent,
-                to: "w1".into(),
-                conditions: vec![PeerMessageCondition::Final],
-            })
-            .await
-            .unwrap();
-        let mut rx = match outcome {
-            PeerMessageWaitOutcome::Pending { rx, .. } => rx,
-            PeerMessageWaitOutcome::Ready(r) => panic!("expected Pending, got {r:?}"),
-        };
-        assert_eq!(rig.a.activity.blocking_waits.len(), 1);
+            let outcome = rig
+                .a
+                .register_peer_message_wait(WaitPeerMessage {
+                    session: rig.parent,
+                    to: "w1".into(),
+                    conditions: vec![PeerMessageCondition::Final],
+                })
+                .await
+                .unwrap();
+            let mut rx = match outcome {
+                PeerMessageWaitOutcome::Pending { rx, .. } => rx,
+                PeerMessageWaitOutcome::Ready(r) => panic!("expected Pending, got {r:?}"),
+            };
+            assert_eq!(rig.a.activity.blocking_waits.len(), 1);
 
-        // Simulate child turn ending cancelled after being marked stopped_by_parent.
-        rig.a.stopped_by_parent.insert(child);
-        let turn = TurnId::new();
-        rig.a.turn_finished(child, turn, "cancelled").await;
+            // Simulate child turn ending cancelled after being marked stopped_by_parent.
+            rig.a.stopped_by_parent.insert(child);
+            let turn = TurnId::new();
+            rig.a.turn_finished(child, turn, "cancelled").await;
 
-        let res = rx
-            .try_recv()
-            .expect("fail_final_waits must settle waiter on stop-by-parent");
-        match res {
-            PeerMessageWaitResult::NotRunning {
-                child: c,
-                name,
-                child_state,
-                reason,
-                ..
-            } => {
-                assert_eq!(c, child);
-                assert_eq!(name, "w1");
-                assert_eq!(child_state, PeerStateWord::NotRunning);
-                assert_eq!(reason, "child was stopped by parent");
+            let res = rx
+                .try_recv()
+                .expect("fail_final_waits must settle waiter on stop-by-parent");
+            match res {
+                PeerMessageWaitResult::NotRunning {
+                    child: c,
+                    name,
+                    child_state,
+                    reason,
+                    ..
+                } => {
+                    assert_eq!(c, child);
+                    assert_eq!(name, "w1");
+                    assert_eq!(child_state, PeerStateWord::NotRunning);
+                    assert_eq!(reason, "child was stopped by parent");
+                }
+                other => panic!("expected NotRunning, got {other:?}"),
             }
-            other => panic!("expected NotRunning, got {other:?}"),
-        }
-        assert!(rig.a.activity.blocking_waits.is_empty());
+            assert!(rig.a.activity.blocking_waits.is_empty());
+        })
+        .await
+        .expect("blocking_wait_peer_fails_not_running_when_child_stopped_by_parent timed out");
     }
 
     /// Coverage gap (M12): owner_answer on the sender's session settles a live
     /// blocking `wait_peer(to, until=["replied:<id>"])`.
     #[tokio::test]
     async fn blocking_wait_peer_settles_on_owner_answer() {
-        let (scratch, agents, store, _rt, parent, child, _actor) = blocking_rig(true).await;
-        let from_parent = format!("session:{parent}");
-        let to_child = format!("session:{child}");
-        let orig = store
-            .accept_exchange(&crate::store::communication::AcceptExchange {
-                sender: &from_parent,
-                recipient: &to_child,
-                sender_session: Some(parent),
-                recipient_session: Some(child),
-                request_id: Some("req-owner-answer"),
-                reply_to: None,
-                request_scope: None,
-                generation: 1,
-                body: "need answer",
-            })
-            .await
-            .unwrap();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let (scratch, agents, store, _rt, parent, child, _actor) = blocking_rig(true).await;
+            let from_parent = format!("session:{parent}");
+            let to_child = format!("session:{child}");
+            let orig = store
+                .accept_exchange(&crate::store::communication::AcceptExchange {
+                    sender: &from_parent,
+                    recipient: &to_child,
+                    sender_session: Some(parent),
+                    recipient_session: Some(child),
+                    request_id: Some("req-owner-answer"),
+                    reply_to: None,
+                    request_scope: None,
+                    generation: 1,
+                    body: "need answer",
+                })
+                .await
+                .unwrap();
 
-        let cx = blocking_cx(scratch.path(), parent, "c-owner-answer");
-        let agents_wait = agents.clone();
-        let req_id = orig.id;
-        let mut handle = tokio::spawn(async move {
-            crate::peers::call_wait_peer(
-                &agents_wait,
-                crate::peers::WaitPeerArgs {
-                    to: "w1".into(),
-                    until: vec![format!("replied:{req_id}")],
-                    timeout_secs: Some(10),
-                },
-                cx,
-            )
-            .await
-            .unwrap()
-        });
+            let cx = blocking_cx(scratch.path(), parent, "c-owner-answer");
+            let agents_wait = agents.clone();
+            let req_id = orig.id;
+            let mut handle = tokio::spawn(async move {
+                crate::peers::call_wait_peer(
+                    &agents_wait,
+                    crate::peers::WaitPeerArgs {
+                        to: "w1".into(),
+                        until: vec![format!("replied:{req_id}")],
+                        timeout_secs: Some(10),
+                    },
+                    cx,
+                )
+                .await
+                .unwrap()
+            });
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while agents.ask(BlockingWaitCount).await.unwrap() < 1 {
-            assert!(tokio::time::Instant::now() < deadline);
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(!handle.is_finished());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while agents.ask(BlockingWaitCount).await.unwrap() < 1 {
+                assert!(tokio::time::Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(!handle.is_finished());
 
-        agents
-            .ask(crate::communication::AnswerPeerRequest {
-                session: parent,
-                reply_to: orig.id,
-                text: "owner resolved it".into(),
-            })
-            .await
-            .unwrap();
+            agents
+                .ask(crate::communication::AnswerPeerRequest {
+                    session: parent,
+                    reply_to: orig.id,
+                    text: "owner resolved it".into(),
+                })
+                .await
+                .unwrap();
 
-        let out = tokio::time::timeout(Duration::from_secs(2), &mut handle)
-            .await
-            .expect("owner_answer must settle wait_peer promptly")
-            .unwrap();
-        assert!(!out.is_error, "{}", out.content);
-        let s = out.structured.expect("structured reply");
-        assert_eq!(s["state"], "replied");
-        assert_eq!(s["reply_to"], orig.id.to_string());
-        assert_eq!(s["text"], "owner resolved it");
-        assert_eq!(s["child"], child.to_string());
-        assert_eq!(s["timeout_secs"], 10);
-        assert_eq!(s["clamped"], false);
-        assert_eq!(agents.ask(BlockingWaitCount).await.unwrap(), 0);
+            let out = tokio::time::timeout(Duration::from_secs(2), &mut handle)
+                .await
+                .expect("owner_answer must settle wait_peer promptly")
+                .unwrap();
+            assert!(!out.is_error, "{}", out.content);
+            let s = out.structured.expect("structured reply");
+            assert_eq!(s["state"], "replied");
+            assert_eq!(s["reply_to"], orig.id.to_string());
+            assert_eq!(s["text"], "owner resolved it");
+            assert_eq!(s["child"], child.to_string());
+            assert_eq!(s["timeout_secs"], 10);
+            assert_eq!(s["clamped"], false);
+            assert_eq!(agents.ask(BlockingWaitCount).await.unwrap(), 0);
+        })
+        .await
+        .expect("blocking_wait_peer_settles_on_owner_answer timed out");
     }
 
     /// Residual cancel window in `Turn::finish_batch`: when `wait_peer` in a
@@ -2966,6 +3043,7 @@ mod tests {
     #[test]
     fn blocking_wait_peer_cancelled_batch_releases_consumed_exchange() {
         crate::with_test_registry(async {
+            tokio::time::timeout(Duration::from_secs(20), async {
             use std::sync::atomic::{AtomicUsize, Ordering};
             use wiremock::matchers::{method, path};
             use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -3174,6 +3252,11 @@ mod tests {
 
             let store = a.store.clone();
             let rt = a.rt.clone();
+            reg.ask(tools::InstallJournal(Arc::new(
+                crate::durability::journal::StoreJournal(Arc::new(store.clone())),
+            )))
+            .await
+            .unwrap();
             let agents = Agents::spawn_with_mailbox(a, runtime::subscriber_mailbox());
             agents.register(AGENT_ACTOR).unwrap();
             rt.subscribe::<Agents, AgentEvent>(&agents).await;
@@ -3231,9 +3314,17 @@ mod tests {
                     && rec.receipt.state == PeerMessageState::Consumed
                     && agents.ask(BlockingWaitCount).await.unwrap() == 0
                 {
-                    // Allow registry's `journal.call_finished` to commit.
-                    tokio::time::sleep(Duration::from_millis(80)).await;
-                    break rec.receipt.id;
+                    let row_state: Option<String> = sqlx::query_scalar(
+                        "SELECT state FROM tool_calls WHERE session_id = ? AND call_id = ?",
+                    )
+                    .bind(parent.to_string())
+                    .bind("call_wait_batch")
+                    .fetch_optional(store.pool())
+                    .await
+                    .unwrap_or(None);
+                    if row_state.as_deref() == Some("finished") {
+                        break rec.receipt.id;
+                    }
                 }
                 assert!(tokio::time::Instant::now() < wait_done_deadline);
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -3261,6 +3352,9 @@ mod tests {
 
             agents.kill();
             agents.wait_for_shutdown().await;
+            })
+            .await
+            .expect("blocking_wait_peer_cancelled_batch_releases_consumed_exchange timed out");
         });
     }
 
@@ -3269,92 +3363,91 @@ mod tests {
     /// `clamped` on `Final`.
     #[tokio::test]
     async fn blocking_wait_peer_works_with_native_child() {
-        let scratch = crate::test_dir("wait-peer-native-child");
-        let mut a = agents_on(scratch.path().to_path_buf(), Some("a"), true).await;
-        let parent = SessionId::new();
-        a.store
-            .create_session(parent, "m", None, None, None)
-            .await
-            .unwrap();
-        let child = SessionId::new();
-        a.store
-            .create_session(child, "m", Some(parent), Some("native-kid"), None)
-            .await
-            .unwrap();
-        let actor = a.actor(child).await.unwrap();
-        assert!(matches!(actor, LiveActor::Native(_)));
-        a.running.insert(child);
-        a.mirror(child).await;
-        let store = a.store.clone();
-        let rt = a.rt.clone();
-        let agents = Agents::spawn_with_mailbox(a, runtime::subscriber_mailbox());
-        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let scratch = crate::test_dir("wait-peer-native-child");
+            let mut a = agents_on(scratch.path().to_path_buf(), Some("a"), true).await;
+            let parent = SessionId::new();
+            a.store
+                .create_session(parent, "m", None, None, None)
+                .await
+                .unwrap();
+            let child = SessionId::new();
+            a.store
+                .create_session(child, "m", Some(parent), Some("native-kid"), None)
+                .await
+                .unwrap();
+            let actor = a.actor(child).await.unwrap();
+            assert!(matches!(actor, LiveActor::Native(_)));
+            a.running.insert(child);
+            a.mirror(child).await;
+            let store = a.store.clone();
+            let rt = a.rt.clone();
+            let agents = Agents::spawn_with_mailbox(a, runtime::subscriber_mailbox());
+            rt.subscribe::<Agents, AgentEvent>(&agents).await;
 
-        let agents_wait = agents.clone();
-        let dir = scratch.path().to_path_buf();
-        let mut handle = tokio::spawn(async move {
-            crate::peers::call_wait_peer(
-                &agents_wait,
-                crate::peers::WaitPeerArgs {
-                    to: "native-kid".into(),
-                    until: vec!["final".into()],
-                    timeout_secs: Some(9999),
-                },
-                blocking_cx(&dir, parent, "c-native-final"),
-            )
-            .await
-            .unwrap()
-        });
-
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while agents.ask(BlockingWaitCount).await.unwrap() < 1 {
-            assert!(tokio::time::Instant::now() < deadline);
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(!handle.is_finished());
-
-        let turn = TurnId::new();
-        agents
-            .ask(crate::communication::PeerTurnFinished {
-                session: child,
-                turn,
-                scope: None,
-                text: "native final 123".into(),
-                stop_reason: "end_turn".into(),
-            })
-            .await
-            .unwrap();
-        agents
-            .ask(AgentEvent::TurnFinished {
-                session: child,
-                turn,
-                stop_reason: "end_turn".into(),
-                usage: crate::Usage::default(),
-                context: 0,
-            })
-            .await
-            .unwrap();
-
-        let out = tokio::time::timeout(Duration::from_secs(2), &mut handle)
-            .await
-            .expect("native child final should wake wait_peer")
-            .unwrap();
-        assert!(!out.is_error, "{}", out.content);
-        let s = out.structured.expect("structured final");
-        assert_eq!(s["state"], "final");
-        assert_eq!(s["text"], "native final 123");
-        assert_eq!(s["timeout_secs"], 3600);
-        assert_eq!(s["clamped"], true);
-        let msg_id: Uuid = s["id"].as_str().unwrap().parse().unwrap();
-        assert_eq!(
-            store
-                .exchange_receipt(msg_id)
+            let agents_wait = agents.clone();
+            let dir = scratch.path().to_path_buf();
+            let mut handle = tokio::spawn(async move {
+                crate::peers::call_wait_peer(
+                    &agents_wait,
+                    crate::peers::WaitPeerArgs {
+                        to: "native-kid".into(),
+                        until: vec!["final".into()],
+                        timeout_secs: Some(9999),
+                    },
+                    blocking_cx(&dir, parent, "c-native-final"),
+                )
                 .await
                 .unwrap()
-                .unwrap()
-                .state,
-            PeerMessageState::Consumed
-        );
+            });
+
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while agents.ask(BlockingWaitCount).await.unwrap() < 1 {
+                assert!(tokio::time::Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(!handle.is_finished());
+
+            let turn = TurnId::new();
+            agents
+                .ask(crate::communication::PeerTurnFinished {
+                    session: child,
+                    turn,
+                    scope: None,
+                    text: "native final 123".into(),
+                    stop_reason: "end_turn".into(),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(AgentEvent::TurnFinished {
+                    session: child,
+                    turn,
+                    stop_reason: "end_turn".into(),
+                    usage: crate::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+
+            let out = tokio::time::timeout(Duration::from_secs(2), &mut handle)
+                .await
+                .expect("native child final should wake wait_peer")
+                .unwrap();
+            assert!(!out.is_error, "{}", out.content);
+            let s = out.structured.expect("structured final");
+            assert_eq!(s["state"], "final");
+            assert_eq!(s["text"], "native final 123");
+            assert_eq!(s["timeout_secs"], 3600);
+            assert_eq!(s["clamped"], true);
+            let msg_id: Uuid = s["id"].as_str().unwrap().parse().unwrap();
+            assert_eq!(
+                store.exchange_receipt(msg_id).await.unwrap().unwrap().state,
+                PeerMessageState::Consumed
+            );
+        })
+        .await
+        .expect("blocking_wait_peer_works_with_native_child timed out");
     }
 
     /// Non-blocking coverage: state-watch `wait_peer` reports `timeout_secs` +
@@ -3362,85 +3455,89 @@ mod tests {
     /// communication is off (no `generation: None` waiter).
     #[tokio::test]
     async fn blocking_wait_peer_state_watch_clamp_and_comm_off_refusal() {
-        // 1. State-watch clamping reported honestly in structured output and text.
-        let (scratch, agents, _store, _rt, parent, _child, _actor) = blocking_rig(true).await;
-        let out = crate::peers::call_wait_peer(
-            &agents,
-            crate::peers::WaitPeerArgs {
-                to: "w1".into(),
-                until: vec!["done".into()],
-                timeout_secs: Some(9999),
-            },
-            blocking_cx(scratch.path(), parent, "c-state-clamp"),
-        )
-        .await
-        .unwrap();
-        assert!(!out.is_error, "{}", out.content);
-        assert!(
-            out.content.contains("clamped to 3600s"),
-            "state-watch text should report clamp: {}",
-            out.content
-        );
-        let s = out.structured.expect("structured state-watch");
-        assert_eq!(s["timeout_secs"], 3600);
-        assert_eq!(s["clamped"], true);
-
-        // 2. Communication off -> blocking wait_peer refuses instead of registering generation: None.
-        let scratch_off = crate::test_dir("wait-peer-comm-off");
-        let mut a = agents_on(scratch_off.path().to_path_buf(), Some("a"), false).await;
-        let parent_off = SessionId::new();
-        a.store
-            .create_session(parent_off, "m", None, None, None)
+        tokio::time::timeout(Duration::from_secs(15), async {
+            // 1. State-watch clamping reported honestly in structured output and text.
+            let (scratch, agents, _store, _rt, parent, _child, _actor) = blocking_rig(true).await;
+            let out = crate::peers::call_wait_peer(
+                &agents,
+                crate::peers::WaitPeerArgs {
+                    to: "w1".into(),
+                    until: vec!["done".into()],
+                    timeout_secs: Some(9999),
+                },
+                blocking_cx(scratch.path(), parent, "c-state-clamp"),
+            )
             .await
             .unwrap();
-        let child_off = SessionId::new();
-        a.store
-            .create_session(child_off, "m", Some(parent_off), Some("w1"), None)
+            assert!(!out.is_error, "{}", out.content);
+            assert!(
+                out.content.contains("clamped to 3600s"),
+                "state-watch text should report clamp: {}",
+                out.content
+            );
+            let s = out.structured.expect("structured state-watch");
+            assert_eq!(s["timeout_secs"], 3600);
+            assert_eq!(s["clamped"], true);
+
+            // 2. Communication off -> blocking wait_peer refuses instead of registering generation: None.
+            let scratch_off = crate::test_dir("wait-peer-comm-off");
+            let mut a = agents_on(scratch_off.path().to_path_buf(), Some("a"), false).await;
+            let parent_off = SessionId::new();
+            a.store
+                .create_session(parent_off, "m", None, None, None)
+                .await
+                .unwrap();
+            let child_off = SessionId::new();
+            a.store
+                .create_session(child_off, "m", Some(parent_off), Some("w1"), None)
+                .await
+                .unwrap();
+            let actor_off = AcpChild::spawn(AcpChild::new(
+                child_off,
+                "omp".into(),
+                acp::Transport::Dial(Arc::new(Offline)),
+                a.rt.data_dir.clone(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Duration::from_secs(60),
+                a.store.clone(),
+                a.rt.clone(),
+                Default::default(),
+                Vec::new(),
+            ));
+            a.sessions.insert(
+                child_off,
+                Live {
+                    actor: LiveActor::Acp(actor_off),
+                    parent: Some((parent_off, "w1".into())),
+                    kind: crate::SessionKind::Chat,
+                },
+            );
+            a.running.insert(child_off);
+            let agents_off = Agents::spawn_with_mailbox(a, runtime::subscriber_mailbox());
+
+            let out_off = crate::peers::call_wait_peer(
+                &agents_off,
+                crate::peers::WaitPeerArgs {
+                    to: "w1".into(),
+                    until: vec!["final".into()],
+                    timeout_secs: Some(5),
+                },
+                blocking_cx(scratch_off.path(), parent_off, "c-comm-off"),
+            )
             .await
             .unwrap();
-        let actor_off = AcpChild::spawn(AcpChild::new(
-            child_off,
-            "omp".into(),
-            acp::Transport::Dial(Arc::new(Offline)),
-            a.rt.data_dir.clone(),
-            None,
-            None,
-            None,
-            None,
-            None,
-            Duration::from_secs(60),
-            a.store.clone(),
-            a.rt.clone(),
-            Default::default(),
-            Vec::new(),
-        ));
-        a.sessions.insert(
-            child_off,
-            Live {
-                actor: LiveActor::Acp(actor_off),
-                parent: Some((parent_off, "w1".into())),
-                kind: crate::SessionKind::Chat,
-            },
-        );
-        a.running.insert(child_off);
-        let agents_off = Agents::spawn_with_mailbox(a, runtime::subscriber_mailbox());
-
-        let out_off = crate::peers::call_wait_peer(
-            &agents_off,
-            crate::peers::WaitPeerArgs {
-                to: "w1".into(),
-                until: vec!["final".into()],
-                timeout_secs: Some(5),
-            },
-            blocking_cx(scratch_off.path(), parent_off, "c-comm-off"),
-        )
+            assert!(
+                out_off.is_error,
+                "blocking wait_peer must refuse when communication is off: {}",
+                out_off.content
+            );
+            assert_eq!(agents_off.ask(BlockingWaitCount).await.unwrap(), 0);
+        })
         .await
-        .unwrap();
-        assert!(
-            out_off.is_error,
-            "blocking wait_peer must refuse when communication is off: {}",
-            out_off.content
-        );
-        assert_eq!(agents_off.ask(BlockingWaitCount).await.unwrap(), 0);
+        .expect("blocking_wait_peer_state_watch_clamp_and_comm_off_refusal timed out");
     }
 }

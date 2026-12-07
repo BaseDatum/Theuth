@@ -4878,79 +4878,85 @@ mod tests {
 
     #[tokio::test]
     async fn release_consumed_exchange_flips_direct_consumed_and_ignores_history_consumed() {
-        let (store, a, _dir) = fresh().await;
-        let b = SessionId::new();
-        store
-            .create_session(b, "m", Some(a), Some("b"), None)
-            .await
-            .unwrap();
-        let from_b = format!("session:{b}");
-        let to_a = format!("session:{a}");
-
-        // 1. Direct-consumed exchange (history_seq IS NULL) flips back to `accepted`.
-        let direct = store
-            .accept_exchange(&accept(&from_b, &to_a, Some(b), Some(a), "direct final"))
-            .await
-            .unwrap();
-        store
-            .consume_exchange_direct(direct.id, a, 1)
-            .await
-            .unwrap()
-            .expect("consumed directly");
-        assert!(store.pending_exchanges(a, 10).await.unwrap().is_empty());
-
-        // Wrong recipient is ignored.
-        assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            let (store, a, _dir) = fresh().await;
+            let b = SessionId::new();
             store
-                .release_consumed_exchange(direct.id, b)
+                .create_session(b, "m", Some(a), Some("b"), None)
+                .await
+                .unwrap();
+            let from_b = format!("session:{b}");
+            let to_a = format!("session:{a}");
+
+            // 1. Direct-consumed exchange (history_seq IS NULL) flips back to `accepted`.
+            let direct = store
+                .accept_exchange(&accept(&from_b, &to_a, Some(b), Some(a), "direct final"))
+                .await
+                .unwrap();
+            store
+                .consume_exchange_direct(direct.id, a, 1)
                 .await
                 .unwrap()
-                .is_none()
-        );
-        // Right recipient flips `consumed` -> `accepted`.
-        let (rec, row_gen) = store
-            .release_consumed_exchange(direct.id, a)
-            .await
-            .unwrap()
-            .expect("direct-consumed exchange should release");
-        assert_eq!(rec.receipt.id, direct.id);
-        assert_eq!(rec.receipt.state, PeerMessageState::Accepted);
-        assert_eq!(row_gen, 1);
-        assert_eq!(store.pending_exchanges(a, 10).await.unwrap().len(), 1);
-        // Idempotent: releasing again returns None.
-        assert!(
-            store
+                .expect("consumed directly");
+            assert!(store.pending_exchanges(a, 10).await.unwrap().is_empty());
+
+            // Wrong recipient is ignored.
+            assert!(
+                store
+                    .release_consumed_exchange(direct.id, b)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            // Right recipient flips `consumed` -> `accepted`.
+            let (rec, row_gen) = store
                 .release_consumed_exchange(direct.id, a)
                 .await
                 .unwrap()
-                .is_none()
-        );
+                .expect("direct-consumed exchange should release");
+            assert_eq!(rec.receipt.id, direct.id);
+            assert_eq!(rec.receipt.state, PeerMessageState::Accepted);
+            assert_eq!(row_gen, 1);
+            assert_eq!(store.pending_exchanges(a, 10).await.unwrap().len(), 1);
+            // Idempotent: releasing again returns None.
+            assert!(
+                store
+                    .release_consumed_exchange(direct.id, a)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
 
-        // 2. History-consumed exchange (history_seq IS NOT NULL) is NOT touched.
-        let hist = store
-            .accept_exchange(&accept(&from_b, &to_a, Some(b), Some(a), "history msg"))
-            .await
-            .unwrap();
-        store
-            .consume_exchange(hist.id, a, 1, ChatMessage::user("history msg"))
-            .await
-            .unwrap()
-            .expect("consumed into history");
-        assert!(
+            // 2. History-consumed exchange (history_seq IS NOT NULL) is NOT touched.
+            let hist = store
+                .accept_exchange(&accept(&from_b, &to_a, Some(b), Some(a), "history msg"))
+                .await
+                .unwrap();
             store
-                .release_consumed_exchange(hist.id, a)
+                .consume_exchange(hist.id, a, 1, ChatMessage::user("history msg"))
                 .await
                 .unwrap()
-                .is_none()
-        );
-        assert_eq!(
-            store
-                .exchange_receipt(hist.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .state,
-            PeerMessageState::Consumed
+                .expect("consumed into history");
+            assert!(
+                store
+                    .release_consumed_exchange(hist.id, a)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                store
+                    .exchange_receipt(hist.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                PeerMessageState::Consumed
+            );
+        })
+        .await
+        .expect(
+            "release_consumed_exchange_flips_direct_consumed_and_ignores_history_consumed timed out",
         );
     }
 }
