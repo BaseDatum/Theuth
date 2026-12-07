@@ -2056,6 +2056,76 @@ impl Store {
         rows.into_iter().map(PeerRecord::try_from).collect()
     }
 
+    /// Latest turn-final result exchange (`request_id LIKE 'result:%'`) from
+    /// `child` to `parent`, together with its stored admission `generation`.
+    /// When `accepted_only` is true, only unconsumed (`accepted`) results are
+    /// matched; otherwise both `accepted` and `consumed` results are matched.
+    pub async fn latest_child_result(
+        &self,
+        child: SessionId,
+        parent: SessionId,
+        accepted_only: bool,
+    ) -> anyhow::Result<Option<(PeerRecord, i64)>> {
+        let sql = if accepted_only {
+            concat!(
+                "SELECT ",
+                exchange_cols!(),
+                " FROM peer_exchanges \
+                 WHERE sender_session = ?1 AND recipient_session = ?2 \
+                 AND request_id LIKE 'result:%' AND state = 'accepted' \
+                 ORDER BY accepted_seq DESC LIMIT 1"
+            )
+        } else {
+            concat!(
+                "SELECT ",
+                exchange_cols!(),
+                " FROM peer_exchanges \
+                 WHERE sender_session = ?1 AND recipient_session = ?2 \
+                 AND request_id LIKE 'result:%' AND state IN ('accepted', 'consumed') \
+                 ORDER BY accepted_seq DESC LIMIT 1"
+            )
+        };
+        let row: Option<ExchangeRow> = sqlx::query_as(sql)
+            .bind(child.to_string())
+            .bind(parent.to_string())
+            .fetch_optional(&self.read)
+            .await?;
+        row.map(|r| {
+            let generation = r.generation;
+            Ok((PeerRecord::try_from(r)?, generation))
+        })
+        .transpose()
+    }
+
+    /// Latest reply exchange from `from` to `recipient` whose `reply_to` equals
+    /// `reply_to` (`accepted` or `consumed`), together with its stored
+    /// admission `generation`.
+    pub async fn latest_reply_from(
+        &self,
+        from: SessionId,
+        recipient: SessionId,
+        reply_to: Uuid,
+    ) -> anyhow::Result<Option<(PeerRecord, i64)>> {
+        let row: Option<ExchangeRow> = sqlx::query_as(concat!(
+            "SELECT ",
+            exchange_cols!(),
+            " FROM peer_exchanges \
+             WHERE sender_session = ?1 AND recipient_session = ?2 \
+             AND reply_to = ?3 AND state IN ('accepted', 'consumed') \
+             ORDER BY accepted_seq DESC LIMIT 1"
+        ))
+        .bind(from.to_string())
+        .bind(recipient.to_string())
+        .bind(reply_to.to_string())
+        .fetch_optional(&self.read)
+        .await?;
+        row.map(|r| {
+            let generation = r.generation;
+            Ok((PeerRecord::try_from(r)?, generation))
+        })
+        .transpose()
+    }
+
     /// Every exchange linked into `recipient`'s history, as `(history_seq,
     /// record)` in seq order: the provenance of peer-originated user rows
     /// when a transcript is loaded (50 §9).

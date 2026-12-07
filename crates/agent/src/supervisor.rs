@@ -3281,6 +3281,7 @@ impl Agents {
             }
         }
         self.expire_waits(REASON, |w| !w.generation.live());
+        self.expire_blocking_waits(REASON, |w| w.generation.as_ref().is_some_and(|g| !g.live()));
         self.network_revoked(subtree, REASON).await;
     }
 
@@ -3356,10 +3357,22 @@ impl Agents {
         let error = self.child_errors.remove(&(child, turn));
         let text = self.turn_text.remove(&(child, turn));
         if stopped_by_parent && stop_reason == "cancelled" {
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::NotRunning,
+                "child was stopped by parent",
+            );
             return;
         }
         let Some(mut text) = text else {
             tracing::error!(session = %child, %turn, "child turn finished without its PeerTurnFinished result");
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::Idle,
+                "child turn finished without a final result",
+            );
             self.error(
                 parent,
                 format!(
@@ -3451,6 +3464,12 @@ impl Agents {
         let generation = self.communication.0.write().route(child, parent);
         let Ok(generation) = generation else {
             tracing::info!(session = %child, %parent, "child result not delivered: communication off");
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::Idle,
+                "communication is off",
+            );
             return Ok(());
         };
         let (from_key, to_key) = (format!("session:{child}"), format!("session:{parent}"));
@@ -3482,6 +3501,12 @@ impl Agents {
         if cancelled {
             // The scope was cancelled while the child ran: its result is
             // recorded, never a continuation of the cancelled request.
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::NotRunning,
+                "child turn was cancelled",
+            );
             self.enqueued.remove(&receipt.id);
             match self.store.fail_exchange(receipt.id, "cancelled").await {
                 Ok(r) => self.peer_changed(&r).await,
@@ -3493,6 +3518,23 @@ impl Agents {
             // The parent already holds this result as the reply to its own
             // request (50 §7): the durable record exists, consumed without a
             // second turn.
+            self.settle_final_waits(parent, child, receipt.id, text);
+            let revision = generation.revision() as i64;
+            if let Ok(Some(r)) = self
+                .store
+                .consume_exchange_direct(receipt.id, parent, revision)
+                .await
+            {
+                self.peer_changed(&r).await;
+            }
+            self.enqueued.remove(&receipt.id);
+            return Ok(());
+        }
+        // A parent blocked in `wait_peer(child, until=["final"])` takes the
+        // turn-final result directly, matching `send_message{await_reply}`:
+        // mark the exchange `consumed` and skip `enqueue_peer` so no duplicate
+        // `<message>` wakes the parent a second time.
+        if self.settle_final_waits(parent, child, receipt.id, text) {
             let revision = generation.revision() as i64;
             if let Ok(Some(r)) = self
                 .store
@@ -8762,6 +8804,7 @@ impl Agents {
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "unknown message".to_string())?;
             if self.settle_wait(&original) {
+                self.settle_reply_waits(to, m.from, request, receipt.id, &body);
                 let settled = self
                     .store
                     .consume_exchange_direct(receipt.id, to, generation.revision() as i64)
@@ -8780,6 +8823,38 @@ impl Agents {
                     reply,
                 }));
             }
+        }
+        // A caller blocked in `wait_peer(to, until=["replied:<request>"])`
+        // takes the matching reply directly, matching `send_message{await_reply}`:
+        // mark the reply exchange `consumed` and skip `enqueue_peer` so no
+        // duplicate `<message>` wakes the caller a second time.
+        if let Some(request) = m.reply_to
+            && self.settle_reply_waits(to, m.from, request, receipt.id, &body)
+        {
+            if let Some(t) = self.ledger.turn_of(m.from)
+                && self.bound.get(&(m.from, t)) == Some(&request)
+            {
+                self.delivered.insert((m.from, t), to);
+            }
+            let settled = self
+                .store
+                .consume_exchange_direct(receipt.id, to, generation.revision() as i64)
+                .await
+                .map_err(comm_err)?
+                .unwrap_or_else(|| receipt.clone());
+            self.enqueued.remove(&receipt.id);
+            self.peer_changed(&settled).await;
+            if let Ok(Some(original)) = self.store.exchange_receipt(request).await {
+                self.peer_changed(&original).await;
+            }
+            let reply = m
+                .await_reply
+                .then(|| self.wait(m.from, to_key, settled.id, generation))
+                .transpose()?;
+            return Ok(Step::Done(Delivered {
+                receipt: settled,
+                reply,
+            }));
         }
         // 69 P: the recipient lives on another engine — its owner runs the
         // intake; nothing here is woken.
@@ -10035,6 +10110,11 @@ impl Message<AnswerPeerRequest> for Agents {
                 })
                 .await;
             self.settle_wait(&original);
+            if let Some(requester) = PeerAddress::local(&request.from)
+                && let Some(reply_text) = original.reply.as_deref()
+            {
+                self.settle_reply_waits(requester, m.session, m.reply_to, original.id, reply_text);
+            }
             self.peer_changed(&original).await;
             return Ok(original);
         }
@@ -12842,6 +12922,9 @@ impl Message<DeleteSession> for Agents {
         self.revoke(Some(m.session)).await;
         self.expire_waits("session deleted", |w| {
             ids.contains(&w.session) || PeerAddress::local(&w.to).is_some_and(|t| ids.contains(&t))
+        });
+        self.expire_blocking_waits("session deleted", |w| {
+            ids.contains(&w.caller) || ids.contains(&w.target)
         });
         // 178 W8: before the rows go — a parent outside the tree is told once.
         child_waits::child_gone(self, &ids, "was deleted", &ids).await;

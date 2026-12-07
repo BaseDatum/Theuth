@@ -15,6 +15,18 @@ use std::time::{Duration, Instant};
 use runtime::SessionId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+use crate::communication::Generation;
+
+/// Maximum `timeout_secs` accepted by `wait_peer` (1 hour); values above this
+/// are clamped to 3600.
+pub const WAIT_PEER_MAX_TIMEOUT_SECS: u64 = 3600;
+
+/// Default `timeout_secs` for blocking `wait_peer` (`final` / `replied:<id>`),
+/// matching `SubagentsConfig::default().max_runtime_secs`.
+pub const WAIT_PEER_DEFAULT_TIMEOUT_SECS: u64 = 600;
 
 /// `agent.activity` (155 §3.5): the D3 stall thresholds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,7 +235,9 @@ impl ChildActivity {
 
 /// The 155 §5.1 words. `until` accepts the [`Self::waitable`] four; the
 /// rest are what a wait ends with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, kameo::Reply,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum PeerStateWord {
@@ -352,6 +366,181 @@ pub struct PeerWait {
     pub since: Instant,
 }
 
+/// One blocking message condition for `wait_peer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PeerMessageCondition {
+    /// The child's turn-final result delivered to the parent (`result:<turn>`).
+    Final,
+    /// A reply from `to` whose `reply_to` equals this message id.
+    Replied(Uuid),
+}
+
+/// Parsed `wait_peer.until`: either existing non-blocking state watches, or
+/// blocking message waits (`final` / `replied:<message id>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ParsedWaitPeerUntil {
+    /// Existing state-watch words (`blocked`, `idle`, `done`, `stalled`).
+    States(Vec<PeerStateWord>),
+    /// Blocking in-turn message waits (`final`, `replied:<message id>`).
+    Messages(Vec<PeerMessageCondition>),
+}
+
+/// Parse `wait_peer.until` strings into either state watches or blocking
+/// message conditions (mixing the two is refused clearly).
+pub fn parse_wait_peer_until(until: &[String]) -> Result<ParsedWaitPeerUntil, String> {
+    if until.is_empty() {
+        return Err(
+            "wait_peer: `until` must be a non-empty subset of blocked|idle|done|stalled, final, or replied:<message id>".into(),
+        );
+    }
+    let mut states = Vec::new();
+    let mut messages = Vec::new();
+    for raw in until {
+        match raw.as_str() {
+            "blocked" => {
+                if !states.contains(&PeerStateWord::Blocked) {
+                    states.push(PeerStateWord::Blocked);
+                }
+            }
+            "idle" => {
+                if !states.contains(&PeerStateWord::Idle) {
+                    states.push(PeerStateWord::Idle);
+                }
+            }
+            "done" => {
+                if !states.contains(&PeerStateWord::Done) {
+                    states.push(PeerStateWord::Done);
+                }
+            }
+            "stalled" => {
+                if !states.contains(&PeerStateWord::Stalled) {
+                    states.push(PeerStateWord::Stalled);
+                }
+            }
+            "final" => {
+                if !messages.contains(&PeerMessageCondition::Final) {
+                    messages.push(PeerMessageCondition::Final);
+                }
+            }
+            other => {
+                if let Some(id_str) = other.strip_prefix("replied:") {
+                    let id = Uuid::parse_str(id_str)
+                        .map_err(|e| format!("wait_peer: invalid message id in `{other}`: {e}"))?;
+                    let cond = PeerMessageCondition::Replied(id);
+                    if !messages.contains(&cond) {
+                        messages.push(cond);
+                    }
+                } else {
+                    return Err(format!(
+                        "wait_peer: unknown `until` value `{other}`; expected blocked|idle|done|stalled, final, or replied:<message id>"
+                    ));
+                }
+            }
+        }
+    }
+    if !states.is_empty() && !messages.is_empty() {
+        return Err(
+            "wait_peer: cannot mix blocking conditions (`final`, `replied:<id>`) with state watches (`blocked`, `idle`, `done`, `stalled`)".into(),
+        );
+    }
+    if !messages.is_empty() {
+        Ok(ParsedWaitPeerUntil::Messages(messages))
+    } else {
+        Ok(ParsedWaitPeerUntil::States(states))
+    }
+}
+
+/// Resolve `timeout_secs` for a blocking `wait_peer` call: `Some(0)` is
+/// refused, `None` defaults to [`WAIT_PEER_DEFAULT_TIMEOUT_SECS`] (600 s), and
+/// values above [`WAIT_PEER_MAX_TIMEOUT_SECS`] (3600 s) are clamped to 3600 s.
+pub fn resolve_blocking_timeout(timeout_secs: Option<u64>) -> Result<u64, String> {
+    match timeout_secs {
+        Some(0) => Err("wait_peer: `timeout_secs` must be at least 1".into()),
+        Some(n) => Ok(n.min(WAIT_PEER_MAX_TIMEOUT_SECS)),
+        None => Ok(WAIT_PEER_DEFAULT_TIMEOUT_SECS),
+    }
+}
+
+/// Structured result of a blocking `wait_peer` (`final` or `replied:<id>`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PeerMessageWaitResult {
+    /// The child's turn-final message arrived (or had already arrived).
+    Final {
+        /// The child session id.
+        child: SessionId,
+        /// The child's display name.
+        name: String,
+        /// The durable peer-exchange message id.
+        id: Uuid,
+        /// The final message body.
+        text: String,
+        /// `true` when the message had already arrived before `wait_peer` was called.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        already_arrived: bool,
+    },
+    /// A reply from `to` matching `reply_to` arrived (or had already arrived).
+    Replied {
+        /// The replying peer session id.
+        child: SessionId,
+        /// The peer's display name.
+        name: String,
+        /// The reply exchange's message id (or the original id for an owner answer).
+        id: Uuid,
+        /// The original message id that was replied to.
+        reply_to: Uuid,
+        /// The reply body.
+        text: String,
+        /// `true` when the reply had already arrived before `wait_peer` was called.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        already_arrived: bool,
+    },
+    /// The child is already finished/idle with no matching message, or went away / was stopped.
+    NotRunning {
+        /// The target session id.
+        child: SessionId,
+        /// The target's display name.
+        name: String,
+        /// The child's current state word.
+        child_state: PeerStateWord,
+        /// Human-readable explanation.
+        reason: String,
+    },
+    /// The wait timed out before any matching message arrived.
+    Timeout {
+        /// The target session id.
+        child: SessionId,
+        /// The target's display name.
+        name: String,
+        /// Seconds waited before timing out.
+        waited_secs: u64,
+        /// Effective timeout applied (after default/clamping).
+        timeout_secs: u64,
+        /// The child's state when the timeout elapsed.
+        child_state: PeerStateWord,
+    },
+}
+
+/// One in-flight blocking `wait_peer` waiter stored on `Agents.activity`.
+#[derive(Debug)]
+pub struct PeerMessageWait {
+    /// Unique key for cleanup on timeout or cancellation.
+    pub id: Uuid,
+    /// The waiting session.
+    pub caller: SessionId,
+    /// The target child or peer session.
+    pub target: SessionId,
+    /// Display name of `target`.
+    pub name: String,
+    /// Conditions that satisfy this wait.
+    pub conditions: Vec<PeerMessageCondition>,
+    /// Route generation at registration (revoked if communication is disabled).
+    pub generation: Option<Generation>,
+    /// Oneshot that wakes the blocked `wait_peer` tool call.
+    pub tx: oneshot::Sender<PeerMessageWaitResult>,
+}
+
 /// Supervisor-side state: `Agents.activity` (155 §4.2, §5.2).
 #[derive(Debug, Default)]
 pub struct Monitor {
@@ -359,6 +548,8 @@ pub struct Monitor {
     pub stalls: HashMap<SessionId, (StallPhase, Instant)>,
     /// Registered waits by `(caller, child)`; one per pair.
     pub waits: HashMap<(SessionId, SessionId), PeerWait>,
+    /// Live blocking `wait_peer` (`final` / `replied:<id>`) waiters by wait id.
+    pub blocking_waits: HashMap<Uuid, PeerMessageWait>,
 }
 
 impl Monitor {
@@ -412,6 +603,45 @@ pub struct PeerWaitRegistered {
     /// Seconds since `state` became true (0 when unknown).
     pub since_secs: u64,
 }
+
+/// `ask` → `Result<PeerMessageWaitOutcome, String>`: register a blocking
+/// `wait_peer` (`final` / `replied:<id>`), or return immediately when a
+/// matching message already arrived or the child is already finished/gone.
+#[derive(Clone, Debug)]
+pub struct WaitPeerMessage {
+    /// The caller session.
+    pub session: SessionId,
+    /// Target child name or `session:<uuid>` (or local peer address for `replied:<id>`).
+    pub to: String,
+    /// Non-empty list of blocking message conditions.
+    pub conditions: Vec<PeerMessageCondition>,
+}
+
+/// Outcome of [`WaitPeerMessage`] from `Agents` (never blocks the supervisor actor).
+#[derive(Debug)]
+pub enum PeerMessageWaitOutcome {
+    /// Already satisfied (or child already finished/gone); no waiter registered.
+    Ready(PeerMessageWaitResult),
+    /// Waiter registered; the tool awaits `rx` up to its timeout.
+    Pending {
+        /// Key for [`DropPeerMessageWait`] on timeout or cancellation.
+        wait_id: Uuid,
+        /// The resolved target session.
+        child: SessionId,
+        /// The target's display name.
+        name: String,
+        /// Oneshot resolved by `deliver_result` / `deliver_step` / lifecycle hooks.
+        rx: oneshot::Receiver<PeerMessageWaitResult>,
+    },
+}
+
+/// `tell`: remove a blocking `wait_peer` entry on timeout or cancellation.
+#[derive(Clone, Copy, Debug)]
+pub struct DropPeerMessageWait(pub Uuid);
+
+/// `ask` → `PeerStateWord`: current state word of `child` (used on timeout).
+#[derive(Clone, Copy, Debug)]
+pub struct GetPeerWord(pub SessionId);
 
 #[cfg(test)]
 mod tests {

@@ -23,7 +23,12 @@ use tools::communication::{Disabled, refused};
 use tools::{Risk, Tool, ToolCx, ToolOutput};
 use uuid::Uuid;
 
-use crate::activity::{PeerStateWord, PeerWaitRegistered, WaitPeer};
+use crate::activity::{
+    DropPeerMessageWait, GetPeerWord, ParsedWaitPeerUntil, PeerMessageWaitOutcome,
+    PeerMessageWaitResult, PeerStateWord, PeerWaitRegistered, WAIT_PEER_DEFAULT_TIMEOUT_SECS,
+    WAIT_PEER_MAX_TIMEOUT_SECS, WaitPeer, WaitPeerMessage, parse_wait_peer_until,
+    resolve_blocking_timeout,
+};
 use crate::communication::{
     DISCOVER_DEFAULT_LIMIT, DISCOVER_MAX_LIMIT, GetPeerMessage, ListPeers, PeerMessageState,
     PeerReceipt, PeerRecord,
@@ -478,8 +483,10 @@ impl Tool for SendMessageTool {
              do not resend (its receipt reads `held`). A contact talks like a mesh peer: answer its <message> with \
              send_message(to=its from, reply_to=its id), as often as you like. Returns one receipt \
              per recipient (`structured.receipts`, always a list): `accepted` means committed to their intake, not read. \
-             With await_reply=true you block until each answers with reply_to set to its message's id (or one shared \
-             timeout passes; unanswered messages are not recalled). When answering a <message> with \
+             With await_reply=true you block until each answers with reply_to set to its message's id, capped at \
+             `agent.subagents.reply_timeout_secs` (120 s by default; unanswered messages are not recalled). \
+             Ending the turn is the preferred way to wait for a child: its final message wakes the session. \
+             Use this only for the rare in-turn case. When answering a <message> with \
              reply_expected=\"true\", set reply_to to its id. `peer_message()` (python) shows a message's current state. \
              `files`: absolute paths of local files, any type. To a contact: each at most 5 GB; the contact's \
              theuth saves each on its disk (never into its agent's context) and its chat gets a notice once each \
@@ -918,18 +925,222 @@ impl Tool for PeerMessageTool {
 /// Arguments for [`WaitPeerTool`] (155 §5.2).
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct WaitPeerArgs {
-    /// One of your subagents by name, or its `session:<uuid>` address.
+    /// One of your subagents by name or its `session:<uuid>` address (for `replied:<message id>`, any local peer address).
     pub to: String,
-    /// Words that end the wait: a non-empty subset of `blocked`, `idle`, `done`, `stalled`.
-    pub until: Vec<PeerStateWord>,
-    /// Give up after this many seconds (woken with `state="timeout"`); unset = no deadline.
+    /// Non-empty list of either state watches (`blocked`, `idle`, `done`, `stalled`) or blocking message waits (`final`, `replied:<message id>`).
+    pub until: Vec<String>,
+    /// Give up after this many seconds (1..=3600; values over 3600 are clamped to 3600; defaults to 600 for blocking waits, unset = no deadline for state watches).
     #[serde(default)]
     pub timeout_secs: Option<u64>,
 }
 
-/// Wait on a child's state (155 §5, D4): registers and returns at once; the
-/// wake is a `<peer_state>` input. Registered beside `discover_peers`.
+/// Wait on a child's state (155 §5, D4) or block in-turn until a child's final
+/// message or a matching peer reply arrives. Registered beside `discover_peers`.
 pub struct WaitPeerTool;
+
+/// Drop guard that removes a registered blocking waiter if the `wait_peer`
+/// future is cancelled before completing.
+struct BlockingWaitGuard {
+    agents: ActorRef<Agents>,
+    wait_id: Uuid,
+    armed: bool,
+}
+
+impl Drop for BlockingWaitGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let agents = self.agents.clone();
+            let wait_id = self.wait_id;
+            tokio::spawn(async move {
+                let _ = agents.tell(DropPeerMessageWait(wait_id)).await;
+            });
+        }
+    }
+}
+
+fn blocking_wait_output(res: PeerMessageWaitResult) -> ToolOutput {
+    let text = match &res {
+        PeerMessageWaitResult::Final {
+            child,
+            name,
+            id,
+            text,
+            ..
+        } => format!("final id={id} from={name} (session:{child})\n{text}"),
+        PeerMessageWaitResult::Replied {
+            child,
+            name,
+            id,
+            reply_to,
+            text,
+            ..
+        } => format!("replied id={id} reply_to={reply_to} from={name} (session:{child})\n{text}"),
+        PeerMessageWaitResult::NotRunning {
+            child,
+            name,
+            child_state,
+            reason,
+        } => format!(
+            "{name} (session:{child}) not_running (child_state={}): {reason}",
+            child_state.as_str()
+        ),
+        PeerMessageWaitResult::Timeout {
+            child,
+            name,
+            waited_secs,
+            child_state,
+            ..
+        } => format!(
+            "{name} (session:{child}) timed out after {waited_secs}s (child_state={})",
+            child_state.as_str()
+        ),
+    };
+    let mut out = ToolOutput::ok(text);
+    out.structured = serde_json::to_value(&res).ok();
+    out
+}
+
+/// Core implementation of [`WaitPeerTool::call`], taking `agents` explicitly
+/// so tests can exercise it against an isolated supervisor without colliding
+/// on the global `AGENT_ACTOR` registration.
+pub(crate) async fn call_wait_peer(
+    agents: &ActorRef<Agents>,
+    args: WaitPeerArgs,
+    cx: ToolCx,
+) -> anyhow::Result<ToolOutput> {
+    let parsed = match parse_wait_peer_until(&args.until) {
+        Ok(p) => p,
+        Err(e) => return Ok(ToolOutput::err(e)),
+    };
+    match parsed {
+        ParsedWaitPeerUntil::States(until) => {
+            let timeout_secs = args.timeout_secs.map(|n| {
+                if n == 0 {
+                    0
+                } else {
+                    n.min(WAIT_PEER_MAX_TIMEOUT_SECS)
+                }
+            });
+            let reg: PeerWaitRegistered = match agents
+                .ask(WaitPeer {
+                    session: cx.session,
+                    call_id: cx.call_id.clone(),
+                    to: args.to,
+                    until,
+                    timeout_secs,
+                })
+                .await
+            {
+                Ok(r) => r,
+                Err(SendError::HandlerError(e)) => return Ok(ToolOutput::err(e)),
+                Err(e) => return Ok(ToolOutput::err(format!("agent supervisor: {e}"))),
+            };
+            let text = format!(
+                "{} ({}) is {}{}",
+                reg.name,
+                reg.child,
+                reg.state.as_str(),
+                if reg.holds {
+                    " — the condition already holds; nothing registered"
+                } else {
+                    " — registered; you will be woken with <peer_state>"
+                }
+            );
+            let mut out = ToolOutput::ok(text);
+            out.structured = serde_json::to_value(&reg).ok();
+            Ok(out)
+        }
+        ParsedWaitPeerUntil::Messages(conditions) => {
+            let timeout_secs = match resolve_blocking_timeout(args.timeout_secs) {
+                Ok(s) => s,
+                Err(e) => return Ok(ToolOutput::err(e)),
+            };
+            let outcome = match agents
+                .ask(WaitPeerMessage {
+                    session: cx.session,
+                    to: args.to,
+                    conditions,
+                })
+                .await
+            {
+                Ok(o) => o,
+                Err(SendError::HandlerError(e)) => return Ok(ToolOutput::err(e)),
+                Err(e) => return Ok(ToolOutput::err(format!("agent supervisor: {e}"))),
+            };
+            match outcome {
+                PeerMessageWaitOutcome::Ready(res) => Ok(blocking_wait_output(res)),
+                PeerMessageWaitOutcome::Pending {
+                    wait_id,
+                    child,
+                    name,
+                    rx,
+                } => {
+                    let mut guard = BlockingWaitGuard {
+                        agents: agents.clone(),
+                        wait_id,
+                        armed: true,
+                    };
+                    let started = tokio::time::Instant::now();
+                    let res = tokio::select! {
+                        biased;
+                        () = cx.cancel.cancelled() => {
+                            guard.armed = false;
+                            let _ = agents.tell(DropPeerMessageWait(wait_id)).await;
+                            let child_state = agents
+                                .ask(GetPeerWord(child))
+                                .await
+                                .unwrap_or(PeerStateWord::NotRunning);
+                            PeerMessageWaitResult::NotRunning {
+                                child,
+                                name,
+                                child_state,
+                                reason: "wait cancelled".into(),
+                            }
+                        }
+                        wait = tokio::time::timeout(Duration::from_secs(timeout_secs), rx) => {
+                            match wait {
+                                Ok(Ok(res)) => {
+                                    guard.armed = false;
+                                    res
+                                }
+                                Ok(Err(_)) => {
+                                    guard.armed = false;
+                                    let child_state = agents
+                                        .ask(GetPeerWord(child))
+                                        .await
+                                        .unwrap_or(PeerStateWord::NotRunning);
+                                    PeerMessageWaitResult::NotRunning {
+                                        child,
+                                        name,
+                                        child_state,
+                                        reason: "wait dropped".into(),
+                                    }
+                                }
+                                Err(_) => {
+                                    guard.armed = false;
+                                    let waited_secs = started.elapsed().as_secs();
+                                    let _ = agents.tell(DropPeerMessageWait(wait_id)).await;
+                                    let child_state = agents
+                                        .ask(GetPeerWord(child))
+                                        .await
+                                        .unwrap_or(PeerStateWord::NotRunning);
+                                    PeerMessageWaitResult::Timeout {
+                                        child,
+                                        name,
+                                        waited_secs,
+                                        timeout_secs,
+                                        child_state,
+                                    }
+                                }
+                            }
+                        }
+                    };
+                    Ok(blocking_wait_output(res))
+                }
+            }
+        }
+    }
+}
 
 #[async_trait::async_trait]
 impl Tool for WaitPeerTool {
@@ -938,16 +1149,33 @@ impl Tool for WaitPeerTool {
     const RETURNS: &'static str = "dict";
     type Args = WaitPeerArgs;
 
+    /// An explicit wait is the caller's (145 §0.4); never promote to a background job.
+    fn promotable(&self) -> bool {
+        false
+    }
+
     fn description(&self) -> String {
-        "Wait until one of your subagents reaches a state. `to`: a child's name or `session:<uuid>`; `until`: \
-         a non-empty subset of blocked (an unanswered permission or question), idle (its turn ended, it can be \
-         prompted again), done (idle and its result was delivered to you with nothing queued), stalled (no \
-         session update for the configured time). Returns at once with the child's current `state` and \
-         `holds` (true = the condition is already met, nothing is registered). Otherwise you are woken later \
-         with `<peer_state child=… state=… since_secs=…>`; `not_running` if that child goes away or is \
-         replaced, `timeout` after `timeout_secs`. The wait is pinned to this child: a new child under the \
-         same name does not satisfy it. One wait per child; a second call replaces the first."
-            .into()
+        format!(
+            "Wait until one of your subagents reaches a state or delivers a message. \
+             Ending the turn is the preferred way to wait for a child: its final message wakes the session. \
+             Use this only for the rare in-turn case. \
+             `to`: a child's name or `session:<uuid>` (for `replied:<message id>`, any local peer address). \
+             `until`: either a non-empty subset of state watches — `blocked` (an unanswered permission or question), \
+             `idle` (its turn ended, it can be prompted again), `done` (idle and its result was delivered to you \
+             with nothing queued), `stalled` (no session update for the configured time) — or blocking in-turn \
+             message waits: `final` (blocks in the engine with no model call until the child's turn-final message \
+             arrives, returning its text and id) or `replied:<message id>` (blocks until a reply from `to` whose \
+             `reply_to` equals that message id arrives, returning the reply). State watches return at once with \
+             the child's current `state` and `holds` (true = already met, nothing registered) and otherwise wake \
+             you later with `<peer_state child=… state=… since_secs=…>` (`not_running` if that child goes away or \
+             is replaced, `timeout` after `timeout_secs`; pinned to this child, one wait per child). Blocking waits \
+             (`final`, `replied:<message id>`) return immediately if the message already arrived or the child is \
+             already finished/gone, consume the returned message so no duplicate `<message>` wakes you again, and \
+             return a structured `timeout` result (`waited_secs`, `child_state`) on expiry. `timeout_secs` is capped \
+             at {WAIT_PEER_MAX_TIMEOUT_SECS} s (values over {WAIT_PEER_MAX_TIMEOUT_SECS} are clamped to \
+             {WAIT_PEER_MAX_TIMEOUT_SECS}; defaults to {WAIT_PEER_DEFAULT_TIMEOUT_SECS} s for blocking waits, \
+             no deadline for state watches)."
+        )
     }
 
     async fn call(&self, args: WaitPeerArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -955,34 +1183,7 @@ impl Tool for WaitPeerTool {
             Ok(a) => a,
             Err(out) => return Ok(ToolOutput::err(out)),
         };
-        let reg: PeerWaitRegistered = match agents
-            .ask(WaitPeer {
-                session: cx.session,
-                call_id: cx.call_id.clone(),
-                to: args.to,
-                until: args.until,
-                timeout_secs: args.timeout_secs,
-            })
-            .await
-        {
-            Ok(r) => r,
-            Err(SendError::HandlerError(e)) => return Ok(ToolOutput::err(e)),
-            Err(e) => return Ok(ToolOutput::err(format!("agent supervisor: {e}"))),
-        };
-        let text = format!(
-            "{} ({}) is {}{}",
-            reg.name,
-            reg.child,
-            reg.state.as_str(),
-            if reg.holds {
-                " — the condition already holds; nothing registered"
-            } else {
-                " — registered; you will be woken with <peer_state>"
-            }
-        );
-        let mut out = ToolOutput::ok(text);
-        out.structured = serde_json::to_value(&reg).ok();
-        Ok(out)
+        call_wait_peer(&agents, args, cx).await
     }
 }
 
@@ -1510,5 +1711,78 @@ mod tests {
                 forged.id
             )
         );
+    }
+
+    #[test]
+    fn wait_peer_accepts_final_until_value() {
+        let args: WaitPeerArgs = serde_json::from_value(serde_json::json!({
+            "to": "w1",
+            "until": ["final"],
+            "timeout_secs": 5
+        }))
+        .expect("wait_peer should accept until=[\"final\"]");
+        assert_eq!(args.to, "w1");
+        assert_eq!(
+            parse_wait_peer_until(&args.until).unwrap(),
+            ParsedWaitPeerUntil::Messages(vec![crate::activity::PeerMessageCondition::Final])
+        );
+        let msg_id = Uuid::now_v7();
+        assert_eq!(
+            parse_wait_peer_until(&[format!("replied:{msg_id}")]).unwrap(),
+            ParsedWaitPeerUntil::Messages(vec![crate::activity::PeerMessageCondition::Replied(
+                msg_id
+            )])
+        );
+        assert_eq!(
+            parse_wait_peer_until(&["blocked".into(), "stalled".into()]).unwrap(),
+            ParsedWaitPeerUntil::States(vec![PeerStateWord::Blocked, PeerStateWord::Stalled])
+        );
+        // Refusals: empty, invalid uuid, unknown word, mixed modes.
+        assert!(parse_wait_peer_until(&[]).is_err());
+        assert!(parse_wait_peer_until(&["replied:not-a-uuid".into()]).is_err());
+        assert!(parse_wait_peer_until(&["bogus".into()]).is_err());
+        assert!(parse_wait_peer_until(&["final".into(), "blocked".into()]).is_err());
+    }
+
+    #[test]
+    fn wait_peer_timeout_clamps_to_3600_and_defaults_to_600() {
+        assert_eq!(
+            resolve_blocking_timeout(None),
+            Ok(WAIT_PEER_DEFAULT_TIMEOUT_SECS)
+        );
+        assert_eq!(WAIT_PEER_DEFAULT_TIMEOUT_SECS, 600);
+        assert_eq!(resolve_blocking_timeout(Some(1)), Ok(1));
+        assert_eq!(resolve_blocking_timeout(Some(3600)), Ok(3600));
+        assert_eq!(
+            resolve_blocking_timeout(Some(3601)),
+            Ok(WAIT_PEER_MAX_TIMEOUT_SECS)
+        );
+        assert_eq!(
+            resolve_blocking_timeout(Some(999_999)),
+            Ok(WAIT_PEER_MAX_TIMEOUT_SECS)
+        );
+        assert!(resolve_blocking_timeout(Some(0)).is_err());
+    }
+
+    #[test]
+    fn wait_peer_and_send_message_descriptions_include_caps_and_guidance() {
+        let preferred = "Ending the turn is the preferred way to wait for a child: its final message wakes the session. Use this only for the rare in-turn case.";
+        let wait_desc = WaitPeerTool.description();
+        assert!(wait_desc.contains(preferred), "{wait_desc}");
+        assert!(wait_desc.contains("final"), "{wait_desc}");
+        assert!(wait_desc.contains("replied:<message id>"), "{wait_desc}");
+        assert!(wait_desc.contains("3600"), "{wait_desc}");
+
+        let send_desc = SendMessageTool {
+            cfg: Arc::new(AgentConfig::default()),
+        }
+        .description();
+        assert!(send_desc.contains(preferred), "{send_desc}");
+        assert!(
+            send_desc.contains("agent.subagents.reply_timeout_secs"),
+            "{send_desc}"
+        );
+        assert!(send_desc.contains("120 s by default"), "{send_desc}");
+        assert!(!WaitPeerTool.promotable());
     }
 }
