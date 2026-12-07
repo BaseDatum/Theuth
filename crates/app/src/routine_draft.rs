@@ -66,7 +66,7 @@ pub struct RoutineDraft {
     pub agent: Option<String>,
     /// The project label of that task.
     pub project: Option<String>,
-    /// Machine (engine id from `mesh_peers`) this routine runs on. Required.
+    /// Machine (engine id or name from `mesh_peers`, e.g. `"333"`) this routine runs on. Required.
     #[serde(default)]
     pub engine: Option<String>,
     /// Watcher: `<file>.py key=value …`.
@@ -139,6 +139,28 @@ pub struct RoutineDraftArgs {
 pub struct RoutineDraftTool {
     /// Shared with the actor.
     pub core: Arc<Core>,
+    /// Optional known-engines lister override for unit tests (`None` queries live mesh).
+    #[cfg(test)]
+    pub(crate) known_engines: Option<schedule::EngineLister>,
+}
+
+impl RoutineDraftTool {
+    /// Construct the tool using the live mesh engine list.
+    pub fn new(core: Arc<Core>) -> Self {
+        Self {
+            core,
+            #[cfg(test)]
+            known_engines: None,
+        }
+    }
+
+    async fn known_engines(&self) -> Vec<schedule::KnownEngine> {
+        #[cfg(test)]
+        if let Some(f) = &self.known_engines {
+            return f().await;
+        }
+        schedule::live_known_engines(None).await
+    }
 }
 
 /// What a button press becomes: the `enabled` the `schedule` call lands with.
@@ -166,12 +188,13 @@ impl Tool for RoutineDraftTool {
 
     fn description(&self) -> String {
         "Propose a routine (a schedules/<name>.md file) for the user's approval before anything is written. \
-         After the `routines` skill's questions, call this with 1..n drafts {name, sentence, cron|every|at|on, \
-         prompt, …the schedule keys, `effort` beside `model`}. For `on:` event routines, the sentence says \
+         After the `routines` skill's questions, call this with 1..n drafts {name, sentence, engine, cron|every|at|on, \
+         prompt, …the schedule keys, `effort` beside `model`}. Always set `engine` to an id or machine name from \
+         `mesh_peers` (e.g. `\"333\"`) — required. For `on:` event routines, the sentence says \
          \"when <endpoint> receives <type>\". Each renders as a card (sentence, Trigger · Stop · Run · Concurrency, \
          prompt) with three buttons: Create paused, Create and start, Open in form. Then STOP and wait: the \
          press arrives as the user's next message (it begins `[app routine-drafts …]`) naming the draft id and \
-         the choice; the receipt says what to call. The draft is validated as `schedule` would (name, parse, \
+         the choice; the receipt says what to call. The draft is validated as `schedule` would (name, engine, parse, \
          sensor resolves) but not dry-run; nothing exists until approval."
             .into()
     }
@@ -184,6 +207,7 @@ impl Tool for RoutineDraftTool {
         let dir = data_dir.join(schedule::DIR);
         let sensors =
             agent::sensor::SensorRunner::new(data_dir.clone(), None, None, Default::default());
+        let engines = self.known_engines().await;
         let existing: BTreeSet<String> = args
             .routines
             .iter()
@@ -192,10 +216,7 @@ impl Tool for RoutineDraftTool {
             .collect();
         let mut seen = BTreeSet::new();
         for d in &args.routines {
-            if let Err(e) = schedule::tools::require_engine(d.engine.as_deref()).await {
-                return Ok(ToolOutput::err(format!("routine_draft: {}: {e}", d.name)));
-            }
-            if let Err(e) = validate(d, &sensors) {
+            if let Err(e) = validate_with(d, &sensors, &engines) {
                 return Ok(ToolOutput::err(format!("routine_draft: {}: {e}", d.name)));
             }
             // 185 C8: the press would be refused by `schedule`; refuse the card.
@@ -276,19 +297,21 @@ impl Tool for RoutineDraftTool {
 }
 
 /// The draft as `schedule` would refuse it, before any card is drawn: the name
-/// rule, the rendered file's parse, a non-empty sentence, and the sensor
-/// resolving (not dry-run — that is `schedule`'s job after the press).
-fn validate(d: &RoutineDraft, sensors: &agent::sensor::SensorRunner) -> Result<(), String> {
+/// rule, non-empty sentence, required/known `engine:`, the rendered file's
+/// parse, and the sensor resolving (not dry-run — that is `schedule`'s job
+/// after the press).
+fn validate_with(
+    d: &RoutineDraft,
+    sensors: &agent::sensor::SensorRunner,
+    engines: &[schedule::KnownEngine],
+) -> Result<(), String> {
     if !file::valid_name(&d.name) {
         return Err("name: [a-z0-9][a-z0-9-]*, at most 40 chars".into());
     }
     if d.sentence.trim().is_empty() {
         return Err("sentence: empty".into());
     }
-    let spec = file::parse(&d.name, &schedule::tools::render_args(&d.schedule_args()))?;
-    if let Some(s) = &spec.sensor {
-        sensors.resolve(&s.file).map_err(|e| e.to_string())?;
-    }
+    schedule::tools::validate_draft_args_with(&d.schedule_args(), sensors, engines)?;
     Ok(())
 }
 
@@ -580,6 +603,39 @@ mod tests {
         assert_eq!(approval("discard"), None);
     }
 
+    fn sample_engines() -> Vec<schedule::KnownEngine> {
+        vec![
+            schedule::KnownEngine {
+                id: "eng-333".into(),
+                name: "333".into(),
+                is_self: true,
+            },
+            schedule::KnownEngine {
+                id: "eng-p50".into(),
+                name: "P50".into(),
+                is_self: false,
+            },
+        ]
+    }
+
+    fn lister(engines: Vec<schedule::KnownEngine>) -> schedule::EngineLister {
+        Arc::new(move || {
+            let e = engines.clone();
+            Box::pin(async move { e })
+        })
+    }
+
+    fn pinned(d: RoutineDraft) -> RoutineDraft {
+        RoutineDraft {
+            engine: Some("eng-333".into()),
+            ..d
+        }
+    }
+
+    fn validate(d: &RoutineDraft, sensors: &agent::sensor::SensorRunner) -> Result<(), String> {
+        validate_with(d, sensors, &sample_engines())
+    }
+
     #[test]
     fn validate_refuses_what_schedule_would() {
         let tmp = tempfile::tempdir().unwrap();
@@ -590,13 +646,13 @@ mod tests {
             Default::default(),
         );
         sensors.install_builtins().unwrap();
-        assert!(validate(&draft("brief"), &sensors).is_ok());
+        assert!(validate(&pinned(draft("brief")), &sensors).is_ok());
         assert!(
-            validate(&watcher("argo"), &sensors).is_ok(),
+            validate(&pinned(watcher("argo")), &sensors).is_ok(),
             "resolves, not dry-run"
         );
         assert!(
-            validate(&draft("Brief"), &sensors)
+            validate(&pinned(draft("Brief")), &sensors)
                 .unwrap_err()
                 .contains("name:")
         );
@@ -604,7 +660,7 @@ mod tests {
             validate(
                 &RoutineDraft {
                     sentence: " ".into(),
-                    ..draft("brief")
+                    ..pinned(draft("brief"))
                 },
                 &sensors
             )
@@ -616,7 +672,7 @@ mod tests {
                 &RoutineDraft {
                     cron: None,
                     every: Some("5s".into()),
-                    ..draft("fast")
+                    ..pinned(draft("fast"))
                 },
                 &sensors
             )
@@ -627,7 +683,7 @@ mod tests {
             validate(
                 &RoutineDraft {
                     max_runs: None,
-                    ..watcher("argo")
+                    ..pinned(watcher("argo"))
                 },
                 &sensors
             )
@@ -638,7 +694,7 @@ mod tests {
             validate(
                 &RoutineDraft {
                     when: Some("missing.py".into()),
-                    ..watcher("argo")
+                    ..pinned(watcher("argo"))
                 },
                 &sensors
             )
@@ -649,7 +705,7 @@ mod tests {
             validate(
                 &RoutineDraft {
                     prompt: String::new(),
-                    ..draft("brief")
+                    ..pinned(draft("brief"))
                 },
                 &sensors
             )
@@ -677,8 +733,11 @@ mod tests {
             None,
             Default::default(),
         );
-        assert!(validate(&d, &sensors).is_ok());
-        let bare = RoutineDraft { model: None, ..d };
+        assert!(validate(&pinned(d.clone()), &sensors).is_ok());
+        let bare = RoutineDraft {
+            model: None,
+            ..pinned(d)
+        };
         assert_eq!(
             validate(&bare, &sensors).unwrap_err(),
             "effort: needs model:"
@@ -716,7 +775,7 @@ mod tests {
             None,
             Default::default(),
         );
-        assert!(validate(&d, &sensors).is_ok());
+        assert!(validate(&pinned(d.clone()), &sensors).is_ok());
 
         let (src, _) = source(std::slice::from_ref(&d), &BTreeSet::new(), "");
         assert!(
@@ -747,7 +806,7 @@ mod tests {
                 event: "github-theuth".into(),
                 ..Default::default()
             }),
-            ..d
+            ..pinned(d)
         };
         assert_eq!(
             validate(&invalid, &sensors).unwrap_err(),
@@ -783,6 +842,92 @@ mod tests {
             None,
             Default::default(),
         );
-        assert!(validate(&d, &sensors).is_ok());
+        assert!(validate(&pinned(d), &sensors).is_ok());
+    }
+
+    #[tokio::test]
+    async fn routine_draft_tool_refuses_missing_and_unknown_engine() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), tmp.path().to_path_buf());
+        let helper = Arc::new(crate::helper::Helper::new(rt.shutdown.clone()));
+        let tool = RoutineDraftTool {
+            core: Arc::new(Core::new(rt, helper)),
+            known_engines: Some(lister(sample_engines())),
+        };
+        let cx = || ToolCx {
+            session: runtime::SessionId::new(),
+            call_id: "call-1234".into(),
+            quiet: false,
+            resources: Arc::new(tools::SessionResources {
+                root: tmp.path().to_path_buf(),
+                retention: tools::Retention::Durable,
+                generation: 1,
+            }),
+            cancel: tools::CancellationToken::new(),
+            promote_after: None,
+        };
+        let here = if cfg!(target_os = "macos") {
+            "this Mac"
+        } else {
+            "this machine"
+        };
+
+        // Missing `engine` is refused by `RoutineDraftTool::call` with the machine list.
+        let missing = tool
+            .call(
+                RoutineDraftArgs {
+                    routines: vec![draft("brief")],
+                },
+                cx(),
+            )
+            .await
+            .unwrap();
+        assert!(missing.is_error, "{}", missing.content);
+        assert_eq!(
+            missing.content,
+            format!(
+                "routine_draft: brief: engine: required — pick one of: 333 ({here}, eng-333), P50 (eng-p50)"
+            )
+        );
+
+        // Unknown `engine` is refused with the same unknown-engine message as `pin_schedule`.
+        let unknown = tool
+            .call(
+                RoutineDraftArgs {
+                    routines: vec![RoutineDraft {
+                        engine: Some("eng-ghost".into()),
+                        ..draft("brief")
+                    }],
+                },
+                cx(),
+            )
+            .await
+            .unwrap();
+        assert!(unknown.is_error, "{}", unknown.content);
+        assert_eq!(
+            unknown.content,
+            format!(
+                "routine_draft: brief: engine: unknown engine `eng-ghost` — pick one of: 333 ({here}, eng-333), P50 (eng-p50)"
+            )
+        );
+
+        // Known engine by display name (`"333"`) passes validation and proceeds to commit_source.
+        let valid = tool
+            .call(
+                RoutineDraftArgs {
+                    routines: vec![RoutineDraft {
+                        engine: Some("333".into()),
+                        ..draft("brief")
+                    }],
+                },
+                cx(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !valid.content.contains("engine:"),
+            "valid engine name must pass validation; got: {}",
+            valid.content
+        );
     }
 }

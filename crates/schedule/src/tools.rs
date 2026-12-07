@@ -19,7 +19,9 @@ use agent::sensor::SensorRunner;
 /// The plugin's system-prompt block (34 §6, 33 §5.2). Static, so it never
 /// busts the system cache.
 pub const PROMPT: &str = "Schedules are markdown files in `~/.theuth/schedules/` (front matter `cron:` in local time, \
-`every:`, or `at:`; body = the prompt). Create or replace one with `schedule()`; read them with `read_file()`, \
+`every:`, or `at:`; `engine:` pins the machine; body = the prompt). Create or replace one with `schedule()` — \
+always pass `engine` (an engine id or machine name from `mesh_peers`, e.g. `engine: \"333\"`), required on every \
+`schedule()` and `routine_draft()` call; read them with `read_file()`, \
 list with `list_dir()`, cancel by deleting the file. An input wrapped in `<schedule name=… at=…>` is a timer \
 firing, not a person: nobody will answer a question, so act on the prompt as written. Your reply is \
 delivered to the user's chat channels when the run ends unless the wrapper says `quiet=\"true\"`, in which \
@@ -140,7 +142,7 @@ pub struct ScheduleArgs {
     pub agent: Option<String>,
     /// The project label of that task; only with `agent`.
     pub project: Option<String>,
-    /// Machine (engine id from `mesh_peers`) this routine runs on. Required for agent-created routines.
+    /// Machine (engine id or name from `mesh_peers`, e.g. `"333"`) this routine runs on. Required for agent-created routines.
     #[serde(default)]
     pub engine: Option<String>,
     /// Watcher (40 §2): `<file>.py key=value …` — "requires `every`; exclusive with `cron` / `at`; first token a `.py` file in the sensors directory; then `key=value` tokens (`"quoted with spaces"` allowed), keys `[a-z][a-z0-9_]*`; `cwd` is not an accepted key". Needs a stop: until, max_runs or expires.
@@ -222,7 +224,13 @@ pub fn require_engine_from(
     let Some(raw) = engine.map(str::trim).filter(|s| !s.is_empty()) else {
         return Err(crate::engine_required_error(engines));
     };
-    Ok(crate::resolve_known_engine(raw, engines).unwrap_or_else(|| raw.to_owned()))
+    if let Some(id) = crate::resolve_known_engine(raw, engines) {
+        return Ok(id);
+    }
+    if !engines.is_empty() {
+        return Err(crate::unknown_engine_error(raw, engines));
+    }
+    Ok(raw.to_owned())
 }
 
 /// Validate `ScheduleArgs` for `routine_draft` against `sensors` and `engines`:
@@ -328,7 +336,7 @@ impl Tool for ScheduleTool {
         "Create or replace a scheduled prompt: a file in the schedules directory that fires on a clock \
          (cron in local time, an interval, or once at an instant) and runs the prompt unattended in its \
          own session. With `until` or `max_runs` it is a loop that runs again until done. Requires \
-         `engine` (a machine id from `mesh_peers`) so the routine is always pinned to a machine. Returns \
+         `engine` (a machine id or name from `mesh_peers`, e.g. `\"333\"`) so the routine is always pinned to a machine. Returns \
          the pinned engine and next fire time. A name already used by a routine that runs on another \
          machine is refused (\"a routine named <x> already runs on <machine>; choose another name\"): \
          pick a new name, never overwrite it. `effort` sets the run model's reasoning effort (with `model`). \
@@ -772,6 +780,18 @@ fn sensor_line(s: &crate::SensorInfo) -> String {
 mod tests {
     use super::*;
 
+    fn test_engines() -> crate::EngineLister {
+        Arc::new(|| {
+            Box::pin(async {
+                vec![crate::KnownEngine {
+                    id: "eng-333".into(),
+                    name: "333".into(),
+                    is_self: true,
+                }]
+            })
+        })
+    }
+
     /// 40 §1.12: a `when:` file whose sensor does not resolve is refused
     /// before anything reaches the schedules directory.
     #[tokio::test]
@@ -788,7 +808,7 @@ mod tests {
             dir: dir.clone(),
             sensors,
             preflight_ctx: None,
-            known_engines: None,
+            known_engines: Some(test_engines()),
         };
         let cx = ToolCx {
             session: runtime::SessionId::new(),
@@ -937,7 +957,7 @@ mod tests {
             dir: dir.clone(),
             sensors,
             preflight_ctx: None,
-            known_engines: None,
+            known_engines: Some(test_engines()),
         };
         let cx = || ToolCx {
             session: runtime::SessionId::new(),
@@ -1032,7 +1052,7 @@ mod tests {
                     .with_model(|m| Err(format!("unknown model `{m}`")))
                     .with_cwd(|_| false),
             ),
-            known_engines: None,
+            known_engines: Some(test_engines()),
         };
         let bad_args: ScheduleArgs = serde_json::from_value(serde_json::json!({
             "name": "warn-job",
@@ -1063,7 +1083,7 @@ mod tests {
             dir: dir.clone(),
             sensors,
             preflight_ctx: Some(validate::PreflightCtx::all_ok()),
-            known_engines: None,
+            known_engines: Some(test_engines()),
         };
         let ok_args: ScheduleArgs = serde_json::from_value(serde_json::json!({
             "name": "clean-job",

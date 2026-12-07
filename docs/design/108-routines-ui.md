@@ -131,7 +131,7 @@ Sky ruled 1–3; the rest are this doc's, each with the alternative it beat.
 |---|---|---|
 | **Trigger** | what wakes it | `cron` / `every` / `at`; with `every`: `when` (sensor + args) and the gate keys `fire`, `for`, `cooldown`, `timeout`; `missed` (cron only) |
 | **Stop** | when it is over | `until`, `max_runs`, `expires` (watchers); an `at:` file stops by firing |
-| **Run** | what the turn is like | prompt, `model`, `cwd`, `approvals`, `quiet`, `run_timeout`, `agent` + `project` (a task instead of a session), `memory` (watchers: keep the session between fires) |
+| **Run** | what the turn is like | prompt, `engine` (id or name from `mesh_peers`, required on `routine_draft`/`schedule`), `model`, `cwd`, `approvals`, `quiet`, `run_timeout`, `agent` + `project` (a task instead of a session), `memory` (watchers: keep the session between fires) |
 | **Concurrency** | what happens if it is due while running | watchers: `mode` (`skip` / `queue` / `restart`, 40 §1.9); clock and loop files: deferred to the first tick after the run ends (`34-schedule.md:620-628`), forced runs `skipped: busy` (`lib.rs:913`) |
 
 Reading rule for the UI: one sentence on top (§2.2); four sections underneath in that order; each
@@ -436,8 +436,8 @@ marks itself `dirty` and asks before overwriting: "Replace your edits with the n
 
 | press (`@ToAssistant` text) | model (skill §7) | UI |
 |---|---|---|
-| `routine draft <id>: create paused` | `schedule({…draft, enabled: false})`; replies with the tool's line + the verdict for a watcher | on `ScheduleEvent::Changed` the list refetches; the page navigates to `/routines/<name>/overview?chat=<id>` once `list_schedules` has the name — the pane stays open beside the new routine's Overview |
-| `routine draft <id>: create and start` | `schedule({…draft, enabled: true})` (D12 for watchers) | same navigation; the row shows `next …` |
+| `routine draft <id>: create paused` | `schedule({…draft, engine: "333", enabled: false})`; replies with the tool's line + the verdict for a watcher | on `ScheduleEvent::Changed` the list refetches; the page navigates to `/routines/<name>/overview?chat=<id>` once `list_schedules` has the name — the pane stays open beside the new routine's Overview |
+| `routine draft <id>: create and start` | `schedule({…draft, engine: "333", enabled: true})` (D12 for watchers) | same navigation; the row shows `next …` |
 | `routine draft <id>: open in form` | one line: "It's in the form on the left — edit and press Create." No tool call. | the Routines page already has the draft (§6.4); it focuses the form (desktop: scroll the name field into view; phone: close the sheet). If the card was pressed in an ordinary chat (`/c/<id>`), a root-level `RoutineDraftBridge` (mounted once in `routes/__root.tsx`) hears the event and navigates to `/routines/new?chat=<id>` — the page then loads the slice (already in the store) and fills the form |
 | `routine draft <id>: discard` | "Discarded." | nothing |
 
@@ -536,6 +536,8 @@ pub struct RoutineDraft {
     /// New in this wave on `ScheduleArgs` too (D13).
     pub agent: Option<String>,
     pub project: Option<String>,
+    /// Machine (engine id or name from `mesh_peers`, e.g. `"333"`). Required.
+    pub engine: Option<String>,
     pub when: Option<String>,
     pub fire: Option<String>,
     #[serde(rename = "for")] pub for_: Option<String>,
@@ -606,9 +608,11 @@ A pure function `pub fn approval(choice: &str) -> Option<Enabled>` mirrors
 
 ### 8.4 What the model does next
 
+`engine` is an engine id or machine name from `mesh_peers` (e.g. `"333"`) and is required on every `routine_draft` and `schedule` call.
+
 | choice | call | note |
 |---|---|---|
-| `create paused` | `schedule({ name, cron, every, at, prompt, quiet, model, until, max_runs, run_timeout, cwd, approvals, agent, project, when, fire, for, cooldown, mode, memory, expires, timeout, enabled: false })` | the tool's reply (next fire · `disabled: resume with …`, verdict for a watcher) is relayed in one line |
+| `create paused` | `schedule({ name, engine: "333", cron, every, at, prompt, quiet, model, until, max_runs, run_timeout, cwd, approvals, agent, project, when, fire, for, cooldown, mode, memory, expires, timeout, enabled: false })` | the tool's reply (next fire · `disabled: resume with …`, verdict for a watcher) is relayed in one line |
 | `create and start` | the same with `enabled: true` | D12: a watcher with a clean verdict is written enabled; an `Err` verdict refuses the write as today — the model relays the verdict and offers to fix |
 | `open in form` | none | "It's in the form — edit and press Create." |
 
