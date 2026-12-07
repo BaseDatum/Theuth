@@ -8330,15 +8330,26 @@ pub(crate) mod tests {
                 att: &ActorRef<attention::Attention>,
             ) -> Vec<attention::AttentionItem> {
                 // Wait for any in-flight/pending background gather to finish and
-                // commit into `cached` so a stale `ApplyGather` cannot race with
-                // `ListAttention`.
+                // commit into `cached`. Compare only `Finished` ids against
+                // `ListAttention` so a concurrent `AlertDue` gather populating
+                // `alert` after `alert_delay_ms` cannot spuriously fail the check.
                 let items =
-                    tokio::time::timeout(Duration::from_secs(30), att.ask(attention::ForceRecheck))
+                    tokio::time::timeout(Duration::from_secs(5), att.ask(attention::ForceRecheck))
                         .await
                         .expect("ForceRecheck timed out")
                         .unwrap();
                 let listed = att.ask(attention::ListAttention).await.unwrap();
-                assert_eq!(listed, items, "cached ListAttention matches settled gather");
+                let finished_ids = |xs: &[attention::AttentionItem]| -> Vec<String> {
+                    xs.iter()
+                        .filter(|i| i.kind == attention::AttentionKind::Finished)
+                        .map(|i| i.id.clone())
+                        .collect()
+                };
+                assert_eq!(
+                    finished_ids(&listed),
+                    finished_ids(&items),
+                    "cached ListAttention finished ids match settled gather"
+                );
                 items
                     .into_iter()
                     .filter(|i| i.kind == attention::AttentionKind::Finished)
@@ -8409,18 +8420,50 @@ pub(crate) mod tests {
     /// started, none cancelled) is published.
     #[test]
     fn dismiss_many_mixed_batch_publishes_once_and_wakes_nobody() {
+        use figment::providers::{Format, Yaml};
+        use runtime::kameo_actors::message_bus::Publish;
+
+        #[derive(Clone, Copy)]
+        struct ReadSeen;
+
         #[derive(kameo::Actor)]
-        struct Seen(Arc<std::sync::Mutex<(usize, usize)>>);
+        struct Seen {
+            changed: usize,
+            agent_events: usize,
+            requests: tokio::sync::watch::Sender<(bool, bool)>,
+        }
         impl Message<attention::AttentionChanged> for Seen {
             type Reply = ();
             async fn handle(&mut self, _: attention::AttentionChanged, _: &mut Context<Self, ()>) {
-                self.0.lock().unwrap().0 += 1;
+                self.changed += 1;
             }
         }
         impl Message<agent::AgentEvent> for Seen {
             type Reply = ();
             async fn handle(&mut self, _: agent::AgentEvent, _: &mut Context<Self, ()>) {
-                self.0.lock().unwrap().1 += 1;
+                self.agent_events += 1;
+            }
+        }
+        impl Message<::tools::ApprovalRequested> for Seen {
+            type Reply = ();
+            async fn handle(&mut self, _: ::tools::ApprovalRequested, _: &mut Context<Self, ()>) {
+                self.requests.send_modify(|s| s.0 = true);
+            }
+        }
+        impl Message<::tools::AskRequested> for Seen {
+            type Reply = ();
+            async fn handle(&mut self, _: ::tools::AskRequested, _: &mut Context<Self, ()>) {
+                self.requests.send_modify(|s| s.1 = true);
+            }
+        }
+        impl Message<ReadSeen> for Seen {
+            type Reply = (usize, usize);
+            async fn handle(
+                &mut self,
+                _: ReadSeen,
+                _: &mut Context<Self, (usize, usize)>,
+            ) -> (usize, usize) {
+                (self.changed, self.agent_events)
             }
         }
         with_engine_lock(async {
@@ -8431,7 +8474,12 @@ pub(crate) mod tests {
                 ::tools::ASK_ACTOR,
             ]);
             let data = tmp("dismiss-many");
-            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            // Keep alert and rescore timers well outside the test so neither can
+            // publish an unrelated `AttentionChanged` mid-batch.
+            let cfg = figment::Figment::new().merge(Yaml::string(
+                "roster:\n  alert_delay_ms: 600000\n  attention:\n    rescore_secs: 600\n",
+            ));
+            let rt = Runtime::new(cfg, data.clone());
             let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
                 .await
                 .unwrap();
@@ -8447,11 +8495,17 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
             let att = attention::Attention::start(&rt, &store).await.unwrap();
-            let seen = Arc::new(std::sync::Mutex::new((0, 0)));
-            let sub = Seen::spawn(Seen(seen.clone()));
+            let (req_tx, mut req_rx) = tokio::sync::watch::channel((false, false));
+            let sub = Seen::spawn(Seen {
+                changed: 0,
+                agent_events: 0,
+                requests: req_tx,
+            });
             rt.subscribe::<Seen, attention::AttentionChanged>(&sub)
                 .await;
             rt.subscribe::<Seen, agent::AgentEvent>(&sub).await;
+            rt.subscribe::<Seen, ::tools::ApprovalRequested>(&sub).await;
+            rt.subscribe::<Seen, ::tools::AskRequested>(&sub).await;
 
             let approved = tokio::spawn({
                 let approval = approval.clone();
@@ -8500,29 +8554,31 @@ pub(crate) mod tests {
             })
             .await
             .unwrap();
-            let kinds = || async {
-                let mut k: Vec<_> = att
-                    .ask(attention::ListAttention)
+            // Wait until both spawned request tasks have published on the bus, flush the
+            // bus so `Attention` has both events queued, then settle with `ForceRecheck`.
+            tokio::time::timeout(Duration::from_secs(5), req_rx.wait_for(|&(a, q)| a && q))
+                .await
+                .expect("approval and ask requests were not published")
+                .unwrap();
+            rt.bus.ask(Publish(())).await.unwrap();
+            let initial =
+                tokio::time::timeout(Duration::from_secs(5), att.ask(attention::ForceRecheck))
                     .await
-                    .unwrap()
-                    .into_iter()
-                    .map(|i| (i.id.split(':').next().unwrap().to_owned(), i.id))
-                    .collect();
-                k.sort();
-                k
-            };
-            eventually("approval, ask and stopped card listed", async || {
-                kinds()
-                    .await
-                    .iter()
-                    .map(|(k, _)| k.as_str())
-                    .collect::<Vec<_>>()
-                    == ["approval", "ask", "finished"]
-            })
-            .await;
-            let ids: Vec<String> = kinds().await.into_iter().map(|(_, id)| id).collect();
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            let before = *seen.lock().unwrap();
+                    .expect("initial ForceRecheck timed out")
+                    .unwrap();
+            let mut kinds: Vec<_> = initial
+                .into_iter()
+                .map(|i| (i.id.split(':').next().unwrap().to_owned(), i.id))
+                .collect();
+            kinds.sort();
+            assert_eq!(
+                kinds.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+                ["approval", "ask", "finished"]
+            );
+            let ids: Vec<String> = kinds.into_iter().map(|(_, id)| id).collect();
+            // Drain the bus and `Seen` mailbox before snapshotting `before`.
+            rt.bus.ask(Publish(())).await.unwrap();
+            let before = sub.ask(ReadSeen).await.unwrap();
 
             let out = att
                 .ask(attention::DismissMany {
@@ -8557,16 +8613,28 @@ pub(crate) mod tests {
                 a.left_to_agent && !a.timed_out && a.answers.is_none(),
                 "the ask's call goes on, left to the agent"
             );
-            // Let the trailing `ApprovalResolved` / `AskResolved` reach the actor and settle.
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            // Both `ApprovalResolved` and `AskResolved` are published before `approved`/`asked`
+            // reply; flush the bus into `Attention`, settle any trailing gathers with
+            // `ForceRecheck`, then flush the bus and `Seen` mailbox before asserting counters.
+            rt.bus.ask(Publish(())).await.unwrap();
+            let settled =
+                tokio::time::timeout(Duration::from_secs(5), att.ask(attention::ForceRecheck))
+                    .await
+                    .expect("post-dismiss ForceRecheck timed out")
+                    .unwrap();
+            assert!(
+                settled.is_empty(),
+                "settled list must be empty: {settled:?}"
+            );
             assert!(att.ask(attention::ListAttention).await.unwrap().is_empty());
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            let after = *seen.lock().unwrap();
+            rt.bus.ask(Publish(())).await.unwrap();
+            let after = sub.ask(ReadSeen).await.unwrap();
             assert_eq!(after.0, before.0 + 1, "exactly one AttentionChanged");
             assert_eq!(
                 after.1, before.1,
                 "no agent event: no turn started or cancelled"
             );
+            sub.kill();
             att.kill();
             approval.kill();
             asks.kill();
