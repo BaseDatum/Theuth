@@ -42,6 +42,7 @@ import { useConnection } from '@/store/connection'
 import { useSessions } from '@/store/sessions'
 import { RoutineChat } from './RoutineChat'
 import { KindBadge, RESULT_CLASS, RoutineChips, sensorArgs } from './RoutinesView'
+import { PreflightCard, checksOf } from './preflight'
 import { type Draft, type Form, NEW, draftToFile, fileText, latestDraft } from './draft'
 import { type Kind, SECTIONS, type Section, cronWords, durationMs, fold, fromFile, fromInfo, kindOf, lastCheckText, leftText, parseWhen, plainError, relative, resultKind, resultLabel, runCount, sentence, took, verdictText } from './helpers'
 import { KEY, useNotHub, useRoutineFile, useRoutineHistory, useRoutines, useRoutinesApi, useSensors } from './queries'
@@ -81,7 +82,7 @@ export function RoutineDetail({ name, section, chat }: { name: string | null; se
     onSuccess: (session) => void navigate({ to: '/c/$session', params: { session }, search: {} }),
   })
   const enable = useAction((v: { name: string; enabled: boolean }) => api.enable_schedule(v.name, v.enabled), { keys: [KEY] })
-  // 40 §6: the §1.12 verdict on demand for a `when:` file; refusals toast as errors; the card lands under the Trigger row.
+  // 40 §6: the §1.12 verdict (a `when:` file) and the pre-flight checklist (every routine) on demand; refusals toast as errors; the cards land under the Trigger row.
   const test = useAction((n: string) => api.test_schedule(n), { keys: [KEY], onSuccess: setVerdict })
   const setChat = (c: string | undefined) =>
     void (name === null
@@ -142,11 +143,9 @@ export function RoutineDetail({ name, section, chat }: { name: string | null; se
             <Button variant="outline" size="xs" disabled={fire.isPending || info.error !== null || info.running} onClick={() => fire.mutate(info.name)}>
               <Play /> Run now
             </Button>
-            {info.when_sensor !== null && (
-              <Button variant="outline" size="xs" disabled={test.isPending || info.error !== null} onClick={() => test.mutate(info.name)}>
-                <FlaskConical /> Test
-              </Button>
-            )}
+            <Button variant="outline" size="xs" disabled={test.isPending || info.error !== null} onClick={() => test.mutate(info.name)}>
+              <FlaskConical /> Test
+            </Button>
             <Switch
               size="sm"
               checked={info.enabled}
@@ -265,8 +264,9 @@ function Facts({ s, notHub, verdict, sensors, prompt }: { s: ScheduleInfo; notHu
           {trigger.join(' · ')}
         </Fact>
         {verdict && (
-          <div className="sm:col-start-2">
-            <VerdictCard v={verdict} />
+          <div className="flex flex-col gap-2 sm:col-start-2">
+            {s.when_sensor !== null && <VerdictCard v={verdict} />}
+            {checksOf(verdict) && <PreflightCard checks={checksOf(verdict)!} />}
           </div>
         )}
         <Fact label="Stop">{stop.length ? stop.join(' · ') : kind === 'Once' ? 'after it fires' : 'never — runs until paused or removed'}</Fact>
@@ -569,6 +569,7 @@ function Editor({
                   <span className="text-xs text-fg-tertiary">{argsReady ? 'a dry run of the sensor; nothing is saved' : 'set the sensor and its required arguments first'}</span>
                 </div>
                 {verdict && <VerdictCard v={verdict.v} />}
+                {verdict && checksOf(verdict.v) && <PreflightCard checks={checksOf(verdict.v)!} />}
                 <Advanced>
                   <div className="grid gap-3 sm:grid-cols-3">
                     <Field label="Hold for" id="rt-for" hint="true this long before it fires; 0s = at once" error={errAt('for')}>

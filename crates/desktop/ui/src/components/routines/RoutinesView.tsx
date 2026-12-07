@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils'
 import type { ControlOp } from '@/rpc/bindings/method.autoresearch.input'
 import type { ScheduleInfo } from "@/rpc/bindings/method.schedule.output"
 import type { SensorInfo } from "@/rpc/bindings/method.schedule.output"
+import { PreflightBadge, checksOf, preflightFailed, preflightSummary } from './preflight'
 import { type Kind, type Result, fromInfo, kindOf, lastCheckText, relative, resultKind, resultLabel, routineNotes, runCount, sentence, sortRoutines, verdictText } from './helpers'
 import { machineUnknown } from '@/components/tasks/home'
 import { useMesh } from '@/components/tasks/queries'
@@ -198,10 +199,14 @@ function RoutineRow({ s, all, sensors }: { s: ScheduleInfo; all: readonly Schedu
       if (op.op === 'run_once' && study !== null) void navigate({ to: '/autoresearch/$slug', params: { slug: study }, search: {} })
     },
   })
-  // 40 §6: the §1.12 verdict on demand; refusals (`not a watcher`, a broken dry run) toast as errors.
+  // 40 §6: the §1.12 verdict (a watcher) or the pre-flight summary (any routine) on demand; refusals toast as errors.
   const test = useAction((name: string) => api.test_schedule(name), {
     keys: [KEY],
-    onSuccess: (v) => toast.message(`Test ${s.name}`, { description: verdictText(v) }),
+    onSuccess: (v) => {
+      const checks = checksOf(v)
+      const description = s.when_sensor === null && checks ? preflightSummary(checks) : verdictText(v)
+      toast.message(`Test ${s.name}`, { description: s.when_sensor !== null && checks ? `${description} · ${preflightSummary(checks)}` : description })
+    },
   })
   const r = fromInfo(s)
   const title = [s.when, s.when_sensor].filter(Boolean).join(' · ')
@@ -215,6 +220,7 @@ function RoutineRow({ s, all, sensors }: { s: ScheduleInfo; all: readonly Schedu
         ) : !s.enabled ? (
           <span className="text-xs text-fg-tertiary">paused</span>
         ) : null}
+        {preflightFailed(s) && <PreflightBadge />}
         <StopChip s={s} />
       </div>
       <div className="mt-0.5 truncate text-[13px] text-fg-secondary" title={title}>
@@ -263,11 +269,9 @@ function RoutineRow({ s, all, sensors }: { s: ScheduleInfo; all: readonly Schedu
         <Button variant="outline" size="xs" disabled={fire.isPending || control.isPending || s.error !== null || s.running} onClick={() => (study !== null ? control.mutate({ op: 'run_once' }) : fire.mutate(s.name))}>
           <Play /> Run now
         </Button>
-        {s.when_sensor !== null && (
-          <Button variant="outline" size="xs" className="hidden md:inline-flex" disabled={test.isPending || s.error !== null} onClick={() => test.mutate(s.name)}>
-            <FlaskConical /> Test
-          </Button>
-        )}
+        <Button variant="outline" size="xs" className="hidden md:inline-flex" disabled={test.isPending || s.error !== null} onClick={() => test.mutate(s.name)}>
+          <FlaskConical /> Test
+        </Button>
         <Switch
           size="sm"
           checked={s.enabled}
