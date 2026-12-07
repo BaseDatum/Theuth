@@ -86,6 +86,10 @@ const RESNAP_EVERY: Duration = Duration::from_secs(6 * 3600);
 const SNAPSHOT_BACKOFF_MIN: Duration = Duration::from_secs(60);
 /// Maximum snapshot circuit-breaker backoff (30 minutes).
 const SNAPSHOT_BACKOFF_MAX: Duration = Duration::from_secs(30 * 60);
+/// Maximum in-flight `snapshot_id`s retained per `(remote, origin)` pair so
+/// repeated stream breaks before the first chunk ack cannot grow
+/// [`Node::issued_snapshots`] without bound.
+const MAX_ISSUED_SNAPSHOTS_PER_PAIR: usize = 2;
 
 /// One `theuth/sessions/1` stream, framed (see [`crate::events::framed`]).
 pub type Stream = Framed<Box<dyn ByteStream>, LengthDelimitedCodec>;
@@ -204,11 +208,12 @@ pub struct Node {
     /// Sender side: per-`(remote, origin)` durable chunked-snapshot resume
     /// cursor reported by `remote` via `Msg::Hello` or `Msg::SnapshotAck`.
     peer_snapshot_resumes: Mutex<HashMap<(PeerId, PeerId), SnapshotCursor>>,
-    /// Sender side: `(remote, origin, snapshot_id)` tuples issued by this
-    /// process for in-progress chunked snapshots. Only a `snapshot_id` in this
-    /// set is accepted for resume, preventing cross-sender or post-restart
-    /// (e.g. post-VACUUM) rowid mismatches.
-    issued_snapshots: Mutex<HashSet<(PeerId, PeerId, u64)>>,
+    /// Sender side: per-`(remote, origin)` most-recently-issued `snapshot_id`s
+    /// (oldest at the front, newest at the back, bounded to
+    /// [`MAX_ISSUED_SNAPSHOTS_PER_PAIR`]). Only a `snapshot_id` present for
+    /// `(remote, origin)` is accepted for resume, preventing cross-sender or
+    /// post-restart (e.g. post-VACUUM) rowid mismatches.
+    issued_snapshots: Mutex<HashMap<(PeerId, PeerId), VecDeque<u64>>>,
     /// Sender side: per-`remote` active or resumable chunked-snapshot log pin
     /// for our own origin (`self.me`), holding back `prune` from deleting
     /// `session_log` below `start_seq` while the snapshot progresses or waits
@@ -253,12 +258,25 @@ pub struct Node {
     /// Tests: total `Msg::SnapshotChunk` frames sent by this node.
     #[cfg(test)]
     snapshot_chunks_sent: AtomicU64,
+    /// Tests: per-chunk extraction stats recorded for every `Msg::SnapshotChunk`
+    /// sent by this node.
+    #[cfg(test)]
+    snapshot_chunk_stats: Mutex<Vec<ChunkStat>>,
     /// Tests: initial resume cursor used whenever a chunked snapshot resumes.
     #[cfg(test)]
     snapshot_resumed_from: Mutex<Vec<SnapshotCursor>>,
     /// Tests: optional hook invoked after each `Msg::SnapshotAck` on sender.
     #[cfg(test)]
     on_snapshot_chunk_ack: Mutex<Option<ChunkAckHook>>,
+}
+
+/// Tests: per-chunk extraction stats observed on the sender.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+struct ChunkStat {
+    rows: usize,
+    bytes: usize,
+    elapsed: Duration,
 }
 
 /// Tests: hook called with `(chunk_no, cursor, done)` after each acked chunk.
@@ -405,6 +423,8 @@ impl Node {
             #[cfg(test)]
             snapshot_chunks_sent: AtomicU64::new(0),
             #[cfg(test)]
+            snapshot_chunk_stats: Mutex::default(),
+            #[cfg(test)]
             snapshot_resumed_from: Mutex::default(),
             #[cfg(test)]
             on_snapshot_chunk_ack: Mutex::default(),
@@ -505,27 +525,39 @@ impl Node {
     }
 
     fn record_issued_snapshot(&self, remote: &PeerId, origin: &PeerId, snapshot_id: u64) {
-        self.issued_snapshots
-            .lock()
-            .insert((remote.clone(), origin.clone(), snapshot_id));
+        let mut map = self.issued_snapshots.lock();
+        let ids = map.entry((remote.clone(), origin.clone())).or_default();
+        if let Some(pos) = ids.iter().position(|&sid| sid == snapshot_id) {
+            ids.remove(pos);
+        }
+        ids.push_back(snapshot_id);
+        while ids.len() > MAX_ISSUED_SNAPSHOTS_PER_PAIR {
+            ids.pop_front();
+        }
     }
 
     fn is_issued_snapshot(&self, remote: &PeerId, origin: &PeerId, snapshot_id: u64) -> bool {
         self.issued_snapshots
             .lock()
-            .contains(&(remote.clone(), origin.clone(), snapshot_id))
+            .get(&(remote.clone(), origin.clone()))
+            .is_some_and(|ids| ids.contains(&snapshot_id))
     }
 
     fn retain_issued_snapshot(&self, remote: &PeerId, origin: &PeerId, snapshot_id: u64) {
-        self.issued_snapshots
-            .lock()
-            .retain(|(r, o, sid)| r != remote || o != origin || *sid == snapshot_id);
+        let mut map = self.issued_snapshots.lock();
+        let key = (remote.clone(), origin.clone());
+        if let Some(ids) = map.get_mut(&key) {
+            ids.retain(|&sid| sid == snapshot_id);
+            if ids.is_empty() {
+                map.remove(&key);
+            }
+        }
     }
 
     fn clear_issued_snapshots(&self, remote: &PeerId, origin: &PeerId) {
         self.issued_snapshots
             .lock()
-            .retain(|(r, o, _)| r != remote || o != origin);
+            .remove(&(remote.clone(), origin.clone()));
     }
 
     fn clear_snapshot_backoff(&self, remote: &PeerId, origin: &PeerId) {
@@ -2333,6 +2365,12 @@ async fn send_snapshot_chunked(
             }
         };
         total_left_out += chunk.left_out;
+        #[cfg(test)]
+        let chunk_stat = ChunkStat {
+            rows: chunk.rows,
+            bytes: chunk.bytes,
+            elapsed: chunk.elapsed,
+        };
         let next_cursor = chunk.next_cursor;
         let done = chunk.done;
         if cursor.is_none() && !done {
@@ -2358,7 +2396,10 @@ async fn send_snapshot_chunked(
         }
         chunks_sent += 1;
         #[cfg(test)]
-        node.snapshot_chunks_sent.fetch_add(1, Ordering::Relaxed);
+        {
+            node.snapshot_chunks_sent.fetch_add(1, Ordering::Relaxed);
+            node.snapshot_chunk_stats.lock().push(chunk_stat);
+        }
 
         if let Err(e) = out.wait_snapshot_ack(origin, &next_cursor, done).await {
             if e.downcast_ref::<Broken>().is_some() {
@@ -5121,7 +5162,8 @@ mod tests {
     /// Test 1: A pruned-log backlog whose total extraction time exceeds the
     /// read-transaction lifetime cap catches up across multiple short read-tx
     /// chunks with the cap lowered, converging with `acked == head`,
-    /// `behind_out == 0`, zero errors, and every row present.
+    /// `behind_out == 0`, zero errors, every row present, and every single
+    /// chunk bounded by the configured row, byte, and soft-time limits.
     #[tokio::test]
     async fn chunked_catchup_converges_backlog_exceeding_read_tx_lifetime_cap() {
         let switch = Arc::new(Switch::default());
@@ -5141,36 +5183,49 @@ mod tests {
         })
         .await;
 
-        // Disconnect B, build a backlog on A, and prune A's log past B's cursor
-        // so catch-up must take the snapshot path (as on hub 333 -> P50).
+        // Disconnect B, build a mixed backlog on A (large rows that hit the
+        // byte limit and small rows that hit the soft-time / row limits), and
+        // prune A's log past B's cursor so catch-up must take the snapshot
+        // path (as on hub 333 -> P50).
         link(&switch, &a, &b, false);
         until("stream down", || async {
             !sync_of(&a, "B").up && !sync_of(&b, "A").up
         })
         .await;
-        for n in 0..24 {
+        let large_body = "x".repeat(2_400);
+        for n in 0..6 {
             a.store
-                .append(id, &user(&format!("msg-{n:02}")))
+                .append(id, &user(&format!("large-{n:02}-{large_body}")))
+                .await
+                .unwrap();
+        }
+        for n in 0..20 {
+            a.store
+                .append(id, &user(&format!("m{n:02}")))
                 .await
                 .unwrap();
         }
         let head = a.store.log_head();
         a.store.prune_log_below(head).await.unwrap();
 
-        // Lower READ_TX_MAX_LIFETIME to 300 ms and add 25 ms per-row extraction
-        // delay: 25 rows * 25 ms = 625 ms > 300 ms cap (so a single read tx
-        // exceeds the cap and fails), while chunked catch-up uses short
-        // per-chunk read transactions (<= 100 ms / 4 rows) and converges.
+        // Lower READ_TX_MAX_LIFETIME to 500 ms and add 25 ms per-row extraction
+        // delay: 28 rows (1 session + 27 messages) * 25 ms = 700 ms > 500 ms
+        // cap (so a single read tx exceeds the cap and fails), while chunked
+        // catch-up bounds every chunk by row, byte, and soft-time limits.
+        let max_read_tx = Duration::from_millis(500);
+        let chunk_time_budget = Duration::from_millis(60);
+        let chunk_max_rows = 10usize;
+        let chunk_max_bytes = 4_096usize;
+        let per_row_delay = Duration::from_millis(25);
         a.shipper
             .node()
-            .set_snapshot_read_tx_max_lifetime(Duration::from_millis(300));
+            .set_snapshot_read_tx_max_lifetime(max_read_tx);
         a.shipper
             .node()
-            .set_snapshot_chunk_time_budget(Duration::from_millis(100));
-        a.shipper.node().set_snapshot_chunk_max_rows(4);
-        a.shipper
-            .node()
-            .set_snapshot_per_row_delay(Duration::from_millis(25));
+            .set_snapshot_chunk_time_budget(chunk_time_budget);
+        a.shipper.node().set_snapshot_chunk_max_rows(chunk_max_rows);
+        a.shipper.node().set_snapshot_part_bytes(chunk_max_bytes);
+        a.shipper.node().set_snapshot_per_row_delay(per_row_delay);
 
         link(&switch, &a, &b, true);
         until("B catches up across multiple bounded chunks", || async {
@@ -5191,16 +5246,86 @@ mod tests {
             "unexpected error: {:?}",
             st.last_error
         );
+        let b_stats = a.shipper.node().snapshot_chunk_stats.lock().clone();
         assert!(
-            a.shipper
-                .node()
-                .snapshot_chunks_sent
-                .load(std::sync::atomic::Ordering::Relaxed)
-                >= 4,
-            "expected backlog to span multiple chunks"
+            b_stats.len() >= 4,
+            "expected backlog to span multiple chunks, got {}",
+            b_stats.len()
+        );
+        let max_b_elapsed = chunk_time_budget + per_row_delay + Duration::from_millis(80);
+        for (idx, stat) in b_stats.iter().enumerate() {
+            assert!(
+                stat.rows <= chunk_max_rows,
+                "B chunk {idx} extracted {} rows, exceeding row limit {chunk_max_rows}",
+                stat.rows
+            );
+            assert!(
+                stat.bytes <= chunk_max_bytes,
+                "B chunk {idx} extracted {} bytes, exceeding byte limit {chunk_max_bytes}",
+                stat.bytes
+            );
+            assert!(
+                stat.elapsed <= max_b_elapsed,
+                "B chunk {idx} took {:?}, exceeding soft-time limit {:?} (+ slack -> {:?})",
+                stat.elapsed,
+                chunk_time_budget,
+                max_b_elapsed
+            );
+        }
+        assert!(
+            b_stats.iter().any(|s| s.rows > 0 && s.bytes > 0),
+            "expected non-empty chunk stats for B"
         );
         assert_eq!(texts(&b.store, id).await, texts(&a.store, id).await);
-        assert_eq!(texts(&b.store, id).await.len(), 25);
+        assert_eq!(texts(&b.store, id).await.len(), 27);
+
+        // Second catch-up to a fresh peer C with zero artificial delay: the 20
+        // small messages finish well inside the soft-time and byte limits, so
+        // `chunk_max_rows` is independently binding on each small-message chunk.
+        a.shipper.node().snapshot_chunk_stats.lock().clear();
+        a.shipper.node().set_snapshot_per_row_delay(Duration::ZERO);
+        let c = node("C", &switch).await;
+        link(&switch, &a, &c, true);
+        until(
+            "C catches up across row- and byte-bounded chunks",
+            || async {
+                let st = sync_of(&a, "C");
+                if let Some(err) = &st.last_error {
+                    panic!("catch-up to C failed with error: {err}");
+                }
+                acked(&c.store, "A", "").await == Some(head)
+                    && acked(&a.store, "A", "C").await == Some(head)
+            },
+        )
+        .await;
+        let c_stats = a.shipper.node().snapshot_chunk_stats.lock().clone();
+        assert!(
+            c_stats.len() >= 4,
+            "expected C catch-up to span multiple chunks, got {}",
+            c_stats.len()
+        );
+        let max_c_elapsed = chunk_time_budget + Duration::from_millis(80);
+        for (idx, stat) in c_stats.iter().enumerate() {
+            assert!(
+                stat.rows <= chunk_max_rows,
+                "C chunk {idx} extracted {} rows, exceeding row limit {chunk_max_rows}",
+                stat.rows
+            );
+            assert!(
+                stat.bytes <= chunk_max_bytes,
+                "C chunk {idx} extracted {} bytes, exceeding byte limit {chunk_max_bytes}",
+                stat.bytes
+            );
+            assert!(
+                stat.elapsed <= max_c_elapsed,
+                "C chunk {idx} took {:?}, exceeding soft-time limit {:?} (+ slack -> {:?})",
+                stat.elapsed,
+                chunk_time_budget,
+                max_c_elapsed
+            );
+        }
+        assert_eq!(texts(&c.store, id).await, texts(&a.store, id).await);
+        assert_eq!(texts(&c.store, id).await.len(), 27);
 
         // Live streaming continues seamlessly after chunked catch-up.
         a.store
@@ -5210,9 +5335,11 @@ mod tests {
         let after = a.store.log_head();
         until("live row arrives after chunked catch-up", || async {
             acked(&b.store, "A", "").await == Some(after)
+                && acked(&c.store, "A", "").await == Some(after)
         })
         .await;
-        assert_eq!(texts(&b.store, id).await.len(), 26);
+        assert_eq!(texts(&b.store, id).await.len(), 28);
+        assert_eq!(texts(&c.store, id).await.len(), 28);
     }
 
     /// Test 2: Breaking the stream mid-catch-up after `k` chunks are acked
@@ -6642,5 +6769,173 @@ mod tests {
         guard.finish();
         assert_eq!(node.snapshot_pin(&remote), None);
         store.close().await;
+    }
+
+    /// `Node::issued_snapshots` stays bounded to at most 2 most-recently-recorded
+    /// ids per `(remote, origin)` pair: older ids are evicted and refused for
+    /// resume, the newest id is still accepted for resume, and unrelated
+    /// `(remote, origin)` pairs are unaffected.
+    #[tokio::test]
+    async fn issued_snapshots_bounded_per_remote_origin() {
+        use futures::{SinkExt as _, StreamExt as _};
+
+        let dir = tempfile::tempdir().unwrap();
+        let a_id = PeerId("A".into());
+        let z_id = PeerId("Z".into());
+        let other_remote = PeerId("Y".into());
+        let other_origin = PeerId("B".into());
+        let store_a = Store::open(
+            &dir.path().join("sessions.sqlite"),
+            Some(a_id.clone().into()),
+        )
+        .await
+        .unwrap();
+        let node_a = super::Node::new(store_a.clone(), None, Duration::from_secs(60));
+        node_a.set_snapshot_chunk_max_rows(2);
+
+        let sid = SessionId::new();
+        store_a
+            .create_session(sid, "m", None, None, None)
+            .await
+            .unwrap();
+        for n in 0..10 {
+            store_a
+                .append(sid, &user(&format!("bound-msg-{n:02}")))
+                .await
+                .unwrap();
+        }
+        let head = store_a.log_head();
+        store_a.prune_log_below(head).await.unwrap();
+
+        // Record ids for unrelated `(remote, origin)` pairs first.
+        let other_remote_sid = 0xAAA1u64;
+        let other_origin_sid = 0xBBB1u64;
+        node_a.record_issued_snapshot(&other_remote, &a_id, other_remote_sid);
+        node_a.record_issued_snapshot(&z_id, &other_origin, other_origin_sid);
+
+        // Record 10 non-monotonic ids for `(Z, A)`: only the 2 most recently
+        // recorded (`4445`, `1111`) may remain.
+        let ids = [
+            9001u64, 5003, 7777, 1001, 8889, 2005, 6543, 3007, 4445, 1111,
+        ];
+        for &id in &ids {
+            node_a.record_issued_snapshot(&z_id, &a_id, id);
+        }
+
+        let remaining_len = node_a
+            .issued_snapshots
+            .lock()
+            .get(&(z_id.clone(), a_id.clone()))
+            .map_or(0, std::collections::VecDeque::len);
+        assert!(
+            remaining_len <= 2,
+            "expected <= 2 issued snapshot ids for (Z, A), got {remaining_len}"
+        );
+        assert_eq!(remaining_len, 2);
+
+        for &old_id in &ids[..8] {
+            assert!(
+                !node_a.is_issued_snapshot(&z_id, &a_id, old_id),
+                "older id {old_id} should have been evicted"
+            );
+        }
+        assert!(node_a.is_issued_snapshot(&z_id, &a_id, ids[8]));
+        assert!(node_a.is_issued_snapshot(&z_id, &a_id, ids[9]));
+        assert!(node_a.is_issued_snapshot(&other_remote, &a_id, other_remote_sid));
+        assert!(node_a.is_issued_snapshot(&z_id, &other_origin, other_origin_sid));
+
+        // Helper: connect as Z offering `offered_id`, read the first
+        // `SnapshotChunk`'s `snapshot_id`, then drop the stream before acking.
+        let probe_resume = |offered_id: u64| {
+            let node_a = node_a.clone();
+            let a_id = a_id.clone();
+            let z_id = z_id.clone();
+            async move {
+                let (mine, theirs) = tokio::io::duplex(1 << 20);
+                let run = tokio::spawn({
+                    let node_a = node_a.clone();
+                    let z_id = z_id.clone();
+                    async move { super::run_stream(&node_a, z_id, Box::new(mine)).await }
+                });
+                let mut z = crate::events::framed(Box::new(theirs));
+                let _hello = crate::types::Msg::decode(&z.next().await.unwrap().unwrap()).unwrap();
+                let cursor = crate::types::SnapshotCursor {
+                    snapshot_id: offered_id,
+                    start_seq: u64::try_from(head).unwrap(),
+                    sessions_max_rowid: 1,
+                    table_idx: 1,
+                    last_rowid: 2,
+                };
+                z.send(
+                    crate::types::Msg::Hello {
+                        cursors: Vec::new(),
+                        schema: Some(agent::store::SESSIONS_WIRE_SCHEMA),
+                        caps: crate::types::CAP_CHUNKED_SNAPSHOT,
+                        snapshot_resumes: vec![(a_id, cursor)],
+                    }
+                    .encode()
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+                let first_sid = loop {
+                    let frame = tokio::time::timeout(Duration::from_secs(5), z.next())
+                        .await
+                        .expect("timed out waiting for SnapshotChunk")
+                        .unwrap()
+                        .unwrap();
+                    if let crate::types::Msg::SnapshotChunk { next_cursor, .. } =
+                        crate::types::Msg::decode(&frame).unwrap()
+                    {
+                        break next_cursor.snapshot_id;
+                    }
+                };
+                drop(z);
+                let _ = run.await;
+                first_sid
+            }
+        };
+
+        // An evicted old id (`ids[0]`) is refused for resume: sender mints a
+        // fresh snapshot_id and drops the unacked stream without exceeding 2.
+        let fresh_sid = probe_resume(ids[0]).await;
+        assert_ne!(
+            fresh_sid, ids[0],
+            "evicted old snapshot_id must be refused for resume"
+        );
+        assert!(
+            node_a.snapshot_resumed_from.lock().is_empty(),
+            "sender must not resume from an evicted snapshot_id"
+        );
+        assert_eq!(
+            node_a
+                .issued_snapshots
+                .lock()
+                .get(&(z_id.clone(), a_id.clone()))
+                .map_or(0, std::collections::VecDeque::len),
+            2
+        );
+
+        // The newest originally recorded id (`ids[9]`) is still within the
+        // newest 2 (`[ids[9], fresh_sid]`) and is accepted for resume.
+        node_a.clear_snapshot_backoff(&z_id, &a_id);
+        let resumed_sid = probe_resume(ids[9]).await;
+        assert_eq!(
+            resumed_sid, ids[9],
+            "newest recorded snapshot_id must still be accepted for resume"
+        );
+        assert_eq!(
+            node_a
+                .snapshot_resumed_from
+                .lock()
+                .last()
+                .map(|c| c.snapshot_id),
+            Some(ids[9])
+        );
+
+        // Unrelated `(remote, origin)` pairs remain unaffected throughout.
+        assert!(node_a.is_issued_snapshot(&other_remote, &a_id, other_remote_sid));
+        assert!(node_a.is_issued_snapshot(&z_id, &other_origin, other_origin_sid));
+        store_a.close().await;
     }
 }

@@ -243,6 +243,15 @@ pub(crate) struct ExtractedChunk {
     pub done: bool,
     /// Individual rows over [`ENTRY_MAX`] that could not fit one frame.
     pub left_out: u64,
+    /// Tests: number of rows extracted in this chunk.
+    #[cfg(test)]
+    pub rows: usize,
+    /// Tests: total changeset payload bytes extracted in this chunk.
+    #[cfg(test)]
+    pub bytes: usize,
+    /// Tests: wall-clock duration of this chunk's read transaction.
+    #[cfg(test)]
+    pub elapsed: Duration,
 }
 
 /// Error returned when a snapshot's read transaction exceeds its wall-clock
@@ -550,8 +559,13 @@ pub(crate) async fn extract_chunk(
     let res = extract_chunk_inner(&mut tx, store, origin, cursor, started, limits).await;
     let finish_res = tx.finish().await;
     match res {
-        Ok(chunk) => {
+        #[cfg_attr(not(test), allow(unused_mut))]
+        Ok(mut chunk) => {
             finish_res?;
+            #[cfg(test)]
+            {
+                chunk.elapsed = started.elapsed();
+            }
             Ok(chunk)
         }
         Err(e) => {
@@ -653,7 +667,9 @@ async fn extract_chunk_inner(
             {
                 break 'tables;
             }
-            let remaining_rows = limits.chunk_max_rows.saturating_sub(chunk_rows).max(1) as i64;
+            let remaining_rows =
+                i64::try_from(limits.chunk_max_rows.saturating_sub(chunk_rows).max(1))
+                    .unwrap_or(i64::MAX);
             let mut page_limit = limits.query_rows.min(remaining_rows).max(1);
             if !per_row_delay.is_zero() {
                 page_limit = 1;
@@ -777,6 +793,12 @@ async fn extract_chunk_inner(
         tables: tables_out,
         done,
         left_out,
+        #[cfg(test)]
+        rows: chunk_rows,
+        #[cfg(test)]
+        bytes: chunk_bytes,
+        #[cfg(test)]
+        elapsed: started.elapsed(),
     })
 }
 
