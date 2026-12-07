@@ -182,8 +182,11 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
           through to the transcript (`pointer-events-none`); only the cards themselves take them. The shell reaches 20px
           below the anchor and the stage pads that back (`pb-6` = the old `pb-1` + 20px), with `pt-3` on top: room for the
           cards' drop shadow inside the shell's clip, the cards themselves where they were. The drawer paints no background of its
-          own: the composer's fade and the chat show through it as they always did. Only a stack taller than the pane
-          (`useTrayFit`) changes the shell: it scrolls, so it takes touch (`pointer-events-auto`) and is cut at the anchor. */}
+          own: the composer's fade and the chat show through it as they always did, and nothing on the shell or above it may
+          create a backdrop root (`clip-path`, `filter`, `mask`, ...): the cards' `backdrop-filter` would blur nothing. Only a
+          stack taller than the pane (`useTrayFit`) changes the shell: it scrolls, so it takes touch (`pointer-events-auto`) and
+          sits on the anchor (`bottom-0`, stage `pb-1`: the overhang and its padding are dropped), so its own scrolling edge
+          cuts a scrolled card at the anchor and never over the grabber. */}
       {hasActivity && mounted && (
         <div ref={anchorRef} data-tray-anchor="" className="relative z-20 h-0 w-full shrink-0">
           <div
@@ -193,20 +196,20 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
             data-capped={fit.capped || undefined}
             style={fit.max === null ? undefined : { maxHeight: fit.max }}
             className={cn(
-              'pointer-events-none absolute inset-x-0 -bottom-5 mx-auto w-full max-w-[768px] px-4',
+              'pointer-events-none absolute inset-x-0 mx-auto w-full max-w-[768px] px-4',
+              fit.capped ? 'bottom-0' : '-bottom-5',
               // While gliding, the stage sits on the shell's floor: the growing height reveals it from the grabber up, in one motion.
               // Open, an overflowing stack scrolls inside the shell (`fit.max` caps it to the pane under the header).
               phase === 'open' ? 'max-h-[calc(var(--visible-band,100dvh)/2)] overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch]' : 'flex flex-col justify-end overflow-hidden',
-              // A capped drawer scrolls, so its shell takes the touch (an uncapped one lets every gap through, as ever), and is
-              // cut at the anchor (`clip-path`, no paint: the shell's 20px overhang below it is the stage's empty `pb-6`) so a
-              // scrolled card never covers the grabber.
-              fit.capped && 'pointer-events-auto [clip-path:inset(0_0_20px_0)]',
+              // A capped drawer scrolls, so its shell takes the touch (an uncapped one lets every gap through, as ever).
+              fit.capped && 'pointer-events-auto',
             )}
           >
             <div
               ref={stageRef}
               className={cn(
-                'horizon-stage flex flex-col gap-1.5 pt-3 pb-6',
+                'horizon-stage flex flex-col gap-1.5 pt-3',
+                fit.capped ? 'pb-1' : 'pb-6',
                 // Cards take pointer input; the tiles' column is a wrapper too, so only its tiles do.
                 !exiting && '[&>*]:pointer-events-auto [&>[data-tray-tiles]]:pointer-events-none [&>[data-tray-tiles]>*]:pointer-events-auto',
                 phase === 'entering' && 'horizon-in',

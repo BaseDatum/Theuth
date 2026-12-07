@@ -4,7 +4,7 @@
 
 import { type RefObject, useLayoutEffect, useRef, useState } from 'react'
 
-/** The drawer's shell reaches this far below the line it hangs from (`BackgroundArea`'s `-bottom-5`). */
+/** An uncapped drawer's shell reaches this far below the line it hangs from (`BackgroundArea`'s `-bottom-5`, the stage's `pb-6`). A capped one sits on the line. */
 const OVERHANG = 20
 /** Breathing room kept between the drawer's top edge and the header. */
 const TOP_GAP = 8
@@ -27,6 +27,7 @@ export const isSwipeDown = (dx: number, dy: number): boolean => dy >= SWIPE_MIN 
 
 const bandPx = (): number => Number.parseFloat(document.documentElement.style.getPropertyValue('--visible-band')) || window.innerHeight
 
+/** `max` is the shell's own max height: the cap above, less the overhang once the drawer is capped and sits on the line. */
 export type TrayFit = { max: number | null; capped: boolean }
 
 /**
@@ -38,7 +39,11 @@ export type TrayFit = { max: number | null; capped: boolean }
  */
 export function useTrayFit(active: boolean, anchorRef: RefObject<HTMLElement | null>, stageRef: RefObject<HTMLElement | null>): { fit: TrayFit; measure: () => number | null } {
   const [fit, setFit] = useState<TrayFit>({ max: null, capped: false })
-  const measure = (): number | null => {
+  // The capped drawer drops the overhang and the stage's 20px of padding for it: both readings below are made in terms of
+  // the uncapped drawer, so the answer does not flip with the layout it causes.
+  const cappedRef = useRef(false)
+  cappedRef.current = fit.capped
+  const raw = (): number | null => {
     const anchor = anchorRef.current
     const column = anchor?.closest('[data-composer-dock]')?.parentElement
     if (!anchor || !column) return null
@@ -46,14 +51,19 @@ export function useTrayFit(active: boolean, anchorRef: RefObject<HTMLElement | n
     if (box.height <= 0) return null
     return trayMaxHeight(bandPx(), anchor.getBoundingClientRect().top - box.top)
   }
-  const measureRef = useRef(measure)
-  measureRef.current = measure
+  const measure = (): number | null => {
+    const max = raw()
+    return max !== null && cappedRef.current ? max - OVERHANG : max
+  }
+  const rawRef = useRef(raw)
+  rawRef.current = raw
   useLayoutEffect(() => {
     if (!active) return
     const update = () => {
-      const max = measureRef.current()
-      const natural = stageRef.current?.offsetHeight ?? 0
-      const capped = max !== null && natural > 0 && trayCapped(natural, max)
+      const cap = rawRef.current()
+      const natural = (stageRef.current?.offsetHeight ?? 0) + (cappedRef.current ? OVERHANG : 0)
+      const capped = cap !== null && natural > 0 && trayCapped(natural, cap)
+      const max = cap !== null && capped ? cap - OVERHANG : cap
       setFit((cur) => (cur.max === max && cur.capped === capped ? cur : { max, capped }))
     }
     update()

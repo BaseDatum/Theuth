@@ -120,8 +120,9 @@ test('every section expanded: the drawer stops under the header, scrolls inside,
   populate()
   await mount()
   const el = shell()
-  const top = HEADER_BOTTOM + state.room + 20 - parseFloat(el.style.maxHeight)
-  expect(el.style.maxHeight).toBe('342px')
+  // The capped shell sits on the anchor (no overhang), so it is the room less the gap under the header, not 20px more.
+  const top = HEADER_BOTTOM + state.room - parseFloat(el.style.maxHeight)
+  expect(el.style.maxHeight).toBe('322px')
   expect(top).toBeGreaterThanOrEqual(HEADER_BOTTOM)
   expect(el.className).toContain('overflow-y-auto')
   expect(el.className).toContain('overscroll-contain')
@@ -161,10 +162,10 @@ for (const [vp, width] of viewports) {
         expect(tokens(root).filter((t) => /(^|:)bg-|composer-fade-color|backdrop|opacity|mask/.test(t))).toEqual([])
       }
       expect(el.getAttribute('style') ?? '').not.toMatch(/background|opacity|mask/)
-      // The stage is bd/main's, token for token.
-      expect(tokens(stage()).sort()).toEqual([...MAIN_STAGE].sort())
-      // The shell keeps every bd/main class except `pointer-events-none`, which only a capped drawer swaps for `-auto` (below).
-      for (const t of MAIN_SHELL) if (t !== 'pointer-events-none') expect(tokens(el)).toContain(t)
+      // The stage is bd/main's, token for token; only a capped one drops the 20px overhang's padding (`pb-6` -> `pb-1`).
+      expect(tokens(stage()).sort()).toEqual((fitName === 'capped' ? MAIN_STAGE.map((t) => (t === 'pb-6' ? 'pb-1' : t)) : [...MAIN_STAGE]).sort())
+      // The shell keeps every bd/main class except `pointer-events-none` and `-bottom-5`, which only a capped drawer swaps (below).
+      for (const t of MAIN_SHELL) if (t !== 'pointer-events-none' && !(fitName === 'capped' && t === '-bottom-5')) expect(tokens(el)).toContain(t)
     })
   }
 }
@@ -180,19 +181,53 @@ for (const [vp, width] of viewports) {
     expect(t).toContain('pointer-events-none')
     expect(t.filter((c) => /pointer-events-auto/.test(c))).toEqual([])
     expect(t.filter((c) => /clip-path/.test(c))).toEqual([])
-    // Nothing but bd/main's classes and the scroll containment.
+    // Nothing but bd/main's classes and the scroll containment: bd/main's shell, byte for byte, with `-bottom-5` and no `bg-`.
+    expect(t).toContain('-bottom-5')
+    expect(t.filter((c) => /(^|:)bg-/.test(c))).toEqual([])
     expect(t.filter((c) => !MAIN_SHELL.includes(c) && !SCROLL_ADDED.includes(c))).toEqual([])
+    expect(MAIN_SHELL.filter((c) => !t.includes(c))).toEqual([])
   })
 
-  test(`${vp}, capped: the scrolling shell takes touch (pointer-events-auto) and is cut at the line, with no background`, async () => {
+  test(`${vp}, capped: the scrolling shell takes touch (pointer-events-auto) and sits on the line, with no background and no clip`, async () => {
     Object.assign(window, { innerWidth: width })
     populate()
     await mount()
     const t = tokens(shell())
     expect(t).toContain('pointer-events-auto')
     expect(t).not.toContain('pointer-events-none')
-    expect(t).toContain('[clip-path:inset(0_0_20px_0)]')
-    expect(t.filter((c) => !MAIN_SHELL.includes(c) && !SCROLL_ADDED.includes(c))).toEqual(['pointer-events-auto', '[clip-path:inset(0_0_20px_0)]'])
+    // The overhang is gone (the shell's own scrolling edge cuts at the line): `bottom-0` for `-bottom-5`, nothing else changed.
+    expect(t).toContain('bottom-0')
+    expect(t).not.toContain('-bottom-5')
+    expect(t.filter((c) => !MAIN_SHELL.includes(c) && !SCROLL_ADDED.includes(c))).toEqual(['bottom-0', 'pointer-events-auto'])
+  })
+}
+
+// A backdrop root (the shell or any ancestor of the cards with one of these) makes the cards' `backdrop-filter: blur`
+// blur nothing, so the chat text shows sharp through every card body. bd/main has none; the capped shell may not add one.
+const BACKDROP_ROOT_CLASS = /clip-path|clip:|(^|:|\[)(filter|backdrop|mask|blur|drop-shadow|grayscale|brightness|contrast|saturate|sepia|invert|hue-rotate)|will-change|(^|:)opacity|\[(filter|mask|opacity|will-change|clip-path|backdrop-filter):|(^|:)(transform|scale|rotate|translate)/
+const BACKDROP_ROOT_STYLE = /clip-path|filter|mask|opacity|will-change|transform/
+
+for (const [fitName, room, stackH] of fits) {
+  test(`${fitName}: the shell and every ancestor up to the anchor create no backdrop root, so the cards keep their blur`, async () => {
+    state.room = room
+    state.stack = stackH
+    populate()
+    await mount()
+    const el = shell()
+    expect(el.hasAttribute('data-capped')).toBe(fitName === 'capped')
+    const chain: Element[] = []
+    for (let n: Element | null = el; n; n = n.parentElement) {
+      chain.push(n)
+      if (n.hasAttribute('data-tray-anchor')) break
+    }
+    expect(chain.at(-1)!.hasAttribute('data-tray-anchor')).toBe(true)
+    expect(chain.length).toBeGreaterThanOrEqual(2)
+    for (const node of chain) {
+      expect(tokens(node).filter((t) => BACKDROP_ROOT_CLASS.test(t))).toEqual([])
+      expect(node.getAttribute('style') ?? '').not.toMatch(BACKDROP_ROOT_STYLE)
+    }
+    // The stage hosts the cards; it is no backdrop root either.
+    expect(tokens(stage()).filter((t) => BACKDROP_ROOT_CLASS.test(t))).toEqual([])
   })
 }
 
