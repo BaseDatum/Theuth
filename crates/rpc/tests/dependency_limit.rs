@@ -1,10 +1,14 @@
-//! Final workspace boundary: exactly rpc-core and runtime, with no workspace dev dependencies.
-//! Normal/build dependencies on every target are checked even behind disabled features.
+//! Final workspace boundary: exactly platform, rpc-core, and runtime, with no workspace dev
+//! dependencies. Normal/build dependencies on every target are checked even behind disabled
+//! features.
 
 use std::{collections::BTreeSet, fs, path::Path};
 use toml::Value;
 
-const ALLOWED: &[&str] = &["rpc-core", "runtime"];
+const ALLOWED: &[&str] = &[
+    "platform", // leaf crate; product version since fa2e1b930
+    "rpc-core", "runtime",
+];
 const ALLOWED_DEV: &[&str] = &[];
 
 #[test]
