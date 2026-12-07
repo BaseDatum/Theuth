@@ -37,7 +37,16 @@ vi.mock('@/lib/popout', async (original) => ({
   isPopout: () => true,
   closePopout: vi.fn(),
 }))
-vi.mock('@/lib/tauri', () => ({ isIsland: () => false, isOverlay: () => false }))
+// `onMenuCloseTile` is the popped root's ⌥⌘W hook (`closePopoutOnMenuCloseTile`): the real one returns Promise<unlisten>.
+const menuClose = vi.hoisted(() => ({ cb: null as (() => void) | null, unlisten: vi.fn() }))
+vi.mock('@/lib/tauri', () => ({
+  isIsland: () => false,
+  isOverlay: () => false,
+  onMenuCloseTile: (cb: () => void) => {
+    menuClose.cb = cb
+    return Promise.resolve(menuClose.unlisten)
+  },
+}))
 vi.mock('@/components/sidebar/AppSidebar', () => ({ AppSidebar: () => h('nav', { 'data-rail': true }) }))
 vi.mock('@/components/sidebar/SearchDialog', () => ({ SearchDialog: () => h('div', { 'data-search': true }) }))
 vi.mock('@/components/meeting/MeetingBar', () => ({ MeetingBar: () => h('div', { 'data-meeting-bar': true }) }))
@@ -49,8 +58,13 @@ test('a page window renders its route alone — no rail, search, meeting bar or 
   const Shell = Route.options.component!
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
+  menuClose.cb = null
+  menuClose.unlisten.mockClear()
   await act(async () => root.render(h(Shell)))
   expect(host.querySelector('[data-outlet="/costs"]')).not.toBeNull()
+  // ⌥⌘W closes the popped window: the hook is registered while it is mounted ...
+  expect(menuClose.cb).toBeTypeOf('function')
+  expect(menuClose.unlisten).not.toHaveBeenCalled()
   for (const shell of ['data-rail', 'data-search', 'data-drag', 'data-meeting-bar', 'data-resident']) expect(host.querySelector(`[${shell}]`)).toBeNull()
   // Its own query cache: without the cube bridge the popped Costs page would stay empty.
   expect(host.querySelector('[data-prefetch]')).not.toBeNull()
@@ -61,6 +75,8 @@ test('a page window renders its route alone — no rail, search, meeting bar or 
   expect(host.querySelector('[data-outlet="/attention"]')).not.toBeNull()
   expect(document.title).toBe('Inbox')
   await act(async () => root.unmount())
+  // ... and released when it unmounts (the unlisten is behind the registration's promise).
+  await vi.waitFor(() => expect(menuClose.unlisten).toHaveBeenCalledTimes(2)) // the key change remounted it once before
   host.remove()
 })
 
