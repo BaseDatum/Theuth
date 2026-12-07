@@ -142174,7 +142174,7 @@
                 "type": "null"
               }
             ],
-            "description": "Resolved effective per-agent limits (overrides over defaults and budget derivation)."
+            "description": "Resolved effective per-agent limits (file overrides over fixed defaults)."
           },
           "error": {
             "default": null,
@@ -144840,7 +144840,7 @@
                 "type": "null"
               }
             ],
-            "description": "Resolved effective per-agent limits (overrides over defaults and budget derivation)."
+            "description": "Resolved effective per-agent limits (file overrides over fixed defaults)."
           },
           "error": {
             "default": null,

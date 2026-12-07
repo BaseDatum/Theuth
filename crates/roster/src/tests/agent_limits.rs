@@ -1262,3 +1262,277 @@ fn subagent_of_desk_is_refused_agent_put() {
         let _ = std::fs::remove_dir_all(&data);
     });
 }
+
+/// After a restart (empty in-memory breach map and `limit_paused`), `CheckPauseAgent`
+/// (via `agent_put`) and `pause_agent` (`PauseAgentAs`) still consult `last_pause_was_limit`
+/// so the `theuth` desk cannot un-pause a limit-paused agent, while owner lift works and
+/// manually-paused agents can still be un-paused by the desk.
+#[test]
+fn theuth_desk_cannot_unpause_limit_paused_agent_after_restart() {
+    with_engine_lock(async {
+        use runtime::Plugin as _;
+        let _guard = RegistryGuard::new(&[
+            ROSTER_ACTOR,
+            tasks::TASKS_ACTOR,
+            tasks::activity::ACTIVITY_ACTOR,
+        ]);
+        let data = tmp("limits-unpause-after-restart");
+        let dir = data.join(file::DIR);
+        std::fs::write(
+            dir.join("ops.md"),
+            "---\ntitle: Ops\nlimits:\n  max_model_calls_per_hour: 1\n---\nYou run ops.\n",
+        )
+        .unwrap();
+
+        let rt = Runtime::new(figment::Figment::new(), data.clone());
+        Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+        let activity =
+            ActorRef::<tasks::activity::Activity>::lookup(tasks::activity::ACTIVITY_ACTOR)
+                .unwrap()
+                .expect("activity actor up");
+
+        // Pre-restart Roster: breach model call rate so `ops` is paused by limit.
+        let r1 = roster_on(rt.clone(), &data).await;
+        let shared1 = r1.shared.clone();
+        let limits1 = r1.limits.clone();
+        let actor1 = Roster::spawn(r1);
+        actor1.register(ROSTER_ACTOR).unwrap();
+
+        let ops_desk = runtime::SessionId::new();
+        shared1.set_desk("ops", ops_desk);
+        let gate1 = crate::limits::RosterLimitGate::new(shared1, limits1);
+        assert_eq!(
+            agent::AgentLimitGate::check_model_call(&gate1, ops_desk, &[ops_desk]).await,
+            agent::LimitDecision::Allow
+        );
+        assert!(matches!(
+            agent::AgentLimitGate::check_model_call(&gate1, ops_desk, &[ops_desk]).await,
+            agent::LimitDecision::Refuse(_)
+        ));
+        assert!(actor1.ask(GetAgent("ops".into())).await.unwrap().paused);
+
+        // Wait for the `AgentPaused` activity row to land before restarting Roster.
+        let mut logged = false;
+        for _ in 0..50 {
+            let entries = activity
+                .ask(tasks::activity::ListActivity(
+                    tasks::activity::ActivityFilter {
+                        kinds: Some(vec![tasks::activity::ActivityKind::AgentPaused]),
+                        limit: Some(10),
+                        ..Default::default()
+                    },
+                ))
+                .await
+                .unwrap();
+            if entries
+                .iter()
+                .any(|e| e.subject == "ops" && e.summary.starts_with("paused ops: limit:"))
+            {
+                logged = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            logged,
+            "limit pause activity must be persisted before restart"
+        );
+
+        // Simulate restart: drop Roster #1 and start fresh Roster #2 (in-memory limits empty).
+        actor1.kill();
+        actor1.wait_for_shutdown().await;
+        let r2 = roster_on(rt.clone(), &data).await;
+        let shared2 = r2.shared.clone();
+        let actor2 = Roster::spawn(r2);
+        actor2.register(ROSTER_ACTOR).unwrap();
+
+        assert!(
+            actor2.ask(ListLimitBreaches).await.unwrap().is_empty(),
+            "post-restart in-memory breach map must be empty"
+        );
+        assert!(actor2.ask(GetAgent("ops".into())).await.unwrap().paused);
+
+        let theuth_desk = runtime::SessionId::new();
+        shared2.set_desk(AgentName::DEFAULT, theuth_desk);
+
+        // 1) `agent_put` from `theuth` desk (`CheckPauseAgent`) must be refused.
+        let tool = AgentPutTool(shared2.clone());
+        let args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops",
+            "charter": "You run ops.",
+            "paused": false
+        }))
+        .unwrap();
+        let out = tool.call(args, tool_cx(&data, theuth_desk)).await.unwrap();
+        assert!(
+            out.is_error,
+            "theuth desk must be refused un-pausing a limit-paused agent after restart: {}",
+            out.content
+        );
+        assert!(
+            out.content.contains("rate limit breach"),
+            "unexpected refusal: {}",
+            out.content
+        );
+        assert!(actor2.ask(GetAgent("ops".into())).await.unwrap().paused);
+
+        // 2) Direct `PauseAgentAs` (`pause_agent`) with `allow_budget_override: false` must also be refused.
+        let err = actor2
+            .ask(PauseAgentAs {
+                name: "ops".into(),
+                paused: false,
+                actor: "agent:theuth".into(),
+                allow_budget_override: false,
+            })
+            .await
+            .expect_err(
+                "pause_agent must refuse non-owner un-pause of limit-paused agent after restart",
+            );
+        assert!(
+            err.to_string().contains("rate limit breach"),
+            "unexpected error: {err}"
+        );
+        assert!(actor2.ask(GetAgent("ops".into())).await.unwrap().paused);
+
+        // 3) Owner lift resumes `ops`; then a manual pause CAN be un-paused by `theuth` desk.
+        let rpc = rpc_core::Server::new(rt.clone());
+        rpc.agent_limit_lift("ops".into(), None).await.unwrap();
+        assert!(!actor2.ask(GetAgent("ops".into())).await.unwrap().paused);
+
+        rpc.agent_pause("ops".into(), true).await.unwrap();
+        assert!(actor2.ask(GetAgent("ops".into())).await.unwrap().paused);
+        for _ in 0..50 {
+            let entries = activity
+                .ask(tasks::activity::ListActivity(
+                    tasks::activity::ActivityFilter {
+                        kinds: Some(vec![tasks::activity::ActivityKind::AgentPaused]),
+                        limit: Some(10),
+                        ..Default::default()
+                    },
+                ))
+                .await
+                .unwrap();
+            if entries
+                .first()
+                .is_some_and(|e| e.subject == "ops" && e.summary == "paused ops")
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let unpause_args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops",
+            "charter": "You run ops.",
+            "paused": false
+        }))
+        .unwrap();
+        let unpause_out = tool
+            .call(unpause_args, tool_cx(&data, theuth_desk))
+            .await
+            .unwrap();
+        assert!(
+            !unpause_out.is_error,
+            "theuth desk should still be able to un-pause a manually-paused agent: {}",
+            unpause_out.content
+        );
+        assert!(!actor2.ask(GetAgent("ops".into())).await.unwrap().paused);
+
+        actor2.kill();
+        let _ = std::fs::remove_dir_all(&data);
+    });
+}
+
+/// When `agent_limit_lift` clears a breach but `resume_after_limit_lift` fails (e.g. monthly
+/// budget cap), `LiftAgentLimits` must still notify `Attention` so the cleared limit card drops.
+#[test]
+fn limit_lift_notifies_attention_even_when_resume_errors_on_budget_cap() {
+    with_engine_lock(async {
+        let _guard = RegistryGuard::new(&[ROSTER_ACTOR, attention::ATTENTION_ACTOR]);
+        let data = tmp("limits-lift-budget-notify");
+        let dir = data.join(file::DIR);
+        std::fs::write(
+            dir.join("ops.md"),
+            "---\ntitle: Ops\nbudget: 10 USD/month\nlimits:\n  max_model_calls_per_hour: 1\n---\nYou run ops.\n",
+        )
+        .unwrap();
+
+        let rt = Runtime::new(figment::Figment::new(), data.clone());
+        let r = roster_on(rt.clone(), &data).await;
+        let shared = r.shared.clone();
+        let limits = r.limits.clone();
+        let store = r.store.clone();
+        let actor = Roster::spawn(r);
+        actor.register(ROSTER_ACTOR).unwrap();
+
+        let att_store = crate::store::Store::open(&data.join("attention.sqlite"))
+            .await
+            .unwrap();
+        let att = attention::Attention::start(&rt, &att_store).await.unwrap();
+
+        // Put `ops` over its monthly budget cap so `resume_after_limit_lift` will error.
+        let month = budget::month(now_ms());
+        store
+            .add_spent("ops", &month, "eng", 15.0, "USD", now_ms())
+            .await
+            .unwrap();
+
+        // Trigger a model call rate breach on `ops`.
+        let desk = runtime::SessionId::new();
+        shared.set_desk("ops", desk);
+        let gate = crate::limits::RosterLimitGate::new(shared, limits);
+        assert_eq!(
+            agent::AgentLimitGate::check_model_call(&gate, desk, &[desk]).await,
+            agent::LimitDecision::Allow
+        );
+        assert!(matches!(
+            agent::AgentLimitGate::check_model_call(&gate, desk, &[desk]).await,
+            agent::LimitDecision::Refuse(_)
+        ));
+        assert!(actor.ask(GetAgent("ops".into())).await.unwrap().paused);
+
+        let items = att.ask(attention::ForceRecheck).await.unwrap();
+        assert!(
+            items
+                .iter()
+                .any(|i| i.id == "limit:ops:max_model_calls_per_hour"),
+            "Attention must show the limit breach card before lift: {items:?}"
+        );
+
+        // Lifting clears the breach, errors on monthly budget cap, AND must notify Attention.
+        let rpc = rpc_core::Server::new(rt.clone());
+        let err = rpc
+            .agent_limit_lift("ops".into(), None)
+            .await
+            .expect_err("lift must return budget cap error when resume cannot un-pause");
+        assert!(
+            err.to_string().contains("budget cap"),
+            "unexpected lift error: {err}"
+        );
+        assert!(actor.ask(ListLimitBreaches).await.unwrap().is_empty());
+        assert!(actor.ask(GetAgent("ops".into())).await.unwrap().paused);
+
+        // Without calling `ForceRecheck` manually, `Attention` must drop the cleared limit item.
+        let mut cleared = false;
+        for _ in 0..100 {
+            let cached = att.ask(attention::ListAttention).await.unwrap();
+            if !cached
+                .iter()
+                .any(|i| i.id == "limit:ops:max_model_calls_per_hour")
+            {
+                cleared = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            cleared,
+            "LiftAgentLimits must call notify_attention even when resume_after_limit_lift errors"
+        );
+
+        att.kill();
+        actor.kill();
+        let _ = std::fs::remove_dir_all(&data);
+    });
+}

@@ -3657,7 +3657,10 @@ impl Roster {
         }
         // 67 §6.4: un-pausing an agent past its cap is the manager's override
         // for the month; the cap does not pause it again.
-        if !paused && !allow_budget_override && self.limits.has_active_breach(name) {
+        if !paused
+            && !allow_budget_override
+            && (self.limits.has_active_breach(name) || self.last_pause_was_limit(name).await)
+        {
             return Err(format!(
                 "cannot un-pause `{name}`: it is paused for a rate limit breach; the owner lifts it in the Agents view"
             ));
@@ -5248,11 +5251,13 @@ impl Message<LiftAgentLimits> for Roster {
         let from_limit = self.last_pause_was_limit(&m.name).await;
         let should_resume =
             cleared_paused || (from_limit && m.limit != Some(limits::LimitKind::MaxSpawnsPerHour));
-        if file.paused && !still_paused_by_limit && should_resume {
-            self.resume_after_limit_lift(&m.name).await?;
-        }
+        let resume_res = if file.paused && !still_paused_by_limit && should_resume {
+            self.resume_after_limit_lift(&m.name).await
+        } else {
+            Ok(())
+        };
         limits::RosterLimitGate::notify_attention();
-        Ok(())
+        resume_res
     }
 }
 
@@ -5280,7 +5285,10 @@ impl Message<CheckPauseAgent> for Roster {
             return Err("no such agent".into());
         }
         if !m.paused {
-            if !m.allow_budget_override && self.limits.has_active_breach(&m.name) {
+            if !m.allow_budget_override
+                && (self.limits.has_active_breach(&m.name)
+                    || self.last_pause_was_limit(&m.name).await)
+            {
                 return Err(format!(
                     "cannot un-pause `{}`: it is paused for a rate limit breach; the owner lifts it in the Agents view",
                     m.name

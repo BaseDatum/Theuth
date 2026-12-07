@@ -424,7 +424,7 @@ pub struct AgentFile {
 }
 
 impl AgentFile {
-    /// Effective per-agent limits (file overrides over defaults and budget-derived model call cap).
+    /// Effective per-agent limits (file overrides over fixed defaults: 1500 calls/h, 30 spawns/h, 6 live children/session, 12 live children/agent).
     #[must_use]
     pub fn effective_limits(&self) -> EffectiveAgentLimits {
         self.limits.as_ref().map_or_else(
@@ -563,7 +563,7 @@ pub struct AgentSummary {
     pub status: AgentStatus,
     /// Desk session id when one is open.
     pub desk: Option<String>,
-    /// Resolved effective per-agent limits (overrides over defaults and budget derivation).
+    /// Resolved effective per-agent limits (file overrides over fixed defaults).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub effective_limits: Option<EffectiveAgentLimits>,
