@@ -709,6 +709,12 @@ mod tests {
             memory_effort: Some("medium".into()),
             streams: 4,
             suggestions: true,
+            limits: Some(AgentLimits {
+                max_live_children: Some(4),
+                max_live_children_agent: Some(8),
+                max_spawns_per_hour: Some(20),
+                max_model_calls_per_hour: Some(500),
+            }),
             body: "# Charter\n\nKeep production green.\n".into(),
         };
 
@@ -740,6 +746,7 @@ mod tests {
             memory_effort: _,
             streams: _,
             suggestions: _,
+            limits: _,
             body: _,
         } = &full;
 
