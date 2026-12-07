@@ -6494,9 +6494,21 @@ impl Agents {
     /// [`StopChild`].
     pub(crate) async fn stop_child(&mut self, m: StopChild) -> Result<StopChildReceipt, String> {
         let (child, _resolved_name) = self.resolve_stop_target(m.caller, &m.to).await?;
-        self.stop_session_subtree(child, Some(m.caller), m.force, m.kill_jobs, true)
-            .await
-            .map_err(|_| format!("{} is not one of your children", m.to))
+        let store_hint = if self.private_member.contains_key(&m.caller) {
+            m.caller
+        } else {
+            child
+        };
+        self.stop_session_subtree(
+            child,
+            store_hint,
+            Some(m.caller),
+            m.force,
+            m.kill_jobs,
+            true,
+        )
+        .await
+        .map_err(|_| format!("{} is not one of your children", m.to))
     }
 
     /// [`OwnerStopSubagent`]: owner-authorized stop of any session (and its descendants).
@@ -6504,7 +6516,7 @@ impl Agents {
         &mut self,
         m: OwnerStopSubagent,
     ) -> Result<StopChildReceipt, String> {
-        self.stop_session_subtree(m.session, None, m.force, m.kill_jobs, true)
+        self.stop_session_subtree(m.session, m.session, None, m.force, m.kill_jobs, true)
             .await
     }
 
@@ -6518,12 +6530,13 @@ impl Agents {
     async fn stop_session_subtree(
         &mut self,
         child: SessionId,
+        store_hint: SessionId,
         caller_for_quiet: Option<SessionId>,
         force: bool,
         kill_jobs: bool,
         unload_idle: bool,
     ) -> Result<StopChildReceipt, String> {
-        let store = self.store_for(child);
+        let store = self.store_for(store_hint);
         let child_row = store
             .session(child)
             .await
@@ -6786,7 +6799,7 @@ impl Agents {
             }
 
             if self
-                .stop_session_subtree(child, Some(parent), false, true, true)
+                .stop_session_subtree(child, parent, Some(parent), false, true, true)
                 .await
                 .is_ok()
             {
