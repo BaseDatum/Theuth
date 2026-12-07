@@ -15,6 +15,7 @@ pub const DIR: &str = "agents";
 #[serde(deny_unknown_fields)]
 struct LimitsFrontMatter {
     max_live_children: Option<f64>,
+    max_live_children_agent: Option<f64>,
     max_spawns_per_hour: Option<f64>,
     max_model_calls_per_hour: Option<f64>,
 }
@@ -168,6 +169,10 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
         Some(l) => {
             let parsed = AgentLimits {
                 max_live_children: pos_whole("max_live_children", l.max_live_children)?,
+                max_live_children_agent: pos_whole(
+                    "max_live_children_agent",
+                    l.max_live_children_agent,
+                )?,
                 max_spawns_per_hour: pos_whole("max_spawns_per_hour", l.max_spawns_per_hour)?,
                 max_model_calls_per_hour: pos_whole(
                     "max_model_calls_per_hour",
@@ -319,6 +324,9 @@ pub fn render(f: &AgentFile) -> String {
         s.push_str("limits:\n");
         if let Some(n) = l.max_live_children {
             s.push_str(&format!("  max_live_children: {n}\n"));
+        }
+        if let Some(n) = l.max_live_children_agent {
+            s.push_str(&format!("  max_live_children_agent: {n}\n"));
         }
         if let Some(n) = l.max_spawns_per_hour {
             s.push_str(&format!("  max_spawns_per_hour: {n}\n"));
@@ -982,6 +990,7 @@ mod tests {
             suggestions: true,
             limits: Some(AgentLimits {
                 max_live_children: Some(4),
+                max_live_children_agent: Some(10),
                 max_spawns_per_hour: Some(8),
                 max_model_calls_per_hour: Some(90),
             }),
@@ -1039,6 +1048,7 @@ mod tests {
             suggestions: true,
             limits: Some(AgentLimits {
                 max_live_children: Some(4),
+                max_live_children_agent: Some(10),
                 max_spawns_per_hour: Some(8),
                 max_model_calls_per_hour: Some(90),
             }),

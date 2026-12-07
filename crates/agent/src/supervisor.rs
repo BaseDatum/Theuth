@@ -885,13 +885,17 @@ pub enum LimitDecision {
     Refuse(String),
 }
 
-/// Summary of one live (unfinished) direct child session, passed to [`AgentLimitGate::check_spawn`].
+/// Summary of one live (unfinished) subagent child session, passed to [`AgentLimitGate::check_spawn`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveChildInfo {
     /// Child session id.
     pub session: SessionId,
+    /// Direct parent session id.
+    pub parent: SessionId,
     /// Child peer name when known.
     pub name: Option<String>,
+    /// Ancestry `[child, parent, ..., root]` used to attribute the child to its roster agent.
+    pub lineage: Vec<SessionId>,
 }
 
 /// Engine-enforced per-agent limits hook installed by the roster plugin via [`InstallLimitGate`].
@@ -899,7 +903,9 @@ pub struct LiveChildInfo {
 pub trait AgentLimitGate: Send + Sync {
     /// Check before `spawn_subagent` creates a child of `parent`.
     /// `lineage` is `[parent, grandparent, …, root]`.
-    /// `live_children` lists the currently live (unfinished) direct subagent children of `parent`.
+    /// `live_children` lists all currently live (unfinished) non-stream subagent child sessions
+    /// on this engine (each carrying its `parent` and `lineage`, so the gate can enforce both
+    /// per-session and agent-wide live-children caps).
     async fn check_spawn(
         &self,
         parent: SessionId,
@@ -912,6 +918,22 @@ pub trait AgentLimitGate: Send + Sync {
 
     /// Check before a turn issues a provider model call for `session` (`lineage[0] == session`).
     async fn check_model_call(&self, session: SessionId, lineage: &[SessionId]) -> LimitDecision;
+}
+
+/// `ask` → `Vec<SessionId>`: `[session, parent, …, root]` from live sessions and the store.
+#[derive(Clone, Copy, Debug)]
+pub struct SessionLineage(pub SessionId);
+
+impl Message<SessionLineage> for Agents {
+    type Reply = Vec<SessionId>;
+
+    async fn handle(
+        &mut self,
+        m: SessionLineage,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.lineage_of(m.0).await
+    }
 }
 
 /// `ask` → `()`: install the [`AgentLimitGate`]; installing again replaces it.
@@ -1003,16 +1025,17 @@ impl Agents {
         lineage
     }
 
-    /// Currently live (unfinished) direct subagent children of `parent`
-    /// (excluding parallel desk streams).
-    pub(crate) async fn live_children_of(&self, parent: SessionId) -> Vec<LiveChildInfo> {
-        let mut live: Vec<LiveChildInfo> = Vec::new();
+    /// All currently live (unfinished) non-stream subagent child sessions on this engine,
+    /// each tagged with its direct `parent` and ancestry `lineage` so the limit gate can
+    /// enforce both per-session (`max_live_children`) and agent-wide (`max_live_children_agent`) caps.
+    pub(crate) async fn all_live_children(&self, parent_hint: SessionId) -> Vec<LiveChildInfo> {
+        let mut raw: Vec<(SessionId, SessionId, Option<String>)> = Vec::new();
         let mut seen: HashSet<SessionId> = HashSet::new();
         for (&id, l) in &self.sessions {
             let Some((p, ref name)) = l.parent else {
                 continue;
             };
-            if p != parent || l.kind == SessionKind::Stream {
+            if l.kind == SessionKind::Stream {
                 continue;
             }
             let unfinished = self.running.contains(&id)
@@ -1022,21 +1045,19 @@ impl Agents {
                 || self.waits.values().any(|w| w.session == id)
                 || self.ledger.activity(id).is_some();
             if unfinished && seen.insert(id) {
-                live.push(LiveChildInfo {
-                    session: id,
-                    name: Some(name.clone()),
-                });
+                raw.push((id, p, Some(name.clone())));
             }
         }
-        if let Ok(waits) = self
-            .store_for(parent)
-            .child_waits(crate::store::Scope::Here)
-            .await
-        {
+        // Check both the primary store and parent_hint's store (for private sessions).
+        let primary = self.store.child_waits(crate::store::Scope::Here).await;
+        let hint_store = self.store_for(parent_hint);
+        let extra = if std::ptr::eq(&self.store, hint_store) {
+            None
+        } else {
+            Some(hint_store.child_waits(crate::store::Scope::Here).await)
+        };
+        for waits in [primary].into_iter().chain(extra).flatten() {
             for w in waits {
-                if w.session != parent {
-                    continue;
-                }
                 if let Ok(child) = w.target.parse::<SessionId>()
                     && seen.insert(child)
                 {
@@ -1044,12 +1065,22 @@ impl Agents {
                         .sessions
                         .get(&child)
                         .and_then(|l| l.parent.as_ref().map(|(_, n)| n.clone()));
-                    live.push(LiveChildInfo {
-                        session: child,
-                        name,
-                    });
+                    raw.push((child, w.session, name));
                 }
             }
+        }
+        let mut live: Vec<LiveChildInfo> = Vec::with_capacity(raw.len());
+        for (session, parent, name) in raw {
+            let mut lineage = self.lineage_of(parent).await;
+            if !lineage.contains(&session) {
+                lineage.insert(0, session);
+            }
+            live.push(LiveChildInfo {
+                session,
+                parent,
+                name,
+                lineage,
+            });
         }
         live.sort_by_key(|a| a.session.0);
         live
@@ -7775,11 +7806,11 @@ impl Message<SpawnChild> for Agents {
                 "unknown effort `{e}`; use low|medium|high|off|default or a token budget"
             ));
         }
-        // Per-agent limits: enforce max_live_children and max_spawns_per_hour before creating the child.
+        // Per-agent limits: enforce max_live_children, max_live_children_agent, and max_spawns_per_hour before creating the child.
         let limit_gate = self.limit_gate.read().clone();
         let spawn_lineage = if let Some(gate) = &limit_gate {
             let lineage = self.lineage_of(m.parent).await;
-            let live = self.live_children_of(m.parent).await;
+            let live = self.all_live_children(m.parent).await;
             if let LimitDecision::Refuse(reason) = gate.check_spawn(m.parent, &lineage, &live).await
             {
                 return Err(reason);

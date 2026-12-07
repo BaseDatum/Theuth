@@ -59,13 +59,15 @@ use notify::Watcher;
 use runtime::Runtime;
 use serde::{Deserialize, Serialize};
 
+pub use attention::{AttentionAction, LIMIT_LIFT_ACTION_ID};
 pub use config::{RosterConfig, TheuthOverrides};
 pub use desk::Shared;
 pub use limits::{LimitBreach, LimitKind};
 pub use types::{
     AgentFile, AgentLimits, AgentName, AgentStatus, AgentSummary, Budget,
-    DEFAULT_MAX_LIVE_CHILDREN, DEFAULT_MAX_MODEL_CALLS_PER_HOUR, DEFAULT_MAX_SPAWNS_PER_HOUR,
-    EffectiveAgentLimits, EngineAgent, Episode, RunsIn, default_max_model_calls_per_hour,
+    DEFAULT_MAX_LIVE_CHILDREN, DEFAULT_MAX_LIVE_CHILDREN_AGENT, DEFAULT_MAX_MODEL_CALLS_PER_HOUR,
+    DEFAULT_MAX_SPAWNS_PER_HOUR, EffectiveAgentLimits, EngineAgent, Episode, RunsIn,
+    default_max_model_calls_per_hour,
 };
 
 /// Registry name of the [`Roster`] actor.
@@ -364,6 +366,8 @@ pub struct Roster {
     shared: Arc<Shared>,
     /// Engine-enforced per-agent rolling-hour limits and active breach episodes.
     limits: Arc<limits::LimitTracker>,
+    /// Agents whose most recent pause in this process came from [`PauseForLimit`].
+    limit_paused: HashSet<String>,
     /// Agent → its live desk.
     desks: HashMap<String, desk::Desk>,
     /// Desk session → its closing turn.
@@ -588,6 +592,7 @@ impl Roster {
             store,
             shared,
             limits: Arc::new(limits::LimitTracker::default()),
+            limit_paused: HashSet::new(),
             desks: HashMap::new(),
             closing: HashMap::new(),
             windows: HashMap::new(),
@@ -3669,6 +3674,7 @@ impl Roster {
         if !paused {
             self.limits.lift_agent(name, None);
         }
+        self.limit_paused.remove(name);
         self.set_paused(name, paused).await?;
         tasks::activity::record(
             &self.rt,
@@ -3680,6 +3686,24 @@ impl Roster {
         .await;
         // 179: applied before the reply — a queued `Reconcile` left the desk
         // open (judged, nudged, woken) until it ran.
+        self.sync_desks().await;
+        Ok(())
+    }
+
+    /// Un-pause `name` after an owner limit lift: enforces any active monthly budget cap
+    /// without writing a budget override, and leaves unrelated non-pausing limit breaches intact.
+    async fn resume_after_limit_lift(&mut self, name: &str) -> Result<(), String> {
+        let _ = self.check_unpause_budget_override(name, false).await?;
+        self.limit_paused.remove(name);
+        self.set_paused(name, false).await?;
+        tasks::activity::record(
+            &self.rt,
+            tasks::activity::ActivityKind::AgentPaused,
+            "user",
+            name,
+            format!("un-paused {name}"),
+        )
+        .await;
         self.sync_desks().await;
         Ok(())
     }
@@ -5133,6 +5157,37 @@ impl Message<ListLimitBreaches> for Roster {
     }
 }
 
+impl Roster {
+    /// Whether `name`'s last pause came from an engine rate limit (in-memory or via activity log).
+    async fn last_pause_was_limit(&self, name: &str) -> bool {
+        if self.limit_paused.contains(name) {
+            return true;
+        }
+        let Ok(Some(activity)) =
+            ActorRef::<tasks::activity::Activity>::lookup(tasks::activity::ACTIVITY_ACTOR)
+        else {
+            return false;
+        };
+        let Ok(entries) = activity
+            .ask(tasks::activity::ListActivity(
+                tasks::activity::ActivityFilter {
+                    kinds: Some(vec![tasks::activity::ActivityKind::AgentPaused]),
+                    limit: Some(50),
+                    ..Default::default()
+                },
+            ))
+            .await
+        else {
+            return false;
+        };
+        let prefix = format!("paused {name}: limit:");
+        entries
+            .into_iter()
+            .find(|e| e.subject == name)
+            .is_some_and(|e| e.actor == "system" && e.summary.starts_with(&prefix))
+    }
+}
+
 impl Message<PauseForLimit> for Roster {
     type Reply = Result<(), String>;
 
@@ -5145,6 +5200,7 @@ impl Message<PauseForLimit> for Roster {
             return Ok(());
         }
         self.set_paused(&m.name, true).await?;
+        self.limit_paused.insert(m.name.clone());
         tasks::activity::record(
             &self.rt,
             tasks::activity::ActivityKind::AgentPaused,
@@ -5176,19 +5232,26 @@ impl Message<LiftAgentLimits> for Roster {
                 .parse()
                 .map_err(|_| format!("invalid session id `{raw_sid}`"))?;
             self.limits.lift_session(sid, m.limit);
+            limits::RosterLimitGate::notify_attention();
             return Ok(());
         }
         if m.name == AgentName::DEFAULT {
             self.limits.lift_agent(AgentName::DEFAULT, m.limit);
+            limits::RosterLimitGate::notify_attention();
             return Ok(());
         }
         let Some(file) = self.shared.file(&m.name) else {
             return Err("no such agent".into());
         };
-        self.limits.lift_agent(&m.name, m.limit);
-        if file.paused {
-            self.pause_agent(&m.name, false, "user", true).await?;
+        let (_cleared, cleared_paused) = self.limits.lift_agent_detailed(&m.name, m.limit);
+        let still_paused_by_limit = self.limits.has_active_pausing_breach(&m.name);
+        let from_limit = self.last_pause_was_limit(&m.name).await;
+        let should_resume =
+            cleared_paused || (from_limit && m.limit != Some(limits::LimitKind::MaxSpawnsPerHour));
+        if file.paused && !still_paused_by_limit && should_resume {
+            self.resume_after_limit_lift(&m.name).await?;
         }
+        limits::RosterLimitGate::notify_attention();
         Ok(())
     }
 }

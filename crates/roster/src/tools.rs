@@ -78,9 +78,34 @@ pub struct AgentProposeArgs {
     /// Whether person-typed turns in this agent's desk publish "What's next?" reply suggestions. On edit: omit to keep stored, pass `false` or `true` to set.
     #[serde(default)]
     pub suggestions: Option<bool>,
-    /// Optional per-agent concurrency and hourly rate limits (`max_live_children`, `max_spawns_per_hour`, `max_model_calls_per_hour`). On edit: omit to keep stored, pass `{}` to clear to defaults.
+    /// Optional per-agent concurrency and hourly rate limits (`max_live_children`, `max_live_children_agent`, `max_spawns_per_hour`, `max_model_calls_per_hour`). On edit: omit to keep stored, pass `{}` to clear to defaults (owner only).
     #[serde(default)]
     pub limits: Option<AgentLimits>,
+}
+
+/// Resolve `(agent_caller, is_subagent)` for `session` over its full ancestry lineage:
+/// - Queries `agent::Agents` (`SessionLineage`) when running, plus `shared.stream_meta(session)`.
+/// - `agent_caller` is the first ancestor associated with a roster agent in `shared`.
+/// - `is_subagent` is `true` when `session` has a parent (`lineage.len() > 1`) and is not a desk stream.
+async fn resolve_caller(shared: &Shared, session: runtime::SessionId) -> (Option<String>, bool) {
+    let mut lineage =
+        if let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) {
+            agents
+                .ask(agent::SessionLineage(session))
+                .await
+                .unwrap_or_else(|_| vec![session])
+        } else {
+            vec![session]
+        };
+    let is_stream = shared.stream_meta(session).is_some();
+    if let Some(meta) = shared.stream_meta(session)
+        && !lineage.contains(&meta.desk)
+    {
+        lineage.push(meta.desk);
+    }
+    let caller = lineage.iter().find_map(|s| shared.agent_of(*s));
+    let is_subagent = !is_stream && lineage.len() > 1;
+    (caller, is_subagent)
 }
 
 /// Normalize a clearable optional string arg:
@@ -328,10 +353,8 @@ impl Tool for AgentProposeTool {
         let Some(roster) = crate::actor() else {
             return Ok(ToolOutput::err("roster is not running"));
         };
-        let proposer = self
-            .0
-            .agent_of(cx.session)
-            .unwrap_or_else(|| AgentName::DEFAULT.to_owned());
+        let (proposer_opt, _) = resolve_caller(&self.0, cx.session).await;
+        let proposer = proposer_opt.unwrap_or_else(|| AgentName::DEFAULT.to_owned());
         let name = a.name.clone();
         let mut file = match file_of(a, &proposer, &self.0) {
             Ok(f) => f,
@@ -385,13 +408,13 @@ impl Tool for AgentPutTool {
          it after the user chose Hire / Hire paused / Replace on a draft card, or to update an existing agent \
          (including `theuth`'s own settings). From the root `theuth` desk, it may edit existing approved agents \
          directly with no approval, while new agent names are refused (use `agent_propose`); `theuth`'s own \
-         settings, budget changes, un-pausing an agent over its monthly budget cap, and pending hire proposals \
-         belong to the owner and are refused for desk callers. Other desks may not call it: they `agent_propose` \
-         and the user decides. When editing an existing agent, omitted optional fields keep their stored values; \
-         pass `\"\"` to clear `model`, `effort`, `tools`, `capabilities`, `memory_model`, or `memory_effort` to \
-         default, `[\"*\"]` to clear `mcp` to default (every server; `[]` = none), and `\"\"` or `\"none\"` to \
-         clear `budget` (owner only). `reports_to` must be `theuth` or an existing agent on the roster and cannot \
-         form a cycle."
+         settings, budget or limits changes, un-pausing an agent over its monthly budget cap or rate limit, and \
+         pending hire proposals belong to the owner and are refused for desk callers. Other desks and subagent \
+         sessions may not call it: desks `agent_propose` and the user decides. When editing an existing agent, \
+         omitted optional fields keep their stored values; pass `\"\"` to clear `model`, `effort`, `tools`, \
+         `capabilities`, `memory_model`, or `memory_effort` to default, `[\"*\"]` to clear `mcp` to default (every \
+         server; `[]` = none), and `\"\"` or `\"none\"` to clear `budget` (owner only). `reports_to` must be \
+         `theuth` or an existing agent on the roster and cannot form a cycle."
             .into()
     }
 
@@ -399,7 +422,18 @@ impl Tool for AgentPutTool {
         let Some(roster) = crate::actor() else {
             return Ok(ToolOutput::err("roster is not running"));
         };
-        let caller = self.0.agent_of(cx.session);
+        let (caller, is_subagent) = resolve_caller(&self.0, cx.session).await;
+        if is_subagent {
+            return Ok(ToolOutput::err(match caller.as_deref() {
+                Some(desk) => format!(
+                    "agent_put cannot be called from a subagent session (under agent `{desk}`): \
+                     only the owner's chat or the root `theuth` desk may edit roster agents"
+                ),
+                None => "agent_put cannot be called from a subagent session: \
+                         only the owner's chat or the root `theuth` desk may edit roster agents"
+                    .into(),
+            }));
+        }
         if let Some(desk) = caller.as_deref()
             && desk != AgentName::DEFAULT
         {
@@ -448,6 +482,14 @@ impl Tool for AgentPutTool {
         {
             return Ok(ToolOutput::err(format!(
                 "cannot change budget for `{name}` from a desk: budget belongs to the owner (the Agents view or the owner's chat)"
+            )));
+        }
+        if caller.is_some()
+            && let Some(prev) = &old
+            && file.limits != prev.limits
+        {
+            return Ok(ToolOutput::err(format!(
+                "cannot change limits for `{name}` from a desk: limits belong to the owner (the Agents view or the owner's chat)"
             )));
         }
         file.paused = target_paused;

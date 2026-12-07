@@ -213,42 +213,29 @@ fn default_streams() -> u8 {
 /// Default maximum live (unfinished) subagent sessions per session of a roster agent.
 pub const DEFAULT_MAX_LIVE_CHILDREN: u32 = 6;
 
+/// Default maximum live (unfinished) subagent sessions across all sessions of a roster agent.
+pub const DEFAULT_MAX_LIVE_CHILDREN_AGENT: u32 = 12;
+
 /// Default maximum `spawn_subagent` calls per roster agent in a rolling 60-minute window.
-pub const DEFAULT_MAX_SPAWNS_PER_HOUR: u32 = 12;
+pub const DEFAULT_MAX_SPAWNS_PER_HOUR: u32 = 30;
 
-/// Default maximum model calls per roster agent in a rolling 60-minute window when `budget: none`.
-pub const DEFAULT_MAX_MODEL_CALLS_PER_HOUR: u32 = 120;
+/// Default maximum model calls per roster agent in a rolling 60-minute window.
+pub const DEFAULT_MAX_MODEL_CALLS_PER_HOUR: u32 = 1500;
 
-/// Minimum budget-derived hourly model call limit (floor so low-budget agents can still finish a task).
-pub const MIN_BUDGET_MODEL_CALLS_PER_HOUR: u32 = 20;
+fn default_max_live_children_agent() -> u32 {
+    DEFAULT_MAX_LIVE_CHILDREN_AGENT
+}
 
-/// Maximum budget-derived hourly model call limit (ceiling so high-budget agents still have a runaway guard).
-pub const MAX_BUDGET_MODEL_CALLS_PER_HOUR: u32 = 600;
-
-/// Derive the default rolling 60-minute model call cap from an agent's `budget`:
-/// - `Budget::None` → `120` calls/hour (`DEFAULT_MAX_MODEL_CALLS_PER_HOUR`).
-/// - `Budget::Monthly { amount, .. }` → `((amount * 3.0).round() as u32).clamp(20, 600)`
-///   (3 calls/hour per monthly budget unit, anchored at `40/month → 120/hour`,
-///   floored at `20` and capped at `600`).
+/// Default rolling 60-minute model call cap for an agent (flat runaway guard: `1500` calls/hour,
+/// independent of monthly `budget`, since spend is already enforced by the budget cap).
 #[must_use]
-pub fn default_max_model_calls_per_hour(budget: &Budget) -> u32 {
-    match budget {
-        Budget::None => DEFAULT_MAX_MODEL_CALLS_PER_HOUR,
-        Budget::Monthly { amount, .. } => {
-            if !amount.is_finite() || *amount <= 0.0 {
-                return MIN_BUDGET_MODEL_CALLS_PER_HOUR;
-            }
-            ((amount * 3.0).round() as u32).clamp(
-                MIN_BUDGET_MODEL_CALLS_PER_HOUR,
-                MAX_BUDGET_MODEL_CALLS_PER_HOUR,
-            )
-        }
-    }
+pub fn default_max_model_calls_per_hour(_budget: &Budget) -> u32 {
+    DEFAULT_MAX_MODEL_CALLS_PER_HOUR
 }
 
 /// Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).
-/// Missing fields fall back to engine defaults (`6` live children, `12` spawns/hour,
-/// `max_model_calls_per_hour` derived from `budget`, or `120` when unbudgeted).
+/// Missing fields fall back to engine defaults (`6` live children per session, `12` live children
+/// across all sessions of the agent, `30` spawns/hour, `1500` model calls/hour).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(default)]
@@ -257,11 +244,15 @@ pub struct AgentLimits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub max_live_children: Option<u32>,
-    /// Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window (default `12`).
+    /// Maximum live (unfinished) subagent sessions across all sessions of this agent (default `12`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub max_live_children_agent: Option<u32>,
+    /// Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window (default `30`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub max_spawns_per_hour: Option<u32>,
-    /// Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window.
+    /// Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window (default `1500`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub max_model_calls_per_hour: Option<u32>,
@@ -272,6 +263,7 @@ impl AgentLimits {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.max_live_children.is_none()
+            && self.max_live_children_agent.is_none()
             && self.max_spawns_per_hour.is_none()
             && self.max_model_calls_per_hour.is_none()
     }
@@ -280,6 +272,7 @@ impl AgentLimits {
     pub fn validate(&self) -> Result<(), String> {
         for (name, val) in [
             ("max_live_children", self.max_live_children),
+            ("max_live_children_agent", self.max_live_children_agent),
             ("max_spawns_per_hour", self.max_spawns_per_hour),
             ("max_model_calls_per_hour", self.max_model_calls_per_hour),
         ] {
@@ -290,11 +283,14 @@ impl AgentLimits {
         Ok(())
     }
 
-    /// Resolve effective limits using defaults and `budget`.
+    /// Resolve effective limits using defaults.
     #[must_use]
     pub fn effective(&self, budget: &Budget) -> EffectiveAgentLimits {
         EffectiveAgentLimits {
             max_live_children: self.max_live_children.unwrap_or(DEFAULT_MAX_LIVE_CHILDREN),
+            max_live_children_agent: self
+                .max_live_children_agent
+                .unwrap_or(DEFAULT_MAX_LIVE_CHILDREN_AGENT),
             max_spawns_per_hour: self
                 .max_spawns_per_hour
                 .unwrap_or(DEFAULT_MAX_SPAWNS_PER_HOUR),
@@ -305,12 +301,15 @@ impl AgentLimits {
     }
 }
 
-/// Resolved per-agent limits after applying file overrides and budget-derived defaults.
+/// Resolved per-agent limits after applying file overrides and engine defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct EffectiveAgentLimits {
     /// Maximum live (unfinished) subagent sessions per session of this agent.
     pub max_live_children: u32,
+    /// Maximum live (unfinished) subagent sessions across all sessions of this agent.
+    #[serde(default = "default_max_live_children_agent")]
+    pub max_live_children_agent: u32,
     /// Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window.
     pub max_spawns_per_hour: u32,
     /// Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window.
@@ -321,6 +320,7 @@ impl Default for EffectiveAgentLimits {
     fn default() -> Self {
         Self {
             max_live_children: DEFAULT_MAX_LIVE_CHILDREN,
+            max_live_children_agent: DEFAULT_MAX_LIVE_CHILDREN_AGENT,
             max_spawns_per_hour: DEFAULT_MAX_SPAWNS_PER_HOUR,
             max_model_calls_per_hour: DEFAULT_MAX_MODEL_CALLS_PER_HOUR,
         }

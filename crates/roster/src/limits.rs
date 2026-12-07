@@ -192,6 +192,36 @@ impl LimitTracker {
         (agent, key, exempt, effective)
     }
 
+    fn format_live_listing(live: &[&LiveChildInfo]) -> (String, String) {
+        let listing: Vec<String> = live
+            .iter()
+            .take(6)
+            .map(|c| match &c.name {
+                Some(n) => format!("{n} (session:{})", c.session),
+                None => format!("session:{}", c.session),
+            })
+            .collect();
+        let extra = if live.len() > 6 {
+            format!(" +{} more", live.len() - 6)
+        } else {
+            String::new()
+        };
+        (listing.join(", "), extra)
+    }
+
+    fn child_belongs_to_agent(shared: &Shared, child: &LiveChildInfo, agent: &str) -> bool {
+        if !child.lineage.is_empty() {
+            child
+                .lineage
+                .iter()
+                .find_map(|s| shared.agent_of(*s))
+                .as_deref()
+                == Some(agent)
+        } else {
+            shared.agent_of(child.parent).as_deref() == Some(agent)
+        }
+    }
+
     /// Evaluate and record a `spawn_subagent` attempt at `now_ms`.
     pub fn check_spawn_at(
         &self,
@@ -203,38 +233,49 @@ impl LimitTracker {
     ) -> SpawnOutcome {
         let (agent, key, exempt, effective) = Self::resolve_subject(shared, parent, lineage);
 
-        // 1. Live-children cap applies to non-exempt roster agents only (refused without pause).
-        if !exempt
-            && let Some(name) = agent.as_deref()
-            && live_children.len() as u32 >= effective.max_live_children
-        {
-            let listing: Vec<String> = live_children
+        // 1. Live-children caps apply to non-exempt roster agents only (refused without pause):
+        //    both per-session (`max_live_children`) and agent-wide (`max_live_children_agent`).
+        if !exempt && let Some(name) = agent.as_deref() {
+            let session_live: Vec<&LiveChildInfo> = live_children
                 .iter()
-                .take(6)
-                .map(|c| match &c.name {
-                    Some(n) => format!("{n} (session:{})", c.session),
-                    None => format!("session:{}", c.session),
-                })
+                .filter(|c| c.parent == parent)
                 .collect();
-            let extra = if live_children.len() > 6 {
-                format!(" +{} more", live_children.len() - 6)
-            } else {
-                String::new()
-            };
-            let reason = format!(
-                "limit: max_live_children {} reached for agent `{name}` ({} live: {}{extra}); finish or stop one first",
-                effective.max_live_children,
-                live_children.len(),
-                listing.join(", "),
-            );
-            return SpawnOutcome::Refuse {
-                reason,
-                new_breach: None,
-                pause_agent: None,
-            };
+            if session_live.len() as u32 >= effective.max_live_children {
+                let (listing, extra) = Self::format_live_listing(&session_live);
+                let reason = format!(
+                    "limit: max_live_children {} reached for agent `{name}` ({} live in this session: {listing}{extra}); \
+                     finish or stop one first, or raise the cap under `limits:` in agents/{name}.md",
+                    effective.max_live_children,
+                    session_live.len(),
+                );
+                return SpawnOutcome::Refuse {
+                    reason,
+                    new_breach: None,
+                    pause_agent: None,
+                };
+            }
+
+            let agent_live: Vec<&LiveChildInfo> = live_children
+                .iter()
+                .filter(|c| Self::child_belongs_to_agent(shared, c, name))
+                .collect();
+            if agent_live.len() as u32 >= effective.max_live_children_agent {
+                let (listing, extra) = Self::format_live_listing(&agent_live);
+                let reason = format!(
+                    "limit: max_live_children_agent {} reached for agent `{name}` ({} live across agent sessions: {listing}{extra}); \
+                     finish or stop one first, or raise the cap under `limits:` in agents/{name}.md",
+                    effective.max_live_children_agent,
+                    agent_live.len(),
+                );
+                return SpawnOutcome::Refuse {
+                    reason,
+                    new_breach: None,
+                    pause_agent: None,
+                };
+            }
         }
 
-        // 2. Rolling 60-minute spawn-rate cap.
+        // 2. Rolling 60-minute spawn-rate cap (refuses without pausing; only call-rate pauses).
         let mut st = self.lock();
         let window = st.spawns.entry(key.clone()).or_default();
         while window
@@ -268,7 +309,7 @@ impl LimitTracker {
                     limit: effective.max_spawns_per_hour,
                     window_mins: WINDOW_MINS,
                     recent_children,
-                    paused: !exempt,
+                    paused: false,
                     at_ms: now_ms,
                 })
                 .clone();
@@ -280,13 +321,14 @@ impl LimitTracker {
             }
             let name = agent.unwrap_or_default();
             let reason = format!(
-                "limit: max_spawns_per_hour {} reached for agent `{name}` ({count}/{} in last {WINDOW_MINS}m); agent paused — owner must lift the limit to resume",
+                "limit: max_spawns_per_hour {} reached for agent `{name}` ({count}/{} in last {WINDOW_MINS}m); \
+                 new spawns refused — lift via Attention › Lift or `agent_limit_lift`, or raise the cap under `limits:` in agents/{name}.md",
                 effective.max_spawns_per_hour, effective.max_spawns_per_hour,
             );
             return SpawnOutcome::Refuse {
                 reason,
                 new_breach: is_new.then_some(breach),
-                pause_agent: is_new.then_some(name),
+                pause_agent: None,
             };
         }
 
@@ -369,7 +411,8 @@ impl LimitTracker {
             }
             let name = agent.unwrap_or_default();
             let reason = format!(
-                "limit: max_model_calls_per_hour {} reached for agent `{name}` ({count}/{} in last {WINDOW_MINS}m); agent paused — owner must lift the limit to resume",
+                "limit: max_model_calls_per_hour {} reached for agent `{name}` ({count}/{} in last {WINDOW_MINS}m); \
+                 agent paused — lift via Attention › Lift or `agent_limit_lift`, or raise the cap under `limits:` in agents/{name}.md",
                 effective.max_model_calls_per_hour, effective.max_model_calls_per_hour,
             );
             return ModelCallOutcome::Refuse {
@@ -398,25 +441,42 @@ impl LimitTracker {
         self.lock().breaches.keys().any(|(k, _)| *k == key)
     }
 
+    /// Whether `agent` currently has an active rate-limit breach that paused it.
+    #[must_use]
+    pub fn has_active_pausing_breach(&self, agent: &str) -> bool {
+        let key = SubjectKey::Agent(agent.to_owned());
+        self.lock()
+            .breaches
+            .iter()
+            .any(|((k, _), b)| *k == key && b.paused)
+    }
+
     /// Clear active breach(es) and reset the corresponding rolling window(s) for `agent`.
-    /// When `kind` is `None`, clears every active breach for `agent` and resets every breached
-    /// window (or both windows when none was breached, so a manual lift always gives a clean slate).
+    /// Returns `true` if at least one active breach was cleared.
     pub fn lift_agent(&self, agent: &str, kind: Option<LimitKind>) -> bool {
+        self.lift_subject(&SubjectKey::Agent(agent.to_owned()), kind)
+            .0
+    }
+
+    /// Clear active breach(es) for `agent` and report `(any_cleared, cleared_pausing_breach)`.
+    pub fn lift_agent_detailed(&self, agent: &str, kind: Option<LimitKind>) -> (bool, bool) {
         self.lift_subject(&SubjectKey::Agent(agent.to_owned()), kind)
     }
 
     /// Clear active breach(es) and reset the corresponding rolling window(s) for an exempt owner chat.
     pub fn lift_session(&self, root: SessionId, kind: Option<LimitKind>) -> bool {
-        self.lift_subject(&SubjectKey::Session(root), kind)
+        self.lift_subject(&SubjectKey::Session(root), kind).0
     }
 
-    fn lift_subject(&self, key: &SubjectKey, kind: Option<LimitKind>) -> bool {
+    fn lift_subject(&self, key: &SubjectKey, kind: Option<LimitKind>) -> (bool, bool) {
         let mut st = self.lock();
         let mut cleared = false;
+        let mut cleared_paused = false;
         match kind {
             Some(k) => {
-                if st.breaches.remove(&(key.clone(), k)).is_some() {
+                if let Some(removed) = st.breaches.remove(&(key.clone(), k)) {
                     cleared = true;
+                    cleared_paused |= removed.paused;
                 }
                 match k {
                     LimitKind::MaxSpawnsPerHour => {
@@ -431,8 +491,9 @@ impl LimitTracker {
                 let mut reset_spawns = false;
                 let mut reset_calls = false;
                 for k in [LimitKind::MaxSpawnsPerHour, LimitKind::MaxModelCallsPerHour] {
-                    if st.breaches.remove(&(key.clone(), k)).is_some() {
+                    if let Some(removed) = st.breaches.remove(&(key.clone(), k)) {
                         cleared = true;
+                        cleared_paused |= removed.paused;
                         match k {
                             LimitKind::MaxSpawnsPerHour => reset_spawns = true,
                             LimitKind::MaxModelCallsPerHour => reset_calls = true,
@@ -447,7 +508,7 @@ impl LimitTracker {
                 }
             }
         }
-        cleared
+        (cleared, cleared_paused)
     }
 }
 
@@ -485,7 +546,7 @@ impl RosterLimitGate {
         }
     }
 
-    fn notify_attention() {
+    pub(crate) fn notify_attention() {
         if let Ok(Some(att)) =
             ActorRef::<crate::attention::Attention>::lookup(crate::attention::ATTENTION_ACTOR)
         {

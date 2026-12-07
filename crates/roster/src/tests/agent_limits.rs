@@ -1,11 +1,77 @@
-//! Per-agent engine-enforced limits tests (concurrency, spawn rate, model call rate,
-//! pause, single Attention item per breach episode, lift, file overrides, and root exemption).
+//! Per-agent engine-enforced limits tests (concurrency per session & agent-wide, spawn rate,
+//! model call rate, single pause per episode, single Attention item with explicit Lift action,
+//! safe lift on hand/budget-paused agents, file overrides, exempt `theuth` & owner chat,
+//! and desk/subagent authority guards on `agent_put`).
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use super::*;
+use crate::attention::LIMIT_LIFT_ACTION_ID;
 use crate::rpc::BoardsApiServer as _;
-use crate::types::{AgentLimits, EffectiveAgentLimits, default_max_model_calls_per_hour};
+use crate::tools::{AgentProposeArgs, AgentPutArgs, AgentPutTool};
+use crate::types::{
+    AgentLimits, DEFAULT_MAX_LIVE_CHILDREN, DEFAULT_MAX_LIVE_CHILDREN_AGENT,
+    DEFAULT_MAX_MODEL_CALLS_PER_HOUR, DEFAULT_MAX_SPAWNS_PER_HOUR, EffectiveAgentLimits,
+    default_max_model_calls_per_hour,
+};
+use ::tools::{Retention, SessionResources, Tool as _, ToolCx};
+
+fn make_live(
+    session: runtime::SessionId,
+    parent: runtime::SessionId,
+    name: &str,
+    lineage: Vec<runtime::SessionId>,
+) -> agent::LiveChildInfo {
+    agent::LiveChildInfo {
+        session,
+        parent,
+        name: Some(name.to_owned()),
+        lineage,
+    }
+}
+
+fn tool_cx(data: &Path, session: runtime::SessionId) -> ToolCx {
+    ToolCx {
+        session,
+        call_id: "call-1".into(),
+        quiet: false,
+        resources: Arc::new(SessionResources {
+            root: data.to_path_buf(),
+            retention: Retention::Durable,
+            generation: 0,
+        }),
+        cancel: ::tools::CancellationToken::new(),
+        promote_after: None,
+    }
+}
+
+fn assert_lift_action(item: &attention::AttentionItem, expected_name: &str, expected_limit: &str) {
+    let lift = item
+        .actions
+        .iter()
+        .find(|a| a.id == LIMIT_LIFT_ACTION_ID)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected `{LIMIT_LIFT_ACTION_ID}` action on {}, got {:?}",
+                item.id, item.actions
+            )
+        });
+    assert_eq!(lift.label, "Lift");
+    assert_eq!(lift.method, "agent_limit_lift");
+    assert_eq!(
+        lift.params.get("name").map(String::as_str),
+        Some(expected_name),
+        "unexpected lift name param: {:?}",
+        lift.params
+    );
+    assert_eq!(
+        lift.params.get("limit").map(String::as_str),
+        Some(expected_limit),
+        "unexpected lift limit param: {:?}",
+        lift.params
+    );
+}
 
 /// 1. The 7th live child of an agent session is refused with the limit error; the 6th is allowed.
 #[test]
@@ -32,7 +98,6 @@ fn live_children_refuses_seventh_allows_sixth() {
             .await
             .unwrap();
 
-        // Register a desk session for `ops` and hold 6 live children via the gate & supervisor.
         let desk = agents
             .ask(agent::CreateSession {
                 options: agent::CreateSessionOptions::default(),
@@ -52,20 +117,24 @@ fn live_children_refuses_seventh_allows_sixth() {
             );
             let child = runtime::SessionId::new();
             limits.record_spawned_child(&shared, &[desk], child);
-            live.push(agent::LiveChildInfo {
-                session: child,
-                name: Some(format!("kid-{i}")),
-            });
+            live.push(make_live(
+                child,
+                desk,
+                &format!("kid-{i}"),
+                vec![child, desk],
+            ));
         }
 
-        // 7th live child must be refused with clear error, and must NOT pause the agent.
+        // 7th live child must be refused with clear error naming limits: in agents/ops.md, and must NOT pause.
         let seventh = limits.check_spawn_for_test(&shared, desk, &[desk], &live, now_ms());
         match seventh {
             crate::limits::SpawnOutcome::Refuse { reason, .. } => {
                 assert!(
                     reason.contains("max_live_children")
                         && reason.contains("ops")
-                        && reason.contains("6"),
+                        && reason.contains("6")
+                        && reason.contains("limits:")
+                        && reason.contains("agents/ops.md"),
                     "unexpected refusal reason: {reason}"
                 );
             }
@@ -78,8 +147,14 @@ fn live_children_refuses_seventh_allows_sixth() {
 
         // Owner's own chat (no roster agent) is NOT refused on live children.
         let owner_chat = runtime::SessionId::new();
+        let owner_live: Vec<_> = (1..=6)
+            .map(|i| {
+                let c = runtime::SessionId::new();
+                make_live(c, owner_chat, &format!("own-{i}"), vec![c, owner_chat])
+            })
+            .collect();
         let owner_decision =
-            limits.check_spawn_for_test(&shared, owner_chat, &[owner_chat], &live, now_ms());
+            limits.check_spawn_for_test(&shared, owner_chat, &[owner_chat], &owner_live, now_ms());
         assert!(
             matches!(owner_decision, crate::limits::SpawnOutcome::Allow),
             "owner chat must not be refused on max_live_children: {owner_decision:?}"
@@ -91,10 +166,123 @@ fn live_children_refuses_seventh_allows_sixth() {
     });
 }
 
-/// Test 2: A spawn-rate breach (13th spawn within the hour) is refused, pauses the agent and
-/// raises exactly one Attention item; a 14th attempt raises no second item.
+/// 1b. The agent-wide live-children cap (default 12) refuses the 13th across sessions
+/// even when each individual session is under the per-session cap of 6.
 #[test]
-fn spawn_rate_breach_refuses_pauses_and_raises_single_attention_item() {
+fn agent_wide_live_children_cap_refuses_thirteenth_across_two_sessions() {
+    with_engine_lock(async {
+        let _guard = RegistryGuard::new(&[ROSTER_ACTOR]);
+        let data = tmp("limits-agent-wide-live");
+        let dir = data.join(file::DIR);
+        std::fs::write(dir.join("ops.md"), "---\ntitle: Ops\n---\nYou run ops.\n").unwrap();
+        std::fs::write(dir.join("qa.md"), "---\ntitle: QA\n---\nYou run qa.\n").unwrap();
+
+        let rt = Runtime::new(figment::Figment::new(), data.clone());
+        let r = roster_on(rt.clone(), &data).await;
+        let shared = r.shared.clone();
+        let limits = r.limits.clone();
+        let actor = Roster::spawn(r);
+        actor.register(ROSTER_ACTOR).unwrap();
+
+        let ops_desk = runtime::SessionId::new();
+        shared.set_desk("ops", ops_desk);
+        let ops_s1 = runtime::SessionId::new();
+        shared.register_stream(ops_s1, ops_desk, "s1", "ops");
+        let ops_s2 = runtime::SessionId::new();
+        shared.register_stream(ops_s2, ops_desk, "s2", "ops");
+        let qa_desk = runtime::SessionId::new();
+        shared.set_desk("qa", qa_desk);
+
+        // 5 live children on ops_s1 + 5 live children on ops_s2 + 2 on ops_desk = 12 live across ops.
+        // Plus 4 live children on qa_desk that must NOT count against ops.
+        let mut live = Vec::new();
+        for i in 1..=5 {
+            let c = runtime::SessionId::new();
+            live.push(make_live(
+                c,
+                ops_s1,
+                &format!("s1-kid-{i}"),
+                vec![c, ops_s1, ops_desk],
+            ));
+        }
+        for i in 1..=5 {
+            let c = runtime::SessionId::new();
+            live.push(make_live(
+                c,
+                ops_s2,
+                &format!("s2-kid-{i}"),
+                vec![c, ops_s2, ops_desk],
+            ));
+        }
+        for i in 1..=4 {
+            let c = runtime::SessionId::new();
+            live.push(make_live(
+                c,
+                qa_desk,
+                &format!("qa-kid-{i}"),
+                vec![c, qa_desk],
+            ));
+        }
+
+        // 11th and 12th across ops sessions (spawning from ops_desk which only has 0/1 live) succeed.
+        for i in 1..=2 {
+            let d = limits.check_spawn_for_test(&shared, ops_desk, &[ops_desk], &live, now_ms());
+            assert!(
+                matches!(d, crate::limits::SpawnOutcome::Allow),
+                "agent-wide live child #{}/12 should be allowed: {d:?}",
+                10 + i
+            );
+            let c = runtime::SessionId::new();
+            live.push(make_live(
+                c,
+                ops_desk,
+                &format!("d-kid-{i}"),
+                vec![c, ops_desk],
+            ));
+        }
+
+        // 13th live child on ops_desk (only 2 live in ops_desk < 6, but 12 live across ops == 12) MUST be refused!
+        let thirteenth =
+            limits.check_spawn_for_test(&shared, ops_desk, &[ops_desk], &live, now_ms());
+        match thirteenth {
+            crate::limits::SpawnOutcome::Refuse {
+                reason,
+                new_breach,
+                pause_agent,
+            } => {
+                assert!(
+                    reason.contains("max_live_children_agent")
+                        && reason.contains("12")
+                        && reason.contains("ops")
+                        && reason.contains("limits:")
+                        && reason.contains("agents/ops.md"),
+                    "unexpected refusal reason: {reason}"
+                );
+                assert!(new_breach.is_none());
+                assert!(pause_agent.is_none());
+            }
+            other => panic!("expected 13th agent-wide live child refusal, got {other:?}"),
+        }
+        assert!(
+            !actor.ask(GetAgent("ops".into())).await.unwrap().paused,
+            "max_live_children_agent refusal must not pause the agent"
+        );
+
+        // Meanwhile `qa` (only 4 live) can still spawn freely.
+        assert!(matches!(
+            limits.check_spawn_for_test(&shared, qa_desk, &[qa_desk], &live, now_ms()),
+            crate::limits::SpawnOutcome::Allow
+        ));
+
+        actor.kill();
+        let _ = std::fs::remove_dir_all(&data);
+    });
+}
+
+/// A spawn-rate breach (31st spawn within the hour) refuses WITHOUT pausing and raises
+/// exactly one Attention item with an explicit Lift action; a 32nd attempt returns `new_breach: None`.
+#[test]
+fn spawn_rate_breach_refuses_without_pausing_and_raises_single_attention_item() {
     with_engine_lock(async {
         let _guard = RegistryGuard::new(&[ROSTER_ACTOR]);
         let data = tmp("limits-spawn-rate");
@@ -113,7 +301,7 @@ fn spawn_rate_breach_refuses_pauses_and_raises_single_attention_item() {
         shared.set_desk("ops", desk);
 
         let mut spawned = Vec::new();
-        for i in 1..=12 {
+        for i in 1..=DEFAULT_MAX_SPAWNS_PER_HOUR {
             let d = agent::AgentLimitGate::check_spawn(&gate, desk, &[desk], &[]).await;
             assert_eq!(d, agent::LimitDecision::Allow, "spawn #{i} must be allowed");
             let child = runtime::SessionId::new();
@@ -121,23 +309,32 @@ fn spawn_rate_breach_refuses_pauses_and_raises_single_attention_item() {
             spawned.push(child);
         }
 
-        // 13th spawn breaches max_spawns_per_hour (12).
-        let thirteenth = agent::AgentLimitGate::check_spawn(&gate, desk, &[desk], &[]).await;
-        let err = match thirteenth {
+        // 31st spawn breaches max_spawns_per_hour (30): refused WITHOUT pausing.
+        let breach_attempt = agent::AgentLimitGate::check_spawn(&gate, desk, &[desk], &[]).await;
+        let err = match breach_attempt {
             agent::LimitDecision::Refuse(e) => e,
-            agent::LimitDecision::Allow => panic!("13th spawn in an hour must be refused"),
+            agent::LimitDecision::Allow => panic!("31st spawn in an hour must be refused"),
         };
         assert!(
-            err.contains("max_spawns_per_hour") && err.contains("ops"),
+            err.contains("max_spawns_per_hour")
+                && err.contains("ops")
+                && err.contains("Attention › Lift")
+                && err.contains("agent_limit_lift")
+                && err.contains("limits:")
+                && err.contains("agents/ops.md"),
             "unexpected error: {err}"
         );
         assert!(
-            actor.ask(GetAgent("ops".into())).await.unwrap().paused,
-            "agent must be paused after spawn-rate breach"
+            !actor.ask(GetAgent("ops".into())).await.unwrap().paused,
+            "spawn-rate breach must refuse WITHOUT pausing the agent"
         );
 
         let breaches = actor.ask(ListLimitBreaches).await.unwrap();
         assert_eq!(breaches.len(), 1, "expected 1 breach episode: {breaches:?}");
+        assert!(
+            !breaches[0].paused,
+            "spawn-rate breach must record paused=false"
+        );
         let items = attention::derive(
             &attention::Inputs {
                 limit_breaches: breaches.clone(),
@@ -156,67 +353,71 @@ fn spawn_rate_breach_refuses_pauses_and_raises_single_attention_item() {
         assert_eq!(item.agent.as_deref(), Some("ops"));
         assert!(item.title.contains("max_spawns_per_hour"), "{}", item.title);
         let detail = item.detail.as_deref().unwrap_or_default();
-        assert!(detail.starts_with("paused"), "detail: {detail}");
+        assert!(detail.starts_with("refusing spawns"), "detail: {detail}");
         assert!(
             detail.contains(&spawned.last().unwrap().to_string()),
             "evidence should name recent child id: {detail}"
         );
         assert_eq!(alert::class_of(item), Some(alert::AlertClass::NeedsYou));
+        assert_lift_action(item, "ops", "max_spawns_per_hour");
         let first_at = item.at_ms;
 
-        // 14th attempt is still refused and raises NO second Attention item (and keeps at_ms stable).
-        let fourteenth = agent::AgentLimitGate::check_spawn(&gate, desk, &[desk], &[]).await;
-        assert!(matches!(fourteenth, agent::LimitDecision::Refuse(_)));
+        // 32nd attempt is still refused and MUST report `new_breach: None` (catches `is_new = true` mutation).
+        let repeat = limits.check_spawn_for_test(&shared, desk, &[desk], &[], now_ms());
+        match repeat {
+            crate::limits::SpawnOutcome::Refuse {
+                new_breach,
+                pause_agent,
+                ..
+            } => {
+                assert!(
+                    new_breach.is_none(),
+                    "repeated spawn refusal in same episode must not emit a new breach"
+                );
+                assert!(pause_agent.is_none());
+            }
+            other => panic!("expected repeated refusal, got {other:?}"),
+        }
         let breaches2 = actor.ask(ListLimitBreaches).await.unwrap();
-        assert_eq!(
-            breaches2.len(),
-            1,
-            "repeated refusal must not raise a second breach"
-        );
-        assert_eq!(
-            breaches2[0].at_ms, first_at,
-            "breach episode timestamp must stay stable"
-        );
+        assert_eq!(breaches2.len(), 1);
+        assert_eq!(breaches2[0].at_ms, first_at);
 
         actor.kill();
         let _ = std::fs::remove_dir_all(&data);
     });
 }
 
-/// 3. A call-rate breach pauses the agent and raises exactly one Attention item.
+/// 3. A call-rate breach pauses the agent EXACTLY ONCE per episode and raises one Attention item.
 #[test]
-fn model_call_rate_breach_pauses_and_raises_single_attention_item() {
+fn model_call_rate_breach_pauses_once_and_raises_single_attention_item() {
     with_engine_lock(async {
         let _guard = RegistryGuard::new(&[ROSTER_ACTOR]);
-        // Also verify budget derivation formula.
-        assert_eq!(default_max_model_calls_per_hour(&Budget::None), 120);
+        // Verify Round 2 flat defaults (budget ×3 formula dropped).
+        assert_eq!(DEFAULT_MAX_LIVE_CHILDREN, 6);
+        assert_eq!(DEFAULT_MAX_LIVE_CHILDREN_AGENT, 12);
+        assert_eq!(DEFAULT_MAX_SPAWNS_PER_HOUR, 30);
+        assert_eq!(DEFAULT_MAX_MODEL_CALLS_PER_HOUR, 1500);
+        assert_eq!(default_max_model_calls_per_hour(&Budget::None), 1500);
         assert_eq!(
             default_max_model_calls_per_hour(&Budget::Monthly {
                 amount: 40.0,
                 currency: "USD".into()
             }),
-            120
+            1500
         );
         assert_eq!(
             default_max_model_calls_per_hour(&Budget::Monthly {
                 amount: 10.0,
                 currency: "USD".into()
             }),
-            30
+            1500
         );
         assert_eq!(
             default_max_model_calls_per_hour(&Budget::Monthly {
                 amount: 2.0,
                 currency: "USD".into()
             }),
-            20
-        );
-        assert_eq!(
-            default_max_model_calls_per_hour(&Budget::Monthly {
-                amount: 500.0,
-                currency: "USD".into()
-            }),
-            600
+            1500
         );
 
         let data = tmp("limits-model-calls");
@@ -233,6 +434,25 @@ fn model_call_rate_breach_pauses_and_raises_single_attention_item() {
         let limits = r.limits.clone();
         let actor = Roster::spawn(r);
         actor.register(ROSTER_ACTOR).unwrap();
+
+        #[derive(kameo::Actor)]
+        struct PauseActivitySink(tokio::sync::mpsc::UnboundedSender<tasks::activity::Record>);
+        impl Message<tasks::activity::Record> for PauseActivitySink {
+            type Reply = ();
+            async fn handle(
+                &mut self,
+                msg: tasks::activity::Record,
+                _: &mut Context<Self, Self::Reply>,
+            ) {
+                if msg.kind == tasks::activity::ActivityKind::AgentPaused {
+                    let _ = self.0.send(msg);
+                }
+            }
+        }
+        let (pause_tx, mut pause_rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = PauseActivitySink::spawn(PauseActivitySink(pause_tx));
+        rt.subscribe::<PauseActivitySink, tasks::activity::Record>(&sink)
+            .await;
 
         let gate = crate::limits::RosterLimitGate::new(shared.clone(), limits.clone());
         let desk = runtime::SessionId::new();
@@ -255,7 +475,7 @@ fn model_call_rate_breach_pauses_and_raises_single_attention_item() {
             agent::LimitDecision::Allow
         );
 
-        // 4th call breaches max_model_calls_per_hour (3).
+        // 4th call breaches max_model_calls_per_hour (3): refuses, pauses once, raises Attention item.
         let fourth =
             agent::AgentLimitGate::check_model_call(&gate, child, &[child, stream, desk]).await;
         let err = match fourth {
@@ -263,7 +483,12 @@ fn model_call_rate_breach_pauses_and_raises_single_attention_item() {
             agent::LimitDecision::Allow => panic!("4th model call must be refused"),
         };
         assert!(
-            err.contains("max_model_calls_per_hour") && err.contains("ops"),
+            err.contains("max_model_calls_per_hour")
+                && err.contains("ops")
+                && err.contains("Attention › Lift")
+                && err.contains("agent_limit_lift")
+                && err.contains("limits:")
+                && err.contains("agents/ops.md"),
             "unexpected error: {err}"
         );
         assert!(
@@ -271,8 +496,16 @@ fn model_call_rate_breach_pauses_and_raises_single_attention_item() {
             "agent must be paused after model call rate breach"
         );
 
+        let first_pause = pause_rx
+            .recv()
+            .await
+            .expect("first breach must record one AgentPaused activity");
+        assert_eq!(first_pause.subject, "ops");
+        assert_eq!(first_pause.actor, "system");
+
         let breaches = actor.ask(ListLimitBreaches).await.unwrap();
         assert_eq!(breaches.len(), 1);
+        assert!(breaches[0].paused);
         let items = attention::derive(
             &attention::Inputs {
                 limit_breaches: breaches,
@@ -290,20 +523,45 @@ fn model_call_rate_breach_pauses_and_raises_single_attention_item() {
             alert::class_of(limit_items[0]),
             Some(alert::AlertClass::NeedsYou)
         );
+        assert_lift_action(limit_items[0], "ops", "max_model_calls_per_hour");
 
-        // 5th call raises no second item.
+        // 5th call is refused, raises no second item, and MUST NOT pause a second time (catches `is_new = true`).
         assert!(matches!(
             agent::AgentLimitGate::check_model_call(&gate, desk, &[desk]).await,
             agent::LimitDecision::Refuse(_)
         ));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), pause_rx.recv())
+                .await
+                .is_err(),
+            "pause must happen exactly once per breach episode"
+        );
+        match limits.check_model_call_at(&shared, desk, &[desk], now_ms()) {
+            crate::limits::ModelCallOutcome::Refuse {
+                new_breach,
+                pause_agent,
+                ..
+            } => {
+                assert!(
+                    new_breach.is_none(),
+                    "repeated call-rate refusal in same episode must not emit a new breach"
+                );
+                assert!(
+                    pause_agent.is_none(),
+                    "repeated call-rate refusal in same episode must not request a second pause"
+                );
+            }
+            other => panic!("expected repeated call-rate refusal, got {other:?}"),
+        }
         assert_eq!(actor.ask(ListLimitBreaches).await.unwrap().len(), 1);
 
+        sink.kill();
         actor.kill();
         let _ = std::fs::remove_dir_all(&data);
     });
 }
 
-/// 4. Lifting resumes the agent and the next spawn/call is allowed.
+/// 4. Lifting clears a spawn-rate refusal, and resumes an agent paused by a call-rate breach.
 #[test]
 fn lifting_resumes_agent_and_allows_next_spawn_and_call() {
     with_engine_lock(async {
@@ -327,7 +585,7 @@ fn lifting_resumes_agent_and_allows_next_spawn_and_call() {
         let desk = runtime::SessionId::new();
         shared.set_desk("ops", desk);
 
-        // Breach spawn rate.
+        // Breach spawn rate: refuses WITHOUT pausing.
         for _ in 0..2 {
             assert_eq!(
                 agent::AgentLimitGate::check_spawn(&gate, desk, &[desk], &[]).await,
@@ -338,13 +596,14 @@ fn lifting_resumes_agent_and_allows_next_spawn_and_call() {
             agent::AgentLimitGate::check_spawn(&gate, desk, &[desk], &[]).await,
             agent::LimitDecision::Refuse(_)
         ));
-        assert!(actor.ask(GetAgent("ops".into())).await.unwrap().paused);
+        assert!(!actor.ask(GetAgent("ops".into())).await.unwrap().paused);
         assert_eq!(actor.ask(ListLimitBreaches).await.unwrap().len(), 1);
 
-        // Lift via RPC `agent_limit_lift`: resumes agent, clears breach, resets window.
+        // Lift via RPC `agent_limit_lift`: clears breach and resets window.
         let rpc = rpc_core::Server::new(rt.clone());
-        rpc.agent_limit_lift("ops".into(), None).await.unwrap();
-        assert!(!actor.ask(GetAgent("ops".into())).await.unwrap().paused);
+        rpc.agent_limit_lift("ops".into(), Some(LimitKind::MaxSpawnsPerHour))
+            .await
+            .unwrap();
         assert!(actor.ask(ListLimitBreaches).await.unwrap().is_empty());
         assert_eq!(
             agent::AgentLimitGate::check_spawn(&gate, desk, &[desk], &[]).await,
@@ -352,7 +611,7 @@ fn lifting_resumes_agent_and_allows_next_spawn_and_call() {
             "next spawn after lift must be allowed"
         );
 
-        // Breach model call rate, then lift via `agent_pause("ops", false)` (existing Un-pause button).
+        // Breach model call rate: pauses agent, then lift via `agent_limit_lift` resumes it.
         for _ in 0..2 {
             assert_eq!(
                 agent::AgentLimitGate::check_model_call(&gate, desk, &[desk]).await,
@@ -366,6 +625,29 @@ fn lifting_resumes_agent_and_allows_next_spawn_and_call() {
         assert!(actor.ask(GetAgent("ops".into())).await.unwrap().paused);
         assert_eq!(actor.ask(ListLimitBreaches).await.unwrap().len(), 1);
 
+        rpc.agent_limit_lift("ops".into(), None).await.unwrap();
+        assert!(
+            !actor.ask(GetAgent("ops".into())).await.unwrap().paused,
+            "agent_limit_lift must resume an agent paused by a call-rate breach"
+        );
+        assert!(actor.ask(ListLimitBreaches).await.unwrap().is_empty());
+        assert_eq!(
+            agent::AgentLimitGate::check_model_call(&gate, desk, &[desk]).await,
+            agent::LimitDecision::Allow,
+            "next model call after lift must be allowed"
+        );
+
+        // Breach model call rate again, then lift via `agent_pause("ops", false)`.
+        assert_eq!(
+            agent::AgentLimitGate::check_model_call(&gate, desk, &[desk]).await,
+            agent::LimitDecision::Allow
+        );
+        assert!(matches!(
+            agent::AgentLimitGate::check_model_call(&gate, desk, &[desk]).await,
+            agent::LimitDecision::Refuse(_)
+        ));
+        assert!(actor.ask(GetAgent("ops".into())).await.unwrap().paused);
+
         rpc.agent_pause("ops".into(), false).await.unwrap();
         assert!(!actor.ask(GetAgent("ops".into())).await.unwrap().paused);
         assert!(actor.ask(ListLimitBreaches).await.unwrap().is_empty());
@@ -373,6 +655,117 @@ fn lifting_resumes_agent_and_allows_next_spawn_and_call() {
             agent::AgentLimitGate::check_model_call(&gate, desk, &[desk]).await,
             agent::LimitDecision::Allow,
             "next model call after un-pause lift must be allowed"
+        );
+
+        // When BOTH spawn-rate and call-rate are breached simultaneously:
+        // - lifting only spawn-rate leaves the agent paused for call-rate;
+        // - lifting only call-rate resumes the agent without clearing a concurrent spawn-rate breach.
+        // Already made 1 spawn above after the spawn-rate lift; 1 more reaches cap of 2, then 3rd breaches.
+        assert_eq!(
+            agent::AgentLimitGate::check_spawn(&gate, desk, &[desk], &[]).await,
+            agent::LimitDecision::Allow
+        );
+        assert!(matches!(
+            agent::AgentLimitGate::check_spawn(&gate, desk, &[desk], &[]).await,
+            agent::LimitDecision::Refuse(_)
+        ));
+        // Already made 1 call above after un-pause; 1 more reaches cap of 2, then 3rd breaches.
+        assert_eq!(
+            agent::AgentLimitGate::check_model_call(&gate, desk, &[desk]).await,
+            agent::LimitDecision::Allow
+        );
+        assert!(matches!(
+            agent::AgentLimitGate::check_model_call(&gate, desk, &[desk]).await,
+            agent::LimitDecision::Refuse(_)
+        ));
+        assert!(actor.ask(GetAgent("ops".into())).await.unwrap().paused);
+        assert_eq!(actor.ask(ListLimitBreaches).await.unwrap().len(), 2);
+
+        // Lifting only spawn-rate must leave ops paused for its active call-rate breach.
+        rpc.agent_limit_lift("ops".into(), Some(LimitKind::MaxSpawnsPerHour))
+            .await
+            .unwrap();
+        assert!(
+            actor.ask(GetAgent("ops".into())).await.unwrap().paused,
+            "lifting spawn-rate while call-rate breach is active must keep agent paused"
+        );
+        assert_eq!(actor.ask(ListLimitBreaches).await.unwrap().len(), 1);
+
+        // Re-breach spawn-rate, then lift ONLY call-rate: must resume ops and keep spawn-rate breach.
+        for _ in 0..2 {
+            assert_eq!(
+                agent::AgentLimitGate::check_spawn(&gate, desk, &[desk], &[]).await,
+                agent::LimitDecision::Allow
+            );
+        }
+        assert!(matches!(
+            agent::AgentLimitGate::check_spawn(&gate, desk, &[desk], &[]).await,
+            agent::LimitDecision::Refuse(_)
+        ));
+        assert_eq!(actor.ask(ListLimitBreaches).await.unwrap().len(), 2);
+        rpc.agent_limit_lift("ops".into(), Some(LimitKind::MaxModelCallsPerHour))
+            .await
+            .unwrap();
+        assert!(
+            !actor.ask(GetAgent("ops".into())).await.unwrap().paused,
+            "lifting call-rate breach must resume agent even when spawn-rate breach remains"
+        );
+        let remaining = actor.ask(ListLimitBreaches).await.unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].kind, LimitKind::MaxSpawnsPerHour);
+
+        actor.kill();
+        let _ = std::fs::remove_dir_all(&data);
+    });
+}
+
+/// 4b. Lifting with no active breach leaves hand-paused and budget-paused agents paused
+/// and never writes a monthly budget override.
+#[test]
+fn lift_with_no_breach_leaves_hand_paused_and_budget_paused_agents_paused() {
+    with_engine_lock(async {
+        let _guard = RegistryGuard::new(&[ROSTER_ACTOR]);
+        let data = tmp("limits-lift-noop-paused");
+        let dir = data.join(file::DIR);
+        std::fs::write(dir.join("ops.md"), "---\ntitle: Ops\n---\nYou run ops.\n").unwrap();
+        std::fs::write(
+            dir.join("capped.md"),
+            "---\ntitle: Capped\nbudget: 10 USD/month\npaused: true\n---\nBudgeted agent.\n",
+        )
+        .unwrap();
+
+        let rt = Runtime::new(figment::Figment::new(), data.clone());
+        let r = roster_on(rt.clone(), &data).await;
+        let store = r.store.clone();
+        let actor = Roster::spawn(r);
+        actor.register(ROSTER_ACTOR).unwrap();
+
+        let rpc = rpc_core::Server::new(rt.clone());
+
+        // Hand-pause `ops`, then call `agent_limit_lift` with no breach: MUST stay paused.
+        rpc.agent_pause("ops".into(), true).await.unwrap();
+        assert!(actor.ask(GetAgent("ops".into())).await.unwrap().paused);
+        rpc.agent_limit_lift("ops".into(), None).await.unwrap();
+        assert!(
+            actor.ask(GetAgent("ops".into())).await.unwrap().paused,
+            "lift on a hand-paused agent with no breach must leave it paused"
+        );
+
+        // Budget-paused `capped` over its monthly cap: lift with no breach MUST stay paused
+        // and MUST NOT write a monthly budget override.
+        let month = budget::month(now_ms());
+        store
+            .add_spent("capped", &month, "eng", 12.0, "USD", now_ms())
+            .await
+            .unwrap();
+        rpc.agent_limit_lift("capped".into(), None).await.unwrap();
+        assert!(
+            actor.ask(GetAgent("capped".into())).await.unwrap().paused,
+            "lift on a budget-paused agent with no breach must leave it paused"
+        );
+        assert!(
+            !store.has_override("capped", &month).await.unwrap(),
+            "lift with no breach must not write a monthly budget override"
         );
 
         actor.kill();
@@ -387,7 +780,7 @@ fn agent_file_limits_override_defaults() {
         let _guard = RegistryGuard::new(&[ROSTER_ACTOR]);
         let data = tmp("limits-file-override");
         let dir = data.join(file::DIR);
-        let raw = "---\ntitle: Ops\nbudget: 10 USD/month\nlimits:\n  max_live_children: 2\n  max_spawns_per_hour: 5\n---\nYou run ops.\n";
+        let raw = "---\ntitle: Ops\nbudget: 10 USD/month\nlimits:\n  max_live_children: 2\n  max_live_children_agent: 8\n  max_spawns_per_hour: 5\n---\nYou run ops.\n";
         std::fs::write(dir.join("ops.md"), raw).unwrap();
 
         let parsed = file::parse("ops", raw).unwrap();
@@ -395,6 +788,7 @@ fn agent_file_limits_override_defaults() {
             parsed.limits,
             Some(AgentLimits {
                 max_live_children: Some(2),
+                max_live_children_agent: Some(8),
                 max_spawns_per_hour: Some(5),
                 max_model_calls_per_hour: None,
             })
@@ -403,8 +797,9 @@ fn agent_file_limits_override_defaults() {
             parsed.effective_limits(),
             EffectiveAgentLimits {
                 max_live_children: 2,
+                max_live_children_agent: 8,
                 max_spawns_per_hour: 5,
-                max_model_calls_per_hour: 30, // derived from 10 USD/month
+                max_model_calls_per_hour: DEFAULT_MAX_MODEL_CALLS_PER_HOUR,
             }
         );
         let rendered = file::render(&parsed);
@@ -437,10 +832,13 @@ fn agent_file_limits_override_defaults() {
                 agent::LimitDecision::Allow,
                 "live child #{i} must be allowed"
             );
-            live.push(agent::LiveChildInfo {
-                session: runtime::SessionId::new(),
-                name: Some(format!("kid-{i}")),
-            });
+            let child = runtime::SessionId::new();
+            live.push(make_live(
+                child,
+                desk,
+                &format!("kid-{i}"),
+                vec![child, desk],
+            ));
         }
         // 3rd live child refused under max_live_children: 2.
         let third = agent::AgentLimitGate::check_spawn(&gate, desk, &[desk], &live).await;
@@ -459,7 +857,8 @@ fn agent_file_limits_override_defaults() {
     });
 }
 
-/// 6. The root theuth desk over a limit is not paused but gets the item.
+/// The root theuth desk gets the same defaults, is never refused/paused, and gets an
+/// Attention item with a working Lift action (`agent_limit_lift`).
 #[test]
 fn root_theuth_desk_over_limit_not_paused_but_gets_attention_item() {
     with_engine_lock(async {
@@ -472,10 +871,23 @@ fn root_theuth_desk_over_limit_not_paused_but_gets_attention_item() {
         let actor = Roster::spawn(r);
         actor.register(ROSTER_ACTOR).unwrap();
 
+        // By default theuth has the same caps as hired agents (stays exempt from refusal/pause).
+        let default_theuth = actor.ask(GetAgent("theuth".into())).await.unwrap();
+        assert_eq!(
+            default_theuth.effective_limits(),
+            EffectiveAgentLimits {
+                max_live_children: 6,
+                max_live_children_agent: 12,
+                max_spawns_per_hour: 30,
+                max_model_calls_per_hour: 1500,
+            }
+        );
+
         // Configure small limits on theuth via PutAgent (roster.theuth overrides).
-        let mut tf = actor.ask(GetAgent("theuth".into())).await.unwrap();
+        let mut tf = default_theuth;
         tf.limits = Some(AgentLimits {
             max_live_children: Some(2),
+            max_live_children_agent: Some(4),
             max_spawns_per_hour: Some(2),
             max_model_calls_per_hour: Some(2),
         });
@@ -520,13 +932,333 @@ fn root_theuth_desk_over_limit_not_paused_but_gets_attention_item() {
             alert::class_of(theuth_items[0]),
             Some(alert::AlertClass::NeedsYou)
         );
+        assert_lift_action(theuth_items[0], "theuth", "max_spawns_per_hour");
 
-        // Lifting clears the breach and resets the window even for theuth.
+        // Lifting via the action's RPC method clears the breach cleanly for theuth.
         let rpc = rpc_core::Server::new(rt.clone());
-        rpc.agent_limit_lift("theuth".into(), None).await.unwrap();
+        rpc.agent_limit_lift("theuth".into(), Some(LimitKind::MaxSpawnsPerHour))
+            .await
+            .unwrap();
         assert!(actor.ask(ListLimitBreaches).await.unwrap().is_empty());
 
         actor.kill();
+        let _ = std::fs::remove_dir_all(&data);
+    });
+}
+
+/// An owner-chat breach is never refused/paused, gets an Attention item with a Lift action
+/// targeting `session:<root>`, and lifting clears it cleanly.
+#[test]
+fn owner_chat_breach_gets_attention_item_with_lift_action() {
+    with_engine_lock(async {
+        let _guard = RegistryGuard::new(&[ROSTER_ACTOR]);
+        let data = tmp("limits-owner-chat");
+        let rt = Runtime::new(figment::Figment::new(), data.clone());
+        let r = roster_on(rt.clone(), &data).await;
+        let shared = r.shared.clone();
+        let limits = r.limits.clone();
+        let actor = Roster::spawn(r);
+        actor.register(ROSTER_ACTOR).unwrap();
+
+        let gate = crate::limits::RosterLimitGate::new(shared.clone(), limits.clone());
+        let owner_root = runtime::SessionId::new();
+        let owner_child = runtime::SessionId::new();
+
+        // Exceed DEFAULT_MAX_SPAWNS_PER_HOUR (30) across the owner chat tree: never refused.
+        for i in 1..=(DEFAULT_MAX_SPAWNS_PER_HOUR + 2) {
+            let d = agent::AgentLimitGate::check_spawn(
+                &gate,
+                owner_child,
+                &[owner_child, owner_root],
+                &[],
+            )
+            .await;
+            assert_eq!(
+                d,
+                agent::LimitDecision::Allow,
+                "owner chat spawn #{i} must never be refused"
+            );
+        }
+
+        let breaches = actor.ask(ListLimitBreaches).await.unwrap();
+        assert_eq!(breaches.len(), 1, "expected 1 breach for owner chat");
+        assert_eq!(breaches[0].agent, None);
+        assert_eq!(breaches[0].session, Some(owner_root));
+        assert!(!breaches[0].paused);
+
+        let expected_id = format!("limit:session:{owner_root}:max_spawns_per_hour");
+        let expected_target = format!("session:{owner_root}");
+        let items = attention::derive(
+            &attention::Inputs {
+                limit_breaches: breaches,
+                ..Default::default()
+            },
+            &HashMap::new(),
+            now_ms(),
+        );
+        let owner_items: Vec<_> = items.iter().filter(|i| i.id == expected_id).collect();
+        assert_eq!(owner_items.len(), 1, "expected owner-chat Attention item");
+        assert_eq!(owner_items[0].agent, None);
+        assert_eq!(
+            owner_items[0].session.as_deref(),
+            Some(owner_root.to_string().as_str())
+        );
+        assert_eq!(
+            alert::class_of(owner_items[0]),
+            Some(alert::AlertClass::NeedsYou)
+        );
+        assert_lift_action(owner_items[0], &expected_target, "max_spawns_per_hour");
+
+        // Invoking `agent_limit_lift` with the Lift action's target clears the breach.
+        let rpc = rpc_core::Server::new(rt.clone());
+        rpc.agent_limit_lift(expected_target, Some(LimitKind::MaxSpawnsPerHour))
+            .await
+            .unwrap();
+        assert!(actor.ask(ListLimitBreaches).await.unwrap().is_empty());
+
+        actor.kill();
+        let _ = std::fs::remove_dir_all(&data);
+    });
+}
+
+/// The root `theuth` desk (and its stream) is refused any `limits` edit via `agent_put`,
+/// while omitting or keeping identical `limits` works and the owner's chat can edit `limits`.
+#[test]
+fn theuth_desk_is_refused_limits_edit_via_agent_put() {
+    with_engine_lock(async {
+        let _guard = RegistryGuard::new(&[ROSTER_ACTOR]);
+        let data = tmp("limits-desk-edit-refused");
+        let dir = data.join(file::DIR);
+        std::fs::write(
+            dir.join("ops.md"),
+            "---\ntitle: Ops\nlimits:\n  max_live_children: 4\n  max_model_calls_per_hour: 500\n---\nYou run ops.\n",
+        )
+        .unwrap();
+
+        let rt = Runtime::new(figment::Figment::new(), data.clone());
+        let r = roster_on(rt.clone(), &data).await;
+        let shared = r.shared.clone();
+        let actor = Roster::spawn(r);
+        actor.register(ROSTER_ACTOR).unwrap();
+
+        let owner_chat = runtime::SessionId::new();
+        let theuth_desk = runtime::SessionId::new();
+        shared.set_desk(AgentName::DEFAULT, theuth_desk);
+        let theuth_stream = runtime::SessionId::new();
+        shared.register_stream(theuth_stream, theuth_desk, "s1", AgentName::DEFAULT);
+
+        let tool = AgentPutTool(shared.clone());
+        let before = actor.ask(GetAgent("ops".into())).await.unwrap();
+
+        // Both changing limits and clearing limits (`{}`) from theuth desk or its stream are refused.
+        for (label, session) in [
+            ("theuth desk", theuth_desk),
+            ("theuth stream", theuth_stream),
+        ] {
+            for bad_limits in [
+                serde_json::json!({ "max_model_calls_per_hour": 9999 }),
+                serde_json::json!({}),
+            ] {
+                let args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+                    "name": "ops",
+                    "title": "Ops",
+                    "charter": "You run ops.",
+                    "limits": bad_limits
+                }))
+                .unwrap();
+                let out = tool.call(args, tool_cx(&data, session)).await.unwrap();
+                assert!(
+                    out.is_error,
+                    "{label} limits change ({bad_limits}) must be refused: {}",
+                    out.content
+                );
+                assert!(
+                    out.content.contains("limits belong to the owner"),
+                    "{label}: unexpected refusal: {}",
+                    out.content
+                );
+            }
+        }
+        assert_eq!(actor.ask(GetAgent("ops".into())).await.unwrap(), before);
+
+        // Omitting `limits` from theuth desk keeps stored limits intact and succeeds.
+        let keep_args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops Updated",
+            "charter": "You run ops."
+        }))
+        .unwrap();
+        let keep_out = tool
+            .call(keep_args, tool_cx(&data, theuth_desk))
+            .await
+            .unwrap();
+        assert!(!keep_out.is_error, "{}", keep_out.content);
+        let after_keep = actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(after_keep.title, "Ops Updated");
+        assert_eq!(after_keep.limits, before.limits);
+
+        // Owner chat can update `limits` cleanly.
+        let owner_args: AgentPutArgs = serde_json::from_value(serde_json::json!({
+            "name": "ops",
+            "title": "Ops Updated",
+            "charter": "You run ops.",
+            "limits": { "max_model_calls_per_hour": 2500, "max_live_children_agent": 16 }
+        }))
+        .unwrap();
+        let owner_out = tool
+            .call(owner_args, tool_cx(&data, owner_chat))
+            .await
+            .unwrap();
+        assert!(!owner_out.is_error, "{}", owner_out.content);
+        let after_owner = actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(
+            after_owner.limits,
+            Some(AgentLimits {
+                max_live_children: None,
+                max_live_children_agent: Some(16),
+                max_spawns_per_hour: None,
+                max_model_calls_per_hour: Some(2500),
+            })
+        );
+
+        actor.kill();
+        let _ = std::fs::remove_dir_all(&data);
+    });
+}
+
+/// A child (subagent) session of a desk (even without `shared.inherit`) is refused `agent_put`,
+/// so it cannot pass as the owner to raise limits or un-pause an agent.
+#[test]
+fn subagent_of_desk_is_refused_agent_put() {
+    with_engine_lock(async {
+        let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR, ROSTER_ACTOR]);
+        let data = tmp("limits-subagent-refused");
+        let dir = data.join(file::DIR);
+        std::fs::write(
+            dir.join("ops.md"),
+            "---\ntitle: Ops\npaused: true\nlimits:\n  max_model_calls_per_hour: 100\n---\nYou run ops.\n",
+        )
+        .unwrap();
+
+        let rt = Runtime::new(figment::Figment::new(), data.clone());
+        let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+            .await
+            .unwrap();
+        let r = roster_on(rt.clone(), &data).await;
+        let shared = r.shared.clone();
+        let actor = Roster::spawn(r);
+        actor.register(ROSTER_ACTOR).unwrap();
+
+        // Create desks for `ops` and `theuth`, then spawn REAL child subagent sessions under them.
+        // Deliberately do NOT call `shared.inherit(desk, child)` to test lineage resolution + child refusal.
+        let ops_desk = agents
+            .ask(agent::CreateSession {
+                options: agent::CreateSessionOptions::default(),
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+        shared.set_desk("ops", ops_desk);
+
+        let theuth_desk = agents
+            .ask(agent::CreateSession {
+                options: agent::CreateSessionOptions::default(),
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+        shared.set_desk(AgentName::DEFAULT, theuth_desk);
+
+        let (_, ops_child, _) = agents
+            .ask(agent::supervisor::SpawnChild {
+                parent: ops_desk,
+                name: Some("worker".into()),
+                task: "help".into(),
+                agent: None,
+                cwd: None,
+                model: None,
+                effort: None,
+                cap: None,
+                skills: Vec::new(),
+                call_id: "c1".into(),
+            })
+            .await
+            .unwrap();
+        let (_, theuth_child, _) = agents
+            .ask(agent::supervisor::SpawnChild {
+                parent: theuth_desk,
+                name: Some("helper".into()),
+                task: "help".into(),
+                agent: None,
+                cwd: None,
+                model: None,
+                effort: None,
+                cap: None,
+                skills: Vec::new(),
+                call_id: "c2".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(shared.agent_of(ops_child), None);
+        assert_eq!(shared.agent_of(theuth_child), None);
+
+        let tool = AgentPutTool(shared.clone());
+        let before = actor.ask(GetAgent("ops".into())).await.unwrap();
+
+        for (label, child) in [
+            ("ops subagent", ops_child),
+            ("theuth subagent", theuth_child),
+        ] {
+            let out = tool
+                .call(
+                    AgentPutArgs {
+                        agent: AgentProposeArgs {
+                            name: AgentName::new("ops").unwrap(),
+                            title: "Ops".into(),
+                            reports_to: None,
+                            charter: "You run ops.".into(),
+                            model: None,
+                            effort: None,
+                            budget: None,
+                            tools: None,
+                            mcp: None,
+                            capabilities: None,
+                            memory_model: None,
+                            memory_effort: None,
+                            isolated_memory: None,
+                            suggestions: None,
+                            limits: Some(AgentLimits {
+                                max_live_children: None,
+                                max_live_children_agent: None,
+                                max_spawns_per_hour: None,
+                                max_model_calls_per_hour: Some(99999),
+                            }),
+                        },
+                        paused: Some(false),
+                    },
+                    tool_cx(&data, child),
+                )
+                .await
+                .unwrap();
+            assert!(
+                out.is_error,
+                "{label} must be refused agent_put: {}",
+                out.content
+            );
+            assert!(
+                out.content.contains("subagent"),
+                "{label}: unexpected refusal: {}",
+                out.content
+            );
+        }
+
+        // `ops` stays paused with its original limits untouched.
+        assert_eq!(actor.ask(GetAgent("ops".into())).await.unwrap(), before);
+
+        actor.kill();
+        agents.kill();
         let _ = std::fs::remove_dir_all(&data);
     });
 }

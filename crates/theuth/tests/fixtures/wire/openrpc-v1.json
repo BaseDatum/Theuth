@@ -31983,6 +31983,36 @@
         ],
         "type": "object"
       },
+      "event.roster_2eattention.output.AttentionAction": {
+        "description": "Explicit one-press action offered by an [`AttentionItem`] (e.g. `lift_limit` → `agent_limit_lift`).",
+        "properties": {
+          "id": {
+            "description": "Stable action identifier (e.g. `\"lift_limit\"`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable button label (e.g. `\"Lift\"`).",
+            "type": "string"
+          },
+          "method": {
+            "description": "RPC method invoked when the owner presses this action (e.g. `\"agent_limit_lift\"`).",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Named RPC arguments passed to `method`.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "method"
+        ],
+        "type": "object"
+      },
       "event.roster_2eattention.output.AttentionChanged": {
         "description": "130 E1 / 207 §5.5: bus event the [`Attention`] actor publishes after a\nderive whose result differs from the last published one (ids, order,\ncontent, alerts); `count` is the new badge.",
         "properties": {
@@ -32069,6 +32099,13 @@
       "event.roster_2eattention.output.AttentionItem": {
         "description": "One inbox item. `id` is stable across derivations (dismiss / snooze key).",
         "properties": {
+          "actions": {
+            "description": "Explicit one-press actions offered by this item (e.g. `lift_limit` calling `agent_limit_lift`).",
+            "items": {
+              "$ref": "#/components/schemas/event.roster_2eattention.output.AttentionAction"
+            },
+            "type": "array"
+          },
           "agent": {
             "description": "The agent: hire / budget items, the task owner, else the desk the session belongs to (104 A3).",
             "type": [
@@ -32839,6 +32876,36 @@
         ],
         "type": "object"
       },
+      "event.roster_2eattention.receiver.AttentionAction": {
+        "description": "Explicit one-press action offered by an [`AttentionItem`] (e.g. `lift_limit` → `agent_limit_lift`).",
+        "properties": {
+          "id": {
+            "description": "Stable action identifier (e.g. `\"lift_limit\"`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable button label (e.g. `\"Lift\"`).",
+            "type": "string"
+          },
+          "method": {
+            "description": "RPC method invoked when the owner presses this action (e.g. `\"agent_limit_lift\"`).",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Named RPC arguments passed to `method`.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "method"
+        ],
+        "type": "object"
+      },
       "event.roster_2eattention.receiver.AttentionChanged": {
         "description": "130 E1 / 207 §5.5: bus event the [`Attention`] actor publishes after a\nderive whose result differs from the last published one (ids, order,\ncontent, alerts); `count` is the new badge.",
         "properties": {
@@ -32920,6 +32987,13 @@
       "event.roster_2eattention.receiver.AttentionItem": {
         "description": "One inbox item. `id` is stable across derivations (dismiss / snooze key).",
         "properties": {
+          "actions": {
+            "description": "Explicit one-press actions offered by this item (e.g. `lift_limit` calling `agent_limit_lift`).",
+            "items": {
+              "$ref": "#/components/schemas/event.roster_2eattention.receiver.AttentionAction"
+            },
+            "type": "array"
+          },
           "agent": {
             "description": "The agent: hire / budget items, the task owner, else the desk the session belongs to (104 A3).",
             "type": [
@@ -140558,7 +140632,7 @@
         "type": "object"
       },
       "method.roster.input.AgentLimits": {
-        "description": "Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).\nMissing fields fall back to engine defaults (`6` live children, `12` spawns/hour,\n`max_model_calls_per_hour` derived from `budget`, or `120` when unbudgeted).",
+        "description": "Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).\nMissing fields fall back to engine defaults (`6` live children per session, `12` live children\nacross all sessions of the agent, `30` spawns/hour, `1500` model calls/hour).",
         "properties": {
           "max_live_children": {
             "description": "Maximum live (unfinished) subagent sessions per session of this agent (default `6`).",
@@ -140569,8 +140643,17 @@
               "null"
             ]
           },
+          "max_live_children_agent": {
+            "description": "Maximum live (unfinished) subagent sessions across all sessions of this agent (default `12`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "max_model_calls_per_hour": {
-            "description": "Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window.",
+            "description": "Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window (default `1500`).",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -140579,7 +140662,7 @@
             ]
           },
           "max_spawns_per_hour": {
-            "description": "Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window (default `12`).",
+            "description": "Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window (default `30`).",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -141987,7 +142070,7 @@
         "type": "object"
       },
       "method.roster.output.AgentLimits": {
-        "description": "Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).\nMissing fields fall back to engine defaults (`6` live children, `12` spawns/hour,\n`max_model_calls_per_hour` derived from `budget`, or `120` when unbudgeted).",
+        "description": "Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).\nMissing fields fall back to engine defaults (`6` live children per session, `12` live children\nacross all sessions of the agent, `30` spawns/hour, `1500` model calls/hour).",
         "properties": {
           "max_live_children": {
             "description": "Maximum live (unfinished) subagent sessions per session of this agent (default `6`).",
@@ -141998,8 +142081,17 @@
               "null"
             ]
           },
+          "max_live_children_agent": {
+            "description": "Maximum live (unfinished) subagent sessions across all sessions of this agent (default `12`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "max_model_calls_per_hour": {
-            "description": "Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window.",
+            "description": "Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window (default `1500`).",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -142008,7 +142100,7 @@
             ]
           },
           "max_spawns_per_hour": {
-            "description": "Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window (default `12`).",
+            "description": "Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window (default `30`).",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -142289,9 +142381,46 @@
         ],
         "type": "object"
       },
+      "method.roster.output.AttentionAction": {
+        "description": "Explicit one-press action offered by an [`AttentionItem`] (e.g. `lift_limit` → `agent_limit_lift`).",
+        "properties": {
+          "id": {
+            "description": "Stable action identifier (e.g. `\"lift_limit\"`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable button label (e.g. `\"Lift\"`).",
+            "type": "string"
+          },
+          "method": {
+            "description": "RPC method invoked when the owner presses this action (e.g. `\"agent_limit_lift\"`).",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Named RPC arguments passed to `method`.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "method"
+        ],
+        "type": "object"
+      },
       "method.roster.output.AttentionItem": {
         "description": "One inbox item. `id` is stable across derivations (dismiss / snooze key).",
         "properties": {
+          "actions": {
+            "description": "Explicit one-press actions offered by this item (e.g. `lift_limit` calling `agent_limit_lift`).",
+            "items": {
+              "$ref": "#/components/schemas/method.roster.output.AttentionAction"
+            },
+            "type": "array"
+          },
           "agent": {
             "description": "The agent: hire / budget items, the task owner, else the desk the session belongs to (104 A3).",
             "type": [
@@ -143037,10 +143166,17 @@
         "type": "string"
       },
       "method.roster.output.EffectiveAgentLimits": {
-        "description": "Resolved per-agent limits after applying file overrides and budget-derived defaults.",
+        "description": "Resolved per-agent limits after applying file overrides and engine defaults.",
         "properties": {
           "max_live_children": {
             "description": "Maximum live (unfinished) subagent sessions per session of this agent.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_live_children_agent": {
+            "default": 12,
+            "description": "Maximum live (unfinished) subagent sessions across all sessions of this agent.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -143060,6 +143196,7 @@
         },
         "required": [
           "max_live_children",
+          "max_live_children_agent",
           "max_spawns_per_hour",
           "max_model_calls_per_hour"
         ],
@@ -144599,7 +144736,7 @@
         "type": "object"
       },
       "method.roster.receiver.AgentLimits": {
-        "description": "Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).\nMissing fields fall back to engine defaults (`6` live children, `12` spawns/hour,\n`max_model_calls_per_hour` derived from `budget`, or `120` when unbudgeted).",
+        "description": "Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).\nMissing fields fall back to engine defaults (`6` live children per session, `12` live children\nacross all sessions of the agent, `30` spawns/hour, `1500` model calls/hour).",
         "properties": {
           "max_live_children": {
             "description": "Maximum live (unfinished) subagent sessions per session of this agent (default `6`).",
@@ -144610,8 +144747,17 @@
               "null"
             ]
           },
+          "max_live_children_agent": {
+            "description": "Maximum live (unfinished) subagent sessions across all sessions of this agent (default `12`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "max_model_calls_per_hour": {
-            "description": "Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window.",
+            "description": "Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window (default `1500`).",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -144620,7 +144766,7 @@
             ]
           },
           "max_spawns_per_hour": {
-            "description": "Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window (default `12`).",
+            "description": "Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window (default `30`).",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -144894,9 +145040,46 @@
         ],
         "type": "object"
       },
+      "method.roster.receiver.AttentionAction": {
+        "description": "Explicit one-press action offered by an [`AttentionItem`] (e.g. `lift_limit` → `agent_limit_lift`).",
+        "properties": {
+          "id": {
+            "description": "Stable action identifier (e.g. `\"lift_limit\"`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable button label (e.g. `\"Lift\"`).",
+            "type": "string"
+          },
+          "method": {
+            "description": "RPC method invoked when the owner presses this action (e.g. `\"agent_limit_lift\"`).",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Named RPC arguments passed to `method`.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "method"
+        ],
+        "type": "object"
+      },
       "method.roster.receiver.AttentionItem": {
         "description": "One inbox item. `id` is stable across derivations (dismiss / snooze key).",
         "properties": {
+          "actions": {
+            "description": "Explicit one-press actions offered by this item (e.g. `lift_limit` calling `agent_limit_lift`).",
+            "items": {
+              "$ref": "#/components/schemas/method.roster.receiver.AttentionAction"
+            },
+            "type": "array"
+          },
           "agent": {
             "description": "The agent: hire / budget items, the task owner, else the desk the session belongs to (104 A3).",
             "type": [
@@ -145608,10 +145791,17 @@
         "type": "string"
       },
       "method.roster.receiver.EffectiveAgentLimits": {
-        "description": "Resolved per-agent limits after applying file overrides and budget-derived defaults.",
+        "description": "Resolved per-agent limits after applying file overrides and engine defaults.",
         "properties": {
           "max_live_children": {
             "description": "Maximum live (unfinished) subagent sessions per session of this agent.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_live_children_agent": {
+            "default": 12,
+            "description": "Maximum live (unfinished) subagent sessions across all sessions of this agent.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"

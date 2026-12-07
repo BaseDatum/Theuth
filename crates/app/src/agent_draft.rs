@@ -61,7 +61,7 @@ pub struct AgentDraft {
     /// Keeps its own local knowledge; never sees or contributes to main memory.
     #[serde(default)]
     pub isolated_memory: bool,
-    /// Optional per-agent concurrency and hourly rate limits (`max_live_children`, `max_spawns_per_hour`, `max_model_calls_per_hour`).
+    /// Optional per-agent concurrency and hourly rate limits (`max_live_children`, `max_live_children_agent`, `max_spawns_per_hour`, `max_model_calls_per_hour`).
     #[serde(default)]
     pub limits: Option<roster::AgentLimits>,
     /// The charter (markdown): purpose, what it owns, what it never does, how it reports.
@@ -378,6 +378,9 @@ pub fn source(
             let mut bits = Vec::new();
             if let Some(n) = l.max_live_children {
                 bits.push(format!("live_children={n}"));
+            }
+            if let Some(n) = l.max_live_children_agent {
+                bits.push(format!("live_children_agent={n}"));
             }
             if let Some(n) = l.max_spawns_per_hour {
                 bits.push(format!("spawns/h={n}"));
