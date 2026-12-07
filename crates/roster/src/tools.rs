@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tools::{RegisterTool, Risk, Tool, ToolCx, ToolOutput, ToolRegistry};
 
 use crate::desk::Shared;
-use crate::types::{AgentFile, AgentName, AgentStatus, Budget};
+use crate::types::{AgentFile, AgentLimits, AgentName, AgentStatus, Budget};
 use crate::{CheckPauseAgent, GetAgent, ListAgents, PauseAgentAs, ProposeAgent, PutAgent};
 
 /// The roster's system-prompt paragraph (`RegisterPrompt { plugin: "roster" }`,
@@ -78,6 +78,9 @@ pub struct AgentProposeArgs {
     /// Whether person-typed turns in this agent's desk publish "What's next?" reply suggestions. On edit: omit to keep stored, pass `false` or `true` to set.
     #[serde(default)]
     pub suggestions: Option<bool>,
+    /// Optional per-agent concurrency and hourly rate limits (`max_live_children`, `max_spawns_per_hour`, `max_model_calls_per_hour`). On edit: omit to keep stored, pass `{}` to clear to defaults.
+    #[serde(default)]
+    pub limits: Option<AgentLimits>,
 }
 
 /// Normalize a clearable optional string arg:
@@ -154,6 +157,13 @@ fn file_of(
         stored.as_ref().map(|o| o.reports_to.as_str()),
     )?;
     let suggestions = a.suggestions.unwrap_or_else(|| a.name.is_default());
+    let limits = match a.limits {
+        Some(l) => {
+            l.validate()?;
+            (!l.is_empty()).then_some(l)
+        }
+        None => None,
+    };
     Ok(AgentFile {
         name: a.name,
         title: a.title.trim().to_owned(),
@@ -180,6 +190,7 @@ fn file_of(
         memory_effort: merge_clearable_str(a.memory_effort, None),
         streams: 1,
         suggestions,
+        limits,
         body: a.charter,
     })
 }
@@ -221,6 +232,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         memory_effort: prev_memory_effort,
         streams,
         suggestions: prev_suggestions,
+        limits: prev_limits,
         body: _,
     } = prev.clone();
     let AgentProposeArgs {
@@ -238,6 +250,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         memory_effort,
         isolated_memory,
         suggestions,
+        limits,
     } = a;
     let budget: Budget = match budget.as_deref().map(str::parse) {
         Some(Ok(b)) => b,
@@ -245,6 +258,13 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         None => prev_budget,
     };
     let mcp = merge_clearable_mcp(mcp, prev_mcp)?;
+    let limits = match limits {
+        Some(l) => {
+            l.validate()?;
+            (!l.is_empty()).then_some(l)
+        }
+        None => prev_limits,
+    };
     let raw_reports_to = reports_to
         .map(|r| r.trim().to_owned())
         .filter(|r| !r.is_empty())
@@ -280,6 +300,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         memory_effort: merge_clearable_str(memory_effort, prev_memory_effort),
         streams,
         suggestions: suggestions.unwrap_or(prev_suggestions),
+        limits,
         body: charter,
     })
 }
@@ -618,6 +639,7 @@ mod tests {
             memory_effort: Some("low".into()),
             isolated_memory: Some(true),
             suggestions: None,
+            limits: None,
         }
     }
 

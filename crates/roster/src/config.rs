@@ -76,6 +76,8 @@ pub struct TheuthOverrides {
     pub profile: Option<String>,
     /// Whether person-typed turns in `theuth`'s desk publish "What's next?" reply suggestions.
     pub suggestions: Option<bool>,
+    /// Optional per-agent concurrency and hourly rate limits for `theuth`.
+    pub limits: Option<crate::types::AgentLimits>,
 }
 
 impl Default for RosterConfig {

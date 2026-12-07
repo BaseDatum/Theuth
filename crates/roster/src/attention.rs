@@ -647,6 +647,8 @@ pub struct Inputs {
     pub packets: Vec<tasks::packet::Packet>,
     /// The roster.
     pub agents: Vec<AgentSummary>,
+    /// Active per-agent rate-limit breach episodes (at most one per `(subject, limit)`).
+    pub limit_breaches: Vec<crate::limits::LimitBreach>,
     /// Pending permission prompts with when they arrived.
     pub approvals: Vec<(ApprovalRequested, u64)>,
     /// Mesh peers.
@@ -1282,6 +1284,51 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
         }
     }
 
+    // Per-agent engine-enforced rate-limit breach episodes: exactly one item per breach until lifted.
+    for b in &inputs.limit_breaches {
+        let who = b.subject_label();
+        let limit_name = b.kind.as_str();
+        let unit = match b.kind {
+            crate::limits::LimitKind::MaxSpawnsPerHour => "spawns",
+            crate::limits::LimitKind::MaxModelCallsPerHour => "model calls",
+        };
+        let status = if b.paused {
+            "paused"
+        } else {
+            "not paused (exempt)"
+        };
+        let children = if b.recent_children.is_empty() {
+            String::new()
+        } else {
+            let ids: Vec<String> = b.recent_children.iter().map(ToString::to_string).collect();
+            format!(" · recent children: {}", ids.join(", "))
+        };
+        let lift_hint = if b.paused {
+            "lift (`agent_limit_lift` or un-pause) to resume and reset window"
+        } else {
+            "lift (`agent_limit_lift`) to reset window"
+        };
+        let title = format!(
+            "{who} hit {limit_name} ({}/{} in {}m)",
+            b.count, b.limit, b.window_mins
+        );
+        let detail = format!(
+            "{status}: {}/{} {unit} in last {}m{children}; {lift_hint}",
+            b.count, b.limit, b.window_mins
+        );
+        out.push(AttentionItem {
+            agent: b.agent.clone(),
+            session: b.session.map(|s| s.to_string()),
+            ..item(
+                b.attention_id(),
+                AttentionKind::Budget,
+                title,
+                Some(detail),
+                b.at_ms,
+            )
+        });
+    }
+
     // 182 D9: one item per unreachable engine, id `node:<id>` — kind `home`
     // when tasks wait on it (the lease holder's view, past
     // `home_offline_ask_secs`): move them here, or keep waiting; nothing moves
@@ -1814,6 +1861,12 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
             None => vec![],
         }
     };
+    let limit_breaches_fut = async {
+        match &roster_actor {
+            Some(r) => r.ask(crate::ListLimitBreaches).await.unwrap_or_default(),
+            None => vec![],
+        }
+    };
     let mesh_fut = async {
         match &mesh_actor {
             Some(m) => match m.ask(mesh::Peers).await {
@@ -1925,6 +1978,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
     let (
         tasks,
         agents,
+        limit_breaches,
         (peers, engines),
         handoffs,
         secrets,
@@ -1941,6 +1995,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
     ) = tokio::join!(
         tasks_fut,
         agents_fut,
+        limit_breaches_fut,
         mesh_fut,
         handoffs_fut,
         secrets_fut,
@@ -2258,6 +2313,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         tasks,
         packets,
         agents,
+        limit_breaches,
         approvals: snap.pending.values().cloned().collect(),
         peers,
         handoffs,
@@ -3703,10 +3759,12 @@ mod tests {
                 memory_effort: None,
                 streams: 1,
                 suggestions: false,
+                limits: None,
                 body: "x".into(),
             },
             status,
             desk: None,
+            effective_limits: None,
             open_tasks: 0,
             spent_month: spent,
             error: None,

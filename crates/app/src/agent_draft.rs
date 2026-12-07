@@ -61,6 +61,9 @@ pub struct AgentDraft {
     /// Keeps its own local knowledge; never sees or contributes to main memory.
     #[serde(default)]
     pub isolated_memory: bool,
+    /// Optional per-agent concurrency and hourly rate limits (`max_live_children`, `max_spawns_per_hour`, `max_model_calls_per_hour`).
+    #[serde(default)]
+    pub limits: Option<roster::AgentLimits>,
     /// The charter (markdown): purpose, what it owns, what it never does, how it reports.
     pub charter: String,
 }
@@ -287,6 +290,9 @@ fn validate(d: &AgentDraft, existing: &BTreeSet<String>, desk: Option<&str>) -> 
     if let Some(b) = d.budget.as_deref() {
         b.parse::<roster::Budget>()?;
     }
+    if let Some(l) = &d.limits {
+        l.validate()?;
+    }
     if desk.is_some_and(|d| d != AgentName::DEFAULT) && existing.contains(d.name.as_str()) {
         return Err(
             "exists; a desk cannot replace an agent (agent_propose refuses taken names)".into(),
@@ -367,6 +373,19 @@ pub fn source(
         }
         if let Some(e) = &d.memory_effort {
             meta.push(format!("context summary effort `{e}`"));
+        }
+        if let Some(l) = d.limits.as_ref().filter(|l| !l.is_empty()) {
+            let mut bits = Vec::new();
+            if let Some(n) = l.max_live_children {
+                bits.push(format!("live_children={n}"));
+            }
+            if let Some(n) = l.max_spawns_per_hour {
+                bits.push(format!("spawns/h={n}"));
+            }
+            if let Some(n) = l.max_model_calls_per_hour {
+                bits.push(format!("calls/h={n}"));
+            }
+            meta.push(format!("limits `{}`", bits.join(", ")));
         }
         let mut parts = vec![
             format!("{c}_head"),
@@ -457,6 +476,7 @@ mod tests {
             memory_model: None,
             memory_effort: None,
             isolated_memory: false,
+            limits: None,
             charter: "You own \"prod\".\nNever deploy on Friday.".into(),
         }
     }

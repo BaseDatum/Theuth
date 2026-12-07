@@ -140361,6 +140361,18 @@
             "description": "Local, separate knowledge bundle (196); independent of context memory mode.",
             "type": "boolean"
           },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.input.AgentLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional per-agent concurrency and hourly rate limits (`limits:` in `agents/<name>.md`)."
+          },
           "mcp": {
             "description": "MCP servers (or `server.tool`) it may see (67 §6.3): `None` = every\nserver, `Some([])` = none, `Some(list)` = only those.",
             "items": {
@@ -140543,6 +140555,39 @@
           "paused",
           "body"
         ],
+        "type": "object"
+      },
+      "method.roster.input.AgentLimits": {
+        "description": "Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).\nMissing fields fall back to engine defaults (`6` live children, `12` spawns/hour,\n`max_model_calls_per_hour` derived from `budget`, or `120` when unbudgeted).",
+        "properties": {
+          "max_live_children": {
+            "description": "Maximum live (unfinished) subagent sessions per session of this agent (default `6`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_model_calls_per_hour": {
+            "description": "Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_spawns_per_hour": {
+            "description": "Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window (default `12`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "method.roster.input.AgentName": {
@@ -141016,6 +141061,21 @@
           {
             "const": "terminal",
             "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.roster.input.LimitKind": {
+        "description": "Which rolling-window rate limit was breached.",
+        "oneOf": [
+          {
+            "const": "max_spawns_per_hour",
+            "description": "Rolling 60-minute `spawn_subagent` cap across an agent's sessions.",
+            "type": "string"
+          },
+          {
+            "const": "max_model_calls_per_hour",
+            "description": "Rolling 60-minute model call cap across an agent's desk/streams and descendants.",
             "type": "string"
           }
         ]
@@ -141709,6 +141769,18 @@
             "description": "Local, separate knowledge bundle (196); independent of context memory mode.",
             "type": "boolean"
           },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.output.AgentLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional per-agent concurrency and hourly rate limits (`limits:` in `agents/<name>.md`)."
+          },
           "mcp": {
             "description": "MCP servers (or `server.tool`) it may see (67 §6.3): `None` = every\nserver, `Some([])` = none, `Some(list)` = only those.",
             "items": {
@@ -141909,8 +141981,42 @@
           "memory_effort",
           "streams",
           "suggestions",
+          "limits",
           "body"
         ],
+        "type": "object"
+      },
+      "method.roster.output.AgentLimits": {
+        "description": "Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).\nMissing fields fall back to engine defaults (`6` live children, `12` spawns/hour,\n`max_model_calls_per_hour` derived from `budget`, or `120` when unbudgeted).",
+        "properties": {
+          "max_live_children": {
+            "description": "Maximum live (unfinished) subagent sessions per session of this agent (default `6`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_model_calls_per_hour": {
+            "description": "Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_spawns_per_hour": {
+            "description": "Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window (default `12`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "method.roster.output.AgentName": {
@@ -141966,6 +142072,17 @@
               "string",
               "null"
             ]
+          },
+          "effective_limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.output.EffectiveAgentLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Resolved effective per-agent limits (overrides over defaults and budget derivation)."
           },
           "error": {
             "default": null,
@@ -142918,6 +143035,35 @@
       "method.roster.output.DocId": {
         "description": "A document id: 26 lowercase base32 characters (§4.1). Bound documents (knowledge, artifact,\nmeeting note) render uuid v5 of the binding key under [`DocId::NAMESPACE`], so every engine of a\nmesh mints the same id for the same thing (69 §5); notes, which have no natural key, render uuid v7.",
         "type": "string"
+      },
+      "method.roster.output.EffectiveAgentLimits": {
+        "description": "Resolved per-agent limits after applying file overrides and budget-derived defaults.",
+        "properties": {
+          "max_live_children": {
+            "description": "Maximum live (unfinished) subagent sessions per session of this agent.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_model_calls_per_hour": {
+            "description": "Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_spawns_per_hour": {
+            "description": "Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_live_children",
+          "max_spawns_per_hour",
+          "max_model_calls_per_hour"
+        ],
+        "type": "object"
       },
       "method.roster.output.EngineAgent": {
         "description": "182 D8: one agent on one engine — a row of `engine_agents_list` (the\nreplicated per-engine roster; theuth is on every engine).",
@@ -144256,6 +144402,18 @@
             "description": "Local, separate knowledge bundle (196); independent of context memory mode.",
             "type": "boolean"
           },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.receiver.AgentLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional per-agent concurrency and hourly rate limits (`limits:` in `agents/<name>.md`)."
+          },
           "mcp": {
             "description": "MCP servers (or `server.tool`) it may see (67 §6.3): `None` = every\nserver, `Some([])` = none, `Some(list)` = only those.",
             "items": {
@@ -144440,6 +144598,39 @@
         ],
         "type": "object"
       },
+      "method.roster.receiver.AgentLimits": {
+        "description": "Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).\nMissing fields fall back to engine defaults (`6` live children, `12` spawns/hour,\n`max_model_calls_per_hour` derived from `budget`, or `120` when unbudgeted).",
+        "properties": {
+          "max_live_children": {
+            "description": "Maximum live (unfinished) subagent sessions per session of this agent (default `6`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_model_calls_per_hour": {
+            "description": "Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_spawns_per_hour": {
+            "description": "Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window (default `12`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "method.roster.receiver.AgentName": {
         "description": "An agent name: `[a-z0-9-]{1,32}`. `theuth` is reserved for the built-in\ndefault agent and is never a roster entry (67 §6.1).",
         "type": "string"
@@ -144493,6 +144684,17 @@
               "string",
               "null"
             ]
+          },
+          "effective_limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.receiver.EffectiveAgentLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Resolved effective per-agent limits (overrides over defaults and budget derivation)."
           },
           "error": {
             "default": null,
@@ -145404,6 +145606,35 @@
       "method.roster.receiver.DocId": {
         "description": "A document id: 26 lowercase base32 characters (§4.1). Bound documents (knowledge, artifact,\nmeeting note) render uuid v5 of the binding key under [`DocId::NAMESPACE`], so every engine of a\nmesh mints the same id for the same thing (69 §5); notes, which have no natural key, render uuid v7.",
         "type": "string"
+      },
+      "method.roster.receiver.EffectiveAgentLimits": {
+        "description": "Resolved per-agent limits after applying file overrides and budget-derived defaults.",
+        "properties": {
+          "max_live_children": {
+            "description": "Maximum live (unfinished) subagent sessions per session of this agent.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_model_calls_per_hour": {
+            "description": "Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_spawns_per_hour": {
+            "description": "Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_live_children",
+          "max_spawns_per_hour",
+          "max_model_calls_per_hour"
+        ],
+        "type": "object"
       },
       "method.roster.receiver.EngineAgent": {
         "description": "182 D8: one agent on one engine — a row of `engine_agents_list` (the\nreplicated per-engine roster; theuth is on every engine).",
@@ -173804,6 +174035,47 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "agent_limit_lift",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.input.LimitKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "roster"
     },
     {
       "name": "agent_pause",

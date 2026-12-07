@@ -21,6 +21,7 @@
   "agent_approve",
   "agent_get",
   "agent_graph",
+  "agent_limit_lift",
   "agent_pause",
   "agent_put",
   "agent_remove",

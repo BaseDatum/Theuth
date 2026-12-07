@@ -210,6 +210,123 @@ fn default_streams() -> u8 {
     1
 }
 
+/// Default maximum live (unfinished) subagent sessions per session of a roster agent.
+pub const DEFAULT_MAX_LIVE_CHILDREN: u32 = 6;
+
+/// Default maximum `spawn_subagent` calls per roster agent in a rolling 60-minute window.
+pub const DEFAULT_MAX_SPAWNS_PER_HOUR: u32 = 12;
+
+/// Default maximum model calls per roster agent in a rolling 60-minute window when `budget: none`.
+pub const DEFAULT_MAX_MODEL_CALLS_PER_HOUR: u32 = 120;
+
+/// Minimum budget-derived hourly model call limit (floor so low-budget agents can still finish a task).
+pub const MIN_BUDGET_MODEL_CALLS_PER_HOUR: u32 = 20;
+
+/// Maximum budget-derived hourly model call limit (ceiling so high-budget agents still have a runaway guard).
+pub const MAX_BUDGET_MODEL_CALLS_PER_HOUR: u32 = 600;
+
+/// Derive the default rolling 60-minute model call cap from an agent's `budget`:
+/// - `Budget::None` → `120` calls/hour (`DEFAULT_MAX_MODEL_CALLS_PER_HOUR`).
+/// - `Budget::Monthly { amount, .. }` → `((amount * 3.0).round() as u32).clamp(20, 600)`
+///   (3 calls/hour per monthly budget unit, anchored at `40/month → 120/hour`,
+///   floored at `20` and capped at `600`).
+#[must_use]
+pub fn default_max_model_calls_per_hour(budget: &Budget) -> u32 {
+    match budget {
+        Budget::None => DEFAULT_MAX_MODEL_CALLS_PER_HOUR,
+        Budget::Monthly { amount, .. } => {
+            if !amount.is_finite() || *amount <= 0.0 {
+                return MIN_BUDGET_MODEL_CALLS_PER_HOUR;
+            }
+            ((amount * 3.0).round() as u32).clamp(
+                MIN_BUDGET_MODEL_CALLS_PER_HOUR,
+                MAX_BUDGET_MODEL_CALLS_PER_HOUR,
+            )
+        }
+    }
+}
+
+/// Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).
+/// Missing fields fall back to engine defaults (`6` live children, `12` spawns/hour,
+/// `max_model_calls_per_hour` derived from `budget`, or `120` when unbudgeted).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct AgentLimits {
+    /// Maximum live (unfinished) subagent sessions per session of this agent (default `6`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub max_live_children: Option<u32>,
+    /// Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window (default `12`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub max_spawns_per_hour: Option<u32>,
+    /// Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub max_model_calls_per_hour: Option<u32>,
+}
+
+impl AgentLimits {
+    /// `true` when no override is set.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.max_live_children.is_none()
+            && self.max_spawns_per_hour.is_none()
+            && self.max_model_calls_per_hour.is_none()
+    }
+
+    /// Validate that every configured limit is at least `1`.
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, val) in [
+            ("max_live_children", self.max_live_children),
+            ("max_spawns_per_hour", self.max_spawns_per_hour),
+            ("max_model_calls_per_hour", self.max_model_calls_per_hour),
+        ] {
+            if let Some(0) = val {
+                return Err(format!("limits.{name}: expected >= 1, got 0"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve effective limits using defaults and `budget`.
+    #[must_use]
+    pub fn effective(&self, budget: &Budget) -> EffectiveAgentLimits {
+        EffectiveAgentLimits {
+            max_live_children: self.max_live_children.unwrap_or(DEFAULT_MAX_LIVE_CHILDREN),
+            max_spawns_per_hour: self
+                .max_spawns_per_hour
+                .unwrap_or(DEFAULT_MAX_SPAWNS_PER_HOUR),
+            max_model_calls_per_hour: self
+                .max_model_calls_per_hour
+                .unwrap_or_else(|| default_max_model_calls_per_hour(budget)),
+        }
+    }
+}
+
+/// Resolved per-agent limits after applying file overrides and budget-derived defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct EffectiveAgentLimits {
+    /// Maximum live (unfinished) subagent sessions per session of this agent.
+    pub max_live_children: u32,
+    /// Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window.
+    pub max_spawns_per_hour: u32,
+    /// Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window.
+    pub max_model_calls_per_hour: u32,
+}
+
+impl Default for EffectiveAgentLimits {
+    fn default() -> Self {
+        Self {
+            max_live_children: DEFAULT_MAX_LIVE_CHILDREN,
+            max_spawns_per_hour: DEFAULT_MAX_SPAWNS_PER_HOUR,
+            max_model_calls_per_hour: DEFAULT_MAX_MODEL_CALLS_PER_HOUR,
+        }
+    }
+}
+
 /// `agents/<name>.md` parsed (67 §6.1): the front matter plus the charter body.
 #[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema, kameo::Reply)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -298,8 +415,23 @@ pub struct AgentFile {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
     pub suggestions: bool,
+    /// Optional per-agent concurrency and hourly rate limits (`limits:` in `agents/<name>.md`).
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub limits: Option<AgentLimits>,
     /// The charter (markdown body).
     pub body: String,
+}
+
+impl AgentFile {
+    /// Effective per-agent limits (file overrides over defaults and budget-derived model call cap).
+    #[must_use]
+    pub fn effective_limits(&self) -> EffectiveAgentLimits {
+        self.limits.as_ref().map_or_else(
+            || AgentLimits::default().effective(&self.budget),
+            |l| l.effective(&self.budget),
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -343,6 +475,8 @@ struct AgentFileDe {
     streams: u8,
     #[serde(default)]
     suggestions: Option<bool>,
+    #[serde(default)]
+    limits: Option<AgentLimits>,
     body: String,
 }
 
@@ -350,6 +484,7 @@ impl<'de> Deserialize<'de> for AgentFile {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = AgentFileDe::deserialize(deserializer)?;
         let suggestions = raw.suggestions.unwrap_or_else(|| raw.name.is_default());
+        let limits = raw.limits.filter(|l| !l.is_empty());
         Ok(Self {
             name: raw.name,
             title: raw.title,
@@ -376,6 +511,7 @@ impl<'de> Deserialize<'de> for AgentFile {
             memory_effort: raw.memory_effort,
             streams: raw.streams,
             suggestions,
+            limits,
             body: raw.body,
         })
     }
@@ -427,6 +563,10 @@ pub struct AgentSummary {
     pub status: AgentStatus,
     /// Desk session id when one is open.
     pub desk: Option<String>,
+    /// Resolved effective per-agent limits (overrides over defaults and budget derivation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub effective_limits: Option<EffectiveAgentLimits>,
     /// Tasks it owns in `todo` / `doing` / `blocked` / `review`.
     pub open_tasks: u32,
     /// Spent this calendar month, in the budget's currency (0 when `budget: none`).
