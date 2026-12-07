@@ -271,9 +271,9 @@ const chip = (id: string) => rowOf(id).querySelector<HTMLElement>('[data-slot="c
 const flag = (id: string) => rowOf(id).querySelector<HTMLElement>('[data-slot="cost-flag"]')
 
 describe.each(['board', 'list'] as const)('%s view: task cost', (view) => {
-  test('a task rolled up from three sessions shows the summed calls and tokens, with the children in the tooltip', async () => {
+  test('a task rolled up from three sessions shows the summed calls, tokens and children as visible chip text', async () => {
     await titles({ view }, COSTS)
-    expect(chip('c3')?.textContent).toBe('182k tok · 17 calls')
+    expect(chip('c3')?.textContent).toContain('182k tok · 17 calls · 2 children')
     expect(chip('c3')?.getAttribute('title')).toContain('17 calls · 182k tokens · 2 children')
     expect(flag('c3')).toBeNull()
   })
@@ -285,15 +285,16 @@ describe.each(['board', 'list'] as const)('%s view: task cost', (view) => {
     expect(flag('cf')?.getAttribute('title')).toBe(text)
     expect(flag('cf')?.getAttribute('aria-label')).toBe(text)
     expect(flag('cf')?.querySelector('svg')).not.toBeNull()
-    expect(chip('cf')?.textContent).toBe('540k tok · 31 calls')
+    expect(chip('cf')?.textContent).toBe('540k tok · 31 calls · 1 child')
     expect(flag('cc')?.getAttribute('title')).toContain("5.2x the median model calls of this owner's done tasks")
   })
 
   test('a 2x task shows its cost and no flag; a huge cost with no cost_flag is not flagged by the UI', async () => {
     await titles({ view }, COSTS)
-    expect(chip('c2')?.textContent).toBe('150k tok · 12 calls')
+    expect(chip('c2')?.textContent).toContain('150k tok · 12 calls')
+    expect(chip('c2')?.textContent).not.toContain('child')
     expect(flag('c2')).toBeNull()
-    expect(chip('ch')?.textContent).toBe('99M tok · 4000 calls')
+    expect(chip('ch')?.textContent).toBe('99M tok · 4000 calls · 40 children')
     expect(flag('ch')).toBeNull()
     expect(rowOf('ch').textContent).not.toMatch(/Costly/)
   })

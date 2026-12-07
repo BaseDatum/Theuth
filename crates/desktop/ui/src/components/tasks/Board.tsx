@@ -509,7 +509,7 @@ export function TaskCard({
             </span>
           )}
           <CostFlag task={t} />
-          <CostChip task={t} />
+          <CostChip task={t} className="max-w-full whitespace-normal" />
           <span className="ml-auto text-fg-tertiary tabular-nums">{age(t.updated_ms)}</span>
         </div>
         {(t.blockers.length > 0 || kids) && (

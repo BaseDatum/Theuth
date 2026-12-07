@@ -26,12 +26,14 @@ describe('costLine / costChipText', () => {
     const sum = THREE_SESSIONS.reduce((a, s) => ({ calls: a.calls + s.calls, tokens: a.tokens + s.input_tokens + s.output_tokens }), { calls: 0, tokens: 0 })
     expect(sum).toEqual({ calls: 17, tokens: 182_000 })
     expect(costLine(THREE_SESSION_COST)).toBe('17 calls · 182k tokens · 2 children')
-    expect(costChipText(THREE_SESSION_COST)).toBe('182k tok · 17 calls')
+    expect(costChipText(THREE_SESSION_COST)).toBe('182k tok · 17 calls · 2 children')
   })
   test('singular and plural, and zero children are left out', () => {
     expect(costLine({ calls: 1, input_tokens: 1, output_tokens: 0, children: 1, sessions: 1 })).toBe('1 call · 1 token · 1 child')
     expect(costLine({ calls: 14, input_tokens: 100_000, output_tokens: 82_000, children: 0, sessions: 1 })).toBe('14 calls · 182k tokens')
     expect(costChipText({ calls: 1, input_tokens: 400, output_tokens: 0, children: 0, sessions: 1 })).toBe('400 tok · 1 call')
+    expect(costChipText({ calls: 17, input_tokens: 150_000, output_tokens: 32_000, children: 0, sessions: 1 })).toBe('182k tok · 17 calls')
+    expect(costChipText({ calls: 17, input_tokens: 150_000, output_tokens: 32_000, children: 1, sessions: 1 })).toBe('182k tok · 17 calls · 1 child')
   })
   test('null renders nothing', () => {
     expect(costLine(null)).toBeNull()
@@ -69,6 +71,11 @@ describe('accessors', () => {
     expect(taskCost({ ...bare, cost: 'lots' } as unknown as Task)).toBeNull()
     expect(taskCost({ ...bare, cost: { calls: 'x' } } as unknown as Task)).toBeNull()
     expect(taskCostFlag({ ...bare, cost_flag: { ratio: Number.NaN, median: 1, basis: 'tokens' } } as Task)).toBeNull()
-    expect(taskCostFlag({ ...bare, cost_flag: { ratio: 5.2, median: 1, basis: 'dollars' } } as unknown as Task)).toBeNull()
+    expect(taskCostFlag({ ...bare, cost_flag: { ratio: 5.2, median: 1, basis: 7 } } as unknown as Task)).toBeNull()
+  })
+  test('a flag with an unknown basis is kept and reads neutrally, never hidden', () => {
+    const f = taskCostFlag({ ...bare, cost_flag: { ratio: 5.2, median: 1, basis: 'dollars' } } as unknown as Task)
+    expect(f).toEqual({ ratio: 5.2, median: 1, basis: 'dollars' })
+    expect(flagText(f!)).toBe("5.2x the median model use of this owner's done tasks (median 1)")
   })
 })

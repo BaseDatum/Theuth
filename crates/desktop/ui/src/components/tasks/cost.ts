@@ -8,7 +8,7 @@ import type { Task } from '@/rpc/bindings/method.roster.output'
 export type TaskCostRollup = { calls: number; input_tokens: number; output_tokens: number; children: number; sessions: number }
 
 /** The engine's outlier flag: `ratio` = this task's cost / the median done task of the same owner, `basis` what was compared. */
-export type TaskCostFlag = { ratio: number; median: number; basis: 'tokens' | 'calls' }
+export type TaskCostFlag = { ratio: number; median: number; basis: 'tokens' | 'calls' | (string & {}) }
 
 type WireCost = { cost?: unknown; cost_flag?: unknown }
 
@@ -29,7 +29,7 @@ export function taskCostFlag(t: Task): TaskCostFlag | null {
   const f = (t as Task & WireCost).cost_flag
   if (!isObject(f)) return null
   const { ratio, median, basis } = f
-  if (!isCount(ratio) || !isCount(median) || (basis !== 'tokens' && basis !== 'calls')) return null
+  if (!isCount(ratio) || !isCount(median) || typeof basis !== 'string') return null
   return { ratio, median, basis }
 }
 
@@ -47,10 +47,12 @@ export function fmtTokens(n: number): string {
 /** The exact total, grouped, for tooltips and the modal. */
 export const fmtTokensExact = (n: number): string => Math.round(n).toLocaleString('en-US')
 
-/** `182k tok · 14 calls` for the card chip; null (nothing to render) without a cost or before the first call. */
+/** `182k tok · 14 calls · 2 children` for the card chip (no children, no third part); null without a cost or before the first call. */
 export function costChipText(c: TaskCostRollup | null): string | null {
   if (!c || c.calls <= 0) return null
-  return `${fmtTokens(totalTokens(c))} tok · ${plural(c.calls, 'call', 'calls')}`
+  const parts = [`${fmtTokens(totalTokens(c))} tok`, plural(c.calls, 'call', 'calls')]
+  if (c.children > 0) parts.push(plural(c.children, 'child', 'children'))
+  return parts.join(' · ')
 }
 
 /** `14 calls · 182k tokens · 2 children`; no children, no third part; null without a cost. */
@@ -68,10 +70,10 @@ export function costTitle(c: TaskCostRollup | null): string | null {
   return `${line} (${fmtTokensExact(totalTokens(c))} tokens: ${fmtTokensExact(c.input_tokens)} in, ${fmtTokensExact(c.output_tokens)} out)`
 }
 
-/** `7.2x the median token use of this owner's done tasks (median 75k tokens)`; `calls` basis names model calls. */
+/** `7.2x the median token use of this owner's done tasks (median 75k tokens)`; `calls` names model calls, an unknown basis reads `model use`. */
 export function flagText(f: TaskCostFlag): string {
-  const what = f.basis === 'tokens' ? 'token use' : 'model calls'
-  const median = f.basis === 'tokens' ? `${fmtTokens(f.median)} tokens` : plural(Math.round(f.median), 'call', 'calls')
+  const what = f.basis === 'tokens' ? 'token use' : f.basis === 'calls' ? 'model calls' : 'model use'
+  const median = f.basis === 'tokens' ? `${fmtTokens(f.median)} tokens` : f.basis === 'calls' ? plural(Math.round(f.median), 'call', 'calls') : fmtTokens(f.median)
   return `${f.ratio.toFixed(1)}x the median ${what} of this owner's done tasks (median ${median})`
 }
 

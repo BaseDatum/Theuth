@@ -213,7 +213,7 @@ test('a costed row carries the chip and the flag inside the one link, none when 
     costed(task({ id: 'r', title: 'no sessions' }), null),
   ])
   const [p, q, r] = [...host.querySelectorAll('li')]
-  expect(p?.querySelector('a [data-slot="cost-chip"]')?.textContent).toBe('182k tok · 17 calls')
+  expect(p?.querySelector('a [data-slot="cost-chip"]')?.textContent).toBe('182k tok · 17 calls · 2 children')
   expect(p?.querySelector('[data-slot="cost-flag"]')).toBeNull()
   expect(q?.querySelector('a [data-slot="cost-flag"]')?.textContent).toBe('Costly 7.2x')
   expect(q?.querySelector('[data-slot="cost-flag"]')?.getAttribute('aria-label')).toContain('7.2x the median token use')
