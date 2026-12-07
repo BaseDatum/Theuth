@@ -10449,4 +10449,78 @@ pub(crate) mod tests {
             "lower-priority comment/mention wakes must not deliver separately"
         );
     }
+
+    #[tokio::test]
+    async fn unknown_caller_is_subject_to_cross_task_write_cap() {
+        let mut r = rig().await;
+        r.ledger.cfg.cross_task_write_cap = 1;
+        let a = r.task("agent:lead").await;
+        let b = r.task("agent:lead").await;
+        retitle(&mut r, &a, "unknown:s-ghost", "s-ghost")
+            .await
+            .unwrap();
+        let e = retitle(&mut r, &b, "unknown:s-ghost", "s-ghost")
+            .await
+            .unwrap_err();
+        assert!(e.starts_with("tasks.cross_task_write_cap"), "{e}");
+        assert!(e.contains("as non-owner caller `unknown:s-ghost`"), "{e}");
+        // owner (`user`) remains uncapped across the same tasks
+        retitle(&mut r, &a, "user", "s-user").await.unwrap();
+        retitle(&mut r, &b, "user", "s-user").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unknown_caller_does_not_see_all_waiting_on_user_items() {
+        let mut r = rig().await;
+        let (_t, decision) = escalated_to_user(&mut r, false).await;
+        let user_waiting = r.ledger.waiting_on_user("user").await.unwrap();
+        assert_eq!(user_waiting.len(), 1);
+        assert_eq!(user_waiting[0].key, decision);
+        assert!(
+            r.ledger
+                .waiting_on_user("unknown:s-ghost")
+                .await
+                .unwrap()
+                .is_empty(),
+            "unresolved caller must not see waiting_on_user items"
+        );
+        assert!(
+            r.ledger
+                .waiting_on_user("schedule:nightly")
+                .await
+                .unwrap()
+                .is_empty(),
+            "schedule caller must not see waiting_on_user items"
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_caller_escalate_is_rejected_as_non_agent() {
+        let mut r = rig().await;
+        let t = r.task("agent:lead").await;
+        let user_err = r
+            .ledger
+            .escalate(&t.id, packet::Ask::new("?"), "user", None)
+            .await
+            .unwrap_err();
+        assert_eq!(user_err, "you are the top of the line; decide it");
+        let unk_err = r
+            .ledger
+            .escalate(&t.id, packet::Ask::new("?"), "unknown:s-ghost", None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            unk_err,
+            "only an agent can escalate a decision (caller: unknown:s-ghost)"
+        );
+        let sched_err = r
+            .ledger
+            .escalate(&t.id, packet::Ask::new("?"), "schedule:nightly", None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            sched_err,
+            "only an agent can escalate a decision (caller: schedule:nightly)"
+        );
+    }
 }
