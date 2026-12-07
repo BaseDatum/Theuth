@@ -1,4 +1,5 @@
 import type { LightboxProps } from 'yet-another-react-lightbox'
+import { safeInset } from '@/components/ui/safe-chrome'
 
 /** `yet-another-react-lightbox` defaults the helper builds on (`dist/styles.css`, `plugins/thumbnails/thumbnails.css`). */
 const TOOLBAR_PADDING = 8
@@ -16,20 +17,19 @@ export type LightboxSafeAreaStyles = Pick<NonNullable<LightboxProps['styles']>, 
  * `env()` is 0 on desktop and web shells, so there every value computes to YARL's default.
  */
 export function lightboxSafeAreaStyles(): LightboxSafeAreaStyles {
-  const inset = (side: 'top' | 'right' | 'bottom' | 'left', base: number) => `calc(var(--safe-${side}, 0px) + ${base}px)`
   return {
     root: {
       '--yarl__toolbar_padding': [
-        inset('top', TOOLBAR_PADDING),
-        inset('right', TOOLBAR_PADDING),
+        safeInset('top', TOOLBAR_PADDING),
+        safeInset('right', TOOLBAR_PADDING),
         `${TOOLBAR_PADDING}px`,
-        inset('left', TOOLBAR_PADDING),
+        safeInset('left', TOOLBAR_PADDING),
       ].join(' '),
       '--yarl__thumbnails_container_padding': [
         `${THUMBNAILS_PADDING}px`,
-        inset('right', THUMBNAILS_PADDING),
-        inset('bottom', THUMBNAILS_PADDING),
-        inset('left', THUMBNAILS_PADDING),
+        safeInset('right', THUMBNAILS_PADDING),
+        safeInset('bottom', THUMBNAILS_PADDING),
+        safeInset('left', THUMBNAILS_PADDING),
       ].join(' '),
     },
     button: { minWidth: MIN_TARGET, minHeight: MIN_TARGET },
