@@ -72,6 +72,10 @@ pub struct Unit {
     pub size: u32,
     /// The row's time.
     pub at: Option<DateTime<Utc>>,
+    /// Structured tool call / response id when derived from `ToolCall` or `ToolResponse`.
+    pub call_id: Option<String>,
+    /// Structured attachment identifiers belonging to this unit (exact match only).
+    pub attachments: Vec<String>,
 }
 
 impl Unit {
@@ -302,6 +306,8 @@ mod tests {
             text: "x".repeat(506),
             size: 512,
             at: None,
+            call_id: None,
+            attachments: Vec::new(),
         };
         assert_eq!(free_unit(&u, 512).unwrap().len(), 512);
         let big = Unit {

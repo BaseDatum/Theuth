@@ -575,6 +575,24 @@ pub fn format_meter(ctx_tokens: u64, marked_tokens: u64, next_trim: &NextTrimDue
     format!("ctx {ctx_str} · marked {pct}% · {next_str}")
 }
 
+/// Extract exact `<id>` tokens from `[attached <kind> <id> ...]` lines injected by `attach.rs`.
+pub(crate) fn text_attachment_ids(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("[attached ")
+            && let Some(inner) = rest.strip_suffix(']')
+        {
+            let mut toks = inner.split_whitespace();
+            let _kind = toks.next();
+            if let Some(id) = toks.next() {
+                out.push(id.to_owned());
+            }
+        }
+    }
+    out
+}
+
 /// Extract attachment identifiers present in a message `(seq, msg)`.
 pub fn attachment_ids_in_message(seq: i64, msg: &ChatMessage) -> Vec<(usize, String, String)> {
     let mut out = Vec::new();
@@ -1219,7 +1237,7 @@ pub fn pinned_survivors(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::endless::compactor::{Compactor, apply_marks_to_batch};
+    use crate::endless::compactor::{BatchUnit, Compactor, apply_marks_to_batch};
     use crate::endless::fold::{Fold, FoldCfg, Part, render as render_fold};
     use crate::endless::tree::{Kind, Node, Tree, Unit};
     use crate::frame::{Frame, Transport};
@@ -1537,10 +1555,34 @@ mod tests {
 
         // 1) Compactor batch filter drops s2 into stub, keeps s0 pinned, sends s1 & s3 to compress.
         let batch_units = vec![
-            (s0, Kind::User, pinned_text.to_owned()),
-            (s1, Kind::Talk, normal_text.to_owned()),
-            (s2, Kind::Tool, trimmed_text.clone()),
-            (s3, Kind::Talk, "summary wrapup".to_owned()),
+            BatchUnit {
+                seq: s0,
+                kind: Kind::User,
+                text: pinned_text.to_owned(),
+                call_id: None,
+                attachments: Vec::new(),
+            },
+            BatchUnit {
+                seq: s1,
+                kind: Kind::Talk,
+                text: normal_text.to_owned(),
+                call_id: None,
+                attachments: Vec::new(),
+            },
+            BatchUnit {
+                seq: s2,
+                kind: Kind::Tool,
+                text: trimmed_text.clone(),
+                call_id: None,
+                attachments: Vec::new(),
+            },
+            BatchUnit {
+                seq: s3,
+                kind: Kind::Talk,
+                text: "summary wrapup".to_owned(),
+                call_id: None,
+                attachments: Vec::new(),
+            },
         ];
         let plan = apply_marks_to_batch(&batch_units, &marks);
         assert_eq!(plan.pinned_indices, vec![0]);
@@ -1557,14 +1599,16 @@ mod tests {
         let units: Vec<Unit> = batch_units
             .iter()
             .enumerate()
-            .map(|(idx, (seq, kind, text))| Unit {
+            .map(|(idx, u)| Unit {
                 i: idx as u64,
-                seq: *seq,
+                seq: u.seq,
                 part: 0,
-                kind: *kind,
-                text: text.clone(),
-                size: text.len() as u32,
+                kind: u.kind,
+                text: u.text.clone(),
+                size: u.text.len() as u32,
                 at: None,
+                call_id: u.call_id.clone(),
+                attachments: u.attachments.clone(),
             })
             .collect();
         let mut tree = Tree::default();
