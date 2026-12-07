@@ -76,7 +76,7 @@ test('a plain cron routine: Test renders the pre-flight checklist with passed an
   expect(env.api.test_schedule).toHaveBeenCalledWith('morning')
   const list = host.querySelector('ul[aria-label="Pre-flight checks"]')!
   expect(list).not.toBeNull()
-  expect(host.textContent).toContain('2 checks failed')
+  expect(host.textContent).toContain('Pre-flight: 2 checks failed')
   const items = [...list.querySelectorAll('li')].map((li) => li.textContent)
   expect(items).toEqual(['passed:model', 'passed:effort', 'failed:cwdno such directory: ~/gone', 'passed:agent', 'failed:secretsgh_token is not in the vault'])
   expect(host.textContent).not.toContain('not a watcher')
@@ -87,7 +87,7 @@ test('all checks pass: the summary says so and no failure reason shows', async (
   env.api.test_schedule!.mockResolvedValue({ checks: CHECKS.filter((c) => c.ok) })
   await detail('morning')
   await pressTest()
-  expect(host.textContent).toContain('All 3 checks passed')
+  expect(host.textContent).toContain('Pre-flight: all checks passed')
   expect(host.textContent).not.toContain('failed')
 })
 
@@ -108,6 +108,52 @@ test('a watcher shows its verdict card and the checklist', async () => {
   expect(host.textContent).toContain('sensor pr_watch.py')
   expect(host.textContent).toContain('would fire now')
   expect(host.querySelectorAll('ul[aria-label="Pre-flight checks"] li')).toHaveLength(5)
+})
+
+const PLAIN = { sensor: '', elapsed_ms: 0, fire: false, hash: '', flaps: false, probe: null, would_fire: false, needs_approvals_off: false, error: null }
+const NINE = ['model', 'effort', 'cwd', 'agent', 'engine', 'sensor', 'until', 'secrets', 'environments'].map((item) => ({ item, ok: true, reason: null as string | null }))
+const SENSOR_NOISE = ['would not fire now', 'would fire now', 'payload stable', 'probe', 'sensor']
+
+test('a plain verdict (sensor "", 9 checks, 1 failing): the heading and checklist, none of the sensor rows', async () => {
+  env.list = [row('morning')]
+  env.api.test_schedule!.mockResolvedValue({ ...PLAIN, checks: NINE.map((c) => (c.item === 'cwd' ? { ...c, ok: false, reason: 'no such directory: ~/gone' } : c)) })
+  await detail('morning')
+  await pressTest()
+  expect(host.textContent).toContain('Pre-flight: 1 check failed')
+  expect(host.querySelectorAll('ul[aria-label="Pre-flight checks"] li')).toHaveLength(9)
+  // the checklist names an item `sensor`; the rest of the card must not carry any sensor wording
+  const outside = host.textContent!.replace(/passed:sensor/g, '')
+  for (const t of SENSOR_NOISE) expect(outside, t).not.toContain(t)
+})
+
+test('a plain verdict with every check passing: the all-passed heading', async () => {
+  env.list = [row('morning')]
+  env.api.test_schedule!.mockResolvedValue({ ...PLAIN, checks: NINE })
+  await detail('morning')
+  await pressTest()
+  expect(host.textContent).toContain('Pre-flight: all checks passed')
+  expect(host.textContent).not.toContain('would not fire now')
+})
+
+test('a watcher verdict keeps the sensor line, the fields and the checklist with the count summary', async () => {
+  env.list = [row('pr', { when: 'every 60s', when_sensor: 'pr_watch.py repo=a/b', sensor: 'pr_watch.py' })]
+  env.api.test_schedule!.mockResolvedValue({ ...VERDICT, sensor: 'github_pr', probe: 'ok: 3 open', checks: NINE })
+  await detail('pr')
+  await pressTest()
+  expect(host.textContent).toContain('sensor github_pr')
+  expect(host.textContent).toContain('would fire now')
+  expect(host.textContent).toContain('probe: ok: 3 open')
+  expect(host.textContent).toContain('All 9 checks passed')
+  expect(host.textContent).not.toContain('Pre-flight: all checks passed')
+})
+
+test('an error verdict keeps the error card with the checklist', async () => {
+  env.list = [row('pr', { when: 'every 60s', when_sensor: 'pr_watch.py repo=a/b', sensor: 'pr_watch.py' })]
+  env.api.test_schedule!.mockResolvedValue({ ...VERDICT, error: 'exit 2: no token', checks: NINE })
+  await detail('pr')
+  await pressTest()
+  expect(host.textContent).toContain('check broken: exit 2: no token')
+  expect(host.querySelectorAll('ul[aria-label="Pre-flight checks"] li')).toHaveLength(9)
 })
 
 test('RoutinesView: the red Pre-flight failed badge shows only for lastPreflightOk === false', async () => {

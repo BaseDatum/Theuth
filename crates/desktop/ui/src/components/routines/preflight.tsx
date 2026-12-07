@@ -19,6 +19,17 @@ export function preflightSummary(checks: Check[]): string {
   return bad === 0 ? `All ${n(checks.length)} passed` : `${n(bad)} failed`
 }
 
+/** A routine is a watcher iff its verdict names a sensor; a plain routine's verdict carries `sensor: ""` and zeroed sensor fields. An engine that omits `sensor` also counts as plain. */
+export function isWatcherVerdict(v: { sensor?: string | null }): boolean {
+  return (v.sensor ?? '') !== ''
+}
+
+/** `Pre-flight: all checks passed` / `Pre-flight: 2 checks failed`: the single heading over a plain routine's checklist. */
+export function preflightHeading(checks: Check[]): string {
+  const bad = checks.filter((c) => !c.ok).length
+  return bad === 0 ? 'Pre-flight: all checks passed' : `Pre-flight: ${bad} check${bad === 1 ? '' : 's'} failed`
+}
+
 /** The list row's `last_preflight_ok` (`lastPreflightOk` in camelCase engines): only an explicit `false` flags the routine. */
 export function preflightFailed(s: unknown): boolean {
   const r = s as { last_preflight_ok?: boolean | null; lastPreflightOk?: boolean | null }
@@ -37,11 +48,11 @@ export function PreflightBadge() {
 }
 
 /** The pre-flight checklist under the Trigger row: a summary line, then one row per check. A failure fires as `preflight: <item>: <reason>`. */
-export function PreflightCard({ checks }: { checks: Check[] }) {
+export function PreflightCard({ checks, heading }: { checks: Check[]; heading?: string }) {
   const failed = checks.some((c) => !c.ok)
   return (
     <div className={cn('rounded-lg border p-2.5 text-xs', failed ? 'border-danger/40' : 'border-border-subtle')}>
-      <div className="font-mono text-fg-secondary">{preflightSummary(checks)}</div>
+      <div className="font-mono text-fg-secondary">{heading ?? preflightSummary(checks)}</div>
       <ul aria-label="Pre-flight checks" className="mt-1.5 flex flex-col gap-1">
         {checks.map((c) => (
           <li key={c.item} className="flex items-start gap-1.5">
