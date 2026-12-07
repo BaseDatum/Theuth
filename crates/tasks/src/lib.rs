@@ -1650,7 +1650,21 @@ impl Message<ContinuingChildFinished> for Tasks {
                 );
                 self.dispatch_now(ctx.actor_ref()).await;
             }
-            Ok(_) => {}
+            Ok(_) => {
+                // No unfenced task matched; if no fenced task awaiting resume
+                // claims this child either, flush any result parked for an
+                // archived stream parent so non-continuing children are not dropped.
+                if !self
+                    .ledger
+                    .is_continuing_child_claimed(&m.child)
+                    .await
+                    .unwrap_or(false)
+                    && let Ok(child) = m.child.parse::<runtime::SessionId>()
+                    && let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+                {
+                    let _ = agents.tell(agent::DeliverParkedChildResult { child }).await;
+                }
+            }
             Err(e) => {
                 tracing::error!(child = %m.child, "continuing child finished handler failed: {e}");
             }
@@ -1679,7 +1693,18 @@ impl Message<ContinuingChildFailed> for Tasks {
                 );
                 self.dispatch_now(ctx.actor_ref()).await;
             }
-            Ok(_) => {}
+            Ok(_) => {
+                if !self
+                    .ledger
+                    .is_continuing_child_claimed(&m.child)
+                    .await
+                    .unwrap_or(false)
+                    && let Ok(child) = m.child.parse::<runtime::SessionId>()
+                    && let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+                {
+                    let _ = agents.tell(agent::DeliverParkedChildResult { child }).await;
+                }
+            }
             Err(e) => {
                 tracing::error!(child = %m.child, "continuing child failed handler failed: {e}");
             }

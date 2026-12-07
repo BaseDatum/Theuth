@@ -353,9 +353,9 @@ pub use log_index::{LogConfig, LogIndex, LogIndexState, LogIndexStatus, LogNotic
 pub use loop_::SUBAGENT_COMPACT_AT;
 pub use models::LimitSource;
 pub use supervisor::{
-    ActivityOf, Agents, Broadcast, Identity, IdentitySource, InboxPersona, InstallIdentitySource,
-    ListActivity, ReparentChild, SuspendForBackground, ThawFromBackground, suspend_engine,
-    suspended, thaw_engine,
+    ActivityOf, Agents, Broadcast, DeliverParkedChildResult, Identity, IdentitySource,
+    InboxPersona, InstallIdentitySource, ListActivity, ReparentChild, SuspendForBackground,
+    ThawFromBackground, suspend_engine, suspended, thaw_engine,
 };
 #[cfg(not(target_os = "ios"))]
 pub use supervisor::{RegisterNode, UnregisterNode};

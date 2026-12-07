@@ -878,6 +878,9 @@ orphaned is re-placed by task_place.",
                     .as_deref()
                     .is_some_and(|a| a.starts_with("left_to_agent:"))
             {
+                if e.session.as_deref() != Some(session) {
+                    return None;
+                }
                 return e
                     .after
                     .as_deref()
@@ -1769,14 +1772,29 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             taken: false,
         });
         let s_assigned = serving(R::Assigned, S::Doing, "agent:karol");
+        let mut pre_disp = ev("disposition", "continuing:session:child-42");
+        pre_disp.session = Some("s-karol".into());
         let pre_events = vec![
             ev("checkout", "s-karol@mac#1"),
-            ev("disposition", "continuing:session:child-42"),
+            pre_disp,
             ev("disposition", "left_to_agent:d1"),
         ];
         assert_eq!(
             nudges::continuing_session_since_checkout(&s_assigned, &t_co, "s-karol", &pre_events),
             Some("child-42".into())
+        );
+        // Disposition written by another session does not match even when s-karol holds checkout.
+        let mut foreign_disp = ev("disposition", "continuing:session:child-42");
+        foreign_disp.session = Some("s-other".into());
+        let foreign_events = vec![ev("checkout", "s-karol@mac#1"), foreign_disp];
+        assert_eq!(
+            nudges::continuing_session_since_checkout(
+                &s_assigned,
+                &t_co,
+                "s-karol",
+                &foreign_events
+            ),
+            None
         );
         // Different session holding checkout does not match.
         assert_eq!(
