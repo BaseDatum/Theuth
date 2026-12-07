@@ -412,6 +412,24 @@ public sealed class SettingsPersistenceTests
         Assert.Equal("{ \"launch_at_login\": true }\n", s.LoginItemJson);
     }
 
+    [Theory]
+    [InlineData("top")] // written by the macOS companion's Top dock into the shared settings
+    [InlineData("banana")]
+    [InlineData("")]
+    [InlineData("Left")] // case-sensitive: only the exact "left" is left
+    public void UnknownRailSideLoadsWithoutErrorAndPlacesAtTheDefaultRight(string stored)
+    {
+        var d = new SettingsStore();
+        d.Set("railSide", stored);
+        var s = CompanionSettings.Load(d);
+        Assert.Equal(stored, s.RailSide); // read as stored: no rewrite, no exception
+        Assert.Equal("right", CompanionSettings.EffectiveRailSide(s.RailSide)); // the side the rail windows place at
+        Assert.Equal("right", CompanionSettings.EffectiveRailSide(new CompanionSettings().RailSide));
+        Assert.Equal("left", CompanionSettings.EffectiveRailSide("left"));
+        s.Save(d); // a Windows save keeps the stored value, so the shared file does not lose the Mac's Top choice
+        Assert.Equal(stored, d.String("railSide"));
+    }
+
     [Fact]
     public void RailPillsEscapeHatchDefaultsOnAndRoundTrips()
     {

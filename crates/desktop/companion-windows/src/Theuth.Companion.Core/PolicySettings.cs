@@ -126,6 +126,11 @@ public sealed class CompanionSettings : IEquatable<CompanionSettings>
 {
     public string RailSide { get; set; } = "right";
 
+    /// <summary>The side the rail is placed on. Only "left" is left; every other stored value is the default "right" — including
+    /// "top", which the macOS companion (rail Top dock) writes to the shared <c>railSide</c> key and this build has no top rail for.
+    /// The stored string is kept as is (never rewritten on load); the rail windows place themselves with this.</summary>
+    public static string EffectiveRailSide(string? stored) => stored == "left" ? "left" : "right";
+
     /// <summary>The display the rail sits on (its device name); empty = the primary display (Swift: <c>NSScreen.localizedName</c>).</summary>
     public string RailDisplay { get; set; } = "";
 
