@@ -26,6 +26,7 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
 
 pub mod activity;
 pub mod config;
+pub mod cost;
 pub mod escalate;
 pub mod ledger;
 pub mod packet;
@@ -54,8 +55,8 @@ use serde::{Deserialize, Serialize};
 pub use config::TasksConfig;
 pub use types::{
     ACCENTS, Checkout, Disposition, DoneBecause, Owner, Priority, Task, TaskChangeKind,
-    TaskChanged, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch, TaskState, Wake,
-    WakeComment, WakeReason, parse_accent,
+    TaskChanged, TaskCost, TaskCostFlag, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch,
+    TaskState, Wake, WakeComment, WakeReason, parse_accent,
 };
 
 /// Registry name of the [`Tasks`] actor.
@@ -174,6 +175,9 @@ pub trait DeskRouter: Send + Sync {
 
 /// `ask` → `()`: the roster hands over its router once it is up. Replaces any earlier one.
 pub struct RegisterDeskRouter(pub Arc<dyn DeskRouter>);
+
+/// `tell` / `ask` → `()`: attach or replace the per-task cost rollup provider.
+pub struct RegisterCostProvider(pub Arc<dyn cost::CostProvider>);
 
 /// `ask` → `Result<Vec<Task>, String>`: tasks matching `filter`, by project then oldest first.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -947,6 +951,19 @@ impl Message<RegisterDeskRouter> for Tasks {
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.ledger.router = Some(m.0);
+    }
+}
+
+impl Message<RegisterCostProvider> for Tasks {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: RegisterCostProvider,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger.cost = Some(m.0);
+        self.ledger.clear_cost_cache();
     }
 }
 
@@ -2360,11 +2377,37 @@ impl runtime::Plugin for TasksPlugin {
         if let Err(e) = ledger.release_claims(ledger::DISPATCHING).await {
             tracing::warn!("orphan wake claims not released: {e}");
         }
+        // Wire the read-only agent store handle for per-task cost rollups.
+        // `AgentPlugin` starts before `TasksPlugin` in production; if it is not up yet,
+        // a background task attaches it once `AGENT_ACTOR` registers.
+        if let Some(agents) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+            .ok()
+            .flatten()
+            && let Ok(agent_store) = agents.ask(agent::DurableStore).await
+        {
+            ledger.cost = Some(Arc::new(cost::AgentCostProvider::new(agent_store)));
+        }
+        let need_cost_provider = ledger.cost.is_none();
         let actor = Tasks::spawn(Tasks {
             ledger,
             escalations: escalate::Escalations::default(),
         });
         actor.register(TASKS_ACTOR)?;
+        if need_cost_provider {
+            let me = actor.clone();
+            let rt2 = rt.clone();
+            tokio::spawn(async move {
+                if let Some(agents) = rt2.lookup_when::<agent::Agents>(agent::AGENT_ACTOR).await
+                    && let Ok(agent_store) = agents.ask(agent::DurableStore).await
+                {
+                    let _ = me
+                        .tell(RegisterCostProvider(Arc::new(
+                            cost::AgentCostProvider::new(agent_store),
+                        )))
+                        .await;
+                }
+            });
+        }
         let pool = actor_store.pool().clone();
         tokio::spawn(async move { thread::adopt_threads(&pool).await });
         if let Err(e) = activity::Activity::start(rt, &actor_store).await {

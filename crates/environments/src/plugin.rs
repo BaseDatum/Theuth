@@ -2254,12 +2254,14 @@ pub(crate) mod test_support {
     use runtime::SessionId;
     use tools::spawn_wrap::{GuardProfile, SpawnSpec, SpawnWrap, WrappedCommand};
 
+    pub type WrapShellCall = (SessionId, PathBuf, BTreeMap<String, String>);
+
     /// Lightweight in-memory [`SpawnWrap`] for unit tests that records every `GuardProfile`
     /// configured and wraps `wrap_shell` into `/bin/sh -c` without touching the global static.
     #[derive(Default)]
     pub(crate) struct MockSpawnWrap {
         pub profiles: Mutex<HashMap<SessionId, GuardProfile>>,
-        pub wrap_shell_calls: Mutex<Vec<(SessionId, PathBuf, BTreeMap<String, String>)>>,
+        pub wrap_shell_calls: Mutex<Vec<WrapShellCall>>,
     }
 
     impl MockSpawnWrap {

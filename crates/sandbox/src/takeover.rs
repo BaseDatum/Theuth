@@ -52,6 +52,7 @@ pub async fn steer(rt: &Runtime, name: &str, engine: &str, on: bool) -> u32 {
                     files: Vec::new(),
                     delivery: agent::Delivery::Steer,
                     channel: None,
+                    origin: Some(agent::InputOrigin::Harness),
                 })
                 .await;
             match r {

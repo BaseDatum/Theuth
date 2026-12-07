@@ -969,7 +969,7 @@ export function TerminalViewer({ session, open, onOpenChange }: { session: strin
   if (mobile)
     return (
       <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent side="bottom" showCloseButton={false} className="top-0 bottom-auto h-[var(--visible-band,100dvh)] gap-0 overflow-hidden pt-[var(--safe-top)]">
+        <SheetContent side="bottom" showCloseButton={false} className="top-0 bottom-auto h-[var(--visible-band,100dvh)] gap-0 overflow-hidden">
           <div className="flex h-12 shrink-0 items-center border-b border-border-subtle px-4">
             <SheetTitle className="text-base">Terminals</SheetTitle>
             <SheetClose className="ml-auto flex size-11 items-center justify-center rounded-full text-fg-secondary active:bg-layer-3">

@@ -1508,22 +1508,13 @@ impl Schedule {
         validate::PreflightCtx::live()
             .with_sensors(self.sensors.clone())
             .with_task_creator(self.task_creator.clone())
-            .with_engine(move |engine| {
-                if me.as_deref() == Some(engine) {
-                    return true;
-                }
-                // 182 S8 (restored by XTICK R1): on the hub lease holder, a stamp naming
-                // an unpaired engine (e.g. a retired machine or restored backup) intentionally
-                // falls back to firing on the hub; `validate::checklist` still flags it.
-                if hub {
-                    return true;
-                }
+            .with_engine(gate_engine_known(me, hub, move |engine| {
                 #[cfg(test)]
                 if let Some(f) = fake_paired {
-                    return f(engine) != Some(false);
+                    return f(engine);
                 }
-                mesh::is_paired(engine) != Some(false)
-            })
+                mesh::is_paired(engine)
+            }))
     }
 
     /// Run preflight for `name`, record `last_preflight_ok`, and on failure
@@ -1963,6 +1954,7 @@ impl Schedule {
                 delivery: agent::Delivery::default(),
                 id: None,
                 channel: None,
+                origin: Some(agent::InputOrigin::Harness),
             })
             .await
             .map_err(|e| format!("agent: {e}"))?;
@@ -4197,10 +4189,10 @@ impl Message<TestSchedule> for Schedule {
 
     async fn handle(&mut self, m: TestSchedule, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let e = self.entries.get(&m.name).ok_or("no such schedule")?;
-        let spec = e.spec.as_ref().map_err(Clone::clone)?.clone();
+        let spec = e.spec.as_ref().map_err(Clone::clone)?;
         let ctx = self.preflight_ctx();
         if spec.sensor.is_none() {
-            let checks = validate::preflight(&spec, &ctx).await;
+            let checks = validate::preflight(spec, &ctx).await;
             return Ok(Verdict {
                 checks,
                 ..Verdict::default()
@@ -4216,7 +4208,7 @@ impl Message<TestSchedule> for Schedule {
             }
         };
         let verdict =
-            validate::dry_run_with_ctx(&spec, &self.sensors, last_hash.as_deref(), &ctx).await?;
+            validate::dry_run_with_ctx(spec, &self.sensors, last_hash.as_deref(), &ctx).await?;
         let outcome = format!(
             "test: {}",
             if verdict.would_fire {
@@ -4262,6 +4254,29 @@ impl Message<PreflightSpec> for Schedule {
     ) -> Self::Reply {
         let ctx = self.preflight_ctx();
         validate::preflight(&m.0, &ctx).await
+    }
+}
+
+/// Shared engine predicate for [`Schedule::preflight_ctx`] and the `schedule`
+/// tool's actor-down fallback ([`tools::ScheduleTool::fallback_preflight_ctx`]).
+///
+/// 182 S8 (restored by XTICK R1): our own engine id is always known, the hub
+/// lease holder accepts any stamped engine (falling back to firing on the hub;
+/// `validate::checklist` still flags it), and otherwise only an explicit
+/// `Some(false)` from `is_paired` fails.
+pub(crate) fn gate_engine_known(
+    me: Option<String>,
+    hub: bool,
+    is_paired: impl Fn(&str) -> Option<bool> + Send + Sync + 'static,
+) -> impl Fn(&str) -> bool + Send + Sync + 'static {
+    move |engine| {
+        if me.as_deref() == Some(engine) {
+            return true;
+        }
+        if hub {
+            return true;
+        }
+        is_paired(engine) != Some(false)
     }
 }
 
@@ -4516,7 +4531,7 @@ mod fire_tests {
 
     /// Tests that register or look up the process-global `tools` registry actor serialize on
     /// this lock so a sibling test never observes a registry whose runtime is shutting down.
-    pub(super) static REGISTRY_TEST_LOCK: tokio::sync::Mutex<()> =
+    pub(crate) static REGISTRY_TEST_LOCK: tokio::sync::Mutex<()> =
         tokio::sync::Mutex::const_new(());
 
     /// 183 R1 (E-M2): the pin is persisted on the row now, so a fire with

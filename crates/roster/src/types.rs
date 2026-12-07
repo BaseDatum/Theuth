@@ -210,6 +210,123 @@ fn default_streams() -> u8 {
     1
 }
 
+/// Default maximum live (unfinished) subagent sessions per session of a roster agent.
+pub const DEFAULT_MAX_LIVE_CHILDREN: u32 = 6;
+
+/// Default maximum live (unfinished) subagent sessions across all sessions of a roster agent.
+pub const DEFAULT_MAX_LIVE_CHILDREN_AGENT: u32 = 12;
+
+/// Default maximum `spawn_subagent` calls per roster agent in a rolling 60-minute window.
+pub const DEFAULT_MAX_SPAWNS_PER_HOUR: u32 = 30;
+
+/// Default maximum model calls per roster agent in a rolling 60-minute window.
+pub const DEFAULT_MAX_MODEL_CALLS_PER_HOUR: u32 = 1500;
+
+fn default_max_live_children_agent() -> u32 {
+    DEFAULT_MAX_LIVE_CHILDREN_AGENT
+}
+
+/// Default rolling 60-minute model call cap for an agent (flat runaway guard: `1500` calls/hour,
+/// independent of monthly `budget`, since spend is already enforced by the budget cap).
+#[must_use]
+pub fn default_max_model_calls_per_hour(_budget: &Budget) -> u32 {
+    DEFAULT_MAX_MODEL_CALLS_PER_HOUR
+}
+
+/// Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).
+/// Missing fields fall back to engine defaults (`6` live children per session, `12` live children
+/// across all sessions of the agent, `30` spawns/hour, `1500` model calls/hour).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct AgentLimits {
+    /// Maximum live (unfinished) subagent sessions per session of this agent (default `6`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub max_live_children: Option<u32>,
+    /// Maximum live (unfinished) subagent sessions across all sessions of this agent (default `12`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub max_live_children_agent: Option<u32>,
+    /// Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window (default `30`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub max_spawns_per_hour: Option<u32>,
+    /// Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window (default `1500`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub max_model_calls_per_hour: Option<u32>,
+}
+
+impl AgentLimits {
+    /// `true` when no override is set.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.max_live_children.is_none()
+            && self.max_live_children_agent.is_none()
+            && self.max_spawns_per_hour.is_none()
+            && self.max_model_calls_per_hour.is_none()
+    }
+
+    /// Validate that every configured limit is at least `1`.
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, val) in [
+            ("max_live_children", self.max_live_children),
+            ("max_live_children_agent", self.max_live_children_agent),
+            ("max_spawns_per_hour", self.max_spawns_per_hour),
+            ("max_model_calls_per_hour", self.max_model_calls_per_hour),
+        ] {
+            if let Some(0) = val {
+                return Err(format!("limits.{name}: expected >= 1, got 0"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve effective limits using defaults.
+    #[must_use]
+    pub fn effective(&self, budget: &Budget) -> EffectiveAgentLimits {
+        EffectiveAgentLimits {
+            max_live_children: self.max_live_children.unwrap_or(DEFAULT_MAX_LIVE_CHILDREN),
+            max_live_children_agent: self
+                .max_live_children_agent
+                .unwrap_or(DEFAULT_MAX_LIVE_CHILDREN_AGENT),
+            max_spawns_per_hour: self
+                .max_spawns_per_hour
+                .unwrap_or(DEFAULT_MAX_SPAWNS_PER_HOUR),
+            max_model_calls_per_hour: self
+                .max_model_calls_per_hour
+                .unwrap_or_else(|| default_max_model_calls_per_hour(budget)),
+        }
+    }
+}
+
+/// Resolved per-agent limits after applying file overrides and engine defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct EffectiveAgentLimits {
+    /// Maximum live (unfinished) subagent sessions per session of this agent.
+    pub max_live_children: u32,
+    /// Maximum live (unfinished) subagent sessions across all sessions of this agent.
+    #[serde(default = "default_max_live_children_agent")]
+    pub max_live_children_agent: u32,
+    /// Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window.
+    pub max_spawns_per_hour: u32,
+    /// Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window.
+    pub max_model_calls_per_hour: u32,
+}
+
+impl Default for EffectiveAgentLimits {
+    fn default() -> Self {
+        Self {
+            max_live_children: DEFAULT_MAX_LIVE_CHILDREN,
+            max_live_children_agent: DEFAULT_MAX_LIVE_CHILDREN_AGENT,
+            max_spawns_per_hour: DEFAULT_MAX_SPAWNS_PER_HOUR,
+            max_model_calls_per_hour: DEFAULT_MAX_MODEL_CALLS_PER_HOUR,
+        }
+    }
+}
+
 /// `agents/<name>.md` parsed (67 §6.1): the front matter plus the charter body.
 #[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema, kameo::Reply)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -298,8 +415,23 @@ pub struct AgentFile {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
     pub suggestions: bool,
+    /// Optional per-agent concurrency and hourly rate limits (`limits:` in `agents/<name>.md`).
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub limits: Option<AgentLimits>,
     /// The charter (markdown body).
     pub body: String,
+}
+
+impl AgentFile {
+    /// Effective per-agent limits (file overrides over fixed defaults: 1500 calls/h, 30 spawns/h, 6 live children/session, 12 live children/agent).
+    #[must_use]
+    pub fn effective_limits(&self) -> EffectiveAgentLimits {
+        self.limits.as_ref().map_or_else(
+            || AgentLimits::default().effective(&self.budget),
+            |l| l.effective(&self.budget),
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -343,6 +475,8 @@ struct AgentFileDe {
     streams: u8,
     #[serde(default)]
     suggestions: Option<bool>,
+    #[serde(default)]
+    limits: Option<AgentLimits>,
     body: String,
 }
 
@@ -350,6 +484,7 @@ impl<'de> Deserialize<'de> for AgentFile {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = AgentFileDe::deserialize(deserializer)?;
         let suggestions = raw.suggestions.unwrap_or_else(|| raw.name.is_default());
+        let limits = raw.limits.filter(|l| !l.is_empty());
         Ok(Self {
             name: raw.name,
             title: raw.title,
@@ -376,6 +511,7 @@ impl<'de> Deserialize<'de> for AgentFile {
             memory_effort: raw.memory_effort,
             streams: raw.streams,
             suggestions,
+            limits,
             body: raw.body,
         })
     }
@@ -427,6 +563,10 @@ pub struct AgentSummary {
     pub status: AgentStatus,
     /// Desk session id when one is open.
     pub desk: Option<String>,
+    /// Resolved effective per-agent limits (file overrides over fixed defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub effective_limits: Option<EffectiveAgentLimits>,
     /// Tasks it owns in `todo` / `doing` / `blocked` / `review`.
     pub open_tasks: u32,
     /// Spent this calendar month, in the budget's currency (0 when `budget: none`).
@@ -536,5 +676,99 @@ mod tests {
             .to_string(),
             "40 USD/month"
         );
+    }
+
+    #[test]
+    fn agent_file_json_round_trip_every_field() {
+        let full = AgentFile {
+            name: AgentName::new("ops").unwrap(),
+            title: "Operations".into(),
+            reports_to: "eng-lead".into(),
+            model: Some("anthropic/claude-sonnet-4-6".into()),
+            effort: Some("high".into()),
+            tools: Some("mutating".into()),
+            mcp: Some(vec!["github".into(), "slack.post".into()]),
+            budget: Budget::Monthly {
+                amount: 42.5,
+                currency: "USD".into(),
+            },
+            capabilities: Some("Owns deploys and incident triage.".into()),
+            paused: true,
+            proposed_by: Some("agent:eng-lead".into()),
+            runs_in: RunsIn::Vm("build-box".into()),
+            memory: Some(agent::MemoryMode::Endless),
+            isolated_memory: true,
+            view_bytes: Some(64_000),
+            tail_mode: Some(agent::TailMode::Scaled),
+            tail_low_bytes: Some(16_000),
+            tail_high_bytes: Some(48_000),
+            tail_low_share: Some(0.12),
+            tail_high_share: Some(0.35),
+            profile: Some(agent::Profile::Small),
+            memory_model: Some("openai/gpt-5-mini".into()),
+            memory_effort: Some("medium".into()),
+            streams: 4,
+            suggestions: true,
+            limits: Some(AgentLimits {
+                max_live_children: Some(4),
+                max_live_children_agent: Some(8),
+                max_spawns_per_hour: Some(20),
+                max_model_calls_per_hour: Some(500),
+            }),
+            body: "# Charter\n\nKeep production green.\n".into(),
+        };
+
+        // Exhaustive destructure (no `..`): adding a field to `AgentFile` forces
+        // this test to populate it so `AgentFileDe` cannot silently drop it.
+        let AgentFile {
+            name: _,
+            title: _,
+            reports_to: _,
+            model: _,
+            effort: _,
+            tools: _,
+            mcp: _,
+            budget: _,
+            capabilities: _,
+            paused: _,
+            proposed_by: _,
+            runs_in: _,
+            memory: _,
+            isolated_memory: _,
+            view_bytes: _,
+            tail_mode: _,
+            tail_low_bytes: _,
+            tail_high_bytes: _,
+            tail_low_share: _,
+            tail_high_share: _,
+            profile: _,
+            memory_model: _,
+            memory_effort: _,
+            streams: _,
+            suggestions: _,
+            limits: _,
+            body: _,
+        } = &full;
+
+        let json = serde_json::to_string(&full).unwrap();
+        let back: AgentFile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, full);
+
+        // When `suggestions` is omitted from JSON, `theuth` defaults to `true`
+        // and hired agents default to `false`; explicit `false` on `theuth` stays `false`.
+        let mut theuth_val = serde_json::to_value(&full).unwrap();
+        theuth_val["name"] = serde_json::json!(AgentName::DEFAULT);
+        theuth_val.as_object_mut().unwrap().remove("suggestions");
+        let theuth_omitted: AgentFile = serde_json::from_value(theuth_val.clone()).unwrap();
+        assert!(theuth_omitted.suggestions);
+
+        theuth_val["suggestions"] = serde_json::json!(false);
+        let theuth_explicit_false: AgentFile = serde_json::from_value(theuth_val).unwrap();
+        assert!(!theuth_explicit_false.suggestions);
+
+        let mut hired_val = serde_json::to_value(&full).unwrap();
+        hired_val.as_object_mut().unwrap().remove("suggestions");
+        let hired_omitted: AgentFile = serde_json::from_value(hired_val).unwrap();
+        assert!(!hired_omitted.suggestions);
     }
 }

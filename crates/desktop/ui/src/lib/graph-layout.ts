@@ -9,7 +9,7 @@ import type { GraphEdge } from "@/rpc/bindings/method.codeindex.output"
 import type { GraphGroup } from "@/rpc/bindings/method.codeindex.output"
 import type { GraphNode } from "@/rpc/bindings/method.codeindex.output"
 import type { GraphProps } from "@/rpc/bindings/method.codeindex.output"
-import { ELK_OPTIONS, elkLayout, elkPeek, flattenElk, fnv, GROUP_OPTIONS, labelSize, type Layout, LayoutTimeout, nodeSize, norm } from './diagram/elk'
+import { ELK_OPTIONS, elkLayout, elkPeek, flattenElk, fnv, GROUP_OPTIONS, labelSize, type Layout, LayoutTimeout, nodeSize, norm, subExtra, tagExtra } from './diagram/elk'
 import type { Loose } from './diagram/types'
 import { createRenderQueue, type RenderQueue } from './render-queue'
 
@@ -46,15 +46,15 @@ export function structuralHash(p: GraphData): string {
   return fnv(parts.join('\u0002'))
 }
 
-/** The box of a graph node: wrapped label plus a line each for `sub` and `tag`, wider by the icon. */
-export function graphNodeSize(n: Pick<GraphData['nodes'][number], 'label' | 'sub' | 'tag' | 'icon'>): { w: number; h: number } {
-  const size = nodeSize(n.label, (n.sub ? 1 : 0) + (n.tag ? 1 : 0))
+/** The box of a graph node: wrapped label, `sub` and `tag` rows measured in the mono they are drawn in (a diamond wide enough for every row), wider by the icon. */
+export function graphNodeSize(n: Pick<GraphData['nodes'][number], 'label' | 'sub' | 'tag' | 'icon' | 'kind'>): { w: number; h: number } {
+  const size = nodeSize(n.label, [subExtra(n.sub), tagExtra(n.tag)], { diamond: n.kind === 'diamond' })
   return n.icon ? { w: size.w + ICON_W, h: size.h } : size
 }
 
 /**
  * The props as an ELK graph: groups are compound nodes (a group with a `parent` nests inside it; an unknown parent
- * or a cycle falls back to the root), every edge sits on the root. A node's `sub`/`tag` add a line to its box.
+ * or a cycle falls back to the root), every edge sits on the root. A node's `sub`/`tag` add their wrapped lines to its box.
  */
 export function toElk(graph: GraphData): ElkNode {
   const groups = graph.groups ?? []

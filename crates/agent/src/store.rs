@@ -63,6 +63,7 @@ mod capture;
 pub mod communication;
 pub mod contact_files;
 pub mod contacts;
+pub mod context_marks;
 pub mod dreaming;
 pub mod durability;
 pub mod endless;
@@ -3723,9 +3724,9 @@ impl Store {
         let src: Option<ForkStreamSrc> = sqlx::query_as(
             "SELECT title, agent, kind, stream_of, memory, cut_at FROM sessions WHERE id = ?",
         )
-            .bind(&old)
-            .fetch_optional(&mut *tx)
-            .await?;
+        .bind(&old)
+        .fetch_optional(&mut *tx)
+        .await?;
         let Some((desk_title, agent, kind_raw, stream_of, memory_raw, src_cut_at)) = src else {
             anyhow::bail!("no such session");
         };
@@ -8777,7 +8778,15 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
     async fn session_environments_round_trips_and_survives_reopen() {
         let (store, id, dir) = seeded().await;
         assert!(store.session_environments(id).await.unwrap().is_empty());
-        assert!(store.session(id).await.unwrap().unwrap().environments.is_empty());
+        assert!(
+            store
+                .session(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .environments
+                .is_empty()
+        );
         let names = vec!["acme-prod".to_string(), "acme-eks".to_string()];
         store.set_session_environments(id, &names).await.unwrap();
         assert_eq!(
@@ -10916,7 +10925,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             .set_session_memory(desk, crate::MemoryMode::Log)
             .await
             .unwrap();
-        let s0 = store.append(desk, &ChatMessage::user("hello desk")).await.unwrap();
+        let s0 = store
+            .append(desk, &ChatMessage::user("hello desk"))
+            .await
+            .unwrap();
         let s1 = store
             .append(desk, &ChatMessage::assistant("desk reply"))
             .await
@@ -10972,7 +10984,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
 
         let family = store.desk_stream_family(stream_id).await.unwrap();
         assert_eq!(family, vec![desk, stream_id]);
-        assert_eq!(store.desk_stream_family(desk).await.unwrap(), vec![desk, stream_id]);
+        assert_eq!(
+            store.desk_stream_family(desk).await.unwrap(),
+            vec![desk, stream_id]
+        );
     }
 
     #[tokio::test]
@@ -11003,7 +11018,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             .set_session_memory(desk, crate::MemoryMode::Log)
             .await
             .unwrap();
-        let _u0 = store.append(desk, &ChatMessage::user("start")).await.unwrap();
+        let _u0 = store
+            .append(desk, &ChatMessage::user("start"))
+            .await
+            .unwrap();
         let _a0 = store
             .append(
                 desk,

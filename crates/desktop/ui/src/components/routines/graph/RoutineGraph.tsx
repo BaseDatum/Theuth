@@ -31,6 +31,7 @@ import type { ScheduleFile, ScheduleInfo, SensorInfo } from '@/rpc/bindings/meth
 import { useRoutineHistory } from '../queries'
 import { type EdgeKind, type GraphLink, linkPopout, type Role, routineGraph, routineGraphPopout } from './model'
 import { Card, type CardNode, HistoryCard, LinkOut, PromptCard } from './nodes'
+import { safeChromeClass } from '@/components/ui/safe-chrome'
 
 /** `inline` is the Overview's box (the default), `window` the `/routines/$name/graph` page, alone in the column. */
 export type RoutineGraphProps = { info: ScheduleInfo; file: ScheduleFile; sensors: SensorInfo[] | undefined; chat: string | undefined; variant?: 'inline' | 'window' }
@@ -289,7 +290,7 @@ function FullScreen({ name, onExit, children }: { name: string; onExit(): void; 
       role="dialog"
       aria-modal
       aria-label={`${name}: how this routine works`}
-      className="fixed inset-0 z-40 flex flex-col bg-background pt-[var(--safe-top)] pr-[var(--safe-right)] pb-[var(--safe-bottom)] pl-[var(--safe-left)] outline-none"
+      className={`fixed inset-0 z-40 flex flex-col bg-background ${safeChromeClass()} outline-none`}
       onKeyDown={onKeyDown}
     >
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border-subtle px-3">

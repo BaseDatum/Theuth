@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/button'
 import { usePointerCoarse } from '@/lib/mobile'
 import { type TourStop, formatAnchor, intersect, useAnchorStore } from './anchors'
 import { type BoardExcerpt, type Diagram, type DocBlock, classifyCode, excerptAnchor, rootOf } from './blocks'
+import { SafeChrome } from '@/components/ui/safe-chrome'
 import { StaggerFrame } from './Reveal'
 import { LiveWindow, coveringExcerpt } from './SidePane'
 import { boardStops, diagramStops, focusBy, highlightOf, unitsOf, useUnitPress, useUnits } from './units'
@@ -288,7 +289,7 @@ export function Tour({ blocks, excerpts, page }: { blocks: readonly DocBlock[]; 
 
   if (!tour || !stop) return null
   return createPortal(
-    <div
+    <SafeChrome
       ref={dialog}
       className="board-tour"
       role="dialog"
@@ -328,7 +329,7 @@ export function Tour({ blocks, excerpts, page }: { blocks: readonly DocBlock[]; 
           ))}
         </div>
       </div>
-    </div>,
+    </SafeChrome>,
     document.body,
   )
 }

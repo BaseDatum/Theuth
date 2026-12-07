@@ -31983,6 +31983,36 @@
         ],
         "type": "object"
       },
+      "event.roster_2eattention.output.AttentionAction": {
+        "description": "Explicit one-press action offered by an [`AttentionItem`] (e.g. `lift_limit` → `agent_limit_lift`).",
+        "properties": {
+          "id": {
+            "description": "Stable action identifier (e.g. `\"lift_limit\"`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable button label (e.g. `\"Lift\"`).",
+            "type": "string"
+          },
+          "method": {
+            "description": "RPC method invoked when the owner presses this action (e.g. `\"agent_limit_lift\"`).",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Named RPC arguments passed to `method`.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "method"
+        ],
+        "type": "object"
+      },
       "event.roster_2eattention.output.AttentionChanged": {
         "description": "130 E1 / 207 §5.5: bus event the [`Attention`] actor publishes after a\nderive whose result differs from the last published one (ids, order,\ncontent, alerts); `count` is the new badge.",
         "properties": {
@@ -32069,6 +32099,13 @@
       "event.roster_2eattention.output.AttentionItem": {
         "description": "One inbox item. `id` is stable across derivations (dismiss / snooze key).",
         "properties": {
+          "actions": {
+            "description": "Explicit one-press actions offered by this item (e.g. `lift_limit` calling `agent_limit_lift`).",
+            "items": {
+              "$ref": "#/components/schemas/event.roster_2eattention.output.AttentionAction"
+            },
+            "type": "array"
+          },
           "agent": {
             "description": "The agent: hire / budget items, the task owner, else the desk the session belongs to (104 A3).",
             "type": [
@@ -32839,6 +32876,36 @@
         ],
         "type": "object"
       },
+      "event.roster_2eattention.receiver.AttentionAction": {
+        "description": "Explicit one-press action offered by an [`AttentionItem`] (e.g. `lift_limit` → `agent_limit_lift`).",
+        "properties": {
+          "id": {
+            "description": "Stable action identifier (e.g. `\"lift_limit\"`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable button label (e.g. `\"Lift\"`).",
+            "type": "string"
+          },
+          "method": {
+            "description": "RPC method invoked when the owner presses this action (e.g. `\"agent_limit_lift\"`).",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Named RPC arguments passed to `method`.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "method"
+        ],
+        "type": "object"
+      },
       "event.roster_2eattention.receiver.AttentionChanged": {
         "description": "130 E1 / 207 §5.5: bus event the [`Attention`] actor publishes after a\nderive whose result differs from the last published one (ids, order,\ncontent, alerts); `count` is the new badge.",
         "properties": {
@@ -32920,6 +32987,13 @@
       "event.roster_2eattention.receiver.AttentionItem": {
         "description": "One inbox item. `id` is stable across derivations (dismiss / snooze key).",
         "properties": {
+          "actions": {
+            "description": "Explicit one-press actions offered by this item (e.g. `lift_limit` calling `agent_limit_lift`).",
+            "items": {
+              "$ref": "#/components/schemas/event.roster_2eattention.receiver.AttentionAction"
+            },
+            "type": "array"
+          },
           "agent": {
             "description": "The agent: hire / budget items, the task owner, else the desk the session belongs to (104 A3).",
             "type": [
@@ -140361,6 +140435,18 @@
             "description": "Local, separate knowledge bundle (196); independent of context memory mode.",
             "type": "boolean"
           },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.input.AgentLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional per-agent concurrency and hourly rate limits (`limits:` in `agents/<name>.md`)."
+          },
           "mcp": {
             "description": "MCP servers (or `server.tool`) it may see (67 §6.3): `None` = every\nserver, `Some([])` = none, `Some(list)` = only those.",
             "items": {
@@ -140543,6 +140629,48 @@
           "paused",
           "body"
         ],
+        "type": "object"
+      },
+      "method.roster.input.AgentLimits": {
+        "description": "Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).\nMissing fields fall back to engine defaults (`6` live children per session, `12` live children\nacross all sessions of the agent, `30` spawns/hour, `1500` model calls/hour).",
+        "properties": {
+          "max_live_children": {
+            "description": "Maximum live (unfinished) subagent sessions per session of this agent (default `6`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_live_children_agent": {
+            "description": "Maximum live (unfinished) subagent sessions across all sessions of this agent (default `12`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_model_calls_per_hour": {
+            "description": "Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window (default `1500`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_spawns_per_hour": {
+            "description": "Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window (default `30`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "method.roster.input.AgentName": {
@@ -141016,6 +141144,21 @@
           {
             "const": "terminal",
             "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.roster.input.LimitKind": {
+        "description": "Which rolling-window rate limit was breached.",
+        "oneOf": [
+          {
+            "const": "max_spawns_per_hour",
+            "description": "Rolling 60-minute `spawn_subagent` cap across an agent's sessions.",
+            "type": "string"
+          },
+          {
+            "const": "max_model_calls_per_hour",
+            "description": "Rolling 60-minute model call cap across an agent's desk/streams and descendants.",
             "type": "string"
           }
         ]
@@ -141725,6 +141868,18 @@
             "description": "Local, separate knowledge bundle (196); independent of context memory mode.",
             "type": "boolean"
           },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.output.AgentLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional per-agent concurrency and hourly rate limits (`limits:` in `agents/<name>.md`)."
+          },
           "mcp": {
             "description": "MCP servers (or `server.tool`) it may see (67 §6.3): `None` = every\nserver, `Some([])` = none, `Some(list)` = only those.",
             "items": {
@@ -141925,8 +142080,51 @@
           "memory_effort",
           "streams",
           "suggestions",
+          "limits",
           "body"
         ],
+        "type": "object"
+      },
+      "method.roster.output.AgentLimits": {
+        "description": "Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).\nMissing fields fall back to engine defaults (`6` live children per session, `12` live children\nacross all sessions of the agent, `30` spawns/hour, `1500` model calls/hour).",
+        "properties": {
+          "max_live_children": {
+            "description": "Maximum live (unfinished) subagent sessions per session of this agent (default `6`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_live_children_agent": {
+            "description": "Maximum live (unfinished) subagent sessions across all sessions of this agent (default `12`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_model_calls_per_hour": {
+            "description": "Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window (default `1500`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_spawns_per_hour": {
+            "description": "Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window (default `30`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "method.roster.output.AgentName": {
@@ -141982,6 +142180,17 @@
               "string",
               "null"
             ]
+          },
+          "effective_limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.output.EffectiveAgentLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Resolved effective per-agent limits (file overrides over fixed defaults)."
           },
           "error": {
             "default": null,
@@ -142188,9 +142397,46 @@
         ],
         "type": "object"
       },
+      "method.roster.output.AttentionAction": {
+        "description": "Explicit one-press action offered by an [`AttentionItem`] (e.g. `lift_limit` → `agent_limit_lift`).",
+        "properties": {
+          "id": {
+            "description": "Stable action identifier (e.g. `\"lift_limit\"`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable button label (e.g. `\"Lift\"`).",
+            "type": "string"
+          },
+          "method": {
+            "description": "RPC method invoked when the owner presses this action (e.g. `\"agent_limit_lift\"`).",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Named RPC arguments passed to `method`.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "method"
+        ],
+        "type": "object"
+      },
       "method.roster.output.AttentionItem": {
         "description": "One inbox item. `id` is stable across derivations (dismiss / snooze key).",
         "properties": {
+          "actions": {
+            "description": "Explicit one-press actions offered by this item (e.g. `lift_limit` calling `agent_limit_lift`).",
+            "items": {
+              "$ref": "#/components/schemas/method.roster.output.AttentionAction"
+            },
+            "type": "array"
+          },
           "agent": {
             "description": "The agent: hire / budget items, the task owner, else the desk the session belongs to (104 A3).",
             "type": [
@@ -142934,6 +143180,43 @@
       "method.roster.output.DocId": {
         "description": "A document id: 26 lowercase base32 characters (§4.1). Bound documents (knowledge, artifact,\nmeeting note) render uuid v5 of the binding key under [`DocId::NAMESPACE`], so every engine of a\nmesh mints the same id for the same thing (69 §5); notes, which have no natural key, render uuid v7.",
         "type": "string"
+      },
+      "method.roster.output.EffectiveAgentLimits": {
+        "description": "Resolved per-agent limits after applying file overrides and engine defaults.",
+        "properties": {
+          "max_live_children": {
+            "description": "Maximum live (unfinished) subagent sessions per session of this agent.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_live_children_agent": {
+            "default": 12,
+            "description": "Maximum live (unfinished) subagent sessions across all sessions of this agent.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_model_calls_per_hour": {
+            "description": "Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_spawns_per_hour": {
+            "description": "Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_live_children",
+          "max_live_children_agent",
+          "max_spawns_per_hour",
+          "max_model_calls_per_hour"
+        ],
+        "type": "object"
       },
       "method.roster.output.EngineAgent": {
         "description": "182 D8: one agent on one engine — a row of `engine_agents_list` (the\nreplicated per-engine roster; theuth is on every engine).",
@@ -143792,6 +144075,30 @@
             ],
             "description": "Current checkout, while `doing`."
           },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.output.TaskCost"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Rolled-up model-call cost over every session attributed to this task (computed on read)."
+          },
+          "cost_flag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.output.TaskCostFlag"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Outlier cost flag when total tokens exceed 5x the median of same-owner done peers (computed on read)."
+          },
           "created_by": {
             "description": "`agent:<name>` | `user` | `system`.",
             "type": "string"
@@ -143988,7 +144295,77 @@
           "attachments",
           "priority",
           "home",
+          "cost",
+          "cost_flag",
           "accent"
+        ],
+        "type": "object"
+      },
+      "method.roster.output.TaskCost": {
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "properties": {
+          "calls": {
+            "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "children": {
+            "description": "Distinct child sessions attributed to the task.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "description": "Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "description": "Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Distinct sessions attributed to the task in total.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "input_tokens",
+          "output_tokens",
+          "children",
+          "sessions"
+        ],
+        "type": "object"
+      },
+      "method.roster.output.TaskCostFlag": {
+        "description": "Outlier cost flag set when a task's token spend exceeds 5x the median of\nsame-owner done peers (at least 3 done peers with non-null cost required).",
+        "properties": {
+          "basis": {
+            "description": "Metric basis (`\"tokens\"` = `input_tokens + output_tokens`, excluding cache tokens).",
+            "type": "string"
+          },
+          "median": {
+            "description": "Median of the same metric across same-owner done peers.",
+            "format": "double",
+            "type": "number"
+          },
+          "ratio": {
+            "description": "`metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "ratio",
+          "median",
+          "basis"
         ],
         "type": "object"
       },
@@ -144272,6 +144649,18 @@
             "description": "Local, separate knowledge bundle (196); independent of context memory mode.",
             "type": "boolean"
           },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.receiver.AgentLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional per-agent concurrency and hourly rate limits (`limits:` in `agents/<name>.md`)."
+          },
           "mcp": {
             "description": "MCP servers (or `server.tool`) it may see (67 §6.3): `None` = every\nserver, `Some([])` = none, `Some(list)` = only those.",
             "items": {
@@ -144456,6 +144845,48 @@
         ],
         "type": "object"
       },
+      "method.roster.receiver.AgentLimits": {
+        "description": "Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).\nMissing fields fall back to engine defaults (`6` live children per session, `12` live children\nacross all sessions of the agent, `30` spawns/hour, `1500` model calls/hour).",
+        "properties": {
+          "max_live_children": {
+            "description": "Maximum live (unfinished) subagent sessions per session of this agent (default `6`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_live_children_agent": {
+            "description": "Maximum live (unfinished) subagent sessions across all sessions of this agent (default `12`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_model_calls_per_hour": {
+            "description": "Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window (default `1500`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_spawns_per_hour": {
+            "description": "Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window (default `30`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "method.roster.receiver.AgentName": {
         "description": "An agent name: `[a-z0-9-]{1,32}`. `theuth` is reserved for the built-in\ndefault agent and is never a roster entry (67 §6.1).",
         "type": "string"
@@ -144509,6 +144940,17 @@
               "string",
               "null"
             ]
+          },
+          "effective_limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.receiver.EffectiveAgentLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Resolved effective per-agent limits (file overrides over fixed defaults)."
           },
           "error": {
             "default": null,
@@ -144708,9 +145150,46 @@
         ],
         "type": "object"
       },
+      "method.roster.receiver.AttentionAction": {
+        "description": "Explicit one-press action offered by an [`AttentionItem`] (e.g. `lift_limit` → `agent_limit_lift`).",
+        "properties": {
+          "id": {
+            "description": "Stable action identifier (e.g. `\"lift_limit\"`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable button label (e.g. `\"Lift\"`).",
+            "type": "string"
+          },
+          "method": {
+            "description": "RPC method invoked when the owner presses this action (e.g. `\"agent_limit_lift\"`).",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Named RPC arguments passed to `method`.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "method"
+        ],
+        "type": "object"
+      },
       "method.roster.receiver.AttentionItem": {
         "description": "One inbox item. `id` is stable across derivations (dismiss / snooze key).",
         "properties": {
+          "actions": {
+            "description": "Explicit one-press actions offered by this item (e.g. `lift_limit` calling `agent_limit_lift`).",
+            "items": {
+              "$ref": "#/components/schemas/method.roster.receiver.AttentionAction"
+            },
+            "type": "array"
+          },
           "agent": {
             "description": "The agent: hire / budget items, the task owner, else the desk the session belongs to (104 A3).",
             "type": [
@@ -145420,6 +145899,42 @@
       "method.roster.receiver.DocId": {
         "description": "A document id: 26 lowercase base32 characters (§4.1). Bound documents (knowledge, artifact,\nmeeting note) render uuid v5 of the binding key under [`DocId::NAMESPACE`], so every engine of a\nmesh mints the same id for the same thing (69 §5); notes, which have no natural key, render uuid v7.",
         "type": "string"
+      },
+      "method.roster.receiver.EffectiveAgentLimits": {
+        "description": "Resolved per-agent limits after applying file overrides and engine defaults.",
+        "properties": {
+          "max_live_children": {
+            "description": "Maximum live (unfinished) subagent sessions per session of this agent.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_live_children_agent": {
+            "default": 12,
+            "description": "Maximum live (unfinished) subagent sessions across all sessions of this agent.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_model_calls_per_hour": {
+            "description": "Maximum model calls across this agent's streams/desk sessions and descendants in a rolling 60-minute window.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_spawns_per_hour": {
+            "description": "Maximum `spawn_subagent` calls across this agent's sessions in a rolling 60-minute window.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_live_children",
+          "max_spawns_per_hour",
+          "max_model_calls_per_hour"
+        ],
+        "type": "object"
       },
       "method.roster.receiver.EngineAgent": {
         "description": "182 D8: one agent on one engine — a row of `engine_agents_list` (the\nreplicated per-engine roster; theuth is on every engine).",
@@ -146249,6 +146764,30 @@
             ],
             "description": "Current checkout, while `doing`."
           },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.receiver.TaskCost"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Rolled-up model-call cost over every session attributed to this task (computed on read)."
+          },
+          "cost_flag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.receiver.TaskCostFlag"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Outlier cost flag when total tokens exceed 5x the median of same-owner done peers (computed on read)."
+          },
           "created_by": {
             "description": "`agent:<name>` | `user` | `system`.",
             "type": "string"
@@ -146430,6 +146969,74 @@
           "created_ms",
           "updated_ms",
           "no_progress_count"
+        ],
+        "type": "object"
+      },
+      "method.roster.receiver.TaskCost": {
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "properties": {
+          "calls": {
+            "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "children": {
+            "description": "Distinct child sessions attributed to the task.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "description": "Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "description": "Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Distinct sessions attributed to the task in total.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "input_tokens",
+          "output_tokens",
+          "children",
+          "sessions"
+        ],
+        "type": "object"
+      },
+      "method.roster.receiver.TaskCostFlag": {
+        "description": "Outlier cost flag set when a task's token spend exceeds 5x the median of\nsame-owner done peers (at least 3 done peers with non-null cost required).",
+        "properties": {
+          "basis": {
+            "description": "Metric basis (`\"tokens\"` = `input_tokens + output_tokens`, excluding cache tokens).",
+            "type": "string"
+          },
+          "median": {
+            "description": "Median of the same metric across same-owner done peers.",
+            "format": "double",
+            "type": "number"
+          },
+          "ratio": {
+            "description": "`metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "ratio",
+          "median",
+          "basis"
         ],
         "type": "object"
       },
@@ -162245,9 +162852,27 @@
               "null"
             ]
           },
+          "snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.sessionsync.output.SnapshotProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Chunked snapshot copy progress (`Some` while running, and the last\nfinished or failed copy stays visible until the next starts)."
+          },
           "up": {
             "description": "A stream with the peer is up now.",
             "type": "boolean"
+          },
+          "upgrade_required": {
+            "description": "Set when the peer's `Hello` lacks `CAP_CHUNKED_SNAPSHOT` and it must\nupgrade before snapshots can be transferred.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -162433,6 +163058,89 @@
         ],
         "type": "object"
       },
+      "method.sessionsync.output.SnapshotProgress": {
+        "description": "Progress of an active or most recent chunked snapshot copy to a peer.",
+        "properties": {
+          "chunks_acked": {
+            "description": "Number of snapshot chunks durably acknowledged by the peer.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_ack": {
+            "description": "When the most recent chunk ack arrived (RFC 3339).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows_acked": {
+            "description": "Number of rows durably acknowledged by the peer across acked chunks.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows_per_sec": {
+            "description": "Effective throughput in rows/s since `started`.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "rows_total_est": {
+            "description": "Cheap estimate of total rows to snapshot for this origin (computed\noutside chunk read transactions).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "started": {
+            "description": "When this chunked snapshot copy started (RFC 3339).",
+            "type": "string"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.sessionsync.output.SnapshotState"
+              }
+            ],
+            "description": "Current state: `\"running\"`, `\"done\"`, or `\"failed\"`."
+          }
+        },
+        "required": [
+          "state",
+          "chunks_acked",
+          "rows_acked",
+          "rows_total_est",
+          "started",
+          "last_ack",
+          "rows_per_sec"
+        ],
+        "type": "object"
+      },
+      "method.sessionsync.output.SnapshotState": {
+        "description": "Lifecycle state of a chunked snapshot copy to a peer.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "A chunked snapshot copy to this peer is currently in flight.",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "The last chunked snapshot copy completed and was acknowledged.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The last chunked snapshot copy failed or was interrupted before completion.",
+            "type": "string"
+          }
+        ]
+      },
       "method.sessionsync.receiver.PeerSync": {
         "description": "`sessions_sync` entry: this engine's `theuth/sessions/1` session-log\nreplication with one peer, from memory (no store read). Seqs are log\npositions: ours of our own log, the peer's of its own.",
         "properties": {
@@ -162536,9 +163244,27 @@
               "null"
             ]
           },
+          "snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.sessionsync.receiver.SnapshotProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Chunked snapshot copy progress (`Some` while running, and the last\nfinished or failed copy stays visible until the next starts)."
+          },
           "up": {
             "description": "A stream with the peer is up now.",
             "type": "boolean"
+          },
+          "upgrade_required": {
+            "description": "Set when the peer's `Hello` lacks `CAP_CHUNKED_SNAPSHOT` and it must\nupgrade before snapshots can be transferred.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -162711,6 +163437,86 @@
           "log_seq"
         ],
         "type": "object"
+      },
+      "method.sessionsync.receiver.SnapshotProgress": {
+        "description": "Progress of an active or most recent chunked snapshot copy to a peer.",
+        "properties": {
+          "chunks_acked": {
+            "description": "Number of snapshot chunks durably acknowledged by the peer.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_ack": {
+            "description": "When the most recent chunk ack arrived (RFC 3339).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows_acked": {
+            "description": "Number of rows durably acknowledged by the peer across acked chunks.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows_per_sec": {
+            "description": "Effective throughput in rows/s since `started`.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "rows_total_est": {
+            "description": "Cheap estimate of total rows to snapshot for this origin (computed\noutside chunk read transactions).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "started": {
+            "description": "When this chunked snapshot copy started (RFC 3339).",
+            "type": "string"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.sessionsync.receiver.SnapshotState"
+              }
+            ],
+            "description": "Current state: `\"running\"`, `\"done\"`, or `\"failed\"`."
+          }
+        },
+        "required": [
+          "state",
+          "chunks_acked",
+          "rows_acked",
+          "started"
+        ],
+        "type": "object"
+      },
+      "method.sessionsync.receiver.SnapshotState": {
+        "description": "Lifecycle state of a chunked snapshot copy to a peer.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "A chunked snapshot copy to this peer is currently in flight.",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "The last chunked snapshot copy completed and was acknowledged.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The last chunked snapshot copy failed or was interrupted before completion.",
+            "type": "string"
+          }
+        ]
       },
       "method.share.input.Access": {
         "description": "Who may open a share.",
@@ -165556,6 +166362,26 @@
         ],
         "type": "object"
       },
+      "method.talk.input.VoiceBenchComponentId": {
+        "description": "Which speech component a benchmark row measures.",
+        "oneOf": [
+          {
+            "const": "tts",
+            "description": "Text-to-speech (Pocket TTS).",
+            "type": "string"
+          },
+          {
+            "const": "stt-stream",
+            "description": "Streaming speech-to-text (Nemotron).",
+            "type": "string"
+          },
+          {
+            "const": "stt-utterance",
+            "description": "Whole-utterance speech-to-text (Parakeet TDT, ONNX or MLX).",
+            "type": "string"
+          }
+        ]
+      },
       "method.talk.output.Active": {
         "description": "The one live talk, as [`TalkStatus`] reports it.",
         "properties": {
@@ -166742,6 +167568,258 @@
           "last_ms"
         ],
         "type": "object"
+      },
+      "method.talk.output.VoiceBenchComponent": {
+        "description": "Benchmark result for one speech component.",
+        "properties": {
+          "detail": {
+            "description": "Extra context: missing file/path details, timeout notice, or runtime note.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.VoiceBenchComponentId"
+              }
+            ],
+            "description": "Component identifier."
+          },
+          "label": {
+            "description": "Human-readable component label.",
+            "type": "string"
+          },
+          "rtf": {
+            "description": "Real-time factor (wall time ÷ audio duration); `null` when missing or timed out.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "switch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.VoiceBenchSwitch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Switch recommendation; `null` for `fast`, `missing`, and `ok` when no cheaper local fix exists."
+          },
+          "tier": {
+            "description": "Active model/backend tier measured.",
+            "type": "string"
+          },
+          "ttfaMs": {
+            "description": "Time to first audio (TTS), time to first text (streaming STT), or whole-clip latency\n(whole-utterance STT) in milliseconds; `null` when missing or timed out.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "verdict": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.VoiceBenchVerdict"
+              }
+            ],
+            "description": "Threshold verdict."
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "tier",
+          "rtf",
+          "ttfaMs",
+          "verdict",
+          "switch"
+        ],
+        "type": "object"
+      },
+      "method.talk.output.VoiceBenchComponentId": {
+        "description": "Which speech component a benchmark row measures.",
+        "oneOf": [
+          {
+            "const": "tts",
+            "description": "Text-to-speech (Pocket TTS).",
+            "type": "string"
+          },
+          {
+            "const": "stt-stream",
+            "description": "Streaming speech-to-text (Nemotron).",
+            "type": "string"
+          },
+          {
+            "const": "stt-utterance",
+            "description": "Whole-utterance speech-to-text (Parakeet TDT, ONNX or MLX).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.output.VoiceBenchMachine": {
+        "description": "Machine metadata captured alongside a benchmark run.",
+        "properties": {
+          "accelerator": {
+            "description": "`models::accelerator::Accelerator::name` (`auto`, `cpu`, `webgpu`, `directml`, `cuda`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable host platform label.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "accelerator",
+          "label"
+        ],
+        "type": "object"
+      },
+      "method.talk.output.VoiceBenchRun": {
+        "description": "Complete output of one speech benchmark run (stored and returned over RPC).",
+        "properties": {
+          "atMs": {
+            "description": "Unix timestamp in milliseconds when the run finished.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "components": {
+            "description": "Per-component benchmark results.",
+            "items": {
+              "$ref": "#/components/schemas/method.talk.output.VoiceBenchComponent"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.VoiceBenchMachine"
+              }
+            ],
+            "description": "Machine and accelerator description."
+          },
+          "summary": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.VoiceBenchSummary"
+              }
+            ],
+            "description": "Overall verdict and summary text."
+          }
+        },
+        "required": [
+          "atMs",
+          "machine",
+          "components",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "method.talk.output.VoiceBenchSummary": {
+        "description": "Aggregate verdict across all components in a benchmark run.",
+        "properties": {
+          "ok": {
+            "description": "`true` when every measured component is `fast` or `ok` (none `slow`, none `missing`).",
+            "type": "boolean"
+          },
+          "text": {
+            "description": "Same summary text printed on the CLI `verdict:` line.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.talk.output.VoiceBenchSwitch": {
+        "description": "Concrete recommendation for improving a non-fast component.",
+        "properties": {
+          "cloudSettings": {
+            "description": "Desktop Settings route/anchor when `kind` is [`VoiceBenchSwitchKind::Cloud`].",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.VoiceBenchSwitchKind"
+              }
+            ],
+            "description": "Recommendation category."
+          },
+          "text": {
+            "description": "Exact config key / setting instruction to act on.",
+            "type": "string"
+          },
+          "tier": {
+            "description": "Target tier name when `kind` is [`VoiceBenchSwitchKind::SmallerTier`].",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.talk.output.VoiceBenchSwitchKind": {
+        "description": "Kind of switch recommended when a component is not `fast`.",
+        "oneOf": [
+          {
+            "const": "mlx",
+            "description": "Switch to the Apple-silicon MLX backend.",
+            "type": "string"
+          },
+          {
+            "const": "smaller-tier",
+            "description": "Switch to a smaller local model tier.",
+            "type": "string"
+          },
+          {
+            "const": "cloud",
+            "description": "Configure a cloud speech provider in desktop Settings.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.output.VoiceBenchVerdict": {
+        "description": "Performance verdict for one speech component.",
+        "oneOf": [
+          {
+            "const": "fast",
+            "description": "RTF ≤ [`FAST_MAX_RTF`] and within the component's TTFA budget.",
+            "type": "string"
+          },
+          {
+            "const": "ok",
+            "description": "Not `fast`, but RTF ≤ [`OK_MAX_RTF`] (keeps up with realtime).",
+            "type": "string"
+          },
+          {
+            "const": "slow",
+            "description": "Slower than realtime (RTF > [`OK_MAX_RTF`]), timed out, or failed during inference.",
+            "type": "string"
+          },
+          {
+            "const": "missing",
+            "description": "Model checkpoint or required runtime library is absent.",
+            "type": "string"
+          }
+        ]
       },
       "method.talk.output.VoiceSettings": {
         "description": "The `voice_settings` reply (153 F1): the user-facing `voice.*` keys as the engine\nholds them now (every setter has a reader; clients remember nothing).",
@@ -168036,6 +169114,255 @@
         ],
         "type": "object"
       },
+      "method.talk.receiver.VoiceBenchComponent": {
+        "description": "Benchmark result for one speech component.",
+        "properties": {
+          "detail": {
+            "description": "Extra context: missing file/path details, timeout notice, or runtime note.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchComponentId"
+              }
+            ],
+            "description": "Component identifier."
+          },
+          "label": {
+            "description": "Human-readable component label.",
+            "type": "string"
+          },
+          "rtf": {
+            "description": "Real-time factor (wall time ÷ audio duration); `null` when missing or timed out.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "switch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchSwitch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Switch recommendation; `null` for `fast`, `missing`, and `ok` when no cheaper local fix exists."
+          },
+          "tier": {
+            "description": "Active model/backend tier measured.",
+            "type": "string"
+          },
+          "ttfaMs": {
+            "description": "Time to first audio (TTS), time to first text (streaming STT), or whole-clip latency\n(whole-utterance STT) in milliseconds; `null` when missing or timed out.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "verdict": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchVerdict"
+              }
+            ],
+            "description": "Threshold verdict."
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "tier",
+          "verdict"
+        ],
+        "type": "object"
+      },
+      "method.talk.receiver.VoiceBenchComponentId": {
+        "description": "Which speech component a benchmark row measures.",
+        "oneOf": [
+          {
+            "const": "tts",
+            "description": "Text-to-speech (Pocket TTS).",
+            "type": "string"
+          },
+          {
+            "const": "stt-stream",
+            "description": "Streaming speech-to-text (Nemotron).",
+            "type": "string"
+          },
+          {
+            "const": "stt-utterance",
+            "description": "Whole-utterance speech-to-text (Parakeet TDT, ONNX or MLX).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.receiver.VoiceBenchMachine": {
+        "description": "Machine metadata captured alongside a benchmark run.",
+        "properties": {
+          "accelerator": {
+            "description": "`models::accelerator::Accelerator::name` (`auto`, `cpu`, `webgpu`, `directml`, `cuda`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable host platform label.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "accelerator",
+          "label"
+        ],
+        "type": "object"
+      },
+      "method.talk.receiver.VoiceBenchRun": {
+        "description": "Complete output of one speech benchmark run (stored and returned over RPC).",
+        "properties": {
+          "atMs": {
+            "description": "Unix timestamp in milliseconds when the run finished.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "components": {
+            "description": "Per-component benchmark results.",
+            "items": {
+              "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchComponent"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchMachine"
+              }
+            ],
+            "description": "Machine and accelerator description."
+          },
+          "summary": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchSummary"
+              }
+            ],
+            "description": "Overall verdict and summary text."
+          }
+        },
+        "required": [
+          "atMs",
+          "machine",
+          "components",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "method.talk.receiver.VoiceBenchSummary": {
+        "description": "Aggregate verdict across all components in a benchmark run.",
+        "properties": {
+          "ok": {
+            "description": "`true` when every measured component is `fast` or `ok` (none `slow`, none `missing`).",
+            "type": "boolean"
+          },
+          "text": {
+            "description": "Same summary text printed on the CLI `verdict:` line.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.talk.receiver.VoiceBenchSwitch": {
+        "description": "Concrete recommendation for improving a non-fast component.",
+        "properties": {
+          "cloudSettings": {
+            "description": "Desktop Settings route/anchor when `kind` is [`VoiceBenchSwitchKind::Cloud`].",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchSwitchKind"
+              }
+            ],
+            "description": "Recommendation category."
+          },
+          "text": {
+            "description": "Exact config key / setting instruction to act on.",
+            "type": "string"
+          },
+          "tier": {
+            "description": "Target tier name when `kind` is [`VoiceBenchSwitchKind::SmallerTier`].",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.talk.receiver.VoiceBenchSwitchKind": {
+        "description": "Kind of switch recommended when a component is not `fast`.",
+        "oneOf": [
+          {
+            "const": "mlx",
+            "description": "Switch to the Apple-silicon MLX backend.",
+            "type": "string"
+          },
+          {
+            "const": "smaller-tier",
+            "description": "Switch to a smaller local model tier.",
+            "type": "string"
+          },
+          {
+            "const": "cloud",
+            "description": "Configure a cloud speech provider in desktop Settings.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.receiver.VoiceBenchVerdict": {
+        "description": "Performance verdict for one speech component.",
+        "oneOf": [
+          {
+            "const": "fast",
+            "description": "RTF ≤ [`FAST_MAX_RTF`] and within the component's TTFA budget.",
+            "type": "string"
+          },
+          {
+            "const": "ok",
+            "description": "Not `fast`, but RTF ≤ [`OK_MAX_RTF`] (keeps up with realtime).",
+            "type": "string"
+          },
+          {
+            "const": "slow",
+            "description": "Slower than realtime (RTF > [`OK_MAX_RTF`]), timed out, or failed during inference.",
+            "type": "string"
+          },
+          {
+            "const": "missing",
+            "description": "Model checkpoint or required runtime library is absent.",
+            "type": "string"
+          }
+        ]
+      },
       "method.talk.receiver.VoiceSettings": {
         "description": "The `voice_settings` reply (153 F1): the user-facing `voice.*` keys as the engine\nholds them now (every setter has a reader; clients remember nothing).",
         "properties": {
@@ -168637,6 +169964,30 @@
             ],
             "description": "Current checkout, while `doing`."
           },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.TaskCost"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Rolled-up model-call cost over every session attributed to this task (computed on read)."
+          },
+          "cost_flag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.TaskCostFlag"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Outlier cost flag when total tokens exceed 5x the median of same-owner done peers (computed on read)."
+          },
           "created_by": {
             "description": "`agent:<name>` | `user` | `system`.",
             "type": "string"
@@ -168833,7 +170184,77 @@
           "attachments",
           "priority",
           "home",
+          "cost",
+          "cost_flag",
           "accent"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.TaskCost": {
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "properties": {
+          "calls": {
+            "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "children": {
+            "description": "Distinct child sessions attributed to the task.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "description": "Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "description": "Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Distinct sessions attributed to the task in total.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "input_tokens",
+          "output_tokens",
+          "children",
+          "sessions"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.TaskCostFlag": {
+        "description": "Outlier cost flag set when a task's token spend exceeds 5x the median of\nsame-owner done peers (at least 3 done peers with non-null cost required).",
+        "properties": {
+          "basis": {
+            "description": "Metric basis (`\"tokens\"` = `input_tokens + output_tokens`, excluding cache tokens).",
+            "type": "string"
+          },
+          "median": {
+            "description": "Median of the same metric across same-owner done peers.",
+            "format": "double",
+            "type": "number"
+          },
+          "ratio": {
+            "description": "`metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "ratio",
+          "median",
+          "basis"
         ],
         "type": "object"
       },
@@ -169192,6 +170613,30 @@
             ],
             "description": "Current checkout, while `doing`."
           },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.TaskCost"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Rolled-up model-call cost over every session attributed to this task (computed on read)."
+          },
+          "cost_flag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.TaskCostFlag"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Outlier cost flag when total tokens exceed 5x the median of same-owner done peers (computed on read)."
+          },
           "created_by": {
             "description": "`agent:<name>` | `user` | `system`.",
             "type": "string"
@@ -169373,6 +170818,74 @@
           "created_ms",
           "updated_ms",
           "no_progress_count"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.TaskCost": {
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "properties": {
+          "calls": {
+            "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "children": {
+            "description": "Distinct child sessions attributed to the task.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "description": "Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "description": "Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Distinct sessions attributed to the task in total.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "input_tokens",
+          "output_tokens",
+          "children",
+          "sessions"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.TaskCostFlag": {
+        "description": "Outlier cost flag set when a task's token spend exceeds 5x the median of\nsame-owner done peers (at least 3 done peers with non-null cost required).",
+        "properties": {
+          "basis": {
+            "description": "Metric basis (`\"tokens\"` = `input_tokens + output_tokens`, excluding cache tokens).",
+            "type": "string"
+          },
+          "median": {
+            "description": "Median of the same metric across same-owner done peers.",
+            "format": "double",
+            "type": "number"
+          },
+          "ratio": {
+            "description": "`metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "ratio",
+          "median",
+          "basis"
         ],
         "type": "object"
       },
@@ -173937,6 +175450,47 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "agent_limit_lift",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.input.LimitKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "roster"
     },
     {
       "name": "agent_pause",
@@ -204295,6 +205849,69 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "voice_bench",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "components",
+          "required": false,
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/method.talk.input.VoiceBenchComponentId"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.talk.output.VoiceBenchRun"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchRun"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "talk"
+    },
+    {
+      "name": "voice_bench_last",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/method.talk.output.VoiceBenchRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "x-theuth-receiverSchema": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "talk"
     },
     {
       "name": "voice_mlx_download",

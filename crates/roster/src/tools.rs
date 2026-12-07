@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tools::{RegisterTool, Risk, Tool, ToolCx, ToolOutput, ToolRegistry};
 
 use crate::desk::Shared;
-use crate::types::{AgentFile, AgentName, AgentStatus, Budget};
+use crate::types::{AgentFile, AgentLimits, AgentName, AgentStatus, Budget};
 use crate::{CheckPauseAgent, GetAgent, ListAgents, PauseAgentAs, ProposeAgent, PutAgent};
 
 /// The roster's system-prompt paragraph (`RegisterPrompt { plugin: "roster" }`,
@@ -78,6 +78,34 @@ pub struct AgentProposeArgs {
     /// Whether person-typed turns in this agent's desk publish "What's next?" reply suggestions. On edit: omit to keep stored, pass `false` or `true` to set.
     #[serde(default)]
     pub suggestions: Option<bool>,
+    /// Optional per-agent concurrency and hourly rate limits (`max_live_children`, `max_live_children_agent`, `max_spawns_per_hour`, `max_model_calls_per_hour`). On edit: omit to keep stored, pass `{}` to clear to defaults (owner only).
+    #[serde(default)]
+    pub limits: Option<AgentLimits>,
+}
+
+/// Resolve `(agent_caller, is_subagent)` for `session` over its full ancestry lineage:
+/// - Queries `agent::Agents` (`SessionLineage`) when running, plus `shared.stream_meta(session)`.
+/// - `agent_caller` is the first ancestor associated with a roster agent in `shared`.
+/// - `is_subagent` is `true` when `session` has a parent (`lineage.len() > 1`) and is not a desk stream.
+async fn resolve_caller(shared: &Shared, session: runtime::SessionId) -> (Option<String>, bool) {
+    let mut lineage =
+        if let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) {
+            agents
+                .ask(agent::SessionLineage(session))
+                .await
+                .unwrap_or_else(|_| vec![session])
+        } else {
+            vec![session]
+        };
+    let is_stream = shared.stream_meta(session).is_some();
+    if let Some(meta) = shared.stream_meta(session)
+        && !lineage.contains(&meta.desk)
+    {
+        lineage.push(meta.desk);
+    }
+    let caller = lineage.iter().find_map(|s| shared.agent_of(*s));
+    let is_subagent = !is_stream && lineage.len() > 1;
+    (caller, is_subagent)
 }
 
 /// Normalize a clearable optional string arg:
@@ -154,6 +182,13 @@ fn file_of(
         stored.as_ref().map(|o| o.reports_to.as_str()),
     )?;
     let suggestions = a.suggestions.unwrap_or_else(|| a.name.is_default());
+    let limits = match a.limits {
+        Some(l) => {
+            l.validate()?;
+            (!l.is_empty()).then_some(l)
+        }
+        None => None,
+    };
     Ok(AgentFile {
         name: a.name,
         title: a.title.trim().to_owned(),
@@ -180,6 +215,7 @@ fn file_of(
         memory_effort: merge_clearable_str(a.memory_effort, None),
         streams: 1,
         suggestions,
+        limits,
         body: a.charter,
     })
 }
@@ -221,6 +257,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         memory_effort: prev_memory_effort,
         streams,
         suggestions: prev_suggestions,
+        limits: prev_limits,
         body: _,
     } = prev.clone();
     let AgentProposeArgs {
@@ -238,6 +275,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         memory_effort,
         isolated_memory,
         suggestions,
+        limits,
     } = a;
     let budget: Budget = match budget.as_deref().map(str::parse) {
         Some(Ok(b)) => b,
@@ -245,6 +283,13 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         None => prev_budget,
     };
     let mcp = merge_clearable_mcp(mcp, prev_mcp)?;
+    let limits = match limits {
+        Some(l) => {
+            l.validate()?;
+            (!l.is_empty()).then_some(l)
+        }
+        None => prev_limits,
+    };
     let raw_reports_to = reports_to
         .map(|r| r.trim().to_owned())
         .filter(|r| !r.is_empty())
@@ -280,6 +325,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         memory_effort: merge_clearable_str(memory_effort, prev_memory_effort),
         streams,
         suggestions: suggestions.unwrap_or(prev_suggestions),
+        limits,
         body: charter,
     })
 }
@@ -307,10 +353,8 @@ impl Tool for AgentProposeTool {
         let Some(roster) = crate::actor() else {
             return Ok(ToolOutput::err("roster is not running"));
         };
-        let proposer = self
-            .0
-            .agent_of(cx.session)
-            .unwrap_or_else(|| AgentName::DEFAULT.to_owned());
+        let (proposer_opt, _) = resolve_caller(&self.0, cx.session).await;
+        let proposer = proposer_opt.unwrap_or_else(|| AgentName::DEFAULT.to_owned());
         let name = a.name.clone();
         let mut file = match file_of(a, &proposer, &self.0) {
             Ok(f) => f,
@@ -364,13 +408,13 @@ impl Tool for AgentPutTool {
          it after the user chose Hire / Hire paused / Replace on a draft card, or to update an existing agent \
          (including `theuth`'s own settings). From the root `theuth` desk, it may edit existing approved agents \
          directly with no approval, while new agent names are refused (use `agent_propose`); `theuth`'s own \
-         settings, budget changes, un-pausing an agent over its monthly budget cap, and pending hire proposals \
-         belong to the owner and are refused for desk callers. Other desks may not call it: they `agent_propose` \
-         and the user decides. When editing an existing agent, omitted optional fields keep their stored values; \
-         pass `\"\"` to clear `model`, `effort`, `tools`, `capabilities`, `memory_model`, or `memory_effort` to \
-         default, `[\"*\"]` to clear `mcp` to default (every server; `[]` = none), and `\"\"` or `\"none\"` to \
-         clear `budget` (owner only). `reports_to` must be `theuth` or an existing agent on the roster and cannot \
-         form a cycle."
+         settings, budget or limits changes, un-pausing an agent over its monthly budget cap or rate limit, and \
+         pending hire proposals belong to the owner and are refused for desk callers. Other desks and subagent \
+         sessions may not call it: desks `agent_propose` and the user decides. When editing an existing agent, \
+         omitted optional fields keep their stored values; pass `\"\"` to clear `model`, `effort`, `tools`, \
+         `capabilities`, `memory_model`, or `memory_effort` to default, `[\"*\"]` to clear `mcp` to default (every \
+         server; `[]` = none), and `\"\"` or `\"none\"` to clear `budget` (owner only). `reports_to` must be \
+         `theuth` or an existing agent on the roster and cannot form a cycle."
             .into()
     }
 
@@ -378,7 +422,18 @@ impl Tool for AgentPutTool {
         let Some(roster) = crate::actor() else {
             return Ok(ToolOutput::err("roster is not running"));
         };
-        let caller = self.0.agent_of(cx.session);
+        let (caller, is_subagent) = resolve_caller(&self.0, cx.session).await;
+        if is_subagent {
+            return Ok(ToolOutput::err(match caller.as_deref() {
+                Some(desk) => format!(
+                    "agent_put cannot be called from a subagent session (under agent `{desk}`): \
+                     only the owner's chat or the root `theuth` desk may edit roster agents"
+                ),
+                None => "agent_put cannot be called from a subagent session: \
+                         only the owner's chat or the root `theuth` desk may edit roster agents"
+                    .into(),
+            }));
+        }
         if let Some(desk) = caller.as_deref()
             && desk != AgentName::DEFAULT
         {
@@ -427,6 +482,14 @@ impl Tool for AgentPutTool {
         {
             return Ok(ToolOutput::err(format!(
                 "cannot change budget for `{name}` from a desk: budget belongs to the owner (the Agents view or the owner's chat)"
+            )));
+        }
+        if caller.is_some()
+            && let Some(prev) = &old
+            && file.limits != prev.limits
+        {
+            return Ok(ToolOutput::err(format!(
+                "cannot change limits for `{name}` from a desk: limits belong to the owner (the Agents view or the owner's chat)"
             )));
         }
         file.paused = target_paused;
@@ -618,6 +681,7 @@ mod tests {
             memory_effort: Some("low".into()),
             isolated_memory: Some(true),
             suggestions: None,
+            limits: None,
         }
     }
 

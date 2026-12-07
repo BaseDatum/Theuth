@@ -2,9 +2,6 @@
 //! through `Store::begin_apply` (capture disabled, so nothing echoes into our
 //! own log), `sqlite3changeset_apply` with owner-wins conflict handling,
 //! then the cursor moves. The epoch fence is checked first.
-//!
-//! [`build_snapshot`] / [`apply_snapshot`] are the bootstrap path (68
-//! decision 7); the contract commit leaves their bodies to worker L.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
@@ -13,7 +10,7 @@ use agent::store::{ApplyTx, Store};
 use libsqlite3_sys as ffi;
 use replica::PeerId;
 
-use crate::types::{LogRow, Msg};
+use crate::types::LogRow;
 
 /// What [`apply_log_row`] did with a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,22 +256,4 @@ unsafe extern "C" fn owner_wins(
         }
         _ => ffi::SQLITE_CHANGESET_OMIT,
     }
-}
-
-/// Every current row this engine holds for `origin`, one changeset per
-/// attached table and chunk of rows, tagged with `current_to_seq` of that
-/// origin's log (68 §6). May exceed one frame: ship it through
-/// [`crate::snapshot::split`].
-pub async fn build_snapshot(store: &Store, origin: &PeerId) -> anyhow::Result<Msg> {
-    crate::snapshot::build(store, origin).await
-}
-
-/// Apply a whole [`Msg::Snapshot`] in one transaction: every table's
-/// changeset through [`Store::begin_apply`] with the incoming row winning,
-/// except rows of a session whose local fence epoch is higher, then the
-/// cursor for its origin jumps to `current_to_seq`.
-pub async fn apply_snapshot(store: &Store, snapshot: &Msg) -> anyhow::Result<()> {
-    crate::snapshot::apply(store, snapshot, &mut std::collections::HashSet::new(), true)
-        .await
-        .map(drop)
 }
