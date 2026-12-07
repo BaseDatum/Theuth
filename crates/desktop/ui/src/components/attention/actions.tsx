@@ -91,9 +91,41 @@ export function SnoozeDismiss({ item, ids = [item.id], size, onResolved }: { ite
   )
 }
 
-/** 182: an offline machine's `node:<engine>` item of kind `home` — Move them here · Keep waiting; a `misplaced:<task>` item opens the task. */
+/** The id prefix of the engine's item for a routine with no machine pinned; the rest is the routine's name. */
+const UNPINNED_PREFIX = 'routine_unpinned:'
+
+/**
+ * A routine with no machine pinned will not run: Open routine, and Run on this machine (`pin_schedule(name, null)`). The
+ * engine clears the item once the routine is pinned, so the press only refetches the list; a failure stays on the item.
+ */
+export function UnpinnedActions({ item, size }: { item: AttentionItem; size: Size }) {
+  const api = useApi()
+  const qc = useQueryClient()
+  const name = item.id.slice(UNPINNED_PREFIX.length)
+  const pin = useMutation({
+    mutationFn: () => api.pin_schedule(name, null),
+    onMutate: () => setItemError([item.id], null),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ATTENTION_KEY }),
+    onError: (e) => setItemError([item.id], errorText(e)),
+  })
+  return (
+    <>
+      <Button size={size} disabled={pin.isPending} onClick={() => pin.mutate()}>
+        Run on this machine
+      </Button>
+      <Button asChild size={size} variant="outline" className={paneClass(size, TONE_NEUTRAL)}>
+        <Link to="/routines/$name/$section" params={{ name, section: 'overview' }} search={{}}>
+          Open routine
+        </Link>
+      </Button>
+    </>
+  )
+}
+
+/** 182: an offline machine's `node:<engine>` item of kind `home` — Move them here · Keep waiting; a `misplaced:<task>` item opens the task; a `routine_unpinned:<name>` item pins the routine. */
 export function HomeActions({ item, size, busy, act, then }: { item: AttentionItem; size: Size; busy: boolean; act: ReturnType<typeof useInboxActions>; then(p: Promise<unknown>): void }) {
   const mesh = useMesh().data
+  if (item.id.startsWith(UNPINNED_PREFIX)) return <UnpinnedActions item={item} size={size} />
   if (item.id.startsWith('misplaced:')) {
     return (
       item.task && (

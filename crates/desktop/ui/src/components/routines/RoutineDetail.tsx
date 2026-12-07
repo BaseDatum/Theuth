@@ -12,7 +12,7 @@ import { SectionBand } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
 import { NativeSelect } from '@/components/routines/NativeSelect'
 import { Empty, errorText, useAction } from '@/components/settings/shared'
-import { routineMachines } from '@/components/tasks/home'
+import { engineName, routineMachines } from '@/components/tasks/home'
 import { useAgents, useBoardProjects, useMesh } from '@/components/tasks/queries'
 import {
   AlertDialog,
@@ -40,6 +40,7 @@ import type { SensorInfo } from "@/rpc/bindings/method.schedule.output"
 import type { Verdict } from "@/rpc/bindings/method.schedule.output"
 import { useConnection } from '@/store/connection'
 import { useSessions } from '@/store/sessions'
+import { PinActions, UnpinnedBadge, useHereLabel } from './machine'
 import { RoutineChat } from './RoutineChat'
 import { KindBadge, RESULT_CLASS, RoutineChips, sensorArgs } from './RoutinesView'
 import { PreflightCard, checksOf, isWatcherVerdict, preflightHeading } from './preflight'
@@ -232,6 +233,7 @@ const MODE_TEXT: Record<string, string> = {
 
 /** §4 Overview: the sentence with its prompt gist, then one labelled row per part — Trigger · Stop · Run · Concurrency. */
 function Facts({ s, notHub, verdict, sensors, prompt }: { s: ScheduleInfo; notHub: boolean; verdict: Verdict | null; sensors: SensorInfo[] | undefined; prompt: string | null }) {
+  const mesh = useMesh().data
   const r = fromInfo(s)
   const kind = kindOf(r)
   const title = [s.when, s.when_sensor].filter(Boolean).join(' · ')
@@ -286,8 +288,20 @@ function Facts({ s, notHub, verdict, sensors, prompt }: { s: ScheduleInfo; notHu
               {` · ${last}`}
               {run.length ? ` · ${run.join(' · ')}` : ''}
             </span>
-            <RoutineChips s={{ ...s, last_result: null, running: false }} notHub={notHub} />
+            <RoutineChips s={{ ...s, last_result: null, running: false, unpinned: false }} notHub={notHub} />
           </span>
+        </Fact>
+        <Fact label="Runs on">
+          {s.unpinned ? (
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <UnpinnedBadge />
+              <PinActions name={s.name} />
+            </span>
+          ) : s.engine ? (
+            mesh ? engineName(mesh, s.engine) : '…'
+          ) : (
+            'the hub (any machine)'
+          )}
         </Fact>
         <Fact label="Concurrency">{kind === 'Watcher' || kind === 'event' ? (MODE_TEXT[s.mode ?? 'skip'] ?? `mode ${s.mode}`) : 'a fire due mid-run waits for the first tick after the run ends; a forced Run now while running is `skipped: busy`'}</Fact>
       </div>
@@ -403,6 +417,9 @@ function Editor({
   const chat = (useSearch({ strict: false }) as { chat?: string }).chat
   const agents = useAgents().data ?? []
   const mesh = useMesh()
+  const here = useHereLabel()
+  // A new routine defaults to the machine the app is connected to; an existing one keeps what its file says (none = unpinned, left empty until picked).
+  const selfId = mesh.data?.self_id ?? null
   const projects = useBoardProjects()
   const models = useModels()
   const runTimeoutDefault = shortDuration(Number(useConnection((s) => s.info)?.schedule_run_timeout_secs ?? 0))
@@ -418,7 +435,7 @@ function Editor({
       setApplied((a) => (a ? { ...a, callId: draft.callId } : { callId: draft.callId, at: Date.now(), file: f }))
       return
     }
-    setF(isNew ? next : { ...next, enabled: f.enabled, created: f.created })
+    setF(isNew ? next : { ...next, engine: next.engine ?? f.engine, enabled: f.enabled, created: f.created })
     setApplied({ callId: draft.callId, at: Date.now(), file: next })
   }, [draft, applied, dirty, f, isNew])
   const nameRef = useRef<HTMLInputElement>(null)
@@ -444,7 +461,7 @@ function Editor({
   const [verdict, setVerdict] = useState<{ v: Verdict; when: string } | null>(null)
   const testFile = useMutation({ mutationFn: () => api.test_schedule_file(f), onSuccess: (v) => setVerdict({ v, when: f.when ?? '' }), onError: (e) => toast.error(errorText(e)) })
   const save = useMutation({
-    mutationFn: (enabled: boolean) => api.put_schedule({ ...f, enabled }),
+    mutationFn: (enabled: boolean) => api.put_schedule({ ...f, engine: f.engine ?? (isNew ? selfId : null), enabled }),
     onSuccess: (s) => {
       void qc.invalidateQueries({ queryKey: KEY })
       toast(isNew ? `Created ${s.name}` : `Saved ${s.name}`)
@@ -685,6 +702,20 @@ function Editor({
 
           <Part legend="Run" hint="what the turn is like" error={errIn('run')}>
             {isNew && <PromptField f={f} set={set} rows={8} error={errAt('prompt')} />}
+            <Field
+              label="Runs on"
+              id="rt-engine"
+              hint={isNew ? 'where it fires; this machine unless you pick another' : initial.engine == null && !f.engine ? 'no machine is pinned: it will not run until you pick one' : 'the one machine it fires on'}
+              error={errAt('engine')}
+            >
+              <NativeSelect
+                id="rt-engine"
+                value={f.engine ?? (isNew ? (selfId ?? '') : '')}
+                onChange={(v) => set('engine', v || null)}
+                options={routineMachines(mesh.data, f.engine, isNew ? `${here}, default` : here)}
+                none={!isNew && initial.engine == null ? 'No machine pinned' : undefined}
+              />
+            </Field>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="flex items-center gap-2 text-[13px] text-fg-secondary" title="the run's reply is not delivered; only message_user reaches you">
                 <Switch size="sm" checked={f.quiet} onCheckedChange={(v) => set('quiet', v)} /> quietly
@@ -702,15 +733,6 @@ function Editor({
                     onChange={(v) => set('agent', v || null)}
                     options={[...new Set([...(f.agent ? [f.agent] : []), ...agents.map((a) => a.file.name)])]}
                     none="run in its own session"
-                  />
-                </Field>
-                <Field label="Machine" id="rt-engine" hint="where it fires; the hub's pick when none">
-                  <NativeSelect
-                    id="rt-engine"
-                    value={f.engine ?? ''}
-                    onChange={(v) => set('engine', v || null)}
-                    options={routineMachines(mesh.data, f.engine)}
-                    none="the hub (any machine)"
                   />
                 </Field>
                 <Field label="Project" id="rt-project" hint="label of the task; optional">
@@ -787,7 +809,7 @@ function Editor({
 }
 
 /** Fields that render their own `plainError` line; the section line is for the rest. */
-const FIELD_OWN: Record<string, true> = { name: true, cron: true, every: true, at: true, when: true, for: true, cooldown: true, timeout: true, missed_run: true, max_runs: true, expires: true, until: true, prompt: true, agent: true, cwd: true, run_timeout: true, effort: true }
+const FIELD_OWN: Record<string, true> = { name: true, cron: true, every: true, at: true, when: true, for: true, cooldown: true, timeout: true, missed_run: true, max_runs: true, expires: true, until: true, prompt: true, agent: true, cwd: true, run_timeout: true, effort: true, engine: true }
 
 function Part({ legend, hint, error, children }: { legend: string; hint: string; error?: string; children: React.ReactNode }) {
   return (
