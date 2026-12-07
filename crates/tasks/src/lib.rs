@@ -828,6 +828,44 @@ impl Actor for Tasks {
 }
 
 impl Tasks {
+    /// Flush any durably parked child results for continuing children whose
+    /// claiming `Doing` task just left `Doing` without a new checkout, unless
+    /// another `Doing` task on this engine still claims the same child.
+    async fn flush_released_continuing_children(&mut self) {
+        let released = self.ledger.take_released_continuing_children();
+        if released.is_empty() {
+            return;
+        }
+        let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
+            return;
+        };
+        for (child_str, owner) in released {
+            if self
+                .ledger
+                .is_continuing_child_claimed(&child_str)
+                .await
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let Ok(child) = child_str.parse::<runtime::SessionId>() else {
+                continue;
+            };
+            let owner_desk = match &owner {
+                Owner::Agent(agent_name) => self
+                    .ledger
+                    .router
+                    .as_ref()
+                    .and_then(|r| r.desk_for(agent_name))
+                    .and_then(|s| s.parse::<runtime::SessionId>().ok()),
+                _ => None,
+            };
+            let _ = agents
+                .tell(agent::DeliverParkedChildResult { child, owner_desk })
+                .await;
+        }
+    }
+
     /// The mesh's view: the connected engine set (ids and names, self
     /// included) and every paired peer as `(id, name, reachable)`; `None`
     /// when the mesh is not up (the sweep then triggers on staleness alone).
@@ -1115,9 +1153,12 @@ impl Message<UpdateTask> for Tasks {
     type Reply = Result<Task, String>;
 
     async fn handle(&mut self, m: UpdateTask, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.ledger
+        let out = self
+            .ledger
             .update(&m.id, m.patch, &m.actor, m.session.as_deref())
-            .await
+            .await?;
+        self.flush_released_continuing_children().await;
+        Ok(out)
     }
 }
 
@@ -1125,7 +1166,8 @@ impl Message<MoveTask> for Tasks {
     type Reply = Result<Task, String>;
 
     async fn handle(&mut self, m: MoveTask, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.ledger
+        let out = self
+            .ledger
             .move_to(
                 &m.id,
                 m.state,
@@ -1135,7 +1177,9 @@ impl Message<MoveTask> for Tasks {
                 &m.actor,
                 m.session.as_deref(),
             )
-            .await
+            .await?;
+        self.flush_released_continuing_children().await;
+        Ok(out)
     }
 }
 
@@ -1143,9 +1187,12 @@ impl Message<ReassignTask> for Tasks {
     type Reply = Result<Task, String>;
 
     async fn handle(&mut self, m: ReassignTask, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.ledger
+        let out = self
+            .ledger
             .reassign(&m.id, m.to, &m.why, &m.actor, m.session.as_deref())
-            .await
+            .await?;
+        self.flush_released_continuing_children().await;
+        Ok(out)
     }
 }
 
@@ -1274,6 +1321,7 @@ impl Message<Escalate> for Tasks {
             .ledger
             .escalate(&m.task, ask, &m.actor, m.session.as_deref())
             .await?;
+        self.flush_released_continuing_children().await;
         if manager == Owner::User {
             // The stored packet, not the message: a forward (103 F1) inherits
             // its question and options from the parent.
@@ -1568,7 +1616,9 @@ impl Message<EpisodeSessionsClosing> for Tasks {
         m: EpisodeSessionsClosing,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.ledger.episode_closing(&m.agent, &m.sessions).await
+        let out = self.ledger.episode_closing(&m.agent, &m.sessions).await?;
+        self.flush_released_continuing_children().await;
+        Ok(out)
     }
 }
 
@@ -1688,7 +1738,12 @@ impl Message<ContinuingChildFinished> for Tasks {
                     && let Ok(child) = m.child.parse::<runtime::SessionId>()
                     && let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
                 {
-                    let _ = agents.tell(agent::DeliverParkedChildResult { child }).await;
+                    let _ = agents
+                        .tell(agent::DeliverParkedChildResult {
+                            child,
+                            owner_desk: None,
+                        })
+                        .await;
                 }
             }
             Err(e) => {
@@ -1728,7 +1783,12 @@ impl Message<ContinuingChildFailed> for Tasks {
                     && let Ok(child) = m.child.parse::<runtime::SessionId>()
                     && let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
                 {
-                    let _ = agents.tell(agent::DeliverParkedChildResult { child }).await;
+                    let _ = agents
+                        .tell(agent::DeliverParkedChildResult {
+                            child,
+                            owner_desk: None,
+                        })
+                        .await;
                 }
             }
             Err(e) => {
@@ -1871,9 +1931,12 @@ impl Message<NoContinuation> for Tasks {
         m: NoContinuation,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.ledger
+        let out = self
+            .ledger
             .no_continuation_by_id(&m.id, &m.agent, &m.why)
-            .await
+            .await?;
+        self.flush_released_continuing_children().await;
+        Ok(out)
     }
 }
 
@@ -1885,9 +1948,12 @@ impl Message<NoContinuationLive> for Tasks {
         m: NoContinuationLive,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.ledger
+        let out = self
+            .ledger
             .no_continuation_by_id_with_live(&m.id, &m.agent, &m.why, Some(&m.live_sessions))
-            .await
+            .await?;
+        self.flush_released_continuing_children().await;
+        Ok(out)
     }
 }
 
@@ -1914,7 +1980,9 @@ impl Message<CloseForSchedule> for Tasks {
         m: CloseForSchedule,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.ledger.close_for_schedule(&m.schedule, &m.why).await
+        self.ledger.close_for_schedule(&m.schedule, &m.why).await?;
+        self.flush_released_continuing_children().await;
+        Ok(())
     }
 }
 

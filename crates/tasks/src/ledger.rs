@@ -291,24 +291,6 @@ fn continuing_reminder_matches(
     }
 }
 
-/// The task's last non-`left_to_agent:` disposition event `after` value (207).
-async fn last_disposition_in_store(store: &Store, id: &TaskId) -> R<Option<String>> {
-    Ok(store
-        .events(id)
-        .await
-        .map_err(db)?
-        .into_iter()
-        .rev()
-        .find(|e| {
-            e.field == "disposition"
-                && !e
-                    .after
-                    .as_deref()
-                    .is_some_and(|a| a.starts_with("left_to_agent:"))
-        })
-        .and_then(|e| e.after))
-}
-
 /// The task's latest non-`left_to_agent:` disposition event recorded since the
 /// latest `checkout` event (dispositions from earlier checkouts never carry over).
 async fn last_disposition_since_checkout_in_store(
@@ -365,8 +347,11 @@ fn is_fence_event_for(e: &TaskEvent, checkout_session: &str) -> bool {
 
 /// The continuing child session named in the latest disposition recorded by
 /// `checkout_session` during its checkout episode (walking past any trailing
-/// system fence event for `checkout_session`, stopping at any other `checkout`
-/// event). Used by checkout transfer and unclaimed-child detection.
+/// system fence event for `checkout_session` and any system
+/// `continuing:reported:` retirement marker, stopping at any other `checkout`
+/// event). Used by checkout transfer, unclaimed-child detection, and
+/// leave-Doing flush so a child that keeps running after reporting is still
+/// reparented on resume checkout (or flushed on close).
 async fn continuing_child_for_episode(
     store: &Store,
     id: &TaskId,
@@ -385,6 +370,14 @@ async fn continuing_child_for_episode(
                 .as_deref()
                 .is_some_and(|a| a.starts_with("left_to_agent:"))
         {
+            if e.actor == "system"
+                && e.session.is_none()
+                && e.after
+                    .as_deref()
+                    .is_some_and(|a| a.starts_with("continuing:reported:"))
+            {
+                continue;
+            }
             if e.session.as_deref() != Some(checkout_session) {
                 return Ok(None);
             }
@@ -456,6 +449,11 @@ pub struct Ledger {
     /// 182 S1: wakes already noted in their thread as undeliverable here
     /// (the agent lives on another engine).
     misplaced: HashSet<String>,
+    /// Continuing children released when their claiming `Doing` task left
+    /// `Doing` without a new checkout, paired with the task's owner before the
+    /// transition so `Tasks` can flush any durably parked result once to the
+    /// owner desk.
+    released_continuing_children: Vec<(String, Owner)>,
     /// 214 D3: every committed change goes here as a [`TaskChanged`]; the
     /// plugin publishes it on the bus. `None` = nobody listens.
     pub changed: Option<tokio::sync::mpsc::UnboundedSender<TaskChanged>>,
@@ -706,7 +704,36 @@ impl Ledger {
             unreachable_since: HashMap::new(),
             reported_busy: HashMap::new(),
             misplaced: HashSet::new(),
+            released_continuing_children: Vec::new(),
             changed: None,
+        }
+    }
+
+    /// Drain `(child_session_id, previous_owner)` entries recorded when a
+    /// claiming `Doing` task left `Doing` without a new checkout.
+    pub fn take_released_continuing_children(&mut self) -> Vec<(String, Owner)> {
+        std::mem::take(&mut self.released_continuing_children)
+    }
+
+    /// Record any continuing child claimed by `before` when a `Doing` task
+    /// leaves `Doing` without a new checkout, so `Tasks` can flush any durably
+    /// parked result once to the owner desk.
+    async fn note_left_doing(&mut self, before: &Task) {
+        if before.state != TaskState::Doing {
+            return;
+        }
+        let Some(c) = before.checkout.as_ref() else {
+            return;
+        };
+        if let Ok(Some(child)) =
+            continuing_child_for_episode(&self.store, &before.id, &c.session).await
+            && !self
+                .released_continuing_children
+                .iter()
+                .any(|(existing, _)| existing == &child)
+        {
+            self.released_continuing_children
+                .push((child, before.owner.clone()));
         }
     }
 
@@ -1697,7 +1724,7 @@ impl Ledger {
 
     /// The schedule's `until` passed (67 §7.4): its open tasks are `done`,
     /// reviewer `system`.
-    pub async fn close_for_schedule(&self, schedule: &str, why: &str) -> R<()> {
+    pub async fn close_for_schedule(&mut self, schedule: &str, why: &str) -> R<()> {
         let open: Vec<Task> = self
             .store
             .list(&TaskFilter::default())
@@ -1710,9 +1737,11 @@ impl Ledger {
             })
             .collect();
         for mut t in open {
+            let before_task = t.clone();
             let before = t.state;
             t.reviewer = Some(Owner::System);
             t.state = TaskState::Done;
+            t.checkout = None;
             t.updated_ms = self.now();
             self.save(&t).await?;
             self.event(
@@ -1726,6 +1755,7 @@ impl Ledger {
             .await;
             self.say(&t, "system", why).await;
             self.on_closed(&t).await?;
+            self.note_left_doing(&before_task).await;
         }
         Ok(())
     }
@@ -2320,6 +2350,9 @@ impl Ledger {
             self.wake(&t, &t.owner, WakeReason::Assigned, actor).await;
         }
         if t.state != before.state {
+            if before.state == TaskState::Doing {
+                self.note_left_doing(&before).await;
+            }
             match t.state {
                 TaskState::Review => {
                     if let Some(r) = &t.reviewer {
@@ -2530,6 +2563,9 @@ impl Ledger {
         )
         .await;
         if t.state != before.state {
+            if before.state == TaskState::Doing {
+                self.note_left_doing(&before).await;
+            }
             self.event(
                 &t,
                 actor,
@@ -3938,11 +3974,6 @@ impl Ledger {
             .map_err(db)
     }
 
-    /// The task's last non-`left_to_agent:` disposition event `after` value (207).
-    async fn last_disposition(&self, id: &TaskId) -> R<Option<String>> {
-        last_disposition_in_store(&self.store, id).await
-    }
-
     /// Mark a `Doing` task checkout fenced (`orphaned = true`, `epoch + 1`)
     /// and record the system `checkout` event.
     async fn fence_checkout(&mut self, t: &mut Task, c: &Checkout) -> R<()> {
@@ -4485,9 +4516,16 @@ impl Ledger {
             }
             // 207: `left_to_agent:` is the user's move on a decision, not the agent's
             // disposition; leaving a decision never changes what closing the episode does.
-            let continuing = self.last_disposition(&t.id).await?.is_some_and(|a| {
-                a.starts_with("continuing") && !a.starts_with("continuing:reported:")
-            });
+            // N4: scope to the current unfenced checkout episode and holder session,
+            // matching every other continuing matcher.
+            let continuing = !fenced(&t, c)
+                && last_disposition_since_checkout_in_store(&self.store, &t.id)
+                    .await?
+                    .is_some_and(|disp| {
+                        disp.session.as_deref() == Some(c.session.as_str())
+                            && disp.text.starts_with("continuing")
+                            && !disp.text.starts_with("continuing:reported:")
+                    });
             if continuing {
                 continue;
             }
@@ -4540,6 +4578,7 @@ impl Ledger {
             );
             return Ok(());
         }
+        let before_task = t.clone();
         let before = t.state;
         if !t.blockers.iter().any(|b| b == NO_CONTINUATION) {
             t.blockers.push(NO_CONTINUATION.to_owned());
@@ -4558,6 +4597,9 @@ impl Ledger {
                 Some("blocked".into()),
             )
             .await;
+            if before == TaskState::Doing {
+                self.note_left_doing(&before_task).await;
+            }
         }
         self.say(t, "system", why).await;
         self.wake(t, &self.manager_of(agent), WakeReason::Review, "system")
@@ -12790,6 +12832,418 @@ pub(crate) mod tests {
         assert!(
             r.ledger.dispatch().await.unwrap().is_empty(),
             "lower-priority comment/mention wakes must not deliver separately"
+        );
+    }
+
+    /// N2 (Mb5c): a non-holder session's `continuing:session:<child>`
+    /// disposition makes neither `is_continuing_child_claimed` nor
+    /// `checkout_with_transfer` fire.
+    #[tokio::test]
+    async fn non_holder_continuing_does_not_claim_child_or_trigger_transfer() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        // A different session (not checkout holder `s1-ops`) writes continuing.
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-spoof",
+                "agent:ops",
+                Some("s-intruder"),
+            )
+            .await
+            .unwrap();
+
+        assert!(
+            !r.ledger
+                .is_continuing_child_claimed("child-spoof")
+                .await
+                .unwrap(),
+            "non-holder continuing must not claim child while unfenced"
+        );
+
+        // Fence `s1-ops` and verify neither claimed nor transfer fires.
+        r.ledger.release_stream("s1-ops").await.unwrap();
+        assert!(
+            !r.ledger
+                .is_continuing_child_claimed("child-spoof")
+                .await
+                .unwrap(),
+            "non-holder continuing must not claim child while fenced"
+        );
+
+        let (_resumed, transfer) = r
+            .ledger
+            .checkout_with_transfer(&t.id, "s2-ops", "agent:ops")
+            .await
+            .unwrap();
+        assert_eq!(
+            transfer, None,
+            "non-holder continuing must not trigger checkout transfer"
+        );
+    }
+
+    /// N4: `episode_closing` scopes `continuing` dispositions to the current
+    /// unfenced checkout episode and holder session — neither a prior checkout
+    /// epoch's disposition nor a non-holder session's disposition keeps a
+    /// closing episode's task in `Doing`.
+    #[tokio::test]
+    async fn episode_closing_scopes_continuing_to_checkout_session_and_epoch() {
+        let mut r = rig().await;
+
+        // 1. Prior checkout epoch's continuing must not carry over to s2's checkout.
+        let t_old = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t_old.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t_old.id,
+                "continuing:schedule nightly",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.ledger.release_stream("s1-ops").await.unwrap();
+        r.ledger
+            .checkout(&t_old.id, "s2-ops", "agent:ops")
+            .await
+            .unwrap();
+
+        // 2. Non-holder session's continuing in the current epoch must not match.
+        let t_other = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t_other.id, "s2-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t_other.id,
+                "continuing:schedule nightly",
+                "agent:ops",
+                Some("s-intruder"),
+            )
+            .await
+            .unwrap();
+
+        // 3. Holder session's continuing in the current epoch DOES keep the task in Doing.
+        let t_ok = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t_ok.id, "s2-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t_ok.id,
+                "continuing:schedule nightly",
+                "agent:ops",
+                Some("s2-ops"),
+            )
+            .await
+            .unwrap();
+
+        let blocked = r
+            .ledger
+            .episode_closing("ops", &["s2-ops".into()])
+            .await
+            .unwrap();
+        assert!(
+            blocked.contains(&t_old.id),
+            "prior epoch continuing must not save s2 on episode_closing: {blocked:?}"
+        );
+        assert!(
+            blocked.contains(&t_other.id),
+            "non-holder continuing must not save s2 on episode_closing: {blocked:?}"
+        );
+        assert!(
+            !blocked.contains(&t_ok.id),
+            "holder's current-epoch continuing must keep task in Doing: {blocked:?}"
+        );
+        assert_eq!(
+            r.ledger.get(&t_old.id).await.unwrap().state,
+            TaskState::Blocked
+        );
+        assert_eq!(
+            r.ledger.get(&t_other.id).await.unwrap().state,
+            TaskState::Blocked
+        );
+        assert_eq!(
+            r.ledger.get(&t_ok.id).await.unwrap().state,
+            TaskState::Doing
+        );
+    }
+
+    /// N5 (probe L1): after `continuing_child_finished` retires the continuing
+    /// disposition on a live holder (`continuing:reported:<child>`), if the
+    /// holder stream later closes and is resumed by `s2`, `child` is still
+    /// claimed and reparented on `checkout_with_transfer` so later child turns
+    /// reach `s2` instead of the archived stream.
+    #[tokio::test]
+    async fn continuing_child_reported_still_reparents_on_resume_checkout() {
+        let mut r = rig().await;
+        r.router
+            .desks
+            .lock()
+            .unwrap()
+            .insert("ops".into(), "d-ops".into());
+        // `s1-ops` is registered as a live stream of ops's desk so
+        // `continuing_child_finished` treats it as alive and writes
+        // `continuing:reported:child-1`.
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-1",
+                "agent:ops",
+                Some("d-ops"),
+            )
+            .await
+            .unwrap();
+        let woken = r
+            .ledger
+            .continuing_child_finished("child-1", Some("initial report"))
+            .await
+            .unwrap();
+        assert_eq!(woken, vec![t.id.clone()]);
+        assert!(
+            !r.ledger
+                .load(&t.id)
+                .await
+                .unwrap()
+                .checkout
+                .unwrap()
+                .orphaned,
+            "live holder must stay unfenced after report"
+        );
+
+        // Later the holder closes (fenced) while child-1 may still keep running.
+        let fenced = r.ledger.release_stream("d-ops").await.unwrap();
+        assert_eq!(fenced, vec![t.id.clone()]);
+
+        // Child must still be claimed for the fenced episode and transferred to s2 on resume.
+        assert!(
+            r.ledger
+                .is_continuing_child_claimed("child-1")
+                .await
+                .unwrap(),
+            "reported child of fenced episode must remain claimed until resume or close"
+        );
+        let (_resumed, transfer) = r
+            .ledger
+            .checkout_with_transfer(&t.id, "s2-ops", "agent:ops")
+            .await
+            .unwrap();
+        assert_eq!(
+            transfer,
+            Some(CheckoutTransfer {
+                old_session: "d-ops".into(),
+                new_session: "s2-ops".into(),
+                child: "child-1".into(),
+            }),
+            "resume checkout must reparent child even after continuing:reported"
+        );
+
+        // If the holder subsequently writes a non-child disposition after reporting,
+        // transfer must NOT carry the old child.
+        let t2 = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t2.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t2.id,
+                "continuing:session:child-2",
+                "agent:ops",
+                Some("d-ops"),
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .continuing_child_finished("child-2", Some("done"))
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(&t2.id, "delegated", "agent:ops", Some("d-ops"))
+            .await
+            .unwrap();
+        r.ledger.release_stream("d-ops").await.unwrap();
+        assert!(
+            !r.ledger
+                .is_continuing_child_claimed("child-2")
+                .await
+                .unwrap()
+        );
+        let (_, transfer2) = r
+            .ledger
+            .checkout_with_transfer(&t2.id, "s2-ops", "agent:ops")
+            .await
+            .unwrap();
+        assert_eq!(transfer2, None);
+    }
+
+    /// N1 (ledger leave-Doing): closing or moving a claiming `Doing` task out
+    /// of `Doing` (done, review, blocked, cancelled, reassign) without a new
+    /// checkout records its continuing child for owner-desk flush.
+    #[tokio::test]
+    async fn leaving_doing_releases_continuing_child_for_parked_flush() {
+        let mut r = rig().await;
+
+        // 1. Done (user closes Doing task directly).
+        let t_done = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t_done.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t_done.id,
+                "continuing:session:child-done",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .move_to(&t_done.id, TaskState::Done, None, None, None, "user", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            r.ledger.take_released_continuing_children(),
+            vec![("child-done".into(), Owner::Agent("ops".into()))]
+        );
+        assert!(
+            !r.ledger
+                .is_continuing_child_claimed("child-done")
+                .await
+                .unwrap()
+        );
+
+        // 2. Review.
+        let t_rev = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t_rev.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t_rev.id,
+                "continuing:session:child-rev",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .move_to(
+                &t_rev.id,
+                TaskState::Review,
+                None,
+                None,
+                None,
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            r.ledger.take_released_continuing_children(),
+            vec![("child-rev".into(), Owner::Agent("ops".into()))]
+        );
+
+        // 3. Cancelled.
+        let t_cancel = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t_cancel.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t_cancel.id,
+                "continuing:session:child-cancel",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .move_to(
+                &t_cancel.id,
+                TaskState::Cancelled,
+                None,
+                None,
+                None,
+                "user",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            r.ledger.take_released_continuing_children(),
+            vec![("child-cancel".into(), Owner::Agent("ops".into()))]
+        );
+
+        // 4. Reassign (retains previous owner `ops` for desk flush).
+        let t_reas = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t_reas.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t_reas.id,
+                "continuing:session:child-reas",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .reassign(
+                &t_reas.id,
+                Owner::Agent("lead".into()),
+                "better fit",
+                "user",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            r.ledger.take_released_continuing_children(),
+            vec![("child-reas".into(), Owner::Agent("ops".into()))]
+        );
+
+        // 5. Blocked via no_continuation.
+        let t_blk = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t_blk.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t_blk.id,
+                "continuing:session:child-blk",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .no_continuation_by_id(&t_blk.id, "ops", "child died")
+            .await
+            .unwrap();
+        assert_eq!(
+            r.ledger.take_released_continuing_children(),
+            vec![("child-blk".into(), Owner::Agent("ops".into()))]
         );
     }
 }
