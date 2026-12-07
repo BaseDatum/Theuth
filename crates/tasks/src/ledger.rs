@@ -171,7 +171,21 @@ impl SweepProber {
             {
                 continue;
             }
-            let live = self.probe.liveness(&c.session).await;
+            let mut live = self.probe.liveness(&c.session).await;
+            if let Some(child) = last_disposition_in_store(&self.store, &t.id)
+                .await?
+                .as_deref()
+                .and_then(continuing_session)
+                && let Some(child_live) = self.probe.liveness(child).await
+            {
+                live = Some(match live {
+                    Some(l) => Liveness {
+                        active_now: l.active_now || child_live.active_now,
+                        last_active_ms: l.last_active_ms.max(child_live.last_active_ms),
+                    },
+                    None => child_live,
+                });
+            }
             out.insert(
                 t.id,
                 Probed {
@@ -205,6 +219,60 @@ struct DeliveredWake {
     updated_ms: u64,
     /// Highest `task_thread_entries.id` covered by this wake delivery.
     thread_cursor: i64,
+}
+
+/// Parse a continuing child session id from a disposition value
+/// (`continuing:session:<id>`, optionally followed by extra tokens such as a
+/// backstop `reminder:<rid>`).
+pub fn continuing_session(disposition: &str) -> Option<&str> {
+    let rest = disposition.strip_prefix("continuing:")?;
+    rest.split_whitespace().find_map(|tok| {
+        tok.strip_prefix("session:")
+            .map(|id| id.trim_matches(|c: char| matches!(c, ',' | ';' | ')' | ']')))
+            .filter(|id| !id.is_empty())
+    })
+}
+
+/// Parse a backstop reminder id from a `continuing:` disposition value
+/// (`continuing:reminder:<id>` or `continuing:session:<sid> reminder:<id>`).
+pub fn continuing_reminder(disposition: &str) -> Option<&str> {
+    let rest = disposition.strip_prefix("continuing:")?;
+    rest.split_whitespace().find_map(|tok| {
+        tok.strip_prefix("reminder:")
+            .map(|id| id.trim_matches(|c: char| matches!(c, ',' | ';' | ')' | ']')))
+            .filter(|id| !id.is_empty())
+    })
+}
+
+/// The task's last non-`left_to_agent:` disposition event `after` value (207).
+async fn last_disposition_in_store(store: &Store, id: &TaskId) -> R<Option<String>> {
+    Ok(store
+        .events(id)
+        .await
+        .map_err(db)?
+        .into_iter()
+        .rev()
+        .find(|e| {
+            e.field == "disposition"
+                && !e
+                    .after
+                    .as_deref()
+                    .is_some_and(|a| a.starts_with("left_to_agent:"))
+        })
+        .and_then(|e| e.after))
+}
+
+/// Metadata emitted when [`Ledger::checkout_with_transfer`] moves a task's
+/// checkout from `old_session` to `new_session` while its last disposition
+/// names a continuing child session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckoutTransfer {
+    /// Previous checkout session that held the task.
+    pub old_session: String,
+    /// New checkout session taking over the task.
+    pub new_session: String,
+    /// Child session id named in `continuing:session:<child>`.
+    pub child: String,
 }
 
 /// The rules over the store.
@@ -2338,6 +2406,20 @@ impl Ledger {
     /// 182 D3: only the engine that works the task checks it out; a legacy
     /// row checked out by the lease holder is homed here from then on.
     pub async fn checkout(&self, id: &TaskId, session: &str, actor: &str) -> R<Task> {
+        self.checkout_with_transfer(id, session, actor)
+            .await
+            .map(|(t, _)| t)
+    }
+
+    /// Like [`Self::checkout`], also returning a [`CheckoutTransfer`] when the
+    /// checkout moved from an earlier session to `session` and the task's last
+    /// disposition names a continuing child (`continuing:session:<child>`).
+    pub async fn checkout_with_transfer(
+        &self,
+        id: &TaskId,
+        session: &str,
+        actor: &str,
+    ) -> R<(Task, Option<CheckoutTransfer>)> {
         let mut t = self.load(id).await?;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
         if !acts_for(actor, &t.owner) {
@@ -2353,7 +2435,7 @@ impl Ledger {
             // 182 M2c: a checkout of an engine the task moved away from never holds.
             (TaskState::Doing, Some(c)) if !fenced(&t, c) => {
                 if c.session == session && c.engine == self.engine {
-                    return self.with_blocks(t).await;
+                    return Ok((self.with_blocks(t).await?, None));
                 }
                 return Err(format!(
                     "conflict: checked out by {} on {} (epoch {})",
@@ -2363,11 +2445,11 @@ impl Ledger {
             (TaskState::Todo | TaskState::Blocked | TaskState::Doing, _) => {}
             (s, _) => return Err(format!("task is {}", s.as_str())),
         }
-        if t.home.is_none() && self.homed {
-            t.home = Some(self.engine.clone());
-        }
         if t.state == TaskState::Blocked && !t.blockers.is_empty() {
             return Err(format!("still blocked on {}", t.blockers.join(", ")));
+        }
+        if t.home.is_none() && self.homed {
+            t.home = Some(self.engine.clone());
         }
         let now = self.now();
         let prev = t.checkout.take();
@@ -2404,7 +2486,22 @@ impl Ledger {
             )
             .await;
         }
-        self.with_blocks(t).await
+        let transfer = if let Some(old) = prev.as_ref().filter(|old| old.session != session)
+            && let Some(child) = self
+                .last_disposition(&t.id)
+                .await?
+                .as_deref()
+                .and_then(continuing_session)
+        {
+            Some(CheckoutTransfer {
+                old_session: old.session.clone(),
+                new_session: session.to_owned(),
+                child: child.to_owned(),
+            })
+        } else {
+            None
+        };
+        Ok((self.with_blocks(t).await?, transfer))
     }
 
     /// `task_comment` / `task_note`: a block in the thread. A comment wakes
@@ -3057,7 +3154,8 @@ impl Ledger {
             let to_holder = task.as_ref().is_some_and(|t| {
                 t.state == TaskState::Doing
                     && t.checkout.as_ref().is_some_and(|c| {
-                        c.engine == self.engine
+                        !fenced(t, c)
+                            && c.engine == self.engine
                             && self
                                 .router
                                 .as_ref()
@@ -3465,13 +3563,67 @@ impl Ledger {
             .map_err(db)
     }
 
+    /// The task's last non-`left_to_agent:` disposition event `after` value (207).
+    async fn last_disposition(&self, id: &TaskId) -> R<Option<String>> {
+        last_disposition_in_store(&self.store, id).await
+    }
+
+    /// Fence a `Doing` task checkout (`orphaned = true`, `epoch + 1`), record
+    /// the checkout event and system thread note, and ensure an unclaimed
+    /// `Resume` wake exists if no applicable unclaimed wake is already queued.
+    async fn fence_task(
+        &mut self,
+        t: &mut Task,
+        c: &Checkout,
+        wakes: &[Wake],
+        note: &str,
+    ) -> R<()> {
+        let now = self.now();
+        let mut n = c.clone();
+        n.orphaned = true;
+        n.epoch += 1;
+        t.checkout = Some(n.clone());
+        t.updated_ms = now;
+        self.save(t).await?;
+        self.event(
+            t,
+            "system",
+            None,
+            "checkout",
+            Some(checkout_text(c)),
+            Some(checkout_text(&n)),
+        )
+        .await;
+        self.say(t, "system", note).await;
+        let has_wake = wakes.iter().any(|w| {
+            w.task.as_ref() == Some(&t.id)
+                && w.claimed_by.is_none()
+                && w.reason.applies_to(TaskState::Doing)
+        });
+        if !has_wake {
+            self.wake(t, &t.owner, WakeReason::Resume, "system").await;
+        }
+        Ok(())
+    }
+
     /// 238: a parallel stream `session` closed (or was found orphaned on boot)
     /// and will never run again. Release any wakes still claimed by it, drop
     /// its delivery tracking, and fence (`orphaned = true`, `epoch + 1`) any
-    /// `Doing` task checkout it still holds so another session can check the
-    /// task out immediately. Ensures a `Resume` wake exists if no unclaimed
-    /// wake for that task is already queued.
+    /// `Doing` task checkout it still holds — unless the task's last
+    /// disposition is `continuing:session:<X>` and `X` is still alive
+    /// (checked via `self.probe`). Ensures a `Resume` wake exists for each
+    /// fenced task if no unclaimed wake for that task is already queued.
     pub async fn release_stream(&mut self, session: &str) -> R<Vec<TaskId>> {
+        self.release_stream_with_live(session, None).await
+    }
+
+    /// Like [`Self::release_stream`], using a caller-supplied set of currently
+    /// live session ids (`Some`) instead of querying `self.probe` (`None`).
+    pub async fn release_stream_with_live(
+        &mut self,
+        session: &str,
+        live_sessions: Option<&HashSet<String>>,
+    ) -> R<Vec<TaskId>> {
         let now = self.now();
         self.store
             .release_claimed_by(session, now)
@@ -3496,37 +3648,194 @@ impl Ledger {
             if c.session != session || fenced(&t, &c) || !self.works(&t) {
                 continue;
             }
-            let mut n = c.clone();
-            n.orphaned = true;
-            n.epoch += 1;
-            t.checkout = Some(n.clone());
-            t.updated_ms = now;
-            self.save(&t).await?;
-            self.event(
-                &t,
-                "system",
-                None,
-                "checkout",
-                Some(checkout_text(&c)),
-                Some(checkout_text(&n)),
-            )
-            .await;
-            self.say(
-                &t,
-                "system",
-                &format!(
-                    "stream session {session} closed without finishing; resume from the last progress note"
-                ),
-            )
-            .await;
-            let has_wake = wakes.iter().any(|w| {
-                w.task.as_ref() == Some(&t.id)
-                    && w.claimed_by.is_none()
-                    && w.reason.applies_to(TaskState::Doing)
-            });
-            if !has_wake {
-                self.wake(&t, &t.owner, WakeReason::Resume, "system").await;
+            if let Some(child) = self
+                .last_disposition(&t.id)
+                .await?
+                .as_deref()
+                .and_then(continuing_session)
+            {
+                let child_alive = match live_sessions {
+                    Some(live) => live.contains(child),
+                    None => self
+                        .probe
+                        .liveness(child)
+                        .await
+                        .is_some_and(|l| l.active_now),
+                };
+                if child_alive {
+                    continue;
+                }
             }
+            let note = format!(
+                "stream session {session} closed without finishing; resume from the last progress note"
+            );
+            self.fence_task(&mut t, &c, &wakes, &note).await?;
+            orphaned.push(t.id);
+        }
+        Ok(orphaned)
+    }
+
+    /// A child subagent named in a `Doing` task's `continuing:session:<child>`
+    /// disposition finished with a final report: wake the task's owner desk
+    /// (`WakeReason::ChildrenCompleted`) with a thread note. If the holding
+    /// stream session is already closed (neither the agent's open desk nor a
+    /// live stream), mark the old checkout fenced so the woken owner can check
+    /// the task out without conflict.
+    pub async fn continuing_child_finished(
+        &mut self,
+        child: &str,
+        summary: Option<&str>,
+    ) -> R<Vec<TaskId>> {
+        let now = self.now();
+        let doing = self
+            .store
+            .list(&TaskFilter {
+                state: Some(vec![TaskState::Doing]),
+                ..Default::default()
+            })
+            .await
+            .map_err(db)?;
+        let mut woken = Vec::new();
+        for mut t in doing {
+            let Some(c) = t.checkout.clone() else {
+                continue;
+            };
+            if fenced(&t, &c) || !self.works(&t) {
+                continue;
+            }
+            if self
+                .last_disposition(&t.id)
+                .await?
+                .as_deref()
+                .and_then(continuing_session)
+                != Some(child)
+            {
+                continue;
+            }
+            let note = match summary.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(s) => format!("continuing child session:{child} finished: {s}"),
+                None => {
+                    format!("continuing child session:{child} finished; follow up on its report")
+                }
+            };
+            self.say(&t, "system", &note).await;
+            let holder_closed = self.router.as_ref().is_some_and(|r| {
+                agent_name(&t.owner).is_some_and(|a| {
+                    r.desk_for(a).as_deref() != Some(c.session.as_str())
+                        && r.desk_of_session(&c.session).is_none()
+                })
+            });
+            if holder_closed {
+                let mut n = c.clone();
+                n.orphaned = true;
+                n.epoch += 1;
+                t.checkout = Some(n.clone());
+                t.updated_ms = now;
+                self.save(&t).await?;
+                self.event(
+                    &t,
+                    "system",
+                    None,
+                    "checkout",
+                    Some(checkout_text(&c)),
+                    Some(checkout_text(&n)),
+                )
+                .await;
+            }
+            self.wake(&t, &t.owner, WakeReason::ChildrenCompleted, "system")
+                .await;
+            woken.push(t.id);
+        }
+        Ok(woken)
+    }
+
+    /// Deferred fence when a continuing child (`continuing:session:<child>`)
+    /// ended without a final report, died, or was deleted: fence every matching
+    /// unfenced `Doing` checkout and ensure a `Resume` wake is queued.
+    pub async fn continuing_child_failed(
+        &mut self,
+        child: &str,
+        reason: Option<&str>,
+    ) -> R<Vec<TaskId>> {
+        let doing = self
+            .store
+            .list(&TaskFilter {
+                state: Some(vec![TaskState::Doing]),
+                ..Default::default()
+            })
+            .await
+            .map_err(db)?;
+        let wakes = self.store.wakes().await.map_err(db)?;
+        let mut orphaned = Vec::new();
+        for mut t in doing {
+            let Some(c) = t.checkout.clone() else {
+                continue;
+            };
+            if fenced(&t, &c) || !self.works(&t) {
+                continue;
+            }
+            if self
+                .last_disposition(&t.id)
+                .await?
+                .as_deref()
+                .and_then(continuing_session)
+                != Some(child)
+            {
+                continue;
+            }
+            let detail = reason
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|r| format!(" ({r})"))
+                .unwrap_or_default();
+            let note = format!(
+                "continuing child session:{child} ended without a final report{detail}; resume from the last progress note"
+            );
+            self.fence_task(&mut t, &c, &wakes, &note).await?;
+            orphaned.push(t.id);
+        }
+        Ok(orphaned)
+    }
+
+    /// Deferred fence when a backstop reminder named in a `Doing` task's
+    /// `continuing:` disposition (`continuing:reminder:<id>` or
+    /// `continuing:session:<X> reminder:<id>`) fires: fence the checkout and
+    /// ensure a `Resume` wake is queued.
+    pub async fn continuing_reminder_fired(
+        &mut self,
+        session: &str,
+        reminder_id: &str,
+    ) -> R<Vec<TaskId>> {
+        let doing = self
+            .store
+            .list(&TaskFilter {
+                state: Some(vec![TaskState::Doing]),
+                ..Default::default()
+            })
+            .await
+            .map_err(db)?;
+        let wakes = self.store.wakes().await.map_err(db)?;
+        let mut orphaned = Vec::new();
+        for mut t in doing {
+            let Some(c) = t.checkout.clone() else {
+                continue;
+            };
+            if fenced(&t, &c) || !self.works(&t) {
+                continue;
+            }
+            if self
+                .last_disposition(&t.id)
+                .await?
+                .as_deref()
+                .and_then(continuing_reminder)
+                != Some(reminder_id)
+            {
+                continue;
+            }
+            let note = format!(
+                "backstop reminder {reminder_id} on session {session} fired; resume from the last progress note"
+            );
+            self.fence_task(&mut t, &c, &wakes, &note).await?;
             orphaned.push(t.id);
         }
         Ok(orphaned)
@@ -3784,24 +4093,9 @@ impl Ledger {
             // 207: `left_to_agent:` is the user's move on a decision, not the agent's
             // disposition; leaving a decision never changes what closing the episode does.
             let continuing = self
-                .store
-                .events(&t.id)
-                .await
-                .map_err(db)?
-                .into_iter()
-                .rev()
-                .find(|e| {
-                    e.field == "disposition"
-                        && !e
-                            .after
-                            .as_deref()
-                            .is_some_and(|a| a.starts_with("left_to_agent:"))
-                })
-                .is_some_and(|e| {
-                    e.after
-                        .as_deref()
-                        .is_some_and(|a| a.starts_with("continuing"))
-                });
+                .last_disposition(&t.id)
+                .await?
+                .is_some_and(|a| a.starts_with("continuing"));
             if continuing {
                 continue;
             }
@@ -9879,6 +10173,271 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(t2_wakes.len(), 1, "no duplicate wake: {t2_wakes:?}");
         assert!(t2_wakes[0].claimed_by.is_none());
+    }
+
+    #[tokio::test]
+    async fn release_stream_with_live_continuing_child_keeps_checkout_and_queues_no_resume() {
+        let mut r = rig().await;
+        r.router.streams.lock().unwrap().insert("ops".into(), 2);
+        let t1 = r.task("agent:ops").await;
+        let t2 = r.task("agent:ops").await;
+        let batch = r.ledger.dispatch().await.unwrap();
+        assert_eq!(batch.len(), 2);
+        r.ledger
+            .delivered(&batch[0].wake, Some("d-ops"))
+            .await
+            .unwrap();
+        r.ledger
+            .delivered(&batch[1].wake, Some("s1-ops"))
+            .await
+            .unwrap();
+        r.ledger
+            .checkout(&t1.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .checkout(&t2.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        // s1 recorded continuing:session:child-1 and finished its wake, while child-1 is live.
+        r.ledger
+            .note_disposition(
+                &t2.id,
+                "continuing:session:child-1",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.ledger.finish_wake(&batch[1].wake).await.unwrap();
+        // Another wake claimed by s1-ops (for a different task) must still be released.
+        let t3 = r.task("agent:ops").await;
+        let extra = r
+            .ledger
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|w| w.task.as_ref() == Some(&t3.id))
+            .expect("t3 wake");
+        r.ledger
+            .store
+            .claim(&extra.id, Some("s1-ops"), 0)
+            .await
+            .unwrap();
+
+        let now = r.clock.load(Ordering::Relaxed);
+        r.probe.0.lock().await.insert(
+            "child-1".into(),
+            Liveness {
+                active_now: true,
+                last_active_ms: Some(now),
+            },
+        );
+
+        let orphaned = r.ledger.release_stream("s1-ops").await.unwrap();
+        assert!(
+            orphaned.is_empty(),
+            "live continuing child must prevent fencing: {orphaned:?}"
+        );
+
+        let t2_after = r.ledger.load(&t2.id).await.unwrap();
+        let co = t2_after.checkout.expect("checkout preserved");
+        assert!(!co.orphaned, "t2 checkout must stay unfenced");
+        assert_eq!(co.epoch, 1, "t2 checkout epoch must stay unchanged");
+        assert_eq!(co.session, "s1-ops");
+
+        let wakes = r.ledger.wakes().await.unwrap();
+        let resume_wakes: Vec<_> = wakes
+            .iter()
+            .filter(|w| w.task.as_ref() == Some(&t2.id) && w.reason == WakeReason::Resume)
+            .collect();
+        assert!(
+            resume_wakes.is_empty(),
+            "no Resume wake should be queued while continuing child is live: {resume_wakes:?}"
+        );
+        let extra_after = wakes
+            .iter()
+            .find(|w| w.id == extra.id)
+            .expect("t3 wake kept");
+        assert!(
+            extra_after.claimed_by.is_none(),
+            "other claimed wakes of s1-ops must still be released"
+        );
+    }
+
+    #[tokio::test]
+    async fn continuing_child_finished_wakes_owner_and_fences_closed_stream() {
+        let mut r = rig().await;
+        r.router.streams.lock().unwrap().insert("ops".into(), 2);
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-1",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        // Clear initial assigned wake.
+        for w in r.ledger.wakes().await.unwrap() {
+            r.ledger.finish_wake(&w).await.unwrap();
+        }
+        // s1-ops is closed (not desk_for("ops") which is "d-ops", and desk_of_session("s1-ops") is None).
+        let woken = r
+            .ledger
+            .continuing_child_finished("child-1", Some("all tests pass"))
+            .await
+            .unwrap();
+        assert_eq!(woken, vec![t.id.clone()]);
+
+        let after = r.ledger.load(&t.id).await.unwrap();
+        let co = after.checkout.expect("checkout kept as fenced");
+        assert!(
+            co.orphaned,
+            "closed stream checkout fenced so owner can take over"
+        );
+        assert_eq!(co.epoch, 2);
+        let wakes = r.ledger.wakes().await.unwrap();
+        assert!(
+            wakes.iter().any(
+                |w| w.task.as_ref() == Some(&t.id) && w.reason == WakeReason::ChildrenCompleted
+            ),
+            "owner must be woken with ChildrenCompleted: {wakes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn continuing_child_failed_and_reminder_fired_fence_and_queue_resume() {
+        let mut r = rig().await;
+        let t1 = r.task("agent:ops").await;
+        let t2 = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t1.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .checkout(&t2.id, "s2-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t1.id,
+                "continuing:session:child-dead",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t2.id,
+                "continuing:session:child-slow reminder:r9",
+                "agent:ops",
+                Some("s2-ops"),
+            )
+            .await
+            .unwrap();
+        for w in r.ledger.wakes().await.unwrap() {
+            r.ledger.finish_wake(&w).await.unwrap();
+        }
+
+        let fenced1 = r
+            .ledger
+            .continuing_child_failed("child-dead", Some("error"))
+            .await
+            .unwrap();
+        assert_eq!(fenced1, vec![t1.id.clone()]);
+        assert!(
+            r.ledger
+                .load(&t1.id)
+                .await
+                .unwrap()
+                .checkout
+                .unwrap()
+                .orphaned
+        );
+        assert!(
+            !r.ledger
+                .load(&t2.id)
+                .await
+                .unwrap()
+                .checkout
+                .unwrap()
+                .orphaned
+        );
+
+        let fenced2 = r
+            .ledger
+            .continuing_reminder_fired("s2-ops", "r9")
+            .await
+            .unwrap();
+        assert_eq!(fenced2, vec![t2.id.clone()]);
+        assert!(
+            r.ledger
+                .load(&t2.id)
+                .await
+                .unwrap()
+                .checkout
+                .unwrap()
+                .orphaned
+        );
+
+        let wakes = r.ledger.wakes().await.unwrap();
+        for tid in [&t1.id, &t2.id] {
+            assert!(
+                wakes
+                    .iter()
+                    .any(|w| w.task.as_ref() == Some(tid) && w.reason == WakeReason::Resume),
+                "Resume wake expected for {tid}: {wakes:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sweep_respects_live_continuing_child_session() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-active",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.tick(1_000_000);
+        let now = r.clock.load(Ordering::Relaxed);
+        r.probe.0.lock().await.insert(
+            "child-active".into(),
+            Liveness {
+                active_now: true,
+                last_active_ms: Some(now),
+            },
+        );
+        assert!(
+            r.ledger.sweep(None).await.unwrap().is_empty(),
+            "sweep must not orphan task while continuing:session child is active"
+        );
+        assert!(
+            !r.ledger
+                .load(&t.id)
+                .await
+                .unwrap()
+                .checkout
+                .unwrap()
+                .orphaned
+        );
     }
 
     #[tokio::test]

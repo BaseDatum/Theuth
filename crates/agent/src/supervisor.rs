@@ -3504,6 +3504,32 @@ impl Agents {
             self.enqueued.remove(&receipt.id);
             return Ok(());
         }
+        // Closed/archived parallel stream: do not resurrect it with a peer turn;
+        // Roster wakes the task's owner desk on the child's TurnFinished instead.
+        if self
+            .store
+            .session(parent)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|r| r.kind == SessionKind::Stream && r.archived)
+        {
+            tracing::info!(
+                session = %child,
+                %parent,
+                "child result recorded without resurrecting archived stream parent"
+            );
+            let revision = generation.revision() as i64;
+            if let Ok(Some(r)) = self
+                .store
+                .consume_exchange_direct(receipt.id, parent, revision)
+                .await
+            {
+                self.peer_changed(&r).await;
+            }
+            self.enqueued.remove(&receipt.id);
+            return Ok(());
+        }
         // 139 §8 "Children" (69 P): the parent moved to another engine — its
         // owner runs the intake. `enqueue_peer` would spawn a local actor for
         // a session this engine no longer owns, whose intake refuses the row.
@@ -5869,6 +5895,121 @@ impl Message<StopChild> for Agents {
         _: &mut Context<Self, Self::Reply>,
     ) -> Result<StopChildReceipt, String> {
         self.stop_child(m).await
+    }
+}
+
+/// `ask` → `Result<bool, String>`: re-point `child`'s parent session to
+/// `new_parent` (when a task checkout transfers from a fenced stream to a
+/// resume session). When `old_parent` is `Some`, only reparents if `child`'s
+/// current parent matches `old_parent`. Returns `true` if updated or already
+/// pointed at `new_parent`, `false` if skipped.
+#[derive(Clone, Copy, Debug)]
+pub struct ReparentChild {
+    /// Subagent session to reparent.
+    pub child: SessionId,
+    /// Optional guard: only reparent when current parent matches this session.
+    pub old_parent: Option<SessionId>,
+    /// New parent session that now holds the task checkout.
+    pub new_parent: SessionId,
+}
+
+impl Message<ReparentChild> for Agents {
+    type Reply = Result<bool, String>;
+
+    async fn handle(
+        &mut self,
+        m: ReparentChild,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Result<bool, String> {
+        if m.child == m.new_parent {
+            return Err("cannot reparent a session to itself".into());
+        }
+        let store = self.store_for(m.child);
+        let child_row = store
+            .session(m.child)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("unknown child session:{}", m.child))?;
+        if store
+            .session(m.new_parent)
+            .await
+            .map_err(|e| e.to_string())?
+            .is_none()
+        {
+            return Err(format!("unknown new parent session:{}", m.new_parent));
+        }
+        let current_parent = self
+            .sessions
+            .get(&m.child)
+            .and_then(|l| l.parent.as_ref().map(|(p, _)| *p))
+            .or(child_row.parent);
+        if let Some(expected) = m.old_parent
+            && current_parent != Some(expected)
+        {
+            return Ok(false);
+        }
+        if current_parent == Some(m.new_parent) {
+            return Ok(true);
+        }
+        store
+            .reparent_session(m.child, m.new_parent)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(live) = self.sessions.get_mut(&m.child) {
+            let name = live
+                .parent
+                .as_ref()
+                .map(|(_, n)| n.clone())
+                .or_else(|| child_row.name.clone())
+                .unwrap_or_default();
+            live.parent = Some((m.new_parent, name));
+        }
+        self.mirror(m.new_parent).await;
+        self.mirror(m.child).await;
+        if let Err(e) = self
+            .communication
+            .0
+            .write()
+            .reparent_child(m.child, m.new_parent)
+        {
+            tracing::warn!(
+                child = %m.child,
+                new_parent = %m.new_parent,
+                "communication reparent_child failed: {e}"
+            );
+        }
+        if let Some(old) = current_parent {
+            child_waits::child_result_delivered(self, old, m.child).await;
+            if let Some(list) = self.undelivered.get_mut(&old) {
+                let mut moved = Vec::new();
+                let mut kept = Vec::new();
+                for u in list.drain(..) {
+                    if u.child == m.child {
+                        moved.push(u);
+                    } else {
+                        kept.push(u);
+                    }
+                }
+                if kept.is_empty() {
+                    self.undelivered.remove(&old);
+                } else {
+                    *list = kept;
+                }
+                if !moved.is_empty() {
+                    self.undelivered
+                        .entry(m.new_parent)
+                        .or_default()
+                        .extend(moved);
+                }
+            }
+        }
+        tracing::info!(
+            child = %m.child,
+            old_parent = ?current_parent,
+            new_parent = %m.new_parent,
+            "reparented continuing child to new checkout holder"
+        );
+        Ok(true)
     }
 }
 
@@ -32962,5 +33103,97 @@ for line in sys.stdin:
             .unwrap();
         assert_eq!(crate::env_hooks::session_created_lens(opened.session), None);
         assert_eq!(tools::registry::session_env_paused(opened.session), None);
+    }
+
+    #[tokio::test]
+    async fn reparent_child_redirects_parent_and_guards_old_parent() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let store = a.store.clone();
+        let (desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        store
+            .set_session_memory(desk, MemoryMode::Log)
+            .await
+            .unwrap();
+        let agents = Agents::spawn(a);
+        agents
+            .ask(SetCommunication {
+                session: None,
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        let s1 = agents
+            .ask(ForkStream {
+                desk,
+                label: "s1".into(),
+            })
+            .await
+            .unwrap();
+        let s2 = agents
+            .ask(ForkStream {
+                desk,
+                label: "s2".into(),
+            })
+            .await
+            .unwrap();
+        let (_, child, _) = agents
+            .ask(SpawnChild {
+                parent: s1,
+                name: Some("worker".into()),
+                task: "run".into(),
+                agent: None,
+                cwd: None,
+                model: None,
+                effort: None,
+                cap: None,
+                skills: Vec::new(),
+                call_id: String::new(),
+            })
+            .await
+            .unwrap();
+
+        // Wrong old_parent guard is a no-op returning Ok(false).
+        let wrong = agents
+            .ask(ReparentChild {
+                child,
+                old_parent: Some(desk),
+                new_parent: s2,
+            })
+            .await
+            .unwrap();
+        assert!(!wrong);
+
+        // Matching old_parent reparents child to s2 across store, live map, and communication policy.
+        let moved = agents
+            .ask(ReparentChild {
+                child,
+                old_parent: Some(s1),
+                new_parent: s2,
+            })
+            .await
+            .unwrap();
+        assert!(moved);
+
+        let resolved = agents
+            .ask(Resolve {
+                from: child,
+                to: vec!["parent".into()],
+            })
+            .await
+            .unwrap();
+        assert_eq!(resolved, vec![Ok(format!("session:{s2}"))]);
+
+        let store = agents.ask(DurableStore).await.unwrap();
+        assert_eq!(
+            store.session(child).await.unwrap().unwrap().parent,
+            Some(s2)
+        );
+        let s2_kids = agents.ask(ListAgents { session: s2 }).await.unwrap();
+        assert!(s2_kids.iter().any(|k| k.id == child));
+        let s1_kids = agents.ask(ListAgents { session: s1 }).await.unwrap();
+        assert!(!s1_kids.iter().any(|k| k.id == child));
+
+        agents.kill();
     }
 }
