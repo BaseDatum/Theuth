@@ -5480,6 +5480,16 @@ impl tasks::DeskRouter for Desks {
         session.parse().ok().and_then(|s| self.0.agent_of(s))
     }
 
+    async fn is_owner_chat(&self, session: &str) -> Option<bool> {
+        // Any session the roster knows as an agent desk/stream/subagent is never an owner chat;
+        // otherwise defer to the live `agent::Agents` actor (`agent::IsOwnerChat`).
+        session
+            .parse()
+            .ok()
+            .and_then(|s| self.0.agent_of(s))
+            .map(|_| false)
+    }
+
     /// Every valid file's name, then `theuth`.
     fn agents(&self) -> Vec<String> {
         let mut v: Vec<String> = self

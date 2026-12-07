@@ -2657,6 +2657,50 @@ impl Store {
         Ok(row.is_some_and(|(ok,)| ok))
     }
 
+    /// Positive check for whether `id` is an owner's own interactive root chat:
+    /// `scope = 'owner'`, root (`parent IS NULL`), not a desk (`desk IS NULL`),
+    /// not a parallel desk stream (`stream_of IS NULL`), attended (`NOT unattended`),
+    /// not a contact inbox (`contact_inbox IS NULL`), not a remote-parent proxy
+    /// (`remote_parent_session IS NULL`), and interactive kind (`chat` or `ask`).
+    /// Fails closed (`false`) for unknown ids or any non-owner session.
+    pub async fn is_owner_chat(&self, id: SessionId) -> anyhow::Result<bool> {
+        let row = sqlx::query_as::<_, (bool,)>(
+            "SELECT scope = 'owner' \
+             AND parent IS NULL \
+             AND desk IS NULL \
+             AND stream_of IS NULL \
+             AND NOT unattended \
+             AND contact_inbox IS NULL \
+             AND remote_parent_session IS NULL \
+             AND kind IN ('chat', 'ask') \
+             FROM sessions WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.read)
+        .await?;
+        Ok(row.is_some_and(|(ok,)| ok))
+    }
+
+    /// Like [`Self::is_owner_chat`] for an in-memory private tree's root store
+    /// (private roots are opened only by authenticated owner RPC peers and do not
+    /// set `scope = 'owner'`, so every structural check still applies).
+    pub(crate) async fn is_private_owner_chat(&self, id: SessionId) -> anyhow::Result<bool> {
+        let row = sqlx::query_as::<_, (bool,)>(
+            "SELECT parent IS NULL \
+             AND desk IS NULL \
+             AND stream_of IS NULL \
+             AND NOT unattended \
+             AND contact_inbox IS NULL \
+             AND remote_parent_session IS NULL \
+             AND kind IN ('chat', 'ask') \
+             FROM sessions WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.read)
+        .await?;
+        Ok(row.is_some_and(|(ok,)| ok))
+    }
+
     /// Append one message; returns its `seq` (max+1 within the session).
     /// Bumps `sessions.updated_at` (the list order).
     pub async fn append(&self, id: SessionId, message: &ChatMessage) -> anyhow::Result<i64> {
@@ -10065,6 +10109,110 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
         assert!(
             !store.may_consolidate(SessionId::new()).await.unwrap(),
             "unknown"
+        );
+    }
+
+    #[tokio::test]
+    async fn is_owner_chat_admits_only_positive_owner_roots() {
+        use crate::communication::PeerScope;
+        let store = &Store::open_memory().await.unwrap();
+        let mk = |parent: Option<SessionId>| async move {
+            let id = SessionId::new();
+            store
+                .create_session(id, "m", parent, parent.map(|_| "kid"), None)
+                .await
+                .unwrap();
+            id
+        };
+
+        // Positive: owner durable chat & owner ask root.
+        let owner_chat = mk(None).await;
+        store
+            .set_root_scope(owner_chat, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        assert!(store.is_owner_chat(owner_chat).await.unwrap(), "owner chat");
+
+        let owner_ask = mk(None).await;
+        store
+            .set_root_scope(owner_ask, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        store.set_kind(owner_ask, SessionKind::Ask).await.unwrap();
+        assert!(store.is_owner_chat(owner_ask).await.unwrap(), "owner ask");
+
+        // Negative: isolated root (e.g. NewSession / non-owner channel thread).
+        let isolated = mk(None).await;
+        assert!(
+            !store.is_owner_chat(isolated).await.unwrap(),
+            "isolated root"
+        );
+
+        // Negative: unattended routine even if promoted to owner scope.
+        let routine = mk(None).await;
+        store
+            .set_root_scope(routine, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        store.set_unattended(routine).await.unwrap();
+        assert!(
+            !store.is_owner_chat(routine).await.unwrap(),
+            "unattended routine"
+        );
+
+        // Negative: subagent child of an owner chat.
+        let child = mk(Some(owner_chat)).await;
+        assert!(!store.is_owner_chat(child).await.unwrap(), "subagent child");
+
+        // Negative: desk session (even if not relinked in roster).
+        let desk = mk(None).await;
+        store
+            .set_root_scope(desk, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        assert!(!store.is_owner_chat(desk).await.unwrap(), "desk");
+
+        // Negative: hidden system session.
+        let system = mk(None).await;
+        store
+            .set_root_scope(system, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        store.set_kind(system, SessionKind::System).await.unwrap();
+        assert!(
+            !store.is_owner_chat(system).await.unwrap(),
+            "system session"
+        );
+
+        // Negative: contact inbox (even if scope were owner).
+        let inbox = mk(None).await;
+        store
+            .set_root_scope(inbox, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        store
+            .set_contact_inbox(inbox, "peer:bob|export-1")
+            .await
+            .unwrap();
+        assert!(!store.is_owner_chat(inbox).await.unwrap(), "contact inbox");
+
+        // Negative: remote-parent session opened over node conn.
+        let remote = mk(None).await;
+        store
+            .set_root_scope(remote, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        store
+            .set_remote_parent(remote, "parent-sid", Some("engine-a"))
+            .await
+            .unwrap();
+        assert!(!store.is_owner_chat(remote).await.unwrap(), "remote parent");
+
+        // Negative: unknown session id.
+        assert!(
+            !store.is_owner_chat(SessionId::new()).await.unwrap(),
+            "unknown session"
         );
     }
 

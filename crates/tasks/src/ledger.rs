@@ -809,19 +809,23 @@ impl Ledger {
     }
 
     /// The cross-task write cap (67 §7.3, 99 WRITE-CAP-LINE): a hired agent's
-    /// session changing a task outside its reporting line spends one of
-    /// `cross_task_write_cap` distinct tasks within the window. theuth's
-    /// desk, the user's own sessions and everything either spawns are
-    /// uncapped (D1).
-    async fn charge(&self, session: Option<&str>, t: &Task) -> R<()> {
+    /// session (or an unresolved / non-owner session) changing a task outside
+    /// its reporting line spends one of `cross_task_write_cap` distinct tasks
+    /// within the window. theuth's desk, the user's own sessions and `system`
+    /// are uncapped (D1).
+    async fn charge(&self, actor: &str, session: Option<&str>, t: &Task) -> R<()> {
         let Some(session) = session else {
             return Ok(());
         };
-        let Some(agent) = self.capped_agent(session) else {
+        if is_user(actor)
+            || actor == "system"
+            || actor.strip_prefix("agent:") == Some(UNCAPPED_AGENT)
+        {
             return Ok(());
-        };
+        }
+        let agent = self.capped_agent(session);
         let mine = t.checkout.as_ref().is_some_and(|c| c.session == session)
-            || self.in_line(&agent, &t.owner);
+            || agent.as_deref().is_some_and(|a| self.in_line(a, &t.owner));
         if mine {
             return Ok(());
         }
@@ -841,10 +845,14 @@ impl Ledger {
         } else {
             format!("in the last {}", window_text(window_secs))
         };
+        let scope = match agent {
+            Some(a) => format!("outside {a}'s reporting line"),
+            None => format!("as non-owner caller `{actor}`"),
+        };
         Err(format!(
-            "tasks.cross_task_write_cap: this session has written to {} tasks outside {agent}'s \
-             reporting line {when}; the cap is {cap}. Wait for older writes to age out, delegate \
-             with task_create, or ask the owner's manager to make the change.",
+            "tasks.cross_task_write_cap: this session has written to {} tasks {scope} {when}; \
+             the cap is {cap}. Wait for older writes to age out, delegate with task_create, \
+             or ask the owner's manager to make the change.",
             c.used
         ))
     }
@@ -1605,7 +1613,7 @@ impl Ledger {
     ) -> R<Task> {
         let mut t = self.load(id).await?;
         self.check_home(actor, &t)?;
-        self.charge(session, &t).await?;
+        self.charge(actor, session, &t).await?;
         self.check_epoch(session, &t).await?;
         let before = t.clone();
         if patch.priority.is_some() && !is_user(actor) {
@@ -1680,7 +1688,7 @@ impl Ledger {
                 Some(b.clone())
             }
             (Some(TaskState::Done), None) if t.state != TaskState::Done => {
-                if actor.starts_with("agent:") {
+                if !is_user(actor) && actor != "system" {
                     return Err("done needs done_because: criteria_met | intent_met | follow_ups_filed{tasks}".into());
                 }
                 Some(DoneBecause::IntentMet)
@@ -2056,7 +2064,7 @@ impl Ledger {
         if why.is_empty() {
             return Err("reassign says why (the fit)".into());
         }
-        self.charge(session, &t).await?;
+        self.charge(actor, session, &t).await?;
         self.check_epoch(session, &t).await?;
         let before = t.clone();
         t.owner = to.clone();
@@ -2151,7 +2159,7 @@ impl Ledger {
                 ));
             }
             if !how.check_only {
-                self.charge(how.session, &t).await?;
+                self.charge(actor, how.session, &t).await?;
             }
         }
         if to != self.engine && !reachable.is_some_and(|r| r.contains(to)) {
@@ -2575,7 +2583,12 @@ impl Ledger {
     ) -> R<(String, Owner)> {
         let manager = match actor.strip_prefix("agent:") {
             Some(a) => self.manager_of(a),
-            None => return Err("you are the top of the line; decide it".into()),
+            None if is_user(actor) => return Err("you are the top of the line; decide it".into()),
+            None => {
+                return Err(format!(
+                    "only an agent can escalate a decision (caller: {actor})"
+                ));
+            }
         };
         let t = self.load(id).await?;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
@@ -2779,7 +2792,12 @@ impl Ledger {
             .map_err(db)?
             .into_iter()
             .filter(|t| !matches!(t.state, TaskState::Done | TaskState::Cancelled))
-            .filter(|t| agent.is_none_or(|a| self.in_line(a, &t.owner)))
+            .filter(|t| {
+                is_user(actor)
+                    || actor == "system"
+                    || agent == Some(UNCAPPED_AGENT)
+                    || agent.is_some_and(|a| self.in_line(a, &t.owner))
+            })
             .collect();
         let ids: Vec<TaskId> = mine.iter().map(|t| t.id.clone()).collect();
         let mut out = Vec::new();
@@ -4250,6 +4268,10 @@ pub(crate) mod tests {
         pub streams: Mutex<HashMap<String, usize>>,
         /// 238 D8: stream session → canonical desk session id.
         pub stream_desks: Mutex<HashMap<String, String>>,
+        /// Sessions positively marked as owner interactive chat roots.
+        pub owner_sessions: Mutex<HashSet<String>>,
+        /// Schedule-run sessions without `agent:` → schedule name.
+        pub schedule_sessions: Mutex<HashMap<String, String>>,
     }
 
     #[async_trait::async_trait]
@@ -4272,6 +4294,16 @@ pub(crate) mod tests {
         }
         fn agent_for(&self, session: &str) -> Option<String> {
             self.sessions.get(session).cloned()
+        }
+        async fn is_owner_chat(&self, session: &str) -> Option<bool> {
+            self.owner_sessions
+                .lock()
+                .unwrap()
+                .contains(session)
+                .then_some(true)
+        }
+        async fn schedule_for(&self, session: &str) -> Option<String> {
+            self.schedule_sessions.lock().unwrap().get(session).cloned()
         }
         fn agents(&self) -> Vec<String> {
             let mut v: Vec<String> = self.managers.keys().cloned().collect();

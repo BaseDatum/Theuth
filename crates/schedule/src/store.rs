@@ -258,6 +258,26 @@ impl Store {
             .collect()
     }
 
+    /// Schedule name that owns `session` (from `runs` or `watch` tables); `None` when unknown.
+    pub async fn schedule_for_session(&self, session: SessionId) -> anyhow::Result<Option<String>> {
+        let sid = session.to_string();
+        if let Some((name,)) = sqlx::query_as::<_, (String,)>(
+            "SELECT name FROM runs WHERE session = ? ORDER BY id DESC LIMIT 1",
+        )
+        .bind(&sid)
+        .fetch_optional(&self.pool)
+        .await?
+        {
+            return Ok(Some(name));
+        }
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT name FROM watch WHERE session_id = ? LIMIT 1")
+                .bind(&sid)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|(n,)| n))
+    }
+
     // --- watch (40 §3.4) ----------------------------------------------------
 
     /// The `watch` row of `name`; `None` before its first committed check.
@@ -821,5 +841,56 @@ mod tests {
             .unwrap();
         let h = store.history("w", 1).await.unwrap();
         assert_eq!(h[0].envelope.as_deref(), Some("subject=pr/1 stage=x"));
+    }
+
+    #[tokio::test]
+    async fn schedule_for_session_resolves_stored_runs_and_returns_none_for_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("schedule.sqlite"))
+            .await
+            .unwrap();
+        let run_session = SessionId::new();
+        let watch_session = SessionId::new();
+        let unknown = SessionId::new();
+        let t = Local::now();
+
+        store
+            .insert_run("nightly-triage", Some(run_session), t, None)
+            .await
+            .unwrap();
+        store
+            .watch_put(&WatchRow {
+                name: "pr-watch".into(),
+                state: "{}".into(),
+                last_hash: None,
+                last_fired_at: None,
+                last_check_at: None,
+                last_outcome: None,
+                last_elapsed_ms: None,
+                holding_since: None,
+                strikes: 0,
+                fired_count: 0,
+                session_id: Some(watch_session),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            store
+                .schedule_for_session(run_session)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("nightly-triage")
+        );
+        assert_eq!(
+            store
+                .schedule_for_session(watch_session)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("pr-watch")
+        );
+        assert_eq!(store.schedule_for_session(unknown).await.unwrap(), None);
     }
 }
