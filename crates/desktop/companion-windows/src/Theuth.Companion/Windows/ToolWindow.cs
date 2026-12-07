@@ -1,5 +1,6 @@
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Theuth.Companion.Core;
 using Theuth.Companion.Interop;
 using Windows.Graphics;
 using Windows.Win32;
@@ -26,6 +27,21 @@ internal abstract partial class ToolWindow : Window
     private int minWidth = 1;
     private int minHeight = 1;
     private bool minimumLogged;
+    private bool noNonClient;
+
+    /// <summary>01a24f60-3bfd: a window shaped by <c>SetWindowRgn</c> that floats on nothing (the rail): no non-client frame (its style bits are cleared and
+    /// <c>WM_NCCALCSIZE</c> keeps the client area equal to the window, so XAML content and the region share one origin), and the DWM border colour and
+    /// corner preference from <paramref name="chrome"/>. Call from the derived constructor, before the first show.</summary>
+    protected void UseChrome(WindowChrome chrome)
+    {
+        if (chrome.NonClientInset == 0)
+        {
+            noNonClient = true;
+            Win32.ClearStyleBits(Hwnd, WindowChrome.FrameStyleMask);
+        }
+        Shape.ApplyChrome(Hwnd, chrome, Title);
+        Win32.FrameChanged(Hwnd);
+    }
 
     protected ToolWindow(string title, WINDOW_EX_STYLE extra, bool excludeFromCapture)
     {
@@ -118,13 +134,22 @@ internal abstract partial class ToolWindow : Window
         AppWindow.MoveAndResize(r);
     }
 
+    /// <summary>Runs just before every show (<see cref="ShowPassive"/> and <see cref="ShowActive"/>). The island applies a pending capture-affinity EXCLUDE here.</summary>
+    protected virtual void OnBeforeShow() { }
+
+    /// <summary>Runs just after every show. The island applies the rest of its pending capture affinity here and marks itself shown.</summary>
+    protected virtual void OnAfterShow() { }
+
+    // ShowPassive/ShowActive stay public for other windows; every show runs the hooks above (Core.ShowHooks fixes the order), so the
+    // island's affinity is applied by the hooks and no caller can show it around the capture-affinity gate (01a24f13-a183).
+
     /// <summary>On screen without taking the foreground (<c>AppWindow.Show(false)</c>, never <c>Activate()</c>).</summary>
-    public void ShowPassive() => AppWindow.Show(false);
+    public void ShowPassive() => ShowHooks.Run(OnBeforeShow, () => AppWindow.Show(false), OnAfterShow);
 
     /// <summary>Shown and activated (<c>AppWindow.Show(true)</c> + <c>SetForegroundWindow</c>, spike S3). False when Windows refused the foreground.</summary>
     public bool ShowActive()
     {
-        AppWindow.Show(true);
+        ShowHooks.Run(OnBeforeShow, () => AppWindow.Show(true), OnAfterShow);
         bool ok = PInvoke.SetForegroundWindow(Hwnd);
         return ok || PInvoke.GetForegroundWindow() == Hwnd;
     }
@@ -145,6 +170,7 @@ internal abstract partial class ToolWindow : Window
             }
             return r;
         }
+        if (msg == 0x0083 /* WM_NCCALCSIZE */ && noNonClient) return default; // client == window: no frame area, wParam TRUE or FALSE
         if (msg == PInvoke.WM_ACTIVATE)
         {
             var r = PInvoke.DefSubclassProc(h, msg, w, l);

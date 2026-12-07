@@ -203,7 +203,7 @@ pub enum Hit {
     /// A session's best title/message candidate.
     Session(SearchHit),
     /// One `call_id` occurrence.
-    Artifact(ArtifactSearchHit),
+    Artifact(Box<ArtifactSearchHit>),
     /// One current concept.
     Knowledge(ConceptSearchHit),
     /// One changed concept in one commit.
@@ -581,7 +581,7 @@ impl Group {
             SearchGroup::Artifacts { page: p } => page(
                 SearchCategory::Artifacts,
                 p,
-                Hit::Artifact,
+                |h| Hit::Artifact(Box::new(h)),
                 generation,
                 limit,
             ),
@@ -2635,7 +2635,7 @@ mod tests {
             content_coverage: ContentCoverage::Complete,
             project: None,
         };
-        let Act::Send(r) = s.activate(Hit::Artifact(content)) else {
+        let Act::Send(r) = s.activate(Hit::Artifact(Box::new(content))) else {
             panic!()
         };
         assert!(
@@ -2651,7 +2651,7 @@ mod tests {
             content_coverage: ContentCoverage::MetadataOnly,
             project: None,
         };
-        let Act::Send(r) = s.activate(Hit::Artifact(name)) else {
+        let Act::Send(r) = s.activate(Hit::Artifact(Box::new(name))) else {
             panic!()
         };
         assert!(matches!(

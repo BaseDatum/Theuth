@@ -86,7 +86,7 @@ enum Event {
     Resolved(ApprovalResolved),
     Ask(AskRequested),
     AskDone(AskResolved),
-    Artifact(ArtifactShown),
+    Artifact(Box<ArtifactShown>),
     Secret(secrets::SecretsEvent),
     /// 67 §4.4: the hub lease moved.
     Lease(mesh::LeaseState),
@@ -122,7 +122,12 @@ forward!(ApprovalRequested => Requested);
 forward!(ApprovalResolved => Resolved);
 forward!(AskRequested => Ask);
 forward!(AskResolved => AskDone);
-forward!(ArtifactShown => Artifact);
+impl Message<ArtifactShown> for Bus {
+    type Reply = ();
+    async fn handle(&mut self, m: ArtifactShown, _: &mut Context<Self, ()>) {
+        let _ = self.tx.send(Event::Artifact(Box::new(m)));
+    }
+}
 forward!(secrets::SecretsEvent => Secret);
 forward!(double::DoublePredicted => Predicted);
 forward!(double::DoubleAnswered => DoubleAnswered);
@@ -2547,7 +2552,7 @@ impl Channel {
                         .await;
                 }
             }
-            Event::Artifact(m) => self.artifact(m).await,
+            Event::Artifact(m) => self.artifact(*m).await,
             // 37 §7: the model asked the user for a secret; say where to enter
             // it (never here). The owner's chat only. 221 §9.4: so is an
             // external store's request, an unlock card, and a `secret_show`
@@ -4306,22 +4311,22 @@ pub(crate) mod tests {
         f.stub.parents.lock().insert(grandchild, child);
         f.api.take_calls();
         f.chan
-            .handle_event(Event::Artifact(artifact(
+            .handle_event(Event::Artifact(Box::new(artifact(
                 grandchild,
                 f._dir.path(),
                 "plot.png",
                 artifact::Kind::Image,
                 "image/png",
-            )))
+            ))))
             .await;
         f.chan
-            .handle_event(Event::Artifact(artifact(
+            .handle_event(Event::Artifact(Box::new(artifact(
                 grandchild,
                 f._dir.path(),
                 "report.pdf",
                 artifact::Kind::Pdf,
                 "application/pdf",
-            )))
+            ))))
             .await;
         let files: Vec<(Target, String, String, Option<String>)> = f
             .api
@@ -4362,13 +4367,13 @@ pub(crate) mod tests {
         // An unbound chain sends nothing.
         f.api.take_calls();
         f.chan
-            .handle_event(Event::Artifact(artifact(
+            .handle_event(Event::Artifact(Box::new(artifact(
                 SessionId::new(),
                 f._dir.path(),
                 "x.png",
                 artifact::Kind::Image,
                 "image/png",
-            )))
+            ))))
             .await;
         assert!(f.api.calls().is_empty());
     }
@@ -4452,7 +4457,9 @@ pub(crate) mod tests {
         model_ev.artifact.bytes = 36_700;
         model_ev.artifact.path = glb_path;
         model_ev.artifact.preview = Some(preview_path);
-        f.chan.handle_event(Event::Artifact(model_ev)).await;
+        f.chan
+            .handle_event(Event::Artifact(Box::new(model_ev)))
+            .await;
 
         // 2. Scene without preview sidecar → rendered on demand via theuth-3d.
         let mut scene_ev = artifact(
@@ -4469,7 +4476,9 @@ pub(crate) mod tests {
         scene_ev.artifact.bytes = scene_bytes.len() as u64;
         scene_ev.artifact.path = scene_path;
         scene_ev.artifact.preview = None;
-        f.chan.handle_event(Event::Artifact(scene_ev)).await;
+        f.chan
+            .handle_event(Event::Artifact(Box::new(scene_ev)))
+            .await;
 
         let sent: Vec<(String, String, Vec<u8>, Option<String>)> = f
             .api

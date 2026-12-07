@@ -12,8 +12,7 @@ import { useDraftTarget, useDrafts } from '@/lib/drafts'
 import { harnessCurrent, harnessGroups, harnessOptionsKey } from '@/lib/harness-options'
 import { rememberHarnessOptions, useHarnessOptionsCache } from '@/lib/harness-options-cache'
 import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
-import { useIsMobile } from '@/hooks/use-mobile'
-import { usePointerCoarse } from '@/lib/mobile'
+import { useTouchLayout } from '@/lib/mobile'
 import { usePanes } from '@/lib/panes'
 import { cn } from '@/lib/utils'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -492,7 +491,7 @@ function ModelCommand({ m, session, advisor, className, listClassName, footerCla
 
 /** The picker in 127 §6's dialog (top of the band): `ComposerModel`'s on touch or mobile (194 D1). */
 function PickerDialogContent({ m, session, advisor }: { m: Model; session: string | null; advisor: boolean }) {
-  const compactModal = useIsMobile() || usePointerCoarse()
+  const compactModal = useTouchLayout()
   const place = dialogPlacement(compactModal)
   const picker = cn('[&_[cmdk-input]]:h-12 **:data-[slot=command-input-wrapper]:h-12', place.picker)
   return (
@@ -542,7 +541,7 @@ function useLabelStep(room: number | undefined, labels: { full: string; short: s
 }
 
 function ComposerModelBody(props: Props) {
-  const compactModal = useIsMobile() || usePointerCoarse()
+  const compactModal = useTouchLayout()
   const [open, setOpen] = useState(false)
   // 125 §8.2: opened from the pill → the Advisor level first; a normal open starts on the models level.
   const [advisor, setAdvisor] = useState(false)

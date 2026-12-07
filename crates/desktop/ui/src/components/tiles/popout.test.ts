@@ -248,6 +248,18 @@ test('a view tile on /terminal/$engine/$shell pops out as a node-terminal target
   expect(popoutLabel(probe.opened[0] as Popout.PopoutTarget)).toBe('popout-terminal-eng-1-sh-1')
 })
 
+test('an Open in CLI view tile (endsOnClose) pops out owning its shell: closing the window ends it; a plain terminal tile still hands the shell over', async () => {
+  const ends: Tile = { id: 'view:s1:cli', kind: 'view', session: 's1', props: { path: '/terminal/eng-1/sh-cli?name=CLI', endsOnClose: true } }
+  await renderAsync(createElement('div', null, TILE_KINDS.view!.render({ tile: ends, first: false, close() {} })))
+  await probe.popOut?.()
+  expect(probe.opened[0]).toEqual({ kind: 'node-terminal', engine: 'eng-1', shell: 'sh-cli', name: 'CLI', ownsShell: true })
+
+  const plain: Tile = { id: 'view:s1:plain', kind: 'view', session: 's1', props: { path: '/terminal/eng-1/sh-plain?name=Shell' } }
+  await renderAsync(createElement('div', null, TILE_KINDS.view!.render({ tile: plain, first: false, close() {} })))
+  await probe.popOut?.()
+  expect(probe.opened[1]).toEqual({ kind: 'node-terminal', engine: 'eng-1', shell: 'sh-plain', name: 'Shell', ownsShell: false })
+})
+
 test('a unified job-terminal tile pops out as node-terminal with ownsShell=false', async () => {
   const tile: Tile = {
     id: 'job-terminal:s1:sh-2',

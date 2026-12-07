@@ -3,7 +3,8 @@
 // ⌥⌘W, a pane closed by a layout op: every close the user makes reaches `onLeafClosed`) ends the shell with
 // `shell_close`, as a standalone popout window or the iOS sheet does, and drops its record so the sidebar does not list
 // a dead shell. A remount (the workspace unmounting, a layout restore, a move between panes), a layout-driven close
-// (the phone layout) and a tile handed to a popout window end nothing. An ordinary New terminal is never ended here.
+// (the phone layout) and a tile handed to a popout window end nothing here: the window then owns the shell (its mark
+// says `ownsShell`) and ends it when it closes (`endPoppedShell`, from the main window's `popout-closed` handler). An ordinary New terminal is never ended here.
 
 import type { ViewProps } from '@/components/tiles/open'
 import { onLeafClosed, tileType } from '@/lib/panes'
@@ -47,16 +48,29 @@ export function keepShellOnClose(engine: string, shell: string): () => void {
   return () => void handedOff.delete(key)
 }
 
+/** Whether closing the tile of `engine`:`shell` ends the shell: its own props say it, or the sidebar record when a
+ * reopen from the sidebar replaced the props. */
+export function endsShellOnClose(engine: string, shell: string, props?: { endsOnClose?: boolean }): boolean {
+  if (props?.endsOnClose) return true
+  const key = terminalKey({ engine, shell })
+  return Boolean(useUserTerminals.getState().terminals.find((r) => terminalKey(r) === key)?.endsOnClose)
+}
+
+/** A popout window that owned its shell closed (its mark said `ownsShell`, set when an `endsOnClose` tile was popped
+ * out): end the shell and drop its sidebar record, as closing the docked tile does. */
+export function endPoppedShell(api: { shell_close(shell: string, engine: string): Promise<unknown> }, shell: string, engine: string): Promise<unknown> {
+  useUserTerminals.getState().remove(engine, shell)
+  return api.shell_close(shell, engine)
+}
+
 onLeafClosed((v) => {
   if (v.type !== tileType('view')) return
   const props = v.params?.props as Partial<ViewProps> | undefined
   const t = terminalOfPath(props?.path)
   if (!t) return
   const key = terminalKey(t)
-  const record = useUserTerminals.getState().terminals.find((r) => terminalKey(r) === key)
   const kept = handedOff.delete(key)
-  // The tile's own props say it; the record says it when a reopen from the sidebar replaced the props.
-  if (!props?.endsOnClose && !record?.endsOnClose) return
+  if (!endsShellOnClose(t.engine, t.shell, props)) return
   if (kept) return
   useUserTerminals.getState().remove(t.engine, t.shell)
   void endShell(t.engine, t.shell)

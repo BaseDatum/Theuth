@@ -43,7 +43,7 @@ extension AppDelegate {
         rail.onSettingsMenu = { [weak self] frame in
             guard let self, !AskFlags.automated else { return }
             let menu = self.statusMenu()
-            let at = NSPoint(x: Settings.railSide == "left" ? frame.maxX + 4 : frame.minX - 4, y: frame.maxY)
+            let at = RailGeometry.contextMenuOrigin(dock: Settings.railDock, anchor: frame)
             menu.popUp(positioning: nil, at: at, in: nil)
         }
         rail.onSelectSession = { sessionId in

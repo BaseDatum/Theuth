@@ -41,7 +41,7 @@ import { useEngines } from '@/link/engines'
 import type { SearchCategory } from '@/rpc/bindings/method.rpc_2dcompose.input'
 import type { SearchGroup } from "@/rpc/bindings/method.rpc_2dcompose.output"
 import { useEntries } from '@/store/sessions'
-import { useUserTerminals } from '@/store/terminals'
+import { useLiveUserTerminals } from '@/lib/liveTerminals'
 
 const INDEXING_POLL_MS = 500
 const LONG_PRESS_MS = 450
@@ -116,7 +116,6 @@ export function AttachPicker({
   const canQuery1_5 = useQuerySupport(["meeting_list"])
   const canQuery1_6 = useQuerySupport(["search"])
   const canQuery1_7 = useQuerySupport(["search"])
-  const canQueryTerminals = useQuerySupport(["terminals_list"])
   const api = useApi()
   const engine = useEngines((s) => s.active)
   const isMobile = useIsMobile()
@@ -177,30 +176,7 @@ export function AttachPicker({
 
   // ---- Browse sources (§7.4), fetched in parallel, shown as they arrive.
   const browsing = open && debounced === ''
-  const userTerminals = useUserTerminals((s) => s.terminals)
-  const liveTerminals = useQuery({
-    queryKey: ['terminals_list', 'attach'],
-    queryFn: () => api.terminals_list(null),
-    enabled: canQueryTerminals && open && tab === 'all',
-  })
-  const attachableTerminals = useMemo(() => {
-    const merged = [...userTerminals]
-    const norm = (e: string) => (e === 'local' ? '' : e)
-    const seen = new Set(userTerminals.map((t) => `${norm(t.engine)}:${t.shell}`))
-    for (const t of liveTerminals.data ?? []) {
-      const eng = norm(t.engine)
-      const k = `${eng}:${t.id}`
-      if (seen.has(k)) continue
-      seen.add(k)
-      merged.push({
-        engine: eng,
-        shell: t.id,
-        name: t.name || t.command || t.id,
-        node: eng,
-      })
-    }
-    return merged
-  }, [userTerminals, liveTerminals.data])
+  const attachableTerminals = useLiveUserTerminals(api, open && tab === 'all', 'all')
   const notes = useNotes()
   const knowledge = useQuery({
     queryKey: [...queryKeys.knowledgeList, 'attach'],

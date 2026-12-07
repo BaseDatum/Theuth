@@ -866,6 +866,7 @@ export function CreateTaskForm({
                 <ProjectCombobox id="tm-project" value={project} onChange={setProject} row className={ROW_TRIGGER} />
               </Field>
               {stateField}
+              {priorityField}
               {parentId && (
                 <Field phone label="Parent">
                   <span className="min-w-0 truncate text-sm">{parentTask?.title ?? `task ${shortId(parentId)}`}</span>
@@ -878,7 +879,6 @@ export function CreateTaskForm({
 
             <MoreOptions open={moreOpen} onToggle={() => setMoreOpen((o) => !o)}>
               <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-layer-1/60">
-                {priorityField}
                 {ownerField}
                 {reviewerField}
                 {whereField}
@@ -1424,11 +1424,11 @@ function EditTaskBody({
             <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-layer-1/60">
               {projectField}
               {stateField}
+              {priorityField}
             </div>
             {closingBlock}
             <MoreOptions open={moreOpen} onToggle={() => setMoreOpen((o) => !o)}>
               <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-layer-1/60">
-                {priorityField}
                 {ownerField}
                 {reviewerField}
                 {whereField}

@@ -22,7 +22,8 @@ struct RailAnchorKey: PreferenceKey {
 struct RailPillsView: View {
     var model: RailPills
     var collapsed: Bool
-    var side: String
+    var dock: RailDock
+    var shape: RailCollapsedShape
     var connectionOpen: Bool
     var activeItem: RailPills.ItemKind?
     var onTapItem: (RailPills.ItemKind, CGRect) -> Void
@@ -38,13 +39,14 @@ struct RailPillsView: View {
 
     var body: some View {
         if collapsed {
-            // Neutral single-colour sliver — never tinted with status colours.
-            Capsule()
-                .fill(Color.tertiary.opacity(0.35))
-                .frame(width: RailController.sliver, height: 120)
+            collapsedShape
                 .accessibilityLabel(model.sliverLabel)
         } else {
-            VStack(spacing: CGFloat(RailPills.cellGap)) {
+            // Top dock: the same items in the same order laid out along x (`RailDock.isHorizontal`).
+            let layout = dock.isHorizontal
+                ? AnyLayout(HStackLayout(spacing: CGFloat(RailPills.cellGap)))
+                : AnyLayout(VStackLayout(spacing: CGFloat(RailPills.cellGap)))
+            layout {
                 ForEach(model.topItems) { item in
                     iconCell(item)
                 }
@@ -57,8 +59,8 @@ struct RailPillsView: View {
                     iconCell(item)
                 }
             }
-            .padding(.vertical, 8)
-            .frame(width: Self.capsuleWidth)
+            .padding(dock.isHorizontal ? .horizontal : .vertical, 8)
+            .frame(width: dock.isHorizontal ? nil : Self.capsuleWidth, height: dock.isHorizontal ? Self.capsuleWidth : nil)
             .background(.regularMaterial, in: Capsule())
             .overlay(Capsule().stroke(Color.separator, lineWidth: 0.5))
             .opacity(connectionOpen ? 1.0 : 0.62)
@@ -70,11 +72,36 @@ struct RailPillsView: View {
         }
     }
 
+    /// The one place a `RailNeutral` becomes a `Color`.
+    static func color(for neutral: RailNeutral) -> Color {
+        switch neutral.role {
+        case .tertiary: return Color.tertiary.opacity(neutral.opacity)
+        }
+    }
+
+    /// Neutral single-colour sliver or dot — never tinted with status colours; the same fill for both.
+    @ViewBuilder
+    private var collapsedShape: some View {
+        let fill = Self.color(for: RailGeometry.collapsedFill(shape: shape))
+        let visual = RailGeometry.collapsedVisualSize(shape: shape, dock: dock)
+        switch shape {
+        case .sliver:
+            Capsule().fill(fill).frame(width: visual.width, height: visual.height)
+        case .dot:
+            // The 12 pt circle sits in the larger hover target (the panel is `collapsedPanelSize`).
+            let panel = RailGeometry.collapsedPanelSize(shape: shape, dock: dock)
+            Circle().fill(fill).frame(width: visual.width, height: visual.height)
+                .frame(width: panel.width, height: panel.height)
+                .contentShape(Rectangle())
+        }
+    }
+
+    /// A hairline across the capsule's axis: horizontal in a vertical capsule, vertical in a horizontal one.
     private var separator: some View {
         Rectangle()
             .fill(Color.separator)
-            .frame(width: 22, height: 1)
-            .padding(.vertical, 4)
+            .frame(width: dock.isHorizontal ? 1 : 22, height: dock.isHorizontal ? 22 : 1)
+            .padding(dock.isHorizontal ? .horizontal : .vertical, 4)
     }
 
     @ViewBuilder
@@ -213,6 +240,36 @@ private struct RightClickOverlay: NSViewRepresentable {
 enum RailProbe {
     @MainActor private static var subs = Set<AnyCancellable>()
 
+    @MainActor private static var backdrop: NSPanel?
+
+    /// A plain "page" under the rail, below every panel but above the desktop: the screenshot shows only it.
+    @MainActor
+    private static func showBackdrop(_ style: String, dock: RailDock) {
+        guard let screen = NSScreen.screens.first else { return }
+        let dark = style == "dark"
+        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let f = screen.frame
+        let rect: NSRect
+        switch dock {
+        case .top: rect = NSRect(x: f.midX - 450, y: f.maxY - 420, width: 900, height: 420)
+        case .left: rect = NSRect(x: f.minX, y: f.midY - 300, width: 700, height: 600)
+        case .right: rect = NSRect(x: f.maxX - 700, y: f.midY - 300, width: 700, height: 600)
+        }
+        let panel = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.level = .floating
+        panel.ignoresMouseEvents = true
+        panel.sharingType = .readOnly
+        panel.hasShadow = false
+        panel.isReleasedWhenClosed = false
+        panel.backgroundColor = dark ? NSColor(white: 0.13, alpha: 1) : NSColor(white: 0.97, alpha: 1)
+        let lines = (0..<9).map { "A paragraph of the thing you are reading, line \($0 + 1): the rail should not cover this text." }
+        panel.contentView = NSHostingView(rootView: VStack(alignment: .leading, spacing: 14) {
+            ForEach(lines, id: \.self) { Text($0).font(.system(size: 15)).foregroundColor(.primary) }
+        }.padding(.top, 90).padding(.horizontal, 40).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
+        panel.orderFrontRegardless()
+        backdrop = panel
+    }
+
     @MainActor
     static func run(seconds: TimeInterval, store: Store, rail: RailController) {
         W1Log.write("probe-rail start seconds=\(seconds) shareable=\(Flags.shareable) pills=\(SettingsModel.shared.value.railPills)")
@@ -221,22 +278,12 @@ enum RailProbe {
         store.$connection.removeDuplicates().filter { $0 != .open }.receive(on: RunLoop.main)
             .sink { _ in MainActor.assumeIsolated { seed(store) } }.store(in: &subs)
 
+        if let style = Flags.probeBackdrop { showBackdrop(style, dock: rail.dock) }
+
         func log(_ phase: String) {
             W1Log.write("probe-rail phase=\(phase) frame=\(rail.panel.frame) visible=\(rail.panel.isVisible) key=\(rail.panel.isKeyWindow) ignoresMouse=\(rail.panel.ignoresMouseEvents) active=\(NSApp.isActive) needsYou=\(store.rail.needsYouCount) sessions=\(store.sessions.count) styles=\(store.projectStyles.count)")
         }
-        rail.sideOverride = "right"
-        rail.probeCollapse(false)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { log("capsule-right") }
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds / 3) {
-            rail.probeCollapse(true)
-            log("sliver")
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2 * seconds / 3) {
-            rail.sideOverride = "left"
-            rail.probeCollapse(false)
-            log("capsule-left")
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+        func finish() {
             let wins = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
                 .filter { ($0[kCGWindowOwnerPID as String] as? Int32) == getpid() }
                 .compactMap { $0[kCGWindowBounds as String] as? [String: Any] }
@@ -245,6 +292,27 @@ enum RailProbe {
             W1Log.write("probe-rail done after \(seconds) s — quitting (rail=\(rail.panel.frame) active=\(NSApp.isActive) key=\(NSApp.keyWindow.map { "\($0.className)" } ?? "none"))")
             NSApp.terminate(nil)
         }
+        // `--rail-phase expanded|collapsed`: hold that one phase (on the `--dock` / `--collapsed-shape` overrides) for the whole probe.
+        if let phase = Flags.probeRailPhase {
+            rail.probeCollapse(phase == "collapsed")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { log("\(phase) dock=\(rail.dock.rawValue) shape=\(rail.shape.rawValue)") }
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { finish() }
+            return
+        }
+        let pinnedDock = Flags.probeDock != nil
+        rail.dockOverride = pinnedDock ? nil : .right
+        rail.probeCollapse(false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { log("capsule-\(rail.dock.rawValue)") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds / 3) {
+            rail.probeCollapse(true)
+            log(rail.shape.rawValue)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2 * seconds / 3) {
+            rail.dockOverride = pinnedDock ? nil : .left
+            rail.probeCollapse(false)
+            log("capsule-\(rail.dock.rawValue)")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { finish() }
     }
 
     @MainActor

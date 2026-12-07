@@ -17,7 +17,9 @@ async function mount(node: ReturnType<typeof createElement>) {
   unmount = () => act(async () => root.unmount())
   return host
 }
+const realMatchMedia = window.matchMedia
 afterEach(async () => {
+  window.matchMedia = realMatchMedia
   vi.useRealTimers()
   await unmount()
   document.body.replaceChildren()
@@ -133,17 +135,29 @@ test('phone: with filters on the page row shows every chip, the count and Clear 
   expect(onChange).toHaveBeenLastCalledWith({ projects: undefined })
 })
 
-test('phone: no filter on, no row; the chevron choice overrides either way', async () => {
+test('phone: no filter on, no row, whatever the chevron says; with filters on the chevron choice decides', async () => {
   expect((await mountRow({ project: 'sre' })).querySelector('[data-slot="filter-chips"]')).toBeNull()
+  await unmount()
+  // owner bug: the chevron on an unfiltered board opened a row holding only "24 of 24 tasks" ("I see nothing")
+  expect((await mountRow({}, true)).querySelector('[data-slot="filter-chips"]')).toBeNull()
   await unmount()
   expect((await mountRow(SEARCH, false)).querySelector('[data-slot="filter-chips"]')).toBeNull()
   await unmount()
-  const open = await mountRow({}, true)
+  const open = await mountRow(SEARCH, true)
   expect(open.querySelector('[data-slot="filter-chips"]')).not.toBeNull()
-  expect([...open.querySelectorAll('button')].some((b) => b.textContent?.startsWith('Clear'))).toBe(false)
+  expect([...open.querySelectorAll('button')].some((b) => b.textContent?.startsWith('Clear'))).toBe(true)
   await unmount()
   const desktop = await mount(createElement(FilterRow, { phone: false, toggled: false, search: {}, shown: 1, total: 1, onChange: () => {} }))
   expect(desktop.querySelector('[data-slot="filter-chips"]')).not.toBeNull()
+})
+
+test('phone: the chevron beside Filters exists only while a filter is on (nothing to expand otherwise)', async () => {
+  const none = await mount(createElement(FilterMenu, { search: {}, phone: true, onChange: () => {}, chipsOpen: false, onChipsOpenChange: () => {} }))
+  expect(none.querySelector('button[aria-label$="filter chips"]')).toBeNull()
+  expect(none.querySelector('button[aria-label="Filters"]')).not.toBeNull()
+  await unmount()
+  const some = await mount(createElement(FilterMenu, { search: { prio: ['urgent'] }, phone: true, onChange: () => {}, chipsOpen: false, onChipsOpenChange: () => {} }))
+  expect(some.querySelector('button[aria-label="Show filter chips"]')).not.toBeNull()
 })
 
 test('phone: the Filters button carries a chevron that toggles the row; the sheet does not repeat the chips', async () => {
@@ -233,4 +247,42 @@ test('owner and project choices: you first, the roster, then any other owner/pro
     ['user', 'you'], ['agent:qa', 'agent:qa'], ['agent:ops', 'agent:ops'], ['agent:gone', 'agent:gone'], ['system', 'system'],
   ])
   expect(projectChoices(['b'], rows).map((c) => c.value)).toEqual(['b', 'a', 'z'])
+})
+
+// ---- the phone sheet: every control the desktop popover and bar offer, reachable and touch height ----------------------
+
+test('phone sheet: opening Filters shows search, presets, every show-only list, blockers and priority, none hidden, all 44 px rows', async () => {
+  const choices = { owners: OWNERS, projects: [{ value: 'x', label: 'x' }] }
+  // 390 px: the same media query `useIsMobile` reads, so the Filters button opens the bottom sheet, not the desktop popover
+  window.matchMedia = ((query: string) => ({ matches: query.includes('max-width: 767px'), media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia
+  const host = await mount(createElement(FilterMenu, { search: {}, phone: true, choices, onChange: () => {}, chipsOpen: false, onChipsOpenChange: () => {} }))
+  await click(host.querySelector('button[aria-label="Filters"]') as HTMLElement)
+  const sheet = document.querySelector('[data-slot="sheet-content"]') as HTMLElement
+  expect(sheet).not.toBeNull()
+  const hiddenAbove = (el: Element) => {
+    for (let e: Element | null = el; e; e = e.parentElement) {
+      if (e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true' || /(^|\s)(hidden|h-0|max-h-0|invisible)(\s|$)/.test(e.getAttribute('class') ?? '')) return true
+    }
+    return false
+  }
+  const controls: Record<string, Element | null> = {
+    search: sheet.querySelector('input[aria-label="Search task titles"]'),
+    presets: sheet.querySelector('section[aria-label="Presets"]'),
+    states: group(sheet, 'Show only these states'),
+    owners: group(sheet, 'Show only these owners'),
+    projects: group(sheet, 'Show only these projects'),
+    blockers: [...sheet.querySelectorAll('label')].find((l) => l.textContent?.includes('Hide tasks waiting on open blockers')) ?? null,
+    priority: sheet.querySelector('[aria-labelledby="filter-prio"]'),
+  }
+  for (const [name, el] of Object.entries(controls)) {
+    expect(el, name).not.toBeNull()
+    expect(hiddenAbove(el!), `${name} is not hidden`).toBe(false)
+  }
+  expect([...(controls.presets as Element).querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Active', 'Not blocked', 'Needs you'])
+  expect([...(controls.priority as Element).querySelectorAll('button')].map((b) => b.textContent)).toEqual(['urgent', 'high', 'medium', 'low'])
+  // 44 px rows: every label row and button in the sheet's controls carries min-h-11 / h-11 (jsdom has no layout)
+  const small = [...sheet.querySelectorAll('label, button:not([data-slot="sheet-close"]), input[type="search"]')].filter((e) => !/(^|\s)(min-h-11|h-11)(\s|$)/.test(e.getAttribute('class') ?? '')).map((e) => e.textContent || e.getAttribute('aria-label'))
+  expect(small).toEqual([])
+  // the lists do not scroll inside the sheet (the sheet does), so no row is behind a nested scroller
+  for (const g of [controls.states, controls.owners, controls.projects]) expect((g as Element).querySelector('.overflow-y-auto')).toBeNull()
 })
