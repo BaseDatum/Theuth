@@ -156301,6 +156301,14 @@
               "null"
             ]
           },
+          "lastPreflightOk": {
+            "default": null,
+            "description": "Whether the most recent preflight check passed (`None` = never pre-flighted).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "last_check": {
             "anyOf": [
               {
@@ -156483,7 +156491,8 @@
           "model",
           "run_timeout",
           "created",
-          "last_check"
+          "last_check",
+          "lastPreflightOk"
         ],
         "type": "object"
       },
@@ -157189,6 +157198,14 @@
             "format": "date-time",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "lastPreflightOk": {
+            "default": null,
+            "description": "Whether the most recent preflight check passed (`None` = never pre-flighted).",
+            "type": [
+              "boolean",
               "null"
             ]
           },
