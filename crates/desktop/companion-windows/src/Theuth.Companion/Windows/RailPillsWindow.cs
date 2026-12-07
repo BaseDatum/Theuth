@@ -453,11 +453,32 @@ internal sealed partial class RailPillsWindow : ToolWindow
     {
         var pill = Pill(theme, RailPillsModel.MoreHeight, "pill-more", "More");
         var dots = Theme.Icon(NativeLook.Glyph.More, theme, NativeLook.TextSecondary, 12); // More (E712), not a "···" character
-        var b = Flat(dots, "pill-more-button", "More", RailPillsModel.PillWidth, RailPillsModel.MoreHeight);
-        b.Click += (_, _) =>
+        FrameworkElement face = dots;
+        if (RailStatus.SettingsDotVisible(store.Connection))
+        {
+            // Mac RailPills.swift:137: the settings item carries a red dot while the engine is not open. The More pill is Windows' status/settings
+            // entry (the status menu with Settings…), so the dot sits under its glyph.
+            var grid = new Grid();
+            grid.Children.Add(dots);
+            var dot = new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 5, Height = 5, Fill = Theme.Brush(NativeLook.Critical, theme), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 3) };
+            var state = store.Connection.ToString().ToLowerInvariant();
+            AutomationProperties.SetAutomationId(dot, "pill-more-dot");
+            AutomationProperties.SetName(dot, $"engine: {state}");
+            grid.Children.Add(dot);
+            face = grid;
+        }
+        var b = Flat(face, "pill-more-button", "More", RailPillsModel.PillWidth, RailPillsModel.MoreHeight);
+        void OpenMenu()
         {
             var r = ScreenRectOf(pill);
             MoreClicked?.Invoke(new System.Drawing.Point(Side == "left" ? r.right : r.left, r.top));
+        }
+        b.Click += (_, _) => OpenMenu();
+        // Mac RailPills.swift:156: a right-click on the settings item opens the status menu (here, as on a left click, the same menu).
+        b.RightTapped += (_, e) =>
+        {
+            e.Handled = true;
+            OpenMenu();
         };
         pill.Child = b;
         hits.Add((pill, RailPillKind.More));
