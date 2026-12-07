@@ -79,10 +79,15 @@ struct SettingsView: View {
     private var rail: some View {
         Form {
             Picker("Side", selection: $model.value.railSide) {
-                Text("Right").tag("right")
-                Text("Left").tag("left")
+                Text("Right").tag(RailDock.right.rawValue)
+                Text("Left").tag(RailDock.left.rawValue)
+                Text("Top").tag(RailDock.top.rawValue)
             }
             .pickerStyle(.segmented)
+            if model.value.railDock == .top {
+                Text("Top: centred under the menu bar (below the notch on a notched display); popovers open downward.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Picker("Display", selection: $model.value.railDisplay) {
                 Text("Main").tag("")
                 ForEach(NSScreen.screens.map(\.localizedName), id: \.self) { Text($0).tag($0) }
@@ -90,9 +95,14 @@ struct SettingsView: View {
             Picker("Rail presence", selection: $model.value.railPresence) {
                 ForEach(RailPresence.allCases, id: \.self) { Text($0.title).tag($0) }
             }
+            Picker("Collapsed shape", selection: $model.value.railCollapsedShape) {
+                ForEach(RailCollapsedShape.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            let shape = model.value.railCollapsedShape == .dot ? "12 pt dot" : "4 pt sliver"
             Text(model.value.railPresence == .alwaysSliver
-                 ? "The rail stays a 4 pt sliver; the menu bar's count is the indicator. Hover the sliver to see it."
-                 : "Sliver when quiet: 4 pt after 8 s with nothing needing you and nothing working; hover reveals it.")
+                 ? "The rail stays a \(shape); the menu bar's count is the indicator. Hover the \(model.value.railCollapsedShape.title.lowercased()) to see it."
+                 : "Sliver when quiet: a \(shape) after 8 s with nothing needing you and nothing working; hover reveals it.")
                 .font(.caption).foregroundStyle(.secondary)
             Text("Side and display apply on the next layout; the rail never takes focus.")
                 .font(.caption).foregroundStyle(.secondary)
