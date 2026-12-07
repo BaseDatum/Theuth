@@ -556,31 +556,33 @@ impl Backend {
     /// 137G G1: the one choke point — a request over the model's ceiling is
     /// refused here, locally ([`crate::tokens::preflight`]); every reported
     /// usage (and a provider's overflow count) teaches the model's bytes/token.
-    pub(crate) async fn stream(
-        &self,
-        resolved: &Resolved,
+    #[cfg(test)]
+    pub(crate) fn stream<'a>(
+        &'a self,
+        resolved: &'a Resolved,
         req: ChatRequest,
-        opts: &ChatOptions,
+        opts: &'a ChatOptions,
         session: SessionId,
-    ) -> Result<EventStream, String> {
-        self.stream_inner(resolved, req, opts, session, None).await
+    ) -> impl std::future::Future<Output = Result<EventStream, String>> + 'a {
+        self.stream_with_owner(resolved, req, opts, session, None)
     }
 
-    /// Open the stream for a turn round call on `turn_session`: passes while `pause_all`
-    /// is ON if and only if `turn_session` belongs to an owner-driven tree.
-    pub(crate) async fn stream_for_turn(
-        &self,
-        resolved: &Resolved,
+    /// Open the stream for a turn/owner-blocking call on `turn_session`: passes while
+    /// `pause_all` is ON if and only if `turn_session` belongs to an owner-driven tree.
+    pub(crate) fn stream_for_turn<'a>(
+        &'a self,
+        resolved: &'a Resolved,
         req: ChatRequest,
-        opts: &ChatOptions,
+        opts: &'a ChatOptions,
         conversation: SessionId,
         turn_session: SessionId,
-    ) -> Result<EventStream, String> {
-        self.stream_inner(resolved, req, opts, conversation, Some(turn_session))
-            .await
+    ) -> impl std::future::Future<Output = Result<EventStream, String>> + 'a {
+        self.stream_with_owner(resolved, req, opts, conversation, Some(turn_session))
     }
 
-    async fn stream_inner(
+    /// Single choke-point implementation for [`Self::stream`] and [`Self::stream_for_turn`],
+    /// avoiding duplicated `if/else` async state machines on the stack.
+    pub(crate) async fn stream_with_owner(
         &self,
         resolved: &Resolved,
         req: ChatRequest,

@@ -5,7 +5,7 @@
 //! while paused comes back paused before any plugin starts, and is replicated
 //! across the mesh via `mesh_meta["pause_all"]` (HLC last-writer-wins).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +20,12 @@ use crate::SessionId;
 
 /// Persisted engine state filename under `<data_dir>`.
 pub const PAUSE_ALL_FILE: &str = "pause_all.json";
+
+/// Persisted owner-driven session tree map (`session -> owner_driven_tree_root`)
+/// under `<data_dir>`, kept across restarts while `pause_all` is ON so interrupted
+/// owner-tree turns resume on paused boot instead of being cancelled. Cleared and
+/// removed whenever `pause_all` transitions ON (fresh engage) or OFF (resume).
+pub const PAUSE_ALL_OWNER_TREES_FILE: &str = "pause_all_owner_trees.json";
 
 /// Canonical error text returned by gated model/provider calls while paused.
 pub const PAUSED_ERROR: &str = "engine is paused";
@@ -86,39 +92,65 @@ impl PauseAll {
 /// Lock-free reads (`is_paused`) for hot paths (provider choke point, dispatch loops),
 /// plus a `watch` channel so subsystems wake immediately on transitions.
 ///
-/// Also tracks the in-memory set of **owner-driven session trees** while `pause_all`
+/// Also tracks the per-engine set of **owner-driven session trees** while `pause_all`
 /// is engaged: sessions the owner actively drives (via structured owner-origin ingress)
 /// and their spawned descendants. Each entry maps `session -> owner_driven_tree_root`
 /// so within-tree child results and peer messages flow while cross-tree automation
-/// stays held. This map is intentionally in-memory only (not persisted across restart):
-/// after a restart while paused, nothing resumes unsupervised until the owner sends a
-/// new input. It is cleared whenever `pause_all` flips ON (stopping everything running
-/// at that moment, including prior owner trees) or OFF (resume).
+/// stays held.
+///
+/// The map is durably persisted to `<data_dir>/pause_all_owner_trees.json` (atomic
+/// write + `sync_all` + `rename` + parent `fsync`) while `pause_all` is active so that
+/// a restart while paused resumes interrupted owner-tree turns (native and ACP) instead
+/// of deferring or cancelling them. It is cleared (and the file deleted) whenever
+/// `pause_all` transitions `false -> true` (fresh pause-ON stops everything running at
+/// that moment, including prior owner trees) or `true -> false` (resume), and preserved
+/// across idempotent `true -> true` calls.
 #[derive(Clone, Debug)]
 pub struct PauseAllGate {
-    paused: Arc<AtomicBool>,
-    tx: Arc<watch::Sender<PauseAll>>,
+    inner: Arc<PauseAllInner>,
+}
+
+#[derive(Debug)]
+struct PauseAllInner {
+    paused: AtomicBool,
+    tx: watch::Sender<PauseAll>,
     path: PathBuf,
+    owner_trees_path: PathBuf,
     /// Serializes concurrent `set` writers so disk and in-memory state cannot reorder.
-    write_lock: Arc<Mutex<()>>,
-    /// In-memory per-engine map: `session -> owner_driven_tree_root`.
-    owner_driven: Arc<RwLock<HashMap<SessionId, SessionId>>>,
+    write_lock: Mutex<()>,
+    /// Serializes concurrent `pause_all_owner_trees.json` writes.
+    owner_trees_write_lock: Mutex<()>,
+    /// Per-engine map: `session -> owner_driven_tree_root` (persisted while paused).
+    owner_driven: RwLock<HashMap<SessionId, SessionId>>,
 }
 
 impl PauseAllGate {
     /// Load persisted state from `<data_dir>/pause_all.json` (default: unpaused).
+    /// When booted paused, reloads persisted owner-driven session trees from
+    /// `<data_dir>/pause_all_owner_trees.json`; when booted unpaused, removes any stale file.
     #[must_use]
     pub fn load(data_dir: &Path) -> Self {
         let path = data_dir.join(PAUSE_ALL_FILE);
+        let owner_trees_path = data_dir.join(PAUSE_ALL_OWNER_TREES_FILE);
         let initial = read_file(&path).unwrap_or_else(PauseAll::inactive);
-        let paused = Arc::new(AtomicBool::new(initial.paused));
+        let owner_driven = if initial.paused {
+            read_owner_trees(&owner_trees_path)
+        } else {
+            remove_file_if_exists(&owner_trees_path);
+            HashMap::new()
+        };
+        let paused = AtomicBool::new(initial.paused);
         let (tx, _) = watch::channel(initial);
         Self {
-            paused,
-            tx: Arc::new(tx),
-            path,
-            write_lock: Arc::new(Mutex::new(())),
-            owner_driven: Arc::new(RwLock::new(HashMap::new())),
+            inner: Arc::new(PauseAllInner {
+                paused,
+                tx,
+                path,
+                owner_trees_path,
+                write_lock: Mutex::new(()),
+                owner_trees_write_lock: Mutex::new(()),
+                owner_driven: RwLock::new(owner_driven),
+            }),
         }
     }
 
@@ -126,22 +158,48 @@ impl PauseAllGate {
     #[inline]
     #[must_use]
     pub fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::Acquire)
+        self.inner.paused.load(Ordering::Acquire)
     }
 
-    /// Mark `session` as belonging to the owner-driven tree rooted at `tree_root`.
+    /// Mark `session` as belonging to the owner-driven tree rooted at `tree_root`
+    /// and persist the map while paused.
     pub fn mark_owner_driven(&self, session: SessionId, tree_root: SessionId) {
-        self.owner_driven.write().insert(session, tree_root);
+        let _guard = self
+            .inner
+            .owner_trees_write_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let snapshot = {
+            let mut map = self.inner.owner_driven.write();
+            if map.get(&session) == Some(&tree_root) {
+                return;
+            }
+            map.insert(session, tree_root);
+            map.clone()
+        };
+        self.persist_owner_trees_locked(&snapshot);
     }
 
-    /// If `parent` is owner-driven, mark `child` with the same owner-driven tree root
-    /// and return `true`; otherwise return `false`.
+    /// If `parent` is owner-driven, mark `child` with the same owner-driven tree root,
+    /// persist the map, and return `true`; otherwise return `false`.
     pub fn inherit_owner_driven(&self, parent: SessionId, child: SessionId) -> bool {
-        let mut map = self.owner_driven.write();
-        let Some(&root) = map.get(&parent) else {
-            return false;
+        let _guard = self
+            .inner
+            .owner_trees_write_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let snapshot = {
+            let mut map = self.inner.owner_driven.write();
+            let Some(&root) = map.get(&parent) else {
+                return false;
+            };
+            if map.get(&child) == Some(&root) {
+                return true;
+            }
+            map.insert(child, root);
+            map.clone()
         };
-        map.insert(child, root);
+        self.persist_owner_trees_locked(&snapshot);
         true
     }
 
@@ -149,39 +207,64 @@ impl PauseAllGate {
     #[inline]
     #[must_use]
     pub fn owner_driven_tree(&self, session: SessionId) -> Option<SessionId> {
-        self.owner_driven.read().get(&session).copied()
+        self.inner.owner_driven.read().get(&session).copied()
     }
 
     /// Whether `session` is currently in an owner-driven tree.
     #[inline]
     #[must_use]
     pub fn is_owner_driven(&self, session: SessionId) -> bool {
-        self.owner_driven.read().contains_key(&session)
+        self.inner.owner_driven.read().contains_key(&session)
+    }
+
+    /// Snapshot of all session ids currently marked owner-driven.
+    #[must_use]
+    pub fn owner_driven_sessions(&self) -> HashSet<SessionId> {
+        self.inner.owner_driven.read().keys().copied().collect()
     }
 
     /// Whether `a` and `b` are both owner-driven and belong to the SAME owner-driven tree.
     #[inline]
     #[must_use]
     pub fn same_owner_driven_tree(&self, a: SessionId, b: SessionId) -> bool {
-        let map = self.owner_driven.read();
+        let map = self.inner.owner_driven.read();
         map.get(&a).is_some_and(|ra| map.get(&b) == Some(ra))
     }
 
-    /// Clear all owner-driven session marks (called on pause-on and resume).
+    /// Clear all owner-driven session marks and delete `<data_dir>/pause_all_owner_trees.json`.
     pub fn clear_owner_driven(&self) {
-        self.owner_driven.write().clear();
+        let _guard = self
+            .inner
+            .owner_trees_write_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.inner.owner_driven.write().clear();
+        remove_file_if_exists(&self.inner.owner_trees_path);
+    }
+
+    fn persist_owner_trees_locked(&self, map: &HashMap<SessionId, SessionId>) {
+        if map.is_empty() {
+            remove_file_if_exists(&self.inner.owner_trees_path);
+            return;
+        }
+        if let Err(e) = write_json_atomic(&self.inner.owner_trees_path, map) {
+            tracing::warn!(
+                path = %self.inner.owner_trees_path.display(),
+                "pause_all: persist owner-driven trees: {e}"
+            );
+        }
     }
 
     /// Snapshot of the current [`PauseAll`] state.
     #[must_use]
     pub fn state(&self) -> PauseAll {
-        self.tx.borrow().clone()
+        self.inner.tx.borrow().clone()
     }
 
     /// Watch channel notified whenever [`PauseAll`] changes.
     #[must_use]
     pub fn subscribe(&self) -> watch::Receiver<PauseAll> {
-        self.tx.subscribe()
+        self.inner.tx.subscribe()
     }
 
     /// Persist `next` atomically to `<data_dir>/pause_all.json` and update the live gate.
@@ -189,9 +272,13 @@ impl PauseAllGate {
     /// Serialized across concurrent writers so disk and in-memory state stay ordered.
     /// Returns `Ok(true)` if the state changed (or `Ok(false)` when already identical).
     pub fn set(&self, next: PauseAll) -> std::io::Result<bool> {
-        let _guard = self.write_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = self
+            .inner
+            .write_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let next = next.normalized();
-        write_file_atomic(&self.path, &next)?;
+        write_json_atomic(&self.inner.path, &next)?;
         Ok(self.apply_in_memory(next))
     }
 
@@ -200,11 +287,11 @@ impl PauseAllGate {
     /// Returns `true` if the state changed.
     pub fn apply_in_memory(&self, next: PauseAll) -> bool {
         let next = next.normalized();
-        let was_paused = self.paused.swap(next.paused, Ordering::AcqRel);
+        let was_paused = self.inner.paused.swap(next.paused, Ordering::AcqRel);
         if was_paused != next.paused {
             self.clear_owner_driven();
         }
-        self.tx.send_if_modified(|cur| {
+        self.inner.tx.send_if_modified(|cur| {
             if *cur == next {
                 false
             } else {
@@ -217,7 +304,7 @@ impl PauseAllGate {
     /// File path backing this gate (`<data_dir>/pause_all.json`).
     #[must_use]
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.inner.path
     }
 }
 
@@ -232,13 +319,47 @@ fn read_file(path: &Path) -> Option<PauseAll> {
     }
 }
 
-fn write_file_atomic(path: &Path, state: &PauseAll) -> std::io::Result<()> {
+fn read_owner_trees(path: &Path) -> HashMap<SessionId, SessionId> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    match serde_json::from_str::<HashMap<SessionId, SessionId>>(&raw) {
+        Ok(map) => map,
+        Err(e) => {
+            tracing::warn!(
+                path = %path.display(),
+                "pause_all: ignoring corrupt owner-trees file: {e}"
+            );
+            HashMap::new()
+        }
+    }
+}
+
+fn remove_file_if_exists(path: &Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) => {
+            #[cfg(unix)]
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+                && let Ok(dir) = std::fs::File::open(parent)
+            {
+                let _ = dir.sync_all();
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            tracing::warn!(path = %path.display(), "pause_all: remove file: {e}");
+        }
+    }
+}
+
+fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
     }
-    let json = serde_json::to_string_pretty(state)
+    let json = serde_json::to_string_pretty(value)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
     let mut f = std::fs::File::create(&tmp)?;
@@ -320,24 +441,30 @@ mod tests {
         assert!(!gate.same_owner_driven_tree(root_a, root_b));
         assert!(!gate.same_owner_driven_tree(held, root_a));
 
-        // Idempotent active set does NOT clear marks.
-        assert!(!gate.set(PauseAll::active(100, "mac")).unwrap());
+        // Idempotent active set does NOT clear marks (even with updated metadata).
+        assert!(gate.set(PauseAll::active(150, "mac2")).unwrap());
         assert!(gate.is_owner_driven(root_a));
+        assert!(dir.join(PAUSE_ALL_OWNER_TREES_FILE).exists());
 
-        // Reload from disk does NOT persist owner-driven marks.
+        // Reload while paused DOES persist owner-driven marks and tree roots.
         let reloaded = PauseAllGate::load(&dir);
         assert!(reloaded.is_paused());
-        assert!(!reloaded.is_owner_driven(root_a));
+        assert!(reloaded.is_owner_driven(root_a));
+        assert!(reloaded.same_owner_driven_tree(root_a, grandchild_a));
+        assert!(!reloaded.same_owner_driven_tree(root_a, root_b));
+        assert!(!reloaded.is_owner_driven(held));
 
-        // Resume clears marks.
+        // Resume clears marks and deletes the persisted file.
         assert!(gate.set(PauseAll::inactive()).unwrap());
         assert!(!gate.is_owner_driven(root_a));
         assert!(!gate.is_owner_driven(child_a));
+        assert!(!dir.join(PAUSE_ALL_OWNER_TREES_FILE).exists());
 
-        // Pause-on also clears any pre-existing marks.
+        // Fresh pause-on (false -> true) also clears any pre-existing marks.
         gate.mark_owner_driven(root_a, root_a);
         assert!(gate.set(PauseAll::active(200, "mac")).unwrap());
         assert!(!gate.is_owner_driven(root_a));
+        assert!(!dir.join(PAUSE_ALL_OWNER_TREES_FILE).exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

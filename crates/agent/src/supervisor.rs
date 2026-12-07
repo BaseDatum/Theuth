@@ -2931,7 +2931,8 @@ impl Agents {
                 self.ledger.release(sid, p.ticket);
                 self.network_input_dropped(p.ticket).await;
             }
-            if self.rt.is_paused_all() {
+            let owner_driven = self.rt.is_owner_driven(sid);
+            if self.rt.is_paused_all() && !owner_driven {
                 self.hold_while_paused(
                     sid,
                     Held::Routed {
@@ -2957,7 +2958,7 @@ impl Agents {
                     first.ticket,
                     scope,
                     false,
-                    false,
+                    owner_driven,
                 )
                 .await;
         }
@@ -4562,13 +4563,36 @@ impl Message<ActivityRegistered> for Agents {
         let (acp_open, native) = (Vec::new(), open.clone());
         let (_acp_open, native) = self.unpaused_turns(acp_open, native).await;
         if self.rt.is_paused_all() {
+            let owner_native: Vec<_> = native
+                .iter()
+                .copied()
+                .filter(|(session, _, _)| self.rt.is_owner_driven(*session))
+                .collect();
+            let owner_acp: Vec<_> = _acp_open
+                .into_iter()
+                .filter(|row| self.rt.is_owner_driven(row.1))
+                .collect();
             tracing::info!(
                 native_open = native.len(),
-                acp_open = _acp_open.len(),
-                "pause_all: engine booted paused; deferring boot cleanup (turn close, ACP respawn, spared results) until resume"
+                owner_native = owner_native.len(),
+                owner_acp = owner_acp.len(),
+                "pause_all: engine booted paused; resuming persisted owner-driven open turns and deferring non-owner boot cleanup until resume"
             );
+            if !owner_native.is_empty() {
+                self.resume_scan(&owner_native).await;
+            }
+            #[cfg(not(target_os = "ios"))]
+            if !owner_acp.is_empty() {
+                let resuming = match self.cfg.durability.resume {
+                    crate::durability::ResumeMode::Auto => owner_native.len() as u32,
+                    _ => 0,
+                };
+                self.respawn_acp_children(resuming, owner_acp).await;
+            }
             self.pause_all_boot_pending = true;
             self.mark_observed_lost().await;
+            // Deliver spared child results belonging to persisted owner-driven trees only.
+            self.deliver_spared_results(&open).await;
             return;
         }
         // Trees recorded in `pause_all_resume_trees` (un-paused while global pause_all was ON,
@@ -6402,7 +6426,7 @@ impl Message<Compact> for Agents {
     async fn handle(&mut self, m: Compact, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
-        if self.rt.is_paused_all() {
+        if self.rt.is_paused_all() && !self.rt.is_owner_driven(m.session) {
             tx.send(Err(runtime::PAUSED_ERROR.into()));
             return reply;
         }
@@ -7587,7 +7611,9 @@ impl Message<SideCall> for Agents {
 
     async fn handle(&mut self, m: SideCall, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
-        if self.rt.is_paused_all() {
+        let allowed_while_paused = self.rt.is_owner_driven(m.session)
+            && crate::loop_::side_call_allowed_while_paused(m.kind);
+        if self.rt.is_paused_all() && !allowed_while_paused {
             if let Some(tx) = tx {
                 tx.send(Err(runtime::PAUSED_ERROR.to_owned()));
             }
@@ -7662,7 +7688,7 @@ impl Message<SideCallable> for Agents {
     type Reply = Result<(), String>;
 
     async fn handle(&mut self, m: SideCallable, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        if self.rt.is_paused_all() {
+        if self.rt.is_paused_all() && !self.rt.is_owner_driven(m.session) {
             return Err(runtime::PAUSED_ERROR.to_owned());
         }
         self.side_target(m.session).map(drop)
@@ -12273,7 +12299,7 @@ impl Message<EndlessFold> for Agents {
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
-        if self.rt.is_paused_all() {
+        if self.rt.is_paused_all() && !self.rt.is_owner_driven(m.session) {
             tx.send(Err(runtime::PAUSED_ERROR.into()));
             return reply;
         }
@@ -14088,7 +14114,7 @@ impl Message<ResumeChild> for Agents {
     type Reply = Result<ChildResumed, String>;
 
     async fn handle(&mut self, m: ResumeChild, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        if self.rt.is_paused_all() {
+        if self.rt.is_paused_all() && !self.rt.is_owner_driven(m.session) {
             return Err(runtime::PAUSED_ERROR.into());
         }
         let row = self.stored(m.session).await?;

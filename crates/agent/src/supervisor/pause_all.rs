@@ -1,19 +1,41 @@
 //! Engine-wide master kill switch (`pause_all`) coordination inside [`Agents`].
 //!
-//! - ON: persists paused state (local `<data_dir>/pause_all.json` + replicated
-//!   `mesh_meta["pause_all"]`), flips the runtime gate immediately (tripping the
-//!   provider backstop and notifying every plugin via `watch`), cancels every
-//!   running turn (root chats + agent desks), stops every subagent (native and
-//!   external ACP harness) with descendants, drops queued spawns, SIGSTOPs
-//!   agent-started jobs/PTYs and holds reminders via [`tools::PauseAllJobs`],
-//!   and broadcasts [`AgentEvent::PauseAllChanged`] engine-wide.
-//! - While paused: owner messages are persisted to the transcript immediately
-//!   and queued without starting a turn; automatic/peer inputs are held.
-//! - OFF: flips the gate off, replicates, SIGCONTs the exact stopped process
-//!   groups and re-arms held reminders via [`tools::PauseAllJobs`], resumes
-//!   suspended open turns of trees un-paused during the global pause, starts
-//!   exactly one turn per chat with queued owner input, replays held wakes
-//!   (coalescing duplicates), and broadcasts [`AgentEvent::PauseAllChanged`].
+//! ## Contract (round 5): pause holds AUTOMATION, not owner-driven trees
+//! - **Fresh ON (`false -> true`)**: persists paused state (local `<data_dir>/pause_all.json`
+//!   and replicated `mesh_meta["pause_all"]`), clears any pre-existing owner-driven tree
+//!   marks (deleting `pause_all_owner_trees.json`), flips the runtime gate immediately,
+//!   cancels every currently running turn (root chats + agent desks, including pre-existing
+//!   owner trees), stops every subagent (native and local external ACP harness) with
+//!   descendants, drops queued spawns, SIGSTOPs agent-started jobs/PTYs and holds reminders
+//!   via [`tools::PauseAllJobs`], and broadcasts [`AgentEvent::PauseAllChanged`] engine-wide.
+//! - **Idempotent ON (`true -> true`)**: preserves any owner-driven trees started while
+//!   paused — never cancels their running turns, subagents, waits, or jobs.
+//! - **While paused**:
+//!   - **RUNS**: any session tree driven by structured owner-origin ingress (`InputOrigin::Owner`
+//!     from owner UI/RPC/voice) and all descendants spawned from it (native and ACP), including
+//!     within-tree child results/peer messages, job/cell results, owner actions (`Regenerate`,
+//!     `EditTurn`, `Compact`, `RestartTurn`, `CompactNow`, `HarvestNow`, `ResumeChild`,
+//!     `EndlessFold`), jobs/PTYs started by owner-tree sessions, and side calls waited on by
+//!     the owner's turn (approval Explain, `knowledge_peek`/`Escalate`, compaction/auto-compaction,
+//!     vision fallback, endless fold). Owner-driven tree membership persists across paused
+//!     restarts in `<data_dir>/pause_all_owner_trees.json` so interrupted owner-tree turns
+//!     resume on a paused boot instead of being cancelled.
+//!   - **HELD / REFUSED**: all automation and cross-tree agent traffic outside an owner-driven
+//!     tree — desk/task-board wakes (even into a desk the owner typed into directly), cross-tree
+//!     peer messages/tells (including held tree -> owner tree), reminders (always held),
+//!     schedules/loops (manual "Run now" gated behind `schedule.pause_all_allow_manual_fire`,
+//!     default `false`), webhook routines, autoresearch, Deck runtimes, meeting assistants,
+//!     jobs/PTYs of held trees (SIGSTOP), and background side calls (auto-title, advisor,
+//!     limit pollers, dreaming, codemap, cell nudge).
+//! - **OFF (`true -> false`)**: clears owner-driven tree marks (deleting
+//!   `pause_all_owner_trees.json`), flips the gate off, replicates, SIGCONTs the exact
+//!   stopped process groups and re-arms held reminders via [`tools::PauseAllJobs`], closes
+//!   skipped non-owner paused-boot open turns without touching owner-tree turns, resumes
+//!   deferred trees un-paused during global pause (honouring `durability.resume`), delivers
+//!   any legacy queued owner inputs (`pause_all_queued.json`), replays held wakes (coalescing
+//!   only identical items by kind + session + id + text + files, while keeping items for
+//!   still-per-agent-paused desks durable in `pause_all_held.json` until `ResumeTree`), and
+//!   broadcasts [`AgentEvent::PauseAllChanged`].
 //!
 //! ## Crash-window delivery semantics
 //! Every persisted file (`pause_all_queued.json`, `pause_all_held.json`,
@@ -22,8 +44,8 @@
 //! - Held `Peer` exchanges are deduped via `enqueued` and `readmit_exchange`.
 //! - Deferred tree open-turn resumes (`pause_all_resume_trees.json`) are
 //!   excluded from normal boot `resume_scan`/`respawn_acp_children` so an
-//!   unpaused boot resumes them once rather than twice.
-//! - Owner native/ACP queued inputs, held `Routed` wakes, and held `Quiet`
+//!   unpaused boot resumes them once rather than twice, and honour `durability.resume`.
+//! - Legacy owner native/ACP queued inputs, held `Routed` wakes, and held `Quiet`
 //!   deliveries are **at-least-once** across a crash inside the narrow window
 //!   between sending the `tell` and persisting the item's removal from disk
 //!   (on an unpaused reboot after such a crash, `resume_scan`/`respawn_acp_children`
@@ -100,7 +122,34 @@ pub(super) enum PersistedHeld {
     },
 }
 
+/// F3: structured coalesce key for held wakes so `Routed` and `Quiet` items never collapse
+/// into each other, and `Routed` items carrying distinct `id` or `files` never lose their
+/// attachments or `InputId` delivery outcome.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum HeldCoalesceKey {
+    Routed {
+        session: SessionId,
+        id: Option<InputId>,
+        text: String,
+        files: Vec<PathBuf>,
+    },
+    Quiet {
+        session: SessionId,
+        text: String,
+        files: Vec<PathBuf>,
+        from: String,
+    },
+}
+
 impl PersistedHeld {
+    fn session(&self) -> SessionId {
+        match self {
+            Self::Routed { session, .. }
+            | Self::Quiet { session, .. }
+            | Self::Peer { session, .. } => *session,
+        }
+    }
+
     fn from_live(session: SessionId, item: &Held) -> Self {
         match item {
             Held::Routed {
@@ -275,6 +324,12 @@ impl Agents {
         let state = state.normalized();
         let gate_before = self.rt.pause_all_state();
         let applied_was_paused = self.pause_all_applied.paused;
+        let owner_sessions_before = self.rt.pause_all_gate().owner_driven_sessions();
+        // A fresh pause-ON (`false -> true`) stops everything running at that moment,
+        // including pre-existing owner trees. An idempotent `pause_all_set(true)` while
+        // ALREADY paused (`true -> true`) must NEVER cancel owner trees started during
+        // the pause.
+        let fresh_engage = state.paused && !gate_before.paused && !applied_was_paused;
         let should_engage = state.paused && !applied_was_paused;
         let should_release = !state.paused && (applied_was_paused || gate_before.paused);
         let metadata_changed = state != self.pause_all_applied || state != gate_before;
@@ -288,12 +343,12 @@ impl Agents {
         // Engage or release locally FIRST so the kill switch takes effect at once on
         // this engine without waiting on mesh replication or network flushes.
         if should_engage {
-            self.pause_all_engage().await;
+            self.pause_all_engage(fresh_engage).await;
             self.rt
                 .publish(AgentEvent::pause_all_changed(state.clone()))
                 .await;
         } else if should_release {
-            self.pause_all_release().await;
+            self.pause_all_release(&owner_sessions_before).await;
             self.rt
                 .publish(AgentEvent::pause_all_changed(state.clone()))
                 .await;
@@ -316,29 +371,41 @@ impl Agents {
     }
 
     /// Execute the ON side effects on this engine:
-    /// - Drop queued child spawns
-    /// - Cancel every running turn (root chats + desks)
-    /// - Stop every subagent (native and local external ACP harness) with descendants
-    /// - Cancel observed children whose harness supports cancel
-    /// - Expire active waits and clear bound request turns
-    /// - SIGSTOP agent-started jobs/PTYs and hold reminders via `Jobs`
-    async fn pause_all_engage(&mut self) {
-        // 0. Clear any prior owner-driven session marks: turning pause ON stops
-        // everything currently running (including pre-existing owner trees), and
-        // only NEW owner-origin inputs after pause-on mark a tree owner-driven.
-        self.rt.pause_all_gate().clear_owner_driven();
+    /// - When `clear_owner_trees` is `true` (fresh `false -> true` transition), clears
+    ///   all owner-driven marks first so pre-existing owner trees stop along with
+    ///   everything else.
+    /// - When `clear_owner_trees` is `false` (idempotent ON while already paused),
+    ///   owner-driven trees started during the pause are preserved across every step.
+    /// - Drop queued child spawns (non-owner)
+    /// - Cancel every running turn (non-owner root chats + desks)
+    /// - Stop every subagent (native and local external ACP harness) with descendants (non-owner)
+    /// - Cancel observed children whose harness supports cancel (non-owner)
+    /// - Expire active waits and clear bound request turns (non-owner)
+    /// - SIGSTOP agent-started jobs/PTYs (skipping owner-driven sessions) and hold reminders via `Jobs`
+    async fn pause_all_engage(&mut self, clear_owner_trees: bool) {
+        if clear_owner_trees {
+            // Fresh pause-ON: stop everything currently running (including pre-existing
+            // owner trees); only NEW owner-origin inputs after pause-on mark a tree.
+            self.rt.pause_all_gate().clear_owner_driven();
+        }
 
-        // 1. Drop every queued child spawn before it can start.
-        let queued_ids: Vec<SessionId> = self.queued.keys().copied().collect();
+        // 1. Drop every non-owner queued child spawn before it can start.
+        let queued_ids: Vec<SessionId> = self
+            .queued
+            .keys()
+            .copied()
+            .filter(|&id| !self.rt.is_owner_driven(id))
+            .collect();
         for id in queued_ids {
             self.ledger.bump(id);
             self.drop_queued(id).await;
         }
 
-        // 2. Collect all live sessions (roots, desks, native + ACP subagents).
+        // 2. Collect all non-owner live sessions (roots, desks, native + ACP subagents).
         let live: Vec<(SessionId, bool, LiveActor)> = self
             .sessions
             .iter()
+            .filter(|&(&id, _)| !self.rt.is_owner_driven(id))
             .map(|(&id, entry)| {
                 let is_subagent = entry.parent.is_some() || self.remote_parent.contains_key(&id);
                 (id, is_subagent, entry.actor.clone())
@@ -383,6 +450,7 @@ impl Agents {
                 for (_, row) in tree {
                     if row.observed.as_ref().is_some_and(|o| o.can_cancel)
                         && self.live(row.id).is_none()
+                        && !self.rt.is_owner_driven(row.id)
                     {
                         observed_to_cancel.push(row);
                     }
@@ -396,7 +464,7 @@ impl Agents {
             }
         }
 
-        // 4. Expire waits & clear child waits / bound turns.
+        // 4. Expire waits & clear child waits / bound turns for stopped sessions only.
         if !all_ids.is_empty() {
             let all_set: HashSet<SessionId> = all_ids.iter().copied().collect();
             self.expire_waits("cancelled", |w| all_set.contains(&w.session));
@@ -408,7 +476,8 @@ impl Agents {
             self.clear_peer_waits_for(&subagent_ids).await;
         }
 
-        // 5. SIGSTOP agent-started background jobs/PTYs (never owner terminals) and hold reminders.
+        // 5. SIGSTOP agent-started background jobs/PTYs (never owner terminals or owner-tree
+        // sessions) and hold reminders.
         if let Ok(Some(jobs)) = ActorRef::<Jobs>::lookup(JOBS_ACTOR)
             && let Err(e) = jobs.ask(PauseAllJobs { paused: true }).await
         {
@@ -418,9 +487,9 @@ impl Agents {
 
     /// Execute the OFF side effects on this engine:
     /// - SIGCONT the exact stopped process groups and re-arm held reminders
-    /// - Start exactly ONE turn per chat that has queued owner input
-    /// - Replay held automatic / peer wakes (coalescing duplicate automatic texts per session)
-    async fn pause_all_release(&mut self) {
+    /// - Close skipped non-owner paused-boot open turns (preserving `owner_sessions_before`)
+    /// - Deliver deferred tree resumes, legacy queued owner inputs, and held automatic/peer wakes
+    async fn pause_all_release(&mut self, owner_sessions_before: &HashSet<SessionId>) {
         // 1. SIGCONT stopped agent jobs/PTYs and re-arm held reminders (due ones fire once).
         if let Ok(Some(jobs)) = ActorRef::<Jobs>::lookup(JOBS_ACTOR)
             && let Err(e) = jobs.ask(PauseAllJobs { paused: false }).await
@@ -428,14 +497,15 @@ impl Agents {
             tracing::warn!("pause_all: Jobs PauseAllJobs(false): {e}");
         }
 
-        // 1b. If this engine booted while paused, close the open turns skipped at boot
+        // 1b. If this engine booted while paused, close the non-owner open turns skipped at boot
         // (native and ACP) without replaying/re-prompting them, and deliver spared child results once.
         if std::mem::take(&mut self.pause_all_boot_pending) {
-            self.pause_all_cleanup_paused_boot().await;
+            self.pause_all_cleanup_paused_boot(owner_sessions_before)
+                .await;
         }
 
-        // 2 & 3. Deliver queued owner inputs and held automatic/peer wakes first,
-        // removing each item from disk only AFTER delivery (and deleting each file once empty).
+        // 2 & 3. Deliver deferred tree resumes, legacy queued owner inputs, and held
+        // automatic/peer wakes first, removing each item from disk only AFTER delivery.
         self.deliver_pause_all_leftovers().await;
     }
 
@@ -531,25 +601,45 @@ impl Agents {
     }
 
     async fn deliver_pause_all_resume_trees(&mut self) {
+        let mode = self.cfg.durability.resume;
         while let Some(&desk) = self.pause_all_resume_trees.first() {
             if self.rt.is_paused_all() {
                 return;
             }
             if !self.paused.contains_key(&desk) {
-                let tree = self.tree_of(desk).await;
-                let mut unpaused = Vec::with_capacity(tree.len());
-                for session in tree {
-                    if self.paused_root(session).await.is_none() {
-                        unpaused.push(session);
+                match mode {
+                    crate::durability::ResumeMode::Auto => {
+                        let tree = self.tree_of(desk).await;
+                        let mut unpaused = Vec::with_capacity(tree.len());
+                        for session in tree {
+                            if self.paused_root(session).await.is_none() {
+                                unpaused.push(session);
+                            }
+                        }
+                        let resumed = self.resume_open_turns(&unpaused).await;
+                        if !resumed.is_empty() {
+                            tracing::info!(
+                                %desk,
+                                turns = ?resumed,
+                                "pause_all: resumed suspended open turns for tree un-paused during global pause"
+                            );
+                        }
                     }
-                }
-                let resumed = self.resume_open_turns(&unpaused).await;
-                if !resumed.is_empty() {
-                    tracing::info!(
-                        %desk,
-                        turns = ?resumed,
-                        "pause_all: resumed suspended open turns for tree un-paused during global pause"
-                    );
+                    crate::durability::ResumeMode::Ask => {
+                        // F5: leave open turns open in the store so Attention surfaces them
+                        // for explicit owner `ResumeTurn`, matching `resume_scan`.
+                        tracing::info!(
+                            %desk,
+                            "pause_all: durability.resume = Ask; leaving deferred tree open turns surfaced for manual resume"
+                        );
+                    }
+                    crate::durability::ResumeMode::Off => {
+                        // F5: honour `durability.resume: off` by skipping auto-resume.
+                        tracing::info!(
+                            %desk,
+                            "pause_all: durability.resume = Off; skipping deferred tree open-turn resume"
+                        );
+                    }
                 }
             }
             self.pause_all_resume_trees.remove(0);
@@ -645,153 +735,268 @@ impl Agents {
         }
     }
 
-    async fn deliver_pause_all_held(&mut self) {
-        let mut seen_routed: HashSet<(SessionId, String)> = HashSet::new();
-        let mut seen_peers: HashSet<uuid::Uuid> = HashSet::new();
-
-        while let Some(item) = self.pause_all_held_persisted.first().cloned() {
-            match item {
-                PersistedHeld::Routed {
+    /// Deliver one persisted held item; returns `true` if delivered (or dropped as duplicate),
+    /// or `false` if the target session is still individually per-agent-paused and the item
+    /// must remain durably stored in `pause_all_held.json` until that agent resumes (F4).
+    async fn deliver_persisted_held_item(
+        &mut self,
+        item: PersistedHeld,
+        seen_keys: &mut HashSet<HeldCoalesceKey>,
+        seen_peers: &mut HashSet<uuid::Uuid>,
+    ) -> bool {
+        match item {
+            PersistedHeld::Routed {
+                session,
+                id,
+                text,
+                files,
+                channel,
+                scope,
+                defer,
+            } => {
+                // F4: keep Routed items for a still-per-agent-paused desk in the durable file
+                // instead of moving them to an in-memory-only hold and deleting them from disk.
+                if self.paused_root(session).await.is_some() {
+                    return false;
+                }
+                let key = HeldCoalesceKey::Routed {
                     session,
                     id,
-                    text,
-                    files,
-                    channel,
-                    scope,
-                    defer,
-                } => {
-                    if seen_routed.insert((session, text.clone())) {
-                        let ticket = self.ledger.admit(session, InputOrigin::Automatic, id);
-                        let ok = match scope {
-                            Some(sc) => self.network_input_queued(sc, ticket).await,
-                            None => true,
-                        };
-                        if !ok {
-                            self.ledger.release(session, ticket);
-                        } else {
-                            self.replay(
-                                session,
-                                vec![Held::Routed {
-                                    id,
-                                    text,
-                                    files,
-                                    channel,
-                                    ticket,
-                                    scope,
-                                    defer,
-                                }],
-                            )
-                            .await;
-                        }
-                    }
-                }
-                PersistedHeld::Quiet {
-                    session,
-                    text,
-                    files,
-                    from,
-                    raw_text,
-                } => {
-                    if seen_routed.insert((session, text.clone())) {
+                    text: text.clone(),
+                    files: files.clone(),
+                };
+                if seen_keys.insert(key) {
+                    let ticket = self.ledger.admit(session, InputOrigin::Automatic, id);
+                    let ok = match scope {
+                        Some(sc) => self.network_input_queued(sc, ticket).await,
+                        None => true,
+                    };
+                    if !ok {
+                        self.ledger.release(session, ticket);
+                    } else {
                         self.replay(
                             session,
-                            vec![Held::Quiet {
+                            vec![Held::Routed {
+                                id,
                                 text,
                                 files,
-                                from,
-                                raw_text,
+                                channel,
+                                ticket,
+                                scope,
+                                defer,
                             }],
                         )
                         .await;
                     }
                 }
-                PersistedHeld::Peer {
+                true
+            }
+            PersistedHeld::Quiet {
+                session,
+                text,
+                files,
+                from,
+                raw_text,
+            } => {
+                // F4: keep Quiet items for a still-per-agent-paused desk in the durable file
+                // instead of moving them to an in-memory-only hold and deleting them from disk.
+                if self.paused_root(session).await.is_some() {
+                    return false;
+                }
+                let key = HeldCoalesceKey::Quiet {
                     session,
-                    record,
-                    request_scope,
-                    isolated,
-                    reply_expected,
-                } => {
-                    let receipt_id = record.receipt.id;
-                    if seen_peers.insert(receipt_id) && !self.enqueued.contains(&receipt_id) {
-                        let sender = PeerAddress::local(&record.from);
-                        let generation = match sender {
-                            Some(from) => {
-                                self.mirror(from).await;
-                                self.mirror(session).await;
-                                self.communication.0.write().route(from, session)
-                            }
-                            None => {
-                                self.mirror(session).await;
-                                let contact = self.network.is_contact(&record.from);
-                                self.remote_generation(session, contact)
-                            }
-                        };
-                        match generation {
-                            Ok(generation) => {
-                                match self
-                                    .store_for(session)
-                                    .readmit_exchange(receipt_id, generation.revision() as i64)
-                                    .await
-                                {
-                                    Ok(true) => {
-                                        let ticket =
-                                            self.ledger.admit_chained(session, None, sender, 0);
-                                        let ok = match request_scope {
-                                            Some(sc) => self.network_input_queued(sc, ticket).await,
-                                            None => true,
-                                        };
-                                        if !ok {
-                                            self.ledger.release(session, ticket);
-                                        } else {
-                                            self.enqueued.insert(receipt_id);
-                                            self.replay(
-                                                session,
-                                                vec![Held::Peer(Box::new(PeerInput {
-                                                    record: *record,
-                                                    generation,
-                                                    ticket,
-                                                    request_scope,
-                                                    isolated,
-                                                    reply_expected,
-                                                }))],
-                                            )
-                                            .await;
-                                        }
-                                    }
-                                    Ok(false) => {}
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            session = %session,
-                                            %receipt_id,
-                                            "pause_all: readmit held peer exchange failed: {e:#}"
-                                        );
+                    text: text.clone(),
+                    files: files.clone(),
+                    from: from.clone(),
+                };
+                if seen_keys.insert(key) {
+                    self.replay(
+                        session,
+                        vec![Held::Quiet {
+                            text,
+                            files,
+                            from,
+                            raw_text,
+                        }],
+                    )
+                    .await;
+                }
+                true
+            }
+            PersistedHeld::Peer {
+                session,
+                record,
+                request_scope,
+                isolated,
+                reply_expected,
+            } => {
+                let receipt_id = record.receipt.id;
+                if seen_peers.insert(receipt_id) && !self.enqueued.contains(&receipt_id) {
+                    let sender = PeerAddress::local(&record.from);
+                    let generation = match sender {
+                        Some(from) => {
+                            self.mirror(from).await;
+                            self.mirror(session).await;
+                            self.communication.0.write().route(from, session)
+                        }
+                        None => {
+                            self.mirror(session).await;
+                            let contact = self.network.is_contact(&record.from);
+                            self.remote_generation(session, contact)
+                        }
+                    };
+                    match generation {
+                        Ok(generation) => {
+                            match self
+                                .store_for(session)
+                                .readmit_exchange(receipt_id, generation.revision() as i64)
+                                .await
+                            {
+                                Ok(true) => {
+                                    let ticket =
+                                        self.ledger.admit_chained(session, None, sender, 0);
+                                    let ok = match request_scope {
+                                        Some(sc) => self.network_input_queued(sc, ticket).await,
+                                        None => true,
+                                    };
+                                    if !ok {
+                                        self.ledger.release(session, ticket);
+                                    } else {
+                                        self.enqueued.insert(receipt_id);
+                                        self.replay(
+                                            session,
+                                            vec![Held::Peer(Box::new(PeerInput {
+                                                record: *record,
+                                                generation,
+                                                ticket,
+                                                request_scope,
+                                                isolated,
+                                                reply_expected,
+                                            }))],
+                                        )
+                                        .await;
                                     }
                                 }
+                                Ok(false) => {}
+                                Err(e) => {
+                                    tracing::warn!(
+                                        session = %session,
+                                        %receipt_id,
+                                        "pause_all: readmit held peer exchange failed: {e:#}"
+                                    );
+                                }
                             }
-                            Err(e) => {
-                                tracing::warn!(
-                                    session = %session,
-                                    %receipt_id,
-                                    "pause_all: held peer message route unavailable on resume: {e}"
-                                );
-                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                session = %session,
+                                %receipt_id,
+                                "pause_all: held peer message route unavailable on resume: {e}"
+                            );
                         }
                     }
                 }
+                true
             }
-            // Deliver first, then remove this delivered item and rewrite/delete the file.
-            self.pause_all_held_persisted.remove(0);
-            self.persist_pause_all_held();
+        }
+    }
+
+    /// F4: when a per-agent-paused desk resumes (`ResumeTree`), deliver any `Routed`/`Quiet`
+    /// items that were kept durably in `pause_all_held.json` while that desk was still paused.
+    pub(super) async fn deliver_pause_all_held_for_tree(&mut self, tree: &[SessionId]) -> u32 {
+        if self.pause_all_held_persisted.is_empty() || tree.is_empty() {
+            return 0;
+        }
+        let tree_set: HashSet<SessionId> = tree.iter().copied().collect();
+        let mut seen_keys: HashSet<HeldCoalesceKey> = HashSet::new();
+        let mut seen_peers: HashSet<uuid::Uuid> = HashSet::new();
+        let mut delivered = 0u32;
+        let mut idx = 0usize;
+        while idx < self.pause_all_held_persisted.len() {
+            if self.rt.is_paused_all() {
+                return delivered;
+            }
+            let session = self.pause_all_held_persisted[idx].session();
+            if !tree_set.contains(&session) {
+                idx += 1;
+                continue;
+            }
+            let item = self.pause_all_held_persisted[idx].clone();
+            if self
+                .deliver_persisted_held_item(item, &mut seen_keys, &mut seen_peers)
+                .await
+            {
+                self.pause_all_held_persisted.remove(idx);
+                self.persist_pause_all_held();
+                delivered += 1;
+            } else {
+                idx += 1;
+            }
+        }
+        delivered
+    }
+
+    async fn deliver_pause_all_held(&mut self) {
+        let mut seen_keys: HashSet<HeldCoalesceKey> = HashSet::new();
+        let mut seen_peers: HashSet<uuid::Uuid> = HashSet::new();
+
+        let mut idx = 0usize;
+        while idx < self.pause_all_held_persisted.len() {
+            if self.rt.is_paused_all() {
+                return;
+            }
+            let item = self.pause_all_held_persisted[idx].clone();
+            if self
+                .deliver_persisted_held_item(item, &mut seen_keys, &mut seen_peers)
+                .await
+            {
+                // Deliver first, then remove this delivered item and rewrite/delete the file.
+                self.pause_all_held_persisted.remove(idx);
+                self.persist_pause_all_held();
+            } else {
+                // Target desk is still per-agent-paused: retain durably in `pause_all_held.json`.
+                idx += 1;
+            }
         }
 
         while !self.pause_all_held.is_empty() {
+            if self.rt.is_paused_all() {
+                return;
+            }
             // Take from memory without touching disk yet; persist only AFTER delivery.
             let (sid, item) = self.pause_all_held.remove(0);
-            let should_deliver = match &item {
-                Held::Routed { text, .. } | Held::Quiet { text, .. } => {
-                    seen_routed.insert((sid, text.clone()))
+            // F4: if the target desk is still individually per-agent-paused, keep `Routed`
+            // and `Quiet` items in `pause_all_held_persisted` (on disk) until `ResumeTree`
+            // so a crash before `ResumeTree` never drops them.
+            if matches!(item, Held::Routed { .. } | Held::Quiet { .. })
+                && self.paused_root(sid).await.is_some()
+            {
+                let persisted = PersistedHeld::from_live(sid, &item);
+                if let Held::Routed { ticket, .. } = item {
+                    self.ledger.release(sid, ticket);
+                    self.network_input_dropped(ticket).await;
                 }
+                self.pause_all_held_persisted.push(persisted);
+                self.persist_pause_all_held();
+                continue;
+            }
+            let should_deliver = match &item {
+                Held::Routed {
+                    id, text, files, ..
+                } => seen_keys.insert(HeldCoalesceKey::Routed {
+                    session: sid,
+                    id: *id,
+                    text: text.clone(),
+                    files: files.clone(),
+                }),
+                Held::Quiet {
+                    text, files, from, ..
+                } => seen_keys.insert(HeldCoalesceKey::Quiet {
+                    session: sid,
+                    text: text.clone(),
+                    files: files.clone(),
+                    from: from.clone(),
+                }),
                 Held::Peer(p) => seen_peers.insert(p.record.receipt.id),
             };
             if should_deliver {
@@ -823,14 +1028,18 @@ impl Agents {
     }
 
     /// Clean up leftovers from a paused boot on the first resume:
-    /// - Close ALL unpaused open turns (both native and ACP) as `"cancelled"` without
-    ///   replaying or re-prompting them so neither this resume nor a later unpaused
-    ///   restart replays interrupted turns;
+    /// - Close unpaused NON-owner open turns (both native and ACP) as `"cancelled"` without
+    ///   replaying or re-prompting them so neither this resume nor a later unpaused restart
+    ///   replays interrupted automation turns;
+    /// - Skip owner-driven sessions (`owner_sessions_before`, which resumed on paused boot
+    ///   or started while paused) so their active/open turns are never cancelled;
     /// - Deliver spared child results once.
-    async fn pause_all_cleanup_paused_boot(&mut self) {
+    async fn pause_all_cleanup_paused_boot(&mut self, owner_sessions_before: &HashSet<SessionId>) {
         let open = self.open_here().await;
         for (session, turn, _) in &open {
-            if self.paused_root(*session).await.is_some()
+            if owner_sessions_before.contains(session)
+                || self.rt.is_owner_driven(*session)
+                || self.paused_root(*session).await.is_some()
                 || self.is_in_pause_all_resume_trees(*session).await
             {
                 continue;

@@ -125,6 +125,9 @@ pub struct ScheduleConfig {
     pub enabled: bool,
     /// A run still going after this many seconds is cancelled and reported as `timeout`.
     pub run_timeout_secs: u64,
+    /// Round 5: whether an owner's manual "Run now" (`Fire` / `FireWith` -> `fire_now`)
+    /// is allowed while `pause_all` is ON. Default `false` (held while paused).
+    pub pause_all_allow_manual_fire: bool,
 }
 
 impl Default for ScheduleConfig {
@@ -132,6 +135,7 @@ impl Default for ScheduleConfig {
         Self {
             enabled: true,
             run_timeout_secs: 1800,
+            pause_all_allow_manual_fire: false,
         }
     }
 }
@@ -1265,6 +1269,9 @@ pub struct Schedule {
     unclaimed: HashMap<String, DateTime<Local>>,
     /// XTICK: `(what, name)` already logged — one line per file, not per tick.
     told: HashSet<(&'static str, String)>,
+    /// Round 5 flag (`schedule.pause_all_allow_manual_fire`, default `false`):
+    /// when `true`, owner manual "Run now" (`fire_now`) runs even while `pause_all` is ON.
+    pause_all_allow_manual_fire: bool,
     /// Stands in for `sensors.check` in tests: `(args, state) -> result`.
     #[cfg(test)]
     fake_sensor: Option<FakeSensor>,
@@ -1274,6 +1281,10 @@ pub struct Schedule {
     /// Test-only hook: abort `ResumePauseAll` before delivering held webhook/debounced items.
     #[cfg(test)]
     pause_all_abort_before_deliver: bool,
+    /// Test-only hook (F1): abort `ResumePauseAll` right after delivering and persisting
+    /// the first held webhook event so mid-batch crash recovery can be verified.
+    #[cfg(test)]
+    pause_all_abort_after_first_event: bool,
 }
 
 impl Message<RegisterTaskCreator> for Schedule {
@@ -1359,12 +1370,15 @@ impl Schedule {
             me,
             unclaimed: HashMap::new(),
             told: HashSet::new(),
+            pause_all_allow_manual_fire: false,
             #[cfg(test)]
             fake_sensor: None,
             #[cfg(test)]
             fake_paired: None,
             #[cfg(test)]
             pause_all_abort_before_deliver: false,
+            #[cfg(test)]
+            pause_all_abort_after_first_event: false,
         }
     }
 
@@ -1733,8 +1747,14 @@ impl Schedule {
             .flatten()
             .ok_or("agent is not running")?;
 
+        let owner_manual_paused =
+            forced && self.rt.is_paused_all() && self.pause_all_allow_manual_fire;
         let session = match session {
             Some(s) => {
+                if owner_manual_paused {
+                    let root = self.rt.pause_all_gate().owner_driven_tree(s).unwrap_or(s);
+                    self.rt.pause_all_gate().mark_owner_driven(s, root);
+                }
                 // 40 §1.11 / 231 §3: a watcher's or event routine's `memory: continue`
                 // keeps the frame; `clear` (and every clock-only file) is 34 §4 step 3.
                 if (sensor_file.is_none() && !is_event) || memory == file::Memory::Clear {
@@ -1763,7 +1783,7 @@ impl Schedule {
             }
             None => {
                 let pick = (model, effort);
-                new_session(
+                let s = new_session(
                     &agents,
                     name,
                     cwd.clone(),
@@ -1771,7 +1791,11 @@ impl Schedule {
                     subject.as_deref(),
                     project.as_deref(),
                 )
-                .await?
+                .await?;
+                if owner_manual_paused {
+                    self.rt.pause_all_gate().mark_owner_driven(s, s);
+                }
+                s
             }
         };
         // 140 F4E: the file's `cwd:` seats the session — relative file-tool
@@ -1865,17 +1889,22 @@ impl Schedule {
                 at: now,
             })
             .await;
-        agents
-            .ask(agent::SendInput {
-                session: Some(session),
-                text,
-                files: vec![],
-                delivery: agent::Delivery::default(),
-                id: None,
-                channel: None,
-            })
-            .await
-            .map_err(|e| format!("agent: {e}"))?;
+        let send = agent::SendInput {
+            session: Some(session),
+            text,
+            files: vec![],
+            delivery: agent::Delivery::default(),
+            id: None,
+            channel: None,
+        };
+        if owner_manual_paused {
+            agents
+                .ask(agent::OwnerSendInput(send))
+                .await
+                .map_err(|e| format!("agent: {e}"))?;
+        } else {
+            agents.ask(send).await.map_err(|e| format!("agent: {e}"))?;
+        }
         if one_shot {
             // The fire is the file's purpose; the reconcile that follows drops the entry.
             let path = self.dir.join(format!("{name}.md"));
@@ -3420,7 +3449,7 @@ impl Schedule {
         name: &str,
         overrides: Option<&FireOverrides>,
     ) -> Result<SessionId, String> {
-        if self.rt.is_paused_all() {
+        if self.rt.is_paused_all() && !self.pause_all_allow_manual_fire {
             return Err(runtime::PAUSED_ERROR.to_owned());
         }
         let e = self.entries.get(name).ok_or("no such schedule")?;
@@ -3880,6 +3909,16 @@ impl Message<DebounceFire> for Schedule {
 
 /// Internal `tell` sent when `pause_all` turns OFF: run one tick immediately
 /// (firing each missed schedule once) and flush held webhook events/debounces.
+///
+/// ## Crash-window delivery semantics (F2)
+/// Held webhook events and debounced slots persisted in
+/// `schedule_pause_all_held.json` are **at-least-once**: each item is delivered
+/// (`fire_debounced` / `fire_event_now` / `dispatch_event`) BEFORE it is removed
+/// from memory and atomically persisted to disk. A crash inside the narrow window
+/// between delivery and `persist_paused_schedule()` leaves that item on disk and
+/// re-fires it on the next unpaused boot (in-memory `seen` deduplicates only within
+/// one `ResumePauseAll` invocation, matching `agent::supervisor::pause_all`'s
+/// documented at-least-once contract).
 struct ResumePauseAll;
 
 impl Message<ResumePauseAll> for Schedule {
@@ -3949,6 +3988,10 @@ impl Message<ResumePauseAll> for Schedule {
             }
             self.paused_events.remove(0);
             self.persist_paused_schedule();
+            #[cfg(test)]
+            if self.pause_all_abort_after_first_event {
+                return;
+            }
         }
         if self.paused_events.is_empty()
             && self.paused_debounced.is_empty()
@@ -4371,6 +4414,10 @@ fn spawn_schedules_mirror(
     })
 }
 
+#[cfg(test)]
+static TEST_BOOT_TASK_CREATOR: std::sync::Mutex<Option<Arc<dyn TaskCreator>>> =
+    std::sync::Mutex::new(None);
+
 /// The plugin (34 §5): reads `schedule`, opens the store, spawns [`Schedule`]
 /// as [`SCHEDULE_ACTOR`], subscribes it to [`agent::AgentEvent`], starts the
 /// watcher and the tick loop, and registers the `schedule` tool once the
@@ -4445,6 +4492,15 @@ impl runtime::Plugin for SchedulePlugin {
         }
         let mut schedule =
             Schedule::load(rt.clone(), dir.clone(), store, timeout, sensors.clone()).await;
+        schedule.pause_all_allow_manual_fire = cfg.pause_all_allow_manual_fire;
+        #[cfg(test)]
+        if let Some(tc) = TEST_BOOT_TASK_CREATOR
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            schedule.task_creator = Some(tc);
+        }
         schedule.reattach(spared);
         let actor = Schedule::spawn_with_mailbox(schedule, runtime::subscriber_mailbox());
         actor.register(SCHEDULE_ACTOR)?;
@@ -4910,6 +4966,181 @@ mod fire_tests {
         );
         actor2.kill();
         actor2.wait_for_shutdown().await;
+    }
+
+    /// Round 5: Routine "Run now" (`fire_now` / `Fire` / `FireWith`) is gated behind
+    /// `schedule.pause_all_allow_manual_fire` (default `false` -> held while paused;
+    /// `true` -> fires while paused).
+    #[tokio::test]
+    async fn round5_schedule_manual_fire_now_respects_pause_all_allow_manual_fire_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let routine = "---\nevery: 1h\nagent: ops\n---\nmanual run check\n";
+        let (mut s, rec) = actor(dir.path(), &[("manual_ops", routine)]).await;
+        assert!(
+            !ScheduleConfig::default().pause_all_allow_manual_fire,
+            "pause_all_allow_manual_fire must default to false (HELD)"
+        );
+        assert!(!s.pause_all_allow_manual_fire);
+        s.rt.pause_all_gate()
+            .set(runtime::PauseAll::active(1_000, "test-engine"))
+            .unwrap();
+
+        // Flag = false (default): Fire / FireWith -> PAUSED_ERROR, zero calls.
+        let err = s
+            .fire_now("manual_ops", None)
+            .await
+            .expect_err("default flag=false must hold fire_now while paused");
+        assert!(
+            runtime::is_paused_error(&err),
+            "expected PAUSED_ERROR when flag=false, got: {err}"
+        );
+        assert_eq!(rec.calls.lock().unwrap().len(), 0);
+
+        // Flag = true: manual "Run now" fires even while pause_all is ON.
+        s.pause_all_allow_manual_fire = true;
+        let res = s.fire_now("manual_ops", None).await;
+        // For an `agent:` routine, `fire_now` returns `Err("created task task-1")` on success.
+        let msg = res.expect_err("agent routine fire_now reports created task id");
+        assert!(
+            msg.contains("created task task-1"),
+            "expected routine to fire with flag=true, got: {msg}"
+        );
+        assert_eq!(
+            rec.calls.lock().unwrap().len(),
+            1,
+            "flag=true must allow manual fire_now while paused"
+        );
+    }
+
+    /// Round 5 / F1: mid-batch crash right AFTER the first held webhook event is delivered
+    /// and persisted-removed, followed by unpaused boot through `SchedulePlugin::start`
+    /// (covering lines `:4537-4539` boot recovery) delivers ONLY the remaining second event
+    /// and removes `schedule_pause_all_held.json`.
+    ///
+    /// Discriminates against round 3's take->persist->deliver order: under take->persist->deliver,
+    /// `schedule_pause_all_held.json` would already be deleted before `ev_1` finished delivering,
+    /// so Boot 2 would deliver 0 items and fail the `len == 1` assertion.
+    #[tokio::test]
+    async fn round5_f1_schedule_mid_batch_crash_and_plugin_boot_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let routine = "---\non:\n  event: gh\n  type: push\nagent: ops\n---\nhandle push\n";
+        let held_file = dir.path().join(PAUSE_ALL_SCHEDULE_HELD_FILE);
+
+        // Boot 1: pause, hold TWO webhook events, unpause, and crash right after delivering
+        // and persisting the removal of the FIRST event.
+        {
+            let (mut s1, rec1) = actor(dir.path(), &[("gh_push", routine)]).await;
+            s1.rt
+                .pause_all_gate()
+                .set(runtime::PauseAll::active(1_000, "test-engine"))
+                .unwrap();
+
+            for (idx, del) in [(1, "del-f1-1"), (2, "del-f1-2")] {
+                let ev = InboundEvent {
+                    endpoint: "gh".into(),
+                    event_type: "push".into(),
+                    event_id: format!("ev_f1_{idx}"),
+                    delivery_id: del.into(),
+                    received_ms: 1_796_083_200_000 + idx,
+                    body: serde_json::json!({"seq": idx}),
+                };
+                let matches = s1
+                    .dispatch_event(
+                        DispatchEvent {
+                            event: ev,
+                            dry_run: false,
+                            only: None,
+                        },
+                        Local::now(),
+                        None,
+                    )
+                    .await;
+                assert!(matches.is_empty(), "event {idx} must be held while paused");
+            }
+            assert!(held_file.exists());
+
+            s1.pause_all_abort_after_first_event = true;
+            let rt1 = s1.rt.clone();
+            let actor1 = Schedule::spawn(s1);
+            rt1.pause_all_gate()
+                .set(runtime::PauseAll::inactive())
+                .unwrap();
+            actor1.ask(ResumePauseAll).await.unwrap();
+
+            assert_eq!(
+                rec1.calls.lock().unwrap().len(),
+                1,
+                "Boot 1 must deliver exactly the first held event before mid-batch crash"
+            );
+            assert!(
+                held_file.exists(),
+                "schedule_pause_all_held.json must STILL exist with the remaining second event"
+            );
+            let (remaining_events, _) = load_paused_schedule(dir.path());
+            assert_eq!(
+                remaining_events.len(),
+                1,
+                "exactly 1 undelivered event must remain on disk after first event persisted"
+            );
+            assert_eq!(remaining_events[0].event.delivery_id, "del-f1-2");
+
+            actor1.kill();
+            actor1.wait_for_shutdown().await;
+        }
+
+        // Boot 2: start through the REAL `SchedulePlugin` so its unpaused-boot hook
+        // (`!was_paused && held_file.exists() -> tell(ResumePauseAll)`) delivers ONLY event 2.
+        let rec2 = Arc::new(Recorder::default());
+        {
+            *TEST_BOOT_TASK_CREATOR
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(rec2.clone());
+        }
+        // Clear any stale SCHEDULE_ACTOR entry from earlier tests before registering.
+        if let Ok(mut reg) = kameo::registry::ACTOR_REGISTRY.lock() {
+            reg.remove(SCHEDULE_ACTOR);
+        }
+        use runtime::Plugin as _;
+        let rt2 = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        assert!(!rt2.is_paused_all());
+        Box::new(SchedulePlugin)
+            .start(&rt2)
+            .await
+            .expect("SchedulePlugin::start");
+
+        // Wait for the spawned boot hook to deliver event 2 and remove the held file.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if !rec2.calls.lock().unwrap().is_empty() && !held_file.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let calls2 = rec2.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls2.len(),
+            1,
+            "SchedulePlugin boot hook must deliver ONLY the remaining 2nd event (not re-fire 1st)"
+        );
+        assert!(
+            calls2[0].3.contains("ev_f1_2"),
+            "Boot 2 must deliver ev_f1_2, got: {}",
+            calls2[0].3
+        );
+        assert!(
+            !held_file.exists(),
+            "schedule_pause_all_held.json must be removed after Boot 2 completes delivery"
+        );
+
+        rt2.shutdown.cancel();
+        if let Ok(Some(a)) = ActorRef::<Schedule>::lookup(SCHEDULE_ACTOR) {
+            a.kill();
+            let _ = a.wait_for_shutdown().await;
+        }
+        if let Ok(mut reg) = kameo::registry::ACTOR_REGISTRY.lock() {
+            reg.remove(SCHEDULE_ACTOR);
+        }
     }
 
     #[tokio::test]

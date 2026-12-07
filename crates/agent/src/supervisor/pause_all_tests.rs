@@ -3161,6 +3161,10 @@ fn pause_all_resume_tree_unpaused_boot_resumes_open_turn_once() {
             assert!(dir.join("pause_all_resume_trees.json").exists());
             agents1.kill();
             agents1.wait_for_shutdown().await;
+            rt1.shutdown.cancel();
+            if let Ok(mut reg) = kameo::registry::ACTOR_REGISTRY.lock() {
+                reg.remove(tools::REGISTRY_ACTOR);
+            }
             desk
         };
 
@@ -4170,7 +4174,8 @@ fn round5_owner_origin_native_root_runs_while_paused_and_side_call_refused() {
             "mock provider must see owner-driven turn calls while paused"
         );
 
-        // Side call (Title) on the SAME owner-driven session must STILL be refused.
+        // Side call (Title) on the SAME owner-driven session must STILL be refused
+        // (while SideCallable passes for owner-driven sessions so Explain/Escalate can run).
         let side_err = agents
             .ask(SideCall {
                 session: root,
@@ -4186,13 +4191,9 @@ fn round5_owner_origin_native_root_runs_while_paused_and_side_call_refused() {
             runtime::is_paused_error(&side_err.to_string()),
             "side call (title) must still be refused while paused, got: {side_err}"
         );
-        let side_ok_err = agents
-            .ask(SideCallable { session: root })
-            .await
-            .unwrap_err();
         assert!(
-            runtime::is_paused_error(&side_ok_err.to_string()),
-            "SideCallable must still refuse while paused, got: {side_ok_err}"
+            agents.ask(SideCallable { session: root }).await.is_ok(),
+            "SideCallable must allow owner-driven sessions while paused"
         );
         assert_eq!(
             server.received_requests().await.unwrap().len(),
@@ -5045,4 +5046,1023 @@ fn round5_owner_types_into_desk_runs_while_board_wake_stays_held() {
             "board wake must appear in desk transcript after resume"
         );
     });
+}
+
+/// Test helper message to exercise an idempotent `apply_pause_all(active)` even if
+/// `pause_all_applied` has not yet recorded the active state (e.g., race with mesh sync
+/// or paused boot).
+struct ApplyPauseAllForceReengageForTest(PauseAll);
+
+impl kameo::message::Message<ApplyPauseAllForceReengageForTest> for Agents {
+    type Reply = Result<PauseAll, String>;
+
+    async fn handle(
+        &mut self,
+        m: ApplyPauseAllForceReengageForTest,
+        _: &mut kameo::message::Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        // Simulate `pause_all_applied` lagging behind the already-active runtime gate.
+        self.pause_all_applied = PauseAll::inactive();
+        self.apply_pause_all(m.0, false).await
+    }
+}
+
+/// Test helper message to fetch a session's live native actor ref.
+struct LiveNativeForTest(SessionId);
+
+impl kameo::message::Message<LiveNativeForTest> for Agents {
+    type Reply = Option<kameo::actor::ActorRef<crate::loop_::Session>>;
+
+    async fn handle(
+        &mut self,
+        m: LiveNativeForTest,
+        _: &mut kameo::message::Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.live(m.0).and_then(|a| a.native().ok()).cloned()
+    }
+}
+
+/// Test helper message to inject a quiet notice (`wake = false`) through `inject_as`.
+struct InjectQuietForTest {
+    to: SessionId,
+    from: String,
+    text: String,
+    wrapped: String,
+}
+
+impl kameo::message::Message<InjectQuietForTest> for Agents {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: InjectQuietForTest,
+        _: &mut kameo::message::Context<Self, Self::Reply>,
+    ) {
+        self.inject_as(m.to, &m.from, m.text, m.wrapped, Vec::new(), None, false)
+            .await;
+    }
+}
+
+/// Round 5 follow-up: idempotent `pause_all_set(true)` while ALREADY paused must NOT
+/// cancel owner-driven trees started during the pause (even if `apply_pause_all` runs
+/// its engage path while the gate is already paused).
+#[test]
+fn round5_idempotent_pause_all_set_preserves_owner_tree() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        // Hold the owner's turn in-flight long enough for idempotent PauseAllSet(true) to arrive.
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(500))
+                    .set_body_raw(SSE_OK, "text/event-stream"),
+            )
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        {
+            let cfg = std::sync::Arc::make_mut(&mut a.cfg);
+            cfg.auto_title = false;
+            cfg.suggestions = false;
+            cfg.knowledge_peek = false;
+        }
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let mut rx = tap(&rt).await;
+        let (agents, owner_root) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        // 1. Fresh pause-ON (`false -> true`).
+        assert!(
+            agents
+                .ask(PauseAllSet { paused: true })
+                .await
+                .unwrap()
+                .paused
+        );
+
+        // 2. Owner starts a turn while paused -> marks owner_root owner-driven and hits provider.
+        agents
+            .ask(OwnerSendInput(SendInput {
+                session: Some(owner_root),
+                text: "owner turn during pause".into(),
+                files: Vec::new(),
+                delivery: Delivery::default(),
+                id: None,
+                channel: None,
+            }))
+            .await
+            .unwrap();
+        wait_for_requests(&server, 1, Duration::from_secs(5)).await;
+        assert!(rt.is_owner_driven(owner_root));
+
+        // 3. Idempotent PauseAllSet(true) AND forced re-engage while gate is already paused:
+        // MUST preserve `owner_root` and MUST NOT cancel its running turn.
+        assert!(
+            agents
+                .ask(PauseAllSet { paused: true })
+                .await
+                .unwrap()
+                .paused
+        );
+        assert!(
+            agents
+                .ask(ApplyPauseAllForceReengageForTest(PauseAll::active(
+                    runtime::pause_all::now_ms() + 10,
+                    "remote-peer",
+                )))
+                .await
+                .unwrap()
+                .paused
+        );
+        assert!(
+            rt.is_owner_driven(owner_root),
+            "idempotent pause_all_set(true) must preserve owner-driven tree mark"
+        );
+
+        // 4. The owner's in-flight turn must finish with `stop`, NOT `cancelled`.
+        let mut stop_reason_seen = None;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(AgentEvent::TurnFinished {
+                session,
+                stop_reason,
+                ..
+            })) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
+                && session == owner_root
+            {
+                stop_reason_seen = Some(stop_reason);
+                break;
+            }
+        }
+        assert_eq!(
+            stop_reason_seen.as_deref(),
+            Some("stop"),
+            "owner turn started during pause must NOT be cancelled by idempotent pause_all_set(true)"
+        );
+    });
+}
+
+/// Round 5 follow-up: owner-driven marks persist across a paused restart (`pause_all_owner_trees.json`),
+/// so paused boot resumes owner-tree open turns (native) while leaving non-owner open turns suspended;
+/// on later global release, `pause_all_cleanup_paused_boot` closes only the non-owner turn and skips
+/// the owner tree.
+#[test]
+fn round5_paused_restart_resumes_owner_tree_and_cleanup_skips_it() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let scratch = crate::test_dir("pause-r5-restart-owner");
+        let dir = scratch.path().to_path_buf();
+        let owner_sid = SessionId::new();
+        let held_sid = SessionId::new();
+
+        // Boot 1: engage pause_all, mark `owner_sid` owner-driven (persisted to
+        // `pause_all_owner_trees.json`), and leave open turns in SQLite for BOTH sessions.
+        {
+            let rt1 = Runtime::new(figment::Figment::new(), dir.clone());
+            rt1.pause_all_gate()
+                .set(PauseAll::active(1_000, "test-engine"))
+                .unwrap();
+            rt1.pause_all_gate().mark_owner_driven(owner_sid, owner_sid);
+            assert!(
+                dir.join(runtime::pause_all::PAUSE_ALL_OWNER_TREES_FILE)
+                    .exists(),
+                "pause_all_owner_trees.json must be written when marking owner-driven"
+            );
+
+            let store1 = Store::open(&dir.join("sessions.sqlite"), None)
+                .await
+                .unwrap();
+            for (sid, text) in [(owner_sid, "owner open work"), (held_sid, "auto open work")] {
+                store1
+                    .create_session(sid, "mockgw/fake-model", None, None, None)
+                    .await
+                    .unwrap();
+                let tid = runtime::TurnId::new();
+                store1
+                    .append(sid, &genai::chat::ChatMessage::user(text))
+                    .await
+                    .unwrap();
+                store1
+                    .step(
+                        sid,
+                        tid,
+                        StepKind::InputAccepted,
+                        None,
+                        &serde_json::json!({ "source": "user" }),
+                    )
+                    .await
+                    .unwrap();
+                store1
+                    .step(
+                        sid,
+                        tid,
+                        StepKind::Suspended,
+                        None,
+                        &serde_json::json!({ "reason": "shutdown", "ran_ms": 100 }),
+                    )
+                    .await
+                    .unwrap();
+            }
+            store1.close().await;
+        }
+
+        // Boot 2 (paused): `owner_sid` reloads as owner-driven; `ActivityRegistered` resumes
+        // ONLY `owner_sid`, while `held_sid` stays suspended with 0 calls.
+        let rt2 = Runtime::new(figment::Figment::new(), dir.clone());
+        assert!(rt2.is_paused_all(), "Boot 2 must start paused");
+        assert!(
+            rt2.is_owner_driven(owner_sid),
+            "Boot 2 must reload owner_sid from pause_all_owner_trees.json"
+        );
+        assert!(!rt2.is_owner_driven(held_sid));
+        tools::registry::start(&rt2).await.unwrap();
+        let mut a2 = bare_agents(rt2.clone(), None, true).await;
+        {
+            let cfg = std::sync::Arc::make_mut(&mut a2.cfg);
+            cfg.auto_title = false;
+            cfg.suggestions = false;
+            cfg.knowledge_peek = false;
+        }
+        attach_mock_gateway(&mut a2, &server);
+        let store2 = a2.store.clone();
+        let mut rx = tap(&rt2).await;
+        let agents2 = Agents::spawn(a2);
+        rt2.subscribe::<Agents, AgentEvent>(&agents2).await;
+        agents2.tell(super::ActivityRegistered).await.unwrap();
+
+        let mut owner_finished = false;
+        let mut held_finished = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnFinished {
+                    session,
+                    stop_reason,
+                    ..
+                })) => {
+                    if session == owner_sid {
+                        assert_eq!(stop_reason, "stop");
+                        owner_finished = true;
+                        break;
+                    }
+                    if session == held_sid {
+                        held_finished = true;
+                    }
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) => {}
+            }
+        }
+        assert!(
+            owner_finished,
+            "persisted owner-driven session must resume and finish on paused boot"
+        );
+        assert!(
+            !held_finished,
+            "non-owner session must stay suspended on paused boot"
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            1,
+            "only the owner-driven open turn may call the provider on paused boot"
+        );
+        assert!(
+            store2.open_turn(held_sid).await.unwrap().is_some(),
+            "non-owner open turn must remain open while paused"
+        );
+
+        // Resume OFF: cleanup closes non-owner open turn as `cancelled` and deletes owner-trees file.
+        let _ = agents2.ask(PauseAllSet { paused: false }).await.unwrap();
+        assert!(
+            store2.open_turn(held_sid).await.unwrap().is_none(),
+            "paused-boot cleanup must close non-owner open turn on resume"
+        );
+        assert!(
+            !dir.join(runtime::pause_all::PAUSE_ALL_OWNER_TREES_FILE)
+                .exists(),
+            "pause_all_owner_trees.json must be deleted on resume"
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            1,
+            "closing non-owner open turn must not call provider"
+        );
+    });
+}
+
+/// Round 5 follow-up: owner actions (`Compact`, `CompactNow`, `HarvestNow`, `EndlessFold`,
+/// `ResumeChild`, `route_parked`) and owner-turn-blocking side calls (`ExplainSideCall`,
+/// `SideCall { kind: Escalate }`) RUN in an owner-driven tree while paused; background side
+/// calls (`Title`, `Consult`) and non-owner calls stay refused with `PAUSED_ERROR`.
+#[test]
+fn round5_owner_actions_and_side_calls_while_paused() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        {
+            let cfg = std::sync::Arc::make_mut(&mut a.cfg);
+            cfg.auto_title = false;
+            cfg.suggestions = false;
+            cfg.knowledge_peek = false;
+        }
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let store = a.store.clone();
+        let mut rx = tap(&rt).await;
+        let (agents, owner_sid) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        let held_sid = agents
+            .ask(crate::CreateSession {
+                options: crate::CreateSessionOptions::default(),
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+
+        // Pause engine, then drive `owner_sid` via OwnerSendInput so its native actor is live
+        // and marked owner-driven.
+        assert!(
+            agents
+                .ask(PauseAllSet { paused: true })
+                .await
+                .unwrap()
+                .paused
+        );
+        agents
+            .ask(OwnerSendInput(SendInput {
+                session: Some(owner_sid),
+                text: "prime owner session".into(),
+                files: Vec::new(),
+                delivery: Delivery::default(),
+                id: None,
+                channel: None,
+            }))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(AgentEvent::TurnFinished { session, .. })) =
+                tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
+                && session == owner_sid
+            {
+                break;
+            }
+        }
+        assert!(rt.is_owner_driven(owner_sid));
+        let reqs_base = server.received_requests().await.unwrap().len();
+        assert_eq!(reqs_base, 1);
+
+        // 1. RUN: `SideCall { kind: Escalate }` (knowledge_peek / decision oracle) on owner tree.
+        let esc_reply = agents
+            .ask(SideCall {
+                session: owner_sid,
+                role: crate::ModelRole::Session,
+                system: "decide".into(),
+                user: "check".into(),
+                budget: Duration::from_secs(5),
+                kind: crate::cost::CallKind::Escalate,
+            })
+            .await
+            .expect("SideCall(Escalate) in owner tree must succeed while paused");
+        assert!(!esc_reply.text.is_empty());
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            reqs_base + 1
+        );
+
+        // 2. RUN: `ExplainSideCall` on owner tree via live native session actor.
+        let owner_actor = agents
+            .ask(LiveNativeForTest(owner_sid))
+            .await
+            .unwrap()
+            .expect("owner native actor live");
+        let explain_reply = owner_actor
+            .ask(crate::approval_explain::ExplainSideCall {
+                system: "explain".into(),
+                user: "tool call".into(),
+                budget: Duration::from_secs(5),
+                max_tokens: 128,
+                cancel: tokio_util::sync::CancellationToken::new(),
+            })
+            .await
+            .expect("ExplainSideCall in owner tree must succeed while paused");
+        assert!(!explain_reply.text.is_empty());
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            reqs_base + 2
+        );
+
+        // 3. RUN (past pause gate): `Compact`, `HarvestNow`, `EndlessFold`, `SideCallable`, `ResumeChild`
+        // for owner-driven sessions must NOT fail with PAUSED_ERROR.
+        let compact_res = agents
+            .ask(crate::Compact {
+                session: owner_sid,
+                style: None,
+                head: None,
+            })
+            .await;
+        if let Err(e) = &compact_res {
+            assert!(
+                !runtime::is_paused_error(&e.to_string()),
+                "Compact in owner tree must not hit PAUSED_ERROR, got: {e}"
+            );
+        }
+        let harvest_res = owner_actor.ask(crate::loop_::HarvestNow).await;
+        if let Err(e) = &harvest_res {
+            assert!(
+                !runtime::is_paused_error(&e.to_string()),
+                "HarvestNow in owner tree must not hit PAUSED_ERROR, got: {e}"
+            );
+        }
+        let fold_res = agents.ask(crate::EndlessFold { session: owner_sid }).await;
+        if let Err(e) = &fold_res {
+            assert!(
+                !runtime::is_paused_error(&e.to_string()),
+                "EndlessFold in owner tree must not hit PAUSED_ERROR, got: {e}"
+            );
+        }
+        assert!(
+            agents
+                .ask(SideCallable { session: owner_sid })
+                .await
+                .is_ok(),
+            "SideCallable must allow owner-driven session while paused"
+        );
+        // `ResumeChild` on an owner-driven session passes the pause_all gate (fails with
+        // "not an external harness", NOT PAUSED_ERROR), whereas on `held_sid` it returns PAUSED_ERROR.
+        let owner_rc_err = agents
+            .ask(super::ResumeChild { session: owner_sid })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            !runtime::is_paused_error(&owner_rc_err),
+            "ResumeChild on owner-driven session must pass pause_all gate, got: {owner_rc_err}"
+        );
+        let held_rc_err = agents
+            .ask(super::ResumeChild { session: held_sid })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            runtime::is_paused_error(&held_rc_err),
+            "ResumeChild on non-owner session must return PAUSED_ERROR, got: {held_rc_err}"
+        );
+
+        // 4. HOLD / REFUSE even in owner tree: `Title`, `Consult` side calls.
+        for kind in [crate::cost::CallKind::Title, crate::cost::CallKind::Consult] {
+            let err = agents
+                .ask(SideCall {
+                    session: owner_sid,
+                    role: crate::ModelRole::Session,
+                    system: "bg".into(),
+                    user: "bg".into(),
+                    budget: Duration::from_secs(5),
+                    kind,
+                })
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                runtime::is_paused_error(&err),
+                "background SideCall({kind:?}) must stay refused even in owner tree, got: {err}"
+            );
+        }
+
+        // 5. Non-owner session actions stay refused with PAUSED_ERROR.
+        let held_compact_err = agents
+            .ask(crate::Compact {
+                session: held_sid,
+                style: None,
+                head: None,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(runtime::is_paused_error(&held_compact_err));
+        let held_fold_err = agents
+            .ask(crate::EndlessFold { session: held_sid })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(runtime::is_paused_error(&held_fold_err));
+        let _ = store;
+    });
+}
+
+/// Round 5 follow-up: `deliver_spared` to a remote owner (`waits.rs:312`) passes the pause
+/// gate when the child/parent belongs to an owner-driven tree spanning mesh engines.
+#[test]
+fn round5_deliver_spared_remote_owner_tree_forwards_while_paused() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("pause-r5-waits-remote-owner");
+        let dir = scratch.path().to_path_buf();
+        let db = dir.join("sessions.sqlite");
+        let parent = SessionId::new();
+        let child = SessionId::new();
+
+        let (from, receipt) = {
+            let remote_store = Store::open(&db, Some(mesh::EngineId("remote-engine".into())))
+                .await
+                .unwrap();
+            remote_store
+                .create_session(parent, "mockgw/fake-model", None, None, None)
+                .await
+                .unwrap();
+            remote_store
+                .create_session(child, "mockgw/fake-model", Some(parent), None, None)
+                .await
+                .unwrap();
+            let from = format!("session:{child}");
+            let to = format!("session:{parent}");
+            let receipt = remote_store
+                .accept_exchange(&crate::store::communication::AcceptExchange {
+                    sender: &from,
+                    recipient: &to,
+                    sender_session: Some(child),
+                    recipient_session: Some(parent),
+                    request_id: None,
+                    reply_to: None,
+                    request_scope: None,
+                    generation: 1,
+                    body: "spared result for remote owner parent",
+                })
+                .await
+                .unwrap();
+            remote_store.close().await;
+            (from, receipt)
+        };
+
+        let rt = Runtime::new(figment::Figment::new(), dir);
+        let mut a = bare_agents(rt, Some("local-engine"), true).await;
+        a.apply_pause_all(PauseAll::active(1_000, "test-engine"), false)
+            .await
+            .unwrap();
+        // Mark the child as belonging to an owner-driven tree while paused.
+        a.rt.pause_all_gate().mark_owner_driven(child, parent);
+
+        let record = crate::PeerRecord {
+            receipt: receipt.clone(),
+            from,
+            session: parent,
+            text: "spared result for remote owner parent".into(),
+            created_at: chrono::Utc::now(),
+            request_scope: None,
+            contact_mode: None,
+            files: Vec::new(),
+        };
+        a.deliver_spared(record).await;
+
+        let stored = a
+            .store
+            .exchange_receipt(receipt.id)
+            .await
+            .unwrap()
+            .expect("exchange receipt must exist");
+        assert_eq!(
+            stored.state,
+            crate::PeerMessageState::Failed,
+            "owner-driven remote spared result must pass waits.rs:312 gate and attempt forward_peer (not stay Accepted)"
+        );
+    });
+}
+
+/// Round 5 / F3: coalesce key includes kind, files, and `InputId` so a `Routed` and `Quiet`
+/// item with the same `(sid, text)`, or two `Routed` items with distinct `InputId` / `files`,
+/// do NOT collapse into one.
+#[test]
+fn round5_f3_coalesce_preserves_kind_files_and_id() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents_with(true).await;
+        {
+            let cfg = std::sync::Arc::make_mut(&mut a.cfg);
+            cfg.auto_title = false;
+            cfg.suggestions = false;
+            cfg.knowledge_peek = false;
+        }
+        tools::registry::start(&a.rt).await.unwrap();
+        attach_mock_gateway(&mut a, &server);
+        let rt = a.rt.clone();
+        let store = a.store.clone();
+        let mut rx = tap(&rt).await;
+        let (agents, sid) = rooted(a).await;
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        assert!(
+            agents
+                .ask(PauseAllSet { paused: true })
+                .await
+                .unwrap()
+                .paused
+        );
+
+        // (a) Same `(sid, text)` as BOTH `Routed` AND `Quiet` -> BOTH must deliver on resume!
+        agents
+            .ask(SendInput {
+                session: Some(sid),
+                text: "SHARED_TEXT".into(),
+                files: Vec::new(),
+                delivery: Delivery::default(),
+                id: None,
+                channel: None,
+            })
+            .await
+            .unwrap();
+        agents
+            .ask(InjectQuietForTest {
+                to: sid,
+                from: "job j1".into(),
+                text: "SHARED_TEXT".into(),
+                wrapped: "SHARED_TEXT".into(),
+            })
+            .await
+            .unwrap();
+
+        // (b) Two `Routed` items with identical text `"ID_TEXT"` but DIFFERENT `InputId`s ->
+        // NEITHER may collapse into the other.
+        let id1 = runtime::InputId::new();
+        let id2 = runtime::InputId::new();
+        for id in [id1, id2] {
+            agents
+                .ask(SendInput {
+                    session: Some(sid),
+                    text: "ID_TEXT".into(),
+                    files: Vec::new(),
+                    delivery: Delivery::NextTurn,
+                    id: Some(id),
+                    channel: None,
+                })
+                .await
+                .unwrap();
+        }
+
+        // Resume -> deliver all held items.
+        let _ = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+
+        let mut quiet_delivered = 0usize;
+        let mut turns_finished = 0usize;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(250), rx.recv()).await {
+                Ok(Some(AgentEvent::MessageDelivered { session, from, .. }))
+                    if session == sid && from == "job j1" =>
+                {
+                    quiet_delivered += 1;
+                }
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == sid => {
+                    turns_finished += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if quiet_delivered >= 1 && turns_finished >= 2 => break,
+                Err(_) => {}
+            }
+        }
+
+        assert_eq!(
+            quiet_delivered, 1,
+            "F3: Quiet item with same (sid, text) as Routed must NOT be collapsed"
+        );
+        let msgs = store.messages(sid).await.unwrap();
+        let id_text_count = msgs
+            .iter()
+            .filter(|(_, m)| {
+                m.role == genai::chat::ChatRole::User
+                    && m.content
+                        .joined_texts()
+                        .is_some_and(|t| t.contains("ID_TEXT"))
+            })
+            .count();
+        assert_eq!(
+            id_text_count, 2,
+            "F3: two Routed items with distinct InputIds must both be delivered, got {id_text_count}"
+        );
+    });
+}
+
+/// Round 5 / F4: globally held `Quiet` and `Routed` items for a per-agent-paused desk stay
+/// durably in `pause_all_held.json` across global resume AND crash/restart until `ResumeTree`
+/// lifts that desk's per-agent pause, then deliver once and remove the file.
+#[test]
+fn round5_f4_per_agent_paused_quiet_and_routed_survive_crash_after_global_resume() {
+    crate::with_test_registry(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let scratch = crate::test_dir("pause-r5-f4-per-agent");
+        let dir = scratch.path().to_path_buf();
+        let held_file = dir.join("pause_all_held.json");
+
+        // Boot 1: create desk `ops` marked per-agent paused in `agents/ops.md`, engage global
+        // `pause_all`, hold a `Quiet` AND a `Routed` item, then lift global `pause_all` OFF
+        // while `ops` stays individually paused, and crash Boot 1.
+        let desk = {
+            let rt1 = Runtime::new(figment::Figment::new(), dir.clone());
+            let mut a1 = bare_agents(rt1.clone(), None, true).await;
+            {
+                let cfg = std::sync::Arc::make_mut(&mut a1.cfg);
+                cfg.auto_title = false;
+                cfg.suggestions = false;
+                cfg.knowledge_peek = false;
+            }
+            attach_mock_gateway(&mut a1, &server);
+            let store1 = a1.store.clone();
+            let agents1 = Agents::spawn(a1);
+            rt1.subscribe::<Agents, AgentEvent>(&agents1).await;
+
+            let desk = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            store1.set_desk(desk, Some("ops")).await.unwrap();
+            std::fs::create_dir_all(dir.join("agents")).unwrap();
+            std::fs::write(
+                dir.join("agents/ops.md"),
+                "---\npaused: true\n---\nops charter\n",
+            )
+            .unwrap();
+            let _ = agents1.ask(super::PauseTree { desk }).await.unwrap();
+
+            assert!(
+                agents1
+                    .ask(PauseAllSet { paused: true })
+                    .await
+                    .unwrap()
+                    .paused
+            );
+            agents1
+                .ask(InjectQuietForTest {
+                    to: desk,
+                    from: "job j9".into(),
+                    text: "F4_QUIET_NOTICE".into(),
+                    wrapped: "<message from=\"job j9\">F4_QUIET_NOTICE</message>".into(),
+                })
+                .await
+                .unwrap();
+            agents1
+                .ask(SendInput {
+                    session: Some(desk),
+                    text: "F4_ROUTED_WAKE".into(),
+                    files: Vec::new(),
+                    delivery: Delivery::default(),
+                    id: None,
+                    channel: None,
+                })
+                .await
+                .unwrap();
+            assert!(held_file.exists());
+
+            // Global release while `desk` is still individually paused: items must NOT deliver
+            // AND `pause_all_held.json` must remain on disk!
+            let _ = agents1.ask(PauseAllSet { paused: false }).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(server.received_requests().await.unwrap().len(), 0);
+            assert!(
+                held_file.exists(),
+                "F4: pause_all_held.json must keep Quiet/Routed items for still-paused desk on disk"
+            );
+
+            agents1.kill();
+            agents1.wait_for_shutdown().await;
+            rt1.shutdown.cancel();
+            if let Ok(mut reg) = kameo::registry::ACTOR_REGISTRY.lock() {
+                reg.remove(tools::REGISTRY_ACTOR);
+            }
+            desk
+        };
+
+        // Boot 2 (unpaused, `ops` STILL paused via `agents/ops.md`): items still stay durable
+        // on disk until `ResumeTree(desk)`, then deliver once and delete `pause_all_held.json`.
+        let rt2 = Runtime::new(figment::Figment::new(), dir.clone());
+        assert!(!rt2.is_paused_all());
+        tools::registry::start(&rt2).await.unwrap();
+        let mut a2 = bare_agents(rt2.clone(), None, true).await;
+        {
+            let cfg = std::sync::Arc::make_mut(&mut a2.cfg);
+            cfg.auto_title = false;
+            cfg.suggestions = false;
+            cfg.knowledge_peek = false;
+        }
+        attach_mock_gateway(&mut a2, &server);
+        let store2 = a2.store.clone();
+        let mut rx = tap(&rt2).await;
+        let agents2 = Agents::spawn(a2);
+        rt2.subscribe::<Agents, AgentEvent>(&agents2).await;
+        agents2.tell(super::ActivityRegistered).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            0,
+            "Boot 2 must not deliver while desk is still per-agent paused"
+        );
+        assert!(
+            held_file.exists(),
+            "F4: pause_all_held.json must remain on disk across unpaused boot while desk is paused"
+        );
+
+        // Lift per-agent pause -> both Quiet and Routed items deliver once and file is removed!
+        let _ = agents2.ask(super::ResumeTree { desk }).await.unwrap();
+
+        let mut quiet_seen = false;
+        let mut turn_done = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::MessageDelivered { session, from, .. }))
+                    if session == desk && from == "job j9" =>
+                {
+                    quiet_seen = true;
+                }
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == desk => {
+                    turn_done = true;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) if quiet_seen && turn_done => break,
+                Err(_) => {}
+            }
+        }
+        assert!(
+            quiet_seen,
+            "F4: durable Quiet item must deliver on ResumeTree after crash"
+        );
+        assert!(
+            turn_done,
+            "F4: durable Routed item must run a turn on ResumeTree after crash"
+        );
+        assert!(
+            !held_file.exists(),
+            "F4: pause_all_held.json must be removed once ResumeTree drains the desk's items"
+        );
+        let msgs = store2.messages(desk).await.unwrap();
+        assert!(msgs.iter().any(|(_, m)| {
+            m.content
+                .joined_texts()
+                .is_some_and(|t| t.contains("F4_ROUTED_WAKE"))
+        }));
+    });
+}
+
+/// Round 5 / F5: `deliver_pause_all_resume_trees` honours `durability.resume: ask | off`
+/// instead of unconditionally auto-resuming open turns.
+#[test]
+fn round5_f5_deliver_pause_all_resume_trees_respects_durability_resume_ask_and_off() {
+    for mode in [
+        crate::durability::ResumeMode::Ask,
+        crate::durability::ResumeMode::Off,
+    ] {
+        crate::with_test_registry(async move {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v1/chat/completions"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(SSE_OK, "text/event-stream"))
+                .mount(&server)
+                .await;
+
+            let scratch = crate::test_dir(&format!("pause-r5-f5-{mode:?}"));
+            let dir = scratch.path().to_path_buf();
+            let desk = SessionId::new();
+            let turn = runtime::TurnId::new();
+            let resume_file = dir.join("pause_all_resume_trees.json");
+
+            // Seed an open turn on `desk` and a leftover `pause_all_resume_trees.json`
+            // (as if `desk` was un-paused during global pause before a crash/resume).
+            {
+                let store = Store::open(&dir.join("sessions.sqlite"), None)
+                    .await
+                    .unwrap();
+                store
+                    .create_session(desk, "mockgw/fake-model", None, None, None)
+                    .await
+                    .unwrap();
+                store
+                    .append(desk, &genai::chat::ChatMessage::user("deferred open turn"))
+                    .await
+                    .unwrap();
+                store
+                    .step(
+                        desk,
+                        turn,
+                        StepKind::InputAccepted,
+                        None,
+                        &serde_json::json!({ "source": "user" }),
+                    )
+                    .await
+                    .unwrap();
+                store
+                    .step(
+                        desk,
+                        turn,
+                        StepKind::Suspended,
+                        None,
+                        &serde_json::json!({ "reason": "shutdown", "ran_ms": 100 }),
+                    )
+                    .await
+                    .unwrap();
+                store.close().await;
+                std::fs::write(&resume_file, serde_json::to_string(&vec![desk]).unwrap()).unwrap();
+            }
+
+            let rt = Runtime::new(figment::Figment::new(), dir.clone());
+            tools::registry::start(&rt).await.unwrap();
+            let mut a = bare_agents(rt.clone(), None, true).await;
+            {
+                let cfg = std::sync::Arc::make_mut(&mut a.cfg);
+                cfg.durability.resume = mode;
+                cfg.auto_title = false;
+                cfg.suggestions = false;
+                cfg.knowledge_peek = false;
+            }
+            attach_mock_gateway(&mut a, &server);
+            let store = a.store.clone();
+            let mut rx = tap(&rt).await;
+            let agents = Agents::spawn(a);
+            rt.subscribe::<Agents, AgentEvent>(&agents).await;
+            agents.tell(super::ActivityRegistered).await.unwrap();
+
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            assert_eq!(
+                server.received_requests().await.unwrap().len(),
+                0,
+                "F5 ({mode:?}): deliver_pause_all_resume_trees must NOT auto-resume open turns"
+            );
+            assert!(
+                !resume_file.exists(),
+                "F5 ({mode:?}): pause_all_resume_trees.json must be cleaned up after processing"
+            );
+            assert!(
+                store.open_turn(desk).await.unwrap().is_some(),
+                "F5 ({mode:?}): open turn must remain surfaced in SQLite (not auto-resumed)"
+            );
+
+            // Under `Ask`, an explicit owner `ResumeTurn` still resumes it once.
+            if mode == crate::durability::ResumeMode::Ask {
+                agents
+                    .tell(super::ResumeTurn {
+                        session: desk,
+                        turn,
+                        cause: None,
+                        from: None,
+                    })
+                    .await
+                    .unwrap();
+                let mut done = false;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while tokio::time::Instant::now() < deadline {
+                    if let Ok(Some(AgentEvent::TurnFinished { session, .. })) =
+                        tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
+                        && session == desk
+                    {
+                        done = true;
+                        break;
+                    }
+                }
+                assert!(
+                    done,
+                    "F5 (Ask): explicit owner ResumeTurn must resume the surfaced open turn"
+                );
+                assert_eq!(server.received_requests().await.unwrap().len(), 1);
+            }
+
+            agents.kill();
+            agents.wait_for_shutdown().await;
+            rt.shutdown.cancel();
+        });
+    }
 }

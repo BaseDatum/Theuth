@@ -3313,6 +3313,28 @@ fn advisory_input(
     }
 }
 
+/// Side-call policy while `pause_all` is engaged (round 5):
+/// - **RUN** inside an owner-driven tree (waited on by the owner's active turn):
+///   `Round`, `Compaction` (manual + auto-compaction), `Harvest`, `Vision`,
+///   `ApprovalExplain`, `Escalate` (local decision / `knowledge_peek` tier-2), `Endless`.
+/// - **HOLD / REFUSE** even inside an owner-driven tree (background side calls):
+///   `Title` (auto-title — owner sees default/untitled name until resume),
+///   `Consult` (advisor — owner sees no background advisor nudges until resume),
+///   `Dream`, `Autoresearch`, `CodeMap`, `CellNudge`, `Polish`.
+#[inline]
+pub(crate) fn side_call_allowed_while_paused(kind: CallKind) -> bool {
+    matches!(
+        kind,
+        CallKind::Round
+            | CallKind::Compaction
+            | CallKind::Harvest
+            | CallKind::Vision
+            | CallKind::ApprovalExplain
+            | CallKind::Escalate
+            | CallKind::Endless
+    )
+}
+
 /// 57 §2 `SideCall`: resolve the role here (the session's own model is only
 /// known here), then run it detached so the mailbox — and any running turn —
 /// never waits on the provider.
@@ -3325,7 +3347,9 @@ impl Message<crate::SideCall> for Session {
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
-        if self.shared.rt.is_paused_all() {
+        let allowed_while_paused = self.shared.rt.is_owner_driven(self.shared.id)
+            && side_call_allowed_while_paused(m.kind);
+        if self.shared.rt.is_paused_all() && !allowed_while_paused {
             if let Some(tx) = tx {
                 tx.send(Err(runtime::PAUSED_ERROR.to_owned()));
             }
@@ -3366,7 +3390,7 @@ impl Message<crate::approval_explain::ExplainSideCall> for Session {
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
-        if self.shared.rt.is_paused_all() {
+        if self.shared.rt.is_paused_all() && !self.shared.rt.is_owner_driven(self.shared.id) {
             if let Some(tx) = tx {
                 tx.send(Err(runtime::PAUSED_ERROR.to_owned()));
             }
@@ -3761,7 +3785,7 @@ impl Message<CompactNow> for Session {
     async fn handle(&mut self, m: CompactNow, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
-        if self.shared.rt.is_paused_all() {
+        if self.shared.rt.is_paused_all() && !self.shared.rt.is_owner_driven(self.shared.id) {
             tx.send(Err(runtime::PAUSED_ERROR.into()));
             return reply;
         }
@@ -3840,7 +3864,7 @@ impl Message<HarvestNow> for Session {
     async fn handle(&mut self, _: HarvestNow, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
-        if self.shared.rt.is_paused_all() {
+        if self.shared.rt.is_paused_all() && !self.shared.rt.is_owner_driven(self.shared.id) {
             tx.send(Err(runtime::PAUSED_ERROR.into()));
             return reply;
         }
@@ -8201,8 +8225,8 @@ impl Turn {
         let mut healed = false;
         let budget = self.shared.budget.read().clone();
         loop {
-            let allowed_while_paused =
-                kind == CallKind::Round && self.shared.rt.is_owner_driven(self.shared.id);
+            let allowed_while_paused = side_call_allowed_while_paused(kind)
+                && self.shared.rt.is_owner_driven(self.shared.id);
             if self.shared.rt.is_paused_all() && !allowed_while_paused {
                 return Err(Abort::Model(runtime::PAUSED_ERROR.to_owned()));
             }
@@ -8402,19 +8426,14 @@ impl Turn {
         } else {
             opts
         };
-        let open = async {
-            if kind == CallKind::Round {
-                current
-                    .backend
-                    .stream_for_turn(&current.model, req, &opts, conversation, self.shared.id)
-                    .await
-            } else {
-                current
-                    .backend
-                    .stream(&current.model, req, &opts, conversation)
-                    .await
-            }
-        };
+        let owner_session = side_call_allowed_while_paused(kind).then_some(self.shared.id);
+        let open = current.backend.stream_with_owner(
+            &current.model,
+            req,
+            &opts,
+            conversation,
+            owner_session,
+        );
         let mut stream = tokio::select! {
             _ = self.cancel.cancelled() => return Err(self.aborted()),
             r = open => r.map_err(Abort::Model)?,

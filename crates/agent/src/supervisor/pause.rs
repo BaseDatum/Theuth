@@ -399,7 +399,7 @@ impl Agents {
     async fn resume_tree(&mut self, desk: SessionId) -> ResumeReport {
         let held = self.paused.remove(&desk).unwrap_or_default();
         let tree = self.tree_of(desk).await;
-        if self.rt.is_paused_all() {
+        if self.rt.is_paused_all() && !self.rt.is_owner_driven(desk) {
             // Global kill switch is ON: lift this agent's per-agent hold without
             // starting any turn or prompting any ACP harness. Record this tree durably
             // so its suspended open turns resume once on global release, re-arm reminders
@@ -476,6 +476,10 @@ impl Agents {
         for (session, h) in held {
             self.replay(session, vec![h]).await;
         }
+        // F4: deliver any globally held Routed/Quiet items that stayed durably in
+        // `pause_all_held.json` because this desk was still per-agent-paused when
+        // global `pause_all` lifted.
+        replayed += self.deliver_pause_all_held_for_tree(&tree).await;
         // D6 durable: what a local peer or child sent the tree and nobody
         // consumed — across a restart too (spared by the boot accounting).
         for &session in &tree {
@@ -626,7 +630,7 @@ impl Message<TreeStopped> for Agents {
                 tx.send(report.clone());
             }
         } else if !self.paused.contains_key(&m.desk) {
-            if self.rt.is_paused_all() {
+            if self.rt.is_paused_all() && !self.rt.is_owner_driven(m.desk) {
                 self.record_pause_all_resume_tree(m.desk);
             } else {
                 let tree = self.tree_of(m.desk).await;
