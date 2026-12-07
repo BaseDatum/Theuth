@@ -6,7 +6,7 @@ import type { TileKind, TileRender } from '@/components/tiles/types'
 import { openAcrossLenses } from '@/lib/cross-space'
 import { usePanes } from '@/lib/panes'
 import { deckPopoutTarget, nodeTerminalPopoutTarget, openPopout } from '@/lib/popout'
-import { keepShellOnClose } from '@/lib/tile-shell'
+import { endsShellOnClose, keepShellOnClose } from '@/lib/tile-shell'
 import { setTileProps } from '@/lib/tiles'
 import { normalizeViewPath, viewTitle } from '@/lib/view-title'
 import { routeTree } from '@/routeTree.gen'
@@ -140,8 +140,13 @@ function ViewTile({ tile, first, close }: TileRender) {
         const terminalTarget = nodeTerminalPopoutTarget(currentPath, title !== 'Terminal' ? title : undefined)
         // The tile closes once the window opened; the shell moves to the window instead of ending with the tile.
         const handBack = !deckTarget && terminalTarget ? keepShellOnClose(terminalTarget.engine, terminalTarget.shell) : null
+        // An Open in CLI tile (`endsOnClose`) hands its shell's end over with it: closing the window ends the shell. A plain terminal's window leaves it running.
+        const target =
+          terminalTarget && endsShellOnClose(terminalTarget.engine, terminalTarget.shell, propsRef.current)
+            ? { ...terminalTarget, ownsShell: true }
+            : terminalTarget
         try {
-          return await openPopout(deckTarget ?? terminalTarget ?? { kind: 'page', path: currentPath })
+          return await openPopout(deckTarget ?? target ?? { kind: 'page', path: currentPath })
         } catch (e) {
           handBack?.()
           throw e

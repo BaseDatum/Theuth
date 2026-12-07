@@ -39,6 +39,8 @@ const task = (id: string, title: string, owner: string, state: Task['state'], up
   project,
   where: null,
   home: null,
+  cost: null,
+  cost_flag: null,
   harness: null,
   external: [],
   thread: null,

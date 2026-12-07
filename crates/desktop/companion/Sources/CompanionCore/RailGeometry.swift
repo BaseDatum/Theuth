@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 /// Settings › Rail "Collapsed shape": what a collapsed rail looks like. `sliver` is today's 4 × 120 pt strip (default);
-/// `dot` is a 12 pt circle. Both are one neutral colour (`RailGeometry.collapsedFillOpacity`), never a status colour.
+/// `dot` is a 12 pt circle. Both are one neutral colour (`RailGeometry.collapsedNeutral`), never a status colour.
 public enum RailCollapsedShape: String, CaseIterable, Codable, Sendable {
     case sliver, dot
 
@@ -52,8 +52,23 @@ public enum RailDock: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    /// 130's one-strip escape hatch (`railPills` off) is vertical only: `top` falls back to the default dock there.
-    public func effective(pills: Bool) -> RailDock { pills || self != .top ? self : .default }
+}
+
+/// A colour the collapsed rail may be filled with, named by role so CompanionCore (no SwiftUI) can pin it and the
+/// app maps it to a `Color` in one place (`RailPills.color(for:)`). The owner's rule: the collapsed rail is ONE
+/// neutral colour; there is deliberately no accent or status role to choose.
+public struct RailNeutral: Equatable, Sendable {
+    public enum Role: Equatable, Sendable {
+        /// The system's tertiary label colour (`Color.tertiary`).
+        case tertiary
+    }
+    public var role: Role
+    public var opacity: Double
+
+    public init(role: Role, opacity: Double) {
+        self.role = role
+        self.opacity = opacity
+    }
 }
 
 /// Pure rail geometry, in AppKit screen coordinates (origin bottom-left, y up). `RailController`,
@@ -65,8 +80,35 @@ public enum RailGeometry {
     /// Collapsed dot: a 12 pt circle inside a panel at least `dotHoverSize` square (the hover region).
     public static let dotDiameter: Double = 12
     public static let dotHoverSize: Double = 24
-    /// The same neutral fill for both shapes (`Color.tertiary` at this opacity).
-    public static let collapsedFillOpacity: Double = 0.35
+    /// The neutral fill of the collapsed rail: `Color.tertiary` at 0.35, the sliver's historic look.
+    public static let collapsedNeutral = RailNeutral(role: .tertiary, opacity: 0.35)
+
+    /// The collapsed fill for a shape. Sliver and dot both ask here and get the same value; nothing else defines it.
+    public static func collapsedFill(shape: RailCollapsedShape) -> RailNeutral { collapsedNeutral }
+
+    // MARK: availability (Settings › Rail and the live rail share these)
+
+    /// 130's one-strip escape hatch (`railPills` off) is vertical only, with a sliver: Top and Dot need Separate pills.
+    public static func availableDocks(separatePills: Bool) -> [RailDock] {
+        separatePills ? RailDock.allCases : RailDock.allCases.filter { $0 != .top }
+    }
+
+    public static func availableShapes(separatePills: Bool) -> [RailCollapsedShape] {
+        separatePills ? RailCollapsedShape.allCases : [.sliver]
+    }
+
+    /// The dock actually used: the stored one when available, else the default dock. Never rewrites the stored value.
+    public static func effectiveDock(_ stored: RailDock, separatePills: Bool) -> RailDock {
+        availableDocks(separatePills: separatePills).contains(stored) ? stored : .default
+    }
+
+    /// The shape actually used: the stored one when available, else a sliver. Never rewrites the stored value.
+    public static func effectiveShape(_ stored: RailCollapsedShape, separatePills: Bool) -> RailCollapsedShape {
+        availableShapes(separatePills: separatePills).contains(stored) ? stored : .sliver
+    }
+
+    /// Shown under the pickers while a choice is unavailable.
+    public static let separatePillsCaption = "Top and Dot need Separate pills."
     /// Gap between the menu bar (or the notch) and a top-docked rail.
     public static let topGap: Double = 6
     /// Gap between the rail and a popover / tooltip.

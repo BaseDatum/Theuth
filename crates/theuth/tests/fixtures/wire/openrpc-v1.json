@@ -141402,6 +141402,14 @@
               "string",
               "null"
             ]
+          },
+          "why": {
+            "default": null,
+            "description": "Optional short reason for setting `priority` (recorded in the task thread).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -141616,6 +141624,14 @@
           "where": {
             "default": null,
             "description": "Engine name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "why": {
+            "default": null,
+            "description": "Optional short reason for changing `priority` (recorded in the task thread).",
             "type": [
               "string",
               "null"
@@ -144059,6 +144075,30 @@
             ],
             "description": "Current checkout, while `doing`."
           },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.output.TaskCost"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Rolled-up model-call cost over every session attributed to this task (computed on read)."
+          },
+          "cost_flag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.output.TaskCostFlag"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Outlier cost flag when total tokens exceed 5x the median of same-owner done peers (computed on read)."
+          },
           "created_by": {
             "description": "`agent:<name>` | `user` | `system`.",
             "type": "string"
@@ -144255,7 +144295,77 @@
           "attachments",
           "priority",
           "home",
+          "cost",
+          "cost_flag",
           "accent"
+        ],
+        "type": "object"
+      },
+      "method.roster.output.TaskCost": {
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "properties": {
+          "calls": {
+            "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "children": {
+            "description": "Distinct child sessions attributed to the task.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "description": "Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "description": "Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Distinct sessions attributed to the task in total.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "input_tokens",
+          "output_tokens",
+          "children",
+          "sessions"
+        ],
+        "type": "object"
+      },
+      "method.roster.output.TaskCostFlag": {
+        "description": "Outlier cost flag set when a task's token spend exceeds 5x the median of\nsame-owner done peers (at least 3 done peers with non-null cost required).",
+        "properties": {
+          "basis": {
+            "description": "Metric basis (`\"tokens\"` = `input_tokens + output_tokens`, excluding cache tokens).",
+            "type": "string"
+          },
+          "median": {
+            "description": "Median of the same metric across same-owner done peers.",
+            "format": "double",
+            "type": "number"
+          },
+          "ratio": {
+            "description": "`metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "ratio",
+          "median",
+          "basis"
         ],
         "type": "object"
       },
@@ -146654,6 +146764,30 @@
             ],
             "description": "Current checkout, while `doing`."
           },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.receiver.TaskCost"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Rolled-up model-call cost over every session attributed to this task (computed on read)."
+          },
+          "cost_flag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.receiver.TaskCostFlag"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Outlier cost flag when total tokens exceed 5x the median of same-owner done peers (computed on read)."
+          },
           "created_by": {
             "description": "`agent:<name>` | `user` | `system`.",
             "type": "string"
@@ -146835,6 +146969,74 @@
           "created_ms",
           "updated_ms",
           "no_progress_count"
+        ],
+        "type": "object"
+      },
+      "method.roster.receiver.TaskCost": {
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "properties": {
+          "calls": {
+            "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "children": {
+            "description": "Distinct child sessions attributed to the task.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "description": "Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "description": "Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Distinct sessions attributed to the task in total.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "input_tokens",
+          "output_tokens",
+          "children",
+          "sessions"
+        ],
+        "type": "object"
+      },
+      "method.roster.receiver.TaskCostFlag": {
+        "description": "Outlier cost flag set when a task's token spend exceeds 5x the median of\nsame-owner done peers (at least 3 done peers with non-null cost required).",
+        "properties": {
+          "basis": {
+            "description": "Metric basis (`\"tokens\"` = `input_tokens + output_tokens`, excluding cache tokens).",
+            "type": "string"
+          },
+          "median": {
+            "description": "Median of the same metric across same-owner done peers.",
+            "format": "double",
+            "type": "number"
+          },
+          "ratio": {
+            "description": "`metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "ratio",
+          "median",
+          "basis"
         ],
         "type": "object"
       },
@@ -156190,6 +156392,32 @@
         ],
         "description": "String or list of strings (`on.type` in 231 §3)."
       },
+      "method.schedule.output.Check": {
+        "description": "One item of a routine's preflight checklist.",
+        "properties": {
+          "item": {
+            "description": "Item name: `model`, `effort`, `cwd`, `agent`, `engine`, `sensor`, `until`, `secrets`, or `environments`.",
+            "type": "string"
+          },
+          "ok": {
+            "description": "`true` when the requirement is satisfied or does not apply to this routine.",
+            "type": "boolean"
+          },
+          "reason": {
+            "description": "Failure reason when `ok` is `false`; `None` when `ok` is `true`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "item",
+          "ok",
+          "reason"
+        ],
+        "type": "object"
+      },
       "method.schedule.output.LastCheck": {
         "description": "The last sensor check of a watcher (40 §3.1, §6): `ScheduleInfo.last_check`.",
         "properties": {
@@ -156282,6 +156510,22 @@
         },
         "required": [
           "event"
+        ],
+        "type": "object"
+      },
+      "method.schedule.output.PreflightResult": {
+        "description": "Result of [`PreflightSchedule`] (`preflight_schedule` RPC).",
+        "properties": {
+          "checks": {
+            "description": "Pre-flight checklist items in fixed order.",
+            "items": {
+              "$ref": "#/components/schemas/method.schedule.output.Check"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "checks"
         ],
         "type": "object"
       },
@@ -156722,6 +156966,14 @@
               "null"
             ]
           },
+          "lastPreflightOk": {
+            "default": null,
+            "description": "Whether the most recent preflight check passed (`None` = never pre-flighted).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "last_check": {
             "anyOf": [
               {
@@ -156904,7 +157156,8 @@
           "model",
           "run_timeout",
           "created",
-          "last_check"
+          "last_check",
+          "lastPreflightOk"
         ],
         "type": "object"
       },
@@ -157057,6 +157310,14 @@
       "method.schedule.output.Verdict": {
         "description": "The 40 §1.12 verdict: what `schedule` replies with for a `when:` file,\n`/schedules test` shows, and the desktop's Test button expands.",
         "properties": {
+          "checks": {
+            "default": [],
+            "description": "Pre-flight checklist items in fixed order.",
+            "items": {
+              "$ref": "#/components/schemas/method.schedule.output.Check"
+            },
+            "type": "array"
+          },
           "elapsed_ms": {
             "description": "Wall clock of the (first) dry run.",
             "format": "uint64",
@@ -157111,7 +157372,33 @@
           "probe",
           "would_fire",
           "needs_approvals_off",
-          "error"
+          "error",
+          "checks"
+        ],
+        "type": "object"
+      },
+      "method.schedule.receiver.Check": {
+        "description": "One item of a routine's preflight checklist.",
+        "properties": {
+          "item": {
+            "description": "Item name: `model`, `effort`, `cwd`, `agent`, `engine`, `sensor`, `until`, `secrets`, or `environments`.",
+            "type": "string"
+          },
+          "ok": {
+            "description": "`true` when the requirement is satisfied or does not apply to this routine.",
+            "type": "boolean"
+          },
+          "reason": {
+            "description": "Failure reason when `ok` is `false`; `None` when `ok` is `true`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "item",
+          "ok"
         ],
         "type": "object"
       },
@@ -157204,6 +157491,22 @@
             "description": "Event type string or list (optional if `match` is given)."
           }
         },
+        "type": "object"
+      },
+      "method.schedule.receiver.PreflightResult": {
+        "description": "Result of [`PreflightSchedule`] (`preflight_schedule` RPC).",
+        "properties": {
+          "checks": {
+            "description": "Pre-flight checklist items in fixed order.",
+            "items": {
+              "$ref": "#/components/schemas/method.schedule.receiver.Check"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "checks"
+        ],
         "type": "object"
       },
       "method.schedule.receiver.RunInfo": {
@@ -157613,6 +157916,14 @@
               "null"
             ]
           },
+          "lastPreflightOk": {
+            "default": null,
+            "description": "Whether the most recent preflight check passed (`None` = never pre-flighted).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "last_check": {
             "anyOf": [
               {
@@ -157916,6 +158227,14 @@
       "method.schedule.receiver.Verdict": {
         "description": "The 40 §1.12 verdict: what `schedule` replies with for a `when:` file,\n`/schedules test` shows, and the desktop's Test button expands.",
         "properties": {
+          "checks": {
+            "default": [],
+            "description": "Pre-flight checklist items in fixed order.",
+            "items": {
+              "$ref": "#/components/schemas/method.schedule.receiver.Check"
+            },
+            "type": "array"
+          },
           "elapsed_ms": {
             "description": "Wall clock of the (first) dry run.",
             "format": "uint64",
@@ -162533,9 +162852,27 @@
               "null"
             ]
           },
+          "snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.sessionsync.output.SnapshotProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Chunked snapshot copy progress (`Some` while running, and the last\nfinished or failed copy stays visible until the next starts)."
+          },
           "up": {
             "description": "A stream with the peer is up now.",
             "type": "boolean"
+          },
+          "upgrade_required": {
+            "description": "Set when the peer's `Hello` lacks `CAP_CHUNKED_SNAPSHOT` and it must\nupgrade before snapshots can be transferred.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -162721,6 +163058,89 @@
         ],
         "type": "object"
       },
+      "method.sessionsync.output.SnapshotProgress": {
+        "description": "Progress of an active or most recent chunked snapshot copy to a peer.",
+        "properties": {
+          "chunks_acked": {
+            "description": "Number of snapshot chunks durably acknowledged by the peer.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_ack": {
+            "description": "When the most recent chunk ack arrived (RFC 3339).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows_acked": {
+            "description": "Number of rows durably acknowledged by the peer across acked chunks.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows_per_sec": {
+            "description": "Effective throughput in rows/s since `started`.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "rows_total_est": {
+            "description": "Cheap estimate of total rows to snapshot for this origin (computed\noutside chunk read transactions).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "started": {
+            "description": "When this chunked snapshot copy started (RFC 3339).",
+            "type": "string"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.sessionsync.output.SnapshotState"
+              }
+            ],
+            "description": "Current state: `\"running\"`, `\"done\"`, or `\"failed\"`."
+          }
+        },
+        "required": [
+          "state",
+          "chunks_acked",
+          "rows_acked",
+          "rows_total_est",
+          "started",
+          "last_ack",
+          "rows_per_sec"
+        ],
+        "type": "object"
+      },
+      "method.sessionsync.output.SnapshotState": {
+        "description": "Lifecycle state of a chunked snapshot copy to a peer.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "A chunked snapshot copy to this peer is currently in flight.",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "The last chunked snapshot copy completed and was acknowledged.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The last chunked snapshot copy failed or was interrupted before completion.",
+            "type": "string"
+          }
+        ]
+      },
       "method.sessionsync.receiver.PeerSync": {
         "description": "`sessions_sync` entry: this engine's `theuth/sessions/1` session-log\nreplication with one peer, from memory (no store read). Seqs are log\npositions: ours of our own log, the peer's of its own.",
         "properties": {
@@ -162824,9 +163244,27 @@
               "null"
             ]
           },
+          "snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.sessionsync.receiver.SnapshotProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Chunked snapshot copy progress (`Some` while running, and the last\nfinished or failed copy stays visible until the next starts)."
+          },
           "up": {
             "description": "A stream with the peer is up now.",
             "type": "boolean"
+          },
+          "upgrade_required": {
+            "description": "Set when the peer's `Hello` lacks `CAP_CHUNKED_SNAPSHOT` and it must\nupgrade before snapshots can be transferred.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -162999,6 +163437,86 @@
           "log_seq"
         ],
         "type": "object"
+      },
+      "method.sessionsync.receiver.SnapshotProgress": {
+        "description": "Progress of an active or most recent chunked snapshot copy to a peer.",
+        "properties": {
+          "chunks_acked": {
+            "description": "Number of snapshot chunks durably acknowledged by the peer.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_ack": {
+            "description": "When the most recent chunk ack arrived (RFC 3339).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows_acked": {
+            "description": "Number of rows durably acknowledged by the peer across acked chunks.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows_per_sec": {
+            "description": "Effective throughput in rows/s since `started`.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "rows_total_est": {
+            "description": "Cheap estimate of total rows to snapshot for this origin (computed\noutside chunk read transactions).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "started": {
+            "description": "When this chunked snapshot copy started (RFC 3339).",
+            "type": "string"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.sessionsync.receiver.SnapshotState"
+              }
+            ],
+            "description": "Current state: `\"running\"`, `\"done\"`, or `\"failed\"`."
+          }
+        },
+        "required": [
+          "state",
+          "chunks_acked",
+          "rows_acked",
+          "started"
+        ],
+        "type": "object"
+      },
+      "method.sessionsync.receiver.SnapshotState": {
+        "description": "Lifecycle state of a chunked snapshot copy to a peer.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "A chunked snapshot copy to this peer is currently in flight.",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "The last chunked snapshot copy completed and was acknowledged.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The last chunked snapshot copy failed or was interrupted before completion.",
+            "type": "string"
+          }
+        ]
       },
       "method.share.input.Access": {
         "description": "Who may open a share.",
@@ -168925,6 +169443,30 @@
             ],
             "description": "Current checkout, while `doing`."
           },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.TaskCost"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Rolled-up model-call cost over every session attributed to this task (computed on read)."
+          },
+          "cost_flag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.TaskCostFlag"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Outlier cost flag when total tokens exceed 5x the median of same-owner done peers (computed on read)."
+          },
           "created_by": {
             "description": "`agent:<name>` | `user` | `system`.",
             "type": "string"
@@ -169121,7 +169663,77 @@
           "attachments",
           "priority",
           "home",
+          "cost",
+          "cost_flag",
           "accent"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.TaskCost": {
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "properties": {
+          "calls": {
+            "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "children": {
+            "description": "Distinct child sessions attributed to the task.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "description": "Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "description": "Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Distinct sessions attributed to the task in total.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "input_tokens",
+          "output_tokens",
+          "children",
+          "sessions"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.TaskCostFlag": {
+        "description": "Outlier cost flag set when a task's token spend exceeds 5x the median of\nsame-owner done peers (at least 3 done peers with non-null cost required).",
+        "properties": {
+          "basis": {
+            "description": "Metric basis (`\"tokens\"` = `input_tokens + output_tokens`, excluding cache tokens).",
+            "type": "string"
+          },
+          "median": {
+            "description": "Median of the same metric across same-owner done peers.",
+            "format": "double",
+            "type": "number"
+          },
+          "ratio": {
+            "description": "`metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "ratio",
+          "median",
+          "basis"
         ],
         "type": "object"
       },
@@ -169480,6 +170092,30 @@
             ],
             "description": "Current checkout, while `doing`."
           },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.TaskCost"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Rolled-up model-call cost over every session attributed to this task (computed on read)."
+          },
+          "cost_flag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.TaskCostFlag"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Outlier cost flag when total tokens exceed 5x the median of same-owner done peers (computed on read)."
+          },
           "created_by": {
             "description": "`agent:<name>` | `user` | `system`.",
             "type": "string"
@@ -169661,6 +170297,74 @@
           "created_ms",
           "updated_ms",
           "no_progress_count"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.TaskCost": {
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "properties": {
+          "calls": {
+            "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "children": {
+            "description": "Distinct child sessions attributed to the task.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "description": "Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "description": "Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Distinct sessions attributed to the task in total.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "input_tokens",
+          "output_tokens",
+          "children",
+          "sessions"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.TaskCostFlag": {
+        "description": "Outlier cost flag set when a task's token spend exceeds 5x the median of\nsame-owner done peers (at least 3 done peers with non-null cost required).",
+        "properties": {
+          "basis": {
+            "description": "Metric basis (`\"tokens\"` = `input_tokens + output_tokens`, excluding cache tokens).",
+            "type": "string"
+          },
+          "median": {
+            "description": "Median of the same metric across same-owner done peers.",
+            "format": "double",
+            "type": "number"
+          },
+          "ratio": {
+            "description": "`metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "ratio",
+          "median",
+          "basis"
         ],
         "type": "object"
       },
@@ -193418,6 +194122,32 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "preflight_schedule",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.schedule.output.PreflightResult"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.schedule.receiver.PreflightResult"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "schedule"
     },
     {
       "name": "probe_secret_connection",

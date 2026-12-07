@@ -11,6 +11,9 @@ public struct CompanionSettings: Equatable, Sendable {
     /// Settings › Rail "Collapsed shape": sliver (default) or dot; used by both collapsing presences.
     public var railCollapsedShape = RailCollapsedShape.sliver
     public var railDock: RailDock { RailDock(side: railSide) }
+    /// What the rail really does: Top and Dot degrade to right and sliver without Separate pills (the stored keys stay).
+    public var effectiveRailDock: RailDock { RailGeometry.effectiveDock(railDock, separatePills: railPills) }
+    public var effectiveRailShape: RailCollapsedShape { RailGeometry.effectiveShape(railCollapsedShape, separatePills: railPills) }
     /// `NSScreen.localizedName`; empty = the first screen.
     public var railDisplay = ""
     /// W6 (R2-3): expanded · sliver when quiet (W1's default) · always a sliver.

@@ -30,9 +30,83 @@ struct RailGeometryTests {
     }
 
     @Test func oneStripModeNeverDocksAtTop() {
-        #expect(RailDock.top.effective(pills: false) == .right)
-        #expect(RailDock.top.effective(pills: true) == .top)
-        #expect(RailDock.left.effective(pills: false) == .left)
+        #expect(RailGeometry.effectiveDock(.top, separatePills: false) == .right)
+        #expect(RailGeometry.effectiveDock(.top, separatePills: true) == .top)
+        #expect(RailGeometry.effectiveDock(.left, separatePills: false) == .left)
+    }
+
+    // MARK: Top / Dot availability (Settings window and live rail share it)
+
+    @Test func withoutSeparatePillsTopAndDotAreUnavailable() {
+        #expect(RailGeometry.availableDocks(separatePills: false) == [.left, .right])
+        #expect(RailGeometry.availableShapes(separatePills: false) == [.sliver])
+        #expect(RailGeometry.separatePillsCaption == "Top and Dot need Separate pills.")
+    }
+
+    @Test func withSeparatePillsEverythingIsAvailableAndEffectiveEqualsStored() {
+        #expect(Set(RailGeometry.availableDocks(separatePills: true)) == Set(RailDock.allCases))
+        #expect(RailGeometry.availableShapes(separatePills: true) == RailCollapsedShape.allCases)
+        for dock in RailDock.allCases { #expect(RailGeometry.effectiveDock(dock, separatePills: true) == dock) }
+        for shape in RailCollapsedShape.allCases { #expect(RailGeometry.effectiveShape(shape, separatePills: true) == shape) }
+    }
+
+    @Test func storedTopAndDotShowAsRightAndSliverWithoutPillsAndAreKeptForWhenPillsReturn() {
+        var s = CompanionSettings()
+        s.railSide = "top"
+        s.railCollapsedShape = .dot
+        s.railPills = false
+        #expect(s.effectiveRailDock == .right && s.effectiveRailShape == .sliver)
+        #expect(s.railSide == "top" && s.railCollapsedShape == .dot, "reading the effective values never rewrites the stored ones")
+        s.railPills = true
+        #expect(s.effectiveRailDock == .top && s.effectiveRailShape == .dot)
+        // Left and sliver are available either way.
+        s.railSide = "left"
+        s.railCollapsedShape = .sliver
+        s.railPills = false
+        #expect(s.effectiveRailDock == .left && s.effectiveRailShape == .sliver)
+    }
+
+    // MARK: collapsed fill (one neutral colour, one source)
+
+    @Test func sliverAndDotAskForTheSameFillFromTheOneSource() {
+        let fills = RailCollapsedShape.allCases.map { RailGeometry.collapsedFill(shape: $0) }
+        #expect(fills.count == 2 && fills[0] == fills[1])
+        #expect(fills[0] == RailGeometry.collapsedNeutral)
+    }
+
+    @Test func collapsedFillIsTheTertiaryNeutralAtThirtyFivePercent() {
+        for shape in RailCollapsedShape.allCases {
+            #expect(RailGeometry.collapsedFill(shape: shape) == RailNeutral(role: .tertiary, opacity: 0.35), "\(shape)")
+        }
+    }
+
+    /// Source guard (same idea as TranscriptFilterTests reading injected.ts): the app target can't be imported here, so
+    /// read RailPills.swift and fail if the collapsed fill is defined anywhere but the one mapping function.
+    @Test func railPillsHasNoSecondFillPath() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // CompanionCoreTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // companion
+            .appendingPathComponent("Sources/Companion/RailPills.swift")
+        let source = try String(contentsOf: url, encoding: .utf8)
+
+        // No 0.35 literal anywhere in the file: the opacity comes from `RailGeometry.collapsedNeutral`.
+        #expect(!source.contains("0.35"), "an opacity literal for the collapsed fill must live in CompanionCore only")
+        #expect(!source.contains(".opacity(0.35)"))
+
+        // The collapsed-shape view and the mapping function: no accent, no direct Color/opacity.
+        let start = try #require(source.range(of: "static func color(for neutral: RailNeutral)"))
+        let end = try #require(source.range(of: "/// A hairline across the capsule's axis"))
+        let region = String(source[start.lowerBound..<end.lowerBound])
+        #expect(!region.contains("accentColor"), "the collapsed rail is one neutral colour; no accent")
+        #expect(!region.contains("Color.accentColor"))
+        // The mapping function is the only place a Color is built, and it uses the descriptor's opacity.
+        #expect(region.components(separatedBy: "Color.").count - 1 == 1, "exactly one Color is built in the collapsed region")
+        #expect(region.contains("Color.tertiary.opacity(neutral.opacity)"))
+        // Both shapes fill with the single `fill` constant that comes through the mapping function.
+        #expect(region.contains("Self.color(for: RailGeometry.collapsedFill(shape: shape))"))
+        #expect(region.components(separatedBy: ".fill(").count - 1 == 2)
+        #expect(region.components(separatedBy: ".fill(fill)").count - 1 == 2, "sliver and dot both use `fill`")
     }
 
     // MARK: left / right / sliver — unchanged
@@ -118,8 +192,6 @@ struct RailGeometryTests {
         for dock in RailDock.allCases {
             #expect(RailGeometry.collapsedPanelSize(shape: .sliver, dock: dock) == RailGeometry.collapsedVisualSize(shape: .sliver, dock: dock))
         }
-        // One neutral fill (opacity over `Color.tertiary`) for both; the sliver's historic 0.35.
-        #expect(RailGeometry.collapsedFillOpacity == 0.35)
         #expect(RailCollapsedShape.allCases == [.sliver, .dot])
         #expect(RailCollapsedShape.sliver.title == "Sliver" && RailCollapsedShape.dot.title == "Dot")
     }

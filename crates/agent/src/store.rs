@@ -1918,6 +1918,23 @@ impl Store {
         Ok(())
     }
 
+    /// Re-point a child session's parent (e.g. when a task checkout moves from
+    /// a fenced stream to a resume stream). Returns `true` if a row was updated.
+    pub async fn reparent_session(
+        &self,
+        child: SessionId,
+        new_parent: SessionId,
+    ) -> anyhow::Result<bool> {
+        let mut tx = self.begin_write().await?;
+        let res = sqlx::query("UPDATE sessions SET parent = ? WHERE id = ?")
+            .bind(new_parent.to_string())
+            .bind(child.to_string())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     /// Record a model switch (canonical `provider/model` id).
     pub async fn set_model(&self, id: SessionId, model: &str) -> anyhow::Result<()> {
         let mut tx = self.begin_write().await?;

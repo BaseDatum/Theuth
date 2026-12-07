@@ -677,4 +677,91 @@ mod tests {
             "40 USD/month"
         );
     }
+
+    #[test]
+    fn agent_file_json_round_trip_every_field() {
+        let full = AgentFile {
+            name: AgentName::new("ops").unwrap(),
+            title: "Operations".into(),
+            reports_to: "eng-lead".into(),
+            model: Some("anthropic/claude-sonnet-4-6".into()),
+            effort: Some("high".into()),
+            tools: Some("mutating".into()),
+            mcp: Some(vec!["github".into(), "slack.post".into()]),
+            budget: Budget::Monthly {
+                amount: 42.5,
+                currency: "USD".into(),
+            },
+            capabilities: Some("Owns deploys and incident triage.".into()),
+            paused: true,
+            proposed_by: Some("agent:eng-lead".into()),
+            runs_in: RunsIn::Vm("build-box".into()),
+            memory: Some(agent::MemoryMode::Endless),
+            isolated_memory: true,
+            view_bytes: Some(64_000),
+            tail_mode: Some(agent::TailMode::Scaled),
+            tail_low_bytes: Some(16_000),
+            tail_high_bytes: Some(48_000),
+            tail_low_share: Some(0.12),
+            tail_high_share: Some(0.35),
+            profile: Some(agent::Profile::Small),
+            memory_model: Some("openai/gpt-5-mini".into()),
+            memory_effort: Some("medium".into()),
+            streams: 4,
+            suggestions: true,
+            body: "# Charter\n\nKeep production green.\n".into(),
+        };
+
+        // Exhaustive destructure (no `..`): adding a field to `AgentFile` forces
+        // this test to populate it so `AgentFileDe` cannot silently drop it.
+        let AgentFile {
+            name: _,
+            title: _,
+            reports_to: _,
+            model: _,
+            effort: _,
+            tools: _,
+            mcp: _,
+            budget: _,
+            capabilities: _,
+            paused: _,
+            proposed_by: _,
+            runs_in: _,
+            memory: _,
+            isolated_memory: _,
+            view_bytes: _,
+            tail_mode: _,
+            tail_low_bytes: _,
+            tail_high_bytes: _,
+            tail_low_share: _,
+            tail_high_share: _,
+            profile: _,
+            memory_model: _,
+            memory_effort: _,
+            streams: _,
+            suggestions: _,
+            body: _,
+        } = &full;
+
+        let json = serde_json::to_string(&full).unwrap();
+        let back: AgentFile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, full);
+
+        // When `suggestions` is omitted from JSON, `theuth` defaults to `true`
+        // and hired agents default to `false`; explicit `false` on `theuth` stays `false`.
+        let mut theuth_val = serde_json::to_value(&full).unwrap();
+        theuth_val["name"] = serde_json::json!(AgentName::DEFAULT);
+        theuth_val.as_object_mut().unwrap().remove("suggestions");
+        let theuth_omitted: AgentFile = serde_json::from_value(theuth_val.clone()).unwrap();
+        assert!(theuth_omitted.suggestions);
+
+        theuth_val["suggestions"] = serde_json::json!(false);
+        let theuth_explicit_false: AgentFile = serde_json::from_value(theuth_val).unwrap();
+        assert!(!theuth_explicit_false.suggestions);
+
+        let mut hired_val = serde_json::to_value(&full).unwrap();
+        hired_val.as_object_mut().unwrap().remove("suggestions");
+        let hired_omitted: AgentFile = serde_json::from_value(hired_val).unwrap();
+        assert!(!hired_omitted.suggestions);
+    }
 }

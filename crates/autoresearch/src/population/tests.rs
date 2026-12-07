@@ -770,6 +770,8 @@ fn sh(cwd: &Path, args: &[&str]) -> String {
         .arg(cwd)
         .args(["-c", "core.hooksPath=/dev/null"])
         .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .unwrap();

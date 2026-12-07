@@ -353,10 +353,10 @@ pub use log_index::{LogConfig, LogIndex, LogIndexState, LogIndexStatus, LogNotic
 pub use loop_::SUBAGENT_COMPACT_AT;
 pub use models::LimitSource;
 pub use supervisor::{
-    ActivityOf, AgentLimitGate, Agents, Broadcast, Identity, IdentitySource, InboxPersona,
-    InstallIdentitySource, InstallLimitGate, LimitDecision, ListActivity, LiveChildInfo,
-    SessionLineage, SuspendForBackground, ThawFromBackground, suspend_engine, suspended,
-    thaw_engine,
+    ActivityOf, AgentLimitGate, Agents, Broadcast, DeliverParkedChildResult, Identity,
+    IdentitySource, InboxPersona, InstallIdentitySource, InstallLimitGate, LimitDecision,
+    ListActivity, LiveChildInfo, ReparentChild, SessionLineage, SuspendForBackground,
+    ThawFromBackground, suspend_engine, suspended, thaw_engine,
 };
 #[cfg(not(target_os = "ios"))]
 pub use supervisor::{RegisterNode, UnregisterNode};
@@ -415,6 +415,24 @@ pub const TALK_COALESCE_MS: u64 = 120;
 /// A closed window releases what it parked after this long regardless.
 pub const TALK_PARK_CAP_MS: u64 = 60_000;
 
+/// Engine-side provenance of a [`SendInput`] / [`Steer`] / [`loop_::Input`].
+///
+/// Used by turn gating (e.g. desk reply suggestions) so wakes and harness-injected
+/// messages do not depend solely on text prefixes or wrapper lists. Omitted / `None`
+/// means unknown (e.g. an older sender or a regenerated opener) and falls back to
+/// the text check. Not exposed on client JSON-RPC methods.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputOrigin {
+    /// Typed or spoken by a person (RPC, desktop, TUI, channel adapters, talk).
+    User,
+    /// Dispatched by the roster to wake a desk or stream.
+    Wake,
+    /// Injected by the engine/harness (jobs, reminders, cells, schedules, peer/subagent
+    /// results, stream notices, nudges, journals, autoresearch, meetings, overviews, etc.).
+    Harness,
+}
+
 /// `ask` → [`SessionId`]. `session: None` creates a new session. Returns as
 /// soon as the turn is queued; progress arrives as [`AgentEvent`]s.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -437,6 +455,10 @@ pub struct SendInput {
     /// stored with the user row. `None` for every other sender.
     #[serde(default)]
     pub channel: Option<ChannelOrigin>,
+    /// Engine-side provenance (`User`, `Wake`, `Harness`). Missing (`None`) falls
+    /// back to text-wrapper detection.
+    #[serde(default)]
+    pub origin: Option<InputOrigin>,
 }
 
 /// `ask` → `()`. Injected as a user message after the current tool batch
@@ -461,6 +483,9 @@ pub struct Steer {
     /// 172: the channel that delivered this steer; see [`SendInput::channel`].
     #[serde(default)]
     pub channel: Option<ChannelOrigin>,
+    /// Engine-side provenance (`User`, `Wake`, `Harness`); see [`SendInput::origin`].
+    #[serde(default)]
+    pub origin: Option<InputOrigin>,
 }
 
 /// `ask` → `Result<String, String>`: pull a queued steer back before it enters

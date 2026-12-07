@@ -110,7 +110,7 @@ internal sealed class NotificationsInstaller : IDisposable
         if (old.LaunchAtLogin != now.LaunchAtLogin) LoginItem.Apply(now.LaunchAtLogin, now);
         if (old.DoubleTapAlt != now.DoubleTapAlt && !now.DoubleTapAlt) DoubleTap.Uninstall();
         bool surfaces = old.Keys != now.Keys || old.UndoDelay != now.UndoDelay
-            || old.RailSide != now.RailSide || old.RailDisplay != now.RailDisplay || old.RailPresence != now.RailPresence || old.RailPills != now.RailPills;
+            || old.RailSide != now.RailSide || old.RailDisplay != now.RailDisplay || old.RailPresence != now.RailPresence || old.RailPills != now.RailPills || old.CollapsedShape != now.CollapsedShape;
         if (!surfaces) return;
         // W2 applies keys (hotkeys + grammar + legend), the undo delay and the rail live; without surfaces the Store gets the delay.
         if (Ui.Surfaces.Current is { } ui) ui.ApplySettings(now);
