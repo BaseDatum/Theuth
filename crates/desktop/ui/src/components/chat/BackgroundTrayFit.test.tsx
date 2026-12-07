@@ -33,6 +33,8 @@ const HEADER_BOTTOM = 91
 /** Natural height of the opened stack: every section expanded, long reminders (taller than the room). */
 const STACK = 900
 const state = { room: 330, stack: STACK }
+/** Every `scrollTop` the drawer's shell was given (jsdom does no scrolling). */
+const scrolled: number[] = []
 
 // jsdom has no layout: the chat column (under the header), the zero-height anchor on the dock's top edge, the stack's
 // own height and the handle are placed here, as the phone's layout does.
@@ -99,6 +101,11 @@ beforeEach(() => {
   state.stack = STACK
   Element.prototype.getBoundingClientRect = layout
   Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get(this: HTMLElement) { return this.classList.contains('horizon-stage') ? state.stack : 0 } })
+  scrolled.length = 0
+  Object.defineProperties(HTMLElement.prototype, {
+    scrollHeight: { configurable: true, get(this: HTMLElement) { return this.id.startsWith('background-') ? state.stack : 0 } },
+    scrollTop: { configurable: true, get: () => 0, set(this: HTMLElement, v: number) { if (this.id.startsWith('background-')) scrolled.push(v) } },
+  })
   Object.assign(window.HTMLElement.prototype, { setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture: () => false })
 })
 afterEach(async () => {
@@ -138,6 +145,12 @@ test('capped drawer is an opaque surface on the composer fade colour, so no chat
   expect(cls).toContain('pointer-events-auto')
 })
 
+test('a capped drawer opens at its bottom, the cards nearest the handle, so the last card is never the one under the cut', async () => {
+  populate()
+  await mount()
+  expect(scrolled).toEqual([STACK])
+})
+
 test('a few items on a roomy pane: the cap is half the band as before, no scroll surface', async () => {
   state.room = 600
   state.stack = 120
@@ -145,6 +158,7 @@ test('a few items on a roomy pane: the cap is half the band as before, no scroll
   await mount()
   expect(shell().style.maxHeight).toBe('422px')
   expect(shell().hasAttribute('data-capped')).toBe(false)
+  expect(scrolled).toEqual([])
   expect(shell().className).not.toMatch(/(^|\s)bg-\[var\(--composer-fade-color\)\]/)
 })
 

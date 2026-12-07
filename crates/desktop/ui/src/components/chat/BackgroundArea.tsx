@@ -119,6 +119,12 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
   const anchorRef = useRef<HTMLDivElement>(null)
   const { fit, measure } = useTrayFit(hasActivity && mounted, anchorRef, stageRef)
   limitRef.current = measure
+  // A capped drawer opens at its bottom: the cards nearest the handle, and the last one clear of the cut at the anchor.
+  const settled = phase === 'open'
+  useLayoutEffect(() => {
+    const shell = shellRef.current
+    if (settled && fit.capped && shell) shell.scrollTop = shell.scrollHeight
+  }, [settled, fit.capped, shellRef])
   const dashRowRef = useRef<HTMLDivElement>(null)
   // A swipe down on the grabber closes the drawer; the click that may end it is then not a tap. Landing resets it.
   const swipeFrom = useRef<{ x: number; y: number } | null>(null)
