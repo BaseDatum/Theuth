@@ -82,6 +82,14 @@ test('the shared overlays (Sheet, Dialog, AlertDialog) compose ui/safe-chrome fo
   expect(missing.map((f) => `${f}: must build its content on ui/safe-chrome (SafeChrome/safeChromeStyle) so every consumer clears the status bar`)).toEqual([])
 })
 
+test('a default close control in a shared overlay that can cover the screen is offset by --safe-top', () => {
+  const offenders = DEFAULT_COVERED.filter((rel) => {
+    const src = files.find((f) => f.rel === rel)?.src ?? ''
+    return /Primitive\.Close[^>]*className/.test(src.replace(/\n/g, ' ')) && !/top-\[calc\(1rem\+var\(--safe-top/.test(src)
+  })
+  expect(offenders.map((f) => `${f}: its default Close sits at a fixed top-* under the status bar when the content is stretched; offset it by var(--safe-top)`)).toEqual([])
+})
+
 test('every file that mounts the gallery lightbox (YARL) builds its chrome on the safe-area helper', () => {
   const offenders = files
     .filter((f) => /from\s+['"]yet-another-react-lightbox['"]/.test(f.src) && !/lightboxSafeArea|ui\/safe-chrome/.test(f.src))

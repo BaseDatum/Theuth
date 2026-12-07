@@ -142,6 +142,33 @@ describe('Dialog', () => {
     mount(dialog('top-0 h-band w-full max-w-none p-0'), DESKTOP)
     expect(clearances(probe())).toEqual({ top: 0, right: 0, bottom: 0, left: 0 })
   })
+
+  describe('default close button', () => {
+    const withClose = (cls: string) => (
+      <Dialog open>
+        <DialogContent className={cls}>
+          <DialogTitle>t</DialogTitle>
+          <DialogDescription>d</DialogDescription>
+        </DialogContent>
+      </Dialog>
+    )
+    const close = () => slot('dialog-close').className.split(/\s+/)
+
+    test('a stretched dialog offsets its close by the status-bar and side insets, as the sheet does', () => {
+      mount(withClose('top-0 left-0 h-band w-full max-w-none translate-x-0 translate-y-0 rounded-none border-0 p-0'), PHONE_PORTRAIT)
+      expect(close()).toContain('top-[calc(1rem+var(--safe-top,0px))]')
+      expect(close()).toContain('right-[calc(1rem+var(--sc-right,var(--safe-right,0px)))]')
+      expect(close()).not.toContain('top-4')
+      expect(close()).not.toContain('right-4')
+    })
+
+    test('a centred dialog keeps top-4 right-4', () => {
+      mount(withClose('max-h-[85dvh] sm:max-w-lg'), PHONE_PORTRAIT)
+      expect(close()).toContain('top-4')
+      expect(close()).toContain('right-4')
+      expect(close().some((c) => c.includes('--safe-'))).toBe(false)
+    })
+  })
 })
 
 describe('AlertDialog', () => {
