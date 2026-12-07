@@ -141,9 +141,11 @@ pub struct VoiceBenchSwitch {
     pub text: String,
     /// Target tier name when `kind` is [`VoiceBenchSwitchKind::SmallerTier`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub tier: Option<String>,
     /// Desktop Settings route/anchor when `kind` is [`VoiceBenchSwitchKind::Cloud`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub cloud_settings: Option<String>,
 }
 
@@ -162,6 +164,7 @@ pub struct VoiceBenchComponent {
     pub rtf: Option<f64>,
     /// Time to first audio (TTS), time to first text (streaming STT), or whole-clip latency
     /// (whole-utterance STT) in milliseconds; `null` when missing or timed out.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub ttfa_ms: Option<u64>,
     /// Threshold verdict.
     pub verdict: VoiceBenchVerdict,
@@ -169,6 +172,7 @@ pub struct VoiceBenchComponent {
     pub switch: Option<VoiceBenchSwitch>,
     /// Extra context: missing file/path details, timeout notice, or runtime note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub detail: Option<String>,
 }
 
@@ -200,6 +204,7 @@ pub struct VoiceBenchSummary {
 #[serde(rename_all = "camelCase")]
 pub struct VoiceBenchRun {
     /// Unix timestamp in milliseconds when the run finished.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub at_ms: u64,
     /// Machine and accelerator description.
     pub machine: VoiceBenchMachine,
@@ -629,7 +634,7 @@ impl LocalMeasurer {
         };
         let voice_name = if cp.voices.iter().any(|(n, _)| n == &self.voice_cfg.voice) {
             self.voice_cfg.voice.clone()
-        } else if let Some((first, _)) = cp.voices.iter().next() {
+        } else if let Some((first, _)) = cp.voices.first() {
             first.clone()
         } else {
             self.voice_cfg.voice.clone()
@@ -1275,5 +1280,281 @@ mod tests {
         };
         store.save(&run).unwrap();
         assert_eq!(BenchStore::new(tmp.path()).load().unwrap(), Some(run));
+    }
+
+    #[test]
+    fn verdict_threshold_boundaries_fast_ok_slow() {
+        // TTS: fast iff RTF <= 0.5 and TTFA <= 300 ms; ok iff RTF <= 1.0; slow otherwise.
+        assert_eq!(
+            verdict(
+                &ctx(VoiceBenchComponentId::Tts),
+                ComponentMeasurement::Measured {
+                    rtf: 0.50,
+                    ttfa_ms: 300,
+                    detail: None,
+                },
+            )
+            .verdict,
+            VoiceBenchVerdict::Fast
+        );
+        assert_eq!(
+            verdict(
+                &ctx(VoiceBenchComponentId::Tts),
+                ComponentMeasurement::Measured {
+                    rtf: 0.50,
+                    ttfa_ms: 301,
+                    detail: None,
+                },
+            )
+            .verdict,
+            VoiceBenchVerdict::Ok
+        );
+        assert_eq!(
+            verdict(
+                &ctx(VoiceBenchComponentId::Tts),
+                ComponentMeasurement::Measured {
+                    rtf: 1.00,
+                    ttfa_ms: 150,
+                    detail: None,
+                },
+            )
+            .verdict,
+            VoiceBenchVerdict::Ok
+        );
+        assert_eq!(
+            verdict(
+                &ctx(VoiceBenchComponentId::Tts),
+                ComponentMeasurement::Measured {
+                    rtf: 1.01,
+                    ttfa_ms: 150,
+                    detail: None,
+                },
+            )
+            .verdict,
+            VoiceBenchVerdict::Slow
+        );
+
+        // Streaming STT: fast iff RTF <= 0.5 and TTFA <= 500 ms.
+        assert_eq!(
+            verdict(
+                &ctx(VoiceBenchComponentId::SttStream),
+                ComponentMeasurement::Measured {
+                    rtf: 0.50,
+                    ttfa_ms: 500,
+                    detail: None,
+                },
+            )
+            .verdict,
+            VoiceBenchVerdict::Fast
+        );
+        assert_eq!(
+            verdict(
+                &ctx(VoiceBenchComponentId::SttStream),
+                ComponentMeasurement::Measured {
+                    rtf: 0.50,
+                    ttfa_ms: 501,
+                    detail: None,
+                },
+            )
+            .verdict,
+            VoiceBenchVerdict::Ok
+        );
+        assert_eq!(
+            verdict(
+                &ctx(VoiceBenchComponentId::SttStream),
+                ComponentMeasurement::Measured {
+                    rtf: 0.75,
+                    ttfa_ms: 250,
+                    detail: None,
+                },
+            )
+            .verdict,
+            VoiceBenchVerdict::Ok
+        );
+        assert_eq!(
+            verdict(
+                &ctx(VoiceBenchComponentId::SttStream),
+                ComponentMeasurement::Measured {
+                    rtf: 1.10,
+                    ttfa_ms: 250,
+                    detail: None,
+                },
+            )
+            .verdict,
+            VoiceBenchVerdict::Slow
+        );
+
+        // Whole-utterance STT: no TTFA fast cap, RTF <= 0.5 -> Fast, <= 1.0 -> Ok, > 1.0 -> Slow.
+        assert_eq!(
+            verdict(
+                &ctx(VoiceBenchComponentId::SttUtterance),
+                ComponentMeasurement::Measured {
+                    rtf: 0.50,
+                    ttfa_ms: 2500,
+                    detail: None,
+                },
+            )
+            .verdict,
+            VoiceBenchVerdict::Fast
+        );
+        assert_eq!(
+            verdict(
+                &ctx(VoiceBenchComponentId::SttUtterance),
+                ComponentMeasurement::Measured {
+                    rtf: 0.99,
+                    ttfa_ms: 4950,
+                    detail: None,
+                },
+            )
+            .verdict,
+            VoiceBenchVerdict::Ok
+        );
+        assert_eq!(
+            verdict(
+                &ctx(VoiceBenchComponentId::SttUtterance),
+                ComponentMeasurement::Measured {
+                    rtf: 1.01,
+                    ttfa_ms: 5050,
+                    detail: None,
+                },
+            )
+            .verdict,
+            VoiceBenchVerdict::Slow
+        );
+    }
+
+    #[test]
+    fn voice_bench_run_serializes_to_camel_case_wire_contract() {
+        struct Fake;
+        impl VoiceBenchMeasurer for Fake {
+            fn machine(&self) -> VoiceBenchMachine {
+                VoiceBenchMachine {
+                    accelerator: "auto".to_owned(),
+                    label: "aarch64-apple-darwin (Apple silicon)".to_owned(),
+                }
+            }
+            fn context(&self, component: VoiceBenchComponentId) -> ComponentContext {
+                let mut c = ctx(component);
+                match component {
+                    VoiceBenchComponentId::Tts => {}
+                    VoiceBenchComponentId::SttStream => {
+                        c.smaller_tier = Some(SmallerTier {
+                            tier: "small".to_owned(),
+                            config_key: "voice.dictation_model_dir".to_owned(),
+                        });
+                    }
+                    VoiceBenchComponentId::SttUtterance => {
+                        c.apple_silicon = true;
+                        c.mlx_available = true;
+                        c.running_on_onnx_or_cpu = true;
+                        c.mlx_config_key = Some(STT_ENGINE_CONFIG_KEY.to_owned());
+                    }
+                }
+                c
+            }
+            fn measure(&self, component: VoiceBenchComponentId) -> ComponentMeasurement {
+                match component {
+                    VoiceBenchComponentId::Tts => ComponentMeasurement::Measured {
+                        rtf: 0.2,
+                        ttfa_ms: 110,
+                        detail: None,
+                    },
+                    VoiceBenchComponentId::SttStream => ComponentMeasurement::Measured {
+                        rtf: 0.8,
+                        ttfa_ms: 600,
+                        detail: None,
+                    },
+                    VoiceBenchComponentId::SttUtterance => ComponentMeasurement::Measured {
+                        rtf: 1.5,
+                        ttfa_ms: 7500,
+                        detail: Some("cpu fallback".to_owned()),
+                    },
+                }
+            }
+        }
+
+        let run = run_with_at(&Fake, None, 1_765_070_000_000);
+        let v = serde_json::to_value(&run).expect("serialize VoiceBenchRun");
+        let root = v.as_object().expect("root object");
+
+        // Exact top-level camelCase keys.
+        assert_eq!(root["atMs"], 1_765_070_000_000u64);
+        assert!(!root.contains_key("at_ms"));
+        assert_eq!(root["machine"]["accelerator"], "auto");
+        assert_eq!(
+            root["machine"]["label"],
+            "aarch64-apple-darwin (Apple silicon)"
+        );
+        assert_eq!(root["summary"]["ok"], false);
+        assert_eq!(
+            root["summary"]["text"],
+            "Whole-utterance STT too slow (RTF 1.50) — switch: set voice.stt_engine = \"mlx\""
+        );
+
+        let comps = root["components"].as_array().expect("components");
+        assert_eq!(comps.len(), 3);
+
+        // tts: fast, null switch, omitted detail.
+        let tts = comps[0].as_object().unwrap();
+        assert_eq!(tts["id"], "tts");
+        assert_eq!(tts["label"], "TTS");
+        assert_eq!(tts["tier"], crate::TTS_MODEL_SUBDIR);
+        assert_eq!(tts["rtf"], 0.2);
+        assert_eq!(tts["ttfaMs"], 110);
+        assert!(!tts.contains_key("ttfa_ms"));
+        assert_eq!(tts["verdict"], "fast");
+        assert!(tts["switch"].is_null());
+        assert!(!tts.contains_key("detail"));
+
+        // stt-stream: ok, smaller-tier switch with `tier` present and `cloudSettings` omitted.
+        let stream = comps[1].as_object().unwrap();
+        assert_eq!(stream["id"], "stt-stream");
+        assert_eq!(stream["verdict"], "ok");
+        assert_eq!(stream["ttfaMs"], 600);
+        let sw_stream = stream["switch"].as_object().unwrap();
+        assert_eq!(sw_stream["kind"], "smaller-tier");
+        assert_eq!(sw_stream["tier"], "small");
+        assert_eq!(sw_stream["text"], "set voice.dictation_model_dir = \"small\"");
+        assert!(!sw_stream.contains_key("cloudSettings"));
+        assert!(!sw_stream.contains_key("cloud_settings"));
+
+        // stt-utterance: slow, mlx switch with exact config key, detail present.
+        let utt = comps[2].as_object().unwrap();
+        assert_eq!(utt["id"], "stt-utterance");
+        assert_eq!(utt["verdict"], "slow");
+        assert_eq!(utt["ttfaMs"], 7500);
+        assert_eq!(utt["detail"], "cpu fallback");
+        let sw_utt = utt["switch"].as_object().unwrap();
+        assert_eq!(sw_utt["kind"], "mlx");
+        assert_eq!(sw_utt["text"], "set voice.stt_engine = \"mlx\"");
+        assert!(!sw_utt.contains_key("tier"));
+        assert!(!sw_utt.contains_key("cloudSettings"));
+
+        // Cloud switch & missing component shape check.
+        let cloud_comp = verdict(
+            &ctx(VoiceBenchComponentId::SttUtterance),
+            ComponentMeasurement::Measured {
+                rtf: 1.8,
+                ttfa_ms: 9000,
+                detail: None,
+            },
+        );
+        let cloud_json = serde_json::to_value(&cloud_comp).unwrap();
+        assert_eq!(cloud_json["switch"]["kind"], "cloud");
+        assert_eq!(cloud_json["switch"]["cloudSettings"], CLOUD_SETTINGS_ROUTE);
+        assert!(cloud_json["switch"].get("cloud_settings").is_none());
+
+        let missing_comp = verdict(
+            &ctx(VoiceBenchComponentId::Tts),
+            ComponentMeasurement::Missing {
+                detail: "missing at /tmp/tts".to_owned(),
+            },
+        );
+        let missing_json = serde_json::to_value(&missing_comp).unwrap();
+        assert_eq!(missing_json["verdict"], "missing");
+        assert!(missing_json["rtf"].is_null());
+        assert!(missing_json["ttfaMs"].is_null());
+        assert!(missing_json["switch"].is_null());
+        assert_eq!(missing_json["detail"], "missing at /tmp/tts");
     }
 }
