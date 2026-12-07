@@ -164,6 +164,7 @@ export function routineGraph(info: ScheduleInfo, file: ScheduleFile, history: re
   const gate: Row[] = []
   gate.push(broken ? { label: 'state', text: 'broken — never fires', tone: 'danger' } : info.enabled ? { label: 'state', text: 'enabled', tone: 'ok' } : { label: 'state', text: 'paused', tone: 'warn' })
   if (info.waiting) gate.push({ label: 'machine', text: info.waiting, tone: 'warn', title: info.waiting })
+  else if (info.unpinned) gate.push({ label: 'machine', text: 'No machine pinned', tone: 'danger', title: 'This routine will not run until a machine is pinned' })
   else gate.push({ label: 'machine', text: info.engine ? (opts.machine?.(info.engine) ?? info.engine) : 'the hub', title: info.engine ?? undefined })
   // Watchers: `mode` (40 §1.9). Others: the tick skips a running routine, so a fire due mid-run stays due and fires at
   // the first tick after the run ends; only a forced Run now mid-run is recorded `skipped: busy` (lib.rs tick / fire_with).

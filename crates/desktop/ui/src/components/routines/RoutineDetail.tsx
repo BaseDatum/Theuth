@@ -705,7 +705,7 @@ function Editor({
             <Field
               label="Runs on"
               id="rt-engine"
-              hint={isNew ? 'where it fires; this machine unless you pick another' : initial.engine == null && !f.engine ? 'no machine is pinned: it will not run until you pick one' : 'the one machine it fires on'}
+              hint={isNew ? 'where it fires; the connected machine unless you pick another' : initial.engine == null && !f.engine ? 'no machine is pinned: it will not run until you pick one' : 'the one machine it fires on'}
               error={errAt('engine')}
             >
               <NativeSelect

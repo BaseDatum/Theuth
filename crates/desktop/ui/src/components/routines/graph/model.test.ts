@@ -241,6 +241,13 @@ test('paused routine on another machine', () => {
   expect(rowText(g, 'trigger')).toContain('next: paused')
 })
 
+test('Gate machine row: unpinned says No machine pinned, a pinned engine its name, engine null but not unpinned the hub', () => {
+  const machine = (i: Partial<ScheduleInfo>) => node(routineGraph(info(i), file({}), [], undefined, { now: NOW, machine: (id) => (id === 'eng-b' ? 'studio' : id) }), 'gate').data.rows.find((r) => r.label === 'machine')
+  expect(machine({ engine: null, unpinned: true })).toMatchObject({ text: 'No machine pinned', tone: 'danger', title: 'This routine will not run until a machine is pinned' })
+  expect(machine({ engine: 'eng-b', unpinned: false })).toMatchObject({ text: 'studio' })
+  expect(machine({ engine: null, unpinned: false })).toMatchObject({ text: 'the hub' })
+})
+
 test('the graph window is the `/routines/$name/graph` page, one window per routine', () => {
   // `graph` is a static segment beside `$section`, never a section: the section route would redirect it to overview.
   expect(isSection('graph')).toBe(false)
