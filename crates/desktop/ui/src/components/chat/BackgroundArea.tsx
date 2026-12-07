@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { CornerLeftUp } from 'lucide-react'
-import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useSessionDrag } from '@/components/chat/Panes'
 import { motionAllowed } from '@/lib/animations'
@@ -25,6 +25,7 @@ import { CategoryMark } from './CategoryMark'
 import { openSurface, surfaceOf } from './slash'
 import { TodoCard } from './TodoCard'
 import { TrayTiles, trayHasItems, useTray } from './TrayItems'
+import { isSwipeDown, useTrayFit } from './tray-fit'
 import { ArtifactsCard } from './ArtifactsCard'
 import { LinksCard, LinksDash } from './LinksTray'
 import { DocsCards, DocsDashes } from './DocsTray'
@@ -112,8 +113,16 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
   const showParent = Boolean(parentId) && !isObserved
 
   const now = useClock(hasActivity && shown)
-  const { mounted, phase, shellRef, stageRef, pillRef } = useHorizonWarp(session, hasActivity && shown)
+  // The opening glide reads the drawer's cap (`useTrayFit`, which needs the stage `useHorizonWarp` makes) through this ref.
+  const limitRef = useRef<() => number | null>(() => null)
+  const { mounted, phase, shellRef, stageRef, pillRef } = useHorizonWarp(session, hasActivity && shown, limitRef)
+  const anchorRef = useRef<HTMLDivElement>(null)
+  const { fit, measure } = useTrayFit(hasActivity && mounted, anchorRef, stageRef)
+  limitRef.current = measure
   const dashRowRef = useRef<HTMLDivElement>(null)
+  // A swipe down on the grabber closes the drawer; the click that may end it is then not a tap. Landing resets it.
+  const swipeFrom = useRef<{ x: number; y: number } | null>(null)
+  const swiped = useRef(false)
   const focused = usePanes((s) => s.focused === session)
   useEffect(() => {
     if (!focused) return
@@ -166,17 +175,25 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
           instead of pushing it up onto a pane-coloured band. The shell and the gaps between cards let clicks and wheel
           through to the transcript (`pointer-events-none`); only the cards themselves take them. The shell reaches 20px
           below the anchor and the stage pads that back (`pb-6` = the old `pb-1` + 20px), with `pt-3` on top: room for the
-          cards' drop shadow inside the shell's clip, the cards themselves where they were. */}
+          cards' drop shadow inside the shell's clip, the cards themselves where they were. On a phone, and wherever the stack
+          is taller than the pane (`useTrayFit`), the shell is instead an opaque panel that takes the clicks, cut at the anchor. */}
       {hasActivity && mounted && (
-        <div className="relative z-20 h-0 w-full shrink-0">
+        <div ref={anchorRef} data-tray-anchor="" className="relative z-20 h-0 w-full shrink-0">
           <div
             id={blockId}
             ref={shellRef}
             aria-hidden={exiting || undefined}
+            data-capped={fit.capped || undefined}
+            style={fit.max === null ? undefined : { maxHeight: fit.max }}
             className={cn(
               'pointer-events-none absolute inset-x-0 -bottom-5 mx-auto w-full max-w-[768px] px-4',
               // While gliding, the stage sits on the shell's floor: the growing height reveals it from the grabber up, in one motion.
-              phase === 'open' ? 'max-h-[calc(var(--visible-band,100dvh)/2)] overflow-y-auto' : 'flex flex-col justify-end overflow-hidden',
+              // Open, an overflowing stack scrolls inside the shell (`fit.max` caps it to the pane under the header).
+              phase === 'open' ? 'max-h-[calc(var(--visible-band,100dvh)/2)] overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch]' : 'flex flex-col justify-end overflow-hidden',
+              // An opaque panel on the composer's own surface (no chat text between the cards), cut at the line so a scrolled card
+              // never covers the grabber: always on a phone, elsewhere only once the stack scrolls. Unscrolled on a wide pane the cards still float.
+              'max-md:pointer-events-auto max-md:bg-[var(--composer-fade-color)] max-md:[clip-path:inset(0_0_20px_0)]',
+              fit.capped && 'pointer-events-auto bg-[var(--composer-fade-color)] [clip-path:inset(0_0_20px_0)]',
             )}
           >
             <div
@@ -233,7 +250,9 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
       {/* 1fr auto 1fr keeps the bar centred whatever each side holds. A side that runs out of width wraps upward
           (`flex-wrap-reverse`): the first dashes stay on the bottom row, level with the bar (`items-end`), the rest
           stack above in the same order; nothing overflows the pane sideways. Their -m-3 lets the dashes (and the
-          subagent's up-to-parent circle) reach into the button's padding so they sit a dash-gap from the bar's ends. */}
+          subagent's up-to-parent circle) reach into the button's padding so they sit a dash-gap from the bar's ends. The grabber
+          is outside the drawer's scroller (the shell above hangs off the anchor): a 44 px hit box (`h-11`, `-my-2.5` keeps its
+          24 px of layout so the pill stays on the fade line), `touch-none` so a swipe down reaches the pointer handlers. */}
       <div ref={dashRowRef} data-dash-row="" data-open={hasActivity && shown ? 'true' : undefined} className="mx-auto grid min-h-6 w-full max-w-[768px] shrink-0 select-none grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end px-4 text-xs text-fg-tertiary">
         <div className="pointer-events-none -mr-3 flex min-w-0 items-end justify-end gap-1.5">
           {showParent && <ParentUpButton id={parentId!} name={parentName} />}
@@ -244,7 +263,31 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
           )}
         </div>
         {hasActivity ? (
-          <button type="button" aria-expanded={shown} aria-controls={blockId} aria-label={label} title={label} onClick={() => {
+          <button type="button" aria-expanded={shown} aria-controls={blockId} aria-label={label} title={label}
+          onPointerDown={(e) => {
+            swiped.current = false
+            swipeFrom.current = shown ? { x: e.clientX, y: e.clientY } : null
+          }}
+          onPointerMove={(e) => {
+            const from = swipeFrom.current
+            if (!from || !isSwipeDown(e.clientX - from.x, e.clientY - from.y)) return
+            swipeFrom.current = null
+            swiped.current = true
+            store.getState().setTodosShown(session, false)
+          }}
+          onPointerUp={(e) => {
+            const from = swipeFrom.current
+            swipeFrom.current = null
+            if (!from || !isSwipeDown(e.clientX - from.x, e.clientY - from.y)) return
+            swiped.current = true
+            store.getState().setTodosShown(session, false)
+          }}
+          onPointerCancel={() => { swipeFrom.current = null }}
+          onClick={() => {
+            if (swiped.current) {
+              swiped.current = false
+              return
+            }
             // The grabber opens the area with the Links, Artifacts and document cards folded to their headers; only their dashes open them expanded.
             if (!shown) {
               const st = store.getState()
@@ -253,7 +296,7 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
               for (const kind of DOC_DASH_KINDS) st.setBackgroundExpanded(session, kind, false)
             }
             store.getState().setTodosShown(session, !shown)
-          }} className="group relative flex h-6 w-20 shrink-0 cursor-pointer touch-manipulation select-none items-center justify-center rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 after:absolute after:-inset-y-2.5 after:-inset-x-1">
+          }} className="group relative -my-2.5 flex h-11 w-20 shrink-0 cursor-pointer touch-none select-none items-center justify-center rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 after:absolute after:inset-y-0 after:-inset-x-1">
             <span ref={pillRef} className="tray-grabber-pill h-[5px] w-12 rounded-full bg-fg-tertiary/40 group-hover:bg-fg-secondary group-active:bg-fg-secondary" />
           </button>
         ) : (
@@ -311,7 +354,7 @@ const HORIZON_OPEN_EASE = 'cubic-bezier(0.15, 0.7, 0.45, 0.95)'
  *   time-reversed curve while the inner stage runs `bg-horizon-down` in reverse (`horizon-in`).
  * Under reduced motion or zero-height headless layouts (jsdom), open/close settle instantly.
  */
-function useHorizonWarp(session: string, shown: boolean) {
+function useHorizonWarp(session: string, shown: boolean, limit: RefObject<() => number | null>) {
   const [phase, setPhase] = useState<HorizonPhase>(shown ? 'open' : 'closed')
   const shellRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -407,7 +450,7 @@ function useHorizonWarp(session: string, shown: boolean) {
       return
     }
 
-    const maxH = typeof window !== 'undefined' ? Math.max(120, Math.floor(window.innerHeight / 2)) : targetH
+    const maxH = limit.current() ?? (typeof window !== 'undefined' ? Math.max(120, Math.floor(window.innerHeight / 2)) : targetH)
     const clampedH = Math.min(targetH, maxH)
     shell.style.height = '0px'
     void shell.offsetHeight
