@@ -93,7 +93,16 @@ public static class RailGeometry
     }
 
     /// <summary>The collapsed dot's circle inside its window (window coordinates, origin top-left).</summary>
-    public static RailRect DotRect(RailSize window) => new(0, 0, DotDiameter, DotDiameter);
+    public static RailRect DotRect(RailSize window) =>
+        new((window.Width - DotDiameter) / 2, (window.Height - DotDiameter) / 2, DotDiameter, DotDiameter);
+
+    /// <summary>The visible and clickable shape of the collapsed window, in window coordinates (<c>SetWindowRgn</c>): a sliver fills its window;
+    /// a dot is only its circle, so the rest of the 24 epx hover square is not a window at all (the Mac's dot floats on nothing).</summary>
+    public static RailRect CollapsedRegion(RailCollapsedShape shape, RailDock dock)
+    {
+        var win = CollapsedWindowSize(shape, dock);
+        return shape == RailCollapsedShape.Dot ? DotRect(win) : new RailRect(0, 0, win.Width, win.Height);
+    }
 
     /// <summary>The one neutral fill of the collapsed rail (theme token): sliver and dot ask here and get the same value.</summary>
     public static string CollapsedFill(RailCollapsedShape shape) => NativeLook.TextTertiary;

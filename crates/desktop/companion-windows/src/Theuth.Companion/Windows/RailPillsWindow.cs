@@ -65,6 +65,7 @@ internal sealed partial class RailPillsWindow : ToolWindow
         : base("theuth rail", WINDOW_EX_STYLE.WS_EX_NOACTIVATE | WINDOW_EX_STYLE.WS_EX_LAYERED | WINDOW_EX_STYLE.WS_EX_TRANSPARENT,
                excludeFromCapture: !Flags.Shareable)
     {
+        UseChrome(RailWindowChrome.Rail); // 01a24f60-3bfd: no DWM border, no rounded corners, no non-client frame
         this.store = store;
         suspended = !visible;
         Presence = presence;
@@ -258,8 +259,9 @@ internal sealed partial class RailPillsWindow : ToolWindow
             var vis = RailGeometry.CollapsedVisualSize(CollapsedShape, Dock);
             var win = RailGeometry.CollapsedWindowSize(CollapsedShape, Dock);
             var fill = Theme.Brush(RailGeometry.CollapsedFill(CollapsedShape), theme);
+            var dotRect = RailGeometry.DotRect(win); // the pure placement (6,6,12,12 in 24x24)
             FrameworkElement neutral = CollapsedShape == RailCollapsedShape.Dot
-                ? new Microsoft.UI.Xaml.Shapes.Ellipse { Width = vis.Width, Height = vis.Height, Fill = fill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+                ? new Microsoft.UI.Xaml.Shapes.Ellipse { Width = vis.Width, Height = vis.Height, Fill = fill, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(dotRect.X, dotRect.Y, 0, 0) }
                 : new Border { Width = vis.Width, Height = vis.Height, CornerRadius = new CornerRadius(4), Background = fill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             var sliver = new Grid { Width = win.Width, Height = win.Height, Background = Theme.Transparent };
             sliver.Children.Add(neutral);
@@ -582,8 +584,11 @@ internal sealed partial class RailPillsWindow : ToolWindow
         if (collapsed)
         {
             var win = RailGeometry.CollapsedWindowSize(CollapsedShape, Dock);
-            // The sliver is a 4 epx strip (a full-round capsule); the dot's whole 24 epx hover region is a circle.
-            blobs.Add(new Shape.Blob(0, 0, P(win.Width), P(win.Height), P(Math.Min(win.Width, win.Height) / 2)));
+            // The sliver is a 4 epx strip (a full-round capsule). The dot is only its 12 epx circle (RailGeometry.CollapsedRegion), so no square surrounds it;
+            // the 24 epx hover square is still the window, and the cursor poll (not the region) expands it.
+            var reg = RailGeometry.CollapsedRegion(CollapsedShape, Dock);
+            if (CollapsedShape == RailCollapsedShape.Dot) blobs.Add(new Shape.Blob(P(reg.X), P(reg.Y), P(reg.Right) - 1, P(reg.Bottom) - 1, 0, Ellipse: true));
+            else blobs.Add(new Shape.Blob(0, 0, P(win.Width), P(win.Height), P(Math.Min(win.Width, win.Height) / 2)));
         }
         else
         {

@@ -26,6 +26,10 @@ internal static class Win32
     public static void SetExStyle(HWND h, WINDOW_EX_STYLE s) =>
         PInvoke.SetWindowLongPtr(h, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE, unchecked((nint)(uint)s));
 
+    /// <summary>Clears the given <c>WS_*</c> style bits (01a24f60-3bfd: the non-client frame of a rail window).</summary>
+    public static void ClearStyleBits(HWND h, uint mask) =>
+        PInvoke.SetWindowLongPtr(h, WINDOW_LONG_PTR_INDEX.GWL_STYLE, unchecked((nint)((uint)PInvoke.GetWindowLongPtr(h, WINDOW_LONG_PTR_INDEX.GWL_STYLE) & ~mask)));
+
     /// <summary>Re-asserts topmost and makes a style change take effect, never activating.</summary>
     public static void FrameChanged(HWND h) =>
         PInvoke.SetWindowPos(h, Topmost, 0, 0, 0, 0,

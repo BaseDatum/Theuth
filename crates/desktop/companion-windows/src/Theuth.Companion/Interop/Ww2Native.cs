@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Theuth.Companion.Core;
 using Windows.Win32.Foundation;
 
 namespace Theuth.Companion.Interop;
@@ -66,6 +67,18 @@ internal static class Shape
 
     /// <summary>Back to a rectangle.</summary>
     public static void Clear(HWND hwnd) => SetWindowRgn(H(hwnd), 0, true);
+
+    private const uint DWMWA_BORDER_COLOR = 34;
+
+    /// <summary>01a24f60-3bfd: DWM's border colour and corner preference from the pure <see cref="WindowChrome"/>; each failure is logged (Windows 10 refuses both).</summary>
+    public static void ApplyChrome(HWND hwnd, WindowChrome chrome, string who)
+    {
+        int corner = chrome.CornerPreference;
+        int hr1 = DwmSetWindowAttribute(H(hwnd), DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+        int border = unchecked((int)chrome.BorderColor);
+        int hr2 = DwmSetWindowAttribute(H(hwnd), DWMWA_BORDER_COLOR, ref border, sizeof(int));
+        Log.Write($"{who}: chrome corner={corner} (hr 0x{hr1:X8}) border=0x{border:X8} (hr 0x{hr2:X8})");
+    }
 
     /// <summary>DWM's rounded corners (Windows 11; ~8 px, the system shadow stays). False when DWM refused (Windows 10).</summary>
     public static bool RoundCorners(HWND hwnd, bool round = true)

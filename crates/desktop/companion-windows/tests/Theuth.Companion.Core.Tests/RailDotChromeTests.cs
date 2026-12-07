@@ -41,6 +41,22 @@ public sealed class RailDotChromeTests
         Assert.Equal(d.Y, w.Height - d.Bottom); // top gap == bottom gap
     }
 
+    [Theory]
+    [InlineData(RailDock.Right)]
+    [InlineData(RailDock.Left)]
+    [InlineData(RailDock.Top)]
+    public void RailDot_RegionIsTheDotOnly(RailDock dock)
+    {
+        Assert.Equal(new RailRect(6, 6, 12, 12), RailGeometry.CollapsedRegion(RailCollapsedShape.Dot, dock)); // no square around the dot
+    }
+
+    [Fact]
+    public void RailSliver_RegionIsTheWholeWindow()
+    {
+        Assert.Equal(new RailRect(0, 0, 4, 120), RailGeometry.CollapsedRegion(RailCollapsedShape.Sliver, RailDock.Right));
+        Assert.Equal(new RailRect(0, 0, 120, 4), RailGeometry.CollapsedRegion(RailCollapsedShape.Sliver, RailDock.Top));
+    }
+
     [Fact]
     public void RailWindowChrome_HasNoBorderAndNoRoundedCorners()
     {
@@ -49,6 +65,13 @@ public sealed class RailDotChromeTests
         Assert.Equal(WindowCorners.DoNotRound, c.Corners);
         Assert.Equal(0xFFFFFFFEu, c.BorderColor);  // DWMWA_COLOR_NONE
         Assert.Equal(1, c.CornerPreference);       // DWMWCP_DONOTROUND
+    }
+
+    [Fact]
+    public void RailWindowChrome_HasNoNonClientFrame()
+    {
+        Assert.Equal(0, RailWindowChrome.Rail.NonClientInset); // client area == window, so content at (0,0) lines up with the window region
+        Assert.Equal(0x00CC0000u, WindowChrome.FrameStyleMask); // WS_CAPTION | WS_THICKFRAME | WS_SYSMENU
     }
 
     [Fact]
