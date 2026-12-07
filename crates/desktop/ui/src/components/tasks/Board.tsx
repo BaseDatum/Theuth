@@ -37,6 +37,13 @@ const route = getRouteApi('/tasks/')
 // Radix Select refuses '' as a value: `any` stands for no filter, `all` for every project, labels get a prefix.
 const ANY = 'any'
 const ALL = 'all'
+// The two machine pickers: `machine` filters on a task's HOME (the machine that keeps and edits it, `Task.home`), `engine` on
+// where its work session RUNS (`Task.where`, the machine the agent works on). One word for both: machine.
+const HOMED_ON = 'Homed on'
+const RUNNING_ON = 'Running on'
+const HOMED_ON_HINT = 'Tasks that live on this machine: where the task is kept and edited'
+const RUNNING_ON_HINT = 'Tasks whose agent session is working on this machine right now'
+const MACHINE_HINT = 'Homed on: where a task lives. Running on: the machine its agent is working it on.'
 
 /** A card drag in flight: the task, the pointer, the column under it, and the source card's way out (Escape). */
 type Drag = { task: Task; x: number; y: number; over: TaskState | null; cancel(): void }
@@ -247,9 +254,10 @@ export function Board() {
           </Button>
         )}
         {!phone && <ShowOnly search={shownSearch} choices={choices} onChange={set} inline={false} />}
+        {/* Two machine filters that read alike but filter different things; both say what, in the same word (machine). */}
         <Select value={search.machine ?? ANY} onValueChange={(v) => set({ machine: v === ANY ? undefined : v })}>
-          <SelectTrigger size="sm" className="w-36" aria-label="Machine">
-            <SelectValue placeholder="Machine" />
+          <SelectTrigger size="sm" className={phone ? 'h-11 w-full' : 'w-52'} aria-label={HOMED_ON} title={HOMED_ON_HINT}>
+            <SelectValue placeholder={`${HOMED_ON}: any machine`}>{`${HOMED_ON}: ${search.machine === undefined ? 'any machine' : (engines(mesh.data).find((e) => e.id === search.machine)?.name ?? 'unknown machine')}`}</SelectValue>
           </SelectTrigger>
           <SelectContent>
             <SelectItem value={ANY}>Any machine</SelectItem>
@@ -262,19 +270,20 @@ export function Board() {
           </SelectContent>
         </Select>
         <Select value={search.engine ?? ANY} onValueChange={(v) => set({ engine: v === ANY ? undefined : v })}>
-          <SelectTrigger size="sm" className="w-44" aria-label="Work session on">
-            <SelectValue placeholder="Work session on" />
+          <SelectTrigger size="sm" className={phone ? 'h-11 w-full' : 'w-56'} aria-label={RUNNING_ON} title={RUNNING_ON_HINT}>
+            <SelectValue placeholder={`${RUNNING_ON}: any machine`}>{`${RUNNING_ON}: ${search.engine ?? 'any machine'}`}</SelectValue>
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value={ANY}>Work session: any node</SelectItem>
+            <SelectItem value={ANY}>Any machine</SelectItem>
             {nodesOf(mesh.data).map((n) => (
               <SelectItem key={n.name} value={n.name}>
                 {n.name}
-                {n.here && <span className="text-fg-tertiary"> · this node</span>}
+                {n.here && <span className="text-fg-tertiary"> · this machine</span>}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
+        {phone && <p className="basis-full text-xs text-fg-tertiary">{MACHINE_HINT}</p>}
         <Label className="flex items-center gap-2 text-[13px] text-fg-secondary">
           <Switch checked={search.cancelled === true} onCheckedChange={(v) => set({ cancelled: v || undefined })} />
           Cancelled
