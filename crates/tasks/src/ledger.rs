@@ -171,7 +171,19 @@ impl SweepProber {
             {
                 continue;
             }
-            let live = self.probe.liveness(&c.session).await;
+            let mut live = self.probe.liveness(&c.session).await;
+            if let Some(child) =
+                continuing_child_since_checkout(&self.store, &t.id, &c.session).await?
+                && let Some(child_live) = self.probe.liveness(&child).await
+            {
+                live = Some(match live {
+                    Some(l) => Liveness {
+                        active_now: l.active_now || child_live.active_now,
+                        last_active_ms: l.last_active_ms.max(child_live.last_active_ms),
+                    },
+                    None => child_live,
+                });
+            }
             out.insert(
                 t.id,
                 Probed {
@@ -205,6 +217,198 @@ struct DeliveredWake {
     updated_ms: u64,
     /// Highest `task_thread_entries.id` covered by this wake delivery.
     thread_cursor: i64,
+}
+
+/// Parse a continuing child session id from a disposition value
+/// (`continuing:session:<id>`, optionally followed by extra tokens such as a
+/// backstop `reminder:<rid>`).
+pub fn continuing_session(disposition: &str) -> Option<&str> {
+    let rest = disposition.strip_prefix("continuing:")?;
+    rest.split_whitespace().find_map(|tok| {
+        tok.strip_prefix("session:")
+            .map(|id| id.trim_matches(|c: char| matches!(c, ',' | ';' | ')' | ']')))
+            .filter(|id| !id.is_empty())
+    })
+}
+
+/// Parse a backstop reminder token from a `continuing:` disposition value:
+/// - qualified form: `reminder:<session>/<rid>` → `Some((Some(session), rid))`
+/// - legacy bare form: `reminder:<rid>` → `Some((None, rid))`
+pub fn continuing_reminder(disposition: &str) -> Option<(Option<&str>, &str)> {
+    let rest = disposition.strip_prefix("continuing:")?;
+    rest.split_whitespace().find_map(|tok| {
+        let raw = tok
+            .strip_prefix("reminder:")?
+            .trim_matches(|c: char| matches!(c, ',' | ';' | ')' | ']'));
+        if raw.is_empty() {
+            return None;
+        }
+        if let Some((sess, rid)) = raw.split_once('/') {
+            if sess.is_empty() || rid.is_empty() {
+                None
+            } else {
+                Some((Some(sess), rid))
+            }
+        } else {
+            Some((None, raw))
+        }
+    })
+}
+
+/// A recorded non-`left_to_agent:` disposition event together with the session
+/// that recorded it.
+#[derive(Clone, Debug)]
+struct RecordedDisposition {
+    session: Option<String>,
+    text: String,
+}
+
+/// Whether `disp` names a backstop reminder that matches `(firing_session, reminder_id)`
+/// on a checkout held by `checkout_session`.
+/// - The disposition must have been recorded by `checkout_session`.
+/// - Qualified `reminder:<sess>/<rid>` requires `<sess> == firing_session` and
+///   matches the recorder.
+/// - Legacy bare `reminder:<rid>` matches only when `firing_session` equals the
+///   session that recorded the disposition.
+fn continuing_reminder_matches(
+    disp: &RecordedDisposition,
+    checkout_session: &str,
+    firing_session: &str,
+    reminder_id: &str,
+) -> bool {
+    if disp.session.as_deref() != Some(checkout_session) {
+        return false;
+    }
+    let Some((token_session, token_rid)) = continuing_reminder(&disp.text) else {
+        return false;
+    };
+    if token_rid != reminder_id {
+        return false;
+    }
+    match token_session {
+        Some(ts) => ts == firing_session && disp.session.as_deref() == Some(firing_session),
+        None => disp.session.as_deref() == Some(firing_session),
+    }
+}
+
+/// The task's last non-`left_to_agent:` disposition event `after` value (207).
+async fn last_disposition_in_store(store: &Store, id: &TaskId) -> R<Option<String>> {
+    Ok(store
+        .events(id)
+        .await
+        .map_err(db)?
+        .into_iter()
+        .rev()
+        .find(|e| {
+            e.field == "disposition"
+                && !e
+                    .after
+                    .as_deref()
+                    .is_some_and(|a| a.starts_with("left_to_agent:"))
+        })
+        .and_then(|e| e.after))
+}
+
+/// The task's latest non-`left_to_agent:` disposition event recorded since the
+/// latest `checkout` event (dispositions from earlier checkouts never carry over).
+async fn last_disposition_since_checkout_in_store(
+    store: &Store,
+    id: &TaskId,
+) -> R<Option<RecordedDisposition>> {
+    for e in store.events(id).await.map_err(db)?.into_iter().rev() {
+        if e.field == "checkout" {
+            break;
+        }
+        if e.field == "disposition"
+            && !e
+                .after
+                .as_deref()
+                .is_some_and(|a| a.starts_with("left_to_agent:"))
+            && let Some(text) = e.after
+        {
+            return Ok(Some(RecordedDisposition {
+                session: e.session,
+                text,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// The continuing child session named in the latest disposition recorded by
+/// `checkout_session` since the latest `checkout` event.
+async fn continuing_child_since_checkout(
+    store: &Store,
+    id: &TaskId,
+    checkout_session: &str,
+) -> R<Option<String>> {
+    let Some(disp) = last_disposition_since_checkout_in_store(store, id).await? else {
+        return Ok(None);
+    };
+    if disp.session.as_deref() != Some(checkout_session) {
+        return Ok(None);
+    }
+    Ok(continuing_session(&disp.text).map(str::to_owned))
+}
+
+/// True when `e` is a system fence checkout event for `checkout_session`
+/// (`<session>@<engine>#<epoch> (orphaned)`).
+fn is_fence_event_for(e: &TaskEvent, checkout_session: &str) -> bool {
+    e.field == "checkout"
+        && e.actor == "system"
+        && e.session.is_none()
+        && e.after.as_deref().is_some_and(|a| {
+            a.strip_prefix(checkout_session)
+                .is_some_and(|rest| rest.starts_with('@') && rest.ends_with(" (orphaned)"))
+        })
+}
+
+/// The continuing child session named in the latest disposition recorded by
+/// `checkout_session` during its checkout episode (walking past any trailing
+/// system fence event for `checkout_session`, stopping at any other `checkout`
+/// event). Used by checkout transfer and unclaimed-child detection.
+async fn continuing_child_for_episode(
+    store: &Store,
+    id: &TaskId,
+    checkout_session: &str,
+) -> R<Option<String>> {
+    for e in store.events(id).await.map_err(db)?.into_iter().rev() {
+        if e.field == "checkout" {
+            if is_fence_event_for(&e, checkout_session) {
+                continue;
+            }
+            break;
+        }
+        if e.field == "disposition"
+            && !e
+                .after
+                .as_deref()
+                .is_some_and(|a| a.starts_with("left_to_agent:"))
+        {
+            if e.session.as_deref() != Some(checkout_session) {
+                return Ok(None);
+            }
+            return Ok(e
+                .after
+                .as_deref()
+                .and_then(continuing_session)
+                .map(str::to_owned));
+        }
+    }
+    Ok(None)
+}
+
+/// Metadata emitted when [`Ledger::checkout_with_transfer`] moves a task's
+/// checkout from `old_session` to `new_session` while its last disposition
+/// names a continuing child session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckoutTransfer {
+    /// Previous checkout session that held the task.
+    pub old_session: String,
+    /// New checkout session taking over the task.
+    pub new_session: String,
+    /// Child session id named in `continuing:session:<child>`.
+    pub child: String,
 }
 
 /// The rules over the store.
@@ -2577,6 +2781,20 @@ impl Ledger {
     /// 182 D3: only the engine that works the task checks it out; a legacy
     /// row checked out by the lease holder is homed here from then on.
     pub async fn checkout(&self, id: &TaskId, session: &str, actor: &str) -> R<Task> {
+        self.checkout_with_transfer(id, session, actor)
+            .await
+            .map(|(t, _)| t)
+    }
+
+    /// Like [`Self::checkout`], also returning a [`CheckoutTransfer`] when the
+    /// checkout moved from an earlier session to `session` and the task's last
+    /// disposition names a continuing child (`continuing:session:<child>`).
+    pub async fn checkout_with_transfer(
+        &self,
+        id: &TaskId,
+        session: &str,
+        actor: &str,
+    ) -> R<(Task, Option<CheckoutTransfer>)> {
         let mut t = self.load(id).await?;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
         if !acts_for(actor, &t.owner) {
@@ -2592,7 +2810,7 @@ impl Ledger {
             // 182 M2c: a checkout of an engine the task moved away from never holds.
             (TaskState::Doing, Some(c)) if !fenced(&t, c) => {
                 if c.session == session && c.engine == self.engine {
-                    return self.with_blocks(t).await;
+                    return Ok((self.with_blocks(t).await?, None));
                 }
                 return Err(format!(
                     "conflict: checked out by {} on {} (epoch {})",
@@ -2602,14 +2820,29 @@ impl Ledger {
             (TaskState::Todo | TaskState::Blocked | TaskState::Doing, _) => {}
             (s, _) => return Err(format!("task is {}", s.as_str())),
         }
-        if t.home.is_none() && self.homed {
-            t.home = Some(self.engine.clone());
-        }
         if t.state == TaskState::Blocked && !t.blockers.is_empty() {
             return Err(format!("still blocked on {}", t.blockers.join(", ")));
         }
+        if t.home.is_none() && self.homed {
+            t.home = Some(self.engine.clone());
+        }
         let now = self.now();
         let prev = t.checkout.take();
+        // Inspect the previous holder's checkout episode BEFORE recording the
+        // new checkout event, so earlier episodes never carry over (N2) and
+        // only dispositions written by `old.session` match (B4).
+        let transfer = if let Some(old) = prev.as_ref().filter(|old| old.session != session)
+            && let Some(child) =
+                continuing_child_for_episode(&self.store, &t.id, &old.session).await?
+        {
+            Some(CheckoutTransfer {
+                old_session: old.session.clone(),
+                new_session: session.to_owned(),
+                child,
+            })
+        } else {
+            None
+        };
         let c = Checkout {
             session: session.to_owned(),
             engine: self.engine.clone(),
@@ -2643,7 +2876,7 @@ impl Ledger {
             )
             .await;
         }
-        self.with_blocks(t).await
+        Ok((self.with_blocks(t).await?, transfer))
     }
 
     /// `task_comment` / `task_note`: a block in the thread. A comment wakes
@@ -3296,7 +3529,8 @@ impl Ledger {
             let to_holder = task.as_ref().is_some_and(|t| {
                 t.state == TaskState::Doing
                     && t.checkout.as_ref().is_some_and(|c| {
-                        c.engine == self.engine
+                        !fenced(t, c)
+                            && c.engine == self.engine
                             && self
                                 .router
                                 .as_ref()
@@ -3704,13 +3938,76 @@ impl Ledger {
             .map_err(db)
     }
 
+    /// The task's last non-`left_to_agent:` disposition event `after` value (207).
+    async fn last_disposition(&self, id: &TaskId) -> R<Option<String>> {
+        last_disposition_in_store(&self.store, id).await
+    }
+
+    /// Mark a `Doing` task checkout fenced (`orphaned = true`, `epoch + 1`)
+    /// and record the system `checkout` event.
+    async fn fence_checkout(&mut self, t: &mut Task, c: &Checkout) -> R<()> {
+        let now = self.now();
+        let mut n = c.clone();
+        n.orphaned = true;
+        n.epoch += 1;
+        t.checkout = Some(n.clone());
+        t.updated_ms = now;
+        self.save(t).await?;
+        self.event(
+            t,
+            "system",
+            None,
+            "checkout",
+            Some(checkout_text(c)),
+            Some(checkout_text(&n)),
+        )
+        .await;
+        Ok(())
+    }
+
+    /// Fence a `Doing` task checkout (`orphaned = true`, `epoch + 1`), record
+    /// the checkout event and system thread note, and ensure an unclaimed
+    /// `Resume` wake exists if no applicable unclaimed wake is already queued.
+    async fn fence_task(
+        &mut self,
+        t: &mut Task,
+        c: &Checkout,
+        wakes: &[Wake],
+        note: &str,
+    ) -> R<()> {
+        self.fence_checkout(t, c).await?;
+        self.say(t, "system", note).await;
+        let has_wake = wakes.iter().any(|w| {
+            w.task.as_ref() == Some(&t.id)
+                && w.claimed_by.is_none()
+                && w.reason.applies_to(TaskState::Doing)
+        });
+        if !has_wake {
+            self.wake(t, &t.owner, WakeReason::Resume, "system").await;
+        }
+        Ok(())
+    }
+
     /// 238: a parallel stream `session` closed (or was found orphaned on boot)
     /// and will never run again. Release any wakes still claimed by it, drop
     /// its delivery tracking, and fence (`orphaned = true`, `epoch + 1`) any
-    /// `Doing` task checkout it still holds so another session can check the
-    /// task out immediately. Ensures a `Resume` wake exists if no unclaimed
-    /// wake for that task is already queued.
+    /// `Doing` task checkout it still holds. Without a caller-supplied live
+    /// session set, continuing children are treated as dead (never probes
+    /// `Agents` from the `Tasks` mailbox). Ensures a `Resume` wake exists for
+    /// each fenced task if no unclaimed wake for that task is already queued.
     pub async fn release_stream(&mut self, session: &str) -> R<Vec<TaskId>> {
+        self.release_stream_with_live(session, None).await
+    }
+
+    /// Like [`Self::release_stream`], using a caller-supplied set of currently
+    /// live session ids (`Some`) to keep unfenced checkouts whose continuing
+    /// child (recorded by `session` since checkout) is still alive. `None`
+    /// treats liveness as unknown (dead) and never calls `self.probe`.
+    pub async fn release_stream_with_live(
+        &mut self,
+        session: &str,
+        live_sessions: Option<&HashSet<String>>,
+    ) -> R<Vec<TaskId>> {
         let now = self.now();
         self.store
             .release_claimed_by(session, now)
@@ -3735,37 +4032,203 @@ impl Ledger {
             if c.session != session || fenced(&t, &c) || !self.works(&t) {
                 continue;
             }
-            let mut n = c.clone();
-            n.orphaned = true;
-            n.epoch += 1;
-            t.checkout = Some(n.clone());
-            t.updated_ms = now;
-            self.save(&t).await?;
-            self.event(
-                &t,
-                "system",
-                None,
-                "checkout",
-                Some(checkout_text(&c)),
-                Some(checkout_text(&n)),
-            )
-            .await;
-            self.say(
-                &t,
-                "system",
-                &format!(
-                    "stream session {session} closed without finishing; resume from the last progress note"
-                ),
-            )
-            .await;
-            let has_wake = wakes.iter().any(|w| {
-                w.task.as_ref() == Some(&t.id)
-                    && w.claimed_by.is_none()
-                    && w.reason.applies_to(TaskState::Doing)
-            });
-            if !has_wake {
-                self.wake(&t, &t.owner, WakeReason::Resume, "system").await;
+            if let Some(child) =
+                continuing_child_since_checkout(&self.store, &t.id, &c.session).await?
+                && live_sessions.is_some_and(|live| live.contains(&child))
+            {
+                continue;
             }
+            let note = format!(
+                "stream session {session} closed without finishing; resume from the last progress note"
+            );
+            self.fence_task(&mut t, &c, &wakes, &note).await?;
+            orphaned.push(t.id);
+        }
+        Ok(orphaned)
+    }
+
+    /// Whether any `Doing` task on this engine currently claims `child` as its
+    /// continuing child (unfenced, or recently fenced awaiting resume checkout).
+    pub async fn is_continuing_child_claimed(&self, child: &str) -> R<bool> {
+        let doing = self
+            .store
+            .list(&TaskFilter {
+                state: Some(vec![TaskState::Doing]),
+                ..Default::default()
+            })
+            .await
+            .map_err(db)?;
+        for t in doing {
+            let Some(c) = t.checkout.as_ref() else {
+                continue;
+            };
+            if !self.works(&t) {
+                continue;
+            }
+            if continuing_child_for_episode(&self.store, &t.id, &c.session)
+                .await?
+                .as_deref()
+                == Some(child)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// A child subagent named in a `Doing` task's `continuing:session:<child>`
+    /// disposition finished with a final report: wake the task's owner desk
+    /// (`WakeReason::ChildrenCompleted`) with a thread note. If the holding
+    /// stream session is already closed (neither the agent's open desk nor a
+    /// live stream), mark the old checkout fenced so the woken owner can check
+    /// the task out without conflict. If the holder is still alive, retire the
+    /// continuing disposition (`continuing:reported:<child>`) so a later
+    /// backstop reminder, failure, or repeated child turn cannot fence the live
+    /// holder or queue duplicate wakes.
+    pub async fn continuing_child_finished(
+        &mut self,
+        child: &str,
+        summary: Option<&str>,
+    ) -> R<Vec<TaskId>> {
+        let doing = self
+            .store
+            .list(&TaskFilter {
+                state: Some(vec![TaskState::Doing]),
+                ..Default::default()
+            })
+            .await
+            .map_err(db)?;
+        let mut woken = Vec::new();
+        for mut t in doing {
+            let Some(c) = t.checkout.clone() else {
+                continue;
+            };
+            if fenced(&t, &c) || !self.works(&t) {
+                continue;
+            }
+            if continuing_child_since_checkout(&self.store, &t.id, &c.session)
+                .await?
+                .as_deref()
+                != Some(child)
+            {
+                continue;
+            }
+            let note = match summary.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(s) => format!("continuing child session:{child} finished: {s}"),
+                None => {
+                    format!("continuing child session:{child} finished; follow up on its report")
+                }
+            };
+            self.say(&t, "system", &note).await;
+            let holder_closed = self.router.as_ref().is_some_and(|r| {
+                agent_name(&t.owner).is_some_and(|a| {
+                    r.desk_for(a).as_deref() != Some(c.session.as_str())
+                        && r.desk_of_session(&c.session).is_none()
+                })
+            });
+            if holder_closed {
+                self.fence_checkout(&mut t, &c).await?;
+            } else {
+                self.event(
+                    &t,
+                    "system",
+                    None,
+                    "disposition",
+                    None,
+                    Some(format!("continuing:reported:{child}")),
+                )
+                .await;
+            }
+            self.wake(&t, &t.owner, WakeReason::ChildrenCompleted, "system")
+                .await;
+            woken.push(t.id);
+        }
+        Ok(woken)
+    }
+
+    /// Deferred fence when a continuing child (`continuing:session:<child>`)
+    /// ended without a final report, died, or was deleted: fence every matching
+    /// unfenced `Doing` checkout and ensure a `Resume` wake is queued.
+    pub async fn continuing_child_failed(
+        &mut self,
+        child: &str,
+        reason: Option<&str>,
+    ) -> R<Vec<TaskId>> {
+        let doing = self
+            .store
+            .list(&TaskFilter {
+                state: Some(vec![TaskState::Doing]),
+                ..Default::default()
+            })
+            .await
+            .map_err(db)?;
+        let wakes = self.store.wakes().await.map_err(db)?;
+        let mut orphaned = Vec::new();
+        for mut t in doing {
+            let Some(c) = t.checkout.clone() else {
+                continue;
+            };
+            if fenced(&t, &c) || !self.works(&t) {
+                continue;
+            }
+            if continuing_child_since_checkout(&self.store, &t.id, &c.session)
+                .await?
+                .as_deref()
+                != Some(child)
+            {
+                continue;
+            }
+            let detail = reason
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|r| format!(" ({r})"))
+                .unwrap_or_default();
+            let note = format!(
+                "continuing child session:{child} ended without a final report{detail}; resume from the last progress note"
+            );
+            self.fence_task(&mut t, &c, &wakes, &note).await?;
+            orphaned.push(t.id);
+        }
+        Ok(orphaned)
+    }
+
+    /// Deferred fence when a backstop reminder named in a `Doing` task's
+    /// `continuing:` disposition (`continuing:reminder:<session>/<id>` or legacy
+    /// `continuing:reminder:<id>` recorded by the firing session) fires: fence
+    /// the checkout and ensure a `Resume` wake is queued.
+    pub async fn continuing_reminder_fired(
+        &mut self,
+        session: &str,
+        reminder_id: &str,
+    ) -> R<Vec<TaskId>> {
+        let doing = self
+            .store
+            .list(&TaskFilter {
+                state: Some(vec![TaskState::Doing]),
+                ..Default::default()
+            })
+            .await
+            .map_err(db)?;
+        let wakes = self.store.wakes().await.map_err(db)?;
+        let mut orphaned = Vec::new();
+        for mut t in doing {
+            let Some(c) = t.checkout.clone() else {
+                continue;
+            };
+            if fenced(&t, &c) || !self.works(&t) {
+                continue;
+            }
+            let Some(disp) = last_disposition_since_checkout_in_store(&self.store, &t.id).await?
+            else {
+                continue;
+            };
+            if !continuing_reminder_matches(&disp, &c.session, session, reminder_id) {
+                continue;
+            }
+            let note = format!(
+                "backstop reminder {reminder_id} on session {session} fired; resume from the last progress note"
+            );
+            self.fence_task(&mut t, &c, &wakes, &note).await?;
             orphaned.push(t.id);
         }
         Ok(orphaned)
@@ -4022,25 +4485,9 @@ impl Ledger {
             }
             // 207: `left_to_agent:` is the user's move on a decision, not the agent's
             // disposition; leaving a decision never changes what closing the episode does.
-            let continuing = self
-                .store
-                .events(&t.id)
-                .await
-                .map_err(db)?
-                .into_iter()
-                .rev()
-                .find(|e| {
-                    e.field == "disposition"
-                        && !e
-                            .after
-                            .as_deref()
-                            .is_some_and(|a| a.starts_with("left_to_agent:"))
-                })
-                .is_some_and(|e| {
-                    e.after
-                        .as_deref()
-                        .is_some_and(|a| a.starts_with("continuing"))
-                });
+            let continuing = self.last_disposition(&t.id).await?.is_some_and(|a| {
+                a.starts_with("continuing") && !a.starts_with("continuing:reported:")
+            });
             if continuing {
                 continue;
             }
@@ -4058,8 +4505,39 @@ impl Ledger {
     /// The 67 §7.3 rule on one task (70 DESK-PROTOCOL nudges: the second
     /// unhandled turn): `blocked: no continuation`, `why` in the thread, the
     /// agent's manager woken `review`. Any open state; `done`/`cancelled` are left.
+    /// Without a caller-supplied live session set, continuing children are
+    /// treated as dead (never probes `Agents` from the `Tasks` mailbox).
     pub async fn no_continuation(&mut self, t: &mut Task, agent: &str, why: &str) -> R<()> {
+        self.no_continuation_with_live(t, agent, why, None).await
+    }
+
+    /// Like [`Self::no_continuation`], using a caller-supplied set of currently
+    /// live session ids (`Some`) to keep a `doing` task whose continuing child
+    /// (recorded by the checkout holder since checkout) is still alive. `None`
+    /// treats liveness as unknown (dead) and never calls `self.probe`.
+    pub async fn no_continuation_with_live(
+        &mut self,
+        t: &mut Task,
+        agent: &str,
+        why: &str,
+        live_sessions: Option<&HashSet<String>>,
+    ) -> R<()> {
         if matches!(t.state, TaskState::Done | TaskState::Cancelled) {
+            return Ok(());
+        }
+        if t.state == TaskState::Doing
+            && let Some(c) = t.checkout.as_ref()
+            && !fenced(t, c)
+            && let Some(child) =
+                continuing_child_since_checkout(&self.store, &t.id, &c.session).await?
+            && live_sessions.is_some_and(|live| live.contains(&child))
+        {
+            tracing::info!(
+                task = %t.id,
+                agent = %agent,
+                child = %child,
+                "no_continuation skipped: continuing child session is still alive"
+            );
             return Ok(());
         }
         let before = t.state;
@@ -4093,11 +4571,25 @@ impl Ledger {
     /// 182 D10: not on a task another engine works (a desk here judging the
     /// turn it ran before the task moved).
     pub async fn no_continuation_by_id(&mut self, id: &TaskId, agent: &str, why: &str) -> R<Task> {
+        self.no_continuation_by_id_with_live(id, agent, why, None)
+            .await
+    }
+
+    /// Like [`Self::no_continuation_by_id`], using a caller-supplied live
+    /// session set (`Some`) instead of querying `self.probe` (`None`).
+    pub async fn no_continuation_by_id_with_live(
+        &mut self,
+        id: &TaskId,
+        agent: &str,
+        why: &str,
+        live_sessions: Option<&HashSet<String>>,
+    ) -> R<Task> {
         let mut t = self.load(id).await?;
         if !self.works(&t) {
             return Err(self.moved_away(&t));
         }
-        self.no_continuation(&mut t, agent, why).await?;
+        self.no_continuation_with_live(&mut t, agent, why, live_sessions)
+            .await?;
         self.with_blocks(t).await
     }
 
@@ -11018,6 +11510,750 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(t2_wakes.len(), 1, "no duplicate wake: {t2_wakes:?}");
         assert!(t2_wakes[0].claimed_by.is_none());
+    }
+
+    #[tokio::test]
+    async fn release_stream_with_live_continuing_child_keeps_checkout_and_queues_no_resume() {
+        let mut r = rig().await;
+        r.router.streams.lock().unwrap().insert("ops".into(), 2);
+        let t1 = r.task("agent:ops").await;
+        let t2 = r.task("agent:ops").await;
+        let batch = r.ledger.dispatch().await.unwrap();
+        assert_eq!(batch.len(), 2);
+        r.ledger
+            .delivered(&batch[0].wake, Some("d-ops"))
+            .await
+            .unwrap();
+        r.ledger
+            .delivered(&batch[1].wake, Some("s1-ops"))
+            .await
+            .unwrap();
+        r.ledger
+            .checkout(&t1.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .checkout(&t2.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        // s1 recorded continuing:session:child-1 and finished its wake, while child-1 is live.
+        r.ledger
+            .note_disposition(
+                &t2.id,
+                "continuing:session:child-1",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.ledger.finish_wake(&batch[1].wake).await.unwrap();
+        // Another wake claimed by s1-ops (for a different task) must still be released.
+        let t3 = r.task("agent:ops").await;
+        let extra = r
+            .ledger
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|w| w.task.as_ref() == Some(&t3.id))
+            .expect("t3 wake");
+        r.ledger
+            .store
+            .claim(&extra.id, Some("s1-ops"), 0)
+            .await
+            .unwrap();
+
+        let live: HashSet<String> = ["child-1".to_owned()].into_iter().collect();
+
+        let orphaned = r
+            .ledger
+            .release_stream_with_live("s1-ops", Some(&live))
+            .await
+            .unwrap();
+        assert!(
+            orphaned.is_empty(),
+            "live continuing child must prevent fencing: {orphaned:?}"
+        );
+
+        let t2_after = r.ledger.load(&t2.id).await.unwrap();
+        let co = t2_after.checkout.expect("checkout preserved");
+        assert!(!co.orphaned, "t2 checkout must stay unfenced");
+        assert_eq!(co.epoch, 1, "t2 checkout epoch must stay unchanged");
+        assert_eq!(co.session, "s1-ops");
+
+        let wakes = r.ledger.wakes().await.unwrap();
+        let resume_wakes: Vec<_> = wakes
+            .iter()
+            .filter(|w| w.task.as_ref() == Some(&t2.id) && w.reason == WakeReason::Resume)
+            .collect();
+        assert!(
+            resume_wakes.is_empty(),
+            "no Resume wake should be queued while continuing child is live: {resume_wakes:?}"
+        );
+        let extra_after = wakes
+            .iter()
+            .find(|w| w.id == extra.id)
+            .expect("t3 wake kept");
+        assert!(
+            extra_after.claimed_by.is_none(),
+            "other claimed wakes of s1-ops must still be released"
+        );
+
+        // N5 / N1 negative case: once child-1 is no longer in the live set (dead),
+        // release_stream_with_live fences t2 and queues Resume.
+        let dead = HashSet::new();
+        let fenced = r
+            .ledger
+            .release_stream_with_live("s1-ops", Some(&dead))
+            .await
+            .unwrap();
+        assert_eq!(fenced, vec![t2.id.clone()]);
+        let t2_fenced = r.ledger.load(&t2.id).await.unwrap();
+        let co = t2_fenced.checkout.expect("checkout fenced");
+        assert!(co.orphaned, "dead continuing child must fence checkout");
+        assert_eq!(co.epoch, 2);
+        let wakes_after = r.ledger.wakes().await.unwrap();
+        assert!(
+            wakes_after
+                .iter()
+                .any(|w| w.task.as_ref() == Some(&t2.id) && w.reason == WakeReason::Resume),
+            "dead continuing child must queue Resume: {wakes_after:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn continuing_child_finished_wakes_owner_and_fences_closed_stream() {
+        let mut r = rig().await;
+        r.router.streams.lock().unwrap().insert("ops".into(), 2);
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-1",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        // Clear initial assigned wake.
+        for w in r.ledger.wakes().await.unwrap() {
+            r.ledger.finish_wake(&w).await.unwrap();
+        }
+        // s1-ops is closed (not desk_for("ops") which is "d-ops", and desk_of_session("s1-ops") is None).
+        let woken = r
+            .ledger
+            .continuing_child_finished("child-1", Some("all tests pass"))
+            .await
+            .unwrap();
+        assert_eq!(woken, vec![t.id.clone()]);
+
+        let after = r.ledger.load(&t.id).await.unwrap();
+        let co = after.checkout.expect("checkout kept as fenced");
+        assert!(
+            co.orphaned,
+            "closed stream checkout fenced so owner can take over"
+        );
+        assert_eq!(co.epoch, 2);
+        let wakes = r.ledger.wakes().await.unwrap();
+        assert!(
+            wakes.iter().any(
+                |w| w.task.as_ref() == Some(&t.id) && w.reason == WakeReason::ChildrenCompleted
+            ),
+            "owner must be woken with ChildrenCompleted: {wakes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn continuing_child_failed_and_reminder_fired_fence_and_queue_resume() {
+        let mut r = rig().await;
+        let t1 = r.task("agent:ops").await;
+        let t2 = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t1.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .checkout(&t2.id, "s2-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t1.id,
+                "continuing:session:child-dead",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t2.id,
+                "continuing:session:child-slow reminder:r9",
+                "agent:ops",
+                Some("s2-ops"),
+            )
+            .await
+            .unwrap();
+        for w in r.ledger.wakes().await.unwrap() {
+            r.ledger.finish_wake(&w).await.unwrap();
+        }
+
+        let fenced1 = r
+            .ledger
+            .continuing_child_failed("child-dead", Some("error"))
+            .await
+            .unwrap();
+        assert_eq!(fenced1, vec![t1.id.clone()]);
+        assert!(
+            r.ledger
+                .load(&t1.id)
+                .await
+                .unwrap()
+                .checkout
+                .unwrap()
+                .orphaned
+        );
+        assert!(
+            !r.ledger
+                .load(&t2.id)
+                .await
+                .unwrap()
+                .checkout
+                .unwrap()
+                .orphaned
+        );
+
+        let fenced2 = r
+            .ledger
+            .continuing_reminder_fired("s2-ops", "r9")
+            .await
+            .unwrap();
+        assert_eq!(fenced2, vec![t2.id.clone()]);
+        assert!(
+            r.ledger
+                .load(&t2.id)
+                .await
+                .unwrap()
+                .checkout
+                .unwrap()
+                .orphaned
+        );
+
+        let wakes = r.ledger.wakes().await.unwrap();
+        for tid in [&t1.id, &t2.id] {
+            assert!(
+                wakes
+                    .iter()
+                    .any(|w| w.task.as_ref() == Some(tid) && w.reason == WakeReason::Resume),
+                "Resume wake expected for {tid}: {wakes:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sweep_respects_live_continuing_child_session() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-active",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.tick(1_000_000);
+        let now = r.clock.load(Ordering::Relaxed);
+        r.probe.0.lock().await.insert(
+            "child-active".into(),
+            Liveness {
+                active_now: true,
+                last_active_ms: Some(now),
+            },
+        );
+        assert!(
+            r.ledger.sweep(None).await.unwrap().is_empty(),
+            "sweep must not orphan task while continuing:session child is active"
+        );
+        assert!(
+            !r.ledger
+                .load(&t.id)
+                .await
+                .unwrap()
+                .checkout
+                .unwrap()
+                .orphaned
+        );
+    }
+
+    #[tokio::test]
+    async fn no_continuation_skips_doing_task_with_live_continuing_child() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-live",
+                "agent:ops",
+                Some("d-ops"),
+            )
+            .await
+            .unwrap();
+        let live: HashSet<String> = ["child-live".to_owned()].into_iter().collect();
+
+        let kept = r
+            .ledger
+            .no_continuation_by_id_with_live(
+                &t.id,
+                "ops",
+                "nudged once and still doing",
+                Some(&live),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            kept.state,
+            TaskState::Doing,
+            "live continuing child must prevent no_continuation from blocking"
+        );
+        assert!(kept.blockers.is_empty(), "no blockers: {:?}", kept.blockers);
+        let co = kept.checkout.expect("checkout preserved");
+        assert_eq!(co.session, "d-ops");
+        assert_eq!(co.epoch, 1);
+        assert!(!co.orphaned);
+
+        // Negative case: once the continuing child is no longer alive, no_continuation blocks.
+        let dead = HashSet::new();
+        let blocked = r
+            .ledger
+            .no_continuation_by_id_with_live(
+                &t.id,
+                "ops",
+                "nudged once and still doing",
+                Some(&dead),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blocked.state, TaskState::Blocked);
+        assert!(blocked.blockers.iter().any(|b| b == NO_CONTINUATION));
+        assert!(blocked.checkout.is_none());
+
+        // N5 stale since-checkout case: a continuing disposition from an earlier
+        // checkout episode must not exempt a new checkout from no_continuation.
+        let t_stale = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t_stale.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t_stale.id,
+                "continuing:session:child-live",
+                "agent:ops",
+                Some("d-ops"),
+            )
+            .await
+            .unwrap();
+        // Fence the old checkout so d-ops2 opens a new checkout episode.
+        r.ledger
+            .release_stream_with_live("d-ops", Some(&HashSet::new()))
+            .await
+            .unwrap();
+        r.ledger
+            .checkout(&t_stale.id, "d-ops2", "agent:ops")
+            .await
+            .unwrap();
+        let stale_blocked = r
+            .ledger
+            .no_continuation_by_id_with_live(
+                &t_stale.id,
+                "ops",
+                "nudged once on new checkout",
+                Some(&live),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            stale_blocked.state,
+            TaskState::Blocked,
+            "stale continuing from earlier checkout must not exempt new checkout"
+        );
+        assert!(stale_blocked.blockers.iter().any(|b| b == NO_CONTINUATION));
+    }
+
+    /// B1: reminder ids are session-local (`r{n}`). A row whose disposition was
+    /// set by session A naming reminder `r9` (qualified or legacy bare form) is
+    /// left unfenced when session B fires `r9`, and fenced when session A fires `r9`.
+    #[tokio::test]
+    async fn continuing_reminder_ignores_other_session_and_fences_recording_session() {
+        let mut r = rig().await;
+        let t_bare = r.task("agent:ops").await;
+        let t_qual = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t_bare.id, "sess-A", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .checkout(&t_qual.id, "sess-A", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t_bare.id,
+                "continuing:session:child-a reminder:r9",
+                "agent:ops",
+                Some("sess-A"),
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t_qual.id,
+                "continuing:session:child-b reminder:sess-A/r9",
+                "agent:ops",
+                Some("sess-A"),
+            )
+            .await
+            .unwrap();
+        for w in r.ledger.wakes().await.unwrap() {
+            r.ledger.finish_wake(&w).await.unwrap();
+        }
+
+        // Session B firing r9 must NOT fence either of session A's rows.
+        let wrong = r
+            .ledger
+            .continuing_reminder_fired("sess-B", "r9")
+            .await
+            .unwrap();
+        assert!(
+            wrong.is_empty(),
+            "r9 fired by session B must leave session A's rows unfenced: {wrong:?}"
+        );
+        for tid in [&t_bare.id, &t_qual.id] {
+            let co = r.ledger.load(tid).await.unwrap().checkout.unwrap();
+            assert!(!co.orphaned, "{tid} must stay unfenced after sess-B r9");
+            assert_eq!(co.epoch, 1);
+        }
+        assert!(
+            r.ledger.wakes().await.unwrap().is_empty(),
+            "no Resume wake after cross-session reminder"
+        );
+
+        // Session A firing r9 MUST fence both rows.
+        let right = r
+            .ledger
+            .continuing_reminder_fired("sess-A", "r9")
+            .await
+            .unwrap();
+        assert!(right.contains(&t_bare.id), "bare form fenced: {right:?}");
+        assert!(
+            right.contains(&t_qual.id),
+            "qualified form fenced: {right:?}"
+        );
+        for tid in [&t_bare.id, &t_qual.id] {
+            let co = r.ledger.load(tid).await.unwrap().checkout.unwrap();
+            assert!(co.orphaned, "{tid} must be fenced after sess-A r9");
+            assert_eq!(co.epoch, 2);
+        }
+        let wakes = r.ledger.wakes().await.unwrap();
+        for tid in [&t_bare.id, &t_qual.id] {
+            assert!(
+                wakes
+                    .iter()
+                    .any(|w| w.task.as_ref() == Some(tid) && w.reason == WakeReason::Resume),
+                "Resume wake expected for {tid}: {wakes:?}"
+            );
+        }
+    }
+
+    /// B3: after a final report while the holder is alive, the continuing
+    /// disposition is retired (`continuing:reported:<child>`): a later backstop
+    /// reminder or failure must NOT fence or queue Resume (epoch unchanged),
+    /// and a second child turn must NOT queue a second ChildrenCompleted wake.
+    #[tokio::test]
+    async fn continuing_child_finished_on_live_holder_retires_disposition_against_reminder_and_repeat_turns()
+     {
+        let mut r = rig().await;
+        r.router
+            .desks
+            .lock()
+            .unwrap()
+            .insert("ops".into(), "d-ops".into());
+        let t = r.task("agent:ops").await;
+        // "d-ops" is ops's live desk (`desk_for("ops") == Some("d-ops")`).
+        r.ledger
+            .checkout(&t.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-1 reminder:r9",
+                "agent:ops",
+                Some("d-ops"),
+            )
+            .await
+            .unwrap();
+        for w in r.ledger.wakes().await.unwrap() {
+            r.ledger.finish_wake(&w).await.unwrap();
+        }
+
+        // 1. Final report while holder `d-ops` is alive: wakes once, stays unfenced at epoch 1.
+        let woken1 = r
+            .ledger
+            .continuing_child_finished("child-1", Some("final report"))
+            .await
+            .unwrap();
+        assert_eq!(woken1, vec![t.id.clone()]);
+        let co1 = r.ledger.load(&t.id).await.unwrap().checkout.unwrap();
+        assert!(!co1.orphaned, "live holder must not be fenced on report");
+        assert_eq!(co1.epoch, 1);
+        let wakes1 = r.ledger.wakes().await.unwrap();
+        assert_eq!(
+            wakes1
+                .iter()
+                .filter(
+                    |w| w.task.as_ref() == Some(&t.id) && w.reason == WakeReason::ChildrenCompleted
+                )
+                .count(),
+            1
+        );
+        // Live holder claims/finishes the ChildrenCompleted wake.
+        for w in wakes1 {
+            r.ledger.finish_wake(&w).await.unwrap();
+        }
+
+        // 2. Backstop reminder fires later: must NOT fence or queue Resume, epoch unchanged.
+        let rem_fenced = r
+            .ledger
+            .continuing_reminder_fired("d-ops", "r9")
+            .await
+            .unwrap();
+        assert!(
+            rem_fenced.is_empty(),
+            "retired continuing must not fence on later reminder: {rem_fenced:?}"
+        );
+        let co2 = r.ledger.load(&t.id).await.unwrap().checkout.unwrap();
+        assert!(!co2.orphaned, "checkout must stay unfenced after reminder");
+        assert_eq!(co2.epoch, 1, "epoch must remain unchanged after reminder");
+        assert!(
+            !r.ledger
+                .wakes()
+                .await
+                .unwrap()
+                .iter()
+                .any(|w| w.task.as_ref() == Some(&t.id) && w.reason == WakeReason::Resume),
+            "no Resume wake may be queued onto a live holder"
+        );
+
+        // 3. Later ContinuingChildFailed must also be ignored.
+        let fail_fenced = r
+            .ledger
+            .continuing_child_failed("child-1", Some("error"))
+            .await
+            .unwrap();
+        assert!(fail_fenced.is_empty());
+        assert_eq!(
+            r.ledger.load(&t.id).await.unwrap().checkout.unwrap().epoch,
+            1
+        );
+
+        // 4. Second child turn must NOT queue a second ChildrenCompleted wake.
+        let woken2 = r
+            .ledger
+            .continuing_child_finished("child-1", Some("extra turn"))
+            .await
+            .unwrap();
+        assert!(
+            woken2.is_empty(),
+            "second child turn must not re-match retired continuing: {woken2:?}"
+        );
+        assert!(
+            r.ledger
+                .wakes()
+                .await
+                .unwrap()
+                .iter()
+                .all(|w| w.task.as_ref() != Some(&t.id)),
+            "no second wake may be queued"
+        );
+    }
+
+    /// B4 (ledger): a `continuing:` disposition recorded by a session other than
+    /// the checkout holder does not keep the checkout alive on release,
+    /// no_continuation, or sweep, and does not match child finished/failed.
+    #[tokio::test]
+    async fn continuing_disposition_from_non_holder_session_does_not_keep_checkout() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        // A different session (not the checkout holder `s1-ops`) writes continuing.
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-live reminder:r9",
+                "agent:ops",
+                Some("s-intruder"),
+            )
+            .await
+            .unwrap();
+        for w in r.ledger.wakes().await.unwrap() {
+            r.ledger.finish_wake(&w).await.unwrap();
+        }
+        let live: HashSet<String> = ["child-live".to_owned()].into_iter().collect();
+
+        // Child finished/failed/reminder must ignore the non-holder disposition.
+        assert!(
+            r.ledger
+                .continuing_child_finished("child-live", Some("done"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            r.ledger
+                .continuing_child_failed("child-live", Some("error"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            r.ledger
+                .continuing_reminder_fired("s-intruder", "r9")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // release_stream_with_live MUST still fence `s1-ops` even though `child-live` is live.
+        let fenced = r
+            .ledger
+            .release_stream_with_live("s1-ops", Some(&live))
+            .await
+            .unwrap();
+        assert_eq!(
+            fenced,
+            vec![t.id.clone()],
+            "continuing recorded by non-holder must not keep checkout on release"
+        );
+        assert!(
+            r.ledger
+                .load(&t.id)
+                .await
+                .unwrap()
+                .checkout
+                .unwrap()
+                .orphaned
+        );
+
+        // Also check no_continuation_by_id_with_live rejects non-holder continuing.
+        let t2 = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t2.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t2.id,
+                "continuing:session:child-live",
+                "agent:ops",
+                Some("s-intruder"),
+            )
+            .await
+            .unwrap();
+        let blocked = r
+            .ledger
+            .no_continuation_by_id_with_live(&t2.id, "ops", "no cont", Some(&live))
+            .await
+            .unwrap();
+        assert_eq!(
+            blocked.state,
+            TaskState::Blocked,
+            "continuing recorded by non-holder must not exempt no_continuation"
+        );
+    }
+
+    /// N2 / N5: stale `continuing:session:` from an earlier checkout episode
+    /// does not keep a later checkout on release or sweep and does not trigger
+    /// a spurious transfer on a subsequent checkout.
+    #[tokio::test]
+    async fn stale_continuing_disposition_from_prior_checkout_does_not_carry_over() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        // Episode 1: s1 records continuing:session:child-old, then gets fenced.
+        r.ledger
+            .checkout(&t.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-old",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .continuing_child_failed("child-old", Some("error"))
+            .await
+            .unwrap();
+
+        // Episode 2: s2 takes over (transfer fires once for s1 -> s2 with child-old).
+        let (_, xfer1) = r
+            .ledger
+            .checkout_with_transfer(&t.id, "s2-ops", "agent:ops")
+            .await
+            .unwrap();
+        assert_eq!(
+            xfer1,
+            Some(CheckoutTransfer {
+                old_session: "s1-ops".into(),
+                new_session: "s2-ops".into(),
+                child: "child-old".into(),
+            })
+        );
+
+        // s2 records NO continuing disposition. Even if child-old is live,
+        // sweep and release_stream_with_live must NOT carry over s1's disposition.
+        let live: HashSet<String> = ["child-old".to_owned()].into_iter().collect();
+        let fenced = r
+            .ledger
+            .release_stream_with_live("s2-ops", Some(&live))
+            .await
+            .unwrap();
+        assert_eq!(
+            fenced,
+            vec![t.id.clone()],
+            "stale continuing from s1 must not keep s2's checkout"
+        );
+
+        // Episode 3: s3 takes over from fenced s2 -> NO transfer of child-old.
+        let (_, xfer2) = r
+            .ledger
+            .checkout_with_transfer(&t.id, "s3-ops", "agent:ops")
+            .await
+            .unwrap();
+        assert_eq!(
+            xfer2, None,
+            "stale continuing from s1 must not trigger transfer on s2 -> s3"
+        );
     }
 
     #[tokio::test]

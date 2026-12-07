@@ -117,6 +117,116 @@ async fn session_project(cx: &ToolCx) -> Option<String> {
         .and_then(|s| s.project)
 }
 
+/// True when `candidate` is a strict descendant of `ancestor` in `Agents`'
+/// durable session store (runs off the `Tasks` mailbox).
+async fn is_descendant_session(
+    ancestor: runtime::SessionId,
+    candidate: runtime::SessionId,
+) -> Result<bool, String> {
+    if candidate == ancestor {
+        return Ok(false);
+    }
+    let agents = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+        .ok()
+        .flatten()
+        .ok_or_else(|| {
+            "agents service is not running; cannot verify continuing session".to_owned()
+        })?;
+    let store = agents
+        .ask(agent::DurableStore)
+        .await
+        .map_err(|e| format!("cannot query session lineage: {e}"))?;
+    let mut cur = candidate;
+    let mut visited = std::collections::HashSet::new();
+    for _ in 0..32 {
+        if !visited.insert(cur) {
+            return Ok(false);
+        }
+        let Some(row) = store
+            .session(cur)
+            .await
+            .map_err(|e| format!("cannot read session {cur}: {e}"))?
+        else {
+            return Ok(false);
+        };
+        let Some(parent) = row.parent else {
+            return Ok(false);
+        };
+        if parent == ancestor {
+            return Ok(true);
+        }
+        cur = parent;
+    }
+    Ok(false)
+}
+
+/// Validate `Disposition::Continuing { by }` and qualify bare `reminder:<rid>`
+/// tokens with the caller session (`reminder:<session>/<rid>`).
+/// - Any `session:<id>` token requires the caller to hold an active (unfenced
+///   `Doing`) checkout on `current` and `<id>` to be a strict descendant of
+///   `caller_session`.
+/// - Bare `reminder:<rid>` tokens are rewritten to `reminder:<session>/<rid>`;
+///   a qualified `reminder:<other>/<rid>` for another session is refused.
+async fn validate_and_normalize_continuing(
+    current: &Task,
+    caller_session: runtime::SessionId,
+    by: &str,
+) -> Result<String, String> {
+    let caller_str = caller_session.to_string();
+    let tokens: Vec<&str> = by.split_whitespace().collect();
+    if tokens.is_empty() {
+        return Ok(by.to_owned());
+    }
+    let mut out = Vec::with_capacity(tokens.len());
+    for tok in tokens {
+        if let Some(rest) = tok.strip_prefix("session:") {
+            let raw = rest.trim_end_matches([',', ';', ')', ']']);
+            if raw.is_empty() {
+                return Err("continuing `session:` requires a session id".to_owned());
+            }
+            let holds_checkout = current.state == TaskState::Doing
+                && current
+                    .checkout
+                    .as_ref()
+                    .is_some_and(|c| !c.orphaned && c.session == caller_str);
+            if !holds_checkout {
+                return Err(format!(
+                    "continuing with session:{raw} requires this session to hold an active checkout on {}",
+                    current.id
+                ));
+            }
+            let target_sid = raw
+                .parse::<runtime::SessionId>()
+                .map_err(|_| format!("continuing session:{raw} is not a valid session id"))?;
+            if !is_descendant_session(caller_session, target_sid).await? {
+                return Err(format!(
+                    "continuing session:{raw} is not a descendant of this session"
+                ));
+            }
+            out.push(tok.to_owned());
+        } else if let Some(rest) = tok.strip_prefix("reminder:") {
+            let trimmed = rest.trim_end_matches([',', ';', ')', ']']);
+            let suffix = &rest[trimmed.len()..];
+            if trimmed.is_empty() {
+                return Err("continuing `reminder:` requires a reminder id".to_owned());
+            }
+            if let Some((sess, rid)) = trimmed.split_once('/') {
+                if sess != caller_str || rid.is_empty() {
+                    return Err(format!(
+                        "continuing reminder:{trimmed} must belong to this session ({caller_str})"
+                    ));
+                }
+                out.push(tok.to_owned());
+            } else {
+                out.push(format!("reminder:{caller_str}/{trimmed}{suffix}"));
+            }
+        } else {
+            out.push(tok.to_owned());
+        }
+    }
+    Ok(out.join(" "))
+}
+
 fn out<T: Serialize>(r: Result<T, String>) -> anyhow::Result<ToolOutput> {
     Ok(match r {
         Ok(v) => ToolOutput::ok(serde_json::to_string_pretty(&v)?),
@@ -1094,7 +1204,7 @@ impl Tool for TaskCheckoutTool {
 pub struct TaskUpdateArgs {
     /// Task id.
     pub id: TaskId,
-    /// How you leave a task you worked on: `done` (reviewers only), `review {reviewer}`, `blocked {on}`, `delegated {to}` (a child task exists; the task waits on it), `continuing {by}` (a schedule, reminder or live child will wake it). State changes other than `cancelled` and send-back go through this.
+    /// How you leave a task you worked on: `done` (reviewers only), `review {reviewer}`, `blocked {on}`, `delegated {to}` (a child task exists; the task waits on it), `continuing {by}` (a schedule, reminder or live descendant `session:<id>` will wake it; when naming `session:<id>`, you must hold the task's checkout and `<id>` must be a descendant of your session — the child's next yielded turn ending with a non-empty reply is treated as its final report). State changes other than `cancelled` and send-back go through this.
     #[serde(default)]
     pub disposition: Option<Disposition>,
     /// `cancelled`, or `doing` to send a reviewed task back to its owner. Other states: use `disposition`.
@@ -1192,7 +1302,9 @@ impl Tool for TaskUpdateTool {
         "Update a task's fields or dispose of it. Dispositions: `review` when you finished (the reviewer \
          is woken; without a `done_when` on the task the reviewer is your manager, never yourself), \
          `blocked` naming what you wait on, `delegated` naming the child task that now carries \
-         the work, `continuing` naming what will wake the task again, `done` (reviewers only, with \
+         the work, `continuing` naming what will wake the task again (for `session:<id>`, you must hold the \
+         checkout and `<id>` must be a descendant of your session; that child's next yielded turn ending with \
+         a non-empty reply is treated as its final report and wakes you), `done` (reviewers only, with \
          `done_because`; a desk that is its own reviewer marks done only against an explicit `done_when` and \
          only as `criteria_met`). When you hand over or finish, retitle the task (`title`) to state the outcome \
          — the inbox row leads with it — and open the `summary` with the same sentence. A hand-over to review \
@@ -1265,7 +1377,10 @@ impl Tool for TaskUpdateTool {
                 Ok(t) => t,
                 Err(e) => return Ok(ToolOutput::err(e)),
             };
-            let mut blockers = patch.blockers.take().unwrap_or(current.blockers);
+            let mut blockers = patch
+                .blockers
+                .take()
+                .unwrap_or_else(|| current.blockers.clone());
             match d {
                 Disposition::Done => patch.state = Some(TaskState::Done),
                 Disposition::Review { reviewer } => {
@@ -1306,7 +1421,14 @@ impl Tool for TaskUpdateTool {
                     }
                     note = Some(format!("delegated:{to}"));
                 }
-                Disposition::Continuing { by } => note = Some(format!("continuing:{by}")),
+                Disposition::Continuing { by } => {
+                    let normalized =
+                        match validate_and_normalize_continuing(&current, cx.session, &by).await {
+                            Ok(s) => s,
+                            Err(e) => return Ok(ToolOutput::err(e)),
+                        };
+                    note = Some(format!("continuing:{normalized}"));
+                }
             }
             patch.blockers = Some(blockers);
         }
@@ -3819,6 +3941,128 @@ mod task_list_events_tests {
             !ev_mgr.is_error,
             "eng_mgr must read transitive report bob's task events: {}",
             ev_mgr.content
+        );
+
+        tasks_actor.kill();
+        reg.kill();
+    }
+
+    /// B1 + B4 (tools.rs): `task_update` qualifies bare `reminder:<rid>` as
+    /// `reminder:<session>/<rid>`, rejects a foreign-session `reminder:<other>/<rid>`,
+    /// and refuses `continuing:session:<id>` when the caller does not hold an
+    /// active checkout on the task.
+    #[tokio::test]
+    async fn continuing_tool_qualifies_reminder_and_requires_checkout_for_session() {
+        let _lock = crate::tests::GLOBAL_ACTOR_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = figment::Figment::new()
+            .merge(("tools.approvals", false))
+            .merge(("tools.login_path", false));
+        let rt = runtime::Runtime::new(cfg, dir.path().to_path_buf());
+        let sess_bob = runtime::SessionId::new();
+        let mut r = rig().await;
+        let mut router = MemRouter::default();
+        router.sessions.insert(sess_bob.to_string(), "bob".into());
+        r.ledger.router = Some(Arc::new(router));
+        let store = r.ledger.store.clone();
+        let t = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "continuing validation".into(),
+                    brief: "b".into(),
+                    owner: Owner::Agent("bob".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: None,
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+
+        let _guard = UnregisterGuard;
+        let tasks_actor = Tasks::spawn(Tasks {
+            ledger: r.ledger,
+            escalations: Default::default(),
+        });
+        tasks_actor.register(crate::TASKS_ACTOR).unwrap();
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        crate::tools::register(&reg).await;
+
+        // 1. Bare reminder:r9 is qualified as reminder:<sess_bob>/r9.
+        let ok = invoke(
+            &reg,
+            "c_rem",
+            "task_update",
+            serde_json::json!({
+                "id": t.id,
+                "disposition": { "type": "continuing", "by": "reminder:r9" }
+            }),
+            sess_bob,
+        )
+        .await;
+        assert!(!ok.is_error, "bare reminder should succeed: {}", ok.content);
+        let events = store.events(&t.id).await.unwrap();
+        let last_disp = events
+            .iter()
+            .rev()
+            .find(|e| e.field == "disposition")
+            .and_then(|e| e.after.as_deref());
+        assert_eq!(
+            last_disp,
+            Some(format!("continuing:reminder:{sess_bob}/r9").as_str()),
+            "bare reminder token must be qualified with caller session"
+        );
+
+        // 2. Foreign-session qualified reminder is refused.
+        let other = runtime::SessionId::new();
+        let bad_rem = invoke(
+            &reg,
+            "c_bad_rem",
+            "task_update",
+            serde_json::json!({
+                "id": t.id,
+                "disposition": { "type": "continuing", "by": format!("reminder:{other}/r9") }
+            }),
+            sess_bob,
+        )
+        .await;
+        assert!(
+            bad_rem.is_error,
+            "foreign-session reminder must be refused: {}",
+            bad_rem.content
+        );
+
+        // 3. Naming session:<id> without holding checkout is refused.
+        let target = runtime::SessionId::new();
+        let no_co = invoke(
+            &reg,
+            "c_no_co",
+            "task_update",
+            serde_json::json!({
+                "id": t.id,
+                "disposition": { "type": "continuing", "by": format!("session:{target}") }
+            }),
+            sess_bob,
+        )
+        .await;
+        assert!(
+            no_co.is_error,
+            "continuing with session:<id> without checkout must be refused: {}",
+            no_co.content
         );
 
         tasks_actor.kill();

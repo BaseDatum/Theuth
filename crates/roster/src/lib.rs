@@ -1195,12 +1195,192 @@ impl Roster {
                 archived: true,
             })
             .await;
-        match tasks::actor() {
-            Some(t) => {
-                let _ = t.tell(tasks::ReleaseStream(sid.to_string())).await;
+        self.release_stream_in_tasks(sid, &HashSet::new()).await;
+    }
+
+    /// Collect currently live session ids from `Agents` (for `ReleaseStreamLive`)
+    /// so `Tasks` never calls back into `Agents` on its own mailbox.
+    async fn collect_live_sessions(
+        &self,
+        extra_children: &HashSet<runtime::SessionId>,
+    ) -> Option<HashSet<String>> {
+        let agents = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+            .ok()
+            .flatten()?;
+        let rows = agents.ask(agent::ListActivity).await.ok()?;
+        let parent_of: HashMap<runtime::SessionId, runtime::SessionId> = rows
+            .iter()
+            .filter(|info| info.depth > 0)
+            .map(|info| (info.id, info.parent))
+            .collect();
+        let mut live = HashSet::new();
+        for info in &rows {
+            let active = info.activity.turn_started_at.is_some()
+                || matches!(
+                    info.state,
+                    agent::AgentState::Running
+                        | agent::AgentState::Awaiting { .. }
+                        | agent::AgentState::Approval { .. }
+                )
+                || info.activity.jobs + info.activity.ptys > 0
+                || ((info.depth > 0 || extra_children.contains(&info.id))
+                    && info.finished_at.is_none()
+                    && info.activity.live);
+            if active {
+                live.insert(info.id.to_string());
+                // If a descendant of `X` is active, `X` itself is still continuing.
+                let mut cur = info.id;
+                let mut hops = 0;
+                while let Some(&p) = parent_of.get(&cur)
+                    && p != cur
+                    && hops < 16
+                {
+                    live.insert(p.to_string());
+                    cur = p;
+                    hops += 1;
+                }
             }
-            None => self.unreleased_streams.push(sid),
         }
+        Some(live)
+    }
+
+    /// Whether `child` is currently alive, reusing the same liveness seam as
+    /// `release_stream_in_tasks` (`Agents::ListActivity` via `collect_live_sessions`,
+    /// falling back to `self.probe.liveness` when `Agents` is absent).
+    async fn is_continuing_session_alive(
+        &self,
+        child: &str,
+        extra_children: &HashSet<runtime::SessionId>,
+    ) -> (bool, Option<HashSet<String>>) {
+        match self.collect_live_sessions(extra_children).await {
+            Some(live) => {
+                let alive = live.contains(child);
+                (alive, Some(live))
+            }
+            None => (
+                self.probe
+                    .liveness(child)
+                    .await
+                    .is_some_and(|l| l.active_now),
+                None,
+            ),
+        }
+    }
+
+    /// Apply the ledger's `no_continuation` rule using the same live-session
+    /// seam as `release_stream_in_tasks`.
+    async fn apply_no_continuation(
+        &self,
+        tasks: &ActorRef<tasks::Tasks>,
+        id: tasks::TaskId,
+        agent: String,
+        why: String,
+        cached_live: Option<HashSet<String>>,
+        extra_children: &HashSet<runtime::SessionId>,
+    ) -> Result<tasks::Task, String> {
+        let live = match cached_live {
+            Some(set) => Some(set),
+            None => self.collect_live_sessions(extra_children).await,
+        };
+        match live {
+            Some(live_sessions) => tasks
+                .ask(tasks::NoContinuationLive {
+                    id,
+                    agent,
+                    why,
+                    live_sessions,
+                })
+                .await
+                .map_err(|e| e.to_string()),
+            None => tasks
+                .ask(tasks::NoContinuation { id, agent, why })
+                .await
+                .map_err(|e| e.to_string()),
+        }
+    }
+
+    /// Notify `Tasks` that a parallel stream closed/deleted, passing live session
+    /// ids so checkouts held by a live `continuing:session:<X>` child are kept.
+    async fn release_stream_in_tasks(
+        &mut self,
+        session: runtime::SessionId,
+        extra_children: &HashSet<runtime::SessionId>,
+    ) {
+        let Some(t) = tasks::actor() else {
+            self.unreleased_streams.push(session);
+            return;
+        };
+        match self.collect_live_sessions(extra_children).await {
+            Some(live_sessions) => {
+                let _ = t
+                    .tell(tasks::ReleaseStreamLive {
+                        session: session.to_string(),
+                        live_sessions,
+                    })
+                    .await;
+            }
+            None => {
+                let _ = t.tell(tasks::ReleaseStream(session.to_string())).await;
+            }
+        }
+    }
+
+    /// Notify `Tasks` when a non-desk/non-stream child session ends a turn:
+    /// a yielded turn with a report wakes the checkout holder (`ChildrenCompleted`);
+    /// a failed/cancelled/timed-out or empty-report end runs the deferred fence.
+    /// Runs only for sessions that have a parent (never parentless root chats).
+    async fn continuing_child_turn_finished(&self, session: runtime::SessionId, stop_reason: &str) {
+        let Some(t) = tasks::actor() else {
+            return;
+        };
+        let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
+            return;
+        };
+        let Ok(store) = agents.ask(agent::DurableStore).await else {
+            return;
+        };
+        let Ok(Some(row)) = store.session(session).await else {
+            return;
+        };
+        if row.parent.is_none() {
+            return;
+        }
+        if !desk::nudges::yielded(stop_reason) {
+            let _ = t
+                .tell(tasks::ContinuingChildFailed {
+                    child: session.to_string(),
+                    reason: Some(format!("stop_reason={stop_reason}")),
+                })
+                .await;
+            return;
+        }
+        let mut summary: Option<String> = None;
+        if let Ok((req, reply)) = store.last_exchange(session).await {
+            if req.is_some() && reply.trim().is_empty() {
+                let _ = t
+                    .tell(tasks::ContinuingChildFailed {
+                        child: session.to_string(),
+                        reason: Some("ended without final report".into()),
+                    })
+                    .await;
+                return;
+            }
+            let first = reply
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("");
+            if !first.is_empty() {
+                let clipped: String = first.chars().take(200).collect();
+                summary = Some(clipped);
+            }
+        }
+        let _ = t
+            .tell(tasks::ContinuingChildFinished {
+                child: session.to_string(),
+                summary,
+            })
+            .await;
     }
 
     /// One pinned session titled `<name> · desk`, marked as the agent's desk on
@@ -2471,6 +2651,7 @@ impl Roster {
         // What a yield on a task wake is judged against; a release needs nothing.
         let mut judged = None;
         let mut kids = Vec::new();
+        let mut continuing_child = None;
         if desk::nudges::yielded(stop_reason)
             && let Some(id) = s.wake.task.clone()
             && desk::nudges::for_reason(s.wake.reason).is_some()
@@ -2482,6 +2663,12 @@ impl Roster {
             ) else {
                 return;
             };
+            continuing_child = desk::nudges::continuing_session_since_checkout(
+                &s,
+                &task,
+                &session.to_string(),
+                &events,
+            );
             let me = format!("agent:{name}");
             let mine: Vec<tasks::TaskEvent> = events
                 .into_iter()
@@ -2500,12 +2687,17 @@ impl Roster {
             self.clear_serving(name).await;
             return;
         }
+        let (live_continuing, cached_live) = match continuing_child.as_deref() {
+            Some(child) => self.is_continuing_session_alive(child, &s.children).await,
+            None => (false, None),
+        };
         let live_child = desk::nudges::live_child(&s, &kids);
-        let verdict = desk::nudges::verdict(
+        let verdict = desk::nudges::verdict_with_continuing(
             stop_reason,
             &s,
             judged.as_ref().map(|(t, m)| (t, m.as_slice())),
             live_child,
+            live_continuing,
         );
         match verdict {
             Verdict::Release { min_backoff_ms } => {
@@ -2599,12 +2791,15 @@ impl Roster {
                     task.state.as_str(),
                     s.wake.reason.as_str()
                 );
-                if let Err(e) = tasks
-                    .ask(tasks::NoContinuation {
-                        id: task.id.clone(),
-                        agent: name.to_owned(),
+                if let Err(e) = self
+                    .apply_no_continuation(
+                        &tasks,
+                        task.id.clone(),
+                        name.to_owned(),
                         why,
-                    })
+                        cached_live,
+                        &s.children,
+                    )
                     .await
                 {
                     tracing::warn!(agent = %name, task = %task.id, "no-continuation not applied: {e}");
@@ -2726,6 +2921,7 @@ impl Roster {
         };
         let mut judged = None;
         let mut kids = Vec::new();
+        let mut continuing_child = None;
         if desk::nudges::yielded(stop_reason)
             && let Some(id) = s.wake.task.clone()
             && desk::nudges::for_reason(s.wake.reason).is_some()
@@ -2735,6 +2931,12 @@ impl Roster {
                     tasks.ask(tasks::GetTask(id.clone())).await,
                     tasks.ask(tasks::TaskEvents(id)).await,
                 ) {
+                    continuing_child = desk::nudges::continuing_session_since_checkout(
+                        &s,
+                        &task,
+                        &session.to_string(),
+                        &events,
+                    );
                     let me = format!("agent:{name}");
                     let mine: Vec<tasks::TaskEvent> = events
                         .into_iter()
@@ -2763,12 +2965,17 @@ impl Roster {
             self.close_stream(name, session, &summary).await;
             return;
         }
+        let (live_continuing, cached_live) = match continuing_child.as_deref() {
+            Some(child) => self.is_continuing_session_alive(child, &s.children).await,
+            None => (false, None),
+        };
         let live_child = desk::nudges::live_child(&s, &kids);
-        let verdict = desk::nudges::verdict(
+        let verdict = desk::nudges::verdict_with_continuing(
             stop_reason,
             &s,
             judged.as_ref().map(|(t, m)| (t, m.as_slice())),
             live_child,
+            live_continuing,
         );
         match verdict {
             Verdict::Defer => {
@@ -2872,12 +3079,15 @@ impl Roster {
                             task.state.as_str(),
                             s.wake.reason.as_str()
                         );
-                        if let Err(e) = tasks
-                            .ask(tasks::NoContinuation {
-                                id: task.id.clone(),
-                                agent: name.to_owned(),
+                        if let Err(e) = self
+                            .apply_no_continuation(
+                                &tasks,
+                                task.id.clone(),
+                                name.to_owned(),
                                 why,
-                            })
+                                cached_live,
+                                &s.children,
+                            )
                             .await
                         {
                             tracing::warn!(agent = %name, task = %task.id, "238: no-continuation not applied: {e}");
@@ -3081,13 +3291,10 @@ impl Roster {
         // Keep `self.shared.associate(session, name)` so cost and reads remain attributed.
         self.shared.unregister_stream(session);
         // 238: ensure no closed/archived stream ever leaves a wake claimed or a
-        // `Doing` task stuck holding its checkout (no-op when task already moved out of Doing).
-        match tasks::actor() {
-            Some(t) => {
-                let _ = t.tell(tasks::ReleaseStream(session.to_string())).await;
-            }
-            None => self.unreleased_streams.push(session),
-        }
+        // `Doing` task stuck holding its checkout (unless a `continuing:session:<X>`
+        // child is still alive).
+        self.release_stream_in_tasks(session, &stream.serving.children)
+            .await;
         let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
             return;
         };
@@ -3938,6 +4145,7 @@ impl Message<DeliverWake> for Roster {
                 .as_ref()
                 .filter(|t| t.state == tasks::TaskState::Doing)
                 .and_then(|t| t.checkout.as_ref())
+                .filter(|c| !c.orphaned)
                 .and_then(|c| c.session.parse::<runtime::SessionId>().ok());
             let holder = checkout_session.and_then(|s| {
                 if d.streams.contains_key(&s) {
@@ -4282,6 +4490,8 @@ impl Message<agent::AgentEvent> for Roster {
                         return;
                     }
                     self.child_turn_event(session).await;
+                    self.continuing_child_turn_finished(session, &stop_reason)
+                        .await;
                     return;
                 };
                 let (model, endless) = {
@@ -4384,12 +4594,7 @@ impl Message<agent::AgentEvent> for Roster {
                         });
                         d.active_calls.retain(|_, (s, _, _)| *s != session);
                     }
-                    match tasks::actor() {
-                        Some(t) => {
-                            let _ = t.tell(tasks::ReleaseStream(session.to_string())).await;
-                        }
-                        None => self.unreleased_streams.push(session),
-                    }
+                    self.release_stream_in_tasks(session, &HashSet::new()).await;
                 } else if let Some(c) = self.closing.remove(&session) {
                     self.put_away(&c.agent, session, &c.episode, &c.reason, Some(&c.text))
                         .await;
@@ -4408,6 +4613,13 @@ impl Message<agent::AgentEvent> for Roster {
                     if let Some(f) = self.wanted().into_iter().find(|f| f.name.as_str() == name) {
                         self.open_desk(&f).await;
                     }
+                } else if let Some(t) = tasks::actor() {
+                    let _ = t
+                        .tell(tasks::ContinuingChildFailed {
+                            child: session.to_string(),
+                            reason: Some("session deleted".into()),
+                        })
+                        .await;
                 }
             }
             _ => {}
@@ -4435,6 +4647,25 @@ impl Message<mesh::MeshEvent> for Roster {
         if let mesh::MeshEvent::Lease(l) = ev {
             let change = self.lease.observe(&l);
             self.lease_changed(change);
+        }
+    }
+}
+
+/// Deferred fence when a backstop reminder named in a `Doing` task's
+/// `continuing:` disposition fires.
+impl Message<::tools::ReminderEvent> for Roster {
+    type Reply = ();
+
+    async fn handle(&mut self, ev: ::tools::ReminderEvent, _: &mut Context<Self, Self::Reply>) {
+        if let ::tools::ReminderEvent::Fired { session, id } = ev
+            && let Some(t) = tasks::actor()
+        {
+            let _ = t
+                .tell(tasks::ContinuingReminderFired {
+                    session: session.to_string(),
+                    reminder_id: id,
+                })
+                .await;
         }
     }
 }
@@ -4550,7 +4781,7 @@ impl Message<TasksUp> for Roster {
         }
         for session in std::mem::take(&mut self.unreleased_streams) {
             tracing::info!(%session, "238: claims/checkouts of an orphan/closed stream released on TasksUp");
-            let _ = t.tell(tasks::ReleaseStream(session.to_string())).await;
+            self.release_stream_in_tasks(session, &HashSet::new()).await;
         }
         let store = match ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
             .ok()
@@ -6001,6 +6232,7 @@ impl runtime::Plugin for RosterPlugin {
             tracing::warn!("attention inbox not started: {e:#}");
         }
         rt.subscribe::<Roster, agent::AgentEvent>(&actor).await;
+        rt.subscribe::<Roster, ::tools::ReminderEvent>(&actor).await;
         // The charter document's exports become the file's body.
         rt.subscribe::<Roster, document::Exported>(&actor).await;
         // 67 §4.4: desks and dispatch follow the lease; self id once the mesh is up.
@@ -11001,5 +11233,1457 @@ pub(crate) mod tests {
             agents.kill();
             let _ = std::fs::remove_dir_all(&data);
         });
+    }
+
+    #[test]
+    fn continuing_child_final_report_wakes_checkout_holder_for_task() {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
+            let data = tmp("continuing-child-report");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 2\n---\nOps.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let shared = r.shared.clone();
+            let roster_actor = Roster::spawn(r);
+            roster_actor.register(ROSTER_ACTOR).unwrap();
+            rt.subscribe::<Roster, agent::AgentEvent>(&roster_actor)
+                .await;
+            tasks_actor
+                .ask(tasks::RegisterDeskRouter(Arc::new(Desks(shared))))
+                .await
+                .unwrap();
+
+            let s1 = agents
+                .ask(agent::ForkStream {
+                    desk: s0,
+                    label: "s1".into(),
+                })
+                .await
+                .unwrap();
+            let child = runtime::SessionId::new();
+            let store = agents.ask(agent::DurableStore).await.unwrap();
+            store
+                .create_session(child, "test/m", Some(s1), Some("worker"), None)
+                .await
+                .unwrap();
+
+            let t = ops_task(&tasks_actor).await;
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: t.id.clone(),
+                    session: s1.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .ask(tasks::NoteDisposition {
+                    id: t.id.clone(),
+                    text: format!("continuing:session:{child}"),
+                    actor: "agent:ops".into(),
+                    session: Some(s1.to_string()),
+                })
+                .await
+                .unwrap();
+            // Clear the initial assigned wake so we observe only the wake caused by child's final report.
+            let tstore = tasks::store::Store::open(&data.join(tasks::DB))
+                .await
+                .unwrap();
+            for w in tstore.wakes().await.unwrap() {
+                let _ = tasks_actor.tell(tasks::FinishWake(w)).await;
+            }
+            // Subscribe to AgentEvent to observe the wake delivered to ops desk.
+            let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+            let sink = Sink::spawn(Sink { tx });
+            rt.subscribe::<Sink, agent::AgentEvent>(&sink).await;
+
+            // Child finishes with a final report (`end_turn`).
+            roster_actor
+                .tell(agent::AgentEvent::TurnFinished {
+                    session: child,
+                    turn: runtime::TurnId::new(),
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+
+            let woke_text = tokio::time::timeout(Duration::from_secs(3), async {
+                while let Some(ev) = events.recv().await {
+                    if let agent::AgentEvent::TurnStarted { session, text, .. } = ev
+                        && session == s0
+                        && text.starts_with("Wake:")
+                        && text.contains(&t.id.0)
+                    {
+                        return text;
+                    }
+                }
+                panic!("event channel closed before wake arrived");
+            })
+            .await
+            .expect("owner desk must be woken for the task when continuing child finishes");
+
+            assert!(
+                woke_text.contains("children_completed") || woke_text.contains("resumed"),
+                "wake should carry completion reason for task: {woke_text}"
+            );
+            let streams_count = roster_actor
+                .ask(Peek(|r: &mut Roster| r.desks["ops"].streams.len()))
+                .await
+                .unwrap();
+            assert_eq!(
+                streams_count, 0,
+                "no second stream should already be running on the task"
+            );
+
+            roster_actor.kill();
+            tasks_actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    #[test]
+    fn continuing_child_dying_fences_checkout_and_queues_resume() {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
+            let data = tmp("continuing-child-died");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 2\n---\nOps.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let roster_actor = Roster::spawn(r);
+            roster_actor.register(ROSTER_ACTOR).unwrap();
+            rt.subscribe::<Roster, ::tools::ReminderEvent>(&roster_actor)
+                .await;
+            rt.subscribe::<Roster, agent::AgentEvent>(&roster_actor)
+                .await;
+
+            let s1 = agents
+                .ask(agent::ForkStream {
+                    desk: s0,
+                    label: "s1".into(),
+                })
+                .await
+                .unwrap();
+            let child = runtime::SessionId::new();
+            let store = agents.ask(agent::DurableStore).await.unwrap();
+            store
+                .create_session(child, "test/m", Some(s1), Some("worker"), None)
+                .await
+                .unwrap();
+            let t = ops_task(&tasks_actor).await;
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: t.id.clone(),
+                    session: s1.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .ask(tasks::NoteDisposition {
+                    id: t.id.clone(),
+                    text: format!("continuing:session:{child}"),
+                    actor: "agent:ops".into(),
+                    session: Some(s1.to_string()),
+                })
+                .await
+                .unwrap();
+            let tstore = tasks::store::Store::open(&data.join(tasks::DB))
+                .await
+                .unwrap();
+            for w in tstore.wakes().await.unwrap() {
+                let _ = tasks_actor.tell(tasks::FinishWake(w)).await;
+            }
+
+            // Child dies (ends with stop_reason="error", no final report).
+            roster_actor
+                .tell(agent::AgentEvent::TurnFinished {
+                    session: child,
+                    turn: runtime::TurnId::new(),
+                    stop_reason: "error".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+
+            let mut fenced = false;
+            for _ in 0..40 {
+                let now = tasks_actor.ask(tasks::GetTask(t.id.clone())).await.unwrap();
+                if now
+                    .checkout
+                    .as_ref()
+                    .is_some_and(|c| c.orphaned && c.epoch == 2)
+                {
+                    fenced = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(fenced, "dying continuing child must fence the checkout");
+
+            let wakes = tstore.wakes().await.unwrap();
+            assert!(
+                wakes.iter().any(|w| {
+                    w.task.as_ref() == Some(&t.id) && w.reason == tasks::WakeReason::Resume
+                }),
+                "dying continuing child must queue a Resume wake: {wakes:?}"
+            );
+
+            roster_actor.kill();
+            tasks_actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    #[test]
+    fn continuing_backstop_reminder_firing_fences_checkout_and_queues_resume() {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
+            let data = tmp("continuing-reminder-fired");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 2\n---\nOps.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let roster_actor = Roster::spawn(r);
+            roster_actor.register(ROSTER_ACTOR).unwrap();
+            rt.subscribe::<Roster, ::tools::ReminderEvent>(&roster_actor)
+                .await;
+
+            let s1 = agents
+                .ask(agent::ForkStream {
+                    desk: s0,
+                    label: "s1".into(),
+                })
+                .await
+                .unwrap();
+            let child = runtime::SessionId::new();
+            let store = agents.ask(agent::DurableStore).await.unwrap();
+            store
+                .create_session(child, "test/m", Some(s1), Some("worker"), None)
+                .await
+                .unwrap();
+            let t = ops_task(&tasks_actor).await;
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: t.id.clone(),
+                    session: s1.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .ask(tasks::NoteDisposition {
+                    id: t.id.clone(),
+                    text: format!("continuing:session:{child} reminder:r-backstop"),
+                    actor: "agent:ops".into(),
+                    session: Some(s1.to_string()),
+                })
+                .await
+                .unwrap();
+            let tstore = tasks::store::Store::open(&data.join(tasks::DB))
+                .await
+                .unwrap();
+            for w in tstore.wakes().await.unwrap() {
+                let _ = tasks_actor.tell(tasks::FinishWake(w)).await;
+            }
+
+            // Fire the backstop reminder event on the runtime bus.
+            rt.publish(::tools::ReminderEvent::Fired {
+                session: s1,
+                id: "r-backstop".into(),
+            })
+            .await;
+
+            let mut fenced = false;
+            for _ in 0..40 {
+                let now = tasks_actor.ask(tasks::GetTask(t.id.clone())).await.unwrap();
+                if now
+                    .checkout
+                    .as_ref()
+                    .is_some_and(|c| c.orphaned && c.epoch == 2)
+                {
+                    fenced = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(
+                fenced,
+                "firing backstop reminder named in continuing disposition must fence checkout"
+            );
+
+            let wakes = tstore.wakes().await.unwrap();
+            assert!(
+                wakes.iter().any(|w| {
+                    w.task.as_ref() == Some(&t.id) && w.reason == tasks::WakeReason::Resume
+                }),
+                "firing backstop reminder must queue a Resume wake: {wakes:?}"
+            );
+
+            roster_actor.kill();
+            tasks_actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    #[test]
+    fn after_resume_checkout_child_reply_reaches_new_session() {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
+            let data = tmp("resume-reparent-child");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 3\n---\nOps.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            agents
+                .ask(agent::SetCommunication {
+                    session: None,
+                    enabled: true,
+                })
+                .await
+                .unwrap();
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let s1 = agents
+                .ask(agent::ForkStream {
+                    desk: s0,
+                    label: "s1".into(),
+                })
+                .await
+                .unwrap();
+            let s2 = agents
+                .ask(agent::ForkStream {
+                    desk: s0,
+                    label: "s2".into(),
+                })
+                .await
+                .unwrap();
+            // Spawn a child under s1.
+            let (_, child, _) = agents
+                .ask(agent::supervisor::SpawnChild {
+                    parent: s1,
+                    name: Some("worker".into()),
+                    task: "do work".into(),
+                    agent: None,
+                    cwd: None,
+                    model: None,
+                    effort: None,
+                    cap: None,
+                    skills: Vec::new(),
+                    call_id: String::new(),
+                })
+                .await
+                .unwrap();
+
+            let t = ops_task(&tasks_actor).await;
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: t.id.clone(),
+                    session: s1.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .ask(tasks::NoteDisposition {
+                    id: t.id.clone(),
+                    text: format!("continuing:session:{child}"),
+                    actor: "agent:ops".into(),
+                    session: Some(s1.to_string()),
+                })
+                .await
+                .unwrap();
+
+            // Fence s1 (as when the deferred fence triggers), then resume stream s2 checks out t.
+            tasks_actor
+                .tell(tasks::ContinuingChildFailed {
+                    child: child.to_string(),
+                    reason: Some("backstop fence for resume".into()),
+                })
+                .await
+                .unwrap();
+            for _ in 0..40 {
+                let cur = tasks_actor.ask(tasks::GetTask(t.id.clone())).await.unwrap();
+                if cur.checkout.as_ref().is_some_and(|c| c.orphaned) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: t.id.clone(),
+                    session: s2.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+
+            // Child resolving "parent" must resolve to s2 (the new checkout holder), not s1.
+            let resolved = agents
+                .ask(agent::supervisor::Resolve {
+                    from: child,
+                    to: vec!["parent".into()],
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                resolved,
+                vec![Ok(format!("session:{s2}"))],
+                "after resume checkout, child's parent must re-point to new session s2"
+            );
+
+            // And a message sent by child to "parent" must reach s2 (and s2 owns child in ListAgents).
+            let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+            let sink = Sink::spawn(Sink { tx });
+            rt.subscribe::<Sink, agent::AgentEvent>(&sink).await;
+
+            let delivered = agents
+                .ask(agent::supervisor::Deliver {
+                    from: child,
+                    to: "parent".into(),
+                    text: "child report for resumed parent".into(),
+                    await_reply: false,
+                    reply_to: None,
+                    request_id: None,
+                    admitted: rt.shutdown.child_token(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(delivered.receipt.to, format!("session:{s2}"));
+
+            let got_on_s2 = tokio::time::timeout(Duration::from_secs(3), async {
+                while let Some(ev) = events.recv().await {
+                    match ev {
+                        agent::AgentEvent::TurnStarted { session, text, .. }
+                        | agent::AgentEvent::MessageDelivered { session, text, .. }
+                            if session == s2
+                                && text.contains("child report for resumed parent") =>
+                        {
+                            return true;
+                        }
+                        _ => {}
+                    }
+                }
+                false
+            })
+            .await
+            .unwrap_or(false);
+            assert!(got_on_s2, "child reply must be delivered to new session s2");
+
+            let s2_kids = agents.ask(agent::ListAgents { session: s2 }).await.unwrap();
+            assert!(
+                s2_kids.iter().any(|k| k.id == child),
+                "new session s2 must have parent authority over child: {s2_kids:?}"
+            );
+
+            tasks_actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// Follow-up (01a24e0b-b380): same session creates, checks out, and records
+    /// `continuing:session:<live child>` before an `assigned` wake is delivered;
+    /// when the turn ends without restating the disposition, there is no nudge,
+    /// the row stays `doing`, and checkout epoch is unchanged.
+    /// Negative case: when the child has already ended, the same flow nudges
+    /// then blocks with `no continuation`.
+    #[test]
+    fn assigned_wake_for_same_session_with_live_continuing_child_does_not_nudge_or_block() {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
+            let data = tmp("assigned-wake-live-continuing");
+            std::fs::write(data.join(file::DIR).join("ops.md"), "Ops.\n").unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let shared = r.shared.clone();
+            let roster_actor = Roster::spawn(r);
+            roster_actor.register(ROSTER_ACTOR).unwrap();
+            tasks_actor
+                .ask(tasks::RegisterDeskRouter(Arc::new(Desks(shared))))
+                .await
+                .unwrap();
+
+            // Create a separate live session to act as the continuing child (not a direct
+            // descendant of s0, so `live_child(&s, &kids)` cannot mask a broken disposition check).
+            let live_child = agents
+                .ask(agent::CreateSession {
+                    options: agent::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            // Mark `live_child` as actively running a turn in Agents.
+            agents
+                .tell(agent::AgentEvent::TurnStarted {
+                    session: live_child,
+                    turn: runtime::TurnId::new(),
+                    text: "working".into(),
+                    model: "test/m".into(),
+                    turn_seq: 1,
+                    channel: None,
+                })
+                .await
+                .unwrap();
+
+            // 1. Positive case: s0 creates, checks out, and records continuing:session:<live_child>,
+            //    all BEFORE the `assigned` wake is delivered to s0.
+            let t_live = ops_task(&tasks_actor).await;
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: t_live.id.clone(),
+                    session: s0.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .ask(tasks::NoteDisposition {
+                    id: t_live.id.clone(),
+                    text: format!("continuing:session:{live_child}"),
+                    actor: "agent:ops".into(),
+                    session: Some(s0.to_string()),
+                })
+                .await
+                .unwrap();
+
+            let t_live_now = tasks_actor
+                .ask(tasks::GetTask(t_live.id.clone()))
+                .await
+                .unwrap();
+            let wake_live = tasks::Wake {
+                id: "w-assigned-live".into(),
+                agent: "ops".into(),
+                task: Some(t_live.id.clone()),
+                reason: tasks::WakeReason::Assigned,
+                key: tasks::Wake::key_of("ops", Some(&t_live.id), tasks::WakeReason::Assigned),
+                count: 1,
+                claimed_by: Some(s0.to_string()),
+                created_ms: 0,
+            };
+            roster_actor
+                .ask(DeliverWake {
+                    agent: "ops".into(),
+                    wake: wake_live,
+                    task: Some(t_live_now),
+                    comments: vec![],
+                })
+                .await
+                .unwrap();
+
+            // Turn ends without restating the disposition.
+            roster_actor
+                .tell(agent::AgentEvent::TurnFinished {
+                    session: s0,
+                    turn: runtime::TurnId::new(),
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            // Let TurnFinished settle.
+            let serving_after = roster_actor
+                .ask(Peek(|r: &mut Roster| r.desks["ops"].serving.clone()))
+                .await
+                .unwrap();
+            assert!(
+                serving_after.is_none(),
+                "assigned wake with live continuing child must be handled (no nudge): {serving_after:?}"
+            );
+
+            let t_live_after = tasks_actor
+                .ask(tasks::GetTask(t_live.id.clone()))
+                .await
+                .unwrap();
+            assert_eq!(
+                t_live_after.state,
+                tasks::TaskState::Doing,
+                "row must stay doing"
+            );
+            let co = t_live_after
+                .checkout
+                .as_ref()
+                .expect("checkout must remain held");
+            assert_eq!(co.session, s0.to_string());
+            assert_eq!(co.epoch, 1, "checkout epoch must be unchanged");
+            assert!(!co.orphaned, "checkout must stay unfenced");
+            let evts = tasks_actor
+                .ask(tasks::TaskEvents(t_live.id.clone()))
+                .await
+                .unwrap();
+            assert!(
+                !evts
+                    .iter()
+                    .any(|e| { e.after.as_deref().is_some_and(|a| a.contains("nudged:")) }),
+                "must not nudge when continuing child is alive: {evts:?}"
+            );
+
+            // 2. Negative case: same flow, but the continuing child has already ended.
+            let ended_child = agents
+                .ask(agent::CreateSession {
+                    options: agent::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            agents
+                .tell(agent::AgentEvent::TurnFinished {
+                    session: ended_child,
+                    turn: runtime::TurnId::new(),
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+
+            let t_dead = ops_task(&tasks_actor).await;
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: t_dead.id.clone(),
+                    session: s0.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .ask(tasks::NoteDisposition {
+                    id: t_dead.id.clone(),
+                    text: format!("continuing:session:{ended_child}"),
+                    actor: "agent:ops".into(),
+                    session: Some(s0.to_string()),
+                })
+                .await
+                .unwrap();
+
+            let t_dead_now = tasks_actor
+                .ask(tasks::GetTask(t_dead.id.clone()))
+                .await
+                .unwrap();
+            let wake_dead = tasks::Wake {
+                id: "w-assigned-dead".into(),
+                agent: "ops".into(),
+                task: Some(t_dead.id.clone()),
+                reason: tasks::WakeReason::Assigned,
+                key: tasks::Wake::key_of("ops", Some(&t_dead.id), tasks::WakeReason::Assigned),
+                count: 1,
+                claimed_by: Some(s0.to_string()),
+                created_ms: 0,
+            };
+            roster_actor
+                .ask(DeliverWake {
+                    agent: "ops".into(),
+                    wake: wake_dead,
+                    task: Some(t_dead_now),
+                    comments: vec![],
+                })
+                .await
+                .unwrap();
+
+            // First turn end -> nudged.
+            roster_actor
+                .tell(agent::AgentEvent::TurnFinished {
+                    session: s0,
+                    turn: runtime::TurnId::new(),
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            let nudged = roster_actor
+                .ask(Peek(|r: &mut Roster| {
+                    r.desks["ops"].serving.as_ref().is_some_and(|s| s.nudged)
+                }))
+                .await
+                .unwrap();
+            assert!(
+                nudged,
+                "ended continuing child must still trigger a nudge on first turn end"
+            );
+
+            // Second turn end with still no new disposition -> blocked: no continuation.
+            roster_actor
+                .tell(agent::AgentEvent::TurnFinished {
+                    session: s0,
+                    turn: runtime::TurnId::new(),
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            let mut last = None;
+            for _ in 0..40 {
+                let now = tasks_actor
+                    .ask(tasks::GetTask(t_dead.id.clone()))
+                    .await
+                    .unwrap();
+                let is_blocked = now.state == tasks::TaskState::Blocked
+                    && now.blockers.iter().any(|b| b == "no continuation")
+                    && now.checkout.is_none();
+                last = Some(now);
+                if is_blocked {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let last = last.unwrap();
+            assert_eq!(
+                last.state,
+                tasks::TaskState::Blocked,
+                "ended continuing child must still block with 'no continuation' after nudge: {last:?}"
+            );
+            assert!(
+                last.blockers.iter().any(|b| b == "no continuation"),
+                "expected 'no continuation' blocker: {last:?}"
+            );
+            assert!(last.checkout.is_none(), "blocked task must drop checkout");
+
+            roster_actor.kill();
+            tasks_actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// B4 (tool validation): `task_update` with `continuing:session:<id>` refuses
+    /// non-descendants (root chat, unrelated session, self) and refuses when the
+    /// caller does not hold the task's checkout; accepts a direct child or
+    /// grandchild of the checkout holder and qualifies bare `reminder:<rid>`.
+    #[test]
+    fn task_update_continuing_session_validates_descendant_and_checkout_and_qualifies_reminder() {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+                ::tools::REGISTRY_ACTOR,
+                ::tools::APPROVAL_ACTOR,
+                ::tools::ASK_ACTOR,
+                ::tools::JOBS_ACTOR,
+            ]);
+            let data = tmp("b4-continuing-validate");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 2\n---\nOps.\n",
+            )
+            .unwrap();
+            let cfg = figment::Figment::new()
+                .merge(("tools.approvals", false))
+                .merge(("tools.login_path", false));
+            let rt = Runtime::new(cfg, data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let reg = ::tools::registry::start(&rt).await.unwrap();
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let shared = r.shared.clone();
+            let roster_actor = Roster::spawn(r);
+            roster_actor.register(ROSTER_ACTOR).unwrap();
+            tasks_actor
+                .ask(tasks::RegisterDeskRouter(Arc::new(Desks(shared))))
+                .await
+                .unwrap();
+
+            let store = agents.ask(agent::DurableStore).await.unwrap();
+            let root_chat = runtime::SessionId::new();
+            store
+                .create_session(root_chat, "test/m", None, Some("root"), None)
+                .await
+                .unwrap();
+            let other_root = runtime::SessionId::new();
+            store
+                .create_session(other_root, "test/m", None, Some("other"), None)
+                .await
+                .unwrap();
+            let s1 = agents
+                .ask(agent::ForkStream {
+                    desk: s0,
+                    label: "s1".into(),
+                })
+                .await
+                .unwrap();
+            let child = runtime::SessionId::new();
+            store
+                .create_session(child, "test/m", Some(s1), Some("worker"), None)
+                .await
+                .unwrap();
+            let grandchild = runtime::SessionId::new();
+            store
+                .create_session(grandchild, "test/m", Some(child), Some("sub"), None)
+                .await
+                .unwrap();
+
+            let t = ops_task(&tasks_actor).await;
+            let call_update = |id: &str, session: runtime::SessionId, by: String| {
+                let reg = reg.clone();
+                let tid = t.id.clone();
+                let cid = id.to_owned();
+                async move {
+                    reg.ask(::tools::Invoke(::tools::ToolCall {
+                        id: cid,
+                        name: "task_update".into(),
+                        args: serde_json::json!({
+                            "id": tid,
+                            "disposition": { "type": "continuing", "by": by }
+                        }),
+                        session,
+                        quiet: true,
+                    }))
+                    .await
+                    .unwrap()
+                }
+            };
+
+            // Before checkout: naming even a valid child is refused.
+            let pre_co = call_update("c0", s1, format!("session:{child}")).await;
+            assert!(
+                pre_co.is_error,
+                "continuing:session without checkout must be refused: {}",
+                pre_co.content
+            );
+
+            // Check out `t` on `s1`.
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: t.id.clone(),
+                    session: s1.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+
+            // Naming owner's root chat (non-descendant) is refused.
+            let bad_root = call_update("c1", s1, format!("session:{root_chat}")).await;
+            assert!(
+                bad_root.is_error,
+                "naming root chat as continuing:session must be refused: {}",
+                bad_root.content
+            );
+
+            // Naming an unrelated session is refused.
+            let bad_other = call_update("c2", s1, format!("session:{other_root}")).await;
+            assert!(
+                bad_other.is_error,
+                "naming unrelated session must be refused: {}",
+                bad_other.content
+            );
+
+            // Naming self (`s1`) or parent (`s0`) is refused.
+            let bad_self = call_update("c3", s1, format!("session:{s1}")).await;
+            assert!(
+                bad_self.is_error,
+                "naming self must be refused: {}",
+                bad_self.content
+            );
+            let bad_parent = call_update("c4", s1, format!("session:{s0}")).await;
+            assert!(
+                bad_parent.is_error,
+                "naming parent desk must be refused: {}",
+                bad_parent.content
+            );
+
+            // Naming a direct child with bare reminder succeeds and qualifies reminder.
+            let ok_child = call_update("c5", s1, format!("session:{child} reminder:r9")).await;
+            assert!(
+                !ok_child.is_error,
+                "descendant child must succeed: {}",
+                ok_child.content
+            );
+            let evts = tasks_actor
+                .ask(tasks::TaskEvents(t.id.clone()))
+                .await
+                .unwrap();
+            let last_disp = evts
+                .iter()
+                .rev()
+                .find(|e| e.field == "disposition")
+                .and_then(|e| e.after.as_deref());
+            assert_eq!(
+                last_disp,
+                Some(format!("continuing:session:{child} reminder:{s1}/r9").as_str()),
+                "bare reminder must be qualified with recording session"
+            );
+
+            // Naming a grandchild (transitive descendant) also succeeds.
+            let ok_grand = call_update("c6", s1, format!("session:{grandchild}")).await;
+            assert!(
+                !ok_grand.is_error,
+                "grandchild descendant must succeed: {}",
+                ok_grand.content
+            );
+
+            roster_actor.kill();
+            tasks_actor.kill();
+            reg.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// B4 (roster): a parentless session's `TurnFinished` (whether `end_turn`
+    /// or `error`) is never treated as a continuing child report — it never
+    /// wakes a task, never writes into a task thread, and never fences a task.
+    #[test]
+    fn parentless_session_turn_end_is_not_treated_as_child_report() {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
+            let data = tmp("b4-parentless-turn-end");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 2\n---\nOps.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let shared = r.shared.clone();
+            let roster_actor = Roster::spawn(r);
+            roster_actor.register(ROSTER_ACTOR).unwrap();
+            rt.subscribe::<Roster, agent::AgentEvent>(&roster_actor)
+                .await;
+            tasks_actor
+                .ask(tasks::RegisterDeskRouter(Arc::new(Desks(shared))))
+                .await
+                .unwrap();
+
+            let s1 = agents
+                .ask(agent::ForkStream {
+                    desk: s0,
+                    label: "s1".into(),
+                })
+                .await
+                .unwrap();
+            // Create a parentless root chat session (parent = None).
+            let root_chat = runtime::SessionId::new();
+            let store = agents.ask(agent::DurableStore).await.unwrap();
+            store
+                .create_session(root_chat, "test/m", None, Some("owner-root"), None)
+                .await
+                .unwrap();
+
+            let t = ops_task(&tasks_actor).await;
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: t.id.clone(),
+                    session: s1.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            // Even if a raw disposition named `root_chat`, its TurnFinished must be ignored.
+            tasks_actor
+                .ask(tasks::NoteDisposition {
+                    id: t.id.clone(),
+                    text: format!("continuing:session:{root_chat}"),
+                    actor: "agent:ops".into(),
+                    session: Some(s1.to_string()),
+                })
+                .await
+                .unwrap();
+            let tstore = tasks::store::Store::open(&data.join(tasks::DB))
+                .await
+                .unwrap();
+            for w in tstore.wakes().await.unwrap() {
+                let _ = tasks_actor.tell(tasks::FinishWake(w)).await;
+            }
+            let events_before = tasks_actor
+                .ask(tasks::TaskEvents(t.id.clone()))
+                .await
+                .unwrap()
+                .len();
+
+            // Parentless root session ends with `end_turn` and then `error`.
+            roster_actor
+                .tell(agent::AgentEvent::TurnFinished {
+                    session: root_chat,
+                    turn: runtime::TurnId::new(),
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            roster_actor
+                .tell(agent::AgentEvent::TurnFinished {
+                    session: root_chat,
+                    turn: runtime::TurnId::new(),
+                    stop_reason: "error".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            // Flush both Roster and Tasks mailboxes.
+            let _ = roster_actor.ask(Peek(|_: &mut Roster| ())).await;
+            let after = tasks_actor.ask(tasks::GetTask(t.id.clone())).await.unwrap();
+            let co = after.checkout.expect("checkout kept");
+            assert!(
+                !co.orphaned && co.epoch == 1,
+                "parentless session turn end must not fence checkout: {co:?}"
+            );
+            let wakes = tstore.wakes().await.unwrap();
+            assert!(
+                wakes.is_empty(),
+                "parentless session turn end must not queue any wake: {wakes:?}"
+            );
+            let events_after = tasks_actor
+                .ask(tasks::TaskEvents(t.id.clone()))
+                .await
+                .unwrap();
+            assert_eq!(
+                events_after.len(),
+                events_before,
+                "parentless session turn end must not write a note into the task thread: {events_after:?}"
+            );
+
+            roster_actor.kill();
+            tasks_actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// N5 (M1 + M2 in roster): driving a real `close_stream` sends
+    /// `ReleaseStreamLive { live_sessions }` to Tasks — keeping the checkout
+    /// unfenced when the continuing child is alive and fencing it (with Resume)
+    /// when the continuing child is dead.
+    #[test]
+    fn close_stream_release_stream_live_keeps_checkout_with_live_child_and_fences_with_dead_child()
+    {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
+            let data = tmp("n5-close-stream-release-live");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 3\n---\nOps.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let shared = r.shared.clone();
+            let roster_actor = Roster::spawn(r);
+            roster_actor.register(ROSTER_ACTOR).unwrap();
+            tasks_actor
+                .ask(tasks::RegisterDeskRouter(Arc::new(Desks(shared))))
+                .await
+                .unwrap();
+
+            let tstore = tasks::store::Store::open(&data.join(tasks::DB))
+                .await
+                .unwrap();
+
+            // 1. Live child case: fork stream s1, register it on the desk, mark child active.
+            let s1 = agents
+                .ask(agent::ForkStream {
+                    desk: s0,
+                    label: "s1".into(),
+                })
+                .await
+                .unwrap();
+            let live_child = agents
+                .ask(agent::CreateSession {
+                    options: agent::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            agents
+                .tell(agent::AgentEvent::TurnStarted {
+                    session: live_child,
+                    turn: runtime::TurnId::new(),
+                    text: "working".into(),
+                    model: "test/m".into(),
+                    turn_seq: 1,
+                    channel: None,
+                })
+                .await
+                .unwrap();
+            let t_live = ops_task(&tasks_actor).await;
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: t_live.id.clone(),
+                    session: s1.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .ask(tasks::NoteDisposition {
+                    id: t_live.id.clone(),
+                    text: format!("continuing:session:{live_child}"),
+                    actor: "agent:ops".into(),
+                    session: Some(s1.to_string()),
+                })
+                .await
+                .unwrap();
+            for w in tstore.wakes().await.unwrap() {
+                let _ = tasks_actor.tell(tasks::FinishWake(w)).await;
+            }
+            let wake_live = tasks::Wake {
+                id: "w-s1".into(),
+                agent: "ops".into(),
+                task: Some(t_live.id.clone()),
+                reason: tasks::WakeReason::Assigned,
+                key: tasks::Wake::key_of("ops", Some(&t_live.id), tasks::WakeReason::Assigned),
+                count: 1,
+                claimed_by: Some(s1.to_string()),
+                created_ms: 0,
+            };
+            roster_actor
+                .ask(Peek(move |r: &mut Roster| {
+                    let mut children = HashSet::new();
+                    children.insert(live_child);
+                    let serving = desk::Serving {
+                        wake: wake_live,
+                        state: Some(tasks::TaskState::Doing),
+                        owner: Some(tasks::Owner::Agent("ops".into())),
+                        events: 0,
+                        nudged: false,
+                        rounds: 0,
+                        children,
+                        logged_live_child: false,
+                        turn_seen: true,
+                    };
+                    r.desks.get_mut("ops").unwrap().streams.insert(
+                        s1,
+                        desk::StreamServing {
+                            label: "s1".into(),
+                            serving,
+                            working: false,
+                            turns: 1,
+                            start_cost_usd: 0.0,
+                            pending_notes: Vec::new(),
+                            waiting_next_ms: None,
+                            last_outcome: None,
+                        },
+                    );
+                }))
+                .await
+                .unwrap();
+
+            // Drive a real `close_stream` for s1.
+            roster_actor
+                .ask(CloseStreamForTest {
+                    name: "ops".into(),
+                    session: s1,
+                    summary: "continuing child running".into(),
+                })
+                .await
+                .unwrap();
+            let t_live_after = tasks_actor
+                .ask(tasks::GetTask(t_live.id.clone()))
+                .await
+                .unwrap();
+            let co_live = t_live_after.checkout.expect("live child keeps checkout");
+            assert!(
+                !co_live.orphaned && co_live.epoch == 1,
+                "real close_stream with live continuing child must keep checkout unfenced: {co_live:?}"
+            );
+            assert!(
+                !tstore.wakes().await.unwrap().iter().any(|w| {
+                    w.task.as_ref() == Some(&t_live.id) && w.reason == tasks::WakeReason::Resume
+                }),
+                "no Resume wake while continuing child is live"
+            );
+
+            // 2. Dead child case: stream s2 with an ended child -> real close_stream fences & queues Resume.
+            let s2 = agents
+                .ask(agent::ForkStream {
+                    desk: s0,
+                    label: "s2".into(),
+                })
+                .await
+                .unwrap();
+            let dead_child = agents
+                .ask(agent::CreateSession {
+                    options: agent::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            agents
+                .tell(agent::AgentEvent::TurnFinished {
+                    session: dead_child,
+                    turn: runtime::TurnId::new(),
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            let t_dead = ops_task(&tasks_actor).await;
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: t_dead.id.clone(),
+                    session: s2.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .ask(tasks::NoteDisposition {
+                    id: t_dead.id.clone(),
+                    text: format!("continuing:session:{dead_child}"),
+                    actor: "agent:ops".into(),
+                    session: Some(s2.to_string()),
+                })
+                .await
+                .unwrap();
+            for w in tstore.wakes().await.unwrap() {
+                let _ = tasks_actor.tell(tasks::FinishWake(w)).await;
+            }
+            let wake_dead = tasks::Wake {
+                id: "w-s2".into(),
+                agent: "ops".into(),
+                task: Some(t_dead.id.clone()),
+                reason: tasks::WakeReason::Assigned,
+                key: tasks::Wake::key_of("ops", Some(&t_dead.id), tasks::WakeReason::Assigned),
+                count: 1,
+                claimed_by: Some(s2.to_string()),
+                created_ms: 0,
+            };
+            roster_actor
+                .ask(Peek(move |r: &mut Roster| {
+                    let serving = desk::Serving {
+                        wake: wake_dead,
+                        state: Some(tasks::TaskState::Doing),
+                        owner: Some(tasks::Owner::Agent("ops".into())),
+                        events: 0,
+                        nudged: false,
+                        rounds: 0,
+                        children: HashSet::new(),
+                        logged_live_child: false,
+                        turn_seen: true,
+                    };
+                    r.desks.get_mut("ops").unwrap().streams.insert(
+                        s2,
+                        desk::StreamServing {
+                            label: "s2".into(),
+                            serving,
+                            working: false,
+                            turns: 1,
+                            start_cost_usd: 0.0,
+                            pending_notes: Vec::new(),
+                            waiting_next_ms: None,
+                            last_outcome: None,
+                        },
+                    );
+                }))
+                .await
+                .unwrap();
+
+            roster_actor
+                .ask(CloseStreamForTest {
+                    name: "ops".into(),
+                    session: s2,
+                    summary: "done".into(),
+                })
+                .await
+                .unwrap();
+            let mut fenced = false;
+            for _ in 0..40 {
+                let cur = tasks_actor
+                    .ask(tasks::GetTask(t_dead.id.clone()))
+                    .await
+                    .unwrap();
+                if cur
+                    .checkout
+                    .as_ref()
+                    .is_some_and(|c| c.orphaned && c.epoch == 2)
+                {
+                    fenced = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(
+                fenced,
+                "real close_stream with dead continuing child must fence checkout"
+            );
+            assert!(
+                tstore.wakes().await.unwrap().iter().any(|w| {
+                    w.task.as_ref() == Some(&t_dead.id) && w.reason == tasks::WakeReason::Resume
+                }),
+                "real close_stream with dead continuing child must queue Resume"
+            );
+
+            roster_actor.kill();
+            tasks_actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    struct CloseStreamForTest {
+        name: String,
+        session: runtime::SessionId,
+        summary: String,
+    }
+
+    impl Message<CloseStreamForTest> for Roster {
+        type Reply = ();
+        async fn handle(&mut self, m: CloseStreamForTest, _: &mut Context<Self, Self::Reply>) {
+            self.close_stream(&m.name, m.session, &m.summary).await;
+        }
     }
 }
