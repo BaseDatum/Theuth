@@ -657,6 +657,7 @@ enum Held {
         ticket: InputTicket,
         scope: Option<Uuid>,
         defer: bool,
+        origin: Option<crate::InputOrigin>,
     },
     /// A peer exchange admitted by [`Agents::enqueue_peer`].
     Peer(Box<PeerInput>),
@@ -708,6 +709,7 @@ struct ParkedInput {
     files: Vec<PathBuf>,
     ticket: InputTicket,
     scope: Option<Uuid>,
+    origin: Option<crate::InputOrigin>,
 }
 
 /// `tell` from a [`Talk`] timer: route what `session` parked, unless a
@@ -2108,6 +2110,7 @@ impl Agents {
         channel: Option<ChannelOrigin>,
         origin: InputOrigin,
         delivery: Delivery,
+        input_origin: Option<crate::InputOrigin>,
     ) -> Result<(), String> {
         // 233 §6.2: refuse turn writes on a session whose (root) project is archived.
         self.check_session_project_active(sid).await?;
@@ -2124,14 +2127,25 @@ impl Agents {
         // 145 §0.3: a harness input for an idle talk session waits for the
         // spoken window; a human input takes what was parked along as steers.
         if origin == InputOrigin::Automatic && self.parks(sid) {
-            self.park(sid, text, files, ticket, None).await;
+            self.park(sid, text, files, ticket, None, input_origin)
+                .await;
             return Ok(());
         }
         // A human reaches a queued child (01 §2.6): its brief runs now,
         // permit-free, then this text, then whatever was held for it.
         let held = self.promote(sid).await;
         let r = self
-            .route(sid, id, text, files, channel, ticket, None, defer)
+            .route(
+                sid,
+                id,
+                text,
+                files,
+                channel,
+                ticket,
+                None,
+                defer,
+                input_origin,
+            )
             .await;
         self.replay(sid, held).await;
         if origin == InputOrigin::External {
@@ -2158,6 +2172,7 @@ impl Agents {
         ticket: InputTicket,
         scope: Option<Uuid>,
         defer: bool,
+        origin: Option<crate::InputOrigin>,
     ) -> Result<(), String> {
         // The child's brief waits for a permit: nothing reaches its session
         // before the brief (01 §2.6); 176 A1: an ACP child mid park probe
@@ -2176,6 +2191,7 @@ impl Agents {
                 ticket,
                 scope,
                 defer,
+                origin,
             });
             return Ok(());
         }
@@ -2193,6 +2209,7 @@ impl Agents {
                     ticket,
                     scope,
                     defer,
+                    origin,
                 },
             );
             return Ok(());
@@ -2228,6 +2245,7 @@ impl Agents {
                         ticket: Some(ticket),
                         scope,
                         defer,
+                        origin,
                     })
                     .await
             }
@@ -2269,6 +2287,7 @@ impl Agents {
     /// An `id` seen within [`SEEN_TTL`] is a retry: the remembered session is
     /// returned and nothing is routed. A routing failure is `Err` so the
     /// caller keeps the text.
+    #[allow(clippy::too_many_arguments)]
     async fn human_input(
         &mut self,
         session: Option<SessionId>,
@@ -2277,6 +2296,7 @@ impl Agents {
         files: Vec<PathBuf>,
         channel: Option<ChannelOrigin>,
         delivery: Delivery,
+        input_origin: Option<crate::InputOrigin>,
     ) -> Result<SessionId, String> {
         let sid = session.unwrap_or_default();
         self.check_session_project_active(sid).await?;
@@ -2303,6 +2323,7 @@ impl Agents {
             channel,
             InputOrigin::External,
             delivery,
+            input_origin,
         )
         .await?;
         if !announced_terminals.is_empty() {
@@ -2613,11 +2634,29 @@ impl Agents {
         }
         // 145 §0.3: an idle talk session hears results when its window opens.
         if self.parks(to) {
-            self.park(to, wrapped, files, ticket, scope).await;
+            self.park(
+                to,
+                wrapped,
+                files,
+                ticket,
+                scope,
+                Some(crate::InputOrigin::Harness),
+            )
+            .await;
         } else {
             // A failure is already an `AgentEvent::Error` on `to`.
             let _ = self
-                .route(to, None, wrapped, files, None, ticket, scope, false)
+                .route(
+                    to,
+                    None,
+                    wrapped,
+                    files,
+                    None,
+                    ticket,
+                    scope,
+                    false,
+                    Some(crate::InputOrigin::Harness),
+                )
                 .await;
         }
         self.rt
@@ -2694,6 +2733,7 @@ impl Agents {
         files: Vec<PathBuf>,
         ticket: InputTicket,
         scope: Option<Uuid>,
+        origin: Option<crate::InputOrigin>,
     ) {
         let Some(t) = self.talk.get_mut(&sid) else {
             return;
@@ -2703,6 +2743,7 @@ impl Agents {
             files,
             ticket,
             scope,
+            origin,
         });
         let count = u32::try_from(t.parked.len()).unwrap_or(u32::MAX);
         let open = t.live.open;
@@ -2755,7 +2796,17 @@ impl Agents {
             }
             // A failure is already an `AgentEvent::Error` on `sid`.
             let _ = self
-                .route(sid, None, text, files, None, first.ticket, scope, false)
+                .route(
+                    sid,
+                    None,
+                    text,
+                    files,
+                    None,
+                    first.ticket,
+                    scope,
+                    false,
+                    first.origin,
+                )
                 .await;
         }
     }
@@ -5154,8 +5205,10 @@ impl Message<SendInput> for Agents {
     type Reply = Result<SessionId, String>;
 
     async fn handle(&mut self, m: SendInput, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.human_input(m.session, m.id, m.text, m.files, m.channel, m.delivery)
-            .await
+        self.human_input(
+            m.session, m.id, m.text, m.files, m.channel, m.delivery, m.origin,
+        )
+        .await
     }
 }
 
@@ -5190,6 +5243,7 @@ impl Message<crate::LateAnswer> for Agents {
             Vec::new(),
             None,
             Delivery::default(),
+            Some(crate::InputOrigin::User),
         )
         .await
         .map(|_| ())
@@ -5217,6 +5271,7 @@ impl Message<UseSkill> for Agents {
                 None,
                 InputOrigin::External,
                 Delivery::Steer,
+                Some(crate::InputOrigin::User),
             )
             .await
             .is_ok()
@@ -5276,6 +5331,7 @@ impl Message<Steer> for Agents {
             m.files,
             m.channel,
             m.delivery,
+            m.origin,
         )
         .await
         .map(|_| ())
@@ -7925,7 +7981,17 @@ impl Agents {
             }
         }
         let _ = self
-            .route(child, None, text, Vec::new(), None, ticket, scope, false)
+            .route(
+                child,
+                None,
+                text,
+                Vec::new(),
+                None,
+                ticket,
+                scope,
+                false,
+                Some(crate::InputOrigin::Harness),
+            )
             .await;
         // 179: a brief a pause held starts no turn yet — the permit is kept,
         // the cap's timer is armed when the turn really starts (`turn_began`),
@@ -8086,9 +8152,10 @@ impl Agents {
                     ticket,
                     scope,
                     defer,
+                    origin,
                 } => {
                     let _ = self
-                        .route(child, id, text, files, channel, ticket, scope, defer)
+                        .route(child, id, text, files, channel, ticket, scope, defer, origin)
                         .await;
                 }
                 Held::Peer(input) => match self.actor(child).await {
@@ -10644,6 +10711,7 @@ impl Agents {
                     None,
                     InputOrigin::External,
                     req.delivery,
+                    Some(crate::InputOrigin::User),
                 )
                 .await;
             r.outcome = match sent {
@@ -23121,6 +23189,7 @@ pub(crate) mod tests {
                 None,
                 InputOrigin::External,
                 Delivery::Steer,
+                Some(crate::InputOrigin::User),
             )
             .await;
         assert!(r.is_err(), "the caller learns the drop too (62 §3.3)");
@@ -23135,19 +23204,43 @@ pub(crate) mod tests {
         let (p, _) = in_turn(&mut a).await;
         let id = InputId::new();
         let sid = a
-            .human_input(Some(p), Some(id), "x".into(), vec![], None, Delivery::Steer)
+            .human_input(
+                Some(p),
+                Some(id),
+                "x".into(),
+                vec![],
+                None,
+                Delivery::Steer,
+                Some(crate::InputOrigin::User),
+            )
             .await;
         assert_eq!(sid.unwrap(), p);
         a.last_input.clear();
         let sid = a
-            .human_input(Some(p), Some(id), "x".into(), vec![], None, Delivery::Steer)
+            .human_input(
+                Some(p),
+                Some(id),
+                "x".into(),
+                vec![],
+                None,
+                Delivery::Steer,
+                Some(crate::InputOrigin::User),
+            )
             .await;
         assert_eq!(sid.unwrap(), p);
         assert!(a.last_input.is_empty(), "the retry routed nothing");
         let fresh = Some(InputId::new());
-        a.human_input(Some(p), fresh, "x".into(), vec![], None, Delivery::Steer)
-            .await
-            .unwrap();
+        a.human_input(
+            Some(p),
+            fresh,
+            "x".into(),
+            vec![],
+            None,
+            Delivery::Steer,
+            Some(crate::InputOrigin::User),
+        )
+        .await
+        .unwrap();
         assert!(a.last_input.contains_key(&p), "a fresh id routes");
     }
 
@@ -23193,6 +23286,7 @@ pub(crate) mod tests {
                 vec![PathBuf::from("/nonexistent/theuth-attach-test.png")],
                 None,
                 Delivery::Steer,
+                Some(crate::InputOrigin::User),
             )
             .await;
         assert!(err.is_err(), "bad file must fail before marking announced");
@@ -23208,6 +23302,7 @@ pub(crate) mod tests {
             vec![],
             None,
             Delivery::Steer,
+            Some(crate::InputOrigin::User),
         )
         .await
         .unwrap();
@@ -23242,6 +23337,7 @@ pub(crate) mod tests {
             vec![],
             None,
             Delivery::Steer,
+            Some(crate::InputOrigin::User),
         )
         .await
         .unwrap();
@@ -23267,6 +23363,7 @@ pub(crate) mod tests {
             vec![],
             None,
             Delivery::Steer,
+            Some(crate::InputOrigin::User),
         )
         .await
         .unwrap();
@@ -23277,6 +23374,7 @@ pub(crate) mod tests {
             vec![],
             None,
             Delivery::Steer,
+            Some(crate::InputOrigin::User),
         )
         .await
         .unwrap();
@@ -23311,6 +23409,7 @@ pub(crate) mod tests {
                 title: None,
             }),
             Delivery::Steer,
+            Some(crate::InputOrigin::User),
         )
         .await
         .unwrap();
@@ -23321,6 +23420,7 @@ pub(crate) mod tests {
             vec![],
             None,
             Delivery::Steer,
+            Some(crate::InputOrigin::User),
         )
         .await
         .unwrap();
@@ -25998,6 +26098,7 @@ pub(crate) mod tests {
                     files: Vec::new(),
                     delivery: Delivery::default(),
                     id: None,
+                    origin: Some(crate::InputOrigin::User),
                 })
                 .await,
         );
@@ -27782,6 +27883,7 @@ pub(crate) mod tests {
                 delivery: Default::default(),
                 id: None,
                 channel: None,
+                origin: Some(crate::InputOrigin::User),
             })
             .await
             .unwrap();
@@ -27988,6 +28090,7 @@ pub(crate) mod tests {
                 files: Vec::new(),
                 delivery: Delivery::Steer,
                 id: None,
+                origin: Some(crate::InputOrigin::User),
             })
             .await
             .unwrap();
@@ -28181,6 +28284,7 @@ pub(crate) mod tests {
                 files: Vec::new(),
                 delivery: Delivery::Steer,
                 id: None,
+                origin: Some(crate::InputOrigin::User),
             })
             .await
             .unwrap();
@@ -28242,6 +28346,7 @@ pub(crate) mod tests {
                 files: Vec::new(),
                 delivery: Delivery::Steer,
                 id: None,
+                origin: Some(crate::InputOrigin::User),
             })
             .await
             .unwrap();
@@ -28769,6 +28874,7 @@ pub(crate) mod tests {
                 files: Vec::new(),
                 delivery: Delivery::Steer,
                 id: None,
+                origin: Some(crate::InputOrigin::User),
             })
             .await
             .unwrap();
@@ -29145,6 +29251,7 @@ pub(crate) mod tests {
                 files: Vec::new(),
                 delivery: Delivery::Steer,
                 id: None,
+                origin: Some(crate::InputOrigin::User),
             })
             .await
             .unwrap();
@@ -29614,6 +29721,7 @@ pub(crate) mod tests {
                     Vec::new(),
                     None,
                     Delivery::Steer,
+                    Some(crate::InputOrigin::User),
                 )
                 .await
                 .unwrap_err();
@@ -29629,7 +29737,8 @@ pub(crate) mod tests {
                 "hello".into(),
                 Vec::new(),
                 None,
-                Delivery::Steer
+                Delivery::Steer,
+                Some(crate::InputOrigin::User),
             )
             .await
             .is_ok(),
@@ -30594,6 +30703,7 @@ done
                 files: Vec::new(),
                 delivery: Delivery::Steer,
                 id: None,
+                origin: Some(crate::InputOrigin::User),
             })
             .await
             .unwrap();
@@ -30629,6 +30739,7 @@ done
                 files: Vec::new(),
                 delivery: Delivery::Steer,
                 id: None,
+                origin: Some(crate::InputOrigin::User),
             })
             .await
             .unwrap();
@@ -32044,6 +32155,7 @@ for line in sys.stdin:
                 files: Vec::new(),
                 delivery: Delivery::NextTurn,
                 id: Some(qid),
+                origin: Some(crate::InputOrigin::User),
             })
             .await
             .unwrap();
@@ -32529,6 +32641,7 @@ for line in sys.stdin:
                 None,
                 InputOrigin::External,
                 Delivery::Steer,
+                Some(crate::InputOrigin::User),
             )
             .await
             .unwrap_err();

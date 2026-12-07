@@ -2087,4 +2087,55 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             "person-typed message must not be recognized as harness input"
         );
     }
+
+    #[test]
+    fn real_roster_wake_with_time_prefix_and_task_tail_is_harness_opener() {
+        let mut task = task_in(tasks::TaskState::Todo);
+        task.title = "Fix CI build".into();
+        task.brief = "Investigate the flaky test on main.".into();
+        task.done_when = Some("CI is green.".into());
+        let wake = tasks::Wake {
+            id: "w-1".into(),
+            agent: "ops".into(),
+            task: Some(task.id.clone()),
+            reason: tasks::WakeReason::Assigned,
+            key: tasks::Wake::key_of("ops", Some(&task.id), tasks::WakeReason::Assigned),
+            count: 1,
+            claimed_by: None,
+            created_ms: 0,
+        };
+        let comments = vec![tasks::WakeComment {
+            actor: "user".into(),
+            at_ms: 1_700_000_000_000,
+            text: "please check the failing test".into(),
+        }];
+        let mut body = wake_text_with_comments(&wake, Some(&task), None, &comments);
+        body.push_str("\n\n");
+        body.push_str(&roster_block("ops", std::iter::empty()));
+
+        let stamp = agent::clock::stamp(chrono::Local::now(), None);
+        let stamped = format!("{stamp}\n{body}");
+
+        assert!(stamped.starts_with("<time now=\""), "{stamped}");
+        assert!(stamped.contains("\nWake: task "), "{stamped}");
+        assert!(stamped.contains("<task id=\""), "{stamped}");
+        assert!(stamped.contains("</task>"), "{stamped}");
+        assert!(stamped.contains("<comments>"), "{stamped}");
+        assert!(
+            agent::is_harness_opener(&body),
+            "production roster wake body must be recognized as harness opener: {body}"
+        );
+        assert!(
+            agent::is_harness_opener(&stamped),
+            "production roster wake with <time now=…/> prefix and task tail must be recognized as harness opener: {stamped}"
+        );
+
+        let s0 = SessionId::new();
+        let notice = stream_notice("ops", "s1", s0, &[("s0".to_owned(), s0)]);
+        let stamped_stream_wake = format!("{stamp}\n{notice}\n\n{body}");
+        assert!(
+            agent::is_harness_opener(&stamped_stream_wake),
+            "stamped forked stream wake must be recognized as harness opener: {stamped_stream_wake}"
+        );
+    }
 }

@@ -542,6 +542,11 @@ fn desk_suggestions_wakes_with_seeded_history() {
 
         enum WakeInput {
             Text(String),
+            WithOrigin {
+                text: String,
+                origin: Option<crate::InputOrigin>,
+                with_image: bool,
+            },
             Peer {
                 sender: &'static str,
                 body: &'static str,
@@ -576,6 +581,14 @@ fn desk_suggestions_wakes_with_seeded_history() {
             let mut _policy_guard = None;
             let opener = match wake {
                 WakeInput::Text(text) => h.input(&text, false),
+                WakeInput::WithOrigin {
+                    text,
+                    origin,
+                    with_image,
+                } => Input {
+                    origin,
+                    ..h.input(&text, with_image)
+                },
                 WakeInput::Peer {
                     sender,
                     body,
@@ -643,6 +656,7 @@ fn desk_suggestions_wakes_with_seeded_history() {
                             isolated: false,
                             contact: None,
                         }),
+                        origin: Some(crate::InputOrigin::Harness),
                         ..h.input("", false)
                     }
                 }
@@ -799,6 +813,40 @@ fn desk_suggestions_wakes_with_seeded_history() {
                     request_id: Some(format!("result:{}", TurnId::new())),
                 },
             ),
+            (
+                "real roster wake with <time now=…/> prefix and task tail (fallback text)",
+                WakeInput::Text(format!(
+                    "{}\nWake: task t-1 — Fix CI. Reason: assigned. Do not switch to another task until this wake is handled.\n\n<task id=\"t-1\" state=\"todo\" owner=\"agent:ops\" reviewer=\"user\">\nInvestigate flaky build on main.\n\nDone when: CI is green.\n</task>\n\n<comments>\n**user** (10:00): please check the failing test\n</comments>",
+                    crate::clock::stamp(now, None),
+                )),
+            ),
+            (
+                "real roster wake with <time now=…/> prefix and task tail (origin Wake)",
+                WakeInput::WithOrigin {
+                    text: format!(
+                        "{}\nWake: task t-1 — Fix CI. Reason: assigned. Do not switch to another task until this wake is handled.\n\n<task id=\"t-1\" state=\"todo\" owner=\"agent:ops\" reviewer=\"user\">\nInvestigate flaky build on main.\n\nDone when: CI is green.\n</task>",
+                        crate::clock::stamp(now, None),
+                    ),
+                    origin: Some(crate::InputOrigin::Wake),
+                    with_image: false,
+                },
+            ),
+            (
+                "<job_result> with attached file (origin Harness)",
+                WakeInput::WithOrigin {
+                    text: crate::supervisor::job_result(
+                        &tools::JobId("j5".into()),
+                        "screenshot",
+                        &tools::JobExit::Exited(0),
+                        1,
+                        "captured",
+                        tools::JobKind::Shell,
+                        now,
+                    ),
+                    origin: Some(crate::InputOrigin::Harness),
+                    with_image: true,
+                },
+            ),
         ];
 
         let mut failures = Vec::new();
@@ -811,6 +859,142 @@ fn desk_suggestions_wakes_with_seeded_history() {
             failures.is_empty(),
             "wake turns published Suggestions with seeded history:\n{}",
             failures.join("\n")
+        );
+    });
+}
+
+/// Key structured-origin test: `user_opened` decides from `Input.origin` first,
+/// before falling back to text-prefix/wrapper inspection.
+/// - `origin: Some(InputOrigin::Wake)` with plain text matching no wrapper/prefix
+///   ("please check the build") gets NO suggestions.
+/// - The same plain text with `origin: Some(InputOrigin::User)` DOES get suggestions.
+/// - `origin: Some(InputOrigin::Harness)` with attached files gets NO suggestions.
+/// - `origin: Some(InputOrigin::User)` with a `channel` still gets NO suggestions.
+/// - `origin: None` (unknown / older sender) falls back to the legacy text check.
+#[test]
+fn desk_suggestions_origin_overrides_text() {
+    // Backward compatibility: older SendInput JSON without `origin` deserializes as None.
+    let legacy: crate::SendInput =
+        serde_json::from_str(r#"{"session":null,"text":"please check the build"}"#).unwrap();
+    assert_eq!(legacy.origin, None);
+
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("desk-suggestions-origin-reg");
+        let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
+        tools::registry::start(&reg_rt).await.unwrap();
+
+        let run_case = |text: &'static str,
+                        origin: Option<crate::InputOrigin>,
+                        with_image: bool,
+                        channel: Option<crate::ChannelOrigin>| async move {
+            let mut h = Harness::new(Fake::harvest_held(Duration::ZERO)).await;
+            h.store.set_desk(h.id, Some("ops")).await.unwrap();
+            // Seed prior person-typed history so `suggest::digest` always has
+            // something to suggest unless `user_opened` gates it off.
+            h.store
+                .append(h.id, &ChatMessage::user("Earlier person ask"))
+                .await
+                .unwrap();
+            h.store
+                .append(h.id, &ChatMessage::assistant("Earlier reply"))
+                .await
+                .unwrap();
+
+            let cfg = AgentConfig {
+                suggestions: true,
+                ..AgentConfig::default()
+            };
+            let (mut turn, tid) = h
+                .turn_with("openai/textonly", CancellationToken::new(), cfg)
+                .await;
+            turn.shared.desk_suggestions.store(true, Relaxed);
+            if channel.is_some() {
+                turn.channel_opened = true;
+            }
+            let opener = Input {
+                origin,
+                channel,
+                ..h.input(text, with_image)
+            };
+            let mut state = turn.run(tid, vec![opener]).await;
+            h.drain().await;
+            if let Some(t) = state.title_task.take() {
+                let _ = t.await;
+            }
+            state.suggest_task.take()?.await.unwrap();
+            let late = h
+                .drain_until(|e| matches!(e, AgentEvent::Suggestions { .. }))
+                .await;
+            match late.last() {
+                Some(AgentEvent::Suggestions { items, .. }) => Some(items.clone()),
+                other => panic!("{other:?}"),
+            }
+        };
+
+        let plain = "please check the build";
+        let expected = Some(vec![super::vision_fallback_tests::FINAL.to_owned()]);
+
+        // Key assertions: Wake with plain text -> NO suggestions; User with same text -> YES.
+        assert_eq!(
+            run_case(plain, Some(crate::InputOrigin::Wake), false, None).await,
+            None,
+            "origin Wake with plain text must publish no suggestions"
+        );
+        assert_eq!(
+            run_case(plain, Some(crate::InputOrigin::User), false, None).await,
+            expected,
+            "origin User with plain text must publish suggestions"
+        );
+
+        // Harness origin with plain text AND an attached file -> NO suggestions.
+        assert_eq!(
+            run_case(plain, Some(crate::InputOrigin::Harness), true, None).await,
+            None,
+            "origin Harness with attached file must publish no suggestions"
+        );
+
+        // User origin overrides text that happens to look like a Wake prefix.
+        assert_eq!(
+            run_case(
+                "Wake: task t-1 — Fix CI. Reason: assigned.",
+                Some(crate::InputOrigin::User),
+                false,
+                None,
+            )
+            .await,
+            expected,
+            "origin User must publish suggestions even if text starts with Wake:"
+        );
+
+        // Existing channel exclusion stays intact even with origin User.
+        let slack = Some(crate::ChannelOrigin {
+            via: crate::communication::ChannelVia::Slack,
+            chat: crate::communication::ChannelChat::Dm,
+            from: None,
+            title: None,
+        });
+        assert_eq!(
+            run_case(plain, Some(crate::InputOrigin::User), false, slack).await,
+            None,
+            "channel turn must still publish no suggestions with origin User"
+        );
+
+        // Unknown origin (None) falls back to legacy text-prefix/wrapper check.
+        assert_eq!(
+            run_case(plain, None, false, None).await,
+            expected,
+            "unknown origin with plain text falls back to typed"
+        );
+        assert_eq!(
+            run_case(
+                "Wake: task t-1 — Fix CI. Reason: assigned.",
+                None,
+                false,
+                None,
+            )
+            .await,
+            None,
+            "unknown origin with Wake: prefix falls back to not typed"
         );
     });
 }

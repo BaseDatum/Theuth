@@ -2274,6 +2274,7 @@ impl Message<UserInput> for AcpChild {
             defer,
             ticket,
             scope,
+            origin: _,
         }: UserInput,
         ctx: &mut Context<Self, Self::Reply>,
     ) {
@@ -4283,6 +4284,7 @@ pub(crate) mod tests {
                     ticket: None,
                     scope: None,
                     defer: false,
+                    origin: None,
                 })
                 .await
                 .unwrap();
@@ -4429,6 +4431,7 @@ pub(crate) mod tests {
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -4461,6 +4464,7 @@ pub(crate) mod tests {
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -7502,6 +7506,7 @@ reports:
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -7545,6 +7550,7 @@ reports:
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -7605,6 +7611,7 @@ reports:
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -7654,6 +7661,7 @@ reports:
                 ticket: None,
                 scope: None,
                 defer: true,
+                origin: None,
             })
             .await
             .unwrap();
@@ -7697,6 +7705,7 @@ reports:
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -7739,6 +7748,7 @@ reports:
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -7751,6 +7761,7 @@ reports:
                 ticket: None,
                 scope: None,
                 defer: true,
+                origin: None,
             })
             .await
             .unwrap();

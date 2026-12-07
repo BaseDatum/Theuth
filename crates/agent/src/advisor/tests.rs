@@ -1164,6 +1164,7 @@ impl Rig {
                 files: Vec::new(),
                 delivery: Default::default(),
                 id: None,
+                origin: Some(crate::InputOrigin::User),
             })
             .await
             .unwrap();
