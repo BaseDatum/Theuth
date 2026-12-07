@@ -160,12 +160,19 @@ impl Agents {
             .filter(|(caller, child)| targets.contains(caller) || targets.contains(child))
             .copied()
             .collect();
+        let mut callers = Vec::new();
         for key in keys {
-            if let Some(w) = self.activity.waits.remove(&key)
-                && let Err(e) = self.store.wait_clear(w.caller, &w.call_id).await
-            {
-                tracing::warn!(session = %w.caller, "wait_clear(peer_state): {e:#}");
+            if let Some(w) = self.activity.waits.remove(&key) {
+                if let Err(e) = self.store.wait_clear(w.caller, &w.call_id).await {
+                    tracing::warn!(session = %w.caller, "wait_clear(peer_state): {e:#}");
+                }
+                if !targets.contains(&w.caller) && !callers.contains(&w.caller) {
+                    callers.push(w.caller);
+                }
             }
+        }
+        for caller in callers {
+            self.recheck_suppressed_for(caller).await;
         }
     }
 
