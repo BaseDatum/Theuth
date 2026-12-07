@@ -6,7 +6,11 @@ public struct CompanionSettings: Equatable, Sendable {
     public static let schemaVersionKey = "settingsSchemaVersion"
     public static let currentSchemaVersion = 3
 
+    /// Dock edge: "left" | "right" (default) | "top" (`RailDock`).
     public var railSide = "right"
+    /// Settings › Rail "Collapsed shape": sliver (default) or dot; used by both collapsing presences.
+    public var railCollapsedShape = RailCollapsedShape.sliver
+    public var railDock: RailDock { RailDock(side: railSide) }
     /// `NSScreen.localizedName`; empty = the first screen.
     public var railDisplay = ""
     /// W6 (R2-3): expanded · sliver when quiet (W1's default) · always a sliver.
@@ -25,6 +29,7 @@ public struct CompanionSettings: Equatable, Sendable {
         case railSide, railDisplay, railCollapse, railPresence, undoDelay
         case notifyBlocking, notifyDeferrable, launchAtLogin, keyOverrides
         case railPills // 149 W1
+        case railCollapsedShape // rail Dot (th#23)
     }
 
     /// One-time idempotent settings migration up to `currentSchemaVersion = 3`:
@@ -97,7 +102,7 @@ public struct CompanionSettings: Equatable, Sendable {
     public static func load(from d: UserDefaults) -> CompanionSettings {
         migrate(in: d)
         var s = CompanionSettings()
-        s.railSide = d.string(forKey: Key.railSide.rawValue) ?? s.railSide
+        s.railSide = RailDock(side: d.string(forKey: Key.railSide.rawValue) ?? s.railSide).rawValue
         s.railDisplay = d.string(forKey: Key.railDisplay.rawValue) ?? ""
         // W2's "collapse when quiet" toggle (`railCollapse`) migrates: off → expanded.
         if let p = d.string(forKey: Key.railPresence.rawValue).flatMap(RailPresence.init(rawValue:)) { s.railPresence = p }
@@ -108,6 +113,7 @@ public struct CompanionSettings: Equatable, Sendable {
         s.launchAtLogin = d.bool(forKey: Key.launchAtLogin.rawValue)
         if let j = d.string(forKey: Key.keyOverrides.rawValue) { s.keys = KeyTable(json: j) }
         if d.object(forKey: Key.railPills.rawValue) != nil { s.railPills = d.bool(forKey: Key.railPills.rawValue) }
+        if let c = d.string(forKey: Key.railCollapsedShape.rawValue).flatMap(RailCollapsedShape.init(rawValue:)) { s.railCollapsedShape = c }
         return s
     }
 
@@ -121,6 +127,7 @@ public struct CompanionSettings: Equatable, Sendable {
         d.set(launchAtLogin, forKey: Key.launchAtLogin.rawValue)
         d.set(keys.json, forKey: Key.keyOverrides.rawValue)
         d.set(railPills, forKey: Key.railPills.rawValue)
+        d.set(railCollapsedShape.rawValue, forKey: Key.railCollapsedShape.rawValue)
     }
 
     /// `~/.theuth/companion.json`, read by the Tauri shell at start (R1-2).
