@@ -728,13 +728,12 @@ impl LocalMeasurer {
         }
         let t0 = Instant::now();
         let mut first_text_ms: Option<u64> = None;
-        for chunk in clip.chunks_exact(WINDOW) {
+        for win in clip.as_chunks::<WINDOW>().0 {
             if t0.elapsed() > COMPONENT_TIMEOUT {
                 return ComponentMeasurement::TimedOut {
                     detail: format!("timed out after {} s", COMPONENT_TIMEOUT.as_secs()),
                 };
             }
-            let win: &[f32; WINDOW] = chunk.try_into().expect("exact WINDOW chunk");
             match stream.feed(win) {
                 Ok(piece) => {
                     if first_text_ms.is_none() && !piece.trim().is_empty() {
@@ -752,7 +751,7 @@ impl LocalMeasurer {
         let detail = (!real_speech).then(|| "measured on fallback silence clip".to_owned());
         ComponentMeasurement::Measured {
             rtf: wall.as_secs_f64() / audio_secs,
-            ttfa_ms: first_text_ms.unwrap_or_else(|| wall.as_millis() as u64),
+            ttfa_ms: first_text_ms.unwrap_or(wall.as_millis() as u64),
             detail,
         }
     }

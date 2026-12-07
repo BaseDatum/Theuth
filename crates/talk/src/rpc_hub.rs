@@ -269,7 +269,7 @@ mod tests {
             "params": params,
         });
         let (resp, _) = module.raw_json_request(&req.to_string(), 1).await.unwrap();
-        let v: Value = serde_json::from_str(&resp).unwrap();
+        let v: Value = serde_json::from_str(resp.get()).unwrap();
         assert!(v.get("error").is_none(), "unexpected RPC error: {v}");
         v["result"].clone()
     }
