@@ -72,7 +72,23 @@ internal sealed class RailCapsuleWindow : ToolWindow, IRailShowHost
         _ = RefreshAsync();
     }
 
-    public string Side { get; }
+    public string Side { get; private set; }
+
+    /// <summary>a2b8 stage 2 (fix 1): the Settings side changed — the capsule follows it.</summary>
+    public void ApplySide(string side)
+    {
+        if (!RailVisibility.CapsuleMustMove(Side, side)) return;
+        Side = CompanionSettings.EffectiveRailSide(side);
+        Layout();
+    }
+
+    public IReadOnlyList<ProjectStyle> Styles => styles;
+
+    /// <summary>A popover row was chosen: the panel opens that chat (Mac <c>rail.onSelectSession</c>).</summary>
+    public event Action<string>? SessionOpenRequested;
+
+    /// <summary>A project's "+": the panel opens new chat for it (Mac <c>rail.onNewChatInProject</c>).</summary>
+    public event Action<string>? ProjectChatRequested;
 
     private RailDock Dock => RailDockText.FromRaw(Side);
 
@@ -324,8 +340,8 @@ internal sealed class RailCapsuleWindow : ToolWindow, IRailShowHost
     private RailPopoverWindow CreatePopover()
     {
         var p = new RailPopoverWindow();
-        p.SessionChosen += id => { Apply(machine.Close()); _ = Links.Open(DeepLink.Session(id)); };
-        p.NewChatRequested += project => { Apply(machine.Close()); _ = Links.Open(DeepLink.New); };
+        p.SessionChosen += id => { Apply(machine.Close()); if (SessionOpenRequested is { } h) h(id); else _ = Links.Open(DeepLink.Session(id)); };
+        p.NewChatRequested += project => { Apply(machine.Close()); if (ProjectChatRequested is { } h) h(project); else _ = Links.Open(DeepLink.New); };
         p.ShowAllRequested += url => { Apply(machine.Close()); _ = Links.Open(url); };
         return p;
     }

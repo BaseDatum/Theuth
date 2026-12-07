@@ -15,7 +15,7 @@ internal static class RailCapsuleInstall
     public static bool Enabled { get; } =
         Environment.GetCommandLineArgs().Contains("--rail-capsule") || Environment.GetEnvironmentVariable("THEUTH_RAIL_CAPSULE") == "1";
 
-    public sealed record Actions(Action<PanelAnchor> OpenInbox, Action<PanelAnchor> OpenAgents, Action AskBar, Action Settings);
+    public sealed record Actions(Action<PanelAnchor> OpenInbox, Action<PanelAnchor> OpenAgents, Action AskBar, Action Settings, Action OpenBroadcast, Action OpenNewChat);
 
     public static RailCapsuleWindow? TryCreate(Store store, string side, RailPillsWindow pills, RailWindow strip, Actions a)
     {
@@ -29,8 +29,8 @@ internal static class RailCapsuleInstall
             {
                 case "inbox": a.OpenInbox(w.AnchorFor(rect)); break;
                 case "agents": a.OpenAgents(w.AnchorFor(rect)); break;
-                case "broadcast": a.AskBar(); break;
-                case "newChat": _ = Links.Open(DeepLink.New); break;
+                case "broadcast": a.OpenBroadcast(); break;
+                case "newChat": a.OpenNewChat(); break;
                 case "settings": a.Settings(); break;
             }
         };
