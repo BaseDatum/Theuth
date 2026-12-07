@@ -3912,14 +3912,14 @@ async fn proactive_oauth_refresher(
     let mut tick = tokio::time::interval(OAUTH_REFRESH_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        if !migrated {
-            migrated = oauth::migrate_files(&auth_dir).await;
+        #[cfg(test)]
+        if let Some(_grants) = secrets::test_grants_try_read()
+            && let Some(_secrets) = secrets::test_secrets_try_read()
+        {
+            run_oauth_refresh_tick(&dir, &auth_dir, &mut migrated, &mut backoff).await;
         }
-        if ::oauth::is_hub() {
-            refresh_due_mcp_oauth(&dir, &auth_dir, &mut backoff).await;
-        } else {
-            backoff.clear();
-        }
+        #[cfg(not(test))]
+        run_oauth_refresh_tick(&dir, &auth_dir, &mut migrated, &mut backoff).await;
         tokio::select! {
             _ = tick.tick() => {}
             () = shutdown.cancelled() => return,
@@ -3927,6 +3927,25 @@ async fn proactive_oauth_refresher(
     }
 }
 
+async fn run_oauth_refresh_tick(
+    dir: &Path,
+    auth_dir: &Path,
+    migrated: &mut bool,
+    backoff: &mut HashMap<String, (u32, u32, tokio::time::Instant)>,
+) {
+    if !*migrated {
+        *migrated = oauth::migrate_files(auth_dir).await;
+    }
+    if ::oauth::is_hub() {
+        refresh_due_mcp_oauth(dir, auth_dir, backoff).await;
+    } else {
+        backoff.clear();
+    }
+}
+
+/// Scan configured HTTP MCP servers and proactively refresh grants nearing
+/// expiry. Under `#[cfg(test)]`, callers must hold `TEST_GRANTS_LOCK` and
+/// `TEST_OVERRIDE_LOCK` (as [`proactive_oauth_refresher`] does for each tick).
 async fn refresh_due_mcp_oauth(
     dir: &Path,
     auth_dir: &Path,
@@ -4204,6 +4223,7 @@ mod tests {
 
     #[tokio::test]
     async fn materialize_resource_link_reports_http_url_and_reads_non_http_resource() {
+        let _secrets = secrets::test_secrets_read();
         use rmcp::model::{
             ListToolsResult, ReadResourceRequestParams, ReadResourceResult, Resource,
             ResourceContents, ServerCapabilities, ServerConfig,
@@ -4338,6 +4358,7 @@ mod tests {
 
     #[tokio::test]
     async fn materialize_writes_provenance_for_audio_blob_and_degraded_images() {
+        let _secrets = secrets::test_secrets_read();
         let guard = crate::test_dir("mcp-prov");
         let img_dir = guard.path().join("images");
         let media_dir = guard.path().join("media");
@@ -4425,6 +4446,7 @@ mod tests {
 
     #[test]
     fn origin_separates_backends_the_scrubbed_entry_shows_alike() {
+        let _secrets = secrets::test_secrets_read();
         let dir = Path::new(DIR);
         let http = |url: &str| ServerSpec {
             transport: Transport::Http {
@@ -4510,6 +4532,7 @@ mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn expand_uses_the_shell_and_keeps_quotes_literal() {
+        let _secrets = secrets::test_secrets_read();
         // SAFETY: test-only unique key, set before any thread reads it.
         unsafe { std::env::set_var("THEUTH_MCP_T", "tok") };
         assert_eq!(
@@ -5046,6 +5069,7 @@ mod tests {
 
     #[tokio::test]
     async fn http_connect_runs_discover_at_the_latest_version() {
+        let _secrets = secrets::test_secrets_read();
         let dir = crate::test_dir("mcp-modern");
         let server = TestServer::default();
         let mut spec = serve_mcp(server.clone()).await;
@@ -5063,6 +5087,8 @@ mod tests {
 
     #[tokio::test]
     async fn http_connect_falls_back_to_initialize_for_a_legacy_server() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         let dir = crate::test_dir("mcp-legacy");
         let server = TestServer {
             legacy: true,
@@ -5085,6 +5111,8 @@ mod tests {
 
     #[tokio::test]
     async fn http_401_on_the_discover_probe_is_login_required() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         let dir = crate::test_dir("mcp-401");
         let app = axum::Router::new().route(
             "/mcp",
@@ -5125,6 +5153,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "live: api.githubcopilot.com with `gh auth token`"]
     async fn github_mcp_live_negotiates_the_latest_version() {
+        let _secrets = secrets::test_secrets_read();
         let dir = crate::test_dir("mcp-live");
         let spec = ServerSpec {
             transport: Transport::Http {
@@ -5171,6 +5200,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "live: gitmcp.io"]
     async fn legacy_mcp_live_falls_back_fast() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         let dir = crate::test_dir("mcp-live-legacy");
         let spec = ServerSpec {
             transport: Transport::Http {
@@ -5203,6 +5234,8 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_live_add_has_a_bounded_connect_wait() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         let root = crate::test_dir("mcp-live-timeout");
         let mcp = actor(root.path(), None);
         let started = std::time::Instant::now();
@@ -5233,6 +5266,8 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_live_reconnect_preserves_the_saved_entry_and_its_siblings() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         let root = crate::test_dir("mcp-live-wrapper");
         let mcp = actor(root.path(), None);
         let spec = serve_mcp(TestServer::default()).await;
@@ -5271,6 +5306,8 @@ mod tests {
     /// tools leave every session. `mcp_start` writes nothing and refuses an `off` server.
     #[tokio::test]
     async fn mcp_live_switch_starts_and_stops_a_server_for_every_chat() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         use crate::registry::{SetHidden, SetParent};
         let root = crate::test_dir("mcp-live-switch");
         std::fs::create_dir_all(root.path().join("mcp")).unwrap();
@@ -5552,6 +5589,8 @@ mod tests {
 
     #[tokio::test]
     async fn add_stamps_this_engine_as_home_and_other_engines_list_it_unstarted() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         let a_root = crate::test_dir("mcp-home-add-a");
         let a = actor(a_root.path(), Some(engine("a")));
         let spec = serve_mcp(TestServer::default()).await;
@@ -5613,6 +5652,8 @@ mod tests {
 
     #[tokio::test]
     async fn only_the_home_starts_a_server_unless_it_runs_everywhere() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         let root = crate::test_dir("mcp-home-place");
         let mcp = actor(root.path(), Some(engine("a")));
         missing(root.path(), "gone", &[]);
@@ -5697,6 +5738,8 @@ mod tests {
     /// for that peer's claim. One `home is` line per server and change.
     #[tokio::test]
     async fn homeless_servers_are_claimed_by_their_last_writer() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         use sqlx::ConnectOptions as _;
         let (lines, _log) = capture();
         let root = crate::test_dir("mcp-home-claim");
@@ -5767,6 +5810,8 @@ mod tests {
     /// back off 30 s → 30 min; a changed entry retries at once; one log line.
     #[tokio::test(start_paused = true)]
     async fn missing_command_backs_off_without_a_hot_loop() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         let (lines, _log) = capture();
         let root = crate::test_dir("mcp-home-enoent");
         let mcp = actor(root.path(), Some(engine("a")));
@@ -5819,6 +5864,8 @@ mod tests {
     /// RPCs that would write it say why.
     #[tokio::test]
     async fn a_broken_homes_file_is_kept_and_never_written_over() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         let (lines, _log) = capture();
         let root = crate::test_dir("mcp-home-broken");
         let mcp = actor(root.path(), Some(engine("a")));
@@ -5895,6 +5942,8 @@ mod tests {
     /// An unreadable replica is never "no row": nothing is claimed until it reads.
     #[tokio::test]
     async fn an_unreadable_replica_claims_nothing() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         let (lines, _log) = capture();
         let root = crate::test_dir("mcp-home-locked");
         let mcp = actor(root.path(), Some(engine("a")));
@@ -5933,6 +5982,8 @@ mod tests {
     /// nothing, says so once. b paired again: the home is b's as before.
     #[tokio::test]
     async fn an_unpaired_home_runs_here_unwritten_and_a_re_pair_restores_it() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         let (lines, _log) = capture();
         let root = crate::test_dir("mcp-home-adopt");
         let mcp = actor_paired(root.path(), Some(engine("a")), a_peers);
@@ -5978,6 +6029,8 @@ mod tests {
     /// nothing is dropped while a file fails to parse.
     #[tokio::test]
     async fn own_lines_of_undefined_servers_are_dropped() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         let root = crate::test_dir("mcp-home-prune");
         let mcp = actor(root.path(), Some(engine("a")));
         let entry =
@@ -6077,6 +6130,8 @@ mod tests {
     /// keep the bare name and the MCP tool must register as `<server>__app`.
     #[tokio::test]
     async fn native_registered_after_mcp_start_keeps_bare_name_and_prefixes_mcp_tool() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         let root = crate::test_dir("mcp-shadow-forward");
         let (registry, mcp) = actor_with_registry(root.path());
 
@@ -6155,6 +6210,8 @@ mod tests {
     /// displaced MCP tool must move to `<server>__foo` in both `ToolRegistry` and `Mcp`.
     #[tokio::test]
     async fn reverse_race_native_displaces_mcp_tool_and_updates_mcp_state() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         let root = crate::test_dir("mcp-shadow-reverse");
         let (registry, mcp) = actor_with_registry(root.path());
 
@@ -6226,6 +6283,8 @@ mod tests {
     /// collision must unregister only the MCP tool and never delete the native tool.
     #[tokio::test]
     async fn mcp_gate_off_and_remove_after_collision_never_unregisters_native() {
+        let _grants = secrets::test_grants_read();
+        let _secrets = secrets::test_secrets_read();
         let root = crate::test_dir("mcp-shadow-cleanup");
         let (registry, mcp) = actor_with_registry(root.path());
 
@@ -6496,6 +6555,7 @@ mod tests {
     /// only in memory at connect time.
     #[tokio::test]
     async fn add_mcp_server_keeps_placeholder_on_disk_and_expands_at_connect() {
+        let _grants = secrets::test_grants_read();
         const _: () = assert!(
             !<tools::AddMcpServer as crate::Tool>::CONSUMES_SECRETS,
             "AddMcpServer must not expand secrets in tool args before writing mcp/<name>.json"
@@ -6687,6 +6747,7 @@ mod tests {
     /// `redirect_uri`) and the `McpLogin` server `url` must go through `expand()`.
     #[tokio::test]
     async fn oauth_fields_and_login_expand_secrets_and_env_vars() {
+        let _grants = secrets::test_grants_read();
         // SAFETY: test-only unique env var, set before reading below.
         unsafe { std::env::set_var("THEUTH_MCP_OAUTH_PORT", "8765") };
         let _guard = crate::secrets::test_override(Arc::new(

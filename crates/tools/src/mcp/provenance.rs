@@ -316,6 +316,7 @@ mod tests {
 
     #[test]
     fn write_sidecar_creates_expected_json_beside_file() {
+        let _secrets = secrets::test_secrets_read();
         let dir = crate::test_dir("prov");
         let media = dir.path().join("clip.mp4");
         std::fs::write(&media, b"fake").unwrap();
@@ -350,6 +351,7 @@ mod tests {
 
     #[test]
     fn merge_prefers_agent_fields_and_keeps_sanitized_source_host() {
+        let _secrets = secrets::test_secrets_read();
         let base = Provenance {
             source_host: Some("https://cdn.fal.media/a.mp4?sig=xyz".into()),
             ..Provenance::default()
