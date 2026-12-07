@@ -66,6 +66,23 @@ export function useFavorites(): { favorites: string[]; toggleFavorite(id: string
   return { favorites, toggleFavorite }
 }
 
+/**
+ * Where this chat runs (`placement`): a chat homed on another engine, or a helper spawned on a node. The engine whose
+ * catalog its models come from, the machine to name beside the model, and the names that are never a model.
+ */
+export function usePlacement(session: string | null): Placement & { settled: boolean } {
+  const canQuery = useQuerySupport(["list_sessions"])
+  const api = useApi()
+  const sessions = useQuery({ queryKey: queryKeys.sessions, queryFn: () => api.list_sessions(), enabled: canQuery && (!!session) })
+  const mesh = useMesh()
+  const agent = useSessionField(session ?? '', 'agent')
+  const row = session ? sessions.data?.find((r) => r.id === session) : undefined
+  // Answered (or never asked: disabled): until then a node child is indistinguishable from a harness one.
+  const answered = (q: { status: string; fetchStatus: string }) => q.status !== 'pending' || q.fetchStatus === 'idle'
+  const settled = answered(sessions) && answered(mesh)
+  return useMemo(() => ({ ...placement(row, agent ?? row?.agent, mesh.data), settled }), [row, agent, mesh.data, settled])
+}
+
 /** 183 §12.2 / §5.6: the catalog of the engine that would run this chat — a remote session's owner, a node child's machine,
  * or the new chat's machine — via `list_models(engine)`; this engine's own list otherwise (the shared `queryKeys.models`
  * entry). A machine's name is never a model in it: a stray entry named after one is dropped. */
@@ -149,6 +166,8 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
   const models = useModels(session, (!agent && !watching) || node, targetEngine)
   const current = models.find((m) => m.id === model)
   const acp = !!agent && !!session && !watching
+  // A node child has no harness options to read or set: its row's `agent` is the node's name, not a harness.
+  const harnessLive = acp && !node && where.settled
   const draftAcp = !session && isHarnessSession(agent)
   const cachedHarness = useHarnessOptionsCache((s) => (draftAcp ? (s.by[agent.trim()] ?? null) : null))
   const { data: liveHarness, isError } = useQuery({
