@@ -1727,6 +1727,7 @@ mod tests {
                     priority: None,
                     blockers: vec![],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
