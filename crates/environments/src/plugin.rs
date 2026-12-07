@@ -860,7 +860,6 @@ impl EnvironmentsService {
                 presets: merged.presets.clone(),
                 fence: merged.fence.as_str().to_owned(),
                 deny_paths: guard_deny_paths,
-                ..Default::default()
             };
             wrap.configure_session(profile)
                 .await
@@ -1143,7 +1142,6 @@ impl EnvironmentsService {
                     presets: merged.presets.clone(),
                     fence: merged.fence.as_str().to_owned(),
                     deny_paths: deny_paths.clone(),
-                    ..Default::default()
                 };
                 if let Err(e) = wrap.configure_session(profile).await {
                     let reason = format!(

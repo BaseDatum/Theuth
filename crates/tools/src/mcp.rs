@@ -6502,7 +6502,7 @@ mod tests {
     #[tokio::test]
     async fn add_mcp_server_keeps_placeholder_on_disk_and_expands_at_connect() {
         let _lock = MCP_SECRETS_TEST_LOCK.lock().await;
-        assert!(
+        const _: () = assert!(
             !<tools::AddMcpServer as crate::Tool>::CONSUMES_SECRETS,
             "AddMcpServer must not expand secrets in tool args before writing mcp/<name>.json"
         );

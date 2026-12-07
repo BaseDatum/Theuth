@@ -53,7 +53,12 @@ pub async fn register(reg: &ActorRef<ToolRegistry>, dir: PathBuf, sensors: Arc<S
         })
         .await;
     let _ = reg
-        .ask(RegisterTool(Arc::new(ScheduleTool { dir, sensors })))
+        .ask(RegisterTool(Arc::new(ScheduleTool {
+            dir,
+            sensors,
+            #[cfg(test)]
+            preflight_ctx: None,
+        })))
         .await;
     let _ = reg.ask(RegisterTool(Arc::new(ScheduleDoneTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(ScheduleStatusTool))).await;
@@ -164,6 +169,25 @@ pub struct ScheduleTool {
     pub dir: PathBuf,
     /// The sensor runtime (40 §4): the creation-time dry run goes through it.
     pub sensors: Arc<SensorRunner>,
+    /// Optional preflight context override for unit tests.
+    #[cfg(test)]
+    pub(crate) preflight_ctx: Option<validate::PreflightCtx>,
+}
+
+impl ScheduleTool {
+    async fn preflight_checks(&self, spec: &file::Spec) -> Vec<validate::Check> {
+        #[cfg(test)]
+        if let Some(ctx) = &self.preflight_ctx {
+            return validate::preflight(spec, ctx).await;
+        }
+        if let Some(actor) = actor()
+            && let Ok(checks) = actor.ask(crate::PreflightSpec(spec.clone())).await
+        {
+            return checks;
+        }
+        let ctx = validate::PreflightCtx::live().with_sensors(self.sensors.clone());
+        validate::preflight(spec, &ctx).await
+    }
 }
 
 /// The file text `schedule` writes for `a` (108 §8.1 shares it with
@@ -279,7 +303,7 @@ impl Tool for ScheduleTool {
         }
         // 40 §1.12: resolve the sensor (and CPython), dry-run twice, probe; refuse
         // on `Err` — nothing is written. `subject=` from the payload titles the session.
-        let verdict = match &spec.sensor {
+        let mut verdict = match &spec.sensor {
             Some(_) => match validate::dry_run_with_subject(&spec, &self.sensors).await {
                 Ok(v) => Some(v),
                 Err(e) => return Ok(ToolOutput::err(e)),
@@ -287,6 +311,10 @@ impl Tool for ScheduleTool {
             None => None,
         };
         let path = file::write_atomic(&self.dir, &a.name, &text)?;
+        let checks = self.preflight_checks(&spec).await;
+        if let Some((v, _)) = &mut verdict {
+            v.checks = checks.clone();
+        }
 
         let now = Local::now();
         let next = spec.when.next(now, None);
@@ -346,6 +374,9 @@ impl Tool for ScheduleTool {
             content.push('\n');
             content.push_str(&validate::render(v));
         }
+        if let Some(failures) = validate::format_failures(&checks) {
+            content.push_str(&format!("\nwarning: pre-flight failed — {failures}"));
+        }
         Ok(ToolOutput {
             structured: Some(serde_json::json!({
                 "name": spec.name,
@@ -355,6 +386,7 @@ impl Tool for ScheduleTool {
                 "max_runs": spec.max_runs,
                 "enabled": spec.enabled,
                 "verdict": verdict.as_ref().map(|(v, _)| v),
+                "checks": checks,
             })),
             ..ToolOutput::ok(content)
         })
@@ -670,6 +702,7 @@ mod tests {
         let tool = ScheduleTool {
             dir: dir.clone(),
             sensors,
+            preflight_ctx: None,
         };
         let cx = ToolCx {
             session: runtime::SessionId::new(),
@@ -817,6 +850,7 @@ mod tests {
         let tool = ScheduleTool {
             dir: dir.clone(),
             sensors,
+            preflight_ctx: None,
         };
         let cx = || ToolCx {
             session: runtime::SessionId::new(),
@@ -875,5 +909,83 @@ mod tests {
         assert_eq!(on.max_per_hour, 20);
         assert_eq!(spec.mode, file::Mode::Queue);
         assert_eq!(spec.memory, file::Memory::Continue);
+    }
+
+    #[tokio::test]
+    async fn schedule_tool_warns_on_failing_preflight_and_stays_clean_when_ok() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = Arc::new(SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        ));
+        let dir = tmp.path().join("schedules");
+        let cx = || ToolCx {
+            session: runtime::SessionId::new(),
+            call_id: String::new(),
+            quiet: false,
+            resources: Arc::new(tools::SessionResources {
+                root: tmp.path().to_path_buf(),
+                retention: tools::Retention::Durable,
+                generation: 1,
+            }),
+            cancel: tools::CancellationToken::new(),
+            promote_after: None,
+        };
+
+        // Failing model + cwd checks: tool MUST still save and append warning text.
+        let bad_tool = ScheduleTool {
+            dir: dir.clone(),
+            sensors: sensors.clone(),
+            preflight_ctx: Some(
+                validate::PreflightCtx::all_ok()
+                    .with_model(|m| Err(format!("unknown model `{m}`")))
+                    .with_cwd(|_| false),
+            ),
+        };
+        let bad_args: ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "warn-job",
+            "cron": "0 9 * * 1-5",
+            "model": "nope/none",
+            "cwd": "/does/not/exist",
+            "prompt": "morning brief"
+        }))
+        .unwrap();
+        let out = bad_tool.call(bad_args, cx()).await.unwrap();
+        assert!(
+            !out.is_error,
+            "must save despite failing preflight: {}",
+            out.content
+        );
+        assert!(dir.join("warn-job.md").exists(), "file must be saved");
+        assert!(
+            out.content.contains(
+                "warning: pre-flight failed — model: unknown model `nope/none`; cwd: not a directory: /does/not/exist"
+            ),
+            "unexpected content: {}",
+            out.content
+        );
+
+        // All-ok save: writes the file and appends no warning.
+        let ok_tool = ScheduleTool {
+            dir: dir.clone(),
+            sensors,
+            preflight_ctx: Some(validate::PreflightCtx::all_ok()),
+        };
+        let ok_args: ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "clean-job",
+            "cron": "0 9 * * 1-5",
+            "prompt": "morning brief"
+        }))
+        .unwrap();
+        let out = ok_tool.call(ok_args, cx()).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(dir.join("clean-job.md").exists());
+        assert!(
+            !out.content.contains("warning:"),
+            "all-ok save must not warn: {}",
+            out.content
+        );
     }
 }

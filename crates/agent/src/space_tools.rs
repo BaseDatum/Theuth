@@ -6,6 +6,7 @@
 //! routing (`rpc_forward::route` + `SetSessionProject` on `Agents`) used by the desktop UI.
 
 use std::fmt;
+use std::sync::Arc;
 
 use jsonrpsee::Extensions;
 use kameo::actor::ActorRef;
@@ -31,6 +32,10 @@ pub const SESSION_MOVE_NAME: &str = "session_move";
 
 /// Display name of the synthesized built-in Main lens.
 pub const MAIN_SPACE_NAME: &str = "Main";
+
+/// Note attached to [`SessionMovedItem`] when a child session's root row is absent locally.
+pub const UNRESOLVED_ROOT_NOTE: &str =
+    "root could not be resolved locally; forwarded the child id to its owner";
 
 /// System-prompt block registered with `space_list` and `session_move`.
 pub const PROMPT: &str =
@@ -197,9 +202,10 @@ pub(crate) async fn spaces_for_project(store: &Store, project: Option<&str>) -> 
 /// Arguments for [`SessionMoveTool`].
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct SessionMoveArgs {
-    /// Session ids to move — bare UUIDs or `session:<uuid>` addresses (e.g. from `search()`,
-    /// `session_read()`, `discover_peers()`, or session links). Passing a child session id
-    /// re-files its root session.
+    /// Session ids to move — bare UUIDs, `session:<id>`, `theuth://sessions/<id>`, `/c/<id>`,
+    /// `/sessions/<id>`, `/session/<id>`, or `http(s)://<host>/c/<id>` (and `/sessions/<id>` /
+    /// `/session/<id>`, e.g. from `search()`, `session_read()`, `discover_peers()`, or session
+    /// links). Passing a child session id re-files its root session.
     pub sessions: Vec<String>,
     /// Target Space id or case-insensitive active Space name (from `space_list()`). Exact id
     /// matches first (including `"main"` for built-in Main), then active Space name; ambiguous
@@ -220,17 +226,22 @@ pub struct SessionMoveArgs {
 /// One session whose project changed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMovedItem {
-    /// Session id that moved (always the root session id).
+    /// Session id that moved (the root session id, or the child id when the root could not be
+    /// resolved locally).
     pub id: String,
     /// Display title of the session that moved.
     pub title: String,
-    /// Previous project label (`null` when previously Unfiled).
+    /// Previous project label (`null` when previously Unfiled or unknown on a partial replica).
     pub old_project: Option<String>,
     /// New project label (`null` when unfiled).
     pub new_project: Option<String>,
     /// Child session id that was passed when it resolved to its root session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested: Option<String>,
+    /// Optional note (e.g. when a child session's root could not be resolved locally and the
+    /// child id was forwarded to its owner).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// One session already in the target project.
@@ -284,9 +295,11 @@ impl Tool for SessionMoveTool {
     type Args = SessionMoveArgs;
 
     fn description(&self) -> String {
-        "Move one or more chat sessions to a Space or project (bulk-capable: pass bare UUIDs or \
-         `session:<uuid>` addresses from `search()`, `discover_peers()`, or session links in one \
-         call). Passing a child session id re-files its root session and reports the root's `id` \
+        "Move one or more chat sessions to a Space or project (bulk-capable: pass bare UUIDs, \
+         `session:<id>`, `theuth://sessions/<id>`, `/c/<id>`, `/sessions/<id>`, `/session/<id>`, \
+         or `http(s)://<host>/c/<id>` — also `/sessions/<id>` or `/session/<id>` — from \
+         `search()`, `discover_peers()`, or session links in one call). Passing a child session id \
+         re-files its root session and reports the root's `id` \
          and `title` with `requested` naming the child id. A Space is a lens over projects and a \
          chat carries one project (or none = Unfiled in Main), so every move resolves to exactly \
          one project: pass `project` (verified against `space` if both are given), pass a \
@@ -297,7 +310,7 @@ impl Tool for SessionMoveTool {
          project; use only if the user explicitly asked). Refuses moves into archived Spaces \
          (unarchive the Space first) and archived projects. Target-resolution errors abort the \
          whole call; per-session failures go into `refused` without aborting other ids. Returns \
-         `{target_project, target_space?, moved: [{id, title, old_project, new_project, requested?}], \
+         `{target_project, target_space?, moved: [{id, title, old_project, new_project, requested?, note?}], \
          unchanged: [{id, title, project, requested?}], refused: [{id, reason}]}`."
             .into()
     }
@@ -469,7 +482,7 @@ async fn resolve_move_target(
                 space_name: Some(MAIN_SPACE_NAME.to_owned()),
             }),
             Some(ResolvedSpace::Space(ws)) => Err(format!(
-                "cannot combine `unfile=true` with Space {:?} — unfiled sessions only appear in Main (omit `space` or pass `space=\"Main\"`)",
+                "cannot combine `unfile=true` with Space {:?} — unfiled sessions only appear in Main (omit `space` or pass `space=\"{MAIN_WORKSPACE_ID}\"`)",
                 ws.name
             )),
         };
@@ -537,17 +550,36 @@ async fn resolve_move_target(
 }
 
 /// Route a `set_session_project` write identically to the `set_session_project` RPC and
-/// `projects.rs`: forward to the owning engine when mesh hooks are installed, else invoke
-/// [`SetSessionProject`] directly on [`Agents`].
+/// `projects.rs`: forward to the owning engine when a mesh transport is supplied or mesh hooks
+/// are installed, else invoke [`SetSessionProject`] directly on [`Agents`].
 async fn set_session_project_routed(
     agents: &ActorRef<Agents>,
+    store: &Store,
+    transport: Option<Arc<dyn replica::Transport>>,
     session: SessionId,
     project: Option<String>,
 ) -> Result<(), String> {
-    if forward::hooks_installed() {
+    let routed = if let Some(transport) = transport {
         let ext = Extensions::new();
-        match forward::route::<()>(&ext, session, "set_session_project", (session, &project)).await
-        {
+        Some(
+            forward::route_via::<()>(
+                &ext,
+                store,
+                Some(transport),
+                session,
+                "set_session_project",
+                (session, &project),
+            )
+            .await,
+        )
+    } else if forward::hooks_installed() {
+        let ext = Extensions::new();
+        Some(forward::route::<()>(&ext, session, "set_session_project", (session, &project)).await)
+    } else {
+        None
+    };
+    if let Some(routed) = routed {
+        match routed {
             Ok(Some(())) => return Ok(()),
             Ok(None) => {}
             Err(e) => return Err(e.message().to_owned()),
@@ -562,21 +594,73 @@ async fn set_session_project_routed(
         })
 }
 
-/// Parse a session id for `session_move`: accepts either a bare UUID or a
-/// `session:<uuid>` address (as returned by `discover_peers()`, session links,
-/// and peer addresses).
+/// Strip any trailing `/`, `?…`, or `#…` without byte-slicing arbitrary input.
+fn strip_session_id_suffix(rest: &str) -> &str {
+    let before_qf = rest.split(['?', '#']).next().unwrap_or("");
+    before_qf.trim_end_matches('/')
+}
+
+/// Strip a supported session link path prefix (`sessions/`, `session/`, or `c/`) and any
+/// trailing `/`, `?…`, or `#…` without byte-slicing arbitrary input.
+fn strip_session_link_path(path: &str) -> Option<&str> {
+    let rest = path
+        .strip_prefix("sessions/")
+        .or_else(|| path.strip_prefix("session/"))
+        .or_else(|| path.strip_prefix("c/"))?;
+    Some(strip_session_id_suffix(rest))
+}
+
+/// Parse a session id for `session_move`: accepts a bare UUID, a `session:<uuid>` address
+/// (with optional trailing `/`, `?…`, or `#…`), or a session link (`theuth://sessions/<id>`,
+/// `/c/<id>`, `/sessions/<id>`, `/session/<id>`, optionally with an `http(s)://<host>` prefix
+/// and trailing `/`, `?…`, or `#…`).
 fn parse_session_id(raw: &str) -> Result<SessionId, String> {
     let trimmed = raw.trim();
-    let uuid_part = trimmed.strip_prefix("session:").unwrap_or(trimmed);
-    uuid_part
-        .parse::<SessionId>()
-        .map_err(|_| format!("`{trimmed}` is not a session id"))
+    let candidate = if let Some(rest) = trimmed.strip_prefix("session:") {
+        Some(strip_session_id_suffix(rest))
+    } else if let Some((scheme, after)) = trimmed.split_once("://") {
+        if scheme.eq_ignore_ascii_case("theuth") {
+            strip_session_link_path(after)
+        } else if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+            after.split_once('/').and_then(|(host, rest)| {
+                if host.is_empty()
+                    || host.contains(['?', '#'])
+                    || host.chars().any(char::is_whitespace)
+                {
+                    None
+                } else {
+                    strip_session_link_path(rest)
+                }
+            })
+        } else {
+            None
+        }
+    } else if let Some(rest) = trimmed.strip_prefix('/') {
+        strip_session_link_path(rest)
+    } else {
+        Some(trimmed)
+    };
+
+    candidate
+        .and_then(|s| s.parse::<SessionId>().ok())
+        .ok_or_else(|| format!("`{trimmed}` is not a session id"))
 }
 
 /// Core implementation of `session_move`, shared by [`SessionMoveTool`] and tests.
 pub async fn move_sessions(
     agents: &ActorRef<Agents>,
     store: &Store,
+    args: SessionMoveArgs,
+) -> Result<SessionMoveResult, String> {
+    move_sessions_via(agents, store, None, args).await
+}
+
+/// Like [`move_sessions`], routing cross-engine writes over `transport` when supplied instead of
+/// looking up the process-global `replica` / `sessions` actors.
+pub async fn move_sessions_via(
+    agents: &ActorRef<Agents>,
+    store: &Store,
+    transport: Option<Arc<dyn replica::Transport>>,
     args: SessionMoveArgs,
 ) -> Result<SessionMoveResult, String> {
     if args.sessions.is_empty() {
@@ -638,28 +722,24 @@ pub async fn move_sessions(
 
         // Projects live on the root session (store::set_project walks up to root),
         // so when a child session id is passed, resolve its root and report the root's
-        // id and title alongside the requested child id.
-        let (effective_id, effective_summary, requested) = if summary.parent.is_some() {
-            let root_id = match store.root_of(sid).await {
-                Ok(r) => r,
-                Err(e) => {
-                    result.refused.push(SessionRefusedItem {
-                        id: sid.to_string(),
-                        reason: format!("{e:#}"),
-                    });
-                    continue;
-                }
-            };
-            if root_id != sid {
-                let root_summary = match store.session(root_id).await {
-                    Ok(Some(s)) => s,
-                    Ok(None) => {
-                        result.refused.push(SessionRefusedItem {
-                            id: sid.to_string(),
-                            reason: format!("root session {root_id} for child {sid} not found"),
-                        });
-                        continue;
+        // id and title alongside the requested child id. On a partial replica where the
+        // root row is absent locally, fall back to routing the child id to its owner.
+        let (effective_id, effective_summary, requested, note) = if summary.parent.is_some() {
+            match store.root_of(sid).await {
+                Ok(root_id) if root_id != sid => match store.session(root_id).await {
+                    Ok(Some(root_summary)) => {
+                        if root_summary.kind == SessionKind::Advisor {
+                            result.refused.push(SessionRefusedItem {
+                                id: sid.to_string(),
+                                reason: format!(
+                                    "root session {root_id} for child {sid} is an advisor session and cannot be moved"
+                                ),
+                            });
+                            continue;
+                        }
+                        (root_id, root_summary, Some(sid.to_string()), None)
                     }
+                    Ok(None) => (sid, summary, None, Some(UNRESOLVED_ROOT_NOTE.to_owned())),
                     Err(e) => {
                         result.refused.push(SessionRefusedItem {
                             id: sid.to_string(),
@@ -667,22 +747,18 @@ pub async fn move_sessions(
                         });
                         continue;
                     }
-                };
-                if root_summary.kind == SessionKind::Advisor {
+                },
+                Ok(_) => (sid, summary, None, None),
+                Err(e) => {
                     result.refused.push(SessionRefusedItem {
                         id: sid.to_string(),
-                        reason: format!(
-                            "root session {root_id} for child {sid} is an advisor session and cannot be moved"
-                        ),
+                        reason: format!("{e:#}"),
                     });
                     continue;
                 }
-                (root_id, root_summary, Some(sid.to_string()))
-            } else {
-                (sid, summary, None)
             }
         } else {
-            (sid, summary, None)
+            (sid, summary, None, None)
         };
 
         // Check archived target project before `unchanged`, so targeting an archived project
@@ -700,7 +776,7 @@ pub async fn move_sessions(
             None,
             Some(effective_summary.created_at),
         );
-        if effective_summary.project == target.project {
+        if note.is_none() && effective_summary.project == target.project {
             result.unchanged.push(SessionUnchangedItem {
                 id: effective_id.to_string(),
                 title,
@@ -710,14 +786,27 @@ pub async fn move_sessions(
             continue;
         }
 
-        let old_project = effective_summary.project;
-        match set_session_project_routed(agents, effective_id, target.project.clone()).await {
+        let old_project = if note.is_some() {
+            None
+        } else {
+            effective_summary.project
+        };
+        match set_session_project_routed(
+            agents,
+            store,
+            transport.clone(),
+            effective_id,
+            target.project.clone(),
+        )
+        .await
+        {
             Ok(()) => result.moved.push(SessionMovedItem {
                 id: effective_id.to_string(),
                 title,
                 old_project,
                 new_project: target.project.clone(),
                 requested,
+                note,
             }),
             Err(reason) => result.refused.push(SessionRefusedItem {
                 id: effective_id.to_string(),
@@ -727,6 +816,31 @@ pub async fn move_sessions(
     }
 
     Ok(result)
+}
+
+/// Test helper: delete a single `sessions` row with `PRAGMA foreign_keys = OFF` to simulate a
+/// partial replica where a child row exists locally without its parent row.
+#[cfg(any(test, feature = "test-support"))]
+pub fn drop_session_row_raw(db_path: &std::path::Path, id: SessionId) {
+    let conn = rusqlite::Connection::open(db_path).expect("open sqlite db");
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")
+        .expect("disable foreign_keys");
+    conn.execute("DELETE FROM sessions WHERE id = ?1", [id.to_string()])
+        .expect("delete session row");
+}
+
+/// Test helper: overwrite a `sessions` row's `parent` column with `PRAGMA foreign_keys = OFF`
+/// to simulate a corrupt parent reference in sqlite.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_session_parent_raw(db_path: &std::path::Path, id: SessionId, parent: &str) {
+    let conn = rusqlite::Connection::open(db_path).expect("open sqlite db");
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")
+        .expect("disable foreign_keys");
+    conn.execute(
+        "UPDATE sessions SET parent = ?1 WHERE id = ?2",
+        rusqlite::params![parent, id.to_string()],
+    )
+    .expect("update session parent");
 }
 
 #[cfg(test)]
@@ -896,6 +1010,7 @@ mod tests {
                 old_project: Some("OldProj".into()),
                 new_project: Some("Solo".into()),
                 requested: None,
+                note: None,
             }]
         );
         assert_eq!(
@@ -1482,6 +1597,7 @@ mod tests {
                 old_project: Some("OldProj".into()),
                 new_project: Some("TargetProj".into()),
                 requested: Some(child_id.to_string()),
+                note: None,
             }]
         );
         assert_eq!(
@@ -1715,5 +1831,500 @@ mod tests {
         assert_eq!(unfiled.target_project, None);
         assert_eq!(unfiled.moved.len(), 1);
         assert_eq!(store.session(s1).await.unwrap().unwrap().project, None);
+    }
+
+    #[tokio::test]
+    async fn session_move_accepts_session_links_and_rejects_garbage_and_utf8() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let (_scratch, agents, store) = setup().await;
+        let s1 = new_chat(&agents, &store, "Link Target", Some("Start")).await;
+
+        let link_forms = [
+            format!("session:{s1}/"),
+            format!("session:{s1}?from=nav"),
+            format!("session:{s1}/?x=1#top"),
+            format!("theuth://sessions/{s1}"),
+            format!("theuth://sessions/{s1}/?tab=1#turn3"),
+            format!("/c/{s1}"),
+            format!("/c/{s1}/"),
+            format!("/sessions/{s1}?from=nav"),
+            format!("/session/{s1}#top"),
+            format!("https://app.theuth.ai/c/{s1}"),
+            format!("http://localhost:3000/sessions/{s1}/?x=1#y"),
+            format!("https://example.com/session/{s1}#frag"),
+        ];
+
+        for (idx, form) in link_forms.iter().enumerate() {
+            let target = format!("Proj-{idx}");
+            let res = move_sessions(
+                &agents,
+                &store,
+                SessionMoveArgs {
+                    sessions: vec![form.clone()],
+                    space: None,
+                    project: Some(target.clone()),
+                    unfile: false,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(
+                res.refused.is_empty(),
+                "form {form:?} refused: {:?}",
+                res.refused
+            );
+            assert_eq!(res.moved.len(), 1, "form {form:?} did not move");
+            assert_eq!(res.moved[0].id, s1.to_string());
+            assert_eq!(res.moved[0].new_project.as_deref(), Some(target.as_str()));
+            assert_eq!(
+                store.session(s1).await.unwrap().unwrap().project.as_deref(),
+                Some(target.as_str())
+            );
+        }
+
+        let garbage = vec![
+            format!("session:{s1}/extra"),
+            "session:日本語?x=🦀#🔥".to_owned(),
+            "theuth://sessions/not-a-uuid".to_owned(),
+            "/c/".to_owned(),
+            "/sessions/".to_owned(),
+            "/session/".to_owned(),
+            "/c/日本語".to_owned(),
+            "theuth://sessions/日本語?x=🦀#🔥".to_owned(),
+            "https://日本語.example/c/日本語".to_owned(),
+            "http:///c/not-a-uuid".to_owned(),
+            format!("/c/{s1}/extra"),
+            "ftp://example.com/c/not-a-uuid".to_owned(),
+        ];
+
+        let res = move_sessions(
+            &agents,
+            &store,
+            SessionMoveArgs {
+                sessions: garbage.clone(),
+                space: None,
+                project: Some("GarbageCheck".into()),
+                unfile: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(res.moved.is_empty());
+        assert!(res.unchanged.is_empty());
+        assert_eq!(res.refused.len(), garbage.len());
+        for (raw, refused) in garbage.iter().zip(&res.refused) {
+            assert_eq!(&refused.id, raw);
+            assert!(
+                refused.reason.contains("not a session id"),
+                "unexpected reason for {raw:?}: {}",
+                refused.reason
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn session_move_unfile_hint_works_when_user_space_is_named_main() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let (_scratch, agents, store) = setup().await;
+        store
+            .create_workspace(
+                "ws-user-main",
+                "Main",
+                &["UserMainProj".into()],
+                None,
+                None,
+                None,
+                1,
+            )
+            .await
+            .unwrap();
+        store
+            .create_workspace("ws-work", "Work", &["WorkProj".into()], None, None, None, 2)
+            .await
+            .unwrap();
+        let s1 = new_chat(&agents, &store, "Unfile Hint Chat", Some("WorkProj")).await;
+
+        let err = move_sessions(
+            &agents,
+            &store,
+            SessionMoveArgs {
+                sessions: vec![s1.to_string()],
+                space: Some("Work".into()),
+                project: None,
+                unfile: true,
+            },
+        )
+        .await
+        .unwrap_err();
+
+        let suggested = err
+            .split_once("space=\"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(value, _)| value.to_owned())
+            .unwrap_or_else(|| panic!("expected space=\"...\" suggestion in error: {err}"));
+
+        let res = move_sessions(
+            &agents,
+            &store,
+            SessionMoveArgs {
+                sessions: vec![s1.to_string()],
+                space: Some(suggested),
+                project: None,
+                unfile: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(res.refused.is_empty(), "{:?}", res.refused);
+        assert_eq!(res.target_space.as_deref(), Some("Main"));
+        assert_eq!(res.target_project, None);
+        assert_eq!(res.moved.len(), 1);
+        assert_eq!(res.moved[0].old_project.as_deref(), Some("WorkProj"));
+        assert_eq!(res.moved[0].new_project, None);
+        assert_eq!(store.session(s1).await.unwrap().unwrap().project, None);
+    }
+
+    #[tokio::test]
+    async fn session_move_partial_replica_child_forwards_with_note_and_keeps_advisor_refusal() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let [caller_net, owner_net] =
+            crate::communication::mesh::loopback::nodes(&["caller", "owner"])
+                .try_into()
+                .ok()
+                .unwrap();
+
+        let owner_dir = crate::test_dir("space-owner");
+        let owner_a = crate::supervisor::tests::agents_on(
+            owner_dir.path().to_path_buf(),
+            Some("owner"),
+            false,
+        )
+        .await;
+        let owner_store = owner_a.store.clone();
+        let owner_rt = owner_a.rt.clone();
+        let owner_agents = Agents::spawn(owner_a);
+
+        let root_id = new_chat(&owner_agents, &owner_store, "Owner Root", Some("OldProj")).await;
+        let child_id = SessionId::new();
+        owner_store
+            .create_session(child_id, "test-model", Some(root_id), Some("worker"), None)
+            .await
+            .unwrap();
+        owner_store
+            .set_title(child_id, "Owner Child")
+            .await
+            .unwrap();
+
+        let mut rpc = jsonrpsee::RpcModule::new((owner_agents.clone(), owner_store.clone()));
+        rpc.register_async_method("set_session_project", |params, ctx, _| async move {
+            let (session, project): (SessionId, Option<String>) = params.parse()?;
+            forward::admit_forwarded(&ctx.1, session).await?;
+            ctx.0
+                .ask(SetSessionProject { session, project })
+                .await
+                .map_err(|e| rpc_core::failed(e.to_string()))
+        })
+        .unwrap();
+        let server = tokio::spawn(forward::serve(owner_rt.clone(), owner_net, rpc.into()));
+
+        // Partial replica on caller: holds only the child row owned by "owner", without its root.
+        let caller_dir = crate::test_dir("space-caller");
+        let caller_db = caller_dir.path().join("sessions.sqlite");
+        {
+            let seeded = Store::open(&caller_db, Some(mesh::EngineId("owner".into())))
+                .await
+                .unwrap();
+            seeded
+                .create_session(root_id, "test-model", None, None, Some("OldProj"))
+                .await
+                .unwrap();
+            seeded
+                .create_session(child_id, "test-model", Some(root_id), Some("worker"), None)
+                .await
+                .unwrap();
+            seeded.set_title(child_id, "Owner Child").await.unwrap();
+            seeded.close().await;
+            drop_session_row_raw(&caller_db, root_id);
+        }
+        let caller_a = crate::supervisor::tests::agents_on(
+            caller_dir.path().to_path_buf(),
+            Some("caller"),
+            false,
+        )
+        .await;
+        let caller_store = caller_a.store.clone();
+        let caller_agents = Agents::spawn(caller_a);
+        assert!(caller_store.session(root_id).await.unwrap().is_none());
+
+        let res = move_sessions_via(
+            &caller_agents,
+            &caller_store,
+            Some(caller_net as Arc<dyn replica::Transport>),
+            SessionMoveArgs {
+                sessions: vec![child_id.to_string()],
+                space: None,
+                project: Some("TargetProj".into()),
+                unfile: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(res.refused.is_empty(), "{:?}", res.refused);
+        assert!(res.unchanged.is_empty());
+        assert_eq!(res.moved.len(), 1);
+        assert_eq!(res.moved[0].id, child_id.to_string());
+        assert_eq!(res.moved[0].requested, None);
+        assert_eq!(res.moved[0].old_project, None);
+        assert_eq!(res.moved[0].note.as_deref(), Some(UNRESOLVED_ROOT_NOTE));
+        assert_eq!(res.moved[0].new_project.as_deref(), Some("TargetProj"));
+        let json = serde_json::to_value(&res).unwrap();
+        assert_eq!(json["moved"][0]["note"], UNRESOLVED_ROOT_NOTE);
+        assert!(json["moved"][0].get("requested").is_none(), "{json}");
+        assert_eq!(
+            owner_store
+                .session(root_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .project
+                .as_deref(),
+            Some("TargetProj")
+        );
+
+        // Advisor-root refusal stays intact when the root row IS present locally.
+        let advisor_root = SessionId::new();
+        caller_store
+            .create_session_kind(
+                advisor_root,
+                "test-model",
+                None,
+                None,
+                None,
+                SessionKind::Advisor,
+            )
+            .await
+            .unwrap();
+        let advisor_child = SessionId::new();
+        caller_store
+            .create_session(
+                advisor_child,
+                "test-model",
+                Some(advisor_root),
+                Some("sub"),
+                None,
+            )
+            .await
+            .unwrap();
+        let adv = move_sessions(
+            &caller_agents,
+            &caller_store,
+            SessionMoveArgs {
+                sessions: vec![advisor_child.to_string()],
+                space: None,
+                project: Some("TargetProj".into()),
+                unfile: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(adv.moved.is_empty());
+        assert_eq!(adv.refused.len(), 1);
+        assert!(
+            adv.refused[0].reason.contains("advisor"),
+            "{}",
+            adv.refused[0].reason
+        );
+
+        owner_rt.shutdown.cancel();
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn session_move_refuses_when_root_lookup_errors_instead_of_fallback() {
+        let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        tools::project_gate::set_archived_projects(Vec::<String>::new());
+
+        let [caller_net, owner_net] =
+            crate::communication::mesh::loopback::nodes(&["caller", "owner"])
+                .try_into()
+                .ok()
+                .unwrap();
+
+        let owner_dir = crate::test_dir("space-root-err-owner");
+        let owner_a = crate::supervisor::tests::agents_on(
+            owner_dir.path().to_path_buf(),
+            Some("owner"),
+            false,
+        )
+        .await;
+        let owner_store = owner_a.store.clone();
+        let owner_rt = owner_a.rt.clone();
+        let owner_agents = Agents::spawn(owner_a);
+
+        // Tree 1: root_of(child1) fails with "bad parent id" because root1's parent column is a
+        // non-UUID on the caller replica (child1's own parent is a valid UUID so store.session(child1)
+        // still succeeds, unlike corrupting child1.parent directly).
+        let root1 = new_chat(&owner_agents, &owner_store, "Owner Root 1", Some("OldProj")).await;
+        let child1 = SessionId::new();
+        owner_store
+            .create_session(child1, "test-model", Some(root1), Some("worker"), None)
+            .await
+            .unwrap();
+        owner_store
+            .set_title(child1, "Owner Child 1")
+            .await
+            .unwrap();
+
+        // Tree 2: root_of(child2) succeeds with Ok(root2), then store.session(root2) fails with
+        // "bad created_at" on the caller replica.
+        let root2 = new_chat(&owner_agents, &owner_store, "Owner Root 2", Some("OldProj")).await;
+        let child2 = SessionId::new();
+        owner_store
+            .create_session(child2, "test-model", Some(root2), Some("worker"), None)
+            .await
+            .unwrap();
+        owner_store
+            .set_title(child2, "Owner Child 2")
+            .await
+            .unwrap();
+
+        let mut rpc = jsonrpsee::RpcModule::new((owner_agents.clone(), owner_store.clone()));
+        rpc.register_async_method("set_session_project", |params, ctx, _| async move {
+            let (session, project): (SessionId, Option<String>) = params.parse()?;
+            forward::admit_forwarded(&ctx.1, session).await?;
+            ctx.0
+                .ask(SetSessionProject { session, project })
+                .await
+                .map_err(|e| rpc_core::failed(e.to_string()))
+        })
+        .unwrap();
+        let server = tokio::spawn(forward::serve(owner_rt.clone(), owner_net, rpc.into()));
+
+        let caller_dir = crate::test_dir("space-root-err-caller");
+        let caller_db = caller_dir.path().join("sessions.sqlite");
+        {
+            let seeded = Store::open(&caller_db, Some(mesh::EngineId("owner".into())))
+                .await
+                .unwrap();
+            seeded
+                .create_session(root1, "test-model", None, None, Some("OldProj"))
+                .await
+                .unwrap();
+            seeded
+                .create_session(child1, "test-model", Some(root1), Some("worker"), None)
+                .await
+                .unwrap();
+            seeded
+                .create_session(root2, "test-model", None, None, Some("OldProj"))
+                .await
+                .unwrap();
+            seeded
+                .create_session(child2, "test-model", Some(root2), Some("worker"), None)
+                .await
+                .unwrap();
+            seeded.close().await;
+            set_session_parent_raw(&caller_db, root1, "not-a-uuid");
+        }
+
+        let caller_a = crate::supervisor::tests::agents_on(
+            caller_dir.path().to_path_buf(),
+            Some("caller"),
+            false,
+        )
+        .await;
+        let caller_store = caller_a.store.clone();
+        let caller_agents = Agents::spawn(caller_a);
+        caller_store.break_session_for_test(root2).await;
+
+        // Preconditions: both child rows load cleanly, while root lookup fails at root_of (tree 1)
+        // and at store.session(root2) (tree 2).
+        let c1_summary = caller_store
+            .session(child1)
+            .await
+            .expect("child1 row must still load")
+            .expect("child1 row present");
+        assert_eq!(c1_summary.parent, Some(root1));
+        assert!(
+            caller_store.root_of(child1).await.is_err(),
+            "root_of(child1) must fail on corrupt ancestor parent"
+        );
+
+        let c2_summary = caller_store
+            .session(child2)
+            .await
+            .expect("child2 row must still load")
+            .expect("child2 row present");
+        assert_eq!(c2_summary.parent, Some(root2));
+        assert_eq!(caller_store.root_of(child2).await.unwrap(), root2);
+        assert!(
+            caller_store.session(root2).await.is_err(),
+            "store.session(root2) must fail on corrupt created_at"
+        );
+
+        let res = move_sessions_via(
+            &caller_agents,
+            &caller_store,
+            Some(caller_net as Arc<dyn replica::Transport>),
+            SessionMoveArgs {
+                sessions: vec![child1.to_string(), child2.to_string()],
+                space: None,
+                project: Some("TargetProj".into()),
+                unfile: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            res.moved.is_empty(),
+            "DB errors during root lookup must refuse, not fall back to moving: {:?}",
+            res.moved
+        );
+        assert!(res.unchanged.is_empty());
+        assert_eq!(res.refused.len(), 2, "{:?}", res.refused);
+        assert_eq!(res.refused[0].id, child1.to_string());
+        assert!(
+            res.refused[0].reason.contains("bad parent id"),
+            "unexpected reason for child1: {}",
+            res.refused[0].reason
+        );
+        assert_eq!(res.refused[1].id, child2.to_string());
+        assert!(
+            res.refused[1].reason.contains("bad created_at"),
+            "unexpected reason for child2: {}",
+            res.refused[1].reason
+        );
+        assert_eq!(
+            owner_store
+                .session(root1)
+                .await
+                .unwrap()
+                .unwrap()
+                .project
+                .as_deref(),
+            Some("OldProj"),
+            "owner must remain unchanged when caller root_of fails"
+        );
+        assert_eq!(
+            owner_store
+                .session(root2)
+                .await
+                .unwrap()
+                .unwrap()
+                .project
+                .as_deref(),
+            Some("OldProj"),
+            "owner must remain unchanged when caller store.session(root) fails"
+        );
+
+        owner_rt.shutdown.cancel();
+        let _ = server.await;
     }
 }

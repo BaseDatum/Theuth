@@ -11,6 +11,14 @@ fn mcp_live_desk_and_descendant() {
             eprintln!("no THEUTH_MONTY_WORKER/THEUTH_WORKER; skipping MCP Python lifecycle test");
             return;
         };
+        let _guard = RegistryGuard::new(&[
+            ROSTER_ACTOR,
+            ::tools::APPROVAL_ACTOR,
+            ::tools::ASK_ACTOR,
+            ::tools::JOBS_ACTOR,
+            ::tools::REGISTRY_ACTOR,
+            ::tools::MCP_ACTOR,
+        ]);
         let data = tempfile::tempdir().unwrap();
         let rt = Runtime::new(figment::Figment::new(), data.path().to_owned());
         let registry = ::tools::registry::start(&rt).await.unwrap();
@@ -120,6 +128,5 @@ fn mcp_live_desk_and_descendant() {
             repl.close().await;
         }
         actor.kill();
-        unregister(&[ROSTER_ACTOR]);
     });
 }

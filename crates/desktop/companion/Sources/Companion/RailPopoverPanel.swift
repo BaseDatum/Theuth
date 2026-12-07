@@ -4,12 +4,11 @@ import SwiftUI
 import TheuthKit
 
 /// Hover tooltip + section popover `NSPanel` for the single-capsule rail.
-/// Opens inward from the rail edge (left when docked right, right when docked left), clamped to `visibleFrame`.
+/// Opens away from the docked edge (left when docked right, right when docked left, downward when docked top), clamped to `visibleFrame`.
 @MainActor
 final class RailPopoverController {
     nonisolated static let popoverWidth: CGFloat = 280
     nonisolated static let popoverMaxHeight: CGFloat = 420
-    nonisolated static let sideOffset: CGFloat = 10
     nonisolated static let closeDelay: TimeInterval = 0.15
 
     enum Mode: Equatable {
@@ -94,15 +93,8 @@ final class RailPopoverController {
         let pop = panel.frame
         if pop.insetBy(dx: -6, dy: -6).contains(mouse) { return true }
         let rf = rail.panel.frame
-        // Span horizontally between rail and popover edges over the popover's vertical range.
-        let gapMinX = rf.midX < pop.midX ? rf.maxX - 4 : pop.maxX - 4
-        let gapMaxX = rf.midX < pop.midX ? pop.minX + 4 : rf.minX + 4
-        let bridge = NSRect(
-            x: min(gapMinX, gapMaxX),
-            y: min(pop.minY, anchorRect.minY) - 10,
-            width: max(0, abs(gapMaxX - gapMinX)),
-            height: max(pop.maxY, anchorRect.maxY) - min(pop.minY, anchorRect.minY) + 20
-        )
+        // The strip between rail and popover over the popover's range (sideways, or vertically for a top dock).
+        let bridge = RailGeometry.holdBridge(dock: rail.dock, railFrame: rf, popover: pop, anchor: anchorRect)
         return bridge.contains(mouse)
     }
 
@@ -273,26 +265,9 @@ final class RailPopoverController {
             size = NSSize(width: Self.popoverWidth, height: min(Self.popoverMaxHeight, max(64, ceil(fit.height))))
         }
 
-        let x: CGFloat
-        if rail.side == "left" {
-            x = railFrame.maxX + Self.sideOffset
-        } else {
-            x = railFrame.minX - Self.sideOffset - size.width
-        }
-
-        var y: CGFloat
-        if isTooltip {
-            y = anchor.midY - size.height / 2
-        } else {
-            // Top-aligned with the hovered icon + 6 pt offset (matches Rail.tsx alignOffset={-6}).
-            y = anchor.maxY + 6 - size.height
-        }
-
-        let v = screen.visibleFrame
-        let clampedX = min(max(v.minX + 8, x), v.maxX - size.width - 8)
-        let clampedY = min(max(v.minY + 8, y), v.maxY - size.height - 8)
-
-        panel.setFrame(NSRect(x: clampedX, y: clampedY, width: size.width, height: size.height), display: true)
+        let frame = RailGeometry.popoverFrame(dock: rail.dock, railFrame: railFrame, anchor: anchor, size: size,
+                                              isTooltip: isTooltip, visible: screen.visibleFrame)
+        panel.setFrame(frame, display: true)
         container.frame = NSRect(origin: .zero, size: size)
         hosting.frame = container.bounds
     }

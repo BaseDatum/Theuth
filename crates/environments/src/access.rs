@@ -1039,14 +1039,9 @@ pub fn compute_widens_chain(chain_top_down: &[Environment], adds: &[Primitive]) 
     // below it that doesn't already satisfy `adds` also widens; specifically we collect every
     // level from the first unsatisfied level (or any unsatisfied level) in parent-first order.
     let mut widens = Vec::new();
-    let mut ancestor_widened = false;
     for env in chain_top_down {
-        let satisfied = env_satisfies_primitives(env, adds);
-        if !satisfied || ancestor_widened {
-            if !satisfied {
-                widens.push(env.name.clone());
-                ancestor_widened = true;
-            }
+        if !env_satisfies_primitives(env, adds) {
+            widens.push(env.name.clone());
         }
     }
     widens
@@ -1299,15 +1294,14 @@ pub fn resolve_items_to_primitives(
                         }
                     }
                 }
-                if added_paths.is_empty() {
-                    if let Some(default_glob) = default_glob_for_kind(other_kind, &name)
-                        && validate_path_glob(&default_glob).is_ok()
-                    {
-                        added_paths.push(Primitive::Path {
-                            glob: default_glob,
-                            access: PathAccess::Read,
-                        });
-                    }
+                if added_paths.is_empty()
+                    && let Some(default_glob) = default_glob_for_kind(other_kind, &name)
+                    && validate_path_glob(&default_glob).is_ok()
+                {
+                    added_paths.push(Primitive::Path {
+                        glob: default_glob,
+                        access: PathAccess::Read,
+                    });
                 }
                 if added_paths.is_empty() {
                     return Err(StoreError::Invalid(format!(

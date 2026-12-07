@@ -117,6 +117,25 @@ pub struct PauseAgent {
     pub paused: bool,
 }
 
+/// Crate-internal `PauseAgent` with explicit actor attribution and budget-override
+/// policy: used by `agent_put` so desk callers log `agent:<desk>` and cannot lift
+/// a monthly budget cap, without altering the public `PauseAgent` / RPC wire.
+pub(crate) struct PauseAgentAs {
+    pub name: String,
+    pub paused: bool,
+    pub actor: String,
+    pub allow_budget_override: bool,
+}
+
+/// Crate-internal read-only preflight for [`PauseAgentAs`]: runs the pause
+/// validation (including the over-budget-cap refusal for desk callers) before
+/// `PutAgent` rewrites the file on disk.
+pub(crate) struct CheckPauseAgent {
+    pub name: String,
+    pub paused: bool,
+    pub allow_budget_override: bool,
+}
+
 /// `ask` → `Result<(), String>`: approve a proposal (67 §6.5): clears
 /// `proposed_by`, sets `paused: false`, drops the `proposals` row.
 /// `Err("no such agent" | "not a proposal")`.
@@ -3457,6 +3476,7 @@ impl Roster {
             priority: None,
             blockers: vec![],
             accent: None,
+            why: None,
         };
         let crossed = budget::crossed(&f.budget, before, after);
         if let Some(t) = crossed {
@@ -3546,15 +3566,79 @@ impl Roster {
         }
     }
 
+    /// Whether `name` has reached or exceeded its monthly budget cap for `month`.
+    /// Single source of truth for over-cap checks (`PauseAgent`, desk un-pause
+    /// refusal, and `root_budget_held`).
+    async fn over_budget_cap(&self, name: &str, month: &str) -> Option<(f64, f64, String)> {
+        let Budget::Monthly { amount, currency } = self.shared.file(name)?.budget else {
+            return None;
+        };
+        let spent = self.store.spent_month(name, month).await.unwrap_or(0.0);
+        (spent >= amount).then_some((spent, amount, currency))
+    }
+
+    /// Check whether un-pausing `name` hits the monthly budget cap override path.
+    /// Returns `Ok(Some(month))` when over cap and allowed (or already overridden),
+    /// `Ok(None)` when not over cap, or `Err` when a non-owner caller would need
+    /// to write a budget override.
+    async fn check_unpause_budget_override(
+        &self,
+        name: &str,
+        allow_budget_override: bool,
+    ) -> Result<Option<String>, String> {
+        let month = budget::month(now_ms());
+        let Some((spent, amount, currency)) = self.over_budget_cap(name, &month).await else {
+            return Ok(None);
+        };
+        if !allow_budget_override && !self.store.has_override(name, &month).await.unwrap_or(false) {
+            return Err(format!(
+                "cannot un-pause `{name}`: it is over its budget cap ({spent:.2} of {amount:.2} {currency} for {month}); the owner lifts it in the Agents view"
+            ));
+        }
+        Ok(Some(month))
+    }
+
+    /// Shared `PauseAgent` implementation with caller-supplied activity actor
+    /// and budget-override permission.
+    async fn pause_agent(
+        &mut self,
+        name: &str,
+        paused: bool,
+        actor: &str,
+        allow_budget_override: bool,
+    ) -> Result<(), String> {
+        if name == AgentName::DEFAULT {
+            return Err("theuth cannot be paused: it is the built-in default agent".into());
+        }
+        // 67 §6.4: un-pausing an agent past its cap is the manager's override
+        // for the month; the cap does not pause it again.
+        if !paused
+            && let Some(month) = self
+                .check_unpause_budget_override(name, allow_budget_override)
+                .await?
+            && allow_budget_override
+            && let Err(e) = self.store.set_override(name, &month, now_ms()).await
+        {
+            tracing::warn!(agent = %name, "budget override not recorded: {e:#}");
+        }
+        self.set_paused(name, paused).await?;
+        tasks::activity::record(
+            &self.rt,
+            tasks::activity::ActivityKind::AgentPaused,
+            actor,
+            name,
+            format!("{} {}", if paused { "paused" } else { "un-paused" }, name),
+        )
+        .await;
+        // 179: applied before the reply — a queued `Reconcile` left the desk
+        // open (judged, nudged, woken) until it ran.
+        self.sync_desks().await;
+        Ok(())
+    }
+
     /// Whether new wakes to the built-in `theuth` root agent are held because
     /// it reached its monthly budget cap without an override.
     async fn root_budget_held(&self) -> bool {
-        let Some(f) = self.shared.theuth() else {
-            return false;
-        };
-        let Budget::Monthly { amount, .. } = f.budget else {
-            return false;
-        };
         let month = budget::month(now_ms());
         if self
             .store
@@ -3564,11 +3648,9 @@ impl Roster {
         {
             return false;
         }
-        self.store
-            .spent_month(AgentName::DEFAULT, &month)
+        self.over_budget_cap(AgentName::DEFAULT, &month)
             .await
-            .unwrap_or(0.0)
-            >= amount
+            .is_some()
     }
 }
 
@@ -4899,6 +4981,11 @@ impl Message<PutAgent> for Roster {
         // switch's and the approval's — a stale copy (the budget card, a
         // second window) never flips them. A new file ("Hire paused") sets them.
         let old = self.shared.file(m.0.name.as_str());
+        m.0.reports_to = self.shared.validate_reports_to(
+            m.0.name.as_str(),
+            &m.0.reports_to,
+            old.as_ref().map(|o| o.reports_to.as_str()),
+        )?;
         if let Some(o) = &old {
             m.0.paused = o.paused;
             m.0.proposed_by.clone_from(&o.proposed_by);
@@ -4978,38 +5065,38 @@ impl Message<PauseAgent> for Roster {
     type Reply = Result<(), String>;
 
     async fn handle(&mut self, m: PauseAgent, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.pause_agent(&m.name, m.paused, "user", true).await
+    }
+}
+
+impl Message<PauseAgentAs> for Roster {
+    type Reply = Result<(), String>;
+
+    async fn handle(&mut self, m: PauseAgentAs, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.pause_agent(&m.name, m.paused, &m.actor, m.allow_budget_override)
+            .await
+    }
+}
+
+impl Message<CheckPauseAgent> for Roster {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        m: CheckPauseAgent,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         if m.name == AgentName::DEFAULT {
             return Err("theuth cannot be paused: it is the built-in default agent".into());
         }
-        // 67 §6.4: un-pausing an agent past its cap is the manager's override
-        // for the month; the cap does not pause it again.
-        if !m.paused
-            && let Some(Budget::Monthly { amount, .. }) =
-                self.shared.file(&m.name).map(|f| f.budget)
-        {
-            let month = budget::month(now_ms());
-            if self.store.spent_month(&m.name, &month).await.unwrap_or(0.0) >= amount
-                && let Err(e) = self.store.set_override(&m.name, &month, now_ms()).await
-            {
-                tracing::warn!(agent = %m.name, "budget override not recorded: {e:#}");
-            }
+        if self.shared.file(&m.name).is_none() {
+            return Err("no such agent".into());
         }
-        self.set_paused(&m.name, m.paused).await?;
-        tasks::activity::record(
-            &self.rt,
-            tasks::activity::ActivityKind::AgentPaused,
-            "user",
-            &m.name,
-            format!(
-                "{} {}",
-                if m.paused { "paused" } else { "un-paused" },
-                m.name
-            ),
-        )
-        .await;
-        // 179: applied before the reply — a queued `Reconcile` left the desk
-        // open (judged, nudged, woken) until it ran.
-        self.sync_desks().await;
+        if !m.paused {
+            let _ = self
+                .check_unpause_budget_override(&m.name, m.allow_budget_override)
+                .await?;
+        }
         Ok(())
     }
 }
@@ -5246,6 +5333,12 @@ impl Message<ProposeAgent> for Roster {
                 f.name
             ));
         }
+        let old = self.shared.file(f.name.as_str());
+        f.reports_to = self.shared.validate_reports_to(
+            f.name.as_str(),
+            &f.reports_to,
+            old.as_ref().map(|o| o.reports_to.as_str()),
+        )?;
         f.paused = true;
         f.proposed_by = Some(m.proposed_by.clone());
         // 194 R1: the same `memory_effort` rules as `PutAgent` (a new file).
@@ -6068,15 +6161,17 @@ pub fn actor() -> Option<ActorRef<Roster>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
+    mod desk_roster_edits;
     mod mcp_live;
 
     #[test]
     fn isolated_memory_refuses_legacy_parks_resumes_and_removes_without_main_fallback() {
         with_engine_lock(async {
             use runtime::Plugin;
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR, knowledge::KNOWLEDGE_ACTOR]);
             let data = tmp("isolated-lifecycle");
             let rt = Runtime::new(figment::Figment::new(), data.clone());
             let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
@@ -6197,7 +6292,6 @@ mod tests {
             {
                 k.kill();
             }
-            unregister(&[agent::AGENT_ACTOR, knowledge::KNOWLEDGE_ACTOR]);
             let _ = std::fs::remove_dir_all(data);
         });
     }
@@ -6231,21 +6325,39 @@ mod tests {
         .await
     }
 
-    /// Held by the test that registers a live engine as `AGENT_ACTOR`
-    /// (process-global) and by every test whose assertions depend on there
-    /// being none (the agent crate's `REGISTRY_TEST_LOCK` pattern).
+    /// Held by tests that register process-global kameo actors (`AGENT_ACTOR`,
+    /// `ATTENTION_ACTOR`, `TASKS_ACTOR`, `ROSTER_ACTOR`, etc.) and by every
+    /// test whose assertions depend on there being none (the agent crate's
+    /// `REGISTRY_TEST_LOCK` pattern).
     static AGENT_RIG: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Run `body` under [`AGENT_RIG`]: the lock is taken before the runtime
     /// is built and released after it is dropped, so a registered engine is
     /// dead before the next gated test looks the name up.
-    fn with_engine_lock<F: Future>(body: F) -> F::Output {
+    pub(crate) fn with_engine_lock<F: Future>(body: F) -> F::Output {
         let _lock = AGENT_RIG.lock().unwrap_or_else(|p| p.into_inner());
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("test runtime")
             .block_on(body)
+    }
+
+    /// Drop guard that unregisters process-global kameo actor names on both
+    /// normal exit and unwind/panic, preventing leaked registrations from
+    /// poisoning subsequent tests in the same test binary.
+    pub(crate) struct RegistryGuard(&'static [&'static str]);
+
+    impl RegistryGuard {
+        pub(crate) fn new(names: &'static [&'static str]) -> Self {
+            Self(names)
+        }
+    }
+
+    impl Drop for RegistryGuard {
+        fn drop(&mut self) {
+            unregister(self.0);
+        }
     }
 
     /// Poll `ok` (every 50 ms, up to 10 s) until it holds; events ride the
@@ -6483,6 +6595,7 @@ mod tests {
     #[test]
     fn desks_follow_configured_and_default_models_on_a_live_engine() {
         with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
             let data = tmp("rig");
             // `eyes` under two providers: the bare id is ambiguous — the one
             // way a catalog resolve fails (unknown `provider/model` passes through).
@@ -6644,10 +6757,6 @@ mod tests {
             actor.kill();
             sink.kill();
             agents.kill();
-            kameo::registry::ACTOR_REGISTRY
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(agent::AGENT_ACTOR);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -6660,6 +6769,7 @@ mod tests {
     #[test]
     fn theuth_effort_is_validated_persisted_and_reaches_its_desk() {
         with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
             let data = tmp("theuth-effort");
             std::fs::write(
                 data.join("models.json"),
@@ -6744,10 +6854,6 @@ mod tests {
 
             actor.kill();
             agents.kill();
-            kameo::registry::ACTOR_REGISTRY
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(agent::AGENT_ACTOR);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -6796,6 +6902,7 @@ mod tests {
     #[test]
     fn theuth_effort_reaches_a_desk_that_is_not_open() {
         with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
             let data = tmp("theuth-effort-closed");
             std::fs::write(data.join("models.json"), EFFORT_MODELS).unwrap();
             let yaml = data.join("config.yaml");
@@ -6876,6 +6983,7 @@ mod tests {
     #[test]
     fn a_hired_agents_effort_only_edit_is_live() {
         with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
             let data = tmp("hired-effort");
             std::fs::write(data.join("models.json"), EFFORT_MODELS).unwrap();
             let dir = data.join(file::DIR);
@@ -6923,7 +7031,6 @@ mod tests {
 
             actor.kill();
             agents.kill();
-            unregister(&[agent::AGENT_ACTOR]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -7745,6 +7852,7 @@ mod tests {
     #[test]
     fn resume_wake_to_a_taken_session_does_not_set_serving() {
         with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
             let data = tmp("resume-taken");
             std::fs::write(data.join(file::DIR).join("ops.md"), "Ops.\n").unwrap();
             let rt = Runtime::new(figment::Figment::new(), data.clone());
@@ -7779,16 +7887,12 @@ mod tests {
             assert_eq!(status_of(&actor).await, AgentStatus::Idle);
             actor.kill();
             agents.kill();
-            kameo::registry::ACTOR_REGISTRY
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(agent::AGENT_ACTOR);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
 
     /// Forget actors a test registered under global names (their runtime dies with the test).
-    fn unregister(names: &[&str]) {
+    pub(crate) fn unregister(names: &[&str]) {
         let mut reg = kameo::registry::ACTOR_REGISTRY
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -7816,6 +7920,7 @@ mod tests {
                 priority: None,
                 blockers: vec![],
                 accent: None,
+                why: None,
             },
             created_by: "user".into(),
             session: None,
@@ -7860,6 +7965,7 @@ mod tests {
     fn pause_closes_the_desk_and_keeps_checkouts() {
         with_engine_lock(async {
             use runtime::Plugin as _;
+            let _guard = RegistryGuard::new(&[tasks::TASKS_ACTOR, tasks::activity::ACTIVITY_ACTOR]);
             let (data, mut r, session, _) = desk_rig("pause-keeps", Some(plain_serving()), 0).await;
             Box::new(tasks::TasksPlugin).start(&r.rt).await.unwrap();
             let t = tasks::actor().expect("tasks up");
@@ -7894,7 +8000,6 @@ mod tests {
                 "no manager wake"
             );
             t.kill();
-            unregister(&[tasks::TASKS_ACTOR, tasks::activity::ACTIVITY_ACTOR]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -7905,6 +8010,7 @@ mod tests {
     #[test]
     fn unpause_reopens_desk_and_releases_claims() {
         with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
             let data = tmp("unpause");
             std::fs::write(data.join(file::DIR).join("ops.md"), "Ops.\n").unwrap();
             let rt = Runtime::new(figment::Figment::new(), data.clone());
@@ -7929,7 +8035,6 @@ mod tests {
             assert_eq!(r.unreleased, vec![desk], "claims released");
             assert!(!r.shared.is_paused("ops"), "wakes flow at once");
             agents.kill();
-            unregister(&[agent::AGENT_ACTOR]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -7981,6 +8086,7 @@ mod tests {
     #[test]
     fn budget_cap_pause_suspends() {
         with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
             let data = tmp("budget-pause");
             std::fs::write(data.join(file::DIR).join("ops.md"), "Ops.\n").unwrap();
             let rt = Runtime::new(figment::Figment::new(), data.clone());
@@ -8029,7 +8135,6 @@ mod tests {
                 "accepted after the un-pause"
             );
             agents.kill();
-            unregister(&[agent::AGENT_ACTOR]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -8079,6 +8184,7 @@ mod tests {
     #[test]
     fn turn_that_ends_inside_the_drain_window_is_judged_not_redelivered() {
         with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
             let data = tmp("drain-window");
             std::fs::write(data.join(file::DIR).join("ops.md"), "Ops.\n").unwrap();
             let rt = Runtime::new(figment::Figment::new(), data.clone());
@@ -8131,7 +8237,6 @@ mod tests {
             assert!(judged, "the wake was judged handled");
             actor.kill();
             agents.kill();
-            unregister(&[agent::AGENT_ACTOR]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -8143,6 +8248,7 @@ mod tests {
     #[test]
     fn propose_checks_the_memory_effort() {
         with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
             let data = tmp("propose-effort");
             std::fs::write(
                 data.join("models.json"),
@@ -8200,7 +8306,6 @@ mod tests {
             assert_eq!(echo.memory_effort.as_deref(), Some("low"));
             actor.kill();
             agents.kill();
-            unregister(&[agent::AGENT_ACTOR]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -8211,6 +8316,7 @@ mod tests {
     #[test]
     fn stopped_card_through_the_attention_actor() {
         with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR, attention::ATTENTION_ACTOR]);
             let data = tmp("stopped-card");
             let rt = Runtime::new(figment::Figment::new(), data.clone());
             let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
@@ -8223,9 +8329,28 @@ mod tests {
             async fn stopped(
                 att: &ActorRef<attention::Attention>,
             ) -> Vec<attention::AttentionItem> {
-                att.ask(attention::ListAttention)
-                    .await
-                    .unwrap()
+                // Wait for any in-flight/pending background gather to finish and
+                // commit into `cached`. Compare only `Finished` ids against
+                // `ListAttention` so a concurrent `AlertDue` gather populating
+                // `alert` after `alert_delay_ms` cannot spuriously fail the check.
+                let items =
+                    tokio::time::timeout(Duration::from_secs(5), att.ask(attention::ForceRecheck))
+                        .await
+                        .expect("ForceRecheck timed out")
+                        .unwrap();
+                let listed = att.ask(attention::ListAttention).await.unwrap();
+                let finished_ids = |xs: &[attention::AttentionItem]| -> Vec<String> {
+                    xs.iter()
+                        .filter(|i| i.kind == attention::AttentionKind::Finished)
+                        .map(|i| i.id.clone())
+                        .collect()
+                };
+                assert_eq!(
+                    finished_ids(&listed),
+                    finished_ids(&items),
+                    "cached ListAttention finished ids match settled gather"
+                );
+                items
                     .into_iter()
                     .filter(|i| i.kind == attention::AttentionKind::Finished)
                     .collect()
@@ -8284,7 +8409,6 @@ mod tests {
             assert!(stopped(&att).await.is_empty());
             att.kill();
             agents.kill();
-            unregister(&[agent::AGENT_ACTOR, attention::ATTENTION_ACTOR]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -8296,23 +8420,66 @@ mod tests {
     /// started, none cancelled) is published.
     #[test]
     fn dismiss_many_mixed_batch_publishes_once_and_wakes_nobody() {
+        use figment::providers::{Format, Yaml};
+        use runtime::kameo_actors::message_bus::Publish;
+
+        #[derive(Clone, Copy)]
+        struct ReadSeen;
+
         #[derive(kameo::Actor)]
-        struct Seen(Arc<std::sync::Mutex<(usize, usize)>>);
+        struct Seen {
+            changed: usize,
+            agent_events: usize,
+            requests: tokio::sync::watch::Sender<(bool, bool)>,
+        }
         impl Message<attention::AttentionChanged> for Seen {
             type Reply = ();
             async fn handle(&mut self, _: attention::AttentionChanged, _: &mut Context<Self, ()>) {
-                self.0.lock().unwrap().0 += 1;
+                self.changed += 1;
             }
         }
         impl Message<agent::AgentEvent> for Seen {
             type Reply = ();
             async fn handle(&mut self, _: agent::AgentEvent, _: &mut Context<Self, ()>) {
-                self.0.lock().unwrap().1 += 1;
+                self.agent_events += 1;
+            }
+        }
+        impl Message<::tools::ApprovalRequested> for Seen {
+            type Reply = ();
+            async fn handle(&mut self, _: ::tools::ApprovalRequested, _: &mut Context<Self, ()>) {
+                self.requests.send_modify(|s| s.0 = true);
+            }
+        }
+        impl Message<::tools::AskRequested> for Seen {
+            type Reply = ();
+            async fn handle(&mut self, _: ::tools::AskRequested, _: &mut Context<Self, ()>) {
+                self.requests.send_modify(|s| s.1 = true);
+            }
+        }
+        impl Message<ReadSeen> for Seen {
+            type Reply = (usize, usize);
+            async fn handle(
+                &mut self,
+                _: ReadSeen,
+                _: &mut Context<Self, (usize, usize)>,
+            ) -> (usize, usize) {
+                (self.changed, self.agent_events)
             }
         }
         with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[
+                agent::AGENT_ACTOR,
+                attention::ATTENTION_ACTOR,
+                ::tools::APPROVAL_ACTOR,
+                ::tools::ASK_ACTOR,
+            ]);
             let data = tmp("dismiss-many");
-            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            // Keep alert and rescore timers well outside the test so neither can
+            // publish an unrelated `AttentionChanged` mid-batch.
+            let cfg = figment::Figment::new().merge(Yaml::string(
+                "roster:\n  alert_delay_ms: 600000\n  attention:\n    rescore_secs: 600\n",
+            ));
+            let rt = Runtime::new(cfg, data.clone());
             let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
                 .await
                 .unwrap();
@@ -8328,11 +8495,17 @@ mod tests {
                 .await
                 .unwrap();
             let att = attention::Attention::start(&rt, &store).await.unwrap();
-            let seen = Arc::new(std::sync::Mutex::new((0, 0)));
-            let sub = Seen::spawn(Seen(seen.clone()));
+            let (req_tx, mut req_rx) = tokio::sync::watch::channel((false, false));
+            let sub = Seen::spawn(Seen {
+                changed: 0,
+                agent_events: 0,
+                requests: req_tx,
+            });
             rt.subscribe::<Seen, attention::AttentionChanged>(&sub)
                 .await;
             rt.subscribe::<Seen, agent::AgentEvent>(&sub).await;
+            rt.subscribe::<Seen, ::tools::ApprovalRequested>(&sub).await;
+            rt.subscribe::<Seen, ::tools::AskRequested>(&sub).await;
 
             let approved = tokio::spawn({
                 let approval = approval.clone();
@@ -8381,29 +8554,31 @@ mod tests {
             })
             .await
             .unwrap();
-            let kinds = || async {
-                let mut k: Vec<_> = att
-                    .ask(attention::ListAttention)
+            // Wait until both spawned request tasks have published on the bus, flush the
+            // bus so `Attention` has both events queued, then settle with `ForceRecheck`.
+            tokio::time::timeout(Duration::from_secs(5), req_rx.wait_for(|&(a, q)| a && q))
+                .await
+                .expect("approval and ask requests were not published")
+                .unwrap();
+            rt.bus.ask(Publish(())).await.unwrap();
+            let initial =
+                tokio::time::timeout(Duration::from_secs(5), att.ask(attention::ForceRecheck))
                     .await
-                    .unwrap()
-                    .into_iter()
-                    .map(|i| (i.id.split(':').next().unwrap().to_owned(), i.id))
-                    .collect();
-                k.sort();
-                k
-            };
-            eventually("approval, ask and stopped card listed", async || {
-                kinds()
-                    .await
-                    .iter()
-                    .map(|(k, _)| k.as_str())
-                    .collect::<Vec<_>>()
-                    == ["approval", "ask", "finished"]
-            })
-            .await;
-            let ids: Vec<String> = kinds().await.into_iter().map(|(_, id)| id).collect();
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            let before = *seen.lock().unwrap();
+                    .expect("initial ForceRecheck timed out")
+                    .unwrap();
+            let mut kinds: Vec<_> = initial
+                .into_iter()
+                .map(|i| (i.id.split(':').next().unwrap().to_owned(), i.id))
+                .collect();
+            kinds.sort();
+            assert_eq!(
+                kinds.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+                ["approval", "ask", "finished"]
+            );
+            let ids: Vec<String> = kinds.into_iter().map(|(_, id)| id).collect();
+            // Drain the bus and `Seen` mailbox before snapshotting `before`.
+            rt.bus.ask(Publish(())).await.unwrap();
+            let before = sub.ask(ReadSeen).await.unwrap();
 
             let out = att
                 .ask(attention::DismissMany {
@@ -8438,26 +8613,32 @@ mod tests {
                 a.left_to_agent && !a.timed_out && a.answers.is_none(),
                 "the ask's call goes on, left to the agent"
             );
-            // Let the trailing `ApprovalResolved` / `AskResolved` reach the actor and settle.
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            // Both `ApprovalResolved` and `AskResolved` are published before `approved`/`asked`
+            // reply; flush the bus into `Attention`, settle any trailing gathers with
+            // `ForceRecheck`, then flush the bus and `Seen` mailbox before asserting counters.
+            rt.bus.ask(Publish(())).await.unwrap();
+            let settled =
+                tokio::time::timeout(Duration::from_secs(5), att.ask(attention::ForceRecheck))
+                    .await
+                    .expect("post-dismiss ForceRecheck timed out")
+                    .unwrap();
+            assert!(
+                settled.is_empty(),
+                "settled list must be empty: {settled:?}"
+            );
             assert!(att.ask(attention::ListAttention).await.unwrap().is_empty());
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            let after = *seen.lock().unwrap();
+            rt.bus.ask(Publish(())).await.unwrap();
+            let after = sub.ask(ReadSeen).await.unwrap();
             assert_eq!(after.0, before.0 + 1, "exactly one AttentionChanged");
             assert_eq!(
                 after.1, before.1,
                 "no agent event: no turn started or cancelled"
             );
+            sub.kill();
             att.kill();
             approval.kill();
             asks.kill();
             agents.kill();
-            unregister(&[
-                agent::AGENT_ACTOR,
-                attention::ATTENTION_ACTOR,
-                ::tools::APPROVAL_ACTOR,
-                ::tools::ASK_ACTOR,
-            ]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -8580,6 +8761,7 @@ mod tests {
     #[test]
     fn deliver_wake_forks_stream_when_busy_and_log_mode() {
         with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
             let data = tmp("streams-fork");
             std::fs::write(
                 data.join(file::DIR).join("ops.md"),
@@ -8699,7 +8881,6 @@ mod tests {
 
             actor.kill();
             agents.kill();
-            unregister(&[agent::AGENT_ACTOR]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -8709,6 +8890,7 @@ mod tests {
     #[test]
     fn deliver_wake_routes_checked_out_task_to_holding_stream() {
         with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
             let data = tmp("streams-route-holder");
             std::fs::write(
                 data.join(file::DIR).join("ops.md"),
@@ -8785,7 +8967,6 @@ mod tests {
 
             actor.kill();
             agents.kill();
-            unregister(&[agent::AGENT_ACTOR]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -8796,6 +8977,7 @@ mod tests {
     #[test]
     fn sibling_notes_batched_once_per_turn_and_file_overlap_gated() {
         with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
             let data = tmp("streams-notes");
             std::fs::write(
                 data.join(file::DIR).join("ops.md"),
@@ -8993,7 +9175,6 @@ mod tests {
 
             actor.kill();
             agents.kill();
-            unregister(&[agent::AGENT_ACTOR]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -9006,6 +9187,11 @@ mod tests {
     fn stream_end_archives_updates_ledger_not_journal_and_notifies_s0() {
         with_engine_lock(async {
             use runtime::Plugin as _;
+            let _guard = RegistryGuard::new(&[
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
             let data = tmp("stream-end");
             std::fs::write(
                 data.join(file::DIR).join("ops.md"),
@@ -9203,11 +9389,6 @@ mod tests {
             actor.kill();
             tasks_actor.kill();
             agents.kill();
-            unregister(&[
-                agent::AGENT_ACTOR,
-                tasks::TASKS_ACTOR,
-                tasks::activity::ACTIVITY_ACTOR,
-            ]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -9219,6 +9400,11 @@ mod tests {
     fn stream_end_prefers_task_move_summary_outcome() {
         with_engine_lock(async {
             use runtime::Plugin as _;
+            let _guard = RegistryGuard::new(&[
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
             let data = tmp("stream-end-summary");
             std::fs::write(
                 data.join(file::DIR).join("ops.md"),
@@ -9380,11 +9566,6 @@ mod tests {
             actor.kill();
             tasks_actor.kill();
             agents.kill();
-            unregister(&[
-                agent::AGENT_ACTOR,
-                tasks::TASKS_ACTOR,
-                tasks::activity::ACTIVITY_ACTOR,
-            ]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -9395,13 +9576,7 @@ mod tests {
     fn stream_end_defers_while_child_running() {
         with_engine_lock(async {
             use runtime::Plugin as _;
-            struct Cleanup(&'static [&'static str]);
-            impl Drop for Cleanup {
-                fn drop(&mut self) {
-                    unregister(self.0);
-                }
-            }
-            let _cleanup = Cleanup(&[
+            let _guard = RegistryGuard::new(&[
                 agent::AGENT_ACTOR,
                 tasks::TASKS_ACTOR,
                 tasks::activity::ACTIVITY_ACTOR,
@@ -9584,11 +9759,6 @@ mod tests {
             actor.kill();
             tasks_actor.kill();
             agents.kill();
-            unregister(&[
-                agent::AGENT_ACTOR,
-                tasks::TASKS_ACTOR,
-                tasks::activity::ACTIVITY_ACTOR,
-            ]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -9598,6 +9768,7 @@ mod tests {
     #[test]
     fn paused_desk_preserves_streams_across_pause_resume() {
         with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
             let data = tmp("streams-pause-resume");
             std::fs::write(
                 data.join(file::DIR).join("ops.md"),
@@ -9675,7 +9846,6 @@ mod tests {
             assert_eq!(meta.label, "s1");
 
             agents.kill();
-            unregister(&[agent::AGENT_ACTOR]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -9688,6 +9858,11 @@ mod tests {
         with_engine_lock(async {
             use agent::IdentitySource as _;
             use runtime::Plugin as _;
+            let _guard = RegistryGuard::new(&[
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
 
             let data = tmp("stream-prompt-matches-desk");
             std::fs::write(
@@ -9847,7 +10022,6 @@ mod tests {
             router.kill();
             tasks_actor.kill();
             agents.kill();
-            unregister(&[agent::AGENT_ACTOR, tasks::TASKS_ACTOR]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
@@ -9859,13 +10033,7 @@ mod tests {
     fn streams_rehydrate_after_restart() {
         with_engine_lock(async {
             use runtime::Plugin as _;
-            struct Cleanup(&'static [&'static str]);
-            impl Drop for Cleanup {
-                fn drop(&mut self) {
-                    unregister(self.0);
-                }
-            }
-            let _cleanup = Cleanup(&[
+            let _guard = RegistryGuard::new(&[
                 agent::AGENT_ACTOR,
                 tasks::TASKS_ACTOR,
                 tasks::activity::ACTIVITY_ACTOR,
@@ -10019,13 +10187,7 @@ mod tests {
     fn orphan_stream_closed_on_boot() {
         with_engine_lock(async {
             use runtime::Plugin as _;
-            struct Cleanup(&'static [&'static str]);
-            impl Drop for Cleanup {
-                fn drop(&mut self) {
-                    unregister(self.0);
-                }
-            }
-            let _cleanup = Cleanup(&[
+            let _guard = RegistryGuard::new(&[
                 agent::AGENT_ACTOR,
                 tasks::TASKS_ACTOR,
                 tasks::activity::ACTIVITY_ACTOR,
@@ -10601,6 +10763,12 @@ mod tests {
     fn comment_wake_carries_new_comments_and_truncates_utf8_safely() {
         with_engine_lock(async {
             use runtime::Plugin as _;
+            let _guard = RegistryGuard::new(&[
+                ROSTER_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+                agent::AGENT_ACTOR,
+            ]);
             let data = tmp("comment-wake-text");
             std::fs::write(data.join(file::DIR).join("ops.md"), "Ops.\n").unwrap();
             let rt = Runtime::new(figment::Figment::new(), data.clone());
@@ -10831,7 +10999,6 @@ mod tests {
             roster_actor.kill();
             tasks_actor.kill();
             agents.kill();
-            unregister(&[ROSTER_ACTOR, tasks::TASKS_ACTOR, agent::AGENT_ACTOR]);
             let _ = std::fs::remove_dir_all(&data);
         });
     }
