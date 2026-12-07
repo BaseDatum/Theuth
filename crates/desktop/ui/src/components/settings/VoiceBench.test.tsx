@@ -30,7 +30,7 @@ vi.mock('@/lib/rpc', async (original) => ({
 
 const comp = (c: Partial<VoiceBenchComponent> & Pick<VoiceBenchComponent, 'id'>): VoiceBenchComponent => ({
   label: c.id,
-  tier: 'parakeet-tdt-0.6b-v3 int8',
+  tier: 'parakeet-tdt',
   rtf: 0.2,
   ttfaMs: 180,
   verdict: 'fast',
@@ -41,7 +41,7 @@ const stored: VoiceBenchRun = {
   atMs: Date.now() - 3 * 60_000,
   machine: { accelerator: 'mlx', label: 'Apple M2 Pro' },
   components: [
-    comp({ id: 'tts', tier: 'kokoro-82m', rtf: 0.18, ttfaMs: 120, verdict: 'fast' }),
+    comp({ id: 'tts', tier: 'pocket-tts-en-2026-10', rtf: 0.18, ttfaMs: 120, verdict: 'fast' }),
     comp({ id: 'stt-stream', rtf: 0.71, ttfaMs: 410, verdict: 'ok' }),
     comp({ id: 'stt-utterance', rtf: 0.2, ttfaMs: 250, verdict: 'fast' }),
   ],
@@ -53,11 +53,11 @@ const fresh: VoiceBenchRun = {
   components: [
     comp({
       id: 'tts',
-      tier: 'kokoro-82m',
+      tier: 'pocket-tts-en-2026-10',
       rtf: 2.1,
       ttfaMs: 1900,
       verdict: 'slow',
-      switch: { kind: 'cloud', text: 'Set voice.tts_provider = "cloud" to synthesise in the cloud.', cloudSettings: '/settings/voice' },
+      switch: { kind: 'cloud', text: 'configure a cloud speech provider in Settings (/settings/dictation)', cloudSettings: '/settings/dictation' },
     }),
     comp({
       id: 'stt-stream',
@@ -71,7 +71,7 @@ const fresh: VoiceBenchRun = {
       rtf: 1.6,
       ttfaMs: 5200,
       verdict: 'slow',
-      switch: { kind: 'mlx', text: 'Set voice.stt_engine = "mlx" to run the full model on the Apple GPU.' },
+      switch: { kind: 'mlx', text: 'set voice.stt_engine = "mlx"' },
     }),
   ],
   summary: { ok: false, text: 'Speech is slower than real time here; see the suggestions above.' },
@@ -180,19 +180,19 @@ test('a slow component on CPU names the switch with a link to the cloud settings
   const tts = row('tts')
   expect(tts.textContent).toContain('2.1x too slow')
   expect(tts.textContent).toContain('Slow')
-  expect(tts.textContent).toContain('Set voice.tts_provider = "cloud"')
+  expect(tts.textContent).toContain('configure a cloud speech provider in Settings (/settings/dictation)')
   const cloud = [...tts.querySelectorAll('a')].find((a) => a.textContent === 'Open cloud settings')!
-  expect(cloud.getAttribute('href')).toBe('/settings/voice')
+  expect(cloud.getAttribute('href')).toBe('/settings/dictation')
   await click(cloud as unknown as HTMLElement)
-  expect(router.state.location.pathname).toBe('/settings/voice')
+  expect(router.state.location.pathname).toBe('/settings/dictation')
   const utterance = row('stt-utterance')
-  expect(utterance.textContent).toContain('Set voice.stt_engine = "mlx"')
+  expect(utterance.textContent).toContain('set voice.stt_engine = "mlx"')
   expect(utterance.textContent).toContain('Switch to MLX')
   expect([...utterance.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual(['/settings/dictation'])
 })
 
 test('a smaller-tier switch names its tier in the bold lead; without a tier it shows the engine text alone', async () => {
-  const text = 'Set voice.stt_tier = "small" for a smaller model.'
+  const text = 'set voice.dictation_model_dir = "small"'
   const slow = (tier?: string) => ({ ...stored, components: [comp({ id: 'stt-utterance', rtf: 1.6, ttfaMs: 5200, verdict: 'slow', switch: { kind: 'smaller-tier', text, ...(tier ? { tier } : {}) } })] })
   engine.last = slow('small')
   await mount()
@@ -263,7 +263,7 @@ test('speed and cloud-route helpers', () => {
   expect(speedText(0.42)).toBe('x0.42 real time')
   expect(speedText(2.14)).toBe('2.1x too slow')
   expect(speedText(null)).toBe('—')
-  expect(cloudTarget('/settings/voice')).toEqual({ tab: 'voice' })
+  expect(cloudTarget('/settings/dictation')).toEqual({ tab: 'dictation' })
   expect(cloudTarget('/settings/dictation?focus=cloud#audio-enhancements')).toEqual({ tab: 'dictation', focus: 'cloud', hash: 'audio-enhancements' })
   expect(cloudTarget('https://evil.example/x')).toEqual({ tab: 'voice' })
   expect(cloudTarget('/settings/not-a-tab')).toEqual({ tab: 'voice' })
