@@ -1674,7 +1674,10 @@ impl Agents {
                 };
                 (
                     PendingTransport::Dial(dialer),
-                    None,
+                    // A node's native session reports no model select, and the child's `agent` and `model`
+                    // columns hold the node's name: the spawn's own model is the one it runs, recorded as the
+                    // `harness_model` unless the node reports one (a harness on it does).
+                    pick.0.map(str::to_owned),
                     Some(meta),
                     None,
                     None,
@@ -28561,6 +28564,40 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!((free, turn), (1, false), "permit released with the turn");
+    }
+
+    /// A node child's `agent` and `model` columns hold the node's name (the harness convention), and a native
+    /// node reports no model select — so without the spawn's own `model` recorded as the child's `harness_model`
+    /// nothing names the model it runs, and every surface falls back to the node name. The spawn's model lands
+    /// in the row and as `HarnessModelChanged`; the node name stays in `agent` only.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn node_child_without_a_reported_model_records_the_requested_one() {
+        let (_scratch, a) = agents().await;
+        let mut fake = node(&a, "box");
+        let rt = a.rt.clone();
+        let store = a.store.clone();
+        let (agents, p) = rooted(a).await;
+        let mut rx = tap(&rt).await;
+        let mut m = spawn_on(p, "box", "e1", "go");
+        m.model = Some("anthropic/claude-opus-5-5".into());
+        let (_, e1, _) = agents.ask(m).await.unwrap();
+        fake.handshake(Vec::new(), None).await;
+        let e = next_event(
+            &mut rx,
+            |e| matches!(e, AgentEvent::HarnessModelChanged { session, .. } if *session == e1),
+        )
+        .await;
+        assert!(
+            matches!(&e, AgentEvent::HarnessModelChanged { model, .. } if model == "anthropic/claude-opus-5-5"),
+            "{e:?}"
+        );
+        let row = store.session(e1).await.unwrap().unwrap();
+        assert_eq!(
+            row.harness_model.as_deref(),
+            Some("anthropic/claude-opus-5-5")
+        );
+        assert_eq!(row.agent.as_deref(), Some("box"));
     }
 
     /// 141 §5.4: a watch-only row is never driven — `session()` (the one

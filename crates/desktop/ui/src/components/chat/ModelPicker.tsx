@@ -179,7 +179,7 @@ export function LocalTag() {
  * out. Every other prop (id, aria-label, disabled, size, the Radix trigger's state and ref) reaches the `Button`;
  * `className` merges last.
  */
-export function QuietModelTrigger({ name, effort, local, className, ...props }: ComponentProps<typeof Button> & { name: string; effort?: string | null; local?: boolean }) {
+export function QuietModelTrigger({ name, effort, machine, local, className, ...props }: ComponentProps<typeof Button> & { name: string; effort?: string | null; machine?: string | null; local?: boolean }) {
   return (
     <Button
       variant="ghost"
@@ -191,6 +191,7 @@ export function QuietModelTrigger({ name, effort, local, className, ...props }: 
     >
       <span className="min-w-0 truncate">{name}</span>
       {effort && <span className="shrink-0">· {effort}</span>}
+      {machine && <span className="shrink-0">· on {machine}</span>}
       {local && <LocalTag />}
       <ChevronDown className="size-3.5 opacity-60" />
     </Button>

@@ -12,6 +12,8 @@ import { useDraftTarget, useDrafts } from '@/lib/drafts'
 import { harnessCurrent, harnessGroups, harnessOptionsKey } from '@/lib/harness-options'
 import { rememberHarnessOptions, useHarnessOptionsCache } from '@/lib/harness-options-cache'
 import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
+import { useMesh } from '@/components/tasks/queries'
+import { isMachineName, type Placement, placement, realModel } from '@/lib/remote-model'
 import { useTouchLayout } from '@/lib/mobile'
 import { usePanes } from '@/lib/panes'
 import { cn } from '@/lib/utils'
@@ -64,18 +66,17 @@ export function useFavorites(): { favorites: string[]; toggleFavorite(id: string
   return { favorites, toggleFavorite }
 }
 
-/** 183 §12.2 / §5.6: the catalog of the engine that would run this chat — a remote session's owner, or the new chat's
- * machine — via `list_models(engine)`; this engine's own list otherwise (the shared `queryKeys.models` entry). */
+/** 183 §12.2 / §5.6: the catalog of the engine that would run this chat — a remote session's owner, a node child's machine,
+ * or the new chat's machine — via `list_models(engine)`; this engine's own list otherwise (the shared `queryKeys.models`
+ * entry). A machine's name is never a model in it: a stray entry named after one is dropped. */
 export function useModels(session: string | null, enabled = true, targetEngine?: string | null): ModelInfo[] {
-  const canQuery1 = useQuerySupport(["list_sessions"])
   const canQuery1_2 = useQuerySupport(["list_models"])
   const api = useApi()
-  const { data: rows } = useQuery({ queryKey: queryKeys.sessions, queryFn: () => api.list_sessions(), enabled: canQuery1 && (!!session) })
-  const row = session ? rows?.find((r) => r.id === session) : undefined
+  const where = usePlacement(session)
   const draft = useDraftTarget((s) => s.engine)
-  const engine = session ? (row && !row.here ? row.owner : null) : (targetEngine !== undefined ? targetEngine : draft)
+  const engine = session ? where.engine : (targetEngine !== undefined ? targetEngine : draft)
   const { data = [] } = useQuery({ queryKey: engine ? [...queryKeys.models, engine] : queryKeys.models, queryFn: () => api.list_models(engine), enabled: canQuery1_2 && (enabled) })
-  return data
+  return useMemo(() => data.filter((m) => !isMachineName(m.id, where.names) && !isMachineName(m.name, where.names)), [data, where.names])
 }
 
 type Props = {
@@ -95,6 +96,10 @@ export type Model = {
   agent: string | null | undefined
   /** 141: a watch-only harness subagent — the label is the harness's model (or `—`), nothing opens. */
   watching: boolean
+  /** Where this chat runs when not on this engine: the machine's name, shown beside the model — never as the model. */
+  machine: string | null
+  /** A helper spawned on a node: read-only here (the engine refuses `set_model` on its row); `agent` is the node's name. */
+  node: boolean
   harnessModel: string | null | undefined
   model: string | undefined
   effort: string | null | undefined
@@ -135,9 +140,13 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
   const watching = useSessionField(session ?? '', 'kind') === 'observed'
   // 148 R1: the draft shows its own pick, else the engine's live defaults (`DefaultModelChanged` / `DefaultEffortChanged` keep them current).
   const pick = useDrafts((s) => s.pick)
-  const model = (session ? sessionModel : pick.model) ?? info?.default_model
+  const where = usePlacement(session)
+  const node = where.node
+  // A chat on another machine shows what that machine runs: a node child's `harness_model`, else the row's own `model` —
+  // never this engine's default, never a machine's name (stored rows hold the node's name in `agent` and `model`).
+  const model = session && where.machine ? realModel(node ? harnessModel : sessionModel, where.names) : (session ? sessionModel : pick.model) ?? info?.default_model
   const effort = session ? sessionEffort : (pick.effort ?? info?.default_effort)
-  const models = useModels(session, !agent && !watching, targetEngine)
+  const models = useModels(session, (!agent && !watching) || node, targetEngine)
   const current = models.find((m) => m.id === model)
   const acp = !!agent && !!session && !watching
   const draftAcp = !session && isHarnessSession(agent)
@@ -149,12 +158,12 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
       if (agent) rememberHarnessOptions(agent, options)
       return options
     },
-    enabled: canQuery2 && (acp),
+    enabled: canQuery2 && (harnessLive),
     retry: false,
   })
   useEffect(() => {
-    if (acp && agent && liveHarness && liveHarness.length > 0) rememberHarnessOptions(agent, liveHarness)
-  }, [acp, agent, liveHarness])
+    if (harnessLive && agent && liveHarness && liveHarness.length > 0) rememberHarnessOptions(agent, liveHarness)
+  }, [harnessLive, agent, liveHarness])
   const draftHarnessOptions = useMemo(() => {
     if (!draftAcp || !cachedHarness) return null
     const { model: modelOpt, effort: effortOpt } = harnessGroups(cachedHarness)
@@ -169,14 +178,14 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
   }, [draftAcp, cachedHarness, pick.model, pick.effort])
   const [pending, setPending] = useState<Record<string, string>>({})
   useEffect(() => {
-    if (!acp) return
+    if (!harnessLive) return
     const refresh = (e: { session: string }) => {
       if (e.session !== session) return
       void qc.invalidateQueries({ queryKey: harnessOptionsKey(session) })
     }
     const offs = [on("agent.events@1", 'HarnessModelChanged', refresh), on("agent.events@1", 'TurnFinished', (e) => (refresh(e), setPending({})))]
     return () => offs.forEach((off) => off())
-  }, [acp, session, qc])
+  }, [harnessLive, session, qc])
   // 148 R1: a pick applies to this chat only. In a session the engine switches that session (`set_model` with a
   // session never touches the default); in the draft it is kept locally until the first send creates the session.
   const setModel = async (id: string) => {
@@ -250,6 +259,8 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
     toggleFavorite,
     agent,
     watching,
+    machine: where.machine,
+    node,
     harnessModel,
     model,
     effort,
@@ -257,11 +268,11 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
     current,
     setModel,
     setEffort,
-    name: current?.name ?? model ?? 'Model',
+    name: current?.name ?? model ?? (where.machine ? '—' : 'Model'),
     harness: draftAcp ? draftHarnessOptions : (isError ? null : liveHarness),
     pending,
     setHarnessOption,
-    resume: acp && !running ? resume : null,
+    resume: harnessLive && !running ? resume : null,
     done,
   }
 }
@@ -530,13 +541,16 @@ export function ComposerModel(props: Props) {
 /** The local tag beside the full label (`LocalTag`: 10 px text, padding and border, the gap). */
 const LOCAL_TAG = 36
 
+/** The machine marker `· on P50` beside a remote chat's model (the gap and the text). */
+const onMachine = (machine: string): string => `· on ${machine}`
+
 /** The step for `room` px: the label widths measured in the app's own font (once per label change), then `modelStep`. */
-function useLabelStep(room: number | undefined, labels: { full: string; short: string; family: string }, local: boolean) {
+function useLabelStep(room: number | undefined, labels: { full: string; short: string; family: string }, local: boolean, machine: string | null) {
   const widths = useMemo((): [number, number, number] => {
     const family = typeof document === 'undefined' ? 'system-ui' : getComputedStyle(document.body).fontFamily || 'system-ui'
     const w = (t: string) => textWidth(t, `13px ${family}`) + LABEL_CHROME
-    return [w(labels.full) + (local ? LOCAL_TAG : 0), w(labels.short), w(labels.family)]
-  }, [labels.full, labels.short, labels.family, local])
+    return [w(labels.full) + (local ? LOCAL_TAG : 0) + (machine ? w(onMachine(machine)) - LABEL_CHROME + 4 : 0), w(labels.short), w(labels.family)]
+  }, [labels.full, labels.short, labels.family, local, machine])
   return room === undefined ? 0 : modelStep(room, widths)
 }
 
@@ -558,8 +572,25 @@ function ComposerModelBody(props: Props) {
   const effortLabel = m.agent ? harnessCurrent(harnessEffort, harnessEffort && m.pending[harnessEffort.id]) : m.effort
   // Every hook before the plain-text returns below.
   const local = !m.agent && !!m.current?.local
-  const labels = modelLabels(m.agent ? harnessLabel(m) : m.name, effortLabel)
-  const step = useLabelStep(props.room, labels, local)
+  const labels = modelLabels(m.agent && !m.node ? harnessLabel(m) : m.name, effortLabel)
+  const step = useLabelStep(props.room, labels, local, m.machine)
+  // The label's full text where the shortened steps keep it in a tooltip: the machine too.
+  const full = m.machine ? `${labels.full} ${onMachine(m.machine)}` : labels.full
+  if (m.node) {
+    // A helper spawned on another machine: the node's name is in its `agent`, the model the engine refuses to switch here
+    // (`set_model` → NOT_NATIVE on an `agent` row). Shown, with where it runs; nothing opens.
+    return (
+      <span
+        data-tour="chat-model"
+        className={cn(QUIET, 'flex items-center gap-1 px-2 text-[13px] text-fg-tertiary')}
+        title={`runs on ${m.machine} — the model is set where the helper is spawned and cannot be switched from here`}
+        aria-disabled
+      >
+        <span className="min-w-0 truncate">{m.name}</span>
+        <span className="shrink-0">{onMachine(m.machine ?? '')}</span>
+      </span>
+    )
+  }
   if (m.watching) {
     return (
       <span className={cn(QUIET, 'flex items-center px-2 text-[13px] text-fg-tertiary')} title="the harness runs this subagent; its model is not yours to pick" aria-disabled>
@@ -591,7 +622,7 @@ function ComposerModelBody(props: Props) {
   const onOpenChange = (o: boolean) => (setOpen(o), !o && setAdvisor(false))
   const trigger =
     step === 3 ? (
-      <Button variant="ghost" data-tour="chat-model" data-step={step} aria-label={labels.full} className="size-9 shrink-0 rounded-full text-fg-tertiary hover:text-fg-secondary data-[state=open]:bg-layer-2">
+      <Button variant="ghost" data-tour="chat-model" data-step={step} aria-label={full} className="size-9 shrink-0 rounded-full text-fg-tertiary hover:text-fg-secondary data-[state=open]:bg-layer-2">
         <Sparkles className="size-4" />
       </Button>
     ) : (
@@ -602,8 +633,9 @@ function ComposerModelBody(props: Props) {
         className={QUIET}
         name={step === 0 ? m.agent ? harnessLabel(m) : m.name : step === 1 ? labels.short : labels.family}
         effort={step === 0 ? effortLabel : null}
+        machine={step === 0 ? m.machine : null}
         local={step === 0 && local}
-        title={step === 0 ? undefined : labels.full}
+        title={step === 0 ? undefined : full}
       />
     )
   // The icon step's name is only in its tooltip (and its aria-label). The Tooltip wraps the Popover/Dialog trigger,
@@ -613,7 +645,7 @@ function ComposerModelBody(props: Props) {
     step === 3 ? (
       <Tooltip>
         <TooltipTrigger asChild>{t}</TooltipTrigger>
-        <TooltipContent>{labels.full}</TooltipContent>
+        <TooltipContent>{full}</TooltipContent>
       </Tooltip>
     ) : (
       t
