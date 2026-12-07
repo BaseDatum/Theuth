@@ -33,7 +33,7 @@ internal sealed class Surfaces : IDisposable
     private readonly RailWindow strip; // 149 §3.8 escape hatch (recheck N4): the pre-149 single strip, shown while Settings › Rail › Separate pills is off
     private readonly AttentionPanelWindow panel;
     private readonly AgentsPanelWindow agents; // 149 WW2 §3.2
-    private readonly PanelModeWindow modePanel; // a2b8 stage 2: the chat / new chat / broadcast panel
+    private PanelModeWindow? modePanel; // fix 2: created lazily by ModePanel when a panel mode opens (capsule flag or probe hook); disposed in Dispose(); // a2b8 stage 2: the chat / new chat / broadcast panel
     private readonly LegendWindow legend;
     private readonly TrayMenu menu;
     private readonly List<DispatcherQueueTimer> timers = new();
@@ -77,9 +77,6 @@ internal sealed class Surfaces : IDisposable
         strip.MarkClicked += OnStripMark;
         panel = new AttentionPanelWindow(store) { ProbeMode = probe };
         agents = new AgentsPanelWindow(store, dispatcher) { ProbeMode = probe };
-        modePanel = new PanelModeWindow(store, () => capsule?.Styles ?? Array.Empty<Theuth.Companion.Rpc.ProjectStyle>(),
-            () => RailCapsuleFixture.Enabled ? RailCapsuleFixture.Sessions(DateTimeOffset.Now) : store.Sessions,
-            () => RailCapsuleFixture.Enabled ? RailCapsuleFixture.Activity(DateTimeOffset.Now) : store.Activity);
         rail.InboxClicked += pillRect => OpenInbox(rail.AnchorFor(pillRect));
         rail.DotClicked += (dot, pillRect) => OpenAgents(rail.AnchorFor(pillRect), dot.Session);
         rail.AgentsClicked += pillRect => OpenAgents(rail.AnchorFor(pillRect), null);
@@ -173,25 +170,29 @@ internal sealed class Surfaces : IDisposable
         var prev = agents.IsOpen ? default : PreviousFor(PInvoke.GetForegroundWindow());
         legend.CloseLegend(returnFocus: false);
         panel.Close(returnFocus: false);
-        modePanel.Close(returnFocus: false);
+        modePanel?.Close(returnFocus: false);
         agents.Open(at, prev.IsNull ? LiveRail.LastForeign : prev, session);
     }
 
     /// <summary>a2b8 stage 2 (Mac <c>openChat</c> / <c>openNewChat</c> / <c>openBroadcast</c>): the panel in chat, new chat or broadcast mode; the same mode again closes it.</summary>
+    private PanelModeWindow ModePanel => modePanel ??= new PanelModeWindow(store, () => capsule?.Styles ?? Array.Empty<Theuth.Companion.Rpc.ProjectStyle>(),
+        () => RailCapsuleFixture.Enabled ? RailCapsuleFixture.Sessions(DateTimeOffset.Now) : store.Sessions,
+        () => RailCapsuleFixture.Enabled ? RailCapsuleFixture.Activity(DateTimeOffset.Now) : store.Activity);
+
     public void OpenPanelMode(PanelMode mode)
     {
         if (probe) return;
-        var prev = modePanel.IsOpen ? default : PreviousFor(PInvoke.GetForegroundWindow());
+        var prev = modePanel?.IsOpen == true ? default : PreviousFor(PInvoke.GetForegroundWindow());
         legend.CloseLegend(returnFocus: false);
         agents.Close(returnFocus: false);
         panel.Close(returnFocus: false);
-        modePanel.Toggle(mode, prev.IsNull ? LiveRail.LastForeign : prev);
+        ModePanel.Toggle(mode, prev.IsNull ? LiveRail.LastForeign : prev);
     }
 
     private void OpenInbox(PanelAnchor at)
     {
         if (probe) return;
-        modePanel.Close(returnFocus: false);
+        modePanel?.Close(returnFocus: false);
         if (panel.IsOpen)
         {
             panel.Close(returnFocus: true);
@@ -316,7 +317,8 @@ internal sealed class Surfaces : IDisposable
     private HWND PreviousFor(HWND fg) => fg.IsNull || Win32.IsOurs(fg) || Win32.IsShellChrome(fg) ? LiveRail.LastUserApp : fg;
 
     /// <summary>The rail window that is shown now (pills, or the strip while the escape hatch is off): its foreground bookkeeping is the live one.</summary>
-    private (HWND LastUserApp, HWND LastForeign) LiveRail => strip.Suspended ? (rail.LastUserApp, rail.LastForeign) : (strip.LastUserApp, strip.LastForeign);
+    private (HWND LastUserApp, HWND LastForeign) LiveRail => (RailForegroundPick.Choose(capsule is not null, strip.Suspended, capsule?.LastForeign ?? default, rail.LastUserApp, strip.LastUserApp),
+        RailForegroundPick.Choose(capsule is not null, strip.Suspended, capsule?.LastForeign ?? default, rail.LastForeign, strip.LastForeign)); // fix 1: the live capsule's own LastForeign
 
     private void OnHotkey(KeyAction action)
     {
@@ -530,6 +532,8 @@ internal sealed class Surfaces : IDisposable
             try { w.CloseForGood(); }
             catch (Exception) { }
         }
+        try { modePanel?.CloseForGood(); }
+        catch (Exception) { }
         host.Dispose();
         Log.Write("surfaces down: tray removed, hotkeys released");
     }

@@ -79,6 +79,7 @@ internal sealed class RailCapsuleWindow : ToolWindow, IRailShowHost
     {
         if (!RailVisibility.CapsuleMustMove(Side, side)) return;
         Side = CompanionSettings.EffectiveRailSide(side);
+        Refresh(); // fix 5: re-orient the StackPanel for the new side
         Layout();
     }
 
@@ -376,7 +377,7 @@ internal sealed class RailCapsuleWindow : ToolWindow, IRailShowHost
             t.Stop();
             if (deferredBack != t) return;
             deferredBack = null;
-            bool opensPanel = clock.ElapsedMilliseconds - lastClickMs < 1000 && lastClickId is "inbox" or "agents" or "broadcast" or "settings";
+            bool opensPanel = clock.ElapsedMilliseconds - lastClickMs < 1000 && lastClickId is "inbox" or "agents" or "broadcast" or "newChat" or "settings";
             if (!IsForeground || opensPanel || LastForeign.IsNull) return;
             Win32.Foreground(LastForeign);
         };
