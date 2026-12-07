@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import type { Task, TaskState } from '@/rpc/bindings/method.roster.output'
 import { age, ownerLabel, STATES } from './helpers'
 import { accentColor, type ChildStats, isAccent, waitingOnChildren } from './hierarchy'
+import { CostChip, CostFlag } from './TaskCost'
 import { isMuted, mutedTitle } from './home'
 import type { useMesh } from './queries'
 
@@ -182,7 +183,12 @@ export function TaskList({
               >
                 <span className="flex h-8 min-w-0 items-center gap-2 pr-3 pointer-coarse:h-11">
                   {t.checkout && <Circle className="size-2 shrink-0 fill-success text-success" aria-label="in progress" />}
-                  <span className="min-w-0 flex-1 truncate">{t.title}</span>
+                  {/* The cost rides right after the title, so the fixed columns to its right stay put; nothing renders without a cost, and a phone keeps only the flag (`Costly` → `7.2x`). */}
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    <span className="truncate">{t.title}</span>
+                    <CostFlag task={t} compact />
+                    <CostChip task={t} className="max-sm:hidden text-xs" />
+                  </span>
                   <span data-slot="project-cell" className="hidden w-24 shrink-0 items-center sm:flex">
                     {t.project && <ProjectChip project={t.project} accent={t.accent} />}
                   </span>
