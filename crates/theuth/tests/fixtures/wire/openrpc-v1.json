@@ -162145,9 +162145,27 @@
               "null"
             ]
           },
+          "snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.sessionsync.output.SnapshotProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Chunked snapshot copy progress (`Some` while running, and the last\nfinished or failed copy stays visible until the next starts)."
+          },
           "up": {
             "description": "A stream with the peer is up now.",
             "type": "boolean"
+          },
+          "upgrade_required": {
+            "description": "Set when the peer's `Hello` lacks `CAP_CHUNKED_SNAPSHOT` and it must\nupgrade before snapshots can be transferred.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -162333,6 +162351,89 @@
         ],
         "type": "object"
       },
+      "method.sessionsync.output.SnapshotProgress": {
+        "description": "Progress of an active or most recent chunked snapshot copy to a peer.",
+        "properties": {
+          "chunks_acked": {
+            "description": "Number of snapshot chunks durably acknowledged by the peer.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_ack": {
+            "description": "When the most recent chunk ack arrived (RFC 3339).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows_acked": {
+            "description": "Number of rows durably acknowledged by the peer across acked chunks.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows_per_sec": {
+            "description": "Effective throughput in rows/s since `started`.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "rows_total_est": {
+            "description": "Cheap estimate of total rows to snapshot for this origin (computed\noutside chunk read transactions).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "started": {
+            "description": "When this chunked snapshot copy started (RFC 3339).",
+            "type": "string"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.sessionsync.output.SnapshotState"
+              }
+            ],
+            "description": "Current state: `\"running\"`, `\"done\"`, or `\"failed\"`."
+          }
+        },
+        "required": [
+          "state",
+          "chunks_acked",
+          "rows_acked",
+          "rows_total_est",
+          "started",
+          "last_ack",
+          "rows_per_sec"
+        ],
+        "type": "object"
+      },
+      "method.sessionsync.output.SnapshotState": {
+        "description": "Lifecycle state of a chunked snapshot copy to a peer.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "A chunked snapshot copy to this peer is currently in flight.",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "The last chunked snapshot copy completed and was acknowledged.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The last chunked snapshot copy failed or was interrupted before completion.",
+            "type": "string"
+          }
+        ]
+      },
       "method.sessionsync.receiver.PeerSync": {
         "description": "`sessions_sync` entry: this engine's `theuth/sessions/1` session-log\nreplication with one peer, from memory (no store read). Seqs are log\npositions: ours of our own log, the peer's of its own.",
         "properties": {
@@ -162436,9 +162537,27 @@
               "null"
             ]
           },
+          "snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.sessionsync.receiver.SnapshotProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Chunked snapshot copy progress (`Some` while running, and the last\nfinished or failed copy stays visible until the next starts)."
+          },
           "up": {
             "description": "A stream with the peer is up now.",
             "type": "boolean"
+          },
+          "upgrade_required": {
+            "description": "Set when the peer's `Hello` lacks `CAP_CHUNKED_SNAPSHOT` and it must\nupgrade before snapshots can be transferred.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -162611,6 +162730,86 @@
           "log_seq"
         ],
         "type": "object"
+      },
+      "method.sessionsync.receiver.SnapshotProgress": {
+        "description": "Progress of an active or most recent chunked snapshot copy to a peer.",
+        "properties": {
+          "chunks_acked": {
+            "description": "Number of snapshot chunks durably acknowledged by the peer.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_ack": {
+            "description": "When the most recent chunk ack arrived (RFC 3339).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows_acked": {
+            "description": "Number of rows durably acknowledged by the peer across acked chunks.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows_per_sec": {
+            "description": "Effective throughput in rows/s since `started`.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "rows_total_est": {
+            "description": "Cheap estimate of total rows to snapshot for this origin (computed\noutside chunk read transactions).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "started": {
+            "description": "When this chunked snapshot copy started (RFC 3339).",
+            "type": "string"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.sessionsync.receiver.SnapshotState"
+              }
+            ],
+            "description": "Current state: `\"running\"`, `\"done\"`, or `\"failed\"`."
+          }
+        },
+        "required": [
+          "state",
+          "chunks_acked",
+          "rows_acked",
+          "started"
+        ],
+        "type": "object"
+      },
+      "method.sessionsync.receiver.SnapshotState": {
+        "description": "Lifecycle state of a chunked snapshot copy to a peer.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "A chunked snapshot copy to this peer is currently in flight.",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "The last chunked snapshot copy completed and was acknowledged.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The last chunked snapshot copy failed or was interrupted before completion.",
+            "type": "string"
+          }
+        ]
       },
       "method.share.input.Access": {
         "description": "Who may open a share.",
