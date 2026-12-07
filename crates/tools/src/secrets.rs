@@ -419,6 +419,7 @@ pub(crate) fn test_secrets_try_read() -> Option<TestReadGuard> {
 
 /// Scoped test-only override for [`INSTALLED`]; serializes tests that install an
 /// override and restores `None` on drop before releasing the lock.
+/// Not re-entrant: acquiring a second guard on the same thread while one is held deadlocks.
 #[cfg(test)]
 pub(crate) struct TestSecretsGuard {
     _lock: TestLockGuard,
@@ -501,6 +502,7 @@ impl Drop for HubGuard {
 /// `::oauth::IS_HUB`); serializes tests that install an override and restores
 /// `None` and the previous hub state on drop before releasing
 /// [`TEST_GRANTS_LOCK`].
+/// Not re-entrant: acquiring a second guard on the same thread while one is held deadlocks.
 #[cfg(test)]
 pub(crate) struct TestGrantsGuard {
     // Drop order is load-bearing: `hub` restores `::oauth::IS_HUB` before

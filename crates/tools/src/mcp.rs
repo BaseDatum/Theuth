@@ -6382,11 +6382,6 @@ mod tests {
         );
     }
 
-    /// Serializes tests in this module that install a process-global
-    /// `secrets::test_override` hook so parallel `--test-threads=4` runs never
-    /// clobber each other.
-    static MCP_SECRETS_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     struct McpTestSecrets {
         vault: BTreeMap<String, String>,
         external: BTreeMap<String, Result<String, String>>,
@@ -6560,7 +6555,6 @@ mod tests {
     /// only in memory at connect time.
     #[tokio::test]
     async fn add_mcp_server_keeps_placeholder_on_disk_and_expands_at_connect() {
-        let _lock = MCP_SECRETS_TEST_LOCK.lock().await;
         let _grants = secrets::test_grants_read();
         const _: () = assert!(
             !<tools::AddMcpServer as crate::Tool>::CONSUMES_SECRETS,
@@ -6678,7 +6672,6 @@ mod tests {
     /// pass, and env/command outputs must not inject `{{secret:...}}` lookups.
     #[tokio::test]
     async fn expand_keeps_secret_values_out_of_shell_and_ios_env_passes() {
-        let _lock = MCP_SECRETS_TEST_LOCK.lock().await;
         // SAFETY: test-only unique env vars, set before reading below.
         unsafe {
             std::env::set_var("THEUTH_MCP_SEC_ENV", "outer_val");
@@ -6754,7 +6747,6 @@ mod tests {
     /// `redirect_uri`) and the `McpLogin` server `url` must go through `expand()`.
     #[tokio::test]
     async fn oauth_fields_and_login_expand_secrets_and_env_vars() {
-        let _lock = MCP_SECRETS_TEST_LOCK.lock().await;
         let _grants = secrets::test_grants_read();
         // SAFETY: test-only unique env var, set before reading below.
         unsafe { std::env::set_var("THEUTH_MCP_OAUTH_PORT", "8765") };
@@ -6846,7 +6838,6 @@ mod tests {
     /// surfaces policy rejections (e.g. `mcp_config_refs` disabled).
     #[tokio::test]
     async fn expand_resolves_external_mcp_refs_and_respects_policy_errors() {
-        let _lock = MCP_SECRETS_TEST_LOCK.lock().await;
         let _guard = crate::secrets::test_override(Arc::new(
             McpTestSecrets::new()
                 .external_ok("{{secret:aws/prod/api_key}}", "aws-$val")

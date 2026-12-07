@@ -2528,11 +2528,8 @@ mod tests {
         assert!(text.starts_with("prefix {{secret:TEST}} suffix"), "{text:?}");
     }
 
-    static TEST_VAULT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     #[tokio::test]
     async fn post_render_scrub_catches_ansi_split_secret_and_compresses_zst() {
-        let _vault_lock = TEST_VAULT_LOCK.lock().await;
         let secret = "sk-live-9876543210";
         let _guard = test_override(Arc::new(FakeVault {
             secret: secret.into(),
@@ -3481,7 +3478,6 @@ mod tests {
     /// 3. Keystroke-by-keystroke interactive input is buffered and scrubbed per line.
     #[tokio::test]
     async fn input_journal_scrubs_paste_star_echo_prompts_and_char_by_char_secrets() {
-        let _vault_lock = TEST_VAULT_LOCK.lock().await;
         let secret = "sk-live-9876543210";
         let _guard = test_override(Arc::new(FakeVault {
             secret: secret.into(),
@@ -3572,7 +3568,6 @@ mod tests {
     /// or `approx_plain_bytes` on short commands/outputs.
     #[tokio::test]
     async fn overlap_scrubber_carry_does_not_starve_command_segmenter() {
-        let _vault_lock = TEST_VAULT_LOCK.lock().await;
         // 32-byte secret -> carry_cap = 35 bytes (much larger than "ls" and "ok\n").
         let _guard = test_override(Arc::new(FakeVault {
             secret: "sk-live-0123456789abcdef01234567".into(),

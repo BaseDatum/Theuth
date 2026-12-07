@@ -10367,7 +10367,6 @@ pub(crate) mod tests {
     }
 
     fn ext_tools() -> (Vec<DynTool>, Arc<std::sync::atomic::AtomicUsize>) {
-        crate::secrets::install(Arc::new(ExtHook));
         let entered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         (
             vec![Arc::new(Show(entered.clone())), Arc::new(FakeOp)],
@@ -10381,7 +10380,7 @@ pub(crate) mod tests {
     /// that entry, not `shell`; the same call without the reference runs unasked.
     #[test]
     fn shell_with_a_marked_bitwarden_reference_in_env_asks_and_says_why() {
-        let _secrets = crate::secrets::test_secrets_read();
+        let _guard = crate::secrets::test_override(Arc::new(ExtHook));
         let _ = ext_tools();
         let reg = owner_registry();
         let s = SessionId::new();
@@ -10439,7 +10438,7 @@ pub(crate) mod tests {
     /// unasked. A resolve error fails the call before the body runs.
     #[tokio::test]
     async fn external_read_entry_forces_a_card_and_resolves_after_it() {
-        let _secrets = crate::secrets::test_secrets_read();
+        let _guard = crate::secrets::test_override(Arc::new(ExtHook));
         let (tools, entered) = ext_tools();
         let (reg, cards) = always_ask_registry(
             tools,
@@ -10483,7 +10482,7 @@ pub(crate) mod tests {
     /// the call is denied with 219's reason.
     #[tokio::test]
     async fn external_entry_is_inherited_and_denied_without_the_owner() {
-        let _secrets = crate::secrets::test_secrets_read();
+        let _guard = crate::secrets::test_override(Arc::new(ExtHook));
         let (tools, entered) = ext_tools();
         let (reg, cards) = always_ask_registry(tools, &[], PathBuf::new(), Decision::Deny).await;
         let (parent, child) = (SessionId::new(), SessionId::new());
@@ -10528,10 +10527,10 @@ pub(crate) mod tests {
     /// it once removed.
     #[tokio::test]
     async fn each_seeded_direction_asks_until_removed() {
-        let _secrets = crate::secrets::test_secrets_read();
         let dir = scratch_dir();
         let path = dir.join("config.yaml");
         std::fs::write(&path, "tools:\n  approvals: false\n").unwrap();
+        let _guard = crate::secrets::test_override(Arc::new(ExtHook));
         let (tools, _) = ext_tools();
         let (reg, cards) = always_ask_registry(tools, &[], path.clone(), Decision::Allow).await;
         crate::secrets::seed_ask(&reg, "bw", "c").await.unwrap();
