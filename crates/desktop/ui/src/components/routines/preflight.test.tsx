@@ -33,6 +33,7 @@ vi.mock('./queries', () => ({
 
 const { RoutineDetail } = await import('./RoutineDetail')
 const { RoutinesView } = await import('./RoutinesView')
+const { checksOf, testToastText } = await import('./preflight')
 
 const row = (name: string, o: Record<string, unknown> = {}) => ({
   name, when: 'cron 0 9 * * *', describe: '', enabled: true, quiet: false, next: null, last: null, last_result: null, session: null, running: false, error: null,
@@ -165,4 +166,64 @@ test('RoutinesView: the red Pre-flight failed badge shows only for lastPreflight
   env.list = camel
   await mount(createElement(RoutinesView))
   expect(host.textContent).toContain('Pre-flight failed')
+})
+
+const OLD_WATCHER = { sensor: 'pr_watch.py', elapsed_ms: 1200, fire: true, hash: 'a1b2c3d4e5f6', flaps: false, probe: null, would_fire: true, needs_approvals_off: false, error: null }
+const watcherRow = () => row('pr', { when: 'every 60s', when_sensor: 'pr_watch.py repo=a/b', sensor: 'pr_watch.py' })
+const lastToast = () => (env.toast.mock.calls.at(-1)?.[1] as { description: string }).description
+
+test('checksOf / testToastText: a missing, null or non-array `checks` is "no checks", never a crash', () => {
+  for (const v of [undefined, null, {}, { checks: null }, { checks: 'x' }]) expect(checksOf(v)).toBeNull()
+  expect(checksOf({ checks: [{ item: 'cwd', ok: false }] })).toEqual([{ item: 'cwd', ok: false }])
+  expect(testToastText(true, OLD_WATCHER, null)).toBe('sensor pr_watch.py · 1.2 s · fire: true · would fire now · hash a1b2c3d4…')
+  expect(testToastText(true, OLD_WATCHER, [{ item: 'cwd', ok: true }])).toBe('sensor pr_watch.py · 1.2 s · fire: true · would fire now · hash a1b2c3d4… · All 1 check passed')
+  expect(testToastText(false, undefined, null)).toBe('No pre-flight checks reported')
+  expect(testToastText(false, {}, null)).toBe('No pre-flight checks reported')
+  expect(testToastText(false, { sensor: '' }, [{ item: 'cwd', ok: false, reason: undefined }])).toBe('1 check failed')
+})
+
+test('a failed check without a reason (undefined or null) renders without crashing and without a reason span', async () => {
+  env.list = [row('morning')]
+  env.api.test_schedule!.mockResolvedValue({ checks: [{ item: 'cwd', ok: false }, { item: 'agent', ok: false, reason: null }] })
+  await detail('morning')
+  await pressTest()
+  expect([...host.querySelectorAll('ul[aria-label="Pre-flight checks"] li')].map((li) => li.textContent)).toEqual(['failed:cwd', 'failed:agent'])
+})
+
+test('a watcher Test answered without `checks` (older engine) keeps the sensor verdict and shows no checklist', async () => {
+  env.list = [watcherRow()]
+  env.api.test_schedule!.mockResolvedValue(OLD_WATCHER)
+  await detail('pr')
+  await pressTest()
+  expect(host.textContent).toContain('sensor pr_watch.py')
+  expect(host.textContent).toContain('would fire now')
+  expect(host.querySelector('ul[aria-label="Pre-flight checks"]')).toBeNull()
+})
+
+test('RoutinesView Test toast: a watcher without checks shows the sensor verdict', async () => {
+  env.list = [watcherRow()]
+  env.api.test_schedule!.mockResolvedValue(OLD_WATCHER)
+  await mount(createElement(RoutinesView))
+  await pressTest()
+  expect(lastToast()).toBe('sensor pr_watch.py · 1.2 s · fire: true · would fire now · hash a1b2c3d4…')
+})
+
+test('RoutinesView Test toast: a cron routine with no checks and no sensor says so, never "undefined"', async () => {
+  env.list = [row('morning')]
+  for (const answer of [{}, { sensor: '', checks: null }]) {
+    env.toast.mockClear()
+    env.api.test_schedule!.mockResolvedValue(answer)
+    await mount(createElement(RoutinesView))
+    await pressTest()
+    expect(lastToast()).toBe('No pre-flight checks reported')
+    expect(lastToast()).not.toContain('undefined')
+  }
+})
+
+test('RoutinesView Test toast: a cron routine with checks shows the count summary', async () => {
+  env.list = [row('morning')]
+  env.api.test_schedule!.mockResolvedValue({ sensor: '', checks: CHECKS })
+  await mount(createElement(RoutinesView))
+  await pressTest()
+  expect(lastToast()).toBe('2 checks failed')
 })

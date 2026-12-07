@@ -10,7 +10,6 @@ import type { ScheduleInfo } from "@/rpc/bindings/method.schedule.output"
 import type { SensorInfo } from "@/rpc/bindings/method.schedule.output"
 import type { Verdict } from "@/rpc/bindings/method.schedule.output"
 
-import type { Check } from '@/components/routines/preflight'
 
 const on = (): boolean => import.meta.env.DEV && (import.meta.env.VITE_ROUTINES_FIXTURE === '1' || globalThis.localStorage?.getItem('routines-fixture') === '1')
 
@@ -249,10 +248,10 @@ const history: Record<string, RunInfo[]> = {
   ],
 }
 
-const verdict: Verdict = { sensor: 'pr_watch.py', elapsed_ms: 1234, fire: true, hash: 'a1b2c3d4e5f6', flaps: false, probe: 'repo ok, pr 482 open', would_fire: false, needs_approvals_off: true, error: null }
+const verdict: Verdict = { sensor: 'pr_watch.py', elapsed_ms: 1234, fire: true, hash: 'a1b2c3d4e5f6', flaps: false, probe: 'repo ok, pr 482 open', would_fire: false, needs_approvals_off: true, error: null, checks: [] }
 
 /** The pre-flight checklist a routine's Test returns: `nightly-ops` fails two items, the rest pass (every item the engine knows). */
-function checksOf(f: { name: string } | undefined): Check[] {
+function checksOf(f: { name: string } | undefined): Verdict['checks'] {
   const bad: Record<string, string> = f?.name === 'nightly-ops' ? { agent: 'no agent named alice', cwd: 'no such directory: ~/src/web' } : {}
   return ['model', 'effort', 'cwd', 'agent', 'engine', 'sensor', 'until', 'secrets', 'environments'].map((item) => ({ item, ok: !(item in bad), reason: bad[item] ?? null }))
 }
@@ -301,7 +300,7 @@ export function routinesFixture(api: Api): Api {
       const f = files.find((x) => x.name === name)
       return wait({ ...(f?.when ? { ...verdict, sensor: f.when.split(' ')[0] ?? 'x.py' } : {}), checks: checksOf(f) } as unknown as Verdict)
     },
-    test_schedule_file: (file) => (file.when ? wait({ ...verdict, sensor: file.when.split(' ')[0] ?? '', checks: checksOf(file) } as Verdict) : Promise.reject(new Error('not a watcher'))),
+    test_schedule_file: (file) => (file.when ? wait({ ...verdict, sensor: file.when.split(' ')[0] ?? '', checks: checksOf(file) }) : Promise.reject(new Error('not a watcher'))),
     list_sensors: () => wait(sensors),
   }
 }

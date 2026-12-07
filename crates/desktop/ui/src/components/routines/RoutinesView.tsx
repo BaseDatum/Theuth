@@ -16,8 +16,8 @@ import { cn } from '@/lib/utils'
 import type { ControlOp } from '@/rpc/bindings/method.autoresearch.input'
 import type { ScheduleInfo } from "@/rpc/bindings/method.schedule.output"
 import type { SensorInfo } from "@/rpc/bindings/method.schedule.output"
-import { PreflightBadge, checksOf, preflightFailed, preflightSummary } from './preflight'
-import { type Kind, type Result, fromInfo, kindOf, lastCheckText, relative, resultKind, resultLabel, routineNotes, runCount, sentence, sortRoutines, verdictText } from './helpers'
+import { PreflightBadge, checksOf, preflightFailed, testToastText } from './preflight'
+import { type Kind, type Result, fromInfo, kindOf, lastCheckText, relative, resultKind, resultLabel, routineNotes, runCount, sentence, sortRoutines } from './helpers'
 import { machineUnknown } from '@/components/tasks/home'
 import { useMesh } from '@/components/tasks/queries'
 import { KEY, useNotHub, useRoutines, useRoutinesApi, useSensors } from './queries'
@@ -203,9 +203,7 @@ function RoutineRow({ s, all, sensors }: { s: ScheduleInfo; all: readonly Schedu
   const test = useAction((name: string) => api.test_schedule(name), {
     keys: [KEY],
     onSuccess: (v) => {
-      const checks = checksOf(v)
-      const description = s.when_sensor === null && checks ? preflightSummary(checks) : verdictText(v)
-      toast.message(`Test ${s.name}`, { description: s.when_sensor !== null && checks ? `${description} · ${preflightSummary(checks)}` : description })
+      toast.message(`Test ${s.name}`, { description: testToastText(s.when_sensor !== null, v, checksOf(v)) })
     },
   })
   const r = fromInfo(s)

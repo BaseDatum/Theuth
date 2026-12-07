@@ -1,8 +1,10 @@
 import { CircleCheck, CircleX } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import type { Verdict } from '@/rpc/bindings/method.schedule.output'
+import { verdictText } from './helpers'
 
 /** One pre-flight item (wire: `{ item, ok, reason }`). Items: model, effort, cwd, agent, engine, sensor, until, secrets, environments. */
-export type Check = { item: string; ok: boolean; reason: string | null }
+export type Check = { item: string; ok: boolean; reason?: string | null }
 
 /** `test_schedule` / `test_schedule_file` / `preflight_schedule` results carry `checks`; an older engine omits it. */
 export type WithChecks = { checks?: Check[] | null }
@@ -17,6 +19,18 @@ export function preflightSummary(checks: Check[]): string {
   const bad = checks.filter((c) => !c.ok).length
   const n = (k: number) => `${k} check${k === 1 ? '' : 's'}`
   return bad === 0 ? `All ${n(checks.length)} passed` : `${n(bad)} failed`
+}
+
+/**
+ * The toast text for a Test result. A watcher (`isWatcher`: its row names a sensor) with a sensor verdict leads with
+ * `verdictText`; any result with checks ends with the count summary. A result with neither says so instead of printing
+ * sensor wording for a verdict that has no sensor.
+ */
+export function testToastText(isWatcher: boolean, v: { sensor?: string | null } | null | undefined, checks: Check[] | null): string {
+  const parts: string[] = []
+  if (isWatcher && v && isWatcherVerdict(v)) parts.push(verdictText(v as Verdict))
+  if (checks) parts.push(preflightSummary(checks))
+  return parts.join(' · ') || 'No pre-flight checks reported'
 }
 
 /** A routine is a watcher iff its verdict names a sensor; a plain routine's verdict carries `sensor: ""` and zeroed sensor fields. An engine that omits `sensor` also counts as plain. */
