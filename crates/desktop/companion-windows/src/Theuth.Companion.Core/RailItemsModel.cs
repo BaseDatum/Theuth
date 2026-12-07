@@ -141,7 +141,7 @@ public static class RailItemsModel
             var status = needs ? RailRowStatus.NeedsYou : running ? RailRowStatus.Running : recent ? RailRowStatus.Finished
                 : act?.Activity.Live == true ? RailRowStatus.Idle : lastFinished is not null ? RailRowStatus.Finished : RailRowStatus.Idle;
             var title = s.Title.Trim().Length > 0 ? s.Title.Trim() : (s.Name ?? "Untitled chat");
-            var ts = s.UpdatedAt ?? lastFinished;
+            var ts = s.FinishedAt ?? s.UpdatedAt ?? lastFinished; // Mac RailPillsModel.swift:302: finishedAt first
             var row = new RailChatRow(s.Id, title, status, s.Pinned, s.Project, chips.ToValueList(), subCount, ts, CompactAge(ts, now));
             return new Eval(s, row, needs || running || recent, running, ts ?? DateTimeOffset.MinValue);
         }

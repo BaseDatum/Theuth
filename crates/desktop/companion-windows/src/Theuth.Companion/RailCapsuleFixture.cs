@@ -4,7 +4,7 @@ namespace Theuth.Companion;
 
 /// <summary>
 /// <c>--rail-capsule-fixture</c> (a2b8): fake sessions, subagents and project styles for the capsule rail, so its popovers can be shown
-/// (Active over 8 rows with a "Show all 12", Pinned, three projects, a running subagent chip, a needs-you row) without the user's own chats.
+/// (Active over 8 rows with a "Show all 11", Pinned, three projects, a running subagent chip, a needs-you row) without the user's own chats.
 /// Only the capsule reads it; real engine data is not touched.
 /// </summary>
 internal static class RailCapsuleFixture

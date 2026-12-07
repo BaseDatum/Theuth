@@ -33,6 +33,7 @@ internal sealed class Surfaces : IDisposable
     private readonly RailWindow strip; // 149 §3.8 escape hatch (recheck N4): the pre-149 single strip, shown while Settings › Rail › Separate pills is off
     private readonly AttentionPanelWindow panel;
     private readonly AgentsPanelWindow agents; // 149 WW2 §3.2
+    private readonly PanelModeWindow modePanel; // a2b8 stage 2: the chat / new chat / broadcast panel
     private readonly LegendWindow legend;
     private readonly TrayMenu menu;
     private readonly List<DispatcherQueueTimer> timers = new();
@@ -76,6 +77,9 @@ internal sealed class Surfaces : IDisposable
         strip.MarkClicked += OnStripMark;
         panel = new AttentionPanelWindow(store) { ProbeMode = probe };
         agents = new AgentsPanelWindow(store, dispatcher) { ProbeMode = probe };
+        modePanel = new PanelModeWindow(store, () => capsule?.Styles ?? Array.Empty<Theuth.Companion.Rpc.ProjectStyle>(),
+            () => RailCapsuleFixture.Enabled ? RailCapsuleFixture.Sessions(DateTimeOffset.Now) : store.Sessions,
+            () => RailCapsuleFixture.Enabled ? RailCapsuleFixture.Activity(DateTimeOffset.Now) : store.Activity);
         rail.InboxClicked += pillRect => OpenInbox(rail.AnchorFor(pillRect));
         rail.DotClicked += (dot, pillRect) => OpenAgents(rail.AnchorFor(pillRect), dot.Session);
         rail.AgentsClicked += pillRect => OpenAgents(rail.AnchorFor(pillRect), null);
@@ -89,7 +93,12 @@ internal sealed class Surfaces : IDisposable
         menu = new TrayMenu(host);
         rail.MoreClicked += at => { if (!probe) menu.Show(BuildMenu(), at); };
         capsule = RailCapsuleInstall.TryCreate(store, settings.RailSide, rail, strip, new RailCapsuleInstall.Actions(
-            a => OpenInbox(a), a => OpenAgents(a, null), () => { if (!probe) store.Perform(Intent.AskBar); }, () => store.Perform(Intent.Settings)));
+            a => OpenInbox(a), a => OpenAgents(a, null), () => { if (!probe) store.Perform(Intent.AskBar); }, () => store.Perform(Intent.Settings), () => OpenPanelMode(PanelMode.Broadcast), () => OpenPanelMode(PanelMode.NewChat(null))));
+        if (capsule is not null)
+        {
+            capsule.SessionOpenRequested += id => OpenPanelMode(PanelMode.Chat(id));
+            capsule.ProjectChatRequested += project => OpenPanelMode(PanelMode.NewChat(project));
+        }
         SystemEffects.ApplyTransitions(legend.Hwnd, effects.AnimationsEnabled);
         effects.Changed += () => SystemEffects.ApplyTransitions(legend.Hwnd, effects.AnimationsEnabled);
 
@@ -116,6 +125,32 @@ internal sealed class Surfaces : IDisposable
         Log.Write($"surfaces up: tray={(tray.Added ? "added" : "FAILED")} hotkeys=[{string.Join(", ", Hotkeys.Registered.Select(kv => $"{kv.Key.RawValue()}={kv.Value.Symbol}"))}] rail={Win32.Text(rail.ScreenRect)} shareable={(Flags.Shareable ? "true" : "false")} probe={(probe ? "true" : "false")}");
         if (probe) StartProbe();
         if (Environment.GetCommandLineArgs().Contains("--probe-legend")) StartLegendProbe();
+        StartA2b8Probes();
+    }
+
+    /// <summary>
+    /// a2b8 stage 2 shot hooks (no effect unless passed): <c>--panel-mode=newchat|newchat:&lt;project&gt;|broadcast|chat:&lt;session&gt;</c> opens the panel in that mode 3 s after start;
+    /// <c>--apply-settings-probe</c> re-reads settings.json and runs <see cref="ApplySettings"/> 9 s after start (what saving Settings does), so the flag-on seam can be shown.
+    /// </summary>
+    private void StartA2b8Probes()
+    {
+        var args = Environment.GetCommandLineArgs();
+        var mode = args.FirstOrDefault(a => a.StartsWith("--panel-mode=", StringComparison.Ordinal))?["--panel-mode=".Length..];
+        if (mode is not null)
+        {
+            After(3, () =>
+            {
+                var (kind, arg) = mode.Contains(':') ? (mode[..mode.IndexOf(':')], mode[(mode.IndexOf(':') + 1)..]) : (mode, "");
+                OpenPanelMode(kind switch
+                {
+                    "broadcast" => PanelMode.Broadcast,
+                    "chat" => PanelMode.Chat(arg),
+                    _ => PanelMode.NewChat(arg.Length == 0 ? null : arg),
+                });
+            });
+        }
+        if (args.Contains("--apply-settings-probe"))
+            After(9, () => { Log.Write("a2b8 probe: ApplySettings(settings.json)"); ApplySettings(LoadSettings()); });
     }
 
     public static Surfaces? Current { get; private set; }
@@ -138,12 +173,25 @@ internal sealed class Surfaces : IDisposable
         var prev = agents.IsOpen ? default : PreviousFor(PInvoke.GetForegroundWindow());
         legend.CloseLegend(returnFocus: false);
         panel.Close(returnFocus: false);
+        modePanel.Close(returnFocus: false);
         agents.Open(at, prev.IsNull ? LiveRail.LastForeign : prev, session);
+    }
+
+    /// <summary>a2b8 stage 2 (Mac <c>openChat</c> / <c>openNewChat</c> / <c>openBroadcast</c>): the panel in chat, new chat or broadcast mode; the same mode again closes it.</summary>
+    public void OpenPanelMode(PanelMode mode)
+    {
+        if (probe) return;
+        var prev = modePanel.IsOpen ? default : PreviousFor(PInvoke.GetForegroundWindow());
+        legend.CloseLegend(returnFocus: false);
+        agents.Close(returnFocus: false);
+        panel.Close(returnFocus: false);
+        modePanel.Toggle(mode, prev.IsNull ? LiveRail.LastForeign : prev);
     }
 
     private void OpenInbox(PanelAnchor at)
     {
         if (probe) return;
+        modePanel.Close(returnFocus: false);
         if (panel.IsOpen)
         {
             panel.Close(returnFocus: true);
@@ -201,17 +249,11 @@ internal sealed class Surfaces : IDisposable
         store.UndoDelay = s.UndoDelay;
         rail.Apply(s.RailPresence, s.RailSide, s.CollapsedShape);
         strip.Apply(s.RailPresence, s.RailSide);
-        // 149 §3.8 escape hatch (recheck N4), live: one of the two rail windows is shown, the other suspended.
-        if (s.RailPills)
-        {
-            strip.Suspend();
-            rail.Resume();
-        }
-        else
-        {
-            rail.Suspend();
-            strip.Resume();
-        }
+        // 149 §3.8 escape hatch (recheck N4), live: one of the two rail windows is shown, the other suspended; with the a2b8 capsule on neither is (fix 1).
+        var vis = RailVisibility.Decide(capsule is not null, s.RailPills);
+        if (vis.Pills) rail.Resume(); else rail.Suspend();
+        if (vis.Strip) strip.Resume(); else strip.Suspend();
+        capsule?.ApplySide(s.RailSide); // fix 1: the capsule follows the side setting
     }
 
     /// <summary>A mark on the strip rail (escape hatch): needs-you / finished marks open the Attention panel on their item; agent marks open the agents panel on their session.</summary>

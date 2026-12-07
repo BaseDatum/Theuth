@@ -182,10 +182,17 @@ internal sealed class RailPopoverWindow : ToolWindow, IRailShowHost
         return Card(col, tooltip: false);
     }
 
+    private static global::Windows.UI.Color NeedsYouDotColor(ElementTheme theme)
+    {
+        var a = Theme.Accent();
+        var (r, g, b) = NeedsYouDot.Color((a.R, a.G, a.B), dark: theme == ElementTheme.Dark);
+        return global::Windows.UI.Color.FromArgb(255, r, g, b);
+    }
+
     private FrameworkElement Dot(RailRowStatus status, ElementTheme theme) => status switch
     {
         RailRowStatus.Running => new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 7, Height = 7, Fill = Theme.Brush(NativeLook.Success, theme) },
-        RailRowStatus.NeedsYou => new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 7, Height = 7, Fill = Theme.Brush(NativeLook.Accent, theme) },
+        RailRowStatus.NeedsYou => new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 7, Height = 7, Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(NeedsYouDotColor(theme)) }, // a2b8 s2 fix 4: the Mac's accent is as dark here (#2C06AB) — lightened on dark until it reads (Core NeedsYouDot)
         RailRowStatus.Idle => new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 7, Height = 7, Stroke = Theme.Brush(NativeLook.TextSecondary, theme), StrokeThickness = 1.5 },
         _ => new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 7, Height = 7, Fill = Theme.Brush(NativeLook.TextTertiary, theme) },
     };
