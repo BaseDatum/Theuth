@@ -3,27 +3,58 @@
 //! of that origin's sessions as INSERT changesets, one per attached table and
 //! chunk of rows, tagged with the origin's log position they are current to.
 //!
-//! Build: inside one dedicated `BEGIN DEFERRED` read connection (the store's
-//! write lock and writer pool are never held), the first `SELECT` pins one
-//! consistent SQLite WAL snapshot (`current_to_seq` and all table rows come
-//! from the exact same snapshot).
-//! Every attached table gets a `TEMP` twin in the connection's private
-//! in-memory `temp` database; a scratch `sqlite3session` on `temp` watches
-//! one twin while filtered rowid chunks are copied in, and its changeset —
-//! named after the real table — is streamed immediately in [`PART_BYTES`]
-//! parts. The read transaction has a hard wall-clock lifetime cap
-//! ([`READ_TX_MAX_LIFETIME`]) so a slow or stalled peer cannot starve WAL
-//! checkpoints indefinitely, and is rolled back and closed synchronously on
-//! completion or error (and closed on drop if cancelled). An interrupted
-//! snapshot restarts from scratch on the next attempt.
+//! ## Chunked, resumable snapshots (default with `CAP_CHUNKED_SNAPSHOT`)
 //!
-//! Apply: every entry through `sqlite3changeset_apply` (using
-//! `tokio::task::block_in_place` on proven multi-threaded `sync` worker tasks
-//! so async workers and QUIC keepalives are never starved) with the incoming
-//! row winning, except rows of a session whose local fence epoch is higher
-//! than the snapshot's `sessions` row says — those records are dropped through
-//! a `sqlite3changegroup`. A snapshot travels as [`Msg::Snapshot`] parts
-//! followed by an empty terminator; the cursor moves on the terminator only.
+//! Between peers that advertise [`crate::types::CAP_CHUNKED_SNAPSHOT`] in
+//! `Msg::Hello`, a snapshot ships as a sequence of bounded
+//! [`Msg::SnapshotChunk`] frames, each extracted inside its own short
+//! `BEGIN DEFERRED` read connection (never holding `Store::write` or the
+//! writer pool) and rolled back / closed synchronously *before* sending over
+//! the network or waiting for [`Msg::SnapshotAck`]. Each chunk is bounded by
+//! both a soft wall-clock budget ([`CHUNK_TIME_BUDGET`]) and row/byte budgets
+//! ([`CHUNK_MAX_ROWS`], [`PART_BYTES`]), while still enforcing
+//! [`READ_TX_MAX_LIFETIME`] (120 s) as a hard cap so no single read
+//! transaction can starve WAL checkpoints.
+//!
+//! ### Consistency invariant
+//!
+//! 1. In the first chunk's read transaction, the sender captures `start_seq`
+//!    (`S0`): the origin's committed log head (`MAX(seq)` for self, or
+//!    `session_cursors(origin, '')` for a relayed origin).
+//! 2. Table 0 (`sessions`) is scanned first in ascending `rowid` order,
+//!    recording `sessions_max_rowid`. Every subsequent child table
+//!    (`ATTACHED[1..]`) filters to `owner = origin AND rowid <= sessions_max_rowid`,
+//!    so child rows shipped in snapshot chunks always reference a `sessions`
+//!    row already shipped in table 0 (no foreign-key orphans for sessions
+//!    created after table 0 finished).
+//! 3. Later chunks may read rows written after `S0`. That is safe because
+//!    apply is incoming-wins (`owner_wins` / `REPLACE`) and idempotent.
+//! 4. On each chunk, the receiver atomically applies the changesets and
+//!    persists the [`crate::types::SnapshotCursor`] (plus any session ids
+//!    fenced in table 0) in `session_snapshot_resume`, then replies with
+//!    [`Msg::SnapshotAck`]. If the stream breaks, reconnect `Hello` carries
+//!    the durable resume cursor and shipping resumes from the last acked
+//!    chunk rather than restarting from zero (provided `S0` is still
+//!    reachable in the origin's log).
+//! 5. On the final chunk (`done = true`), the receiver atomically advances
+//!    `session_cursors(origin, '')` to `max(existing, S0)`, raises
+//!    `session_epochs`, and deletes the `session_snapshot_resume` row.
+//! 6. Immediately after the final chunk is acknowledged, the sender replays
+//!    `session_log` incrementally from `S0` (`ship_log(after = S0)`), so every
+//!    write (insert, update, delete, or new session) committed during the
+//!    chunked copy arrives in commit order and the cursor converges to `head`.
+//! 7. Fence-epoch rule: rows of any session whose local fence epoch is higher
+//!    than the snapshot's `sessions` row are dropped through a
+//!    `sqlite3changegroup` and persisted in `session_snapshot_resume.fenced_json`
+//!    so fencing survives reconnects/restarts; child-table chunks also drop
+//!    rows for any session whose local fence names a different owner.
+//!
+//! ## Legacy single-transaction fallback
+//!
+//! Peers that do not advertise `CAP_CHUNKED_SNAPSHOT` receive the legacy
+//! [`Msg::Snapshot`] stream built in one `BEGIN DEFERRED` read transaction
+//! capped at [`READ_TX_MAX_LIFETIME`], ending with an empty terminator that
+//! moves the cursor.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -44,7 +75,7 @@ use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection as _, Row as _, SqliteConnection};
 
 use crate::apply::{BLOCKING_SCAN_MIN, apply_changeset, run_sqlite_blocking};
-use crate::types::{MAX_FRAME, Msg};
+use crate::types::{MAX_FRAME, Msg, SnapshotCursor};
 
 /// Dedicated `BEGIN DEFERRED` read connection opened directly against the
 /// store's WAL database file. Never touches `Store::write` or `Store::read`
@@ -141,16 +172,69 @@ pub(crate) async fn resolve_db_path(store: &Store) -> anyhow::Result<PathBuf> {
 
 /// Rows per changeset query chunk: keeps every SQLite query and changeset
 /// extraction brief (milliseconds) instead of holding a long monolithic step.
-const CHUNK_ROWS: i64 = 500;
-/// Payload per wire part: 1 MiB parts keep slow/starved links moving smoothly,
-/// bound sender RAM to O(1 part), and keep each receiver apply transaction
-/// short; a chunk over it is halved, a single row over it still goes alone.
+pub(crate) const CHUNK_ROWS: i64 = 500;
+/// Payload per wire part / chunk: 1 MiB keeps slow/starved links moving
+/// smoothly, bounds sender RAM to O(1 part), and keeps each receiver apply
+/// transaction short; a sub-chunk over it is halved, a single row over it
+/// still goes alone.
 pub(crate) const PART_BYTES: usize = 1024 * 1024;
+/// Maximum rows extracted inside one chunked snapshot read transaction.
+pub(crate) const CHUNK_MAX_ROWS: usize = 2_000;
+/// Soft wall-clock budget for one chunked snapshot read transaction: once at
+/// least one row (or cursor advance) has been collected and this budget is
+/// reached, the chunk finishes and closes its read transaction well before
+/// [`READ_TX_MAX_LIFETIME`].
+pub(crate) const CHUNK_TIME_BUDGET: Duration = Duration::from_secs(5);
 /// Largest single entry: one frame less room for postcard framing.
 const ENTRY_MAX: usize = MAX_FRAME - 1024 * 1024;
 /// Maximum wall-clock lifetime for one snapshot's `BEGIN DEFERRED` read
 /// transaction before aborting to avoid starving WAL checkpoints.
 pub(crate) const READ_TX_MAX_LIFETIME: Duration = Duration::from_secs(120);
+
+/// Budgets governing one chunk extraction inside [`extract_chunk`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ChunkLimits {
+    /// Rows per SQLite `SELECT rowid ... LIMIT` query.
+    pub query_rows: i64,
+    /// Target maximum changeset payload bytes per chunk.
+    pub chunk_bytes: usize,
+    /// Maximum rows per chunk.
+    pub chunk_max_rows: usize,
+    /// Soft time budget per chunk (capped below `max_read_tx`).
+    pub chunk_time_budget: Duration,
+    /// Hard read-transaction wall-clock lifetime cap (`READ_TX_MAX_LIFETIME`).
+    pub max_read_tx: Duration,
+    /// Tests: artificial delay per extracted row batch to simulate large/slow scans.
+    #[cfg(test)]
+    pub per_row_delay: Duration,
+}
+
+impl Default for ChunkLimits {
+    fn default() -> Self {
+        Self {
+            query_rows: CHUNK_ROWS,
+            chunk_bytes: PART_BYTES,
+            chunk_max_rows: CHUNK_MAX_ROWS,
+            chunk_time_budget: CHUNK_TIME_BUDGET,
+            max_read_tx: READ_TX_MAX_LIFETIME,
+            #[cfg(test)]
+            per_row_delay: Duration::ZERO,
+        }
+    }
+}
+
+/// Output of one bounded [`extract_chunk`] read transaction.
+#[derive(Debug)]
+pub(crate) struct ExtractedChunk {
+    /// Resume position *after* this chunk is applied.
+    pub next_cursor: SnapshotCursor,
+    /// `(table, changeset)` entries extracted in this chunk.
+    pub tables: Vec<(String, Vec<u8>)>,
+    /// `true` once every table in `ATTACHED` has been scanned.
+    pub done: bool,
+    /// Individual rows over [`ENTRY_MAX`] that could not fit one frame.
+    pub left_out: u64,
+}
 
 /// Error returned when a snapshot's read transaction exceeds its wall-clock
 /// lifetime cap (`READ_TX_MAX_LIFETIME`).
@@ -270,6 +354,30 @@ pub(crate) async fn stream_parts_with_limits<S: PartSink>(
     max_read_tx: Duration,
     sink: &mut S,
 ) -> anyhow::Result<StreamReport> {
+    stream_parts_with_delay(
+        store,
+        db_path,
+        origin,
+        chunk_rows,
+        part_bytes,
+        max_read_tx,
+        Duration::ZERO,
+        sink,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn stream_parts_with_delay<S: PartSink>(
+    store: &Store,
+    db_path: Option<&Path>,
+    origin: &PeerId,
+    chunk_rows: i64,
+    part_bytes: usize,
+    max_read_tx: Duration,
+    per_row_delay: Duration,
+    sink: &mut S,
+) -> anyhow::Result<StreamReport> {
     let owned_path;
     let path = match db_path {
         Some(p) => p,
@@ -288,6 +396,7 @@ pub(crate) async fn stream_parts_with_limits<S: PartSink>(
         part_bytes,
         started,
         max_read_tx,
+        per_row_delay,
         sink,
     )
     .await;
@@ -341,6 +450,327 @@ fn remaining_budget(
     Ok(max_read_tx - elapsed)
 }
 
+async fn sleep_bounded(
+    delay: Duration,
+    started: Instant,
+    max_read_tx: Duration,
+    parts_sent: u64,
+) -> anyhow::Result<()> {
+    if delay.is_zero() {
+        return Ok(());
+    }
+    let rem = remaining_budget(started, max_read_tx, parts_sent)?;
+    if delay >= rem {
+        tokio::time::sleep(rem).await;
+        return Err(ReadTxExpired {
+            elapsed: started.elapsed(),
+            parts_sent,
+        }
+        .into());
+    }
+    tokio::time::sleep(delay).await;
+    Ok(())
+}
+
+async fn read_start_seq(tx: &mut ReadTx, store: &Store, origin: &PeerId) -> anyhow::Result<u64> {
+    // First SELECT against `main` pins one consistent SQLite WAL read snapshot
+    // for both `current_to_seq` and every subsequent table scan.
+    // Note: `MAX(seq)` intentionally does NOT filter `orphaned = 0` — it must
+    // match `Store::log_head()` (highest committed seq including any orphaned
+    // tail) so a peer's cursor reaches `log_head()` and does not re-trigger
+    // snapshots when the tail seq is orphaned.
+    let is_self = origin.0 == store.engine();
+    if is_self {
+        let (max_s,): (Option<i64>,) = sqlx::query_as("SELECT MAX(seq) FROM main.session_log")
+            .fetch_one(&mut **tx)
+            .await?;
+        Ok(u64::try_from(max_s.unwrap_or(0))?)
+    } else {
+        let seq: Option<i64> = sqlx::query_scalar(
+            "SELECT seq FROM main.session_cursors WHERE origin = ? AND peer = ''",
+        )
+        .bind(&origin.0)
+        .fetch_optional(&mut **tx)
+        .await?;
+        Ok(u64::try_from(seq.unwrap_or(0))?)
+    }
+}
+
+async fn create_temp_table(tx: &mut ReadTx, table: &str) -> anyhow::Result<()> {
+    let cols = table_info(&mut *tx, table).await?;
+    let pk: Vec<String> = {
+        let mut keyed: Vec<&Column> = cols.iter().filter(|c| c.pk > 0).collect();
+        keyed.sort_by_key(|c| c.pk);
+        keyed.iter().map(|c| format!("\"{}\"", c.name)).collect()
+    };
+    anyhow::ensure!(!pk.is_empty(), "{table}: no primary key");
+    let defs: Vec<String> = cols
+        .iter()
+        .map(|c| format!("\"{}\" {}", c.name, c.ty))
+        .collect();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE TEMP TABLE \"{table}\" ({}, PRIMARY KEY ({}))",
+        defs.join(", "),
+        pk.join(", ")
+    )))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Extract ONE bounded chunk of `origin`'s snapshot inside a dedicated short
+/// `BEGIN DEFERRED` read transaction, closing the read transaction
+/// synchronously before returning.
+pub(crate) async fn extract_chunk(
+    store: &Store,
+    db_path: Option<&Path>,
+    origin: &PeerId,
+    cursor: Option<SnapshotCursor>,
+    limits: ChunkLimits,
+) -> anyhow::Result<ExtractedChunk> {
+    let owned_path;
+    let path = match db_path {
+        Some(p) => p,
+        None => {
+            owned_path = resolve_db_path(store).await?;
+            owned_path.as_path()
+        }
+    };
+    let mut tx = ReadTx::open(path).await?;
+    let started = Instant::now();
+    let res = extract_chunk_inner(&mut tx, store, origin, cursor, started, limits).await;
+    let finish_res = tx.finish().await;
+    match res {
+        Ok(chunk) => {
+            finish_res?;
+            Ok(chunk)
+        }
+        Err(e) => {
+            if let Some(exp) = e.downcast_ref::<ReadTxExpired>() {
+                tracing::warn!(
+                    "sessions: aborting snapshot chunk of {origin} after {} s: \
+                     read-tx exceeded {} s lifetime cap (releasing WAL read mark)",
+                    exp.elapsed.as_secs(),
+                    limits.max_read_tx.as_secs()
+                );
+            }
+            Err(e)
+        }
+    }
+}
+
+async fn extract_chunk_inner(
+    tx: &mut ReadTx,
+    store: &Store,
+    origin: &PeerId,
+    cursor: Option<SnapshotCursor>,
+    started: Instant,
+    limits: ChunkLimits,
+) -> anyhow::Result<ExtractedChunk> {
+    let soft_budget = limits
+        .chunk_time_budget
+        .min(limits.max_read_tx / 2)
+        .max(Duration::from_millis(1));
+    #[cfg(test)]
+    let per_row_delay = limits.per_row_delay;
+    #[cfg(not(test))]
+    let per_row_delay = Duration::ZERO;
+
+    let initial_cur = match cursor {
+        Some(c) => c,
+        None => {
+            let start_seq = read_start_seq(tx, store, origin).await?;
+            let snapshot_id = (uuid::Uuid::new_v4().as_u128() as u64) | 1;
+            SnapshotCursor {
+                snapshot_id,
+                start_seq,
+                sessions_max_rowid: 0,
+                table_idx: 0,
+                last_rowid: 0,
+            }
+        }
+    };
+    let mut cur = initial_cur.clone();
+    let mut tables_out: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut chunk_bytes = 0usize;
+    let mut chunk_rows = 0usize;
+    let mut left_out = 0u64;
+    let mut created_temp: HashSet<&'static str> = HashSet::new();
+    let mut snap_sessions_ready = false;
+
+    'tables: while (cur.table_idx as usize) < ATTACHED.len() {
+        remaining_budget(started, limits.max_read_tx, 0)?;
+        if (!tables_out.is_empty() || cur != initial_cur) && started.elapsed() >= soft_budget {
+            break;
+        }
+        let (table, col) = ATTACHED[cur.table_idx as usize];
+        let is_sessions = table == "sessions";
+        if !is_sessions && !snap_sessions_ready {
+            if cur.sessions_max_rowid <= 0 {
+                // Origin owned no sessions when table 0 finished: skip child tables.
+                cur.table_idx = u16::try_from(ATTACHED.len())?;
+                cur.last_rowid = 0;
+                break;
+            }
+            sqlx::query("CREATE TEMP TABLE _snap_sessions (id TEXT PRIMARY KEY)")
+                .execute(&mut **tx)
+                .await?;
+            sqlx::query(
+                "INSERT INTO temp._snap_sessions \
+                 SELECT id FROM main.sessions WHERE owner = ? AND rowid <= ?",
+            )
+            .bind(&origin.0)
+            .bind(cur.sessions_max_rowid)
+            .execute(&mut **tx)
+            .await?;
+            snap_sessions_ready = true;
+        }
+
+        let filter = if is_sessions {
+            "owner = ?".to_owned()
+        } else {
+            format!("\"{col}\" IN (SELECT id FROM temp._snap_sessions)")
+        };
+        let mut insert_sql: Option<Arc<CString>> = None;
+        let mut delete_sql: Option<Arc<CString>> = None;
+        let owner_arg: Option<Arc<str>> = is_sessions.then(|| Arc::from(origin.0.as_str()));
+
+        loop {
+            remaining_budget(started, limits.max_read_tx, 0)?;
+            if (!tables_out.is_empty() || cur != initial_cur)
+                && (chunk_rows >= limits.chunk_max_rows
+                    || chunk_bytes >= limits.chunk_bytes
+                    || started.elapsed() >= soft_budget)
+            {
+                break 'tables;
+            }
+            let remaining_rows = limits.chunk_max_rows.saturating_sub(chunk_rows).max(1) as i64;
+            let mut page_limit = limits.query_rows.min(remaining_rows).max(1);
+            if !per_row_delay.is_zero() {
+                page_limit = 1;
+            }
+            let q = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT rowid FROM main.\"{table}\" WHERE rowid > ? AND {filter} ORDER BY rowid LIMIT {page_limit}"
+            )))
+            .bind(cur.last_rowid);
+            let ids: Vec<i64> = if is_sessions {
+                q.bind(&origin.0).fetch_all(&mut **tx).await?
+            } else {
+                q.fetch_all(&mut **tx).await?
+            };
+            if ids.is_empty() {
+                cur.table_idx += 1;
+                cur.last_rowid = 0;
+                break;
+            }
+            if created_temp.insert(table) {
+                create_temp_table(tx, table).await?;
+            }
+            let ins = insert_sql
+                .get_or_insert_with(|| {
+                    Arc::new(
+                        CString::new(format!(
+                            "INSERT INTO temp.\"{table}\" SELECT * FROM main.\"{table}\" WHERE rowid BETWEEN ?1 AND ?2 AND {}",
+                            if is_sessions {
+                                "owner = ?3".to_owned()
+                            } else {
+                                filter.clone()
+                            }
+                        ))
+                        .expect("valid SQL CString"),
+                    )
+                })
+                .clone();
+            let del = delete_sql
+                .get_or_insert_with(|| {
+                    Arc::new(
+                        CString::new(format!("DELETE FROM temp.\"{table}\""))
+                            .expect("valid SQL CString"),
+                    )
+                })
+                .clone();
+
+            let mut ranges = vec![(0, ids.len())];
+            while let Some((lo, hi)) = ranges.pop() {
+                remaining_budget(started, limits.max_read_tx, 0)?;
+                let lo_rowid = ids[lo];
+                let hi_rowid = ids[hi - 1];
+                let ins_c = ins.clone();
+                let del_c = del.clone();
+                let owner_c = owner_arg.clone();
+                let bytes = tx
+                    .with_raw_blocking(move |db| {
+                        extract_chunk_changeset(
+                            db,
+                            table,
+                            &ins_c,
+                            &del_c,
+                            lo_rowid,
+                            hi_rowid,
+                            owner_c.as_deref(),
+                        )
+                    })
+                    .await??;
+                if bytes.len() > limits.chunk_bytes && hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    ranges.push((mid, hi));
+                    ranges.push((lo, mid));
+                } else if bytes.len() > ENTRY_MAX {
+                    left_out += 1;
+                    tracing::warn!(
+                        "sessions: snapshot of {origin}: {table} rowid {} is {} bytes, over one \
+                         {MAX_FRAME}-byte frame; it is left out and peers bootstrapping from this \
+                         snapshot lack it",
+                        ids[lo],
+                        bytes.len()
+                    );
+                    cur.last_rowid = hi_rowid;
+                    if is_sessions {
+                        cur.sessions_max_rowid = cur.sessions_max_rowid.max(hi_rowid);
+                    }
+                } else {
+                    if !tables_out.is_empty() && chunk_bytes + bytes.len() > limits.chunk_bytes {
+                        // Leave `cur.last_rowid` before this sub-range so the next chunk picks it up.
+                        break 'tables;
+                    }
+                    if !bytes.is_empty() {
+                        chunk_bytes += bytes.len();
+                        tables_out.push((table.to_owned(), bytes));
+                    }
+                    chunk_rows += hi - lo;
+                    cur.last_rowid = hi_rowid;
+                    if is_sessions {
+                        cur.sessions_max_rowid = cur.sessions_max_rowid.max(hi_rowid);
+                    }
+                    if !per_row_delay.is_zero() {
+                        sleep_bounded(
+                            per_row_delay.saturating_mul((hi - lo) as u32),
+                            started,
+                            limits.max_read_tx,
+                            0,
+                        )
+                        .await?;
+                    }
+                    if chunk_rows >= limits.chunk_max_rows
+                        || chunk_bytes >= limits.chunk_bytes
+                        || started.elapsed() >= soft_budget
+                    {
+                        break 'tables;
+                    }
+                }
+            }
+        }
+    }
+
+    let done = (cur.table_idx as usize) >= ATTACHED.len();
+    Ok(ExtractedChunk {
+        next_cursor: cur,
+        tables: tables_out,
+        done,
+        left_out,
+    })
+}
+
 async fn send_part_bounded<S: PartSink>(
     sink: &mut S,
     msg: Msg,
@@ -368,32 +798,13 @@ async fn stream_parts_inner<S: PartSink>(
     part_bytes: usize,
     started: Instant,
     max_read_tx: Duration,
+    per_row_delay: Duration,
     sink: &mut S,
 ) -> anyhow::Result<(u64, u64, u64)> {
     let mut left_out = 0u64;
     let mut parts_sent = 0u64;
 
-    // First SELECT against `main` pins one consistent SQLite WAL read snapshot
-    // for both `current_to_seq` and every subsequent table scan.
-    // Note: `MAX(seq)` intentionally does NOT filter `orphaned = 0` — it must
-    // match `Store::log_head()` (highest committed seq including any orphaned
-    // tail) so a peer's cursor reaches `log_head()` and does not re-trigger
-    // snapshots when the tail seq is orphaned.
-    let is_self = origin.0 == store.engine();
-    let current_to_seq = if is_self {
-        let (max_s,): (Option<i64>,) = sqlx::query_as("SELECT MAX(seq) FROM main.session_log")
-            .fetch_one(&mut **tx)
-            .await?;
-        u64::try_from(max_s.unwrap_or(0))?
-    } else {
-        let seq: Option<i64> = sqlx::query_scalar(
-            "SELECT seq FROM main.session_cursors WHERE origin = ? AND peer = ''",
-        )
-        .bind(&origin.0)
-        .fetch_optional(&mut **tx)
-        .await?;
-        u64::try_from(seq.unwrap_or(0))?
-    };
+    let current_to_seq = read_start_seq(tx, store, origin).await?;
 
     // Materialize the owned session ids once into `temp` so every child table
     // chunk probes an indexed in-memory PK instead of rescanning `main.sessions`.
@@ -406,28 +817,16 @@ async fn stream_parts_inner<S: PartSink>(
         .await?;
 
     for (table, _) in ATTACHED {
-        let cols = table_info(&mut *tx, table).await?;
-        let pk: Vec<String> = {
-            let mut keyed: Vec<&Column> = cols.iter().filter(|c| c.pk > 0).collect();
-            keyed.sort_by_key(|c| c.pk);
-            keyed.iter().map(|c| format!("\"{}\"", c.name)).collect()
-        };
-        anyhow::ensure!(!pk.is_empty(), "{table}: no primary key");
-        let defs: Vec<String> = cols
-            .iter()
-            .map(|c| format!("\"{}\" {}", c.name, c.ty))
-            .collect();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "CREATE TEMP TABLE \"{table}\" ({}, PRIMARY KEY ({}))",
-            defs.join(", "),
-            pk.join(", ")
-        )))
-        .execute(&mut **tx)
-        .await?;
+        create_temp_table(tx, table).await?;
     }
 
     let mut part: Vec<(String, Vec<u8>)> = Vec::new();
     let mut part_size = 0usize;
+    let page_limit = if !per_row_delay.is_zero() {
+        1
+    } else {
+        chunk_rows
+    };
 
     for (table, col) in ATTACHED {
         remaining_budget(started, max_read_tx, parts_sent)?;
@@ -452,7 +851,7 @@ async fn stream_parts_inner<S: PartSink>(
         loop {
             remaining_budget(started, max_read_tx, parts_sent)?;
             let q = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT rowid FROM main.\"{table}\" WHERE rowid > ? AND {filter} ORDER BY rowid LIMIT {chunk_rows}"
+                "SELECT rowid FROM main.\"{table}\" WHERE rowid > ? AND {filter} ORDER BY rowid LIMIT {page_limit}"
             )))
             .bind(last);
             let ids: Vec<i64> = if is_sessions {
@@ -513,6 +912,15 @@ async fn stream_parts_inner<S: PartSink>(
                     }
                     part_size += bytes.len();
                     part.push((table.to_owned(), bytes));
+                    if !per_row_delay.is_zero() {
+                        sleep_bounded(
+                            per_row_delay.saturating_mul((hi - lo) as u32),
+                            started,
+                            max_read_tx,
+                            parts_sent,
+                        )
+                        .await?;
+                    }
                 }
             }
             last = end;
@@ -794,9 +1202,306 @@ async fn apply_inner(
     Ok(applied)
 }
 
+/// Engine-local (unreplicated) table persisting in-progress chunked-snapshot
+/// resume cursors and fenced-session sets across disconnects and restarts.
+const RESUME_TABLE_DDL: &str = "\
+CREATE TABLE IF NOT EXISTS session_snapshot_resume (
+    origin TEXT PRIMARY KEY,
+    snapshot_id INTEGER NOT NULL,
+    start_seq INTEGER NOT NULL,
+    sessions_max_rowid INTEGER NOT NULL,
+    table_idx INTEGER NOT NULL,
+    last_rowid INTEGER NOT NULL,
+    fenced_json TEXT NOT NULL DEFAULT '[]'
+)";
+
+/// Read every durable in-progress chunked-snapshot resume cursor without
+/// taking the store's write lock.
+pub(crate) async fn load_resumes(
+    store: &Store,
+    db_path: Option<&Path>,
+) -> anyhow::Result<Vec<(PeerId, SnapshotCursor)>> {
+    let owned_path;
+    let path = match db_path {
+        Some(p) => p,
+        None => {
+            owned_path = resolve_db_path(store).await?;
+            owned_path.as_path()
+        }
+    };
+    let mut tx = ReadTx::open(path).await?;
+    let res: anyhow::Result<Vec<(PeerId, SnapshotCursor)>> = async {
+        let exists: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = 'session_snapshot_resume'",
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if exists.is_none() {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<(String, i64, i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT origin, snapshot_id, start_seq, sessions_max_rowid, table_idx, last_rowid \
+             FROM main.session_snapshot_resume ORDER BY origin",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (origin, snapshot_id, start_seq, sessions_max_rowid, table_idx, last_rowid) in rows {
+            out.push((
+                PeerId(origin),
+                SnapshotCursor {
+                    snapshot_id: snapshot_id as u64,
+                    start_seq: u64::try_from(start_seq).unwrap_or(0),
+                    sessions_max_rowid,
+                    table_idx: u16::try_from(table_idx).unwrap_or(0),
+                    last_rowid,
+                },
+            ));
+        }
+        Ok(out)
+    }
+    .await;
+    let finish_res = tx.finish().await;
+    let out = res?;
+    finish_res?;
+    Ok(out)
+}
+
+/// Delete any durable chunked-snapshot resume record for `origin` (e.g. when
+/// explicitly requesting a fresh resnap).
+pub(crate) async fn clear_resume(store: &Store, origin: &PeerId) -> anyhow::Result<()> {
+    let mut tx = store.begin_apply().await?;
+    let exists: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = 'session_snapshot_resume'",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if exists.is_some() {
+        sqlx::query("DELETE FROM session_snapshot_resume WHERE origin = ?")
+            .bind(&origin.0)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Apply one [`Msg::SnapshotChunk`] atomically with its durable resume cursor
+/// (or final cursor advance + resume cleanup when `done` is `true`), offloading
+/// blocking SQLite changeset work on multi-threaded runtimes.
+///
+/// Returns `(applied_flag, applied_sessions)` where `applied_flag` is `true`
+/// when this chunk actually applied against a behind cursor (`false` when the
+/// local cursor already reached `next_cursor.start_seq`).
+pub(crate) async fn apply_chunk_offloaded(
+    store: &Store,
+    origin: &PeerId,
+    next_cursor: &SnapshotCursor,
+    tables: &[(String, Vec<u8>)],
+    done: bool,
+) -> anyhow::Result<(bool, Vec<AppliedSession>)> {
+    apply_chunk_inner(store, origin, next_cursor, tables, done, true).await
+}
+
+async fn apply_chunk_inner(
+    store: &Store,
+    origin: &PeerId,
+    next_cursor: &SnapshotCursor,
+    tables: &[(String, Vec<u8>)],
+    done: bool,
+    offload: bool,
+) -> anyhow::Result<(bool, Vec<AppliedSession>)> {
+    let mut tx = store.begin_apply().await?;
+    sqlx::query(RESUME_TABLE_DDL).execute(&mut *tx).await?;
+
+    let existing_cursor: Option<i64> =
+        sqlx::query_scalar("SELECT seq FROM session_cursors WHERE origin = ? AND peer = ''")
+            .bind(&origin.0)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let behind =
+        existing_cursor.is_none_or(|c| u64::try_from(c).unwrap_or(0) < next_cursor.start_seq);
+    if !behind {
+        sqlx::query("DELETE FROM session_snapshot_resume WHERE origin = ?")
+            .bind(&origin.0)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        tokio::task::yield_now().await;
+        return Ok((false, Vec::new()));
+    }
+
+    let existing_resume: Option<(i64, String)> = sqlx::query_as(
+        "SELECT snapshot_id, fenced_json FROM session_snapshot_resume WHERE origin = ?",
+    )
+    .bind(&origin.0)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let mut fenced: HashSet<String> = match existing_resume {
+        Some((sid, json)) if (sid as u64) == next_cursor.snapshot_id => {
+            serde_json::from_str::<Vec<String>>(&json)
+                .unwrap_or_default()
+                .into_iter()
+                .collect()
+        }
+        _ => HashSet::new(),
+    };
+
+    let mut applied = Vec::new();
+    let mut schemas: HashMap<String, Vec<Column>> = HashMap::new();
+    let mut cached_fences: Option<HashMap<String, (u32, String)>> = None;
+
+    for (table, changeset) in tables {
+        let Some((_, col)) = ATTACHED.iter().find(|(t, _)| *t == table) else {
+            anyhow::bail!("snapshot chunk names an unreplicated table {table}");
+        };
+        if !schemas.contains_key(table) {
+            schemas.insert(table.clone(), table_info(&mut tx, table).await?);
+        }
+        let cols = &schemas[table];
+        let position = |name: &str| -> anyhow::Result<c_int> {
+            Ok(c_int::try_from(
+                cols.iter()
+                    .position(|c| c.name == name)
+                    .ok_or_else(|| anyhow::anyhow!("{table}.{name} missing"))?,
+            )?)
+        };
+        let idx = position(col)?;
+        if table == "sessions" {
+            let local = match &cached_fences {
+                Some(m) => m,
+                None => {
+                    let m = local_fences(&mut tx).await?;
+                    cached_fences.insert(m)
+                }
+            };
+            let owner_idx = position("owner")?;
+            let epoch_idx = position("epoch")?;
+            let scanned =
+                run_sqlite_blocking(offload && changeset.len() >= BLOCKING_SCAN_MIN, || {
+                    scan_sessions(changeset, idx, owner_idx, epoch_idx)
+                })?;
+            for (id, own, ep) in scanned {
+                match local.get(&id) {
+                    Some((e, _)) if *e > ep => {
+                        fenced.insert(id);
+                    }
+                    before => applied.push((id, own, ep, before.cloned())),
+                }
+            }
+            let bytes = if fenced.is_empty() {
+                Cow::Borrowed(changeset.as_slice())
+            } else {
+                Cow::Owned(run_sqlite_blocking(
+                    offload && changeset.len() >= BLOCKING_SCAN_MIN,
+                    || filter(changeset, idx, &fenced),
+                )?)
+            };
+            if !bytes.is_empty() {
+                let skipped = apply_changeset(&mut tx, &bytes, offload).await?;
+                crate::apply::warn_skipped(origin, None, &skipped);
+                sqlx::query(
+                    "INSERT INTO session_epochs (session_id, epoch, owner) \
+                     SELECT id, epoch, owner FROM sessions WHERE owner = ? \
+                     ON CONFLICT(session_id) DO UPDATE SET epoch = excluded.epoch, owner = excluded.owner \
+                     WHERE excluded.epoch > session_epochs.epoch",
+                )
+                .bind(&origin.0)
+                .execute(&mut *tx)
+                .await?;
+                cached_fences = None;
+            }
+        } else {
+            let local = match &cached_fences {
+                Some(m) => m,
+                None => {
+                    let m = local_fences(&mut tx).await?;
+                    cached_fences.insert(m)
+                }
+            };
+            // Drop rows for sessions fenced in table 0 OR currently owned by
+            // another engine locally (e.g. taken at a higher epoch mid-snapshot).
+            let mut effective_fenced = fenced.clone();
+            for (id, (_e, own)) in local {
+                if !own.is_empty() && own != &origin.0 {
+                    effective_fenced.insert(id.clone());
+                }
+            }
+            let bytes = if effective_fenced.is_empty() {
+                Cow::Borrowed(changeset.as_slice())
+            } else {
+                Cow::Owned(run_sqlite_blocking(
+                    offload && changeset.len() >= BLOCKING_SCAN_MIN,
+                    || filter(changeset, idx, &effective_fenced),
+                )?)
+            };
+            if !bytes.is_empty() {
+                let skipped = apply_changeset(&mut tx, &bytes, offload).await?;
+                crate::apply::warn_skipped(origin, None, &skipped);
+            }
+        }
+    }
+
+    if done {
+        let seq = i64::try_from(next_cursor.start_seq)?;
+        sqlx::query(
+            "INSERT INTO session_cursors (origin, peer, seq) VALUES (?, '', ?) \
+             ON CONFLICT(origin, peer) DO UPDATE SET seq = max(session_cursors.seq, excluded.seq)",
+        )
+        .bind(&origin.0)
+        .bind(seq)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO session_epochs (session_id, epoch, owner) \
+             SELECT id, epoch, owner FROM sessions WHERE owner = ? \
+             ON CONFLICT(session_id) DO UPDATE SET epoch = excluded.epoch, owner = excluded.owner \
+             WHERE excluded.epoch > session_epochs.epoch",
+        )
+        .bind(&origin.0)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM session_snapshot_resume WHERE origin = ?")
+            .bind(&origin.0)
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        let mut fenced_vec: Vec<&String> = fenced.iter().collect();
+        fenced_vec.sort();
+        let fenced_json = serde_json::to_string(&fenced_vec)?;
+        sqlx::query(
+            "INSERT INTO session_snapshot_resume \
+             (origin, snapshot_id, start_seq, sessions_max_rowid, table_idx, last_rowid, fenced_json) \
+             VALUES (?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(origin) DO UPDATE SET \
+               snapshot_id = excluded.snapshot_id, \
+               start_seq = excluded.start_seq, \
+               sessions_max_rowid = excluded.sessions_max_rowid, \
+               table_idx = excluded.table_idx, \
+               last_rowid = excluded.last_rowid, \
+               fenced_json = excluded.fenced_json",
+        )
+        .bind(&origin.0)
+        .bind(next_cursor.snapshot_id as i64)
+        .bind(i64::try_from(next_cursor.start_seq)?)
+        .bind(next_cursor.sessions_max_rowid)
+        .bind(i64::from(next_cursor.table_idx))
+        .bind(next_cursor.last_rowid)
+        .bind(&fenced_json)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    tokio::task::yield_now().await;
+    Ok((true, applied))
+}
+
 /// `max(session_epochs, sessions row)` per session with its owner, as
 /// `Store::fence` sees it.
-async fn local_fences(conn: &mut SqliteConnection) -> anyhow::Result<HashMap<String, (u32, String)>> {
+async fn local_fences(
+    conn: &mut SqliteConnection,
+) -> anyhow::Result<HashMap<String, (u32, String)>> {
     let rows: Vec<(String, i64, String)> = sqlx::query_as(
         "SELECT id, epoch, owner FROM main.sessions \
          UNION ALL SELECT session_id, epoch, owner FROM main.session_epochs",
