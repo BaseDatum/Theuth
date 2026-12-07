@@ -8,6 +8,8 @@ import type { BoardSearch } from './boardMemory'
 
 // The tests drive the real `Board` (its `byId`, `applyFilters`, both views); only data and routing are faked.
 const env = vi.hoisted(() => ({ search: {} as Record<string, unknown>, all: [] as unknown[] }))
+// Every `useMoveTask().mutate` call: the drag, Start and the list's state menu share it.
+const moves = vi.hoisted(() => ({ mutate: vi.fn() }))
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ to, params, children }: { to: string; params?: { id: string }; children: unknown }) => createElement('a', { href: params ? to.replace('$id', params.id) : to }, children as never),
@@ -34,7 +36,7 @@ vi.mock('./queries', () => {
     useAgents: () => ({ ...idle, data: [] }),
     useBoardProjects: () => [],
     useMesh: () => idle,
-    useMoveTask: () => ({ mutate: () => {} }),
+    useMoveTask: () => ({ mutate: moves.mutate }),
     useLiveTasks: () => {},
   }
 })
@@ -47,6 +49,14 @@ const task = (t: Partial<Task>): Task =>
     where: null, home: null, harness: null, external: [], thread: null, checkout: null, schedule: null, created_by: 'user',
     created_ms: 0, updated_ms: 0, no_progress_count: 0, next_wake_after_ms: null, priority: 'medium', resolved_blockers: [], ...t,
   })
+
+// jsdom has no layout, and the list view's rows are virtual: the vertical pane is 800 px tall, every row 32 px.
+Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', {
+  configurable: true,
+  get(this: HTMLElement) {
+    return this.className.includes('overflow-y-auto') ? 800 : 32
+  },
+})
 
 const BLOCKER = '00000000-0000-4000-8000-0000000000b1'
 const writer = { type: 'agent', name: 'writer' } as const
@@ -73,7 +83,10 @@ async function titles(search: BoardSearch, data: Task[] = ALL): Promise<string[]
 }
 const has = (shown: string[], title: string) => shown.some((s) => s.includes(title))
 
-beforeEach(() => localStorage.clear())
+beforeEach(() => {
+  localStorage.clear()
+  moves.mutate.mockReset()
+})
 afterEach(async () => {
   await unmount()
   document.body.replaceChildren()
@@ -161,4 +174,20 @@ test('the bar offers State, Owner and Project show-only buttons that name the se
   expect(lastHost.querySelector('[aria-label="Agent"]')).toBeNull()
   expect(lastHost.querySelector('[aria-label="State"]')).toBeNull()
   expect(lastHost.querySelector('[data-slot="filter-chips"]')?.textContent).toContain('state: review, blocked')
+})
+
+test("list view: a row's state menu fires the board's move mutation once with (id, state)", async () => {
+  await titles({ view: 'list' })
+  const row = lastHost.querySelector<HTMLElement>('[data-task-id="clear-row"]')!
+  const trigger = row.querySelector<HTMLButtonElement>('button[data-slot="state-trigger"]')!
+  expect(trigger.textContent).toBe('todo')
+  await act(async () => void trigger.focus())
+  await act(async () => void trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+  const doing = items.find((i) => i.textContent === 'doing')!
+  expect(doing).toBeDefined()
+  expect(moves.mutate).not.toHaveBeenCalled()
+  await act(async () => void doing.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+  expect(moves.mutate).toHaveBeenCalledTimes(1)
+  expect(moves.mutate).toHaveBeenCalledWith({ id: 'clear-row', state: 'doing' })
 })

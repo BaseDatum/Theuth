@@ -103,6 +103,8 @@ export function Board() {
   }
   const dragging = drag !== null
   const scroller = useRef<HTMLDivElement>(null)
+  // The list view scrolls vertically in the pane around the board's container: its virtual rows read that element.
+  const [pane, setPane] = useState<HTMLDivElement | null>(null)
   useEffect(() => {
     if (!dragging) return
     // Escape ends the gesture at its source, which releases capture and the finger's touchmove blocker too.
@@ -185,6 +187,7 @@ export function Board() {
   // 118: coming back, show where the user was — the card they opened (scrolled into view, ringed for a moment) or,
   // without one on this board, the horizontal position they left. Once per mount, on the first render with columns.
   const [returned, setReturned] = useState<string | null>(null)
+  const listed = useMemo(() => (visible ? listOrder(visible, search.cancelled === true) : []), [visible, search.cancelled])
   const placed = useRef(false)
   const loaded = tasks.data !== undefined
   useLayoutEffect(() => {
@@ -192,9 +195,11 @@ export function Board() {
     if (!loaded || placed.current || !el) return
     placed.current = true
     const id = takeOpenedTask()
-    const card = id ? Array.from(el.querySelectorAll<HTMLElement>('[data-task-id]')).find((c) => c.dataset.taskId === id) : undefined
-    if (card && id) {
-      card.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    // The list virtualises its rows: its task may be out of the DOM, and the list scrolls it in itself.
+    const inList = !!id && view === 'list' && !!visible?.some((t) => t.id === id)
+    const card = id && !inList ? Array.from(el.querySelectorAll<HTMLElement>('[data-task-id]')).find((c) => c.dataset.taskId === id) : undefined
+    if (id && (card || inList)) {
+      card?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
       setReturned(id)
     } else {
       el.scrollLeft = recallBoardScroll()
@@ -312,7 +317,7 @@ export function Board() {
        */}
       <Collapsible open={queueOpen} onOpenChange={setQueueOpen} className="flex min-h-0 flex-1 flex-col">
         <QueueBar items={queue} />
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <div ref={setPane} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
           {queue.total > 0 && (
             <CollapsibleContent className="shrink-0">
               <QueueList items={queue} />
@@ -331,7 +336,15 @@ export function Board() {
             )}
             {tasks.isError && <p className="p-6 text-center text-sm text-fg-tertiary">{tasks.error.message}</p>}
             {visible && view === 'list' && (
-              <TaskList tasks={listOrder(visible, search.cancelled === true)} parentTitles={hierarchy.titles} mesh={mesh.data} returned={returned} />
+              <TaskList
+                tasks={listed}
+                parentTitles={hierarchy.titles}
+                kids={hierarchy.kids}
+                mesh={mesh.data}
+                returned={returned}
+                onMove={(t, state) => move.mutate({ id: t.id, state })}
+                scrollEl={pane}
+              />
             )}
             {visible && view === 'board' && (
               <div className="flex h-full snap-x gap-3 p-3">
