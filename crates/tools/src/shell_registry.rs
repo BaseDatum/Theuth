@@ -480,6 +480,7 @@ mod tests {
 
     #[tokio::test]
     async fn open_input_output_reuse_resize_and_close_kills_child() {
+        let _secrets = crate::secrets::test_secrets_read();
         use kameo::actor::Spawn as _;
         let dir = tempfile::tempdir().unwrap();
         let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
@@ -647,6 +648,7 @@ mod tests {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn shell_cwd_tracks_live_directory_and_returns_none_when_closed() {
+        let _secrets = crate::secrets::test_secrets_read();
         use kameo::actor::Spawn as _;
         let dir = tempfile::tempdir().unwrap();
         let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());

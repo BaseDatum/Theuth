@@ -35,6 +35,7 @@ fn input(id: Option<InputId>, text: &str, channel: Option<ChannelOrigin>) -> Use
         ticket: None,
         scope: None,
         defer: false,
+        origin: Some(crate::InputOrigin::User),
     }
 }
 

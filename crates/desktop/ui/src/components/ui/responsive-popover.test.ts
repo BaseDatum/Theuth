@@ -3,7 +3,7 @@ import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, test } from 'vitest'
 import { ResponsivePopover } from './responsive-popover'
-import { safeBottomPadding } from './sheet'
+import { safeChromeStyle } from './safe-chrome'
 
 const origMatchMedia = window.matchMedia
 let root: ReturnType<typeof createRoot> | null = null
@@ -88,7 +88,10 @@ test('ResponsivePopover renders a keyboard-aware bottom Sheet on mobile with inn
   expect(body.parentElement?.className).toContain('overscroll-contain')
 })
 
-test('safeBottomPadding composes caller pb/py/p classes with --safe-bottom without double-counting', () => {
+const safeBottomPadding = (className: string | undefined, paddingBottom: string | undefined) =>
+  safeChromeStyle(className, paddingBottom === undefined ? undefined : { paddingBottom }, ['bottom'])?.paddingBottom
+
+test('safeChromeStyle composes caller pb/py/p classes with --safe-bottom without double-counting', () => {
   expect(safeBottomPadding(undefined, undefined)).toBe('var(--safe-bottom)')
   expect(safeBottomPadding('gap-3 px-4 pb-6', undefined)).toBe('calc(var(--spacing, 0.25rem) * 6 + var(--safe-bottom))')
   expect(safeBottomPadding('p-3', undefined)).toBe('calc(var(--spacing, 0.25rem) * 3 + var(--safe-bottom))')

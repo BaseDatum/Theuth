@@ -32,6 +32,7 @@ import { type HeaderId, type Mode, decideTier, headerOrder, layout } from '@/lib
 import { isMacDesktop } from '@/lib/hotkeys'
 import { canPopout, isPopout, openPopout, type PopoutTarget } from '@/lib/popout'
 import { ownerState, useEngineLabel, useOwnerOffline } from '@/lib/owner'
+import { runsOn } from '@/lib/remote-model'
 import { useMesh } from '@/components/tasks/queries'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
@@ -207,7 +208,9 @@ export function Header({
   const mesh = useMesh()
   const parked = useOwnerOffline((s) => !!session && s.by[session] !== undefined)
   const followed = useSessionField(session ?? '', 'following') === true
-  const chip = row && !row.here ? ownerState(row.owner, mesh.data?.peers, parked, followed) : undefined
+  // Where it runs when not here: the owner of a chat homed on another machine, or the node a helper was spawned on.
+  const machine = session ? runsOn(row, liveAgent, mesh.data) : undefined
+  const chip = machine ? ownerState(machine.engine, mesh.data?.peers, parked && machine.owned, followed && machine.owned) : undefined
   // 183 §12.10: a chat exported to contacts says who can message it.
   const shared = sharedLabel(useSharing(session))
   const [sheet, setSheet] = useState(false)
@@ -278,11 +281,11 @@ export function Header({
     streams: (mode) => (streams && streams.streams.length > 0 ? <StreamHeaderPills mode={mode} {...streams} /> : null),
     parent: (mode) => <ParentItem parent={parent} mode={mode} observed={observed} />,
     owner: (mode) =>
-      row && !row.here ? (
+      machine && row ? (
         mode === 'row' ? (
-          <MenuRow icon={Network} label="Owner" detail={<OwnerDetail owner={row.owner} epoch={row.epoch} state={chip} />} />
+          <MenuRow icon={Network} label={machine.owned ? 'Owner' : 'Runs on'} detail={<OwnerDetail owner={machine.engine} epoch={row.epoch} state={chip} />} />
         ) : (
-          <EngineChip owner={row.owner} epoch={row.epoch} prefix="on " state={chip} />
+          <EngineChip owner={machine.engine} epoch={row.epoch} prefix="on " state={chip} />
         )
       ) : null,
     shared: (mode) =>

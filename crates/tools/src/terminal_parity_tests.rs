@@ -374,6 +374,7 @@ async fn wait_screen_contains(
 /// owner terminal.
 #[tokio::test]
 async fn parity_screen_identical_bytes_real_size_and_env() {
+    let _secrets = crate::secrets::test_secrets_read();
     let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
     let (start, _, screen, _, _, _) = pty_tools(&fx);
 
@@ -497,6 +498,7 @@ async fn parity_screen_identical_bytes_real_size_and_env() {
 /// 2. `wait`: match, timeout, and exit on BOTH agent PTY and owner terminal.
 #[tokio::test]
 async fn parity_wait_match_timeout_and_exit() {
+    let _secrets = crate::secrets::test_secrets_read();
     let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
     let (start, send, _, wait, _, _) = pty_tools(&fx);
 
@@ -603,6 +605,7 @@ async fn parity_wait_match_timeout_and_exit() {
 #[cfg(unix)]
 #[tokio::test]
 async fn parity_send_text_keys_and_signal_int() {
+    let _secrets = crate::secrets::test_secrets_read();
     let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
     let (start, send, _, wait, _, _) = pty_tools(&fx);
 
@@ -776,6 +779,7 @@ async fn parity_send_text_keys_and_signal_int() {
 /// attached sessions.
 #[tokio::test]
 async fn parity_owner_terminal_wakeups_and_no_activity_guard() {
+    let _secrets = crate::secrets::test_secrets_read();
     let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
     let rec = Recorder::default();
     let admits = Arc::clone(&rec.admits);
@@ -946,6 +950,7 @@ impl Message<ApprovalRequested> for RecordingApprover {
 /// the agent's own job it is Mutating and does NOT ask when approvals are off.
 #[tokio::test]
 async fn parity_cancel_job_risk_and_owner_approval() {
+    let _secrets = crate::secrets::test_secrets_read();
     let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
     let (start, _, _, _, _, cancel_tool) = pty_tools(&fx);
     let session_a = fx.session;
@@ -1284,6 +1289,7 @@ async fn parity_secrets_scrubbed_on_both_kinds() {
 #[cfg(unix)]
 #[tokio::test]
 async fn parity_list_same_set_and_remote_engine_all_actions() {
+    let _secrets = crate::secrets::test_secrets_read();
     let local = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
     let remote = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
 
@@ -1626,6 +1632,7 @@ async fn parity_list_same_set_and_remote_engine_all_actions() {
 #[cfg(unix)]
 #[tokio::test]
 async fn remote_wake_carries_engine_qualified_id() {
+    let _secrets = crate::secrets::test_secrets_read();
     let local = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
     let remote = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
 
@@ -1726,6 +1733,7 @@ async fn remote_wake_carries_engine_qualified_id() {
 #[cfg(unix)]
 #[tokio::test]
 async fn stale_owner_terminal_finished_does_not_poison_reopened_terminal() {
+    let _secrets = crate::secrets::test_secrets_read();
     let f = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
     // Trap HUP and TERM so terminate_owner_gracefully waits ~700ms before SIGKILL.
     f.jobs
@@ -1824,6 +1832,7 @@ async fn stale_owner_terminal_finished_does_not_poison_reopened_terminal() {
 #[cfg(unix)]
 #[tokio::test]
 async fn open_owner_terminal_rejects_agent_job_id_collision() {
+    let _secrets = crate::secrets::test_secrets_read();
     let f = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
     let (start, _, _, _, _, cancel_tool) = pty_tools(&f);
 
@@ -1888,6 +1897,7 @@ async fn open_owner_terminal_rejects_agent_job_id_collision() {
 
 #[tokio::test]
 async fn lookup_terminal_returns_owner_and_agent_metadata() {
+    let _secrets = crate::secrets::test_secrets_read();
     let f = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
     let owner_id = f
         .jobs
@@ -1958,6 +1968,7 @@ async fn lookup_terminal_returns_owner_and_agent_metadata() {
 ///   still publishes `JobEvent::Finished { inline: true }` for UI cleanup.
 #[tokio::test]
 async fn attached_terminal_full_listing_counts_pty_stream_and_bus_event_parity() {
+    let _secrets = crate::secrets::test_secrets_read();
     let f = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
     f.jobs
         .tell(SetOwnerIdle(Duration::from_secs(1)))

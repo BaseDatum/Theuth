@@ -157,6 +157,7 @@ fn propose_args(
         memory_effort: None,
         isolated_memory: None,
         suggestions: None,
+        limits: None,
     }
 }
 

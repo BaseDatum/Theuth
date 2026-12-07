@@ -135,7 +135,7 @@ signatures only. `bindings()` lists every persisted global with its type and len
 `unbind(*names)` removes persisted globals you no longer need (returning the names removed;
 unknown names are ignored) to free heap memory; a cell result only footers the names that cell
 bound or changed. The tools defined directly
-for you are awaitable here too, by the same name, except `python`, `advise` and `consult`.
+for you are awaitable here too, by the same name, except `python`, `advise`, `consult`, `trim` and `pin`.
 
 Runtime functions (NOT direct tools — call each as `r = await name(...)` inside `python`; all `async`):
 ";
@@ -159,10 +159,17 @@ pub fn spec() -> ToolSpec {
     }
 }
 
-/// Direct tools a cell cannot await: the runtime itself, and the advisor's
-/// tools, which run on the loop and wait on another session. Named in
-/// [`RUNTIME_BLOCK`]; the type check's "not defined" for them says so.
-pub const DIRECT_ONLY: [&str; 3] = [NAME, advisor::advise::NAME, advisor::consult::NAME];
+/// Direct tools a cell cannot await: the runtime itself, the advisor's
+/// tools (which run on the loop and wait on another session), and the
+/// loop-local context-mark tools (`trim`/`pin`). Named in [`RUNTIME_BLOCK`];
+/// the type check's "not defined" for them says so.
+pub const DIRECT_ONLY: [&str; 5] = [
+    NAME,
+    advisor::advise::NAME,
+    advisor::consult::NAME,
+    crate::context_marks::TRIM,
+    crate::context_marks::PIN,
+];
 
 /// Everything a cell needs from the turn.
 #[derive(Clone)]

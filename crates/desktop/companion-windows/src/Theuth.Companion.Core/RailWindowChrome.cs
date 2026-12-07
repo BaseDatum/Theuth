@@ -19,6 +19,9 @@ public readonly record struct WindowChrome(WindowBorder Border, WindowCorners Co
     /// <summary><c>DWMWA_COLOR_DEFAULT</c>: the system's own border colour.</summary>
     public const uint DwmColorDefault = 0xFFFFFFFF;
 
+    /// <summary>The window style with the non-client frame bits (<see cref="FrameStyleMask"/>) cleared when this chrome has no non-client area (<see cref="NonClientInset"/> 0); unchanged otherwise.</summary>
+    public uint FrameStyle(uint style) => NonClientInset == 0 ? style & ~FrameStyleMask : style;
+
     /// <summary>The value for <c>DWMWA_BORDER_COLOR</c>.</summary>
     public uint BorderColor => Border == WindowBorder.None ? DwmColorNone : DwmColorDefault;
 

@@ -128,6 +128,9 @@ pub struct Fold {
     /// holding one is never merged (one generation of grace), even when that
     /// leaves the view over its low mark. Empty = plain folding.
     pub pinned: Vec<Part>,
+    /// Model-directed trim stubs keyed by level-0 unit index `i`: rendered as
+    /// reversible one-line stubs and prioritized first when folding under budget.
+    pub trimmed_stubs: std::collections::HashMap<u64, String>,
 }
 
 impl Fold {
@@ -143,6 +146,7 @@ impl Fold {
             t: base,
             cfg,
             pinned: Vec::new(),
+            trimmed_stubs: std::collections::HashMap::new(),
         }
     }
 
@@ -163,8 +167,30 @@ impl Fold {
         units: &[Unit],
         pinned: &[Part],
     ) -> Self {
+        Self::rebuild_with_marks(
+            tree,
+            base,
+            t,
+            cfg,
+            units,
+            pinned,
+            &std::collections::HashMap::new(),
+        )
+    }
+
+    /// [`Fold::rebuild_pinned`] with model-directed `trimmed_stubs` (unit index -> stub line).
+    pub fn rebuild_with_marks(
+        tree: &Tree,
+        base: u64,
+        t: u64,
+        cfg: FoldCfg,
+        units: &[Unit],
+        pinned: &[Part],
+        trimmed_stubs: &std::collections::HashMap<u64, String>,
+    ) -> Self {
         let mut f = Self::new(base, cfg);
         f.pinned = pinned.to_vec();
+        f.trimmed_stubs = trimmed_stubs.clone();
         for i in base..t {
             f.append(tree, i, units);
         }
@@ -176,8 +202,11 @@ impl Fold {
         debug_assert_eq!(i, self.t);
         let part = Part { l: 0, i };
         self.parts.push(part);
-        let size = part_len(tree, part, units);
-        let open = !tree.built(0, i);
+        let (size, open) = if let Some(stub) = self.trimmed_stubs.get(&i) {
+            (stub.len(), false)
+        } else {
+            (part_len(tree, part, units), !tree.built(0, i))
+        };
         self.sizes.push(size);
         self.open.push(open);
         self.tally(size, open, true);
@@ -348,8 +377,9 @@ impl Fold {
     }
 
     /// Index of the left part of the mergeable pair with the largest `due`.
+    /// Pairs containing a model-trimmed part are folded first; pinned parts are never merged.
     fn most_due(&self, tree: &Tree) -> Option<usize> {
-        let mut best: Option<(f64, usize)> = None;
+        let mut best: Option<(bool, f64, usize)> = None;
         for (k, w) in self.parts.windows(2).enumerate() {
             let (a, b) = (w[0], w[1]);
             if a.l != b.l || a.i % 2 != 0 || b.i != a.i + 1 || !tree.built(a.l + 1, a.i / 2) {
@@ -358,12 +388,14 @@ impl Fold {
             if self.pinned.contains(&a) || self.pinned.contains(&b) {
                 continue;
             }
+            let has_trimmed = (a.l == 0 && self.trimmed_stubs.contains_key(&a.i))
+                || (b.l == 0 && self.trimmed_stubs.contains_key(&b.i));
             let due = (self.t - a.start()) as f64 / f64::from(1u32 << (a.l as u32 + 2));
-            if best.is_none_or(|(d, _)| due > d) {
-                best = Some((due, k));
+            if best.is_none_or(|(bt, d, _)| (has_trimmed, due) > (bt, d)) {
+                best = Some((has_trimmed, due, k));
             }
         }
-        best.map(|(_, k)| k)
+        best.map(|(_, _, k)| k)
     }
 
     /// Parts not yet built (what `settle` waits for).
@@ -475,7 +507,13 @@ pub fn render_lines(tree: &Tree, fold: &Fold, units: &[Unit]) -> Vec<ViewLine> {
                 mechanical: false,
             },
             Entry::Part(p) => {
-                let (text, built) = part_text(tree, p, units);
+                let (text, built) = if p.l == 0
+                    && let Some(stub) = fold.trimmed_stubs.get(&p.i)
+                {
+                    (stub.clone(), true)
+                } else {
+                    part_text(tree, p, units)
+                };
                 let (id, n) = p.id_n();
                 ViewLine {
                     id,
@@ -501,7 +539,15 @@ pub fn render(tree: &Tree, fold: &Fold, units: &[Unit]) -> ViewRender {
     let lines: Vec<String> = entries
         .iter()
         .map(|e| match e {
-            Entry::Part(p) => line(*p, &part_text(tree, *p, units).0),
+            Entry::Part(p) => {
+                if p.l == 0
+                    && let Some(stub) = fold.trimmed_stubs.get(&p.i)
+                {
+                    line(*p, stub)
+                } else {
+                    line(*p, &part_text(tree, *p, units).0)
+                }
+            }
             Entry::Folded(id, n, text) => format!("{id}+{n}|{text}"),
         })
         .collect();

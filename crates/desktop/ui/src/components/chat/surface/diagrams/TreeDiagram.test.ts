@@ -2,9 +2,11 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'vitest'
+import { LINE_PX, PAD_X, PAD_Y, SUB_PX, textWidth } from '@/lib/diagram/elk'
+import { drawnLines } from './drawn-text.testutil'
 import type { DiagramTokens } from '@/lib/diagram-theme'
 import { fixedLayout } from '@/lib/graph-layout'
-import { forest, nested, toElk, type TreeData, TreeNestedSvg, TreeNodesSvg, treeText } from './TreeDiagram'
+import { forest, nested, orgCard, toElk, type TreeData, TreeNestedSvg, TreeNodesSvg, treeText } from './TreeDiagram'
 
 const RUST = new URL('../../../../../../../surface/', import.meta.url)
 const TOKENS: DiagramTokens = {
@@ -74,4 +76,26 @@ test('org cards carry detail as the role line; nested boxes contain their childr
   expect(nh.match(/data-depth="2"/g)?.length).toBeGreaterThan(0)
   expect(nh).toContain('>json-render</text>')
   expect(treeText(org!)).toBe('Org\n├ CEO\n│ ├ CTO\n│ │ ├ Engineering\n│ ├ CFO')
+})
+
+test('org cards widen to an overlong role line (mono) and cut past the cap; node labels wrap inside their box', () => {
+  const items = [{ label: 'CEO', detail: 'chief executive officer of everything' }, { label: 'CTO', detail: 'x'.repeat(90), depth: 1 }, { label: 'A fairly long role name that needs a wider card', depth: 1 }]
+  const org = { layout: 'org', items } as unknown as TreeData
+  const cards = toElk(org).children!
+  items.forEach((item, i) => {
+    const card = orgCard(item as TreeData['items'][number])
+    expect(cards[i]!.width).toBe(card.w)
+    expect(card.w).toBeGreaterThanOrEqual(textWidth(card.detail, SUB_PX, true) + 2 * PAD_X)
+    expect(card.w).toBeGreaterThanOrEqual(textWidth(card.label) + 2 * PAD_X)
+  })
+  expect(orgCard(items[0] as TreeData['items'][number]).w).toBeGreaterThan(144)
+  expect(orgCard(items[1] as TreeData['items'][number]).detail.endsWith('…')).toBe(true)
+  const nodes = { layout: 'nodes', items: [{ label: 'a label long enough to wrap across several lines of the node box' }] } as unknown as TreeData
+  const layout = fixedLayout(toElk(nodes))
+  const html = renderToStaticMarkup(createElement(TreeNodesSvg, { props: nodes, layout, tokens: TOKENS, idBase: 't' }))
+  const box = layout.nodes[0]!
+  const lines = drawnLines(html, 'i:0')
+  expect(lines.length).toBeGreaterThanOrEqual(2)
+  expect(box.h).toBeGreaterThanOrEqual(lines.length * LINE_PX + 2 * PAD_Y)
+  for (const l of lines) expect(textWidth(l.text) + 2 * PAD_X).toBeLessThanOrEqual(box.w)
 })

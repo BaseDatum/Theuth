@@ -1692,6 +1692,7 @@ fn deliver(origin: Option<SessionId>, slug: &str, event: &'static str, text: Str
                 delivery: agent::Delivery::default(),
                 id: None,
                 channel: None,
+                origin: Some(agent::InputOrigin::Harness),
             })
             .await;
         if let Err(e) = r {

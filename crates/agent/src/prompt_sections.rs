@@ -396,13 +396,19 @@ fn core_defaults() -> Vec<(&'static str, &'static str, &'static str, String)> {
             "Instructions for log-mode markers and raw event log tools.",
             crate::frame::LOG_DOC.to_owned(),
         ),
+        (
+            "core.context_trim",
+            "Context trimming",
+            "Guidance for marking bulky context items with trim and protecting critical items with pin.",
+            crate::context_marks::PROMPT.to_owned(),
+        ),
     ]
 }
 
 /// List all core prompt sections followed by all registered plugin prompt sections.
 pub fn list(data_dir: &Path, plugin_prompts: Vec<(&'static str, String)>) -> Vec<PromptSection> {
     let state = load_state(data_dir);
-    let mut sections = Vec::with_capacity(10 + plugin_prompts.len());
+    let mut sections = Vec::with_capacity(11 + plugin_prompts.len());
 
     for (id, label, description, default_content) in core_defaults() {
         let (content, customized) = if id == STANDING_ID {
@@ -622,9 +628,9 @@ mod tests {
     fn list_clean_returns_all_core_and_plugin_sections_uncustomized() {
         let dir = tempfile::tempdir().unwrap();
         let sections = list(dir.path(), sample_plugins());
-        assert_eq!(sections.len(), 10 + 2);
+        assert_eq!(sections.len(), 11 + 2);
 
-        let core_ids: Vec<&str> = sections[..10].iter().map(|s| s.id.as_str()).collect();
+        let core_ids: Vec<&str> = sections[..11].iter().map(|s| s.id.as_str()).collect();
         assert_eq!(
             core_ids,
             [
@@ -638,6 +644,7 @@ mod tests {
                 "core.notebooks",
                 "core.endless",
                 "core.log",
+                "core.context_trim",
             ]
         );
         for s in &sections {
@@ -645,10 +652,10 @@ mod tests {
             assert!(s.enabled, "expected {} to be enabled", s.id);
             assert_eq!(s.content, s.default_content, "mismatch for {}", s.id);
         }
-        assert_eq!(sections[10].id, "plugin.knowledge");
-        assert_eq!(sections[10].group, "plugin");
-        assert_eq!(sections[11].id, "plugin.surface");
+        assert_eq!(sections[11].id, "plugin.knowledge");
         assert_eq!(sections[11].group, "plugin");
+        assert_eq!(sections[12].id, "plugin.surface");
+        assert_eq!(sections[12].group, "plugin");
     }
 
     #[test]

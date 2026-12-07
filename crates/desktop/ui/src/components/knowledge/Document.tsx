@@ -3,7 +3,6 @@ import { code } from '@streamdown/code'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
 import { openUrl } from '@tauri-apps/plugin-opener'
-import { FRAGMENT } from '@theuth/documents/schema'
 import { Copy, FileCode, History as HistoryIcon, MessageSquarePlus, PanelRight, Trash2, Undo2 } from 'lucide-react'
 import { ThetaGlyph } from '@/components/Mark'
 import { type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
@@ -11,10 +10,11 @@ import { notify as toast } from '@/lib/notify'
 import { type Components, Streamdown } from 'streamdown'
 import { prefillDraft } from '@/components/chat/Composer'
 import { Action, DocumentPage, Frame } from '@/components/editor/DocumentPage'
-import { type LiveDocument, useDocument } from '@/components/editor/useDocument'
+import { useDocument } from '@/components/editor/useDocument'
 import { Backlinks, Links } from '@/components/knowledge/Backlinks'
 import { Editor, type EditorHandle } from '@/components/knowledge/Editor'
 import { History } from '@/components/knowledge/History'
+import { useUnavailable } from '@/components/knowledge/liveStatus'
 import { NewDocDialog } from '@/components/knowledge/NewDocDialog'
 import { scaffold, stripFrontmatter } from '@/components/knowledge/frontmatter'
 import { ChatPicker } from '@/components/notes/ChatPicker'
@@ -273,47 +273,6 @@ function Doc({
   )
 }
 
-/** Grace before the read-only view replaces a document that is still connecting or still empty. */
-const UNAVAILABLE_AFTER_MS = 3000
-
-/**
- * Why the live document cannot be shown (59 §24.y), or `null` to show the editor: the engine refused the binding
- * (`doc_resolve` error — the documents helper missing, `documents.enabled = false`), the stream closed, or
- * `UNAVAILABLE_AFTER_MS` passed since the provider was acquired and the document holds no text — either not live
- * (a link device offline with a cached copy keeps its editor) or live but empty while the file has a body: a
- * binding whose first import failed (the helper was missing when `Ensure` ran) stays bound and empty, which is the
- * blank page of the installed app. Clears on its own once the document goes live with content.
- */
-function useUnavailable(live: LiveDocument, fileHasBody: boolean): string | null {
-  const [late, setLate] = useState(false)
-  const [, setRevision] = useState(0)
-  useEffect(() => {
-    setLate(false)
-    const t = setTimeout(() => setLate(true), UNAVAILABLE_AFTER_MS)
-    const doc = live.provider?.doc
-    const bump = () => setRevision((n) => n + 1)
-    doc?.on('update', bump)
-    return () => {
-      clearTimeout(t)
-      doc?.off('update', bump)
-    }
-  }, [live.provider])
-  if (live.error) return live.error.message
-  if (live.status.kind === 'closed') return `closed · ${live.status.reason}`
-  if (!late) return null
-  const hasText = live.provider !== null && /[^\s]/.test(live.provider.doc.getXmlFragment(FRAGMENT).toString().replace(/<[^>]*>/g, ''))
-  if (hasText) return null
-  switch (live.status.kind) {
-    case 'live':
-    case 'readonly':
-      return fileHasBody ? 'the document is empty although the file has a body — its import failed (documents helper missing? see the node\'s log)' : null
-    case 'offline':
-      return 'theuth could not open the document (documents helper missing? see its log)'
-    default:
-      return 'still connecting'
-  }
-}
-
 const plugins = { code }
 const RESERVED: Record<string, true> = { index: true, log: true }
 
@@ -386,7 +345,11 @@ export function ReadOnlyDocument({ concept, reason, onMissing, onSelect }: { con
           </div>
           {meta.description && <p className="mt-1 text-fg-secondary">{meta.description}</p>}
           {facts.length > 0 && <p className="mt-1 text-sm text-fg-tertiary">{facts.join(' · ')}</p>}
-          {reason && <p className="mt-2 text-xs text-fg-tertiary">live editing unavailable: {reason}</p>}
+          {reason && (
+            <p role="status" data-testid="knowledge-live-unavailable" className="mt-2 text-xs text-fg-tertiary">
+              live editing unavailable: {reason}
+            </p>
+          )}
         </header>
         <div onClickCapture={onClick}>
           <Streamdown mode="static" plugins={plugins} components={components} linkSafety={{ enabled: false }}>

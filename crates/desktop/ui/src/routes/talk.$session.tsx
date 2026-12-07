@@ -202,7 +202,7 @@ function TalkRoute() {
       </div>
       {mobile && (
         <Sheet open={open} onOpenChange={setOpen}>
-          <SheetContent side="bottom" showCloseButton={false} className="top-0 flex h-band flex-col gap-0 pt-[var(--safe-top)]">
+          <SheetContent side="bottom" showCloseButton={false} className="top-0 flex h-band flex-col gap-0">
             <SheetTitle className="sr-only">Transcript</SheetTitle>
             <div className="flex h-12 shrink-0 items-center justify-between px-3">
               <span className="text-sm font-medium">Transcript</span>

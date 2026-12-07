@@ -1,4 +1,4 @@
-import { Link } from '@tanstack/react-router'
+import { Link, useRouterState } from '@tanstack/react-router'
 import {
   MoreHorizontal,
   Palette,
@@ -10,6 +10,7 @@ import {
 import { type KeyboardEvent, useState } from 'react'
 import { useCreateDrag, useViewDrag } from '@/components/chat/Panes'
 import { type DeckSummary, safeIsoTimestamp } from '@/components/decks/types'
+import { useDecksList } from '@/components/decks/useDeckLive'
 import { ago } from '@/components/sidebar/AgentTree'
 import {
   DropdownMenu,
@@ -257,6 +258,13 @@ export function deckIdFromPath(path: string): string | undefined {
   } catch {
     return raw
   }
+}
+
+/** True while the open route is a pinned deck: its own sidebar row is the active one, so the Library row is not. */
+export function usePinnedDeckOpen(): boolean {
+  const open = deckIdFromPath(useRouterState({ select: (s) => s.location.pathname }))
+  const list = useDecksList(50, true)
+  return Boolean(open && list.data?.some((d) => d.id === open && d.pin != null))
 }
 
 /** Compute the minimal `(deck_id, order)` updates needed to move pinned item `index` by `delta` (`-1` or `+1`). */

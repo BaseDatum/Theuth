@@ -1529,6 +1529,14 @@
             "null"
           ],
           "default": null
+        },
+        "why": {
+          "description": "Optional short reason for setting `priority` (recorded in the task thread).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
@@ -1904,6 +1912,14 @@
         },
         "accent": {
           "description": "Accent colour: a name from [`ACCENTS`]; `\"\"` or `\"none\"` clears it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "why": {
+          "description": "Optional short reason for changing `priority` (recorded in the task thread).",
           "type": [
             "string",
             "null"

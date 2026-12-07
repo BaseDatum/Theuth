@@ -74,12 +74,12 @@ export function entityBox(e: Entity, detail: Detail): EntityBox {
   const cols: [number, number, number] = [0, 0, 0]
   for (const f of e.fields.slice(0, shown)) {
     const c = fieldColumns(f, detail)
-    for (let i = 0; i < 3; i++) cols[i] = Math.max(cols[i]!, c[i] ? textWidth(c[i]!, MONO_PX) + (i < 2 ? 12 : 0) : 0)
+    for (let i = 0; i < 3; i++) cols[i] = Math.max(cols[i]!, c[i] ? textWidth(c[i]!, MONO_PX, true) + (i < 2 ? 12 : 0) : 0)
   }
-  const kind = e.kind && e.kind !== 'entity' ? textWidth(e.kind, MONO_PX) + 12 : 0
+  const kind = e.kind && e.kind !== 'entity' ? textWidth(e.kind, MONO_PX, true) + 12 : 0
   const headW = textWidth(e.label, FONT_PX) + kind
-  const methodsW = Math.max(0, ...methods.map((m) => textWidth(m, MONO_PX)))
-  const moreW = more ? textWidth(`+${more} more`, MONO_PX) : 0
+  const methodsW = Math.max(0, ...methods.map((m) => textWidth(m, MONO_PX, true)))
+  const moreW = more ? textWidth(`+${more} more`, MONO_PX, true) : 0
   const w = Math.max(96, Math.ceil((Math.max(headW, cols[0] + cols[1] + cols[2], methodsW, moreW) + 2 * PAD_X) / 4) * 4)
   const rows = shown + (more ? 1 : 0)
   const h = HEAD_H + (rows ? rows * ROW_H + 8 : 0) + (methods.length ? methods.length * ROW_H + 8 : 0)
