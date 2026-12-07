@@ -198,6 +198,9 @@ test('the returned task, outside the window, is scrolled into view and ringed', 
   const many = Array.from({ length: 500 }, (_, i) => task({ id: `id${i}`, title: `task ${i}`, updated_ms: 1000 - i }))
   const host = await mount(many, { returned: 'id400' })
   await act(async () => void (await new Promise((r) => setTimeout(r, 100))))
+  // The list is windowed: only a scroll to the returned row can have mounted it.
+  expect(host.querySelectorAll('[data-task-id]').length).toBeLessThan(60)
+  expect(row(host, 'id0')).toBeNull()
   expect(row(host, 'id400')).not.toBeNull()
   expect(row(host, 'id400').firstElementChild?.className).toContain('ring-primary')
 })
