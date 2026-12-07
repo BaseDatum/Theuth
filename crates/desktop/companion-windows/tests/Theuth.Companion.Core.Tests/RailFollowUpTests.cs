@@ -181,6 +181,63 @@ public sealed class RailFollowUpTests
         Assert.Contains("RailSurface.DotPx(", src);     // the dot's window, region and drawing share one placement
     }
 
+    /// <summary>The proven cause of the rim (0578 shots): the pill's 1 epx hairline is the translucent CardStroke, and a WinUI Border paints its Background only
+    /// INSIDE the border, so the hairline composited over the window's black (000000) instead of over the pill fill (1D1D1D).</summary>
+    [Fact]
+    public void RailPillsWindow_PaintsThePillFillUnderItsHairline()
+    {
+        Assert.Contains("BackgroundSizing = BackgroundSizing.OuterBorderEdge", Source("RailPillsWindow.cs"));
+    }
+
+    /// <summary>A SetWindowRgn region has a hard edge; the collapsed dot is a per-pixel-alpha layered window (the Mac draws an anti-aliased circle on nothing).</summary>
+    [Fact]
+    public void RailPillsWindow_DrawsTheCollapsedDotAsAnAntiAliasedLayeredWindow()
+    {
+        Assert.Contains("new RailDotWindow(", Source("RailPillsWindow.cs"));
+        var dot = TrySource("RailDotWindow.cs");
+        Assert.Contains("UpdateLayeredWindow", dot);
+        Assert.Contains("RailSurface.DotCoverage(", dot); // the pixels come from the pure, tested coverage
+    }
+
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(1.5)]
+    [InlineData(2.0)]
+    public void RailDot_CoverageIsAnAntiAliasedCircleCentredOnTheWindow(double scale)
+    {
+        var dot = RailSurface.DotPx(scale);
+        var a = RailSurface.DotCoverage(dot);
+        int w = dot.Window;
+        Assert.Equal(w * w, a.Length);
+        double area = 0, sx = 0, sy = 0;
+        int partial = 0;
+        for (int y = 0; y < w; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                double c = a[y * w + x] / 255.0;
+                area += c;
+                sx += c * (x + 0.5);
+                sy += c * (y + 0.5);
+                if (a[y * w + x] is > 0 and < 255) partial++;
+                Assert.Equal(a[y * w + x], a[y * w + (w - 1 - x)]);   // mirror symmetric in x
+                Assert.Equal(a[y * w + x], a[(w - 1 - y) * w + x]);   // and in y
+            }
+        }
+        double r = dot.Diameter / 2.0;
+        Assert.Equal(Math.PI * r * r, area, 0.5);                      // the disc's area: a 12 px circle, not 11
+        Assert.Equal(w / 2.0, sx / area, 6);                           // the centre is the window's centre to the sub-pixel
+        Assert.Equal(w / 2.0, sy / area, 6);
+        Assert.True(partial >= 8, "the rim is anti-aliased, not a hard edge");
+        Assert.Equal(255, a[(w / 2) * w + w / 2]);                     // solid inside
+        Assert.Equal(0, a[0]);                                         // clear in the corner
+    }
+
+    private static string TrySource(string file)
+    {
+        try { return Source(file); } catch (FileNotFoundException) { return ""; }
+    }
+
     private static string Source(string file)
     {
         var d = new DirectoryInfo(AppContext.BaseDirectory);
