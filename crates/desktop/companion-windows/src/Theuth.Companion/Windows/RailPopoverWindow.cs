@@ -1,3 +1,4 @@
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -69,21 +70,37 @@ internal sealed class RailPopoverWindow : ToolWindow, IRailShowHost
         redraw();
     }
 
+    private FrameworkElement? fitCard;
+    private RectInt32 lastPlaced;
+
     private void Present(FrameworkElement card, bool tooltip, RailDock dock, RailRect rail, RailRect anchor, double scale)
     {
+        // In the tree BEFORE the first Measure: buttons only get their template (their padding) once they are live, and a measure
+        // taken before that is too short (the footer was cut off in the first shots).
+        root.Children.Clear();
+        root.Children.Add(card);
+        fitCard = card;
+        Fit(card, tooltip, dock, rail, anchor, scale);
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => { if (fitCard == card) Fit(card, tooltip, dock, rail, anchor, scale); });
+    }
+
+    private void Fit(FrameworkElement card, bool tooltip, RailDock dock, RailRect rail, RailRect anchor, double scale)
+    {
+        card.Width = double.NaN;
+        card.Height = double.NaN;
         card.Measure(new global::Windows.Foundation.Size(tooltip ? 260 : RailPopoverGeometry.Width, double.PositiveInfinity));
         var d = card.DesiredSize;
         double wEpx = tooltip ? Math.Min(260, Math.Max(44, Math.Ceiling(d.Width))) : RailPopoverGeometry.Width;
         double hEpx = tooltip ? Math.Max(24, Math.Ceiling(d.Height)) : Math.Min(RailPopoverGeometry.MaxHeight, Math.Max(64, Math.Ceiling(d.Height)));
         card.Width = wEpx;
         card.Height = hEpx;
-        root.Children.Clear();
-        root.Children.Add(card);
         var wa = DisplayArea.Primary.WorkArea;
         var size = new RailSize((int)Math.Ceiling(wEpx * scale), (int)Math.Ceiling(hEpx * scale));
         var f = RailPopoverGeometry.Frame(dock, rail, anchor, size, tooltip, new RailRect(wa.X, wa.Y, wa.Width, wa.Height));
         pending = new RectInt32((int)Math.Round(f.X), (int)Math.Round(f.Y), (int)size.Width, (int)size.Height);
         pendingRadius = (int)Math.Round((tooltip ? 7 : 12) * scale);
+        if (IsShown && pending.Equals(lastPlaced)) return;
+        lastPlaced = pending;
         gate.Show(this);
     }
 

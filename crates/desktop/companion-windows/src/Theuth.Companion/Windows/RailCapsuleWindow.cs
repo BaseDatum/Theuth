@@ -107,6 +107,11 @@ internal sealed class RailCapsuleWindow : ToolWindow, IRailShowHost
 
     private async Task RefreshAsync()
     {
+        if (RailCapsuleFixture.Enabled)
+        {
+            Refresh();
+            return;
+        }
         try
         {
             var sessions = store.Refetch149Async();
@@ -128,7 +133,9 @@ internal sealed class RailCapsuleWindow : ToolWindow, IRailShowHost
         cells.Clear();
         var rail = store.FixtureRail ?? store.Rail;
         int working = rail.Agents.Count(m => m.State.Kind == MarkStateKind.Working);
-        model = RailItemsModel.Derive(rail.NeedsYouCount, working, RailItemsModel.Facts(store.Items), store.Sessions, store.Activity, styles, DateTimeOffset.Now);
+        var now = DateTimeOffset.Now;
+        bool fx = RailCapsuleFixture.Enabled; // --rail-capsule-fixture: fake chats for the shots
+        model = RailItemsModel.Derive(rail.NeedsYouCount, working, RailItemsModel.Facts(store.Items), fx ? RailCapsuleFixture.Sessions(now) : store.Sessions, fx ? RailCapsuleFixture.Activity(now) : store.Activity, fx ? RailCapsuleFixture.Styles : styles, now);
         bool h = Dock.IsHorizontal();
         var stack = new StackPanel { Orientation = h ? Orientation.Horizontal : Orientation.Vertical, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         RailGroup? prev = null;
@@ -185,7 +192,7 @@ internal sealed class RailCapsuleWindow : ToolWindow, IRailShowHost
             {
                 MinWidth = 14, Height = 14, CornerRadius = new CornerRadius(7), Padding = new Thickness(3, 0, 3, 0),
                 Background = Theme.Brush(NativeLook.Accent, theme), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, -1, -3, 0),
-                Child = new TextBlock { Text = badgeText, FontSize = 9, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Theme.Brush(NativeLook.OnAccent, theme), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+                Child = new TextBlock { Text = badgeText, FontSize = 9, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, 255, 255, 255)), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
             };
             AutomationProperties.SetAutomationId(badge, "rail-badge");
             AutomationProperties.SetName(badge, $"{it.Badge} need you");
