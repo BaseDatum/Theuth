@@ -411,6 +411,7 @@ static TEST_OVERRIDE: std::sync::RwLock<Option<Arc<dyn Secrets>>> = std::sync::R
 
 /// Scoped test-only override for [`INSTALLED`]; serializes tests that install an
 /// override and restores `None` on drop before releasing the lock.
+/// Not re-entrant: acquiring a second guard on the same thread while one is held deadlocks.
 #[cfg(test)]
 pub(crate) struct TestSecretsGuard {
     _lock: TestLockGuard,
@@ -460,6 +461,7 @@ static TEST_GRANTS_OVERRIDE: std::sync::RwLock<Option<Arc<dyn ::oauth::Grants>>>
 
 /// Scoped test-only override for [`OAUTH_GRANTS`]; serializes tests that install
 /// an override and restores `None` on drop before releasing the lock.
+/// Not re-entrant: acquiring a second guard on the same thread while one is held deadlocks.
 #[cfg(test)]
 pub(crate) struct TestGrantsGuard {
     _lock: TestLockGuard,
