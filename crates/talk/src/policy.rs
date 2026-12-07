@@ -1072,7 +1072,12 @@ impl Policy {
                 && !text.is_empty()
             {
                 match self.state {
-                    State::Thinking if self.classify_at(&text, now).is_none() => {
+                    State::Thinking
+                        if matches!(
+                            self.classify_at(&text, now),
+                            None | Some(ResumeReason::Backchannel)
+                        ) =>
+                    {
                         self.candidate = Some(Candidate {
                             onset,
                             utterance: Some(utterance),
@@ -5709,18 +5714,24 @@ mod tests {
             events.push((cap_ms + 50, Input::TurnStarted(8)));
         }
         events.push((close, Input::Close));
-        events.push((
-            close,
+        events.sort_by_key(|(at, _)| *at);
+        for (at, input) in events {
+            host.step(input, ms(t0, at));
+        }
+        assert_eq!(
+            host.policy.state,
+            State::Thinking,
+            "E1 close={close} partials_after_cap={partials_after_cap} turn_started={send_turn_started}: expected Thinking just before post-cap Final"
+        );
+        let log_before_final = host.log.len();
+        host.step(
             Input::Text {
                 utterance: 2,
                 text: "and keep going with the build please".into(),
                 is_final: true,
             },
-        ));
-        events.sort_by_key(|(at, _)| *at);
-        for (at, input) in events {
-            host.step(input, ms(t0, at));
-        }
+            ms(t0, close),
+        );
         host.advance_to(ms(t0, 60_000));
         let submits = host.submits();
         assert_eq!(
@@ -5731,19 +5742,35 @@ mod tests {
         assert_eq!(submits[0].0, ms(t0, cap_ms));
         assert_eq!(submits[0].1, "[spoken, 1 s, interrupted] Stop.");
         assert!(submits[0].2);
-        let at_final: Vec<&Action> = host
-            .log
+        let after_final = &host.log[log_before_final..];
+        let stop_idx = after_final
             .iter()
-            .filter(|(at, _)| *at == ms(t0, close))
-            .map(|(_, a)| a)
-            .collect();
+            .position(|(at, a)| *at == ms(t0, close) && matches!(a, Action::StopSpeech))
+            .unwrap_or_else(|| {
+                panic!("E1 close={close}: expected StopSpeech at post-cap Final in Thinking, got: {after_final:?}")
+            });
+        let cancel_idx = after_final
+            .iter()
+            .position(|(at, a)| *at == ms(t0, close) && matches!(a, Action::Cancel(None)))
+            .unwrap_or_else(|| {
+                panic!("E1 close={close}: expected Cancel(None) at post-cap Final in Thinking, got: {after_final:?}")
+            });
+        let submit_idx = after_final
+            .iter()
+            .position(|(at, a)| {
+                *at == ms(t0, close + 700)
+                    && matches!(
+                        a,
+                        Action::Submit { text, interrupted: false }
+                            if text.ends_with("] and keep going with the build please")
+                    )
+            })
+            .unwrap_or_else(|| {
+                panic!("E1 close={close}: expected Submit of rest after post-cap Final, got: {after_final:?}")
+            });
         assert!(
-            at_final.iter().any(|a| matches!(a, Action::StopSpeech)),
-            "E1 close={close}: expected StopSpeech at post-cap Final in Thinking, got: {at_final:?}"
-        );
-        assert!(
-            at_final.iter().any(|a| matches!(a, Action::Cancel(None))),
-            "E1 close={close}: expected Cancel(None) at post-cap Final in Thinking, got: {at_final:?}"
+            stop_idx < cancel_idx && cancel_idx < submit_idx,
+            "E1 close={close}: expected StopSpeech ({stop_idx}) < Cancel(None) ({cancel_idx}) < Submit ({submit_idx}), got: {after_final:?}"
         );
         assert_eq!(submits[1].0, ms(t0, close + 700));
         assert!(
@@ -5944,10 +5971,10 @@ mod tests {
                     }
                     host.advance_to(ms(t0, cap_ms + 40));
                     assert_eq!(host.submits().len(), 1);
+                    host.step(Input::TurnStarted(8), ms(t0, cap_ms + 50));
                     match expected {
                         State::Thinking => {}
                         State::Speaking => {
-                            host.step(Input::TurnStarted(8), ms(t0, cap_ms + 50));
                             host.step(Input::Delta("Okay, stopping.".into()), ms(t0, cap_ms + 100));
                             host.step(Input::BlockEnd, ms(t0, cap_ms + 148));
                             let reply_id = host
@@ -5966,7 +5993,6 @@ mod tests {
                             host.step(Input::SpeechStarted(reply_id), ms(t0, cap_ms + 168));
                         }
                         State::Working => {
-                            host.step(Input::TurnStarted(8), ms(t0, cap_ms + 50));
                             host.step(Input::Tools(1), ms(t0, cap_ms + 100));
                         }
                         _ => unreachable!(),
@@ -6190,6 +6216,192 @@ mod tests {
             );
             assert_eq!(submits[0].1, "[spoken, 2 s] Check the build.");
             assert!(!submits[0].2);
+        }
+    }
+
+    #[test]
+    fn post_cap_backchannel_in_thinking_cancels_and_submits() {
+        // B1 (BC1): a post-cap Close+Final of "yeah", "okay" or "yes" in Thinking
+        // at cap+200 ms or cap+3 s must StopSpeech, Cancel(None), then Submit the
+        // word once, in that order (matching the fresh Thinking path).
+        let cap_ms = 1700 + OPEN_GATE_CAP.as_millis() as u64;
+        for (at, expected_secs) in [(cap_ms + 200, 1u64), (cap_ms + 3_000, 3u64)] {
+            for word in ["yeah", "okay", "yes"] {
+                let (mut p, t0) = policy(Sink::Device);
+                let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+                let mut host = Host::new(p);
+                host.step(Input::Onset, ms(t0, 1700));
+                host.step(
+                    Input::Text {
+                        utterance: 1,
+                        text: "Stop.".into(),
+                        is_final: true,
+                    },
+                    ms(t0, 2200),
+                );
+                let mut t = 2300u64;
+                while t < cap_ms {
+                    host.step(
+                        Input::Text {
+                            utterance: 2,
+                            text: "and keep going with the build".into(),
+                            is_final: false,
+                        },
+                        ms(t0, t),
+                    );
+                    t += 500;
+                }
+                host.advance_to(ms(t0, cap_ms + 40));
+                assert_eq!(host.submits().len(), 1);
+                assert_eq!(host.submits()[0].0, ms(t0, cap_ms));
+                assert_eq!(host.submits()[0].1, "[spoken, 1 s, interrupted] Stop.");
+                host.step(Input::TurnStarted(8), ms(t0, cap_ms + 50));
+                host.step(Input::Close, ms(t0, at));
+                assert_eq!(
+                    host.policy.state,
+                    State::Thinking,
+                    "BC1 {word:?} at {at}: expected Thinking before post-cap Final"
+                );
+                let log_before = host.log.len();
+                host.step(
+                    Input::Text {
+                        utterance: 2,
+                        text: word.into(),
+                        is_final: true,
+                    },
+                    ms(t0, at),
+                );
+                host.advance_to(ms(t0, 60_000));
+                let after = &host.log[log_before..];
+                let expected_text = format!("[spoken, {expected_secs} s] {word}");
+                let stop_idx = after
+                    .iter()
+                    .position(|(ts, a)| *ts == ms(t0, at) && matches!(a, Action::StopSpeech))
+                    .unwrap_or_else(|| {
+                        panic!("BC1 {word:?} at {at}: expected StopSpeech, got: {after:?}")
+                    });
+                let cancel_idx = after
+                    .iter()
+                    .position(|(ts, a)| *ts == ms(t0, at) && matches!(a, Action::Cancel(None)))
+                    .unwrap_or_else(|| {
+                        panic!("BC1 {word:?} at {at}: expected Cancel(None), got: {after:?}")
+                    });
+                let submit_idx = after
+                    .iter()
+                    .position(|(ts, a)| {
+                        *ts == ms(t0, at + 700)
+                            && matches!(
+                                a,
+                                Action::Submit { text, interrupted: false } if text == &expected_text
+                            )
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("BC1 {word:?} at {at}: expected Submit {expected_text:?}, got: {after:?}")
+                    });
+                assert!(
+                    stop_idx < cancel_idx && cancel_idx < submit_idx,
+                    "BC1 {word:?} at {at}: expected StopSpeech ({stop_idx}) < Cancel(None) ({cancel_idx}) < Submit ({submit_idx}), got: {after:?}"
+                );
+                let submits = host.submits();
+                assert_eq!(
+                    submits.len(),
+                    2,
+                    "BC1 {word:?} at {at}: expected cap Submit + one backchannel Submit, got: {submits:?}"
+                );
+                assert_eq!(submits[1].0, ms(t0, at + 700));
+                assert_eq!(submits[1].1, expected_text);
+                assert!(!submits[1].2);
+                assert_eq!(host.policy.state, State::Thinking);
+                assert!(host.policy.pending.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn post_cap_backchannel_in_working_matches_fresh_working_drop() {
+        // B1 (Working): a fresh backchannel while Working is dropped (no Steer,
+        // Cancel or Submit), and a post-cap Close+Final backchannel in Working
+        // does the same.
+        for word in ["yeah", "okay", "yes"] {
+            // Fresh Working path.
+            let (mut p, t0) = thinking();
+            p.step(Input::Tools(1), ms(t0, 900));
+            assert_eq!(p.state, State::Working);
+            p.step(Input::Onset, ms(t0, 2000));
+            p.step(Input::Timer(Timer::Hold), ms(t0, 2400));
+            p.step(Input::Close, ms(t0, 2500));
+            let acts = final_text(&mut p, 1, word, ms(t0, 2600));
+            assert!(
+                acts.iter().all(|a| matches!(a, Action::Heard { .. })),
+                "fresh Working backchannel {word:?} must drop without Steer/Cancel/Submit: {acts:?}"
+            );
+            assert_eq!(p.state, State::Working);
+            assert!(p.pending.is_empty());
+
+            // Post-cap Working path at cap+200 ms and cap+3 s.
+            let cap_ms = 1700 + OPEN_GATE_CAP.as_millis() as u64;
+            for at in [cap_ms + 200, cap_ms + 3_000] {
+                let (mut p, t0) = policy(Sink::Device);
+                let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+                let mut host = Host::new(p);
+                host.step(Input::Onset, ms(t0, 1700));
+                host.step(
+                    Input::Text {
+                        utterance: 1,
+                        text: "Stop.".into(),
+                        is_final: true,
+                    },
+                    ms(t0, 2200),
+                );
+                let mut t = 2300u64;
+                while t < cap_ms {
+                    host.step(
+                        Input::Text {
+                            utterance: 2,
+                            text: "and keep going with the build".into(),
+                            is_final: false,
+                        },
+                        ms(t0, t),
+                    );
+                    t += 500;
+                }
+                host.advance_to(ms(t0, cap_ms + 40));
+                assert_eq!(host.submits().len(), 1);
+                host.step(Input::TurnStarted(8), ms(t0, cap_ms + 50));
+                host.step(Input::Tools(1), ms(t0, cap_ms + 100));
+                assert_eq!(host.policy.state, State::Working);
+                let log_before = host.log.len();
+                host.step(Input::Close, ms(t0, at));
+                host.step(
+                    Input::Text {
+                        utterance: 2,
+                        text: word.into(),
+                        is_final: true,
+                    },
+                    ms(t0, at),
+                );
+                host.advance_to(ms(t0, 60_000));
+                let forbidden: Vec<_> = host.log[log_before..]
+                    .iter()
+                    .filter(|(_, a)| {
+                        matches!(
+                            a,
+                            Action::StopSpeech
+                                | Action::Cancel(_)
+                                | Action::Pause
+                                | Action::Steer(_)
+                                | Action::Submit { .. }
+                        )
+                    })
+                    .collect();
+                assert!(
+                    forbidden.is_empty(),
+                    "post-cap Working backchannel {word:?} at {at} must drop like fresh Working: {forbidden:?}"
+                );
+                assert_eq!(host.submits().len(), 1);
+                assert_eq!(host.policy.state, State::Working);
+                assert!(host.policy.pending.is_empty());
+            }
         }
     }
 }
