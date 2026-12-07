@@ -3538,13 +3538,15 @@ impl Agents {
         // `<message>` wakes the parent a second time.
         //
         // Crash window (after `consume_exchange_direct`, before `call_finished`):
-        // the `tool_calls` row stays `started`; because `WaitPeerTool::RISK` is
-        // `Risk::ReadOnly`, `Turn::resume_started` replans and replays `wait_peer`
-        // at boot, where Step 2 (`latest_child_result(..., false)`) returns the
-        // `consumed` final once the child is idle. If the parent turn is instead
-        // superseded or the child starts a new turn first, `deliver_spared_results`
-        // does not sweep `consumed` rows; the final stays readable via
-        // `peer_message` or a later idle `wait_peer`.
+        // the `tool_calls` row stays `started`; for a direct `wait_peer` call
+        // (`WaitPeerTool::RISK == Risk::ReadOnly`), `Turn::resume_started`
+        // replans and replays `wait_peer` at boot, where Step 2
+        // (`latest_child_result(..., false)`) returns the `consumed` final once
+        // the child is idle. For a Python-hosted `wait_peer` call,
+        // `resume_python` marks the cell interrupted instead of replaying. If
+        // the parent turn is superseded or the child starts a new turn first,
+        // `deliver_spared_results` does not sweep `consumed` rows; the final
+        // stays readable via `peer_message` or a later idle `wait_peer`.
         if self.settle_final_waits(parent, child, receipt.id, text, true) {
             let revision = generation.revision() as i64;
             if let Ok(Some(r)) = self
@@ -3723,6 +3725,24 @@ impl Agents {
         };
         let revision = generation.revision() as i64;
         if self.settle_wait(&original) {
+            // `send_message{await_reply}` already owns this bound reply; wake
+            // any co-waiting `wait_peer(replied:<request>)` with
+            // `take_ownership = false` so a cancel cannot flip it back.
+            self.settle_reply_waits(requester, child, request, receipt.id, text, false);
+            if let Ok(Some(r)) = self
+                .store
+                .consume_exchange_direct(receipt.id, requester, revision)
+                .await
+            {
+                self.peer_changed(&r).await;
+            }
+            self.enqueued.remove(&receipt.id);
+            self.peer_changed(&original).await;
+            return Some(requester);
+        }
+        // If no `await_reply` waited (or it timed out), a live blocking
+        // `wait_peer(replied:<request>)` claims the bound reply directly.
+        if self.settle_reply_waits(requester, child, request, receipt.id, text, true) {
             if let Ok(Some(r)) = self
                 .store
                 .consume_exchange_direct(receipt.id, requester, revision)
@@ -12970,6 +12990,12 @@ impl Message<DeleteSession> for Agents {
         self.expire_blocking_waits("session deleted", |w| {
             ids.contains(&w.caller) || ids.contains(&w.target)
         });
+        self.activity
+            .consumed_by_call
+            .retain(|(caller, _), _| !ids.contains(caller));
+        for id in &ids {
+            crate::peers::clear_enclosing_calls_for_session(*id);
+        }
         // 178 W8: before the rows go — a parent outside the tree is told once.
         child_waits::child_gone(self, &ids, "was deleted", &ids).await;
         for id in &ids {

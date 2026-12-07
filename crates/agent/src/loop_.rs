@@ -10754,6 +10754,8 @@ impl Turn {
                             self.publish(event).await;
                         }
                         self.error(e).await;
+                        self.settle_waited_calls(&calls, &outs, &kept_in_batch, false)
+                            .await;
                         return Round::Stop("error".into());
                     }
                 }
@@ -10787,40 +10789,56 @@ impl Turn {
                 out,
             ));
         }
+        // Settle every `python` and `wait_peer` enclosing call in this batch:
+        // deregister exchanges consumed by calls whose real terminal output was
+        // persisted (`keep = true`), and release exchanges consumed by calls
+        // that were cancelled, skipped, or failed to store (`keep = false`).
+        self.settle_waited_calls(&calls, &outs, &kept_in_batch, batch_stored)
+            .await;
         if cancelled {
-            // Release any exchange directly consumed by a `wait_peer` in this
-            // cancelled batch ONLY when the batch did NOT keep that call's real
-            // output in session history (i.e. the `tool_calls` row was not
-            // terminal / no real output was persisted by `append_batch`). When
-            // `append_batch` saved the real `wait_peer` result (final or reply
-            // text included), leaving the exchange `consumed` avoids delivering
-            // the same message twice (once in the tool result and once as a
-            // released `<message>`).
-            let release_ids: Vec<Uuid> = calls
-                .iter()
-                .zip(&outs)
-                .zip(&kept_in_batch)
-                .filter(|((c, _), kept)| {
-                    !(**kept && batch_stored)
-                        && c.fn_name == <crate::peers::WaitPeerTool as tools::Tool>::NAME
-                })
-                .filter_map(|((_, out), _)| crate::peers::consumed_exchange_id(out))
-                .collect();
-            if !release_ids.is_empty()
-                && let Ok(Some(agents)) = ActorRef::<Agents>::lookup(AGENT_ACTOR)
-            {
-                for exchange_id in release_ids {
-                    let _ = agents
-                        .tell(crate::activity::ReleaseWaitedMessage {
-                            caller: session,
-                            exchange_id,
-                        })
-                        .await;
-                }
-            }
             return Round::Stop("cancelled".into());
         }
         Round::Tools
+    }
+
+    /// Settle blocking `wait_peer` exchanges registered under each enclosing
+    /// `python` or `wait_peer` call in the batch, and clear inner-call mappings.
+    async fn settle_waited_calls(
+        &self,
+        calls: &[ToolCall],
+        outs: &[ToolOutput],
+        kept_in_batch: &[bool],
+        batch_stored: bool,
+    ) {
+        let session = self.shared.id;
+        let wait_name = <crate::peers::WaitPeerTool as tools::Tool>::NAME;
+        let relevant: Vec<(String, bool)> = calls
+            .iter()
+            .zip(outs)
+            .zip(kept_in_batch)
+            .filter(|((c, _), _)| c.fn_name == repl::NAME || c.fn_name == wait_name)
+            .map(|((c, out), &kept)| {
+                let keep = kept && batch_stored && !(c.fn_name == wait_name && out.is_error);
+                (c.call_id.clone(), keep)
+            })
+            .collect();
+        if relevant.is_empty() {
+            return;
+        }
+        if let Ok(Some(agents)) = ActorRef::<Agents>::lookup(AGENT_ACTOR) {
+            for (enclosing_call_id, keep) in &relevant {
+                let _ = agents
+                    .tell(crate::activity::SettleWaitedCall {
+                        caller: session,
+                        enclosing_call_id: enclosing_call_id.clone(),
+                        keep: *keep,
+                    })
+                    .await;
+            }
+        }
+        for (enclosing_call_id, _) in &relevant {
+            crate::peers::clear_enclosing_calls(session, enclosing_call_id);
+        }
     }
 
     /// The loop-local `python` tool (08 §3.1): one [`Repl`] per turn, opened on

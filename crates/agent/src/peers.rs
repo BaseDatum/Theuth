@@ -10,9 +10,9 @@
 //! the generation token it was admitted under to [`Deliver`], so an off→on
 //! between approval and dispatch cannot revive it (50 §8).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use kameo::actor::ActorRef;
@@ -944,6 +944,60 @@ pub struct WaitPeerArgs {
 /// message or a matching peer reply arrives. Registered beside `discover_peers`.
 pub struct WaitPeerTool;
 
+/// Maps `(session, inner_call_id)` → `enclosing_call_id` for Python-hosted
+/// (and runtime-bridged) `wait_peer` invocations so `Agents.activity.consumed_by_call`
+/// keys every consumed exchange under the enclosing `python` tool call id.
+static ENCLOSING_CALLS: OnceLock<Mutex<HashMap<(runtime::SessionId, String), String>>> =
+    OnceLock::new();
+
+fn enclosing_calls() -> &'static Mutex<HashMap<(runtime::SessionId, String), String>> {
+    ENCLOSING_CALLS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Record that `inner_call_id` in `session` is running inside the enclosing
+/// `python` tool call `enclosing_call_id`.
+pub(crate) fn register_enclosing_call(
+    session: runtime::SessionId,
+    inner_call_id: &str,
+    enclosing_call_id: &str,
+) {
+    enclosing_calls()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(
+            (session, inner_call_id.to_owned()),
+            enclosing_call_id.to_owned(),
+        );
+}
+
+/// Resolve the enclosing tool call id for `call_id` in `session`: the enclosing
+/// `python` cell's `call_id` when python-hosted, otherwise `call_id` itself.
+pub(crate) fn resolve_enclosing_call_id(session: runtime::SessionId, call_id: &str) -> String {
+    enclosing_calls()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&(session, call_id.to_owned()))
+        .cloned()
+        .unwrap_or_else(|| call_id.to_owned())
+}
+
+/// Remove all inner-call mappings associated with `(session, enclosing_call_id)`
+/// once that enclosing call has settled in `Turn::finish_batch`.
+pub(crate) fn clear_enclosing_calls(session: runtime::SessionId, enclosing_call_id: &str) {
+    enclosing_calls()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(s, _), enc| !(*s == session && enc == enclosing_call_id));
+}
+
+/// Remove all inner-call mappings for `session` (on `Repl` drop or session delete).
+pub(crate) fn clear_enclosing_calls_for_session(session: runtime::SessionId) {
+    enclosing_calls()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(s, _), _| *s != session);
+}
+
 /// Drop guard that owns the registered blocking-wait oneshot receiver, removes
 /// the waiter from `Agents.activity.blocking_waits`, and releases any
 /// sent-but-unread message back to `accepted` + `enqueue_peer` if the
@@ -951,6 +1005,7 @@ pub struct WaitPeerTool;
 struct BlockingWaitGuard {
     agents: ActorRef<Agents>,
     caller: runtime::SessionId,
+    enclosing_call_id: String,
     wait_id: Uuid,
     rx: Option<tokio::sync::oneshot::Receiver<PeerMessageWaitResult>>,
     armed: bool,
@@ -998,6 +1053,7 @@ impl Drop for BlockingWaitGuard {
         let unread_exchange = self.close_and_take().and_then(|res| res.exchange_id());
         let agents = self.agents.clone();
         let caller = self.caller;
+        let enclosing_call_id = self.enclosing_call_id.clone();
         let wait_id = self.wait_id;
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
@@ -1006,6 +1062,7 @@ impl Drop for BlockingWaitGuard {
                     let _ = agents
                         .tell(ReleaseWaitedMessage {
                             caller,
+                            enclosing_call_id,
                             exchange_id,
                         })
                         .await;
@@ -1026,6 +1083,7 @@ pub(crate) fn test_drop_guard_outside_runtime(
     let guard = BlockingWaitGuard {
         agents,
         caller,
+        enclosing_call_id: "test-off-runtime".into(),
         wait_id: Uuid::now_v7(),
         rx: Some(rx),
         armed: true,
@@ -1038,40 +1096,31 @@ pub(crate) fn test_drop_guard_outside_runtime(
 }
 
 /// Extract the durable peer-exchange id directly consumed by THIS `wait_peer`
-/// `Final` or `Replied` output (checking `structured` first — requiring
-/// `consumed_by_this_call == true` so re-reads and foreign-consumed rows are
-/// never released — then falling back to the first-line receipt header when
-/// `structured` is absent, e.g. from a journaled `tool_calls.output`). Used by
-/// `Turn::finish_batch` when a cancelled batch did not keep that call's real
-/// output.
+/// `Final` or `Replied` output. Requires `structured` with
+/// `consumed_by_this_call == true` so re-reads, foreign-consumed rows, and
+/// unstructured journal text can never be misattributed to this call.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn consumed_exchange_id(out: &ToolOutput) -> Option<Uuid> {
     if out.is_error {
         return None;
     }
-    if let Some(s) = &out.structured {
-        if !s
-            .get("consumed_by_this_call")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
-        {
-            return None;
-        }
-        if matches!(
-            s.get("state").and_then(serde_json::Value::as_str),
-            Some("final" | "replied")
-        ) && let Some(id) = s.get("id").and_then(serde_json::Value::as_str)
-            && let Ok(uuid) = Uuid::parse_str(id)
-        {
-            return Some(uuid);
-        }
+    let s = out.structured.as_ref()?;
+    if !s
+        .get("consumed_by_this_call")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+    {
         return None;
     }
-    let first_line = out.content.lines().next()?;
-    let rest = first_line
-        .strip_prefix("final id=")
-        .or_else(|| first_line.strip_prefix("replied id="))?;
-    let token = rest.split_whitespace().next()?;
-    Uuid::parse_str(token).ok()
+    if matches!(
+        s.get("state").and_then(serde_json::Value::as_str),
+        Some("final" | "replied")
+    ) && let Some(id) = s.get("id").and_then(serde_json::Value::as_str)
+        && let Ok(uuid) = Uuid::parse_str(id)
+    {
+        return Some(uuid);
+    }
+    None
 }
 
 fn blocking_wait_output(res: PeerMessageWaitResult) -> ToolOutput {
@@ -1190,9 +1239,11 @@ pub(crate) async fn call_wait_peer(
                 Ok(s) => s,
                 Err(e) => return Ok(ToolOutput::err(e)),
             };
+            let enclosing_call_id = resolve_enclosing_call_id(cx.session, &cx.call_id);
             let outcome = match agents
                 .ask(WaitPeerMessage {
                     session: cx.session,
+                    enclosing_call_id: enclosing_call_id.clone(),
                     to: args.to,
                     conditions,
                 })
@@ -1209,6 +1260,7 @@ pub(crate) async fn call_wait_peer(
                             let _ = agents
                                 .tell(ReleaseWaitedMessage {
                                     caller: cx.session,
+                                    enclosing_call_id: enclosing_call_id.clone(),
                                     exchange_id,
                                 })
                                 .await;
@@ -1247,6 +1299,7 @@ pub(crate) async fn call_wait_peer(
                     let mut guard = BlockingWaitGuard {
                         agents: agents.clone(),
                         caller: cx.session,
+                        enclosing_call_id: enclosing_call_id.clone(),
                         wait_id,
                         rx: Some(rx),
                         armed: true,
@@ -1276,6 +1329,7 @@ pub(crate) async fn call_wait_peer(
                                 let _ = agents
                                     .tell(ReleaseWaitedMessage {
                                         caller: cx.session,
+                                        enclosing_call_id: enclosing_call_id.clone(),
                                         exchange_id,
                                     })
                                     .await;
@@ -1303,6 +1357,7 @@ pub(crate) async fn call_wait_peer(
                                         let _ = agents
                                             .tell(ReleaseWaitedMessage {
                                                 caller: cx.session,
+                                                enclosing_call_id: enclosing_call_id.clone(),
                                                 exchange_id,
                                             })
                                             .await;
@@ -1345,6 +1400,7 @@ pub(crate) async fn call_wait_peer(
                                     let _ = agents
                                         .tell(ReleaseWaitedMessage {
                                             caller: cx.session,
+                                            enclosing_call_id: enclosing_call_id.clone(),
                                             exchange_id,
                                         })
                                         .await;
@@ -2052,7 +2108,7 @@ mod tests {
     }
 
     #[test]
-    fn wait_peer_consumed_exchange_id_extracts_from_structured_and_text() {
+    fn wait_peer_consumed_exchange_id_requires_consumed_by_this_call_structured() {
         let child = runtime::SessionId::new();
         let id = Uuid::now_v7();
         let reply_to = Uuid::now_v7();
@@ -2070,7 +2126,11 @@ mod tests {
         assert_eq!(consumed_exchange_id(&final_out), Some(id));
         let mut journal_final = final_out.clone();
         journal_final.structured = None;
-        assert_eq!(consumed_exchange_id(&journal_final), Some(id));
+        assert_eq!(
+            consumed_exchange_id(&journal_final),
+            None,
+            "unstructured text fallback must not claim ownership without consumed_by_this_call"
+        );
 
         let reread_final_out = blocking_wait_output(PeerMessageWaitResult::Final {
             child,
@@ -2098,7 +2158,11 @@ mod tests {
         assert_eq!(consumed_exchange_id(&reply_out), Some(id));
         let mut journal_reply = reply_out.clone();
         journal_reply.structured = None;
-        assert_eq!(consumed_exchange_id(&journal_reply), Some(id));
+        assert_eq!(
+            consumed_exchange_id(&journal_reply),
+            None,
+            "unstructured text fallback must not claim ownership without consumed_by_this_call"
+        );
 
         let foreign_reply_out = blocking_wait_output(PeerMessageWaitResult::Replied {
             child,

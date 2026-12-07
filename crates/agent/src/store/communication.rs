@@ -1963,6 +1963,26 @@ impl Store {
         Ok(Some(r))
     }
 
+    /// Read `(sender, generation)` for an exchange currently in direct-`consumed`
+    /// state (`state = 'consumed' AND history_seq IS NULL`) belonging to
+    /// `recipient`, without mutating the row. Used by `release_waited_message`
+    /// to verify route and policy revision before flipping `consumed -> accepted`.
+    pub async fn direct_consumed_exchange_route(
+        &self,
+        id: Uuid,
+        recipient: SessionId,
+    ) -> anyhow::Result<Option<(String, i64)>> {
+        let row: Option<(String, i64)> = sqlx::query_as(
+            "SELECT sender, generation FROM peer_exchanges \
+             WHERE id = ? AND recipient_session = ? AND state = 'consumed' AND history_seq IS NULL",
+        )
+        .bind(id.to_string())
+        .bind(recipient.to_string())
+        .fetch_optional(&self.read)
+        .await?;
+        Ok(row)
+    }
+
     /// Release an exchange that was marked `consumed` directly (with
     /// `history_seq IS NULL`, e.g. for a blocking `wait_peer` that was then
     /// cancelled or dropped before the model could read it), flipping it back

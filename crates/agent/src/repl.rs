@@ -2914,6 +2914,14 @@ impl Repl {
                                         )),
                                     }
                                 } else {
+                                    if !call_id.is_empty()
+                                        && c.name
+                                            == <crate::peers::WaitPeerTool as tools::Tool>::NAME
+                                    {
+                                        crate::peers::register_enclosing_call(
+                                            cx.session, &c.id, call_id,
+                                        );
+                                    }
                                     cx.registry
                                         .ask(Invoke(tools::ToolCall {
                                             id: c.id.clone(),
@@ -3033,6 +3041,12 @@ impl Repl {
         .await;
         *unawaited = pending.drain().await;
         out
+    }
+}
+
+impl Drop for Repl {
+    fn drop(&mut self) {
+        crate::peers::clear_enclosing_calls_for_session(self.cx.session);
     }
 }
 

@@ -622,6 +622,9 @@ pub struct PeerMessageWait {
     pub id: Uuid,
     /// The waiting session.
     pub caller: SessionId,
+    /// The enclosing tool call id (`python` cell call id when python-hosted,
+    /// otherwise `wait_peer`'s own `call_id`).
+    pub enclosing_call_id: String,
     /// The target child or peer session.
     pub target: SessionId,
     /// Display name of `target`.
@@ -643,6 +646,14 @@ pub struct Monitor {
     pub waits: HashMap<(SessionId, SessionId), PeerWait>,
     /// Live blocking `wait_peer` (`final` / `replied:<id>`) waiters by wait id.
     pub blocking_waits: HashMap<Uuid, PeerMessageWait>,
+    /// Durable peer-exchange ids directly consumed (`consumed_by_this_call == true`)
+    /// by blocking `wait_peer` calls, keyed by `(caller, enclosing_call_id)`.
+    ///
+    /// Each entry is a single release token: either an early cancel/drop
+    /// (`ReleaseWaitedMessage`) or the enclosing tool call's terminal batch
+    /// settlement (`SettleWaitedCall`) removes it, so at most one path can
+    /// release or retire any given exchange.
+    pub consumed_by_call: HashMap<(SessionId, String), Vec<Uuid>>,
 }
 
 impl Monitor {
@@ -710,6 +721,9 @@ pub struct PeerWaitRegistered {
 pub struct WaitPeerMessage {
     /// The caller session.
     pub session: SessionId,
+    /// The enclosing tool call id (`python` cell call id when python-hosted,
+    /// otherwise `wait_peer`'s own `call_id`).
+    pub enclosing_call_id: String,
     /// Target child name or `session:<uuid>` (or local peer address for `replied:<id>`).
     pub to: String,
     /// Non-empty list of blocking message conditions.
@@ -741,13 +755,40 @@ pub struct DropPeerMessageWait(pub Uuid);
 /// `tell`: release an exchange that was directly marked `consumed` for a
 /// blocking `wait_peer` when the wait was cancelled or dropped before the
 /// model could read it, flipping it back to `accepted` and enqueueing normal
-/// `<message>` intake for `caller`.
-#[derive(Clone, Copy, Debug)]
+/// `<message>` intake for `caller`. Claimed exclusively from
+/// `Agents.activity.consumed_by_call` so it cannot double-release with
+/// [`SettleWaitedCall`].
+#[derive(Clone, Debug)]
 pub struct ReleaseWaitedMessage {
     /// The waiting session (the exchange's recipient).
     pub caller: SessionId,
+    /// The enclosing tool call id under which the exchange was registered.
+    pub enclosing_call_id: String,
     /// The durable peer-exchange id that was consumed directly.
     pub exchange_id: Uuid,
+}
+
+/// `tell`: settle all blocking `wait_peer` exchanges registered under
+/// `(caller, enclosing_call_id)` when the enclosing tool call (`python` when
+/// python-hosted, else `wait_peer` itself) reaches its terminal batch record in
+/// `Turn::finish_batch`.
+///
+/// When `keep` is `true`, the enclosing call's real terminal output was
+/// persisted in session history, so registered exchanges are deregistered
+/// without release. When `keep` is `false`, any still-live blocking waits for
+/// `(caller, enclosing_call_id)` are expired and every registered exchange not
+/// already released is released once back to `accepted` + `<message>` intake.
+#[derive(Clone, Debug)]
+pub struct SettleWaitedCall {
+    /// The waiting session (the exchanges' recipient).
+    pub caller: SessionId,
+    /// The enclosing tool call id (`python` cell call id when python-hosted,
+    /// otherwise `wait_peer`'s own `call_id`).
+    pub enclosing_call_id: String,
+    /// `true` when the enclosing call's real terminal output was stored in
+    /// session history; `false` when it was cancelled, skipped, or failed to
+    /// store.
+    pub keep: bool,
 }
 
 /// `ask` → `PeerStateWord`: current state word of `child` (used on timeout).
@@ -758,6 +799,17 @@ pub struct GetPeerWord(pub SessionId);
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub struct BlockingWaitCount;
+
+/// `ask` → `usize`: current number of registered consumed exchanges for
+/// `(caller, enclosing_call_id)` (tests).
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub struct RegisteredConsumedCount {
+    /// The caller session.
+    pub caller: SessionId,
+    /// The enclosing tool call id.
+    pub enclosing_call_id: String,
+}
 
 #[cfg(test)]
 mod tests {
