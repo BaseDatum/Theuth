@@ -63,3 +63,13 @@ export function placement(row: PlacedRow, agent: string | null | undefined, mesh
   }
   return { machine: null, node: false, engine: null, names }
 }
+
+/**
+ * The machine a session runs on when that is not this engine, for the chat header's `on HOST` badge: the owner of a chat
+ * homed elsewhere (`owned`), or the node a helper was spawned on (`placement`'s node). `undefined` for a local session.
+ */
+export function runsOn(row: PlacedRow, agent: string | null | undefined, mesh: MeshNames): { engine: string; owned: boolean } | undefined {
+  if (row && !row.here) return { engine: row.owner, owned: true }
+  const where = placement(row, agent, mesh)
+  return where.node && where.engine ? { engine: where.engine, owned: false } : undefined
+}

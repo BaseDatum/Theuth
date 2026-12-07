@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { isMachineName, machineNames, placement, realModel } from './remote-model'
+import { isMachineName, machineNames, placement, realModel, runsOn } from './remote-model'
 
 const mesh = { self_id: 'me', self_name: 'eng-lead', peers: [{ id: 'p50', name: 'P50' }, { id: 'box', name: 'Box' }] }
 
@@ -28,4 +28,13 @@ test('placement: a bare node name is a node child (by the row\'s remote_engine, 
   expect(placement(here, null, mesh)).toMatchObject({ node: false, machine: null, engine: null })
   expect(placement({ here: false, owner: 'p50' }, null, mesh)).toMatchObject({ node: false, machine: 'P50', engine: 'p50' })
   expect(placement(undefined, null, undefined)).toMatchObject({ node: false, machine: null, names: [] })
+})
+
+test('runsOn: the header badge\'s machine — a node child\'s node, a remote-owned chat\'s owner, nothing for a local or harness chat', () => {
+  const here = { here: true, owner: 'me' }
+  expect(runsOn({ ...here, remote_engine: 'p50' }, 'P50', mesh)).toEqual({ engine: 'p50', owned: false })
+  expect(runsOn({ here: false, owner: 'p50' }, null, mesh)).toEqual({ engine: 'p50', owned: true })
+  expect(runsOn(here, null, mesh)).toBeUndefined()
+  expect(runsOn(here, 'omp', mesh)).toBeUndefined()
+  expect(runsOn(undefined, 'P50', mesh)).toMatchObject({ engine: 'p50' })
 })

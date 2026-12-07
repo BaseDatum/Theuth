@@ -541,28 +541,47 @@ const qcFor = () => new QueryClient({ defaultOptions: { queries: { staleTime: In
 const seed = (id: string, patch: object) => useSessions.setState((s) => ({ sessions: { ...s.sessions, [id]: { ...empty(id), ...patch } as never } }))
 const chipText = (host: HTMLElement) => host.querySelector('[data-tour="chat-model"]')?.textContent ?? host.textContent
 
-test('a helper spawned on another machine (agent = the node name, a proxy row here) shows its real model and "on P50", read-only — never the machine as a model', async () => {
+test('a helper spawned on another machine (agent = the node name, a proxy row here) shows its real model only — no machine text in the chip, never the machine as a model', async () => {
   engine(['mesh_status'])
-  const set_model = vi.fn()
   const harness_options = vi.fn(async () => [])
   const list_models = vi.fn(async (e?: string | null) => (e === P50 ? p50Catalog : catalog))
-  rpc.api = { list_sessions: async () => [row({ id: 'p1', agent: 'P50', remote_engine: P50 })], mesh_status: async () => mesh, list_models, set_model, harness_options }
-  // The stored row: the node's name in both `agent` and `model`; the node reported no model.
+  rpc.api = { list_sessions: async () => [row({ id: 'p1', agent: 'P50', remote_engine: P50 })], mesh_status: async () => mesh, list_models, harness_options }
+  // The stored row: the node's name in both `agent` and `model`; the node reported no model yet.
   seed('p1', { agent: 'P50', model: 'P50', harnessModel: null, running: false })
   const p = await mount(createElement(QueryClientProvider, { client: qcFor() }, createElement(ComposerModel, { session: 'p1' })))
-  await vi.waitFor(() => expect(chipText(p.host)).toMatch(/on P50/))
-  // Model not reported yet: a neutral dash, not the engine name.
-  expect(chipText(p.host)).toMatch(/^—\s*· on P50$/)
-  // Read-only, and it says why; nothing to open, nothing to switch, no harness process to query or resume.
-  expect(p.host.querySelector('button')).toBeNull()
-  expect(p.host.querySelector('[data-tour="chat-model"]')?.getAttribute('title')).toMatch(/runs on P50/)
+  // Model not reported yet: a neutral dash, not the engine name — and no machine text.
+  await vi.waitFor(() => expect(list_models).toHaveBeenCalledWith(P50))
+  expect(chipText(p.host)).toMatch(/^—$/)
+  // The node is no harness: nothing to query or resume.
   expect(harness_options).not.toHaveBeenCalled()
-  expect(set_model).not.toHaveBeenCalled()
   // The model arrives (HarnessModelChanged): its catalog name, from the machine's own list.
   await act(async () => seed('p1', { agent: 'P50', model: 'P50', harnessModel: OPUS55, running: false }))
-  await vi.waitFor(() => expect(chipText(p.host)).toMatch(/^Claude Opus 5\.5\s*· on P50$/))
-  expect(list_models).toHaveBeenCalledWith(P50)
-  expect(p.host.textContent).not.toMatch(/^P50/)
+  await vi.waitFor(() => expect(chipText(p.host)).toBe('Claude Opus 5.5'))
+  expect(p.host.textContent).not.toMatch(/P50|\bon\b/)
+})
+
+test('a helper spawned on another machine switches its model: the picker lists the host\'s models (no machine group or entry), a pick calls set_model for that session, and the chip then shows the new model', async () => {
+  engine(['mesh_status'])
+  const set_model = vi.fn(async (_s: string, id: string) => p50Catalog.find((m) => m.id === id)!)
+  const harness_options = vi.fn(async () => [])
+  const list_models = vi.fn(async (e?: string | null) => (e === P50 ? p50Catalog : catalog))
+  rpc.api = { list_sessions: async () => [row({ id: 'p3', agent: 'P50', remote_engine: P50 })], mesh_status: async () => mesh, list_models, set_model, harness_options }
+  seed('p3', { agent: 'P50', model: 'P50', harnessModel: OPUS55, running: false })
+  const p = await mount(createElement(QueryClientProvider, { client: qcFor() }, createElement(ComposerModel, { session: 'p3' })))
+  const trigger = () => p.host.querySelector<HTMLElement>('[data-tour="chat-model"]')!
+  await vi.waitFor(() => expect(trigger().textContent).toBe('Claude Opus 5.5'))
+  await p.click(trigger())
+  const values = [...document.querySelectorAll('[cmdk-item]')].map((e) => e.getAttribute('data-value'))
+  expect(values).toEqual(['provider:anthropic', 'provider:openai'])
+  expect([...document.querySelectorAll('[cmdk-item]')].some((e) => /^P50$/i.test(e.textContent ?? ''))).toBe(false)
+  await p.click(document.querySelector('[data-value="provider:openai"]')!)
+  await p.click(document.querySelector('[data-value="model:openai/gpt-5.4"]')!)
+  expect(set_model).toHaveBeenCalledWith('p3', 'openai/gpt-5.4', true)
+  expect(harness_options).not.toHaveBeenCalled()
+  await vi.waitFor(() => expect(trigger().textContent).toBe('GPT-5.4'))
+  expect(useSessions.getState().sessions.p3?.harnessModel).toBe('openai/gpt-5.4')
+  // The node's name stays in `agent` and `model`; it never became a model.
+  expect(useSessions.getState().sessions.p3?.model).toBe('P50')
 })
 
 test('a helper already stored with the machine name as its model (or harnessModel): the name is never the model, even before the mesh roster is known', async () => {
@@ -570,11 +589,10 @@ test('a helper already stored with the machine name as its model (or harnessMode
   rpc.api = { list_sessions: async () => [row({ id: 'p2', agent: 'P50', remote_engine: P50 })], mesh_status: async () => mesh, list_models: async () => catalog, harness_options: async () => [] }
   seed('p2', { agent: 'P50', model: 'P50', harnessModel: 'P50', running: true })
   const p = await mount(createElement(QueryClientProvider, { client: qcFor() }, createElement(ComposerModel, { session: 'p2' })))
-  await vi.waitFor(() => expect(chipText(p.host)).toMatch(/on P50/))
-  expect(chipText(p.host)).toMatch(/^—\s*· on P50$/)
+  await vi.waitFor(() => expect(chipText(p.host)).toBe('—'))
 })
 
-test('a chat homed on another machine: the chip shows its model beside "on P50"; the picker lists that machine\'s models and nothing named after a machine', async () => {
+test('a chat homed on another machine: the chip shows its model only (the machine is the header badge, not the chip); the picker lists that machine\'s models and nothing named after a machine', async () => {
   engine(['mesh_status'])
   const set_model = vi.fn(async (_s: string, id: string) => p50Catalog.find((m) => m.id === id)!)
   const list_models = vi.fn(async (e?: string | null) => (e === P50 ? p50Catalog : catalog))
@@ -582,7 +600,7 @@ test('a chat homed on another machine: the chip shows its model beside "on P50";
   seed('r1', { model: OPUS55, agent: null })
   const p = await mount(createElement(QueryClientProvider, { client: qcFor() }, createElement(ComposerModel, { session: 'r1' })))
   const trigger = () => p.host.querySelector<HTMLElement>('[data-tour="chat-model"]')!
-  await vi.waitFor(() => expect(trigger().textContent).toMatch(/^Claude Opus 5\.5\s*· on P50$/))
+  await vi.waitFor(() => expect(trigger().textContent).toBe('Claude Opus 5.5'))
   expect(list_models).toHaveBeenCalledWith(P50)
   await p.click(trigger())
   const values = [...document.querySelectorAll('[cmdk-item]')].map((e) => e.getAttribute('data-value'))
@@ -595,13 +613,12 @@ test('a chat homed on another machine: the chip shows its model beside "on P50";
   expect(set_model).toHaveBeenCalledWith('r1', 'openai/gpt-5.4', true)
 })
 
-test('a chat homed on another machine whose stored model is the machine name shows a dash with "on P50", not the name', async () => {
+test('a chat homed on another machine whose stored model is the machine name shows a dash, not the name', async () => {
   engine(['mesh_status'])
   rpc.api = { list_sessions: async () => [row({ id: 'r2', here: false, owner: P50 })], mesh_status: async () => mesh, list_models: async () => p50Catalog }
   seed('r2', { model: 'P50', agent: null })
   const p = await mount(createElement(QueryClientProvider, { client: qcFor() }, createElement(ComposerModel, { session: 'r2' })))
-  await vi.waitFor(() => expect(chipText(p.host)).toMatch(/on P50/))
-  expect(chipText(p.host)).toMatch(/^—\s*· on P50$/)
+  await vi.waitFor(() => expect(chipText(p.host)).toBe('—'))
 })
 
 test('a local chat is unchanged: its model alone, no machine marker, the engine\'s own list, set_model as before', async () => {

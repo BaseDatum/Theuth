@@ -4014,7 +4014,7 @@ pub(crate) mod tests {
             )
         }
 
-        fn send(&self, v: serde_json::Value) {
+        pub(crate) fn send(&self, v: serde_json::Value) {
             self.to_client.send(v.to_string()).unwrap();
         }
 

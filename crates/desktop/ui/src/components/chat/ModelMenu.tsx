@@ -113,10 +113,6 @@ export type Model = {
   agent: string | null | undefined
   /** 141: a watch-only harness subagent — the label is the harness's model (or `—`), nothing opens. */
   watching: boolean
-  /** Where this chat runs when not on this engine: the machine's name, shown beside the model — never as the model. */
-  machine: string | null
-  /** A helper spawned on a node: read-only here (the engine refuses `set_model` on its row); `agent` is the node's name. */
-  node: boolean
   harnessModel: string | null | undefined
   model: string | undefined
   effort: string | null | undefined
@@ -217,7 +213,9 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
       await routed(session, async () => {
         const info = await api.set_model(session, id, true)
         if (info?.id) {
-          useSessions.getState().applyEvents([{ type: 'ModelChanged', session, model: info.id }])
+          // A node child's `model` column holds the node's name: the node's answer is its `harness_model`.
+          const event = node ? ({ type: 'HarnessModelChanged', session, model: info.id } as const) : ({ type: 'ModelChanged', session, model: info.id } as const)
+          useSessions.getState().applyEvents([event])
         }
         void qc.invalidateQueries({ queryKey: queryKeys.sessions })
       })
@@ -276,10 +274,9 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
   return {
     favorites,
     toggleFavorite,
-    agent,
+    // A node child's `agent` is the node's name, not a harness: it is switched like a native session (the node owns it).
+    agent: node ? null : agent,
     watching,
-    machine: where.machine,
-    node,
     harnessModel,
     model,
     effort,
@@ -560,16 +557,13 @@ export function ComposerModel(props: Props) {
 /** The local tag beside the full label (`LocalTag`: 10 px text, padding and border, the gap). */
 const LOCAL_TAG = 36
 
-/** The machine marker `· on P50` beside a remote chat's model (the gap and the text). */
-const onMachine = (machine: string): string => `· on ${machine}`
-
 /** The step for `room` px: the label widths measured in the app's own font (once per label change), then `modelStep`. */
-function useLabelStep(room: number | undefined, labels: { full: string; short: string; family: string }, local: boolean, machine: string | null) {
+function useLabelStep(room: number | undefined, labels: { full: string; short: string; family: string }, local: boolean) {
   const widths = useMemo((): [number, number, number] => {
     const family = typeof document === 'undefined' ? 'system-ui' : getComputedStyle(document.body).fontFamily || 'system-ui'
     const w = (t: string) => textWidth(t, `13px ${family}`) + LABEL_CHROME
-    return [w(labels.full) + (local ? LOCAL_TAG : 0) + (machine ? w(onMachine(machine)) - LABEL_CHROME + 4 : 0), w(labels.short), w(labels.family)]
-  }, [labels.full, labels.short, labels.family, local, machine])
+    return [w(labels.full) + (local ? LOCAL_TAG : 0), w(labels.short), w(labels.family)]
+  }, [labels.full, labels.short, labels.family, local])
   return room === undefined ? 0 : modelStep(room, widths)
 }
 
@@ -591,25 +585,8 @@ function ComposerModelBody(props: Props) {
   const effortLabel = m.agent ? harnessCurrent(harnessEffort, harnessEffort && m.pending[harnessEffort.id]) : m.effort
   // Every hook before the plain-text returns below.
   const local = !m.agent && !!m.current?.local
-  const labels = modelLabels(m.agent && !m.node ? harnessLabel(m) : m.name, effortLabel)
-  const step = useLabelStep(props.room, labels, local, m.machine)
-  // The label's full text where the shortened steps keep it in a tooltip: the machine too.
-  const full = m.machine ? `${labels.full} ${onMachine(m.machine)}` : labels.full
-  if (m.node) {
-    // A helper spawned on another machine: the node's name is in its `agent`, the model the engine refuses to switch here
-    // (`set_model` → NOT_NATIVE on an `agent` row). Shown, with where it runs; nothing opens.
-    return (
-      <span
-        data-tour="chat-model"
-        className={cn(QUIET, 'flex items-center gap-1 px-2 text-[13px] text-fg-tertiary')}
-        title={`runs on ${m.machine} — the model is set where the helper is spawned and cannot be switched from here`}
-        aria-disabled
-      >
-        <span className="min-w-0 truncate">{m.name}</span>
-        <span className="shrink-0">{onMachine(m.machine ?? '')}</span>
-      </span>
-    )
-  }
+  const labels = modelLabels(m.agent ? harnessLabel(m) : m.name, effortLabel)
+  const step = useLabelStep(props.room, labels, local)
   if (m.watching) {
     return (
       <span className={cn(QUIET, 'flex items-center px-2 text-[13px] text-fg-tertiary')} title="the harness runs this subagent; its model is not yours to pick" aria-disabled>
@@ -641,7 +618,7 @@ function ComposerModelBody(props: Props) {
   const onOpenChange = (o: boolean) => (setOpen(o), !o && setAdvisor(false))
   const trigger =
     step === 3 ? (
-      <Button variant="ghost" data-tour="chat-model" data-step={step} aria-label={full} className="size-9 shrink-0 rounded-full text-fg-tertiary hover:text-fg-secondary data-[state=open]:bg-layer-2">
+      <Button variant="ghost" data-tour="chat-model" data-step={step} aria-label={labels.full} className="size-9 shrink-0 rounded-full text-fg-tertiary hover:text-fg-secondary data-[state=open]:bg-layer-2">
         <Sparkles className="size-4" />
       </Button>
     ) : (
@@ -652,9 +629,8 @@ function ComposerModelBody(props: Props) {
         className={QUIET}
         name={step === 0 ? m.agent ? harnessLabel(m) : m.name : step === 1 ? labels.short : labels.family}
         effort={step === 0 ? effortLabel : null}
-        machine={step === 0 ? m.machine : null}
         local={step === 0 && local}
-        title={step === 0 ? undefined : full}
+        title={step === 0 ? undefined : labels.full}
       />
     )
   // The icon step's name is only in its tooltip (and its aria-label). The Tooltip wraps the Popover/Dialog trigger,
@@ -664,7 +640,7 @@ function ComposerModelBody(props: Props) {
     step === 3 ? (
       <Tooltip>
         <TooltipTrigger asChild>{t}</TooltipTrigger>
-        <TooltipContent>{full}</TooltipContent>
+        <TooltipContent>{labels.full}</TooltipContent>
       </Tooltip>
     ) : (
       t

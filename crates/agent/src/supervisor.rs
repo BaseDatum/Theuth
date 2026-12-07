@@ -13236,6 +13236,14 @@ impl Agents {
     /// `DefaultModelChanged`): the Settings path. A programmatic call with no
     /// session is a no-op beyond resolving the id.
     async fn set_model(&mut self, m: SetModel) -> Result<ModelInfo, String> {
+        // A node's child runs a native session over there: the node owns the
+        // switch, and its catalog, not this machine's, names the model.
+        #[cfg(not(target_os = "ios"))]
+        if let Some(id) = m.session
+            && let Some(child) = self.node_child(id).await
+        {
+            return self.set_node_child_model(&child, &m.model).await;
+        }
         let resolved = self.catalog.resolve(&m.model, &*self.configured)?;
         if let Some(id) = m.session {
             let Some(row) = self
@@ -13294,6 +13302,64 @@ impl Agents {
                 .await;
         }
         Ok(ModelInfo::from(&resolved))
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Agents {
+    /// The live ACP actor of `id` when it runs on a remote node (over a dial).
+    async fn node_child(&self, id: SessionId) -> Option<ActorRef<AcpChild>> {
+        match self.live(id) {
+            Some(LiveActor::Acp(a)) if a.ask(crate::acp_child::IsRemote).await.unwrap_or(false) => {
+                Some(a.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// `set_model` on a node child: the node's own `model` select, through
+    /// [`crate::acp_child::SetOption`] (a node refusing, or an older node with
+    /// no such select, answers with its own text). The child records the model
+    /// the node then reports (`harness_model`, `HarnessModelChanged`); queued
+    /// behind a running turn it lands when that turn ends. The reply resolves
+    /// the id in this catalog, else names it as the node did: a model only the
+    /// node knows is a switch, not an error.
+    async fn set_node_child_model(
+        &self,
+        child: &ActorRef<AcpChild>,
+        model: &str,
+    ) -> Result<ModelInfo, String> {
+        let r = child
+            .ask(crate::acp_child::SetOption {
+                config_id: "model".into(),
+                value: model.into(),
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        let now = r
+            .options
+            .iter()
+            .find(|o| o.id == "model" || o.category.as_deref() == Some("model"))
+            .filter(|_| !r.pending)
+            .map_or_else(|| model.to_owned(), |o| o.current.clone());
+        Ok(match self.catalog.resolve(&now, &*self.configured) {
+            Ok(resolved) => ModelInfo::from(&resolved),
+            Err(_) => {
+                let (provider, name) = now.split_once('/').unwrap_or(("", &now));
+                ModelInfo {
+                    id: now.clone(),
+                    name: name.to_owned(),
+                    provider: provider.to_owned(),
+                    context: 0,
+                    reasoning: false,
+                    image: false,
+                    efforts: Vec::new(),
+                    budget_min: None,
+                    budget_max: None,
+                    local: false,
+                }
+            }
+        })
     }
 }
 
@@ -28598,6 +28664,104 @@ pub(crate) mod tests {
             Some("anthropic/claude-opus-5-5")
         );
         assert_eq!(row.agent.as_deref(), Some("box"));
+    }
+
+    /// A node's native session advertises its model as a `model` select; picking another model on the
+    /// child is a `session/set_config_option` to the node (it owns the session), not a refusal here. The
+    /// node's answer is what the row records (`harness_model`, `HarnessModelChanged`), and the reply names
+    /// the new model even when only the node's catalog knows it.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn set_model_on_a_node_child_is_sent_to_the_node_and_recorded() {
+        fn model_select(current: &str) -> Vec<agent_client_protocol::v1::schema::SessionConfigOption> {
+            serde_json::from_value(serde_json::json!([{
+                "id": "model", "name": "Model", "category": "model", "type": "select",
+                "currentValue": current,
+                "options": [
+                    {"value": "anthropic/claude-opus-5-5", "name": "Opus 5.5"},
+                    {"value": "anthropic/claude-sonnet-5-5", "name": "Sonnet 5.5"},
+                    {"value": "node-only/model-x", "name": "Model X"},
+                ],
+            }]))
+            .unwrap()
+        }
+        let (_scratch, a) = agents().await;
+        let mut fake = node(&a, "box");
+        let rt = a.rt.clone();
+        let store = a.store.clone();
+        let (agents, p) = rooted(a).await;
+        let mut rx = tap(&rt).await;
+        let (_, e1, _) = agents.ask(spawn_on(p, "box", "e1", "go")).await.unwrap();
+        fake.handshake(model_select("anthropic/claude-opus-5-5"), None)
+            .await;
+        // The brief's turn ends first: a switch mid-turn would only be queued.
+        let (turn, _) = fake.prompt().await;
+        fake.end_turn(&turn);
+        next_event(
+            &mut rx,
+            |e| matches!(e, AgentEvent::TurnFinished { session, .. } if *session == e1),
+        )
+        .await;
+        assert_eq!(
+            store.session(e1).await.unwrap().unwrap().harness_model.as_deref(),
+            Some("anthropic/claude-opus-5-5"),
+            "the node's own model select is the child's model"
+        );
+
+        for new in ["anthropic/claude-sonnet-5-5", "node-only/model-x"] {
+            let ask = tokio::spawn({
+                let agents = agents.clone();
+                async move {
+                    agents
+                        .ask(SetModel {
+                            session: Some(e1),
+                            model: new.into(),
+                            manual: true,
+                        })
+                        .await
+                }
+            });
+            let (id, key, value) = fake.set_option().await;
+            assert_eq!((key.as_str(), value.as_str()), ("model", new), "what the node received");
+            fake.respond(
+                &id,
+                agent_client_protocol::v1::schema::SetSessionConfigOptionResponse::new(model_select(new)),
+            );
+            let info = ask.await.unwrap().expect("the node accepted it");
+            assert_eq!(info.id, new);
+            let e = next_event(
+                &mut rx,
+                |e| matches!(e, AgentEvent::HarnessModelChanged { session, .. } if *session == e1),
+            )
+            .await;
+            assert!(matches!(&e, AgentEvent::HarnessModelChanged { model, .. } if model == new), "{e:?}");
+            let row = store.session(e1).await.unwrap().unwrap();
+            assert_eq!(row.harness_model.as_deref(), Some(new));
+            assert_eq!(row.agent.as_deref(), Some("box"), "the node name stays in `agent`");
+        }
+
+        // A node that refuses is not pretended to have switched.
+        let ask = tokio::spawn({
+            let agents = agents.clone();
+            async move {
+                agents
+                    .ask(SetModel {
+                        session: Some(e1),
+                        model: "anthropic/claude-opus-5-5".into(),
+                        manual: true,
+                    })
+                    .await
+            }
+        });
+        let (id, _, _) = fake.set_option().await;
+        fake.send(serde_json::json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "no key for anthropic on box"}}));
+        let err = ask.await.unwrap().expect_err("the refusal comes back");
+        assert!(format!("{err:?}").contains("no key for anthropic on box"), "{err:?}");
+        assert_eq!(
+            store.session(e1).await.unwrap().unwrap().harness_model.as_deref(),
+            Some("node-only/model-x"),
+            "a refused switch leaves the row as it was"
+        );
     }
 
     /// 141 §5.4: a watch-only row is never driven — `session()` (the one
