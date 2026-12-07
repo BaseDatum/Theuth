@@ -262,6 +262,25 @@ async fn last_disposition_in_store(store: &Store, id: &TaskId) -> R<Option<Strin
         .and_then(|e| e.after))
 }
 
+/// The task's latest non-`left_to_agent:` disposition event recorded since the
+/// latest `checkout` event (dispositions from earlier checkouts never carry over).
+async fn last_disposition_since_checkout_in_store(store: &Store, id: &TaskId) -> R<Option<String>> {
+    for e in store.events(id).await.map_err(db)?.into_iter().rev() {
+        if e.field == "checkout" {
+            break;
+        }
+        if e.field == "disposition"
+            && !e
+                .after
+                .as_deref()
+                .is_some_and(|a| a.starts_with("left_to_agent:"))
+        {
+            return Ok(e.after);
+        }
+    }
+    Ok(None)
+}
+
 /// Metadata emitted when [`Ledger::checkout_with_transfer`] moves a task's
 /// checkout from `old_session` to `new_session` while its last disposition
 /// names a continuing child session.
@@ -4113,9 +4132,50 @@ impl Ledger {
     /// The 67 §7.3 rule on one task (70 DESK-PROTOCOL nudges: the second
     /// unhandled turn): `blocked: no continuation`, `why` in the thread, the
     /// agent's manager woken `review`. Any open state; `done`/`cancelled` are left.
+    /// A `doing` task with an unfenced checkout whose latest disposition since
+    /// that checkout is `continuing:session:<child>` with `child` alive is never
+    /// blocked here.
     pub async fn no_continuation(&mut self, t: &mut Task, agent: &str, why: &str) -> R<()> {
+        self.no_continuation_with_live(t, agent, why, None).await
+    }
+
+    /// Like [`Self::no_continuation`], using a caller-supplied set of currently
+    /// live session ids (`Some`) instead of querying `self.probe` (`None`).
+    pub async fn no_continuation_with_live(
+        &mut self,
+        t: &mut Task,
+        agent: &str,
+        why: &str,
+        live_sessions: Option<&HashSet<String>>,
+    ) -> R<()> {
         if matches!(t.state, TaskState::Done | TaskState::Cancelled) {
             return Ok(());
+        }
+        if t.state == TaskState::Doing
+            && let Some(c) = t.checkout.as_ref()
+            && !fenced(t, c)
+            && let Some(child) = last_disposition_since_checkout_in_store(&self.store, &t.id)
+                .await?
+                .as_deref()
+                .and_then(continuing_session)
+        {
+            let child_alive = match live_sessions {
+                Some(live) => live.contains(child),
+                None => self
+                    .probe
+                    .liveness(child)
+                    .await
+                    .is_some_and(|l| l.active_now),
+            };
+            if child_alive {
+                tracing::info!(
+                    task = %t.id,
+                    agent = %agent,
+                    child = %child,
+                    "no_continuation skipped: continuing child session is still alive"
+                );
+                return Ok(());
+            }
         }
         let before = t.state;
         if !t.blockers.iter().any(|b| b == NO_CONTINUATION) {
@@ -4148,11 +4208,25 @@ impl Ledger {
     /// 182 D10: not on a task another engine works (a desk here judging the
     /// turn it ran before the task moved).
     pub async fn no_continuation_by_id(&mut self, id: &TaskId, agent: &str, why: &str) -> R<Task> {
+        self.no_continuation_by_id_with_live(id, agent, why, None)
+            .await
+    }
+
+    /// Like [`Self::no_continuation_by_id`], using a caller-supplied live
+    /// session set (`Some`) instead of querying `self.probe` (`None`).
+    pub async fn no_continuation_by_id_with_live(
+        &mut self,
+        id: &TaskId,
+        agent: &str,
+        why: &str,
+        live_sessions: Option<&HashSet<String>>,
+    ) -> R<Task> {
         let mut t = self.load(id).await?;
         if !self.works(&t) {
             return Err(self.moved_away(&t));
         }
-        self.no_continuation(&mut t, agent, why).await?;
+        self.no_continuation_with_live(&mut t, agent, why, live_sessions)
+            .await?;
         self.with_blocks(t).await
     }
 
@@ -10438,6 +10512,66 @@ pub(crate) mod tests {
                 .unwrap()
                 .orphaned
         );
+    }
+
+    #[tokio::test]
+    async fn no_continuation_skips_doing_task_with_live_continuing_child() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-live",
+                "agent:ops",
+                Some("d-ops"),
+            )
+            .await
+            .unwrap();
+        let now = r.clock.load(Ordering::Relaxed);
+        r.probe.0.lock().await.insert(
+            "child-live".into(),
+            Liveness {
+                active_now: true,
+                last_active_ms: Some(now),
+            },
+        );
+
+        let kept = r
+            .ledger
+            .no_continuation_by_id(&t.id, "ops", "nudged once and still doing")
+            .await
+            .unwrap();
+        assert_eq!(
+            kept.state,
+            TaskState::Doing,
+            "live continuing child must prevent no_continuation from blocking"
+        );
+        assert!(kept.blockers.is_empty(), "no blockers: {:?}", kept.blockers);
+        let co = kept.checkout.expect("checkout preserved");
+        assert_eq!(co.session, "d-ops");
+        assert_eq!(co.epoch, 1);
+        assert!(!co.orphaned);
+
+        // Negative case: once the continuing child is no longer alive, no_continuation blocks.
+        r.probe.0.lock().await.insert(
+            "child-live".into(),
+            Liveness {
+                active_now: false,
+                last_active_ms: Some(now),
+            },
+        );
+        let blocked = r
+            .ledger
+            .no_continuation_by_id(&t.id, "ops", "nudged once and still doing")
+            .await
+            .unwrap();
+        assert_eq!(blocked.state, TaskState::Blocked);
+        assert!(blocked.blockers.iter().any(|b| b == NO_CONTINUATION));
+        assert!(blocked.checkout.is_none());
     }
 
     #[tokio::test]

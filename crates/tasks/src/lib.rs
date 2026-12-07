@@ -659,6 +659,20 @@ pub struct NoContinuation {
     pub why: String,
 }
 
+/// Like [`NoContinuation`], carrying the caller's precomputed set of currently
+/// live session ids (so `Roster` checks `Agents` off the `Tasks` mailbox).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NoContinuationLive {
+    /// Which.
+    pub id: TaskId,
+    /// Whose desk failed to move it.
+    pub agent: String,
+    /// The thread line.
+    pub why: String,
+    /// Currently live session ids that keep a `continuing:session:<id>` row from blocking.
+    pub live_sessions: HashSet<String>,
+}
+
 /// `ask` → `Result<Task, String>`: 182 D10 `task_move_home` — the task lives
 /// on engine `to` (a mesh id) from now on ([`ledger::Ledger::move_home`]).
 /// The RPC checks first (`check_only`), then moves a live checkout session
@@ -1796,6 +1810,20 @@ impl Message<NoContinuation> for Tasks {
     ) -> Self::Reply {
         self.ledger
             .no_continuation_by_id(&m.id, &m.agent, &m.why)
+            .await
+    }
+}
+
+impl Message<NoContinuationLive> for Tasks {
+    type Reply = Result<Task, String>;
+
+    async fn handle(
+        &mut self,
+        m: NoContinuationLive,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger
+            .no_continuation_by_id_with_live(&m.id, &m.agent, &m.why, Some(&m.live_sessions))
             .await
     }
 }

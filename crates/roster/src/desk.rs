@@ -848,6 +848,46 @@ orphaned is re-placed by task_place.",
         Block,
     }
 
+    /// For an `assigned` / `reassigned` wake on a `doing` task that `session`
+    /// itself holds checked out (unfenced), returns the child session id if the
+    /// latest non-`left_to_agent:` disposition recorded at any time since that
+    /// checkout is `continuing:session:<child>`.
+    pub fn continuing_session_since_checkout(
+        s: &Serving,
+        t: &Task,
+        session: &str,
+        all_events: &[TaskEvent],
+    ) -> Option<String> {
+        if !matches!(s.wake.reason, WakeReason::Assigned | WakeReason::Reassigned) {
+            return None;
+        }
+        if t.state != TaskState::Doing {
+            return None;
+        }
+        let checkout = t.checkout.as_ref()?;
+        if checkout.orphaned || checkout.session != session {
+            return None;
+        }
+        for e in all_events.iter().rev() {
+            if e.field == "checkout" {
+                break;
+            }
+            if e.field == "disposition"
+                && !e
+                    .after
+                    .as_deref()
+                    .is_some_and(|a| a.starts_with("left_to_agent:"))
+            {
+                return e
+                    .after
+                    .as_deref()
+                    .and_then(tasks::ledger::continuing_session)
+                    .map(str::to_owned);
+            }
+        }
+        None
+    }
+
     /// The verdict on serving `s` after a turn that stopped with
     /// `stop_reason`. `judged` is the wake's task and the desk agent's events
     /// on it since delivery; `None` for a wake without a task.
@@ -856,6 +896,21 @@ orphaned is re-placed by task_place.",
         s: &Serving,
         judged: Option<(&Task, &[TaskEvent])>,
         live_child: bool,
+    ) -> Verdict {
+        verdict_with_continuing(stop_reason, s, judged, live_child, false)
+    }
+
+    /// Like [`verdict`], also accepting `live_continuing`: `true` when the
+    /// waking session itself holds the `doing` checkout and the latest
+    /// disposition since that checkout is `continuing:session:<child>` for a
+    /// currently live session. An `assigned` / `reassigned` wake then needs no
+    /// restated disposition (no nudge, no `blocked: no continuation`).
+    pub fn verdict_with_continuing(
+        stop_reason: &str,
+        s: &Serving,
+        judged: Option<(&Task, &[TaskEvent])>,
+        live_child: bool,
+        live_continuing: bool,
     ) -> Verdict {
         if !yielded(stop_reason) {
             return Verdict::Release {
@@ -872,6 +927,12 @@ orphaned is re-placed by task_place.",
         let Some(Nudge::TurnEnd { unhandled, .. }) = for_reason(s.wake.reason) else {
             return Verdict::Handled;
         };
+        if live_continuing
+            && matches!(s.wake.reason, WakeReason::Assigned | WakeReason::Reassigned)
+            && task.state == TaskState::Doing
+        {
+            return Verdict::Handled;
+        }
         if !unhandled(s, task, mine, live_child) {
             Verdict::Handled
         } else if live_child {
@@ -1693,6 +1754,63 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
                 .filter(|n| matches!(n, nudges::Nudge::Time { .. }))
                 .count()
                 >= 2
+        );
+
+        // continuing_session_since_checkout: honours pre-delivery continuing on Assigned/Reassigned
+        // only when held unfenced by the waking session and recorded since its checkout.
+        let mut t_co = t.clone();
+        t_co.state = S::Doing;
+        t_co.checkout = Some(tasks::Checkout {
+            session: "s-karol".into(),
+            engine: "mac".into(),
+            epoch: 1,
+            progress_at_ms: 0,
+            orphaned: false,
+            taken: false,
+        });
+        let s_assigned = serving(R::Assigned, S::Doing, "agent:karol");
+        let pre_events = vec![
+            ev("checkout", "s-karol@mac#1"),
+            ev("disposition", "continuing:session:child-42"),
+            ev("disposition", "left_to_agent:d1"),
+        ];
+        assert_eq!(
+            nudges::continuing_session_since_checkout(&s_assigned, &t_co, "s-karol", &pre_events),
+            Some("child-42".into())
+        );
+        // Different session holding checkout does not match.
+        assert_eq!(
+            nudges::continuing_session_since_checkout(&s_assigned, &t_co, "s-other", &pre_events),
+            None
+        );
+        // Disposition from before the latest checkout does not carry over.
+        let stale_events = vec![
+            ev("disposition", "continuing:session:old-child"),
+            ev("checkout", "s-karol@mac#2"),
+        ];
+        assert_eq!(
+            nudges::continuing_session_since_checkout(&s_assigned, &t_co, "s-karol", &stale_events),
+            None
+        );
+        assert_eq!(
+            nudges::verdict_with_continuing(
+                "end_turn",
+                &s_assigned,
+                Some((&t_co, &[])),
+                false,
+                true
+            ),
+            nudges::Verdict::Handled
+        );
+        assert_eq!(
+            nudges::verdict_with_continuing(
+                "end_turn",
+                &s_assigned,
+                Some((&t_co, &[])),
+                false,
+                false
+            ),
+            nudges::Verdict::Nudge
         );
     }
 
