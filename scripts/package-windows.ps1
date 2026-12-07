@@ -306,8 +306,27 @@ function Invoke-CompanionWindowSmoke {
     Remove-Item $out -ErrorAction SilentlyContinue
     $me = (Get-Process -Id $PID).SessionId
     if ($me -ne 0) {
-        $text = (& pwsh -NoProfile -File $check -Exe $Exe -Out $out) -join "`n"
-        if ($LASTEXITCODE -ne 0) { return @{ Ok = $false; Why = $text; Note = '' } }
+        # Outer timeout (01a24f13-a183): the same $TimeoutSec as the scheduled-task path below. A hung smoke (a companion that never
+        # paints, a wait that never ends) must fail the package, not block it forever; on timeout the whole process tree is killed.
+        $so = Join-Path ([IO.Path]::GetTempPath()) "theuth-companion-window-smoke-$PID.stdout.txt"
+        $se = Join-Path ([IO.Path]::GetTempPath()) "theuth-companion-window-smoke-$PID.stderr.txt"
+        Remove-Item $so, $se -ErrorAction SilentlyContinue
+        $proc = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-File', $check, '-Exe', $Exe, '-Out', $out) `
+            -RedirectStandardOutput $so -RedirectStandardError $se -NoNewWindow -PassThru
+        $done = $proc.WaitForExit($TimeoutSec * 1000)
+        $text = ''
+        if (-not $done) {
+            try { $proc.Kill($true) } catch { }
+            $proc.WaitForExit(5000) | Out-Null
+            foreach ($f in @($so, $se)) { if (Test-Path $f) { $text += (Get-Content $f -Raw) } }
+            Remove-Item $so, $se -ErrorAction SilentlyContinue
+            throw "companion window smoke (scripts/companion-window-smoke.ps1) did not finish within $TimeoutSec s and was killed (process tree); output so far: $($text.Trim())"
+        }
+        $proc.WaitForExit() # flush the redirected streams before reading them
+        foreach ($f in @($so, $se)) { if (Test-Path $f) { $text += (Get-Content $f -Raw) } }
+        Remove-Item $so, $se -ErrorAction SilentlyContinue
+        $text = $text.Trim()
+        if ($proc.ExitCode -ne 0) { return @{ Ok = $false; Why = $text; Note = '' } }
         return @{ Ok = $true; Why = ''; Note = $text }
     }
     $desk = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -ne 0 })
