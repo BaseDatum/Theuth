@@ -8409,7 +8409,9 @@ impl Agents {
                     origin,
                 } => {
                     let _ = self
-                        .route(child, id, text, files, channel, ticket, scope, defer, origin)
+                        .route(
+                            child, id, text, files, channel, ticket, scope, defer, origin,
+                        )
                         .await;
                 }
                 Held::Peer(input) => match self.actor(child).await {
