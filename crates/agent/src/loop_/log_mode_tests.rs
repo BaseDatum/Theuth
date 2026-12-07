@@ -29,6 +29,7 @@ async fn send(h: &mut Harness, actor: &ActorRef<Session>, text: &str) {
             ticket: None,
             scope: None,
             defer: false,
+            origin: None,
         })
         .await
         .unwrap();

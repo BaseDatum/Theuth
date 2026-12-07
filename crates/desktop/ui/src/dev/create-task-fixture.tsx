@@ -1,13 +1,14 @@
 // Create/edit task modal visual check, dev only: `bunx vite` then open `/src/dev/create-task-fixture.html?mock=1` at a phone-sized
 // window (390x844) or a desktop one. Dark by default; `&light`. `&mode=create|edit` (default create); `&band=520` simulates the
 // iOS keyboard up (`--visible-band` and `data-keyboard-open`, what lib/viewport.ts writes), no `band` is the full window;
-// `&more` expands "More options" on a phone; `&focus` focuses the title (the keyboard-up state); `&projects=N` seeds N projects. The real TaskModal on the mock tasks.
+// `&cost=three|flag|2x` gives the edited task a cost (17 calls over three sessions | flagged 7.2x | 2x, no flag); `&more` expands "More options" on a phone; `&focus` focuses the title (the keyboard-up state); `&projects=N` seeds N projects. The real TaskModal on the mock tasks.
 import '@/styles.css'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router'
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { TaskModal } from '@/components/tasks/TaskModal'
+import { FLAGGED_COST, FLAG_7_2, THREE_SESSION_COST, TWO_X_COST, costed } from '@/components/tasks/cost.fixtures'
 import { TASKS } from '@/components/tasks/mock'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -35,6 +36,9 @@ active().connection.setState({ api, client: {} as RpcClient, info: null, state: 
 document.head.append(Object.assign(document.createElement('style'), { textContent: '[data-openui-devtools-root]{display:none!important}' }))
 
 const edit = query.get('mode') === 'edit'
+const COSTS = { three: [THREE_SESSION_COST, undefined], flag: [FLAGGED_COST, FLAG_7_2], '2x': [TWO_X_COST, null] } as const
+const cost = COSTS[query.get('cost') as keyof typeof COSTS]
+if (cost && TASKS[2]) TASKS[2] = costed(TASKS[2], cost[0], cost[1])
 
 function Fixture() {
   const [open, setOpen] = useState(true)

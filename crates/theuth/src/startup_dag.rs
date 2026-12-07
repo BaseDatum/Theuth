@@ -218,6 +218,7 @@ mod tests {
     }
 
     impl FakePlugin {
+        #[allow(clippy::new_ret_no_self)]
         fn new(
             name: &'static str,
             delay_ms: u64,

@@ -39,6 +39,7 @@ pub async fn send_input(
             delivery: agent::Delivery::default(),
             id: None,
             channel: Some(channel),
+            origin: Some(agent::InputOrigin::User),
         })
         .await
         .map_err(|e| e.to_string())
@@ -60,6 +61,7 @@ pub async fn steer(
             files,
             delivery: agent::Delivery::default(),
             channel: Some(channel),
+            origin: Some(agent::InputOrigin::User),
         })
         .await
         .map_err(|e| e.to_string())

@@ -498,6 +498,8 @@ mod tests {
             priority: Priority::Medium,
             home: None,
             accent: None,
+            cost: None,
+            cost_flag: None,
         }
     }
 

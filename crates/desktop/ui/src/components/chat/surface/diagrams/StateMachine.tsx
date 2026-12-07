@@ -6,13 +6,12 @@ import type { ElkNode } from 'elkjs/lib/elk-api.js'
 import { type ReactNode, useEffect, useMemo, useRef } from 'react'
 import type { z } from 'zod'
 import { describe, svgA11y, unitLabel } from '@/lib/diagram/a11y'
-import { ELK_OPTIONS, fnv, labelSize, nodeSize, norm } from '@/lib/diagram/elk'
-import { truncate } from '@/lib/diagram/label'
+import { ELK_OPTIONS, fnv, labelSize, nodeSize, norm, PAD_X, subExtra } from '@/lib/diagram/elk'
 import type { DiagramHostProps, UnitState } from '@/lib/diagram/types'
 import type { Units } from '@/lib/diagram/units'
 import type { DiagramTokens } from '@/lib/diagram-theme'
-import { EDGE_OPTIONS, flattenElk, FONT_PX, type Layout, LINE_PX, useDiagramTokens, useElkLayout } from '@/lib/graph-layout'
-import { ArrowMarkers, EdgePath, ElkFrame, Label, MARGIN, MONO, edgeUnit, paint, Shape, type Tip, TITLE_H, useGraphUnits } from '../Graph'
+import { EDGE_OPTIONS, flattenElk, FONT_PX, type Layout, useDiagramTokens, useElkLayout } from '@/lib/graph-layout'
+import { ArrowMarkers, EdgePath, ElkFrame, MARGIN, NodeText, edgeUnit, paint, Shape, type Tip, TITLE_H, useGraphUnits } from '../Graph'
 import type { stateMachineProps } from '../catalog'
 
 export type StateMachineData = z.infer<typeof stateMachineProps>
@@ -53,7 +52,7 @@ function stateSize(s: State): { w: number; h: number } {
     case 'final':
       return { w: FINAL, h: FINAL }
     default:
-      return nodeSize(s.label, s.sub ? 1 : 0)
+      return nodeSize(s.label, [subExtra(s.sub)], { diamond: s.kind === 'choice' })
   }
 }
 
@@ -175,16 +174,7 @@ export function StateMachineSvg({ props: p, layout: l, tokens: t, markerId, unit
                 </text>
               ) : (
                 <>
-                  <Label text={s.label} cx={n.x + n.w / 2} cy={n.y + n.h / 2 - (s.sub ? LINE_PX / 2 : 0)} fill={t.foreground} t={t} weight={600} />
-                  {s.sub && (() => {
-                    const shownSub = truncate(s.sub, 40)
-                    return (
-                      <text x={n.x + n.w / 2} y={n.y + n.h / 2 + LINE_PX / 2} textAnchor="middle" dominantBaseline="central" fontFamily={MONO} fontSize={11} fill={t.mutedForeground}>
-                        {shownSub !== s.sub && <title>{s.sub}</title>}
-                        {shownSub}
-                      </text>
-                    )
-                  })()}
+                  <NodeText label={s.label} sub={s.sub} cx={n.x + n.w / 2} cy={n.y + n.h / 2} innerW={n.w - 2 * PAD_X} t={t} fill={t.foreground} />
                 </>
               )}
             </g>

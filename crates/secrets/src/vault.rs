@@ -1031,6 +1031,15 @@ impl Vault {
             .map(|v| v.value.clone())
     }
 
+    /// Whether `name` has a version `back` steps back (`0` = current), without
+    /// reading or copying its value.
+    pub fn contains(&self, name: &str, back: u8) -> bool {
+        self.read()
+            .entries
+            .get(name)
+            .is_some_and(|e| e.versions.get(usize::from(back)).is_some())
+    }
+
     /// The current version number and value of `name`, for a
     /// [`Vault::set_if_version`] precondition.
     pub fn get_versioned(&self, name: &str) -> Option<(u32, Zeroizing<String>)> {

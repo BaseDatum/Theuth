@@ -16,7 +16,7 @@ export function AgentTileBanner() {
   const hidden = useHiddenAgents()
   if (hidden.length === 0) return null
   return createPortal(
-    <div className="pointer-events-auto fixed top-[max(0.5rem,env(safe-area-inset-top))] left-1/2 z-[60] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col gap-1" onPointerDown={(e) => e.stopPropagation()}>
+    <div className="pointer-events-auto fixed top-[max(0.5rem,var(--safe-top,0px))] left-1/2 z-[60] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col gap-1" onPointerDown={(e) => e.stopPropagation()}>
       {hidden.map(({ id, host, stopping }) => {
         const text = `Agent is using ${host} in a hidden tile`
         return (

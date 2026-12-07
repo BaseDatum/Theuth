@@ -7,7 +7,7 @@ import type { ElkNode } from 'elkjs/lib/elk-api.js'
 import { type ReactNode, useEffect, useMemo, useRef } from 'react'
 import type { z } from 'zod'
 import { describe, svgA11y, unitLabel } from '@/lib/diagram/a11y'
-import { fnv, norm, PAD_X, textWidth } from '@/lib/diagram/elk'
+import { fitLine, fnv, norm, PAD_X, SUB_PX, textWidth, WRAP } from '@/lib/diagram/elk'
 import { orthogonalPath } from '@/lib/diagram/path'
 import type { DiagramHostProps, UnitState } from '@/lib/diagram/types'
 import { type Units, useUnits } from '@/lib/diagram/units'
@@ -49,9 +49,18 @@ export function structuralHash(p: TreeData): string {
 
 const ORG_W = 144
 
+/** An org card: the label on one line over its mono `detail`; the card widens to its text, to at most `WRAP` wide characters, past that `…`. */
+export function orgCard(item: Item): { label: string; detail: string; w: number; h: number } {
+  const cap = textWidth('0'.repeat(WRAP))
+  const label = fitLine(norm(item.label), cap, FONT_PX, false)
+  const detail = item.detail ? fitLine(norm(item.detail), cap, SUB_PX, true) : ''
+  const w = Math.max(ORG_W, Math.ceil(Math.max(textWidth(label), detail ? textWidth(detail, SUB_PX, true) : 0) + 2 * PAD_X))
+  return { label, detail, w, h: detail ? 48 : 36 }
+}
+
 function itemSize(n: TreeNode, org: boolean): { w: number; h: number } {
-  if (org) return { w: ORG_W, h: n.item.detail ? 48 : 36 }
-  return nodeSize(n.item.label, 0)
+  if (org) return orgCard(n.item)
+  return nodeSize(n.item.label)
 }
 
 /** The forest as an mrtree graph: every row a node, every parent → child link an edge. */
@@ -87,7 +96,7 @@ export function nested(nodes: readonly TreeNode[]): { boxes: NestedBox[]; width:
   const kids = (id: string | null) => nodes.filter((n) => n.parent === id)
   const measure = (n: TreeNode): NestedBox => {
     const children = kids(n.id).map(measure)
-    const textW = textWidth(n.item.label, FONT_PX) + (n.item.detail ? textWidth(n.item.detail, 11) + 12 : 0) + 2 * N_PAD
+    const textW = textWidth(n.item.label, FONT_PX) + (n.item.detail ? textWidth(n.item.detail, SUB_PX, true) + 12 : 0) + 2 * N_PAD
     if (children.length === 0) return { node: n, x: 0, y: 0, w: Math.max(80, Math.ceil(textW / 4) * 4), h: N_HEAD + 2, children }
     const inner = Math.max(textW, ...children.map((c) => c.w))
     let y = N_HEAD + N_GAP
@@ -182,11 +191,11 @@ export function TreeNodesSvg({ props: p, layout: l, tokens: t, units, root, idBa
               {org ? (
                 <>
                   <text x={c.x + PAD_X} y={c.y + (n.item.detail ? 17 : c.h / 2)} dominantBaseline="central" fontFamily={t.font} fontSize={FONT_PX} fontWeight={600} fill={t.foreground}>
-                    {n.item.label}
+                    {orgCard(n.item).label}
                   </text>
                   {n.item.detail && (
-                    <text x={c.x + PAD_X} y={c.y + 17 + LINE_PX} dominantBaseline="central" fontFamily={MONO} fontSize={11} fill={t.mutedForeground}>
-                      {n.item.detail}
+                    <text x={c.x + PAD_X} y={c.y + 17 + LINE_PX} dominantBaseline="central" fontFamily={MONO} fontSize={SUB_PX} fill={t.mutedForeground}>
+                      {orgCard(n.item).detail}
                     </text>
                   )}
                 </>

@@ -174,6 +174,9 @@ pub struct UserInput {
     /// `true`: hold until the running turn ends instead of injecting after
     /// the current tool batch (62 §0.3). Ignored when idle: a turn starts now.
     pub defer: bool,
+    /// Engine-side provenance (`SendInput::origin` / `Steer::origin` / harness injector).
+    /// `None` means unknown and falls back to the text check.
+    pub origin: Option<crate::InputOrigin>,
 }
 
 /// What one input carries into the context: text plus image files (17 §2).
@@ -214,6 +217,9 @@ pub struct Input {
     /// when a running turn ends before draining it) instead of parking in
     /// memory-only `Session.quiet`.
     pub persist_when_idle: bool,
+    /// Engine-side provenance (`User`, `Wake`, `Harness`); `None` means unknown
+    /// and falls back to the text check.
+    pub origin: Option<crate::InputOrigin>,
 }
 
 /// `tell` (137 R1-D1): the blocks the next opener of this session carries
@@ -784,6 +790,8 @@ pub struct SessionState {
     /// 220: the nudge hook B planned for the reply that just finished; the actor takes it
     /// with the state ([`TurnDone`]) and sends itself a [`PromoteFence`].
     pub nudge_plan: Option<NudgePlan>,
+    /// Model-directed `trim` / `pin` marks, applied at boundaries (or early payback).
+    pub context_marks: crate::context_marks::ContextMarks,
 }
 
 impl SessionState {
@@ -835,6 +843,7 @@ impl SessionState {
             harvest_task: None,
             budget_note: None,
             nudge_plan: None,
+            context_marks: crate::context_marks::ContextMarks::default(),
         }
     }
 
@@ -1182,6 +1191,8 @@ struct Shared {
     /// 177 R1-1: the "context window is unknown" notice of a local model was
     /// given in this session (once per session).
     window_noted: Arc<std::sync::atomic::AtomicBool>,
+    /// Per-agent limits gate shared with the supervisor (`InstallLimitGate`).
+    limit_gate: Arc<parking_lot::RwLock<Option<Arc<dyn crate::AgentLimitGate>>>>,
     /// Test hook: the view an endless turn renders instead of asking the service.
     #[cfg(test)]
     test_view: Arc<parking_lot::Mutex<Option<ViewRender>>>,
@@ -1378,6 +1389,7 @@ impl Session {
                 parent_view: false,
                 meeting_filter: Arc::default(),
                 window_noted: Arc::default(),
+                limit_gate: Arc::default(),
                 #[cfg(test)]
                 test_view: Arc::default(),
                 permits,
@@ -1429,6 +1441,15 @@ impl Session {
     /// 235: the log index this session's turns consult (the supervisor).
     pub(crate) fn with_log(mut self, log: crate::log_index::LogIndex) -> Self {
         self.shared.log = Some(log);
+        self
+    }
+
+    /// Share the supervisor's per-agent limits gate so every model call consults it.
+    pub(crate) fn with_limit_gate(
+        mut self,
+        gate: Arc<parking_lot::RwLock<Option<Arc<dyn crate::AgentLimitGate>>>>,
+    ) -> Self {
+        self.shared.limit_gate = gate;
         self
     }
 
@@ -1682,6 +1703,9 @@ impl Session {
     /// `messages` row without opening a turn or leaving a duplicate copy in
     /// `self.quiet` / `shared.steer`.
     async fn append_passive_note_idle(&mut self, text: String) {
+        if text.trim().is_empty() {
+            return;
+        }
         let id = self.shared.id;
         if let Err(e) = self.shared.store.commit_cut(id).await {
             tracing::warn!(session = %id, "passive note commit_cut: {e:#}");
@@ -1736,6 +1760,7 @@ impl Session {
             advisory: None,
             passive: true,
             persist_when_idle: true,
+            origin: Some(crate::InputOrigin::Harness),
         };
         self.shared
             .steer
@@ -2179,6 +2204,7 @@ impl Message<UserInput> for Session {
             ticket,
             scope,
             defer,
+            origin,
         }: UserInput,
         ctx: &mut Context<Self, Self::Reply>,
     ) {
@@ -2198,6 +2224,7 @@ impl Message<UserInput> for Session {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            origin,
         };
         if self.inflight.is_none() {
             let me = ctx.actor_ref().clone();
@@ -2254,6 +2281,7 @@ impl Message<QuietInput> for Session {
             advisory: None,
             passive: self.inflight.is_some(),
             persist_when_idle: false,
+            origin: Some(crate::InputOrigin::Harness),
         };
         if input.passive {
             self.shared
@@ -2407,6 +2435,7 @@ impl Message<PeerInput> for Session {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            origin: Some(crate::InputOrigin::Harness),
         };
         if self.inflight.is_none() {
             let me = ctx.actor_ref().clone();
@@ -2869,6 +2898,7 @@ impl Message<RestartTurn> for Session {
                 advisory: None,
                 passive: false,
                 persist_when_idle: false,
+                origin: Some(crate::InputOrigin::User),
             },
             None => {
                 let opener = store
@@ -2896,6 +2926,7 @@ impl Message<RestartTurn> for Session {
                     advisory: None,
                     passive: false,
                     persist_when_idle: false,
+                    origin: None,
                 }
             }
         };
@@ -3048,6 +3079,7 @@ fn advisory_input(
         advisory: Some(advisory),
         passive,
         persist_when_idle: false,
+        origin: Some(crate::InputOrigin::Harness),
     }
 }
 
@@ -3956,6 +3988,8 @@ struct Turn {
     /// 109 §4.2 row 2: the lost model call's `(request_id, attempt + 1)` the
     /// next round call re-issues under; taken by the first `call`.
     resume_call: parking_lot::Mutex<Option<(String, u32)>>,
+    /// Call id of the most recent settled `CallKind::Round` model call (for trim instrumentation).
+    last_round_call_id: parking_lot::Mutex<Option<String>>,
     /// The `turn_finished` step rode the final assistant row (109 §3.3 step
     /// 4); `drive` writes it on its own otherwise.
     finished_written: bool,
@@ -4903,6 +4937,12 @@ pub(crate) fn direct_specs(
     if listed(todo::NAME) {
         specs.push(todo::spec());
     }
+    // TODO(01a2505a-7ac1): move trim/pin into their tool profile group
+    for s in crate::context_marks::specs() {
+        if listed(&s.name) {
+            specs.push(s);
+        }
+    }
     // 212 §15: `agent.status_tool` off offers no `set_status` (nor its nudge or sentence).
     if status_tool && listed(status::NAME) {
         specs.push(status::spec());
@@ -5013,6 +5053,7 @@ impl Turn {
             refused_now: None,
             risks: HashMap::new(),
             resume_call: parking_lot::Mutex::new(None),
+            last_round_call_id: parking_lot::Mutex::new(None),
             finished_written: false,
             resume_from: None,
             resume_lost_jobs: Vec::new(),
@@ -5020,6 +5061,266 @@ impl Turn {
             consult: None,
             consults: 0,
             cells_on: false,
+        }
+    }
+
+    /// Hydrate persisted `trim`/`pin` marks and trimmed ranges once per session actor.
+    async fn ensure_context_marks_loaded(&mut self) {
+        if self.state.context_marks.loaded {
+            return;
+        }
+        match self.shared.store.load_context_marks(self.shared.id).await {
+            Ok(loaded) => {
+                self.state.context_marks = loaded;
+            }
+            Err(e) => {
+                tracing::warn!(session = %self.shared.id, "load_context_marks: {e:#}");
+                self.state.context_marks.loaded = true;
+            }
+        }
+    }
+
+    /// Execute loop-local `trim(items, why)` or `pin(items, why)`.
+    /// Validates ids against session history and persists the mark without modifying
+    /// the current frame/request (preserving the prompt cache).
+    async fn run_context_mark(&mut self, name: &str, args: &serde_json::Value) -> ToolOutput {
+        self.ensure_context_marks_loaded().await;
+        let parsed: crate::context_marks::MarkArgs = match serde_json::from_value(args.clone()) {
+            Ok(a) => a,
+            Err(e) => return ToolOutput::err(format!("{name}: bad arguments: {e}")),
+        };
+        let known_seqs = self
+            .shared
+            .store
+            .session_message_seqs(self.shared.id)
+            .await
+            .ok();
+        let targets = match crate::context_marks::parse_and_validate(
+            name,
+            &parsed,
+            &self.state.history,
+            known_seqs.as_ref(),
+        ) {
+            Ok(t) => t,
+            Err(e) => return ToolOutput::err(e),
+        };
+        let kind = if name == crate::context_marks::PIN {
+            crate::context_marks::MarkKind::Pin
+        } else {
+            crate::context_marks::MarkKind::Trim
+        };
+        match self
+            .shared
+            .store
+            .add_context_marks(self.shared.id, kind, &targets, parsed.why.trim())
+            .await
+        {
+            Ok(inserted) => {
+                let names: Vec<String> = targets.iter().map(|t| t.display()).collect();
+                self.state
+                    .context_marks
+                    .record_pending_marks(inserted, &mut self.state.history);
+                match kind {
+                    crate::context_marks::MarkKind::Trim => ToolOutput::ok(format!(
+                        "Marked {} item(s) for trim at the next compaction boundary: {} (why: {}). Prompt cache unchanged.",
+                        names.len(),
+                        names.join(", "),
+                        parsed.why.trim()
+                    )),
+                    crate::context_marks::MarkKind::Pin => ToolOutput::ok(format!(
+                        "Pinned {} item(s) to survive compaction verbatim: {} (why: {}).",
+                        names.len(),
+                        names.join(", "),
+                        parsed.why.trim()
+                    )),
+                }
+            }
+            Err(e) => ToolOutput::err(format!("{name}: store error: {e:#}")),
+        }
+    }
+
+    /// Apply all pending `Trim` marks to `self.state.history`, persisting the applied
+    /// flags and trimmed ranges without modifying raw `messages` rows.
+    /// Returns how many tokens were saved.
+    async fn apply_context_marks(&mut self, mode: crate::context_marks::TrimMode) -> u32 {
+        self.ensure_context_marks_loaded().await;
+        if !self.state.context_marks.has_pending_trims() {
+            return 0;
+        }
+        let res = crate::context_marks::apply_pending_marks(
+            &self.state.history,
+            &self.state.context_marks.marks,
+            mode,
+        );
+        if res.applied_mark_ids.is_empty() && res.trimmed_ranges.is_empty() {
+            return 0;
+        }
+        self.state.history = res.history;
+        for m in &mut self.state.context_marks.marks {
+            if res.applied_mark_ids.contains(&m.id) {
+                m.applied = true;
+            }
+        }
+        self.state
+            .context_marks
+            .trimmed_ranges
+            .extend(res.trimmed_ranges.iter().cloned());
+        self.state.context_marks.pending_trim_mode = mode;
+        self.state.context_marks.active_saved_tokens = self
+            .state
+            .context_marks
+            .active_saved_tokens
+            .saturating_add(res.saved_tokens);
+        if let Err(e) = self
+            .shared
+            .store
+            .record_applied_trims(self.shared.id, &res.applied_mark_ids, &res.trimmed_ranges)
+            .await
+        {
+            tracing::warn!(session = %self.shared.id, "record_applied_trims: {e:#}");
+        }
+        res.saved_tokens
+    }
+
+    /// Engine-driven early-trim payback check: applies pending trim marks BEFORE a
+    /// planned boundary ONLY when [`crate::context_marks::trim_pays_back`] says the
+    /// per-call cache-read savings exceed the one-time cache-write penalty.
+    async fn maybe_apply_early_trim(&mut self, current: &Current) -> bool {
+        self.ensure_context_marks_loaded().await;
+        if !self.state.context_marks.has_pending_trims() {
+            return false;
+        }
+        let Some((cache_read, cache_write, input)) = crate::context_marks::prices_from_cost(
+            current.model.model.as_ref().and_then(|m| m.cost),
+        ) else {
+            return false;
+        };
+        let impact = crate::context_marks::estimate_mark_impact(
+            &self.state.history,
+            &self.state.context_marks.marks,
+        );
+        let expected_remaining =
+            crate::context_marks::estimate_remaining_calls(self.state.context_marks.calls_so_far);
+        if !crate::context_marks::trim_pays_back(
+            impact.saved_tokens,
+            impact.reread_tokens,
+            cache_read,
+            cache_write,
+            input,
+            expected_remaining,
+        ) {
+            return false;
+        }
+        let saved = self
+            .apply_context_marks(crate::context_marks::TrimMode::EarlyPayback)
+            .await;
+        if saved > 0 {
+            self.state.used = self.calibrated(self.est_frame());
+            self.reset_this_round = true;
+            self.since = self.state.history.len();
+            tracing::info!(
+                session = %self.shared.id,
+                saved_tokens = saved,
+                reread_tokens = impact.reread_tokens,
+                expected_remaining,
+                "context_marks: early payback trim applied"
+            );
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Render the concise per-turn context meter line (size, marked share, next trim).
+    async fn context_meter_line(&mut self, window: u32) -> String {
+        let ctx_tokens = u64::from(self.state.used.max(self.est_frame()));
+        let marked_tokens = crate::context_marks::estimate_mark_impact(
+            &self.state.history,
+            &self.state.context_marks.marks,
+        )
+        .marked_tokens;
+        let next_trim = if let Some(v) = &self.view {
+            let high_tokens = match v.mode {
+                MemoryMode::Log => {
+                    let (_, high) = self.log_tail_marks(self.view_allowance()).await;
+                    Some(u64::from(high) / 4)
+                }
+                MemoryMode::Endless => self.shared.endless.as_ref().map(|e| {
+                    let (_, high) = e.tail_marks(self.shared.id, self.view_allowance() as u64);
+                    u64::from(high) / 4
+                }),
+                MemoryMode::Epochs => None,
+            };
+            crate::context_marks::NextTrimDue::NextBatch { high_tokens }
+        } else {
+            let limit = self.threshold(window).unwrap_or(window);
+            crate::context_marks::NextTrimDue::AtTokens(u64::from(limit))
+        };
+        crate::context_marks::format_meter(ctx_tokens, marked_tokens, &next_trim)
+    }
+
+    /// Persist per-call trim instrumentation beside `model_calls`.
+    async fn record_round_trim_metric(
+        &mut self,
+        current: &Current,
+        reported: Option<&genai::chat::Usage>,
+    ) {
+        self.state.context_marks.calls_so_far =
+            self.state.context_marks.calls_so_far.saturating_add(1);
+        let Some(call_id) = self.last_round_call_id.lock().take() else {
+            return;
+        };
+        let tokens_with_marks = reported
+            .and_then(|u| u.prompt_tokens)
+            .and_then(|p| u32::try_from(p).ok())
+            .unwrap_or_else(|| self.est_frame());
+        let saved = self.state.context_marks.active_saved_tokens;
+        let tokens_without_marks = tokens_with_marks.saturating_add(saved);
+        let prices = crate::context_marks::prices_from_cost(
+            current.model.model.as_ref().and_then(|m| m.cost),
+        );
+        let (cost_with_marks_nanos, cost_without_marks_nanos) = match prices {
+            Some((cache_read, _cache_write, input)) => {
+                let unit = if cache_read > 0.0 { cache_read } else { input };
+                (
+                    crate::context_marks::estimate_cost_nanos(u64::from(tokens_with_marks), unit),
+                    crate::context_marks::estimate_cost_nanos(
+                        u64::from(tokens_without_marks),
+                        unit,
+                    ),
+                )
+            }
+            None => (None, None),
+        };
+        let trim_mode = std::mem::take(&mut self.state.context_marks.pending_trim_mode);
+        let regret_reads = std::mem::take(&mut self.state.context_marks.pending_regret_reads);
+        self.state.context_marks.last_call_id = Some(call_id.clone());
+        let metric = crate::context_marks::CallTrimMetric {
+            call_id,
+            session_id: self.shared.id.to_string(),
+            tokens_with_marks,
+            tokens_without_marks,
+            cost_with_marks_nanos,
+            cost_without_marks_nanos,
+            trim_mode,
+            regret_reads,
+        };
+        if let Err(e) = self.shared.store.record_call_trim_metric(&metric).await {
+            tracing::warn!(session = %self.shared.id, "record_call_trim_metric: {e:#}");
+        }
+    }
+
+    /// Detect and record a regret `log_read` when the model reads back a previously trimmed range.
+    async fn record_log_read_regret(&mut self, args: &serde_json::Value) {
+        let Some(seq_from) = args.get("seq_from").and_then(serde_json::Value::as_i64) else {
+            return;
+        };
+        let seq_to = args.get("seq_to").and_then(serde_json::Value::as_i64);
+        if self.state.context_marks.record_log_read(seq_from, seq_to)
+            && let Some(call_id) = self.state.context_marks.last_call_id.clone()
+            && let Err(e) = self.shared.store.increment_call_trim_regret(&call_id).await
+        {
+            tracing::warn!(session = %self.shared.id, "increment_call_trim_regret: {e:#}");
         }
     }
 
@@ -6803,6 +7104,7 @@ impl Turn {
                 .endless
                 .as_ref()
                 .is_some_and(|e| e.take_trim_request(id));
+        self.ensure_context_marks_loaded().await;
         let cut = tail::trim(
             &self.state.history,
             u64::from(low),
@@ -6811,8 +7113,16 @@ impl Turn {
         );
         let mut trimmed = false;
         if cut.is_some() || forced {
+            let _ = self
+                .apply_context_marks(crate::context_marks::TrimMode::Boundary)
+                .await;
             let before = tail::bytes(&self.state.history);
-            let keep_from = cut.map_or(0, |c| c.keep_from);
+            let keep_from = cut.map_or(0, |c| c.keep_from).min(self.state.history.len());
+            let pinned_keep = crate::context_marks::pinned_survivors(
+                &self.state.history,
+                keep_from,
+                &self.state.context_marks.marks,
+            );
             let prev_to_seq = self
                 .state
                 .log_state
@@ -6895,6 +7205,11 @@ impl Turn {
             if keep_from > 0 {
                 let last_cut_seq = self.state.history[keep_from - 1].0;
                 self.state.history.drain(..keep_from);
+                if !pinned_keep.is_empty() {
+                    let tail_rest = std::mem::take(&mut self.state.history);
+                    self.state.history = pinned_keep;
+                    self.state.history.extend(tail_rest);
+                }
                 ls.first_seq = self
                     .state
                     .history
@@ -6991,6 +7306,7 @@ impl Turn {
         // 201 (P5): `endless_fold` / `/compact` asked for a trim now (or
         // while a turn ran): down to the low mark even under the high mark.
         let asked = asked || endless.take_trim_request(id);
+        self.ensure_context_marks_loaded().await;
         let cut = tail::trim(
             &self.state.history,
             u64::from(low),
@@ -7002,7 +7318,15 @@ impl Turn {
         // so the frozen view no longer shows them.
         let regen = !fresh && endless.take_regen_request(id);
         if cut.is_some() || forced || regen {
-            let keep_from = cut.map_or(0, |c| c.keep_from);
+            let _ = self
+                .apply_context_marks(crate::context_marks::TrimMode::Boundary)
+                .await;
+            let keep_from = cut.map_or(0, |c| c.keep_from).min(self.state.history.len());
+            let pinned_keep = crate::context_marks::pinned_survivors(
+                &self.state.history,
+                keep_from,
+                &self.state.context_marks.marks,
+            );
             let before = tail::bytes(&self.state.history);
             let first_seq = self.state.history.get(keep_from).map(|(s, _)| *s);
             let left_from = g.first_seq;
@@ -7013,6 +7337,11 @@ impl Turn {
             // the background; the next generation shows it.
             endless.describe_left(id, left_from, g.first_seq, self.vision_model());
             self.state.history.drain(..keep_from);
+            if !pinned_keep.is_empty() {
+                let tail_rest = std::mem::take(&mut self.state.history);
+                self.state.history = pinned_keep;
+                self.state.history.extend(tail_rest);
+            }
             self.state.head = None;
             let kept = tail::bytes(&self.state.history);
             tracing::info!(session = %id, cut_bytes = before - kept, kept_bytes = kept, generation = g.n, cold, asked, forced, low, high, view_bytes = g.render.text().len(), zooms = g.zooms, "endless: trim");
@@ -7650,6 +7979,7 @@ impl Turn {
             .ask(tools::ContactScoped(self.shared.id))
             .await
             .unwrap_or(true);
+        self.ensure_context_marks_loaded().await;
         // 183 Z3-R2: a contact session's allowlist covers the loop's own tools as well (an
         // error admits none of them).
         let locals: Vec<String> = [
@@ -7658,6 +7988,8 @@ impl Turn {
             repl::NAME,
             advisor::advise::NAME,
             advisor::consult::NAME,
+            crate::context_marks::TRIM,
+            crate::context_marks::PIN,
         ]
         .into_iter()
         .map(str::to_owned)
@@ -7771,6 +8103,23 @@ impl Turn {
                 self.runtime_names.insert(s.name.clone());
             }
         }
+        // Model-directed context trimming/pinning guidance under the context-mode section
+        // (placed before LOG_DOC/VIEW_DOC so those continue to close the system prompt).
+        if !advisor
+            && !contact
+            && toolset.as_ref().is_none_or(|t| {
+                t.tools
+                    .iter()
+                    .any(|n| n == crate::context_marks::TRIM || n == crate::context_marks::PIN)
+            })
+            && (local_ok(crate::context_marks::TRIM) || local_ok(crate::context_marks::PIN))
+        {
+            let trim_doc = prompt_state.resolve("core.context_trim", crate::context_marks::PROMPT);
+            if !trim_doc.trim().is_empty() {
+                baseline.push_str("\n\n");
+                baseline.push_str(trim_doc);
+            }
+        }
         // 137 §9 / 235 §4.3: LOG_DOC (log mode) or VIEW_DOC (endless) closes the
         // system prompt (constant bytes).
         if self.log_listed {
@@ -7810,7 +8159,7 @@ impl Turn {
         // 125 §4.1: the advisor gets `advise` and no `todo`; R1.3: an advised
         // Chat session (or a subagent under one) gets `consult`.
         if advisor {
-            specs.retain(|s| s.name != todo::NAME);
+            specs.retain(|s| s.name != todo::NAME && !crate::context_marks::is_local(&s.name));
             specs.push(advisor::advise::spec());
             specs.sort_by(|a, b| a.name.cmp(&b.name));
         } else if self.consult.is_some() {
@@ -7922,6 +8271,27 @@ impl Turn {
         let mut shrunk = false;
         let mut healed = false;
         let budget = self.shared.budget.read().clone();
+        // Per-agent limits: count and enforce max_model_calls_per_hour before opening a provider call.
+        let limit_gate = self.shared.limit_gate.read().clone();
+        if let Some(gate) = limit_gate {
+            let mut lineage = self
+                .shared
+                .store
+                .lineage(self.shared.id)
+                .await
+                .map(|l| l.chain)
+                .unwrap_or_else(|_| vec![self.shared.id]);
+            if let Some(desk) = self.shared.stream_of
+                && !lineage.contains(&desk)
+            {
+                lineage.push(desk);
+            }
+            if let crate::LimitDecision::Refuse(reason) =
+                gate.check_model_call(self.shared.id, &lineage).await
+            {
+                return Err(Abort::Model(reason));
+            }
+        }
         loop {
             let reserved = Reserved::open(
                 &self.shared.store,
@@ -7975,6 +8345,9 @@ impl Turn {
                 Err(Abort::Cancelled | Abort::Interrupted { .. }) => (CallStatus::Cancelled, None),
                 Err(_) => (CallStatus::Failed, None),
             };
+            if kind == CallKind::Round && status == CallStatus::Settled {
+                *self.last_round_call_id.lock() = reserved.id().map(str::to_owned);
+            }
             reserved.settle(status, usage, &current.model).await;
             let e = match r {
                 Ok(end) => return Ok(end),
@@ -8346,7 +8719,11 @@ impl Turn {
             && input.channel.is_none()
             && input.advisory.is_none()
             && !input.passive
-            && (!input.files.is_empty() || !is_wake_or_harness_input(&input.text));
+            && match input.origin {
+                Some(crate::InputOrigin::User) => true,
+                Some(crate::InputOrigin::Wake | crate::InputOrigin::Harness) => false,
+                None => !input.files.is_empty() || !is_wake_or_harness_input(&input.text),
+            };
         let ticket = input.ticket;
         let peer = input.peer.take();
         let replayed = input.replay.is_some();
@@ -8382,18 +8759,34 @@ impl Turn {
             None if advisory.is_some()
                 || (input.passive && (input.persist_when_idle || is_stream_note(&input.text))) =>
             {
-                ChatMessage::user(std::mem::take(&mut input.text))
+                let text = std::mem::take(&mut input.text);
+                if text.trim().is_empty() {
+                    ChatMessage::user(frame::EMPTY_PLACEHOLDER)
+                } else {
+                    ChatMessage::user(text)
+                }
             }
             None => {
                 // 137 §7.3: the date left the system prompt; the opener of an
                 // endless turn always carries the stamp (date, weekday, time).
-                if self.view.is_some() && self.first_seq.is_none() {
+                let is_turn_opener = self.first_seq.is_none();
+                if self.view.is_some() && is_turn_opener {
                     self.state.last_stamp = None;
                 }
-                clock::prepend_due(
+                let meter = if is_turn_opener && self.shared.kind.is_conversational() {
+                    let current = self.model();
+                    let window = self.window(&current.model);
+                    Some(self.context_meter_line(window).await)
+                } else {
+                    None
+                };
+                let force_ctx = self.state.context_marks.has_pending_trims();
+                clock::prepend_due_with_ctx(
                     &mut input.text,
                     chrono::Local::now(),
                     &mut self.state.last_stamp,
+                    meter.as_deref(),
+                    force_ctx,
                 );
                 Box::pin(user_message(input)).await
             }
@@ -9500,6 +9893,11 @@ impl Turn {
         if let Some(note) = self.state.budget_note.take() {
             self.persist(ChatMessage::user(note)).await;
         }
+        // Model-directed early-trim payback check: applies pending trim marks BEFORE
+        // a planned boundary ONLY when the engine payback rule proves it saves money.
+        if self.shared.kind.is_conversational() {
+            self.maybe_apply_early_trim(&current).await;
+        }
         let appended: u32 = self.state.history[self.since..]
             .iter()
             .map(|(_, m)| compact::est(m))
@@ -9801,14 +10199,11 @@ impl Turn {
         // Omitted for bare sessions with no project/envs/lens so existing prompts are unchanged.
         // Sent as an unmarked Frame trailer so Anthropic's Ephemeral cache mark stays on the
         // real conversation tail and the cached prefix advances across rounds.
-        let trailer =
-            crate::env_hooks::session_context_line(&self.shared.store, self.shared.id)
-                .await
-                .map(|ctx_line| {
-                    ChatMessage::user(format!(
-                        "<session_context>\n{ctx_line}\n</session_context>"
-                    ))
-                });
+        let trailer = crate::env_hooks::session_context_line(&self.shared.store, self.shared.id)
+            .await
+            .map(|ctx_line| {
+                ChatMessage::user(format!("<session_context>\n{ctx_line}\n</session_context>"))
+            });
         // 137 D4: the view blocks precede the turn's rows, one user message
         // each with the transport's cache marks; empty once an overflow cut
         // moved the view into the head (D11).
@@ -10010,6 +10405,7 @@ impl Turn {
         }
         self.reset_this_round = false;
         self.since = self.state.history.len();
+        self.record_round_trim_metric(&current, reported).await;
         // The gauge moves per round, on the cadence of `ModelUsageChanged`,
         // not only at `TurnFinished` (51 §6.4).
         self.publish(AgentEvent::ContextUsed {
@@ -10037,13 +10433,17 @@ impl Turn {
             // `end_turn` with no blocks) used to end the turn with nothing in the
             // transcript or the log: the user's message looked swallowed
             // (session 01a0e834, 2026-09-28: ten such turns over 1h50). Say so.
-            if end.captured_content.as_ref().is_none_or(|c| c.is_empty()) {
+            let captured = end
+                .captured_content
+                .map(frame::strip_empty_text_parts)
+                .filter(|c| !c.is_empty());
+            if captured.is_none() {
                 self.error(format!(
                     "model returned an empty reply (stop_reason={stop})"
                 ))
                 .await;
             }
-            if let Some(content) = end.captured_content.filter(|c| !c.is_empty()) {
+            if let Some(content) = captured {
                 // Design doc 30 §5 as-built: up to `correct_rounds` `<surface_error>`
                 // rounds per turn while a fence would not render, then one final
                 // move-on note; the frontends already saw the text.
@@ -10133,9 +10533,10 @@ impl Turn {
                 Round::Stop(stop)
             };
         }
-        let assistant = end
+        let mut assistant = end
             .into_assistant_message_for_tool_use()
             .unwrap_or_else(|| ChatMessage::from(calls.clone()));
+        assistant.content = frame::strip_empty_text_parts(assistant.content);
         // 109 §3.3 step 5: the `tool_use` row, `turn_steps(tool_batch)` and
         // the batch's `planned` rows in one transaction; `read_only` for the
         // loop-local tools and for a name the registry does not know (refused
@@ -10249,6 +10650,7 @@ impl Turn {
             name == todo::NAME
                 || name == status::NAME
                 || name == repl::NAME
+                || crate::context_marks::is_local(name)
                 || (advisor && name == advisor::advise::NAME)
                 || (consulting && name == advisor::consult::NAME)
                 || (endless && endless_tools::is_local(name))
@@ -10333,7 +10735,16 @@ impl Turn {
         // `python` itself; a cell's inner calls are added after it runs.
         let batch_counted = calls
             .iter()
-            .filter(|c| ![todo::NAME, status::NAME, repl::NAME].contains(&c.fn_name.as_str()))
+            .filter(|c| {
+                ![
+                    todo::NAME,
+                    status::NAME,
+                    repl::NAME,
+                    crate::context_marks::TRIM,
+                    crate::context_marks::PIN,
+                ]
+                .contains(&c.fn_name.as_str())
+            })
             .count() as u32;
         self.state.tool_calls_since_status += batch_counted;
         let touched_reminder = calls
@@ -10367,8 +10778,14 @@ impl Turn {
                     }
                     out = self.consult_advisor(&call.fn_arguments) => out,
                 }
+            } else if crate::context_marks::is_local(&call.fn_name) {
+                self.run_context_mark(&call.fn_name, &call.fn_arguments)
+                    .await
             } else if log_mode && log_tools::is_local(&call.fn_name) {
                 let t0 = Instant::now();
+                if call.fn_name == log_tools::LOG_READ {
+                    self.record_log_read_regret(&call.fn_arguments).await;
+                }
                 let out = match &self.shared.log {
                     Some(log) => {
                         let allowed = self.log_allowed().await;
@@ -11439,6 +11856,14 @@ impl Turn {
         } else {
             Vec::new()
         };
+        // Apply pending model-directed trim marks at this compaction boundary first
+        // (marked items become reversible stubs; pinned items are untouched).
+        let marks_saved = if style != CompactStyle::Clear {
+            self.apply_context_marks(crate::context_marks::TrimMode::Boundary)
+                .await
+        } else {
+            0
+        };
         let n_msgs = self.state.history.len();
         let (head, mut full) = self.projected(&images);
         full.reserve(1);
@@ -11473,6 +11898,13 @@ impl Turn {
             compact::keep_from(&full, tail_budget, max_msgs)
         };
         if keep_from == 0 {
+            if marks_saved > 0 {
+                let after = self.calibrated(self.est_frame());
+                self.state.used = after;
+                self.reset_this_round = true;
+                self.since = self.state.history.len();
+                return Ok(self.state.epoch);
+            }
             return Err(if style == CompactStyle::Clear {
                 "nothing to clear".into()
             } else {
@@ -11707,16 +12139,38 @@ impl Turn {
                 .map_err(|e| format!("store: {e:#}"))?;
             None
         };
+        // Preserve pinned items verbatim across compaction (except `/clear`).
+        let pinned_keep = if style != CompactStyle::Clear {
+            crate::context_marks::pinned_survivors(
+                &self.state.history,
+                keep_from,
+                &self.state.context_marks.marks,
+            )
+        } else {
+            Vec::new()
+        };
         // 07 §2.2.1: the one non-append mutation of history.
         self.state.history.drain(..keep_from);
+        if !pinned_keep.is_empty() {
+            let tail_rest = std::mem::take(&mut self.state.history);
+            self.state.history = pinned_keep;
+            self.state.history.extend(tail_rest);
+        }
         // 70 COMPACT-SIZE: oversize tool results in the kept tail travel folded;
         // the store row and the archive keep them whole. `Store::frame` folds the
-        // same rows on resume (`Active::effective`).
+        // same rows on resume (`Active::effective`). Pinned messages stay verbatim.
+        let marks_snapshot = &self.state.context_marks.marks;
         let folded_results: usize = self
             .state
             .history
             .iter_mut()
-            .map(|(_, m)| compact::fold_tool_results(m))
+            .map(|(seq, m)| {
+                if crate::context_marks::is_message_pinned(*seq, m, marks_snapshot) {
+                    0
+                } else {
+                    compact::fold_tool_results(m)
+                }
+            })
             .sum();
         self.state.head = Some(head);
         // D11: the view now rides in the head; the frame stops prepending it.
@@ -12634,12 +13088,24 @@ async fn user_message(
         ..
     }: Input,
 ) -> ChatMessage {
+    let context: Vec<String> = context
+        .into_iter()
+        .filter(|c| !c.trim().is_empty())
+        .collect();
     if files.is_empty() && context.is_empty() {
-        return ChatMessage::user(text);
+        return if text.trim().is_empty() {
+            ChatMessage::user(frame::EMPTY_PLACEHOLDER)
+        } else {
+            ChatMessage::user(text)
+        };
     }
     let mut parts = Vec::with_capacity(context.len() + files.len() + 1);
     // 137 R1-D1: a parent's view blocks ride as their own parts before the text.
     parts.extend(context.into_iter().map(ContentPart::Text));
+    // Keep the user-text slot even when blank so file attachments always sit at
+    // part >= 1 (`user_text_of`, `context.rs`, and `vision.rs` recognize text
+    // attachments only at `part > 0`). The wire sanitizer drops blank text
+    // parts before sending.
     parts.push(ContentPart::Text(text));
     for f in files {
         parts.push(match attachment_part(&f).await {
@@ -13516,6 +13982,10 @@ mod compact_floor_tests;
 #[cfg(test)]
 pub(crate) mod thinking_tests;
 
+/// v2.42.2 field bug: empty/whitespace text blocks must never be stored or sent to Claude adapters.
+#[cfg(test)]
+mod empty_text_tests;
+
 /// 76 §7: `CancelTurn { keep }` persists the heard prefix and stops with `interrupted`.
 #[cfg(test)]
 mod interrupt_tests;
@@ -13659,6 +14129,7 @@ mod tests {
             advisor::consult::spec(),
         ]
         .into_iter()
+        .chain(crate::context_marks::specs())
         .chain(endless_tools::specs())
         .chain(log_tools::specs())
         .map(|s| s.name)
@@ -13776,16 +14247,18 @@ mod tests {
             ))
             .is_empty()
         );
-        // `None`: the floor with the runtime on, everything plus `todo` and `set_status` without.
+        // `None`: the floor with the runtime on, everything plus `todo`, `trim`/`pin`, and `set_status` without.
         assert_eq!(
             names(direct_specs(registry(), true, true, true, None, true)),
             [
                 "ask_user",
                 "meeting_topic",
+                "pin",
                 "python",
                 "set_status",
                 "spawn_subagent",
-                "todo"
+                "todo",
+                "trim"
             ]
         );
         assert_eq!(
@@ -13794,10 +14267,12 @@ mod tests {
                 "ask_user",
                 "brief_search",
                 "meeting_topic",
+                "pin",
                 "set_status",
                 "shell",
                 "spawn_subagent",
-                "todo"
+                "todo",
+                "trim"
             ]
         );
         // 212 §15: `agent.status_tool` off — no `set_status`, listed or not.
@@ -13806,9 +14281,11 @@ mod tests {
             [
                 "ask_user",
                 "meeting_topic",
+                "pin",
                 "python",
                 "spawn_subagent",
-                "todo"
+                "todo",
+                "trim"
             ]
         );
         let with_status = Toolset {
@@ -14207,6 +14684,7 @@ mod tests {
                     ticket: None,
                     scope: None,
                     defer: false,
+                    origin: None,
                 })
                 .await
                 .unwrap();
@@ -14875,6 +15353,7 @@ mod tests {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            origin: Some(crate::InputOrigin::Harness),
         }
     }
 
@@ -14892,6 +15371,7 @@ mod tests {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            origin: None,
         }
     }
 
@@ -16903,6 +17383,112 @@ mod tests {
         assert!(note.ends_with("\n</budget>"));
     }
 
+    #[tokio::test]
+    async fn limit_gate_refuses_model_call_without_hitting_provider() {
+        struct StubGate {
+            calls: std::sync::atomic::AtomicU32,
+            limit: u32,
+        }
+        #[async_trait::async_trait]
+        impl crate::AgentLimitGate for StubGate {
+            async fn check_spawn(
+                &self,
+                _parent: SessionId,
+                _lineage: &[SessionId],
+                _live_children: &[crate::LiveChildInfo],
+            ) -> crate::LimitDecision {
+                crate::LimitDecision::Allow
+            }
+
+            async fn check_model_call(
+                &self,
+                _session: SessionId,
+                lineage: &[SessionId],
+            ) -> crate::LimitDecision {
+                assert!(!lineage.is_empty(), "lineage must include calling session");
+                let prev = self.calls.fetch_add(1, Ordering::SeqCst);
+                if prev >= self.limit {
+                    crate::LimitDecision::Refuse(
+                        "limit: max_model_calls_per_hour 1 reached for agent `ops`".into(),
+                    )
+                } else {
+                    crate::LimitDecision::Allow
+                }
+            }
+        }
+
+        let scratch = crate::test_dir("limit-gate");
+        let dir = scratch.path().to_path_buf();
+        let store = Store::open_memory().await.unwrap();
+        let id = SessionId::new();
+        store
+            .create_session(id, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        let reply =
+            || sse(r#"{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"cost":0.01}"#);
+        let (base_url, hits, _) = fake_openai(vec![reply(), reply()]).await;
+        let (turn, current, transport, _events) =
+            gateway_turn(&dir, store.clone(), id, base_url).await;
+        let gate = Arc::new(StubGate {
+            calls: std::sync::atomic::AtomicU32::new(0),
+            limit: 1,
+        });
+        *turn.shared.limit_gate.write() = Some(gate);
+
+        let history = [ChatMessage::user("hi")];
+        let frame = || Frame {
+            tools: &[],
+            system: "s",
+            head: None,
+            history: &history,
+            trailer: None,
+            vision: false,
+            strip_reasoning: false,
+            max_tokens: None,
+        };
+
+        assert!(
+            turn.call(
+                &current,
+                frame(),
+                transport,
+                turn.turn,
+                id,
+                CallKind::Round,
+                &mut None,
+            )
+            .await
+            .is_ok(),
+            "first call under limit must succeed"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        match turn
+            .call(
+                &current,
+                frame(),
+                transport,
+                turn.turn,
+                id,
+                CallKind::Round,
+                &mut None,
+            )
+            .await
+        {
+            Err(Abort::Model(msg)) => {
+                assert!(msg.contains("max_model_calls_per_hour"), "{msg}");
+            }
+            Ok(_) => panic!("second call must be refused by limit gate"),
+            Err(_) => panic!("a limit gate refusal must return Abort::Model"),
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "refused model call must not hit the provider"
+        );
+    }
+
     fn resolved(id: &str) -> Resolved {
         Resolved {
             id: id.into(),
@@ -17601,6 +18187,7 @@ mod tests {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            origin: None,
         })
         .await;
         assert_eq!(user_text_of(&msg.content), "please review");
@@ -17806,11 +18393,14 @@ mod tests {
             gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into()).await;
         // 238 fix 4: intentionally omit `.with_stream(None, Some("s0"))` to match
         // a newly created desk session whose actor spawned before `MarkDesk`.
-        s0 = s0
-            .with_kind(SessionKind::Chat)
-            .with_log(log.clone());
-        let (mut s1, _rx1) =
-            gateway_session(dir.path(), store.clone(), stream, "http://127.0.0.1:1".into()).await;
+        s0 = s0.with_kind(SessionKind::Chat).with_log(log.clone());
+        let (mut s1, _rx1) = gateway_session(
+            dir.path(),
+            store.clone(),
+            stream,
+            "http://127.0.0.1:1".into(),
+        )
+        .await;
         s1 = s1
             .with_kind(SessionKind::Stream)
             .with_stream(Some(desk), Some("s1".into()))
@@ -17903,6 +18493,7 @@ mod tests {
                     advisory: None,
                     passive: true,
                     persist_when_idle: false,
+                    origin: Some(crate::InputOrigin::Harness),
                 },
             )
         };
@@ -17919,17 +18510,15 @@ mod tests {
             .unwrap();
         assert!(!actor.ask(IsRunning).await.unwrap(), "must stay idle");
         let mut idle_notes = Vec::new();
-        while let Ok(Some(ev)) =
-            tokio::time::timeout(Duration::from_millis(80), rx.recv()).await
-        {
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(80), rx.recv()).await {
             match ev {
                 AgentEvent::StreamNote { session, text, .. } => {
                     assert_eq!(session, desk);
                     idle_notes.push(text);
                 }
-                other => panic!(
-                    "passive note on idle session must only emit StreamNote, got: {other:?}"
-                ),
+                other => {
+                    panic!("passive note on idle session must only emit StreamNote, got: {other:?}")
+                }
             }
         }
         assert_eq!(
@@ -17947,9 +18536,9 @@ mod tests {
         raw_sess
             .quiet
             .push(passive_item("<sibling s2> T-412 → review"));
-        raw_sess
-            .quiet
-            .push(passive_item("<stream s2 done> T-412 → review, 3 turns, $0.02"));
+        raw_sess.quiet.push(passive_item(
+            "<stream s2 done> T-412 → review, 3 turns, $0.02",
+        ));
 
         let mut pol = crate::communication::Policy::new(true, "test");
         let other = SessionId::new();
@@ -18048,7 +18637,10 @@ mod tests {
             "frozen view + ledger + prior tail messages must be byte-identical after passive note"
         );
         assert!(
-            after.last().unwrap().contains("<sibling s1> decision: keep TLS 1.3"),
+            after
+                .last()
+                .unwrap()
+                .contains("<sibling s1> decision: keep TLS 1.3"),
             "passive note must land at the tail"
         );
     }
@@ -18085,15 +18677,17 @@ mod tests {
         let actor = Session::spawn_with_mailbox(sess, runtime::subscriber_mailbox());
 
         let note1 = "<sibling s1> beta.txt → review".to_owned();
-        let note2 = "<stream s1 done> Write beta note → review (wrote beta.txt), 1 turns, $0.04".to_owned();
+        let note2 =
+            "<stream s1 done> Write beta note → review (wrote beta.txt), 1 turns, $0.04".to_owned();
         actor.ask(PassiveNote(note1.clone())).await.unwrap();
         actor.tell(QuietInput(note2.clone())).await.unwrap();
         // Flush mailbox via an ask so QuietInput has completed.
-        assert!(!actor.ask(IsRunning).await.unwrap(), "idle target must stay idle");
+        assert!(
+            !actor.ask(IsRunning).await.unwrap(),
+            "idle target must stay idle"
+        );
         let mut idle_notes = Vec::new();
-        while let Ok(Some(ev)) =
-            tokio::time::timeout(Duration::from_millis(80), rx.recv()).await
-        {
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(80), rx.recv()).await {
             match ev {
                 AgentEvent::StreamNote { session, text, .. } => {
                     assert_eq!(session, desk);
@@ -18107,10 +18701,7 @@ mod tests {
         assert_eq!(idle_notes, vec![note1.clone(), note2.clone()]);
 
         let msgs = store.messages(desk).await.unwrap();
-        let texts: Vec<String> = msgs
-            .iter()
-            .map(|(_, m)| text_of(&m.content))
-            .collect();
+        let texts: Vec<String> = msgs.iter().map(|(_, m)| text_of(&m.content)).collect();
         assert_eq!(
             texts.iter().filter(|t| *t == &note1).count(),
             1,
@@ -18149,7 +18740,10 @@ mod tests {
         // Turn completes without having drained the note: TurnDone must persist it immediately
         // without opening another turn.
         busy_actor.tell(TurnDone(held_state)).await.unwrap();
-        assert!(!busy_actor.ask(IsRunning).await.unwrap(), "must stay idle after TurnDone");
+        assert!(
+            !busy_actor.ask(IsRunning).await.unwrap(),
+            "must stay idle after TurnDone"
+        );
         // Drain only the normal `ContextChanged("settled")` event and verify no TurnStarted.
         while let Ok(Some(ev)) =
             tokio::time::timeout(Duration::from_millis(60), rx_busy.recv()).await
@@ -18200,9 +18794,7 @@ mod tests {
         let idle_note = "<sibling s1> T-412 → review; wrote fix.rs".to_owned();
         actor.ask(PassiveNote(idle_note.clone())).await.unwrap();
         let mut emitted = Vec::new();
-        while let Ok(Some(ev)) =
-            tokio::time::timeout(Duration::from_millis(80), rx.recv()).await
-        {
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(80), rx.recv()).await {
             if let AgentEvent::StreamNote { session, seq, text } = ev {
                 emitted.push((session, seq, text));
             }
@@ -18298,8 +18890,7 @@ mod tests {
                 .unwrap();
             let (epoch, head, history) = store.frame(desk).await.unwrap();
             let (mut sess, _rx) =
-                gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into())
-                    .await;
+                gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into()).await;
             sess.state = Some(SessionState::resume(epoch, head, history));
             let actor = Session::spawn_with_mailbox(sess, runtime::subscriber_mailbox());
             actor.ask(PassiveNote(note.clone())).await.unwrap();
@@ -18349,6 +18940,7 @@ mod tests {
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -18371,10 +18963,7 @@ mod tests {
         assert_eq!(captured.len(), 1, "expected 1 model request");
         let req: serde_json::Value = serde_json::from_str(&captured[0]).unwrap();
         let req_msgs = req["messages"].as_array().expect("messages array");
-        let req_contents: Vec<String> = req_msgs
-            .iter()
-            .map(|m| m["content"].to_string())
-            .collect();
+        let req_contents: Vec<String> = req_msgs.iter().map(|m| m["content"].to_string()).collect();
         let note_positions: Vec<usize> = req_contents
             .iter()
             .enumerate()
@@ -18456,15 +19045,18 @@ mod tests {
             let (stream, _) = store.fork_stream(desk, "s1").await.unwrap();
 
             let (mut s0, _rx0) =
-                gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into())
-                    .await;
+                gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into()).await;
             s0 = s0
                 .with_kind(SessionKind::Chat)
                 .with_stream(None, Some("s0".into()))
                 .with_log(log.clone());
-            let (mut s1, _rx1) =
-                gateway_session(dir.path(), store.clone(), stream, "http://127.0.0.1:1".into())
-                    .await;
+            let (mut s1, _rx1) = gateway_session(
+                dir.path(),
+                store.clone(),
+                stream,
+                "http://127.0.0.1:1".into(),
+            )
+            .await;
             // Real streams have parent = desk, so `store.depth(stream) == 1`.
             s1.shared.depth = 1;
             s1 = s1

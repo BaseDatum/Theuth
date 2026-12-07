@@ -9,11 +9,11 @@
  */
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { DiagramFrame } from '@/components/chat/DiagramFrame'
-import { adjacencyText, ArrowMarkers, edgeLabelAt, edgeUnit, Label, MARGIN, markerFor, MONO, paint, Shape, useGraphUnits } from '@/components/chat/surface/Graph'
+import { adjacencyText, ArrowMarkers, edgeLabelAt, edgeUnit, MARGIN, markerFor, MONO, NodeText, paint, Shape, useGraphUnits } from '@/components/chat/surface/Graph'
 import { basename } from '@/lib/codemap/labels'
 import { directionFor, edgeLabelShown, type ElementGraph, elementGraph, elementStats, evidenceCount, evidenceSummary, footnote, type Mark, THUMB_CHIP_H, THUMB_TITLE_H, thumbBox, thumbLabels, thumbTransform } from '@/lib/codemap/map'
 import { svgA11y, unitLabel } from '@/lib/diagram/a11y'
-import { fnv, type Layout, LINE_PX, textWidth, wrapLabel } from '@/lib/diagram/elk'
+import { fnv, type Layout, LINE_PX, PAD_X, textWidth, wrapLabel } from '@/lib/diagram/elk'
 import { markers, sectionsPath } from '@/lib/diagram/path'
 import type { DiagramTokens } from '@/lib/diagram-theme'
 import { FONT_PX, flattenElk, type GraphData, layout as elkLayoutOf, structuralHash, toElk, useElkLayout } from '@/lib/graph-layout'
@@ -335,9 +335,6 @@ export function MapCanvas(p: MapCanvasProps) {
                 drill(n.id, ev.currentTarget)
               } else attrs.onKeyDown(ev)
             }
-            const lines = wrapLabel(node.label).length
-            const extra = (node.sub ? 1 : 0) + (node.tag ? 1 : 0)
-            const top = n.y + n.h / 2 - ((lines + extra - 1) * LINE_PX) / 2
             const kind = node.kind ?? (c && !c.leaf ? 'rounded' : 'box')
             return (
               <g
@@ -383,19 +380,7 @@ export function MapCanvas(p: MapCanvasProps) {
                     </g>
                   </>
                 ) : (
-                  <>
-                    <Label text={node.label} cx={n.x + n.w / 2} cy={top + ((lines - 1) * LINE_PX) / 2} fill={t.foreground} t={t} weight={600} />
-                    {node.sub && (
-                      <text x={n.x + n.w / 2} y={top + lines * LINE_PX} textAnchor="middle" dominantBaseline="central" fontFamily={MONO} fontSize={11} fill={t.mutedForeground}>
-                        {node.sub}
-                      </text>
-                    )}
-                    {node.tag && (
-                      <text x={n.x + n.w / 2} y={top + (lines + (node.sub ? 1 : 0)) * LINE_PX} textAnchor="middle" dominantBaseline="central" fontFamily={MONO} fontSize={10} fill={t.mutedForeground}>
-                        {node.tag}
-                      </text>
-                    )}
-                  </>
+                  <NodeText label={node.label} sub={node.sub} tag={node.tag} cx={n.x + n.w / 2} cy={n.y + n.h / 2} innerW={n.w - 2 * PAD_X} t={t} fill={t.foreground} />
                 )}
                 {stale && (
                   <text x={n.x + n.w - 4} y={n.y - 3} textAnchor="end" fontFamily={MONO} fontSize={10} fill={t.danger} letterSpacing="0.08em" data-badge="stale">

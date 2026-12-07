@@ -661,6 +661,7 @@ impl Harness {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            origin: None,
         }
     }
 

@@ -129,6 +129,7 @@ impl Port for LivePort {
                 delivery: agent::Delivery::default(),
                 id: None,
                 channel: Some(channel),
+                origin: Some(agent::InputOrigin::User),
             }),
         )
         .await
@@ -158,6 +159,7 @@ impl Port for LivePort {
                 files,
                 delivery: agent::Delivery::default(),
                 channel: Some(channel),
+                origin: Some(agent::InputOrigin::User),
             }),
         )
         .await

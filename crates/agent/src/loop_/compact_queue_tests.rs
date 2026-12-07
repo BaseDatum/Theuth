@@ -31,6 +31,7 @@ fn user_input(id: Option<InputId>, text: &str) -> UserInput {
         ticket: None,
         scope: None,
         defer: false,
+        origin: None,
     }
 }
 
@@ -369,6 +370,7 @@ fn listed_queue_carries_attached_files() {
         advisory: None,
         passive: false,
         persist_when_idle: false,
+        origin: None,
     };
     let (a, b) = (InputId::new(), InputId::new());
     let shot = PathBuf::from("/Users/sky/Desktop/preview diff.png");

@@ -155,6 +155,29 @@ impl fmt::Display for Owner {
     }
 }
 
+impl Owner {
+    /// Parse `agent:<name>`, `user`, `system`, or a bare agent name (same lenient rules as `task_create`).
+    pub fn parse_flexible(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(format!(
+                "expected agent:<name>, user, or bare agent name, got {raw:?}"
+            ));
+        }
+        match trimmed {
+            "user" => Ok(Self::User),
+            "system" => Ok(Self::System),
+            _ => match trimmed.strip_prefix("agent:") {
+                Some(name) if !name.is_empty() => Ok(Self::Agent(name.to_owned())),
+                Some(_) => Err(format!(
+                    "expected agent:<name>, user, or bare agent name, got {raw:?}"
+                )),
+                None => Ok(Self::Agent(trimmed.to_owned())),
+            },
+        }
+    }
+}
+
 impl FromStr for Owner {
     type Err = String;
 
@@ -224,6 +247,46 @@ pub fn parse_accent(s: &str) -> Result<Option<String>, String> {
             ACCENTS.join(", ")
         )),
     }
+}
+
+/// Rolled-up model-call cost over every session attributed to a task.
+///
+/// Checkout sessions contribute only calls whose `created_at` falls inside one
+/// of the task's checkout windows; child sessions spawned in-window and their
+/// transitive descendants contribute whole-session totals. Token sums count
+/// `input_tokens + output_tokens` (excluding `cache_read_tokens` and
+/// `cache_write_tokens`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TaskCost {
+    /// Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub calls: u64,
+    /// Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub input_tokens: u64,
+    /// Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub output_tokens: u64,
+    /// Distinct child sessions attributed to the task.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub children: u64,
+    /// Distinct sessions attributed to the task in total.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub sessions: u64,
+}
+
+/// Outlier cost flag set when a task's token spend exceeds 5x the median of
+/// same-owner done peers (at least 3 done peers with non-null cost required).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TaskCostFlag {
+    /// `metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).
+    pub ratio: f64,
+    /// Median of the same metric across same-owner done peers.
+    pub median: f64,
+    /// Metric basis (`"tokens"` = `input_tokens + output_tokens`, excluding cache tokens).
+    pub basis: String,
 }
 
 /// The task record (67 §7.1).
@@ -301,6 +364,12 @@ pub struct Task {
     /// lease holder. Stamped at creation; changed only by `task_move_home`.
     #[serde(default)]
     pub home: Option<String>,
+    /// Rolled-up model-call cost over every session attributed to this task (computed on read).
+    #[serde(default)]
+    pub cost: Option<TaskCost>,
+    /// Outlier cost flag when total tokens exceed 5x the median of same-owner done peers (computed on read).
+    #[serde(default)]
+    pub cost_flag: Option<TaskCostFlag>,
     /// Accent colour, a palette name from [`ACCENTS`]; `None` = no accent. Display only
     /// (graph cards, board cards); a child without one may show its nearest ancestor's.
     #[serde(default)]
@@ -641,6 +710,9 @@ pub struct TaskCreate {
     /// Accent colour: a name from [`ACCENTS`]; `""` or `"none"` clears it.
     #[serde(default)]
     pub accent: Option<String>,
+    /// Optional short reason for setting `priority` (recorded in the task thread).
+    #[serde(default)]
+    pub why: Option<String>,
 }
 
 impl TaskCreate {
@@ -725,6 +797,8 @@ pub struct TaskPatch {
     pub parent: Option<String>,
     /// Accent colour: a name from [`ACCENTS`]; `""` or `"none"` clears it.
     pub accent: Option<String>,
+    /// Optional short reason for changing `priority` (recorded in the task thread).
+    pub why: Option<String>,
 }
 
 #[cfg(test)]
@@ -767,6 +841,7 @@ mod tests {
             priority: None,
             blockers: vec![],
             accent: None,
+            why: None,
         };
         let v = serde_json::to_value(&t).unwrap();
         assert_eq!(v["where"], "build-A");

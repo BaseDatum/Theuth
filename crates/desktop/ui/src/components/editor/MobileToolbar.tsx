@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { useKeyboardInset } from '@/lib/mobile'
 import { cn } from 'cn'
+import { safeChromeStyle } from '@/components/ui/safe-chrome'
 
 export type DocEditor = BlockNoteEditor<DocumentSchema['blockSchema'], DocumentSchema['inlineContentSchema'], DocumentSchema['styleSchema']>
 
@@ -158,7 +159,7 @@ export function MobileToolbar({ editor, readonly, onVisible }: { editor: DocEdit
       <div
         data-mobile-toolbar
         className="fixed inset-x-0 z-40 flex flex-col border-t border-border-subtle bg-background"
-        style={{ bottom: 'var(--kb-inset)', '--kb-inset': `calc(${inset}px + var(--safe-bottom))` } as CSSProperties}
+        style={safeChromeStyle(undefined, { bottom: 'var(--kb-inset)', '--kb-inset': `calc(${inset}px + var(--safe-bottom))` } as CSSProperties, ['left', 'right'])}
         onPointerDown={keepFocus}
         onMouseDown={keepFocus}
         onTouchEnd={keepFocus}

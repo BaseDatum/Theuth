@@ -38,6 +38,7 @@ import { MoveButton, TaskMenu } from './MoveHome'
 import { OwnerSelect } from './OwnerSelect'
 import { AccentField, ChildrenList, ParentBreadcrumb, ParentField } from './HierarchyFields'
 import { TaskChips } from './TaskChips'
+import { TaskCostBlock } from './TaskCost'
 import { blockersOf, dependentsOf } from './TaskModal'
 import { askSecs, engineName, homeLine } from './home'
 import { actionsFor, age, ownerLabel, ownerText, parseBlocker, parseOwner, shortId, stateChip, wakePhrase } from './helpers'
@@ -131,6 +132,7 @@ export function TaskDetail({ id }: { id: string }) {
                 )}
               </div>
             )}
+            <TaskCostBlock task={t} title="Task cost" />
             <Section title="Brief">
               <InlineEdit
                 multiline

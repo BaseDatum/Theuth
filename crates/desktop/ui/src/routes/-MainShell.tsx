@@ -29,6 +29,7 @@ import { OnboardingHost } from '@/components/onboarding/OnboardingHost'
 import { PeekHost } from '@/components/peek'
 import { NewTaskHost } from '@/components/tasks/TaskModal'
 import { useLiveTasks } from '@/components/tasks/queries'
+import { safeChromeClass } from '@/components/ui/safe-chrome'
 
 /** The shell: resizable sidebar (⇧⌘S) beside the routed column; the meeting bar closes the column while a meeting records.
  * On a desktop it collapses to the icon rail, never away; expanded or rail is kept in the `sidebar_state` cookie.
@@ -83,7 +84,7 @@ export function MainShell() {
         <UnsealHost />
         {/* 215: first-run wizard, upgrade toast and tours; the host itself stays out of pop-outs and remote engines. */}
         <OnboardingHost />
-        <SidebarInset className="min-h-0 overflow-hidden pt-[var(--safe-top)] pr-[var(--safe-right)] pl-[var(--safe-left)]">
+        <SidebarInset className={`min-h-0 overflow-hidden ${safeChromeClass(['top', 'right', 'left'])}`}>
           {/* 160 R2: the routed page and the resident costs page share one column; the costs page lies over it. */}
           <ResidentCtx value>
             <div className="relative flex min-h-0 flex-1 flex-col">
