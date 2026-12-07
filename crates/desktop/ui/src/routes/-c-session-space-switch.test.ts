@@ -9,7 +9,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { navigateToWorkspace } from '@/components/chat/Panes'
 import { openAcrossLenses, usePeek } from '@/lib/cross-space'
-import { switchSpace, switchSpaceByIndex } from '@/lib/lens'
+import { MAIN_ID, switchSpace, switchSpaceByIndex } from '@/lib/lens'
 import { usePanes } from '@/lib/panes'
 import { useNotices } from '@/store/notices'
 import { Route } from './c.$session'
@@ -113,7 +113,7 @@ describe('choosing a space while a chat route is open (a068)', () => {
     usePanes.setState({
       activeWorkspaceId: 'ws-audit',
       workspaces: [
-        { id: 'default', name: 'Main', status: 'active', layout: { ...EMPTY_LAYOUT } },
+        { id: MAIN_ID, name: 'Main', status: 'active', layout: { ...EMPTY_LAYOUT } },
         space('ws-audit', 'Audit', ['SOX']),
         space('ws-alerting', 'Alerting', []),
         space('ws-oncall', 'On-call', ['Pager']),
@@ -198,5 +198,53 @@ describe('choosing a space while a chat route is open (a068)', () => {
 
     expect(usePanes.getState().activeWorkspaceId).toBe('ws-oncall')
     expect(noticeText()).toBe('Switched to On-call · ← Back to Audit')
+  })
+
+  describe('Back after a deep-link switch (the route re-landed in the new space)', () => {
+    // Empty Alerting is active, no chat open; a deep link to On-call's chat auto-switches with the Back notice.
+    async function deepLinkFromEmptyAlerting() {
+      usePanes.setState({ activeWorkspaceId: 'ws-alerting', leaves: [], focused: null })
+      state.session = 's-pager'
+      await mount(false)
+      expect(usePanes.getState().activeWorkspaceId).toBe('ws-oncall')
+      expect(noticeText()).toBe('Switched to On-call · ← Back to Alerting')
+      const back = useNotices.getState().current!.action!
+      useNotices.getState().clear()
+      state.navigate.mockClear()
+      return back
+    }
+
+    const expectStayed = () => {
+      expect(usePanes.getState().activeWorkspaceId).toBe('ws-alerting')
+      expect(noticeText()).toBeNull()
+      expect(state.navigate).not.toHaveBeenCalledWith({ href: '/c/s-pager' })
+    }
+
+    it('popover pick of the space the link came from stays there', async () => {
+      await deepLinkFromEmptyAlerting()
+      await act(async () => {
+        switchSpace('ws-alerting')
+        navigateToWorkspace(state.navigate, record('ws-alerting'))
+      })
+      await flush()
+      expectStayed()
+    })
+
+    it('⌘N pick of the space the link came from stays there', async () => {
+      await deepLinkFromEmptyAlerting()
+      await act(async () => {
+        navigateToWorkspace(state.navigate, switchSpaceByIndex(2))
+      })
+      await flush()
+      expectStayed()
+    })
+
+    it("the notice's ← Back button stays on the space the link came from", async () => {
+      const back = await deepLinkFromEmptyAlerting()
+      expect(back.label).toBe('← Back to Alerting')
+      await act(async () => back.onClick())
+      await flush()
+      expectStayed()
+    })
   })
 })

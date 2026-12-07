@@ -114,8 +114,10 @@ function SessionRoute() {
   // a068: the Space this route landed in. A chat route is "followed into another Space" only if it lands there with
   // the wrong Space active; when the active Space changes under a route that already landed, the user picked that
   // Space (popover, ⌘N, swipe) and the route is merely stale until its caller navigates: never switch back.
+  // The landed Space is refreshed whenever the route mounts in the active Space (not only on a session change): after a
+  // deep link auto-switches here, switching back to the Space it came from is then a chosen Space, not a stale route.
   const landed = useRef({ session, lens: activeLens.id })
-  if (landed.current.session !== session) landed.current = { session, lens: activeLens.id }
+  if (landed.current.session !== session || resolution.kind === 'mount') landed.current = { session, lens: activeLens.id }
   const spaceChosen = landed.current.lens !== activeLens.id
 
   useEffect(() => {
