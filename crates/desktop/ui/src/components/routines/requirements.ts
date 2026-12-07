@@ -10,7 +10,6 @@ export const requirements = {
     "list_schedules",
     "list_sensors",
     "mesh_status",
-    "pin_schedule",
     "test_schedule"
   ],
   "topics": [
@@ -36,7 +35,6 @@ export const panelRequirements = {
     "list_sensors",
     "mesh_status",
     "new_session",
-    "pin_schedule",
     "put_schedule",
     "rename_session",
     "schedule_history",

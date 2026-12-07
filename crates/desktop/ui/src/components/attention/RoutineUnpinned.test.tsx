@@ -4,6 +4,7 @@ import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type * as Rpc from '@/lib/rpc'
+import type * as Capabilities from '@/rpc/capabilities'
 import type * as Tasks from '@/components/tasks/queries'
 import type * as Router from '@tanstack/react-router'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
@@ -11,8 +12,9 @@ import { KindActions } from './actions'
 import { itemLabel } from './labels'
 import { useItemError } from './queries'
 
-const env = vi.hoisted(() => ({ api: { pin_schedule: vi.fn(), attention_snooze_many: vi.fn() } as Record<string, ReturnType<typeof vi.fn>> }))
+const env = vi.hoisted(() => ({ unsupported: false, api: { pin_schedule: vi.fn(), attention_snooze_many: vi.fn() } as Record<string, ReturnType<typeof vi.fn>> }))
 vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), useApi: () => env.api }))
+vi.mock('@/rpc/capabilities', async (original) => ({ ...(await original<typeof Capabilities>()), useSupported: () => !env.unsupported }))
 vi.mock('@/components/tasks/queries', async (original) => ({ ...(await original<typeof Tasks>()), useMesh: () => ({ data: { self_id: 'eng-self', self_name: 'mac-1', peers: [] } }) }))
 vi.mock('@tanstack/react-router', async (original) => ({
   ...(await original<typeof Router>()),
@@ -27,6 +29,7 @@ const item = (id: string, o: Partial<AttentionItem> = {}) =>
 let host: HTMLElement
 let root: ReturnType<typeof createRoot>
 beforeEach(() => {
+  env.unsupported = false
   env.api.pin_schedule!.mockReset()
   host = document.createElement('div')
   document.body.append(host)
@@ -48,6 +51,13 @@ test('g) a routine_unpinned item: Open routine links the routine, Run on this ma
   await act(async () => button('Run on this machine')!.click())
   expect(env.api.pin_schedule).toHaveBeenCalledWith('nightly-ops', null)
   expect(itemLabel({ id: 'routine_unpinned:nightly-ops', kind: 'home' })).toBe('machine not pinned')
+})
+
+test('g) without pin_schedule the item keeps Open routine and has no pin action', async () => {
+  env.unsupported = true
+  await mount(createElement(KindActions, { item: item('routine_unpinned:nightly-ops') }))
+  expect(host.querySelector('a')?.textContent).toBe('Open routine')
+  expect(button('Run on this machine')).toBeUndefined()
 })
 
 test('g) a failed pin stays on the item as its error and the button is usable again', async () => {

@@ -170,7 +170,7 @@ export function RoutineDetail({ name, section, chat }: { name: string | null; se
           )}
           <div className="mx-auto flex w-full max-w-[720px] flex-col gap-4 p-4">
             {name === null ? (
-              <Editor initial={NEW} info={null} section="overview" isNew sensors={sensors} draft={draft} focusForm={focusForm} />
+              <Editor initial={NEW} info={null} section="overview" isNew taken={routines.data?.map((s) => s.name) ?? []} sensors={sensors} draft={draft} focusForm={focusForm} />
             ) : (
               <>
                 {info && <Facts s={info} notHub={notHub(info)} verdict={verdict} sensors={sensors} prompt={file.data?.prompt ?? null} />}
@@ -198,7 +198,7 @@ export function RoutineDetail({ name, section, chat }: { name: string | null; se
                   ) : file.isError ? (
                     <p className="text-sm text-danger">{file.error.message}</p>
                   ) : (
-                    <Editor key={name} initial={file.data} info={info} section={section} isNew={false} sensors={sensors} draft={draft} focusForm={focusForm} />
+                    <Editor key={name} initial={file.data} info={info} section={section} isNew={false} taken={[]} sensors={sensors} draft={draft} focusForm={focusForm} />
                   ))}
               </>
             )}
@@ -399,6 +399,7 @@ function Editor({
   info,
   section,
   isNew,
+  taken,
   sensors,
   draft,
   focusForm,
@@ -407,6 +408,8 @@ function Editor({
   info: ScheduleInfo | null
   section: Section
   isNew: boolean
+  /** The routine names the page already lists: a new routine may not reuse one. */
+  taken: readonly string[]
   sensors: SensorInfo[] | undefined
   draft: Draft | null
   focusForm: number
@@ -418,7 +421,8 @@ function Editor({
   const agents = useAgents().data ?? []
   const mesh = useMesh()
   const here = useHereLabel()
-  // A new routine defaults to the machine the app is connected to; an existing one keeps what its file says (none = unpinned, left empty until picked).
+  // A new routine shows the machine the app is connected to but sends no engine until one is picked (the engine stamps the serving machine, and refuses a name a peer owns);
+  // an existing one keeps what its file says (none = unpinned, left empty until picked).
   const selfId = mesh.data?.self_id ?? null
   const projects = useBoardProjects()
   const models = useModels()
@@ -461,7 +465,7 @@ function Editor({
   const [verdict, setVerdict] = useState<{ v: Verdict; when: string } | null>(null)
   const testFile = useMutation({ mutationFn: () => api.test_schedule_file(f), onSuccess: (v) => setVerdict({ v, when: f.when ?? '' }), onError: (e) => toast.error(errorText(e)) })
   const save = useMutation({
-    mutationFn: (enabled: boolean) => api.put_schedule({ ...f, engine: f.engine ?? (isNew ? selfId : null), enabled }),
+    mutationFn: (enabled: boolean) => api.put_schedule({ ...f, enabled }),
     onSuccess: (s) => {
       void qc.invalidateQueries({ queryKey: KEY })
       toast(isNew ? `Created ${s.name}` : `Saved ${s.name}`)
@@ -469,7 +473,14 @@ function Editor({
       if (isNew) void navigate({ to: '/routines/$name/$section', params: { name: s.name, section: 'overview' }, search: chat ? { chat } : {} })
     },
   })
-  const err = save.error ? plainError(errorText(save.error)) : null
+  // A new routine whose name the page already lists is refused here, before any put_schedule (the engine would overwrite a same-named file when an engine is sent).
+  const [refusedName, setRefusedName] = useState<string | null>(null)
+  const submit = (enabled: boolean) => {
+    if (isNew && taken.includes(f.name.trim())) return setRefusedName(f.name.trim())
+    setRefusedName(null)
+    save.mutate(enabled)
+  }
+  const err = save.error ? plainError(errorText(save.error)) : isNew && refusedName !== null && refusedName === f.name.trim() ? { field: 'name', text: `a routine named ${refusedName} already exists` } : null
   const errAt = (field: string) => (err?.field === field ? err.text : undefined)
   const errIn = (sec: string) => (err?.field && SECTION_OF[err.field] === sec && !FIELD_OWN[err.field] ? err.text : undefined)
   const str = (v: string) => v.trim() || null
@@ -498,7 +509,7 @@ function Editor({
       className="flex flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault()
-        save.mutate(isNew ? false : f.enabled)
+        submit(isNew ? false : f.enabled)
       }}
     >
       {(isNew || section === 'overview') && (
@@ -705,7 +716,7 @@ function Editor({
             <Field
               label="Runs on"
               id="rt-engine"
-              hint={isNew ? 'where it fires; the connected machine unless you pick another' : initial.engine == null && !f.engine ? 'no machine is pinned: it will not run until you pick one' : 'the one machine it fires on'}
+              hint={isNew ? 'where it fires; the connected machine unless you pick another' : initial.engine == null && !f.engine ? 'no machine is pinned; saving pins it to this machine unless you pick another' : 'the one machine it fires on'}
               error={errAt('engine')}
             >
               <NativeSelect
@@ -788,7 +799,7 @@ function Editor({
               size="sm"
               disabled={!ready || save.isPending || (trigger === 'when' && !tested)}
               title={trigger === 'when' && !tested ? 'test the sensor first' : undefined}
-              onClick={() => save.mutate(true)}
+              onClick={() => submit(true)}
             >
               Create and start
             </Button>

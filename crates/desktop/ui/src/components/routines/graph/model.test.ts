@@ -248,6 +248,13 @@ test('Gate machine row: unpinned says No machine pinned, a pinned engine its nam
   expect(machine({ engine: null, unpinned: false })).toMatchObject({ text: 'the hub' })
 })
 
+test('Gate machine row: in a mesh an unpinned routine still says No machine pinned, not the waiting text', () => {
+  const g = routineGraph(info({ engine: null, unpinned: true, waiting: 'waiting for studio' }), file({}), [], undefined, { now: NOW })
+  expect(node(g, 'gate').data.rows.find((r) => r.label === 'machine')).toMatchObject({ text: 'No machine pinned', tone: 'danger' })
+  const w = routineGraph(info({ engine: 'eng-b', unpinned: false, waiting: 'waiting for studio' }), file({}), [], undefined, { now: NOW })
+  expect(node(w, 'gate').data.rows.find((r) => r.label === 'machine')).toMatchObject({ text: 'waiting for studio' })
+})
+
 test('the graph window is the `/routines/$name/graph` page, one window per routine', () => {
   // `graph` is a static segment beside `$section`, never a section: the section route would redirect it to overview.
   expect(isSection('graph')).toBe(false)

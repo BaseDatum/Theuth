@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { LOCAL, useEngines } from '@/link/engines'
 import { type Container, container } from '@/lib/platform'
+import { useSupported } from '@/rpc/capabilities'
 import { KEY, useRoutinesApi } from './queries'
 
 export const UNPINNED_TITLE = 'This routine will not run until a machine is pinned'
@@ -37,9 +38,15 @@ function usePin(name: string) {
   return useAction((engine: string | null) => api.pin_schedule(name, engine), { keys: [KEY, ATTENTION_KEY] })
 }
 
+/** `pin_schedule` is feature-detected, not a route requirement: an engine without it keeps the Routines tab and only loses the pin actions. */
+export function useCanPin(): boolean {
+  return useSupported({ methods: ['pin_schedule'] })
+}
+
 /** Primary one-press fix: pins to the machine this app is connected to. */
 export function RunHereButton({ name }: { name: string }) {
   const pin = usePin(name)
+  if (!useCanPin()) return null
   return (
     <Button
       size="xs"
@@ -60,6 +67,7 @@ export function PinActions({ name }: { name: string }) {
   const pin = usePin(name)
   const mesh = useMesh().data
   const here = useHereLabel()
+  if (!useCanPin()) return null
   return (
     <span className="flex flex-wrap items-center gap-2">
       <Button size="xs" disabled={pin.isPending} onClick={() => pin.mutate(null)}>

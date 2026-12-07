@@ -18,7 +18,7 @@ import { actionCall, isGuardrailItem, isLimitItem } from '@/lib/attention-action
 import { canPopout, openPopout } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
-import { useQuerySupport } from '@/rpc/capabilities'
+import { useQuerySupport, useSupported } from '@/rpc/capabilities'
 import type { InstallCard } from '@/rpc/bindings/method.plugins.output'
 import type { AttentionItem, AttentionOutcome } from '@/rpc/bindings/method.roster.output'
 import { dismissHint, dismissLabel, doubleIds, pluginRef } from './labels'
@@ -108,11 +108,14 @@ export function UnpinnedActions({ item, size }: { item: AttentionItem; size: Siz
     onSuccess: () => void qc.invalidateQueries({ queryKey: ATTENTION_KEY }),
     onError: (e) => setItemError([item.id], errorText(e)),
   })
+  const canPin = useSupported({ methods: ['pin_schedule'] })
   return (
     <>
-      <Button size={size} disabled={pin.isPending} onClick={() => pin.mutate()}>
-        Run on this machine
-      </Button>
+      {canPin && (
+        <Button size={size} disabled={pin.isPending} onClick={() => pin.mutate()}>
+          Run on this machine
+        </Button>
+      )}
       <Button asChild size={size} variant="outline" className={paneClass(size, TONE_NEUTRAL)}>
         <Link to="/routines/$name/$section" params={{ name, section: 'overview' }} search={{}}>
           Open routine

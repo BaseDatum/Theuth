@@ -11,6 +11,7 @@ const env = vi.hoisted(() => ({
   file: undefined as Record<string, unknown> | undefined,
   entries: undefined as unknown[] | undefined,
   api: {} as Record<string, ReturnType<typeof vi.fn>>,
+  unsupported: [] as string[],
   toast: vi.fn(),
   mesh: {
     self_id: 'eng-self',
@@ -27,6 +28,7 @@ vi.mock('@tanstack/react-router', () => ({
   useSearch: () => ({}),
   getRouteApi: () => ({ useSearch: () => ({}), useNavigate: () => () => {} }),
 }))
+vi.mock('@/rpc/capabilities', () => ({ useSupported: ({ methods }: { methods: string[] }) => !methods.some((m) => env.unsupported.includes(m)) }))
 vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => false }))
 vi.mock('@/components/nav/SectionBand', () => ({ SectionBand: () => null }))
 vi.mock('./RoutineChat', () => ({ RoutineChat: () => null }))
@@ -68,6 +70,7 @@ beforeEach(() => {
   env.list = []
   env.file = undefined
   env.entries = undefined
+  env.unsupported = []
   env.toast.mockClear()
   env.api = { pin_schedule: vi.fn(async () => ({})), put_schedule: vi.fn(async (f: { name: string }) => row(f.name)) }
   host = document.createElement('div')
@@ -84,6 +87,7 @@ const button = (text: string) => [...host.querySelectorAll('button')].find((b) =
 const detail = (name: string | null, chat?: string, section: 'overview' | 'prompt' = 'overview') => mount(createElement(RoutineDetail, { name, section, chat }))
 const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))))
 const engineSelect = () => host.querySelector('#rt-engine') as HTMLSelectElement
+const runsOn = () => [...host.querySelectorAll('div')].find((d) => d.textContent === 'Runs on')?.nextElementSibling
 const shown = (s: HTMLSelectElement) => s.selectedOptions[0]?.textContent
 async function pick(select: HTMLSelectElement, value: string) {
   await act(async () => {
@@ -117,11 +121,32 @@ test('a) an unpinned routine shows the No machine pinned badge in the list row a
 
   env.file = file('lost', { engine: null })
   await detail('lost')
-  expect(host.textContent).toContain('No machine pinned')
+  expect(runsOn()?.querySelector('[title="This routine will not run until a machine is pinned"]')?.textContent).toBe('No machine pinned')
   env.list = [row('fine')]
   env.file = file('fine')
   await detail('fine')
-  expect(host.textContent).not.toContain('No machine pinned')
+  expect(runsOn()?.textContent).not.toContain('No machine pinned')
+})
+
+// pin_schedule is feature-detected: an engine without it still gets the Routines tab, only the pin actions go
+test('a) without pin_schedule the list and the detail render, the badge stays and no pin button or Pin to… is in the DOM', async () => {
+  env.unsupported = ['pin_schedule']
+  env.list = [row('lost', { unpinned: true, engine: null })]
+  await mount(createElement(RoutinesView))
+  expect(host.textContent).toContain('lost')
+  expect(host.textContent).toContain('No machine pinned')
+  expect(button('Run on this machine')).toBeUndefined()
+  env.file = file('lost', { engine: null })
+  await detail('lost')
+  expect(runsOn()?.textContent).toContain('No machine pinned')
+  expect(button('Run on this machine')).toBeUndefined()
+  expect(host.querySelector('select[aria-label="Pin to…"]')).toBeNull()
+  expect(engineSelect()).not.toBeNull()
+})
+
+test('a) a routines requirements module does not list pin_schedule', async () => {
+  const { requirements, panelRequirements } = await import('./requirements')
+  expect([...requirements.methods, ...panelRequirements.methods]).not.toContain('pin_schedule')
 })
 
 test('a) Run on this machine (list row and detail) calls pin_schedule(name, null)', async () => {
@@ -160,7 +185,7 @@ test('b) Pin to… pins to the picked machine id; an RPC error shows its text', 
 })
 
 // c) new routine defaults
-test('c) a new routine shows Runs on with this machine selected before any save, and saves its id', async () => {
+test('c) a new routine shows Runs on with this machine selected before any save, and sends no engine (the engine stamps itself)', async () => {
   await detail(null)
   expect(host.querySelector('label[for="rt-engine"]')?.textContent).toContain('Runs on')
   expect(shown(engineSelect())).toBe('mac-1 (this machine, default)')
@@ -168,7 +193,27 @@ test('c) a new routine shows Runs on with this machine selected before any save,
   expect([...engineSelect().options].some((o) => o.value === '')).toBe(false)
   await fillNew()
   await act(async () => button('Create and start')!.click())
+  expect(env.api.put_schedule).toHaveBeenCalledTimes(1)
+  expect(putArg().engine ?? null).toBeNull()
+  expect(shown(engineSelect())).toBe('mac-1 (this machine, default)')
+})
+
+test('c) picking this machine explicitly sends its id', async () => {
+  await detail(null)
+  await pick(engineSelect(), 'eng-peer')
+  await pick(engineSelect(), 'eng-self')
+  await fillNew()
+  await act(async () => button('Create and start')!.click())
   expect(putArg().engine).toBe('eng-self')
+})
+
+test('c) a new routine whose name is already in the list is refused on the Name field and sends nothing', async () => {
+  env.list = [row('daily', { engine: 'eng-peer' })]
+  await detail(null)
+  await fillNew('daily')
+  await act(async () => button('Create and start')!.click())
+  expect(env.api.put_schedule).not.toHaveBeenCalled()
+  expect(host.querySelector('label[for="rt-name"]')?.parentElement?.textContent).toContain('already exists')
 })
 
 // d) pick another
@@ -222,6 +267,19 @@ test('f) a routine draft carries its engine into the picker; no engine means thi
   expect(engineSelect().value).toBe('eng-self')
   expect(draftToFile({ name: 'x', sentence: '', prompt: 'p', engine: 'eng-peer' }).engine).toBe('eng-peer')
   expect(draftToFile({ name: 'x', sentence: '', prompt: 'p' }).engine).toBeNull()
+})
+
+test('f) a draft with an engine sends it in put_schedule; a draft without one sends none', async () => {
+  env.entries = draftEntries({ engine: 'eng-peer' })
+  await detail(null, 's1')
+  await act(async () => button('Create and start')!.click())
+  expect(putArg().engine).toBe('eng-peer')
+  env.api.put_schedule!.mockClear()
+  env.entries = draftEntries({ name: 'other' })
+  await mount(createElement('div'))
+  await detail(null, 's1')
+  await act(async () => button('Create and start')!.click())
+  expect(putArg().engine ?? null).toBeNull()
 })
 
 test('c) this machine reads (this Mac) only for the local engine on macOS, (this machine) otherwise', () => {
