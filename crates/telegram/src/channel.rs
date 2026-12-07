@@ -4391,7 +4391,7 @@ pub(crate) mod tests {
             "meshes": meshes,
         }))
         .unwrap();
-        while body.len() % 4 != 0 {
+        while !body.len().is_multiple_of(4) {
             body.push(b' ');
         }
         let total = (12 + 8 + body.len()) as u32;
