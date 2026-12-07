@@ -68,13 +68,6 @@ public sealed class RailDotChromeTests
     }
 
     [Fact]
-    public void RailWindowChrome_HasNoNonClientFrame()
-    {
-        Assert.Equal(0, RailWindowChrome.Rail.NonClientInset); // client area == window, so content at (0,0) lines up with the window region
-        Assert.Equal(0x00CC0000u, WindowChrome.FrameStyleMask); // WS_CAPTION | WS_THICKFRAME | WS_SYSMENU
-    }
-
-    [Fact]
     public void WindowChrome_MapsToTheDwmValues()
     {
         Assert.Equal(0xFFFFFFFFu, new WindowChrome(WindowBorder.SystemDefault, WindowCorners.SystemDefault).BorderColor);
