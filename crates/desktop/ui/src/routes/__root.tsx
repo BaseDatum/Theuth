@@ -6,7 +6,7 @@ import { PopoutErrorBoundary, PopoutLoadingPhase } from '@/components/launch/Pop
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { ResidentCtx } from '@/components/costs/Resident'
 import { pageTitle } from '@/lib/nav'
-import { POPOUT, isPopout } from '@/lib/popout'
+import { POPOUT, closePopoutOnMenuCloseTile, isPopout } from '@/lib/popout'
 import { isIsland, isOverlay } from '@/lib/tauri'
 import { remeasureViewport } from '@/lib/viewport'
 import { useInsideTile } from '@/components/tiles/tile-context'
@@ -94,6 +94,7 @@ function DeferredNewTaskHost() {
  * reopen: no page shows a "Show sidebar" toggle or clears traffic lights (a popped window has its own OS title bar). */
 function Popped({ pathname }: { pathname: string }) {
   const isPage = POPOUT?.kind === 'page'
+  useEffect(closePopoutOnMenuCloseTile, [])
   useEffect(() => {
     const title = isPage ? pageTitle(pathname) : undefined
     if (title !== undefined) document.title = title
