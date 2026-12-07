@@ -3517,8 +3517,10 @@ impl Agents {
         if parent_answered {
             // The parent already holds this result as the reply to its own
             // request (50 §7): the durable record exists, consumed without a
-            // second turn.
-            self.settle_final_waits(parent, child, receipt.id, text);
+            // second turn. Pass `take_ownership = false` so a concurrent
+            // `wait_peer` that gets cancelled never flips this exchange back
+            // to `accepted`.
+            self.settle_final_waits(parent, child, receipt.id, text, false);
             let revision = generation.revision() as i64;
             if let Ok(Some(r)) = self
                 .store
@@ -3534,7 +3536,16 @@ impl Agents {
         // turn-final result directly, matching `send_message{await_reply}`:
         // mark the exchange `consumed` and skip `enqueue_peer` so no duplicate
         // `<message>` wakes the parent a second time.
-        if self.settle_final_waits(parent, child, receipt.id, text) {
+        //
+        // Crash window (after `consume_exchange_direct`, before `call_finished`):
+        // the `tool_calls` row stays `started`; because `WaitPeerTool::RISK` is
+        // `Risk::ReadOnly`, `Turn::resume_started` replans and replays `wait_peer`
+        // at boot, where Step 2 (`latest_child_result(..., false)`) returns the
+        // `consumed` final once the child is idle. If the parent turn is instead
+        // superseded or the child starts a new turn first, `deliver_spared_results`
+        // does not sweep `consumed` rows; the final stays readable via
+        // `peer_message` or a later idle `wait_peer`.
+        if self.settle_final_waits(parent, child, receipt.id, text, true) {
             let revision = generation.revision() as i64;
             if let Ok(Some(r)) = self
                 .store
@@ -8804,7 +8815,10 @@ impl Agents {
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "unknown message".to_string())?;
             if self.settle_wait(&original) {
-                self.settle_reply_waits(to, m.from, request, receipt.id, &body);
+                // `send_message{await_reply}` already consumed this reply; pass
+                // `take_ownership = false` so a cancelled `wait_peer` cannot
+                // flip it back to `accepted`.
+                self.settle_reply_waits(to, m.from, request, receipt.id, &body, false);
                 let settled = self
                     .store
                     .consume_exchange_direct(receipt.id, to, generation.revision() as i64)
@@ -8828,8 +8842,14 @@ impl Agents {
         // takes the matching reply directly, matching `send_message{await_reply}`:
         // mark the reply exchange `consumed` and skip `enqueue_peer` so no
         // duplicate `<message>` wakes the caller a second time.
+        //
+        // Crash window (after `consume_exchange_direct`, before `call_finished`):
+        // `Turn::resume_started` replays the `Risk::ReadOnly` `wait_peer` call
+        // at boot, where Step 1 (`latest_reply_from`, `state IN ('accepted', 'consumed')`)
+        // returns this reply immediately; if the turn is superseded instead, the
+        // row remains readable via `peer_message` or a later `wait_peer`.
         if let Some(request) = m.reply_to
-            && self.settle_reply_waits(to, m.from, request, receipt.id, &body)
+            && self.settle_reply_waits(to, m.from, request, receipt.id, &body, true)
         {
             if let Some(t) = self.ledger.turn_of(m.from)
                 && self.bound.get(&(m.from, t)) == Some(&request)
@@ -10118,7 +10138,14 @@ impl Message<AnswerPeerRequest> for Agents {
             if let Some(target) = PeerAddress::local(&request.receipt.to)
                 && let Some(reply_text) = original.reply.as_deref()
             {
-                self.settle_reply_waits(m.session, target, m.reply_to, original.id, reply_text);
+                self.settle_reply_waits(
+                    m.session,
+                    target,
+                    m.reply_to,
+                    original.id,
+                    reply_text,
+                    false,
+                );
             }
             self.peer_changed(&original).await;
             return Ok(original);
@@ -10185,9 +10212,17 @@ impl Message<AnswerPeerRequest> for Agents {
                 contact: false,
             })
             .await;
-        let mut taken = self.settle_wait(&original);
+        let wait_settled = self.settle_wait(&original);
+        let mut taken = wait_settled;
         if let Some(reply_text) = original.reply.as_deref() {
-            taken |= self.settle_reply_waits(sender, m.session, m.reply_to, reply.id, reply_text);
+            taken |= self.settle_reply_waits(
+                sender,
+                m.session,
+                m.reply_to,
+                reply.id,
+                reply_text,
+                !wait_settled,
+            );
         }
         if taken {
             let settled = self

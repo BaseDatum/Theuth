@@ -220,6 +220,11 @@ impl Agents {
         // was called. For `accepted` exchanges, claim them directly via
         // `consume_exchange_direct` so any queued PeerInput in the parent's
         // steer queue drops them as `already settled` (no double delivery).
+        // Only set `consumed_by_this_call = true` when THIS call actually
+        // transitioned the row `accepted -> consumed`; re-reads of rows that
+        // were already `consumed` keep `consumed_by_this_call = false` so a
+        // later cancel cannot flip another consumer's exchange back to
+        // `accepted`.
         let store = self.store_for(m.session);
         for &cond in &m.conditions {
             match cond {
@@ -227,12 +232,14 @@ impl Agents {
                     if let Ok(Some((rec, row_gen))) =
                         store.latest_reply_from(target, m.session, req_id).await
                     {
+                        let mut consumed_by_this_call = false;
                         if rec.receipt.state == PeerMessageState::Accepted {
                             if let Ok(Some(r)) = store
                                 .consume_exchange_direct(rec.receipt.id, m.session, row_gen)
                                 .await
                             {
                                 self.peer_changed(&r).await;
+                                consumed_by_this_call = true;
                             }
                             self.enqueued.remove(&rec.receipt.id);
                         }
@@ -244,6 +251,7 @@ impl Agents {
                                 reply_to: req_id,
                                 text: rec.text,
                                 already_arrived: true,
+                                consumed_by_this_call,
                                 timeout_secs: 0,
                                 clamped: false,
                             },
@@ -263,6 +271,7 @@ impl Agents {
                                 reply_to: req_id,
                                 text: reply_text,
                                 already_arrived: true,
+                                consumed_by_this_call: false,
                                 timeout_secs: 0,
                                 clamped: false,
                             },
@@ -273,12 +282,15 @@ impl Agents {
                     if let Ok(Some((rec, row_gen))) =
                         store.latest_child_result(target, m.session, true).await
                     {
-                        if let Ok(Some(r)) = store
+                        let consumed_by_this_call = if let Ok(Some(r)) = store
                             .consume_exchange_direct(rec.receipt.id, m.session, row_gen)
                             .await
                         {
                             self.peer_changed(&r).await;
-                        }
+                            true
+                        } else {
+                            false
+                        };
                         self.enqueued.remove(&rec.receipt.id);
                         return Ok(PeerMessageWaitOutcome::Ready(
                             PeerMessageWaitResult::Final {
@@ -287,6 +299,7 @@ impl Agents {
                                 id: rec.receipt.id,
                                 text: rec.text,
                                 already_arrived: true,
+                                consumed_by_this_call,
                                 timeout_secs: 0,
                                 clamped: false,
                             },
@@ -313,6 +326,7 @@ impl Agents {
                         id: rec.receipt.id,
                         text: rec.text,
                         already_arrived: true,
+                        consumed_by_this_call: false,
                         timeout_secs: 0,
                         clamped: false,
                     },
@@ -441,13 +455,17 @@ impl Agents {
     /// Settle every live blocking `wait_peer(..., until=["final"])` for
     /// `(parent, child)`. Returns `true` when at least one live waiter took
     /// the message (so the caller should mark it `consumed` directly and skip
-    /// `enqueue_peer` to avoid double delivery).
+    /// `enqueue_peer` to avoid double delivery). When `take_ownership` is
+    /// `true`, the first live waiter whose channel accepts the result receives
+    /// `consumed_by_this_call = true`; when `false` (e.g. `parent_answered`),
+    /// no waiter may later release the exchange on cancel/drop.
     pub(crate) fn settle_final_waits(
         &mut self,
         parent: SessionId,
         child: SessionId,
         id: Uuid,
         text: &str,
+        take_ownership: bool,
     ) -> bool {
         let ids: Vec<Uuid> = self
             .activity
@@ -469,6 +487,7 @@ impl Agents {
                     id,
                     text: text.to_owned(),
                     already_arrived: false,
+                    consumed_by_this_call: take_ownership && !taken,
                     timeout_secs: 0,
                     clamped: false,
                 };
@@ -483,7 +502,11 @@ impl Agents {
     /// Settle every live blocking `wait_peer(..., until=["replied:<reply_to>"])`
     /// for `(caller, from)`. Returns `true` when at least one live waiter took
     /// the reply (so the caller should mark it `consumed` directly and skip
-    /// `enqueue_peer` to avoid double delivery).
+    /// `enqueue_peer` to avoid double delivery). When `take_ownership` is
+    /// `true`, the first live waiter whose channel accepts the result receives
+    /// `consumed_by_this_call = true`; when `false` (e.g. `await_reply` or
+    /// `owner_answer` already settled another waiter), no waiter may later
+    /// release the exchange on cancel/drop.
     pub(crate) fn settle_reply_waits(
         &mut self,
         caller: SessionId,
@@ -491,6 +514,7 @@ impl Agents {
         reply_to: Uuid,
         id: Uuid,
         text: &str,
+        take_ownership: bool,
     ) -> bool {
         let cond = PeerMessageCondition::Replied(reply_to);
         let ids: Vec<Uuid> = self
@@ -510,6 +534,7 @@ impl Agents {
                     reply_to,
                     text: text.to_owned(),
                     already_arrived: false,
+                    consumed_by_this_call: take_ownership && !taken,
                     timeout_secs: 0,
                     clamped: false,
                 };
@@ -608,6 +633,22 @@ impl Agents {
         let Ok(generation) = routed else {
             return;
         };
+        // Policy revision changed between admission (`row_gen`) and release
+        // (e.g. `/communication` toggled or `/peers` scope changed, bumping
+        // `Policy::revision`): leave the row `accepted` without enqueuing so we
+        // respect the 50 §2.2/§8 revocation barrier (`consume_exchange` would
+        // also reject `row.generation != generation` with `CommError::Revoked`).
+        // Where this `accepted` row is picked up later:
+        // - on a subsequent `Agents::revoke`, `suppress_exchanges` marks it
+        //   `suppressed`;
+        // - if the caller re-issues `wait_peer`, Step 1 (`latest_child_result`
+        //   / `latest_reply_from`) consumes it directly using its stored
+        //   `row_gen`;
+        // - for a paused desk tree, `pause::unpause` calls `readmit_exchange`
+        //   under the current generation and drains `pending_exchanges`;
+        // - on engine restart, `fail_interrupted_except` spares `result:` child
+        //   finals for `deliver_spared_results` (while non-`result:` replies
+        //   not in a paused tree fail with `interrupted_by_restart`).
         if generation.revision() as i64 != row_gen {
             return;
         }
@@ -3034,14 +3075,12 @@ mod tests {
         .expect("blocking_wait_peer_settles_on_owner_answer timed out");
     }
 
-    /// Residual cancel window in `Turn::finish_batch`: when `wait_peer` in a
-    /// parallel tool batch has ALREADY completed and directly consumed the
-    /// child's final while a sibling tool in the same batch is still running,
-    /// cancelling the parent's turn must release that consumed exchange back to
-    /// `accepted` and enqueue normal `<message>` intake so the parent still
-    /// receives it.
+    /// A cancelled parallel tool batch whose `wait_peer` already finished and
+    /// journaled a terminal `tool_calls` row keeps that real output (final text
+    /// included) in the saved batch message, so `Turn::finish_batch` must leave
+    /// the exchange `consumed` and NOT also release a duplicate `<message>`.
     #[test]
-    fn blocking_wait_peer_cancelled_batch_releases_consumed_exchange() {
+    fn blocking_wait_peer_cancelled_batch_does_not_duplicate_terminal_final() {
         crate::with_test_registry(async {
             tokio::time::timeout(Duration::from_secs(20), async {
             use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3084,8 +3123,9 @@ mod tests {
             struct BatchCancelProvider {
                 parent_key: String,
                 calls: Arc<AtomicUsize>,
-                saw_released_message: Arc<tokio::sync::Notify>,
+                saw_followup: Arc<tokio::sync::Notify>,
                 released_hit: Arc<std::sync::atomic::AtomicBool>,
+                tool_seen: Arc<std::sync::atomic::AtomicBool>,
             }
 
             impl Respond for BatchCancelProvider {
@@ -3150,11 +3190,19 @@ mod tests {
                             })
                         }) {
                             self.released_hit.store(true, Ordering::SeqCst);
-                            self.saw_released_message.notify_one();
                         }
+                        if body["messages"].as_array().is_some_and(|msgs| {
+                            msgs.iter().any(|m| {
+                                m["role"] == "tool"
+                                    && m.to_string().contains("batch-cancel final 77")
+                            })
+                        }) {
+                            self.tool_seen.store(true, Ordering::SeqCst);
+                        }
+                        self.saw_followup.notify_one();
                         let sse = format!(
                             "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
-                            chunk(json!([{"index": 0, "delta": {"role": "assistant", "content": "Got released final."}, "finish_reason": null}])),
+                            chunk(json!([{"index": 0, "delta": {"role": "assistant", "content": "Got follow-up."}, "finish_reason": null}])),
                             chunk(json!([{"index": 0, "delta": {}, "finish_reason": "stop"}])),
                             json!({"id": "c", "object": "chat.completion.chunk", "model": "m", "choices": [],
                             "usage": {"prompt_tokens": 20, "completion_tokens": 3, "total_tokens": 23}}),
@@ -3184,16 +3232,18 @@ mod tests {
 
             let parent = SessionId::new();
             let calls = Arc::new(AtomicUsize::new(0));
-            let saw_released_message = Arc::new(tokio::sync::Notify::new());
+            let saw_followup = Arc::new(tokio::sync::Notify::new());
             let released_hit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let tool_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let server = MockServer::start().await;
             Mock::given(method("POST"))
                 .and(path("/v1/chat/completions"))
                 .respond_with(BatchCancelProvider {
                     parent_key: parent.to_string(),
                     calls: calls.clone(),
-                    saw_released_message: saw_released_message.clone(),
+                    saw_followup: saw_followup.clone(),
                     released_hit: released_hit.clone(),
+                    tool_seen: tool_seen.clone(),
                 })
                 .mount(&server)
                 .await;
@@ -3341,20 +3391,77 @@ mod tests {
                 .await
                 .unwrap();
 
-            // `finish_batch` must release `msg_id` so the parent wakes with `<message>`.
-            assert_exchange_released(&store, parent, msg_id, "batch-cancel final 77").await;
-            if !released_hit.load(Ordering::SeqCst) {
-                tokio::time::timeout(Duration::from_secs(5), saw_released_message.notified())
-                    .await
-                    .expect("parent should receive a follow-up turn with the released <message>");
+            // `finish_batch` saved the real `wait_peer` output from its
+            // terminal `tool_calls` row into the batch message; it must leave
+            // `msg_id` consumed rather than releasing a duplicate `<message>`.
+            let batch_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let msgs = store.messages(parent).await.unwrap();
+                let has_batch = msgs.iter().any(|(_, m)| {
+                    let s = format!("{m:?}");
+                    s.contains("batch-cancel final 77") && s.contains("cancelled by user")
+                });
+                if has_batch {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < batch_deadline,
+                    "cancelled batch message with terminal wait_peer output was not persisted"
+                );
+                tokio::time::sleep(Duration::from_millis(15)).await;
             }
-            assert!(released_hit.load(Ordering::SeqCst));
+            // Allow any unintended `ReleaseWaitedMessage` wake to hit the
+            // provider; if none arrives (expected), trigger a normal follow-up
+            // turn so the provider inspects the next prompt's full history.
+            let _ = tokio::time::timeout(Duration::from_millis(250), saw_followup.notified()).await;
+            if calls.load(Ordering::SeqCst) < 2 {
+                agents
+                    .ask(crate::SendInput {
+                        session: Some(parent),
+                        text: "continue".into(),
+                        files: Vec::new(),
+                        delivery: crate::Delivery::default(),
+                        id: None,
+                        channel: None,
+                    })
+                    .await
+                    .unwrap();
+                let followup_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while calls.load(Ordering::SeqCst) < 2 {
+                    assert!(
+                        tokio::time::Instant::now() < followup_deadline,
+                        "follow-up turn did not reach provider"
+                    );
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                }
+            }
+            assert!(
+                tool_seen.load(Ordering::SeqCst),
+                "follow-up turn must carry the saved wait_peer tool result with the final text"
+            );
+            assert!(
+                !released_hit.load(Ordering::SeqCst),
+                "cancelled batch already persisted the wait_peer tool result and must not also deliver a duplicate <message>"
+            );
+            assert_eq!(
+                store.exchange_receipt(msg_id).await.unwrap().unwrap().state,
+                PeerMessageState::Consumed,
+                "exchange must stay consumed when its terminal wait_peer output was kept in the batch"
+            );
+            assert!(
+                store.pending_exchanges(parent, 10).await.unwrap().is_empty(),
+                "exchange must not be re-queued as pending"
+            );
+            assert!(
+                store.consumed_exchanges(parent).await.unwrap().is_empty(),
+                "exchange must not be linked into history as a second <message> row"
+            );
 
             agents.kill();
             agents.wait_for_shutdown().await;
             })
             .await
-            .expect("blocking_wait_peer_cancelled_batch_releases_consumed_exchange timed out");
+            .expect("blocking_wait_peer_cancelled_batch_does_not_duplicate_terminal_final timed out");
         });
     }
 
@@ -3539,5 +3646,238 @@ mod tests {
         })
         .await
         .expect("blocking_wait_peer_state_watch_clamp_and_comm_off_refusal timed out");
+    }
+
+    /// A cancelled re-read of an already-consumed final (idle child) must not
+    /// flip the exchange back to `accepted` or re-queue it as a new `<message>`.
+    #[tokio::test]
+    async fn blocking_wait_peer_reread_cancel_does_not_redeliver_seen_final() {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let (scratch, agents, store, _rt, parent, child, _actor) = blocking_rig(true).await;
+            let agents_wait = agents.clone();
+            let dir = scratch.path().to_path_buf();
+            let handle = tokio::spawn(async move {
+                crate::peers::call_wait_peer(
+                    &agents_wait,
+                    crate::peers::WaitPeerArgs {
+                        to: "w1".into(),
+                        until: vec!["final".into()],
+                        timeout_secs: Some(5),
+                    },
+                    blocking_cx(&dir, parent, "c-first"),
+                )
+                .await
+                .unwrap()
+            });
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while agents.ask(BlockingWaitCount).await.unwrap() < 1 {
+                assert!(tokio::time::Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let turn = TurnId::new();
+            agents
+                .ask(crate::communication::PeerTurnFinished {
+                    session: child,
+                    turn,
+                    scope: None,
+                    text: "seen final 5".into(),
+                    stop_reason: "end_turn".into(),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(AgentEvent::TurnFinished {
+                    session: child,
+                    turn,
+                    stop_reason: "end_turn".into(),
+                    usage: crate::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            let out = tokio::time::timeout(Duration::from_secs(2), handle)
+                .await
+                .unwrap()
+                .unwrap();
+            let s = out.structured.expect("structured");
+            assert_eq!(s["state"], "final");
+            let msg_id: Uuid = s["id"].as_str().unwrap().parse().unwrap();
+            assert_eq!(
+                store.exchange_receipt(msg_id).await.unwrap().unwrap().state,
+                PeerMessageState::Consumed
+            );
+            // The model has now seen "seen final 5". A second wait on the idle child, cancelled:
+            let cx = blocking_cx(scratch.path(), parent, "c-second");
+            cx.cancel.cancel();
+            let out2 = crate::peers::call_wait_peer(
+                &agents,
+                crate::peers::WaitPeerArgs {
+                    to: "w1".into(),
+                    until: vec!["final".into()],
+                    timeout_secs: Some(5),
+                },
+                cx,
+            )
+            .await
+            .unwrap();
+            assert!(!out2.is_error, "{}", out2.content);
+            let _ = agents.ask(BlockingWaitCount).await.unwrap();
+            let st = store.exchange_receipt(msg_id).await.unwrap().unwrap().state;
+            let pending = store.pending_exchanges(parent, 10).await.unwrap().len();
+            let linked = store.consumed_exchanges(parent).await.unwrap().len();
+            assert_eq!(
+                (st, pending, linked),
+                (PeerMessageState::Consumed, 0, 0),
+                "an already-seen final was flipped back to accepted / re-delivered as <message>"
+            );
+        })
+        .await
+        .expect("blocking_wait_peer_reread_cancel_does_not_redeliver_seen_final timed out");
+    }
+
+    /// Cancelling a `wait_peer` that re-read or co-observed an exchange consumed
+    /// by another caller (`await_reply`, `parent_answered`, an earlier reply
+    /// read, or a spared direct-consumed child result) must never flip that
+    /// exchange back to `accepted` or enqueue it.
+    #[tokio::test]
+    async fn blocking_wait_peer_cancel_does_not_flip_foreign_consumed_exchanges() {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let (scratch, agents, store, _rt, parent, child, _actor) = blocking_rig(true).await;
+            let parent_key = format!("session:{parent}");
+            let child_key = format!("session:{child}");
+
+            // 1. Reply already consumed directly (e.g. by `await_reply`):
+            //    cancelled `wait_peer(replied:<req>)` re-reads it via Step 1
+            //    `latest_reply_from` and must NOT flip it back to `accepted`.
+            let orig = store
+                .accept_exchange(&crate::store::communication::AcceptExchange {
+                    sender: &parent_key,
+                    recipient: &child_key,
+                    sender_session: Some(parent),
+                    recipient_session: Some(child),
+                    request_id: None,
+                    reply_to: None,
+                    request_scope: None,
+                    generation: 0,
+                    body: "ask question",
+                })
+                .await
+                .unwrap();
+            let reply = store
+                .accept_exchange(&crate::store::communication::AcceptExchange {
+                    sender: &child_key,
+                    recipient: &parent_key,
+                    sender_session: Some(child),
+                    recipient_session: Some(parent),
+                    request_id: None,
+                    reply_to: Some(orig.id),
+                    request_scope: None,
+                    generation: 0,
+                    body: "direct reply",
+                })
+                .await
+                .unwrap();
+            store
+                .consume_exchange_direct(reply.id, parent, 0)
+                .await
+                .unwrap()
+                .expect("reply direct-consumed");
+            let cx_reply = blocking_cx(scratch.path(), parent, "c-foreign-reply");
+            cx_reply.cancel.cancel();
+            let _ = crate::peers::call_wait_peer(
+                &agents,
+                crate::peers::WaitPeerArgs {
+                    to: "w1".into(),
+                    until: vec![format!("replied:{}", orig.id)],
+                    timeout_secs: Some(5),
+                },
+                cx_reply,
+            )
+            .await
+            .unwrap();
+            let _ = agents.ask(BlockingWaitCount).await.unwrap();
+            assert_eq!(
+                store.exchange_receipt(reply.id).await.unwrap().unwrap().state,
+                PeerMessageState::Consumed,
+                "cancelled re-read of a direct-consumed reply must not flip it back to accepted"
+            );
+            assert!(
+                store.pending_exchanges(parent, 10).await.unwrap().is_empty(),
+                "no pending exchange should be queued after cancelled foreign reply re-read"
+            );
+            assert!(
+                store.consumed_exchanges(parent).await.unwrap().is_empty(),
+                "no history_seq <message> should be linked after cancelled foreign reply re-read"
+            );
+
+            // 2. Live `wait_peer(final)` co-observing a `parent_answered`
+            //    direct-consumed child final (simulated via `settle_final_waits`
+            //    with `take_ownership = false`): cancelling before poll must
+            //    NOT flip the exchange back to `accepted`.
+            let child_turn = TurnId::new();
+            let final_ex = store
+                .accept_exchange(&crate::store::communication::AcceptExchange {
+                    sender: &child_key,
+                    recipient: &parent_key,
+                    sender_session: Some(child),
+                    recipient_session: Some(parent),
+                    request_id: Some(&format!("result:{child_turn}")),
+                    reply_to: None,
+                    request_scope: None,
+                    generation: 0,
+                    body: "parent answered final",
+                })
+                .await
+                .unwrap();
+            store
+                .consume_exchange_direct(final_ex.id, parent, 0)
+                .await
+                .unwrap()
+                .expect("final direct-consumed (spared / parent_answered)");
+            agents
+                .ask(AgentEvent::TurnFinished {
+                    session: child,
+                    turn: child_turn,
+                    stop_reason: "end_turn".into(),
+                    usage: crate::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            let cx_final = blocking_cx(scratch.path(), parent, "c-foreign-final");
+            cx_final.cancel.cancel();
+            let _ = crate::peers::call_wait_peer(
+                &agents,
+                crate::peers::WaitPeerArgs {
+                    to: "w1".into(),
+                    until: vec!["final".into()],
+                    timeout_secs: Some(5),
+                },
+                cx_final,
+            )
+            .await
+            .unwrap();
+            let _ = agents.ask(BlockingWaitCount).await.unwrap();
+            assert_eq!(
+                store
+                    .exchange_receipt(final_ex.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                PeerMessageState::Consumed,
+                "cancelled re-read of a spared / parent_answered final must not flip it back to accepted"
+            );
+            assert!(
+                store.pending_exchanges(parent, 10).await.unwrap().is_empty(),
+                "no pending exchange should be queued after cancelled foreign final re-read"
+            );
+            assert!(
+                store.consumed_exchanges(parent).await.unwrap().is_empty(),
+                "no history_seq <message> should be linked after cancelled foreign final re-read"
+            );
+        })
+        .await
+        .expect("blocking_wait_peer_cancel_does_not_flip_foreign_consumed_exchanges timed out");
     }
 }

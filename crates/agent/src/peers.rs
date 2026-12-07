@@ -978,6 +978,18 @@ impl BlockingWaitGuard {
 }
 
 impl Drop for BlockingWaitGuard {
+    /// Clean up an armed blocking wait if the `wait_peer` future is dropped
+    /// before returning.
+    ///
+    /// Residual edge case (no Tokio runtime): when `Handle::try_current()`
+    /// fails (e.g. during runtime/process teardown or a drop on a non-Tokio
+    /// thread), the async cleanup task cannot be spawned, so any exchange that
+    /// was already sent into `rx` (and directly marked `consumed` with
+    /// `history_seq IS NULL`) stays `consumed` in `peer_exchanges`. It is not
+    /// re-enqueued by `deliver_spared_results` (which sweeps `state = 'accepted'`
+    /// only), but remains durably readable via `peer_message`, via a subsequent
+    /// `wait_peer(..., until=["replied:<id>"])` (which reads `accepted | consumed`),
+    /// or via `wait_peer(..., until=["final"])` once the child is idle.
     fn drop(&mut self) {
         if !self.armed {
             return;
@@ -1003,24 +1015,56 @@ impl Drop for BlockingWaitGuard {
     }
 }
 
-/// Extract the durable peer-exchange id directly consumed by a `wait_peer`
-/// `Final` or `Replied` output (checking `structured` first, then the
-/// first-line receipt header stored in `tool_calls.output`). Used by
-/// `Turn::finish_batch` when a batch is cancelled so consumed messages are
-/// released back to `<message>` intake instead of being lost unread.
+/// Test helper: construct and drop an armed [`BlockingWaitGuard`] on a fresh OS
+/// thread with no Tokio runtime to prove `Drop` does not panic without a runtime.
+#[cfg(test)]
+pub(crate) fn test_drop_guard_outside_runtime(
+    agents: ActorRef<Agents>,
+    caller: runtime::SessionId,
+) {
+    let (_tx, rx) = tokio::sync::oneshot::channel();
+    let guard = BlockingWaitGuard {
+        agents,
+        caller,
+        wait_id: Uuid::now_v7(),
+        rx: Some(rx),
+        armed: true,
+    };
+    std::thread::spawn(move || {
+        drop(guard);
+    })
+    .join()
+    .expect("dropping BlockingWaitGuard outside a Tokio runtime must not panic");
+}
+
+/// Extract the durable peer-exchange id directly consumed by THIS `wait_peer`
+/// `Final` or `Replied` output (checking `structured` first — requiring
+/// `consumed_by_this_call == true` so re-reads and foreign-consumed rows are
+/// never released — then falling back to the first-line receipt header when
+/// `structured` is absent, e.g. from a journaled `tool_calls.output`). Used by
+/// `Turn::finish_batch` when a cancelled batch did not keep that call's real
+/// output.
 pub(crate) fn consumed_exchange_id(out: &ToolOutput) -> Option<Uuid> {
     if out.is_error {
         return None;
     }
-    if let Some(s) = &out.structured
-        && matches!(
+    if let Some(s) = &out.structured {
+        if !s
+            .get("consumed_by_this_call")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        if matches!(
             s.get("state").and_then(serde_json::Value::as_str),
             Some("final" | "replied")
-        )
-        && let Some(id) = s.get("id").and_then(serde_json::Value::as_str)
-        && let Ok(uuid) = Uuid::parse_str(id)
-    {
-        return Some(uuid);
+        ) && let Some(id) = s.get("id").and_then(serde_json::Value::as_str)
+            && let Ok(uuid) = Uuid::parse_str(id)
+        {
+            return Some(uuid);
+        }
+        return None;
     }
     let first_line = out.content.lines().next()?;
     let rest = first_line
@@ -1190,7 +1234,9 @@ pub(crate) async fn call_wait_peer(
                             clamped,
                         }));
                     }
-                    Ok(blocking_wait_output(res.with_timeout(timeout_secs, clamped)))
+                    Ok(blocking_wait_output(
+                        res.with_timeout(timeout_secs, clamped),
+                    ))
                 }
                 PeerMessageWaitOutcome::Pending {
                     wait_id,
@@ -1212,10 +1258,7 @@ pub(crate) async fn call_wait_peer(
                         Cancelled,
                         TimedOut,
                         Received(
-                            Result<
-                                PeerMessageWaitResult,
-                                tokio::sync::oneshot::error::RecvError,
-                            >,
+                            Result<PeerMessageWaitResult, tokio::sync::oneshot::error::RecvError>,
                         ),
                     }
                     let stop = tokio::select! {
@@ -2020,6 +2063,7 @@ mod tests {
             id,
             text: "done".into(),
             already_arrived: false,
+            consumed_by_this_call: true,
             timeout_secs: 600,
             clamped: false,
         });
@@ -2028,6 +2072,18 @@ mod tests {
         journal_final.structured = None;
         assert_eq!(consumed_exchange_id(&journal_final), Some(id));
 
+        let reread_final_out = blocking_wait_output(PeerMessageWaitResult::Final {
+            child,
+            name: "w1".into(),
+            id,
+            text: "done".into(),
+            already_arrived: true,
+            consumed_by_this_call: false,
+            timeout_secs: 600,
+            clamped: false,
+        });
+        assert_eq!(consumed_exchange_id(&reread_final_out), None);
+
         let reply_out = blocking_wait_output(PeerMessageWaitResult::Replied {
             child,
             name: "w1".into(),
@@ -2035,6 +2091,7 @@ mod tests {
             reply_to,
             text: "yes".into(),
             already_arrived: false,
+            consumed_by_this_call: true,
             timeout_secs: 600,
             clamped: false,
         });
@@ -2042,6 +2099,19 @@ mod tests {
         let mut journal_reply = reply_out.clone();
         journal_reply.structured = None;
         assert_eq!(consumed_exchange_id(&journal_reply), Some(id));
+
+        let foreign_reply_out = blocking_wait_output(PeerMessageWaitResult::Replied {
+            child,
+            name: "w1".into(),
+            id,
+            reply_to,
+            text: "yes".into(),
+            already_arrived: true,
+            consumed_by_this_call: false,
+            timeout_secs: 600,
+            clamped: false,
+        });
+        assert_eq!(consumed_exchange_id(&foreign_reply_out), None);
 
         let timeout_out = blocking_wait_output(PeerMessageWaitResult::Timeout {
             child,
@@ -2054,26 +2124,4 @@ mod tests {
         assert_eq!(consumed_exchange_id(&timeout_out), None);
         assert_eq!(consumed_exchange_id(&ToolOutput::err("cancelled")), None);
     }
-}
-
-/// Test helper: construct and drop an armed [`BlockingWaitGuard`] on a fresh OS
-/// thread with no Tokio runtime to prove `Drop` does not panic without a runtime.
-#[cfg(test)]
-pub(crate) fn test_drop_guard_outside_runtime(
-    agents: ActorRef<Agents>,
-    caller: runtime::SessionId,
-) {
-    let (_tx, rx) = tokio::sync::oneshot::channel();
-    let guard = BlockingWaitGuard {
-        agents,
-        caller,
-        wait_id: Uuid::now_v7(),
-        rx: Some(rx),
-        armed: true,
-    };
-    std::thread::spawn(move || {
-        drop(guard);
-    })
-    .join()
-    .expect("dropping BlockingWaitGuard outside a Tokio runtime must not panic");
 }

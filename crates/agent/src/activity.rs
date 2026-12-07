@@ -479,6 +479,13 @@ pub enum PeerMessageWaitResult {
         /// `true` when the message had already arrived before `wait_peer` was called.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         already_arrived: bool,
+        /// `true` when this `wait_peer` call directly transitioned the exchange
+        /// from `accepted` to `consumed` (and is therefore permitted to release
+        /// it back to `accepted` if the wait is cancelled or dropped before the
+        /// model reads it). `false` for re-reads of already-consumed rows and
+        /// exchanges consumed by `parent_answered` or spared results.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        consumed_by_this_call: bool,
         /// Effective timeout applied (after default/clamping).
         #[serde(default)]
         timeout_secs: u64,
@@ -501,6 +508,12 @@ pub enum PeerMessageWaitResult {
         /// `true` when the reply had already arrived before `wait_peer` was called.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         already_arrived: bool,
+        /// `true` when this `wait_peer` call directly transitioned the reply
+        /// exchange from `accepted` to `consumed` (and is therefore permitted
+        /// to release it back to `accepted` on cancel/drop). `false` for
+        /// re-reads of already-consumed rows, `await_reply`, and `owner_answer`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        consumed_by_this_call: bool,
         /// Effective timeout applied (after default/clamping).
         #[serde(default)]
         timeout_secs: u64,
@@ -544,12 +557,29 @@ pub enum PeerMessageWaitResult {
 }
 
 impl PeerMessageWaitResult {
-    /// The durable peer-exchange id consumed by this result, if any (`Final` or `Replied`).
+    /// The durable peer-exchange id directly consumed by THIS `wait_peer` call,
+    /// if any (`Final` or `Replied` with `consumed_by_this_call == true`).
+    /// Returns `None` for re-reads of already-consumed rows and exchanges
+    /// consumed by other callers (`await_reply`, `parent_answered`,
+    /// `owner_answer`, spared results) so cancel/drop never flips them back to
+    /// `accepted`.
     #[must_use]
     pub const fn exchange_id(&self) -> Option<Uuid> {
         match self {
-            Self::Final { id, .. } | Self::Replied { id, .. } => Some(*id),
-            Self::NotRunning { .. } | Self::Timeout { .. } => None,
+            Self::Final {
+                id,
+                consumed_by_this_call: true,
+                ..
+            }
+            | Self::Replied {
+                id,
+                consumed_by_this_call: true,
+                ..
+            } => Some(*id),
+            Self::Final { .. }
+            | Self::Replied { .. }
+            | Self::NotRunning { .. }
+            | Self::Timeout { .. } => None,
         }
     }
 

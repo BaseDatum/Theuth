@@ -10511,6 +10511,7 @@ impl Turn {
             }
         };
         let mut skipped: Vec<bool> = vec![false; calls.len()];
+        let mut kept_in_batch: Vec<bool> = vec![false; calls.len()];
         let outs: Vec<ToolOutput> = calls
             .iter()
             .zip(outputs)
@@ -10520,13 +10521,19 @@ impl Turn {
                     .iter()
                     .find(|r| r.call_id == call.call_id && r.state.is_terminal());
                 match (row, out) {
-                    (Some(r), _) => ToolOutput {
-                        content: r.output.clone().unwrap_or_default(),
-                        is_error: r.is_error,
-                        files: r.files.clone(),
-                        structured: None,
-                    },
-                    (None, Some(out)) => out,
+                    (Some(r), _) => {
+                        kept_in_batch[i] = true;
+                        ToolOutput {
+                            content: r.output.clone().unwrap_or_default(),
+                            is_error: r.is_error,
+                            files: r.files.clone(),
+                            structured: None,
+                        }
+                    }
+                    (None, Some(out)) => {
+                        kept_in_batch[i] = true;
+                        out
+                    }
                     (None, None) => {
                         skipped[i] = true;
                         ToolOutput::err("cancelled by user")
@@ -10697,6 +10704,7 @@ impl Turn {
         // and the turn ends instead of running on an unsaved frame.
         let mut msg = ChatMessage::from(responses);
         let mut changed = None;
+        let batch_stored;
         crash_point(crash::BATCH_BEFORE_MESSAGE);
         match plan.filter(|p| *p != self.state.todos) {
             None => {
@@ -10707,7 +10715,7 @@ impl Turn {
                     .await
                     .map(|(seq, _)| seq);
                 crate::diff_output::strip_message(&mut msg);
-                self.record(msg, r).await;
+                batch_stored = self.record(msg, r).await;
             }
             Some(items) => {
                 let committed = self
@@ -10728,6 +10736,7 @@ impl Turn {
                         self.state.todos = items;
                         self.state.todo_version = snapshot.version;
                         changed = Some(snapshot);
+                        batch_stored = true;
                     }
                     Err(e) => {
                         let e = format!("store: {e:#}");
@@ -10779,15 +10788,23 @@ impl Turn {
             ));
         }
         if cancelled {
-            // If any `wait_peer` in this cancelled batch had already finished
-            // and directly consumed a child final or peer reply before cancel
-            // cut the turn short, release it back to `accepted` and enqueue
-            // normal `<message>` intake so the desk never loses it unread.
+            // Release any exchange directly consumed by a `wait_peer` in this
+            // cancelled batch ONLY when the batch did NOT keep that call's real
+            // output in session history (i.e. the `tool_calls` row was not
+            // terminal / no real output was persisted by `append_batch`). When
+            // `append_batch` saved the real `wait_peer` result (final or reply
+            // text included), leaving the exchange `consumed` avoids delivering
+            // the same message twice (once in the tool result and once as a
+            // released `<message>`).
             let release_ids: Vec<Uuid> = calls
                 .iter()
                 .zip(&outs)
-                .filter(|(c, _)| c.fn_name == <crate::peers::WaitPeerTool as tools::Tool>::NAME)
-                .filter_map(|(_, out)| crate::peers::consumed_exchange_id(out))
+                .zip(&kept_in_batch)
+                .filter(|((c, _), kept)| {
+                    !(**kept && batch_stored)
+                        && c.fn_name == <crate::peers::WaitPeerTool as tools::Tool>::NAME
+                })
+                .filter_map(|((_, out), _)| crate::peers::consumed_exchange_id(out))
                 .collect();
             if !release_ids.is_empty()
                 && let Ok(Some(agents)) = ActorRef::<Agents>::lookup(AGENT_ACTOR)
