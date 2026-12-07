@@ -10,6 +10,7 @@ import { POPOUT, closePopoutOnMenuCloseTile, isPopout } from '@/lib/popout'
 import { isIsland, isOverlay } from '@/lib/tauri'
 import { remeasureViewport } from '@/lib/viewport'
 import { useInsideTile } from '@/components/tiles/tile-context'
+import { safeChromeClass } from '@/components/ui/safe-chrome'
 
 const LazyMainShell = lazy(() => import('./-MainShell').then((m) => ({ default: m.MainShell })))
 const LazyCostsPrefetch = lazy(() => import('@/lib/costs/queries').then((m) => ({ default: m.CostsPrefetch })))
@@ -114,7 +115,7 @@ function Popped({ pathname }: { pathname: string }) {
       <Capability required={{ methods: ['task_create'] }} hide>
         <DeferredNewTaskHost />
       </Capability>
-      <SidebarInset className="min-h-0 overflow-hidden pt-[var(--safe-top)] pr-[var(--safe-right)] pb-[var(--safe-bottom)] pl-[var(--safe-left)]">
+      <SidebarInset className={`min-h-0 overflow-hidden ${safeChromeClass()}`}>
         <PopoutErrorBoundary target={POPOUT}>
           <Suspense fallback={<PopoutLoadingPhase target={POPOUT} />}>
             <Outlet />

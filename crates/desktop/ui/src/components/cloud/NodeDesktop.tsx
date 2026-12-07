@@ -59,7 +59,7 @@ export function NodeDesktopPanel({ name, access, mobile, onClose, placeholder }:
   if (mobile)
     return (
       <Sheet open onOpenChange={(o) => !o && onClose()}>
-        <SheetContent side="bottom" className="h-[100dvh] gap-2 p-2 pt-[calc(var(--safe-top)+2.5rem)]">
+        <SheetContent side="bottom" className="h-[100dvh] gap-2 p-2 pt-10">
           <SheetTitle className="sr-only">{name} · desktop</SheetTitle>
           <SheetDescription className="sr-only">The cloud node's watchable desktop.</SheetDescription>
           {view}

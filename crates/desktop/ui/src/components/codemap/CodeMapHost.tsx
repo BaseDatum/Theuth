@@ -105,7 +105,7 @@ export function CodeMapSheet({ session }: { session: string }) {
   const close = () => useSessions.getState().setCodemapPanel(session, null)
   return (
     <Sheet open={root !== null} onOpenChange={(o) => !o && close()}>
-      <SheetContent side="bottom" showCloseButton={false} className="top-0 h-band gap-0 pt-[var(--safe-top)]">
+      <SheetContent side="bottom" showCloseButton={false} className="top-0 h-band gap-0">
         <SheetTitle className="sr-only">CodeMap</SheetTitle>
         <SheetClose className="sr-only">Close</SheetClose>
         {root !== null && <CodeMapPanel key={`${session}:${root}`} session={session} root={root} onClose={close} />}

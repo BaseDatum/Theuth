@@ -4,6 +4,7 @@ import { XIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { Button } from "@/components/ui/button"
+import { coversTopEdge, safeChromeStyle } from "@/components/ui/safe-chrome"
 
 function Dialog({
   ...props
@@ -49,19 +50,26 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
+  style,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
 }) {
+  const classes = cn(
+    "fixed top-[calc((var(--visible-band,100dvh)+var(--safe-top,0px))/2)] left-[50%] z-50 grid max-h-[calc(var(--visible-band,100dvh)-var(--safe-top,0px)-1.5rem)] w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 overflow-y-auto overscroll-contain rounded-lg border bg-background p-6 shadow-lg duration-200 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
+    className
+  )
+  // A centred dialog already sits below the status bar (its max-height subtracts the inset). One a caller stretches over
+  // the screen (`top-0`, `h-band`, `inset-0`...) clears the insets itself, composed with the caller's own padding.
+  const covers = coversTopEdge(className)
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
       <DialogPrimitive.Content
         data-slot="dialog-content"
-        className={cn(
-          "fixed top-[calc((var(--visible-band,100dvh)+var(--safe-top,0px))/2)] left-[50%] z-50 grid max-h-[calc(var(--visible-band,100dvh)-var(--safe-top,0px)-1.5rem)] w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 overflow-y-auto overscroll-contain rounded-lg border bg-background p-6 shadow-lg duration-200 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
-          className
-        )}
+        data-safe-chrome={covers ? "" : undefined}
+        style={covers ? safeChromeStyle(classes, style) : style}
+        className={classes}
         {...props}
       >
         {children}
