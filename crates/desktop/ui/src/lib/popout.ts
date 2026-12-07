@@ -7,7 +7,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { isMobile } from '@/lib/platform'
 import { viewTitle } from '@/lib/view-title'
-import { isTauri } from '@/lib/tauri'
+import { isTauri, onMenuCloseTile } from '@/lib/tauri'
 import type { DiffSpec } from '@/rpc/bindings/method.artifact.input'
 
 export type PopoutTarget =
@@ -567,4 +567,11 @@ export async function popoutOpen(t: PopoutTarget): Promise<boolean> {
 export function closePopout(): void {
   if (isTauri()) void getCurrentWindow().close()
   else window.close()
+}
+
+/** ⌥⌘W (macOS native menu, sent to the focused window only: `menu_tile.rs`) closes this popped window, as its red button
+ * and its × do (`closePopout`; the main window's `popout-closed` handler then ends a shell the window owned). Returns the unsubscribe. */
+export function closePopoutOnMenuCloseTile(): () => void {
+  const off = onMenuCloseTile(closePopout)
+  return () => void off.then((f) => f())
 }

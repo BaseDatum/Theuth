@@ -140588,6 +140588,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "suggestions": {
+            "default": false,
+            "description": "Whether person-typed turns in this agent's desk publish \"What's next?\"\nreply suggestions (`true` by default for `theuth`, `false` for hired agents).",
+            "type": "boolean"
+          },
           "tail_high_bytes": {
             "default": null,
             "description": "201 §4.2: per-agent fixed high mark in bytes (16_000..=512_000), above the low one.",
@@ -141384,6 +141389,14 @@
               "string",
               "null"
             ]
+          },
+          "why": {
+            "default": null,
+            "description": "Optional short reason for setting `priority` (recorded in the task thread).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -141598,6 +141611,14 @@
           "where": {
             "default": null,
             "description": "Engine name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "why": {
+            "default": null,
+            "description": "Optional short reason for changing `priority` (recorded in the task thread).",
             "type": [
               "string",
               "null"
@@ -141931,6 +141952,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "suggestions": {
+            "default": false,
+            "description": "Whether person-typed turns in this agent's desk publish \"What's next?\"\nreply suggestions (`true` by default for `theuth`, `false` for hired agents).",
+            "type": "boolean"
+          },
           "tail_high_bytes": {
             "default": null,
             "description": "201 §4.2: per-agent fixed high mark in bytes (16_000..=512_000), above the low one.",
@@ -142028,6 +142054,7 @@
           "memory_model",
           "memory_effort",
           "streams",
+          "suggestions",
           "body"
         ],
         "type": "object"
@@ -144471,6 +144498,11 @@
             "maximum": 255,
             "minimum": 0,
             "type": "integer"
+          },
+          "suggestions": {
+            "default": false,
+            "description": "Whether person-typed turns in this agent's desk publish \"What's next?\"\nreply suggestions (`true` by default for `theuth`, `false` for hired agents).",
+            "type": "boolean"
           },
           "tail_high_bytes": {
             "default": null,
@@ -149307,6 +149339,13 @@
             "description": "Text around the match, `…`-trimmed on either side.",
             "type": "string"
           },
+          "spaces": {
+            "description": "Active Spaces whose project set contains `project` (Main is implied and omitted).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "title": {
             "description": "The session's display title (66 §8): its title, else its first user\nline cut to 60 chars, else `Untitled chat · <Mon d>`. Never empty.",
             "type": "string"
@@ -152494,6 +152533,13 @@
           "snippet": {
             "description": "Text around the match, `…`-trimmed on either side.",
             "type": "string"
+          },
+          "spaces": {
+            "description": "Active Spaces whose project set contains `project` (Main is implied and omitted).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "title": {
             "description": "The session's display title (66 §8): its title, else its first user\nline cut to 60 chars, else `Untitled chat · <Mon d>`. Never empty.",
@@ -156401,6 +156447,14 @@
               "null"
             ]
           },
+          "lastPreflightOk": {
+            "default": null,
+            "description": "Whether the most recent preflight check passed (`None` = never pre-flighted).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "last_check": {
             "anyOf": [
               {
@@ -156583,7 +156637,8 @@
           "model",
           "run_timeout",
           "created",
-          "last_check"
+          "last_check",
+          "lastPreflightOk"
         ],
         "type": "object"
       },
@@ -157289,6 +157344,14 @@
             "format": "date-time",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "lastPreflightOk": {
+            "default": null,
+            "description": "Whether the most recent preflight check passed (`None` = never pre-flighted).",
+            "type": [
+              "boolean",
               "null"
             ]
           },

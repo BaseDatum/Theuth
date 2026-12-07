@@ -18,7 +18,7 @@ import { cn } from '@/lib/utils'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
-import { useUserTerminals } from '@/store/terminals'
+import { useLiveUserTerminals } from '@/lib/liveTerminals'
 
 /** One line per tab: what it is for. */
 export const LIBRARY_PURPOSE: Readonly<Partial<Record<Tab, string>>> = {
@@ -49,7 +49,7 @@ function useCounts(fetch: boolean): Partial<Record<Tab, number>> {
   const skills = useQuery({ enabled: fetch && canSkills, queryKey: queryKeys.skills, queryFn: () => api.list_skills() }).data
   const notes = useNotes(fetch).data
   const whiteboards = useWhiteboards(500, fetch).data
-  const terminals = useUserTerminals((s) => s.terminals)
+  const terminals = useLiveUserTerminals(api, fetch)
   const notebooks = useNotebooks(false, fetch).data
   return {
     '/artifacts': artifacts?.filter((a) => inLens(activeLens, (a as { project?: string | null }).project ?? null)).length,

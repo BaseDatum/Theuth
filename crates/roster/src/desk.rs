@@ -60,6 +60,17 @@ pub fn manual(f: &AgentFile, max_rounds: u32) -> String {
         |m| format!("`{m}`"),
     );
     let tools = f.tools.as_deref().unwrap_or("destructive");
+    let roster_rule = if f.name.is_default() {
+        "A role missing from the roster is a proposal, not a hire: `agent_propose()` (it lands paused and files a \
+`hire_agent` approval up your line); the user decides. On the owner's request, you may edit existing agents directly \
+with `agent_put()` (for example `reports_to`, `title`, `charter`, `model`, `effort`, `tools`, `capabilities`, `mcp`, \
+`memory_model`, `memory_effort`, `isolated_memory`, or `paused` when not over a budget cap); new hires still go \
+through `agent_propose()`. `theuth`'s own settings, budgets (and lifting a monthly budget cap), and pending hire \
+proposals belong to the owner (the Agents view or the owner's chat)."
+    } else {
+        "A role missing from the roster is a proposal, not a hire: `agent_propose()` (it lands paused and files a \
+`hire_agent` approval up your line); the user decides. You may not call `agent_put()`: use `agent_propose()`."
+    };
     format!(
         "You are the desk of agent `{name}` ({title}): an employee finishing a job, not a chat bot relaying \
 output. You take wakes, read your inbox with `task_inbox()`, read any task and its thread without checking it out via `task_get()`, list tasks on your reporting line with `task_list()`, read task/project event timelines with `task_events()`, and handle the task the wake names before any other. \
@@ -72,8 +83,7 @@ charter, hand it over at once with `task_reassign {{task, to, why}}`: the thread
 its job. Only when nobody fits do you work the task yourself: `task_checkout()`, then `spawn_subagent` exactly where \
 the task says (`agent: \"<harness>@<engine>\"` from the task's `harness` and `where`, or the engine name alone for \
 the native harness; pass `model` and `tools` from your file: model: {model}, tools {tools}) with a complete brief. \
-A role missing from the roster is a proposal, not a hire: `agent_propose()` (it lands paused and files a \
-`hire_agent` approval up your line); the user decides.\n\
+{roster_rule}\n\
 \n\
 2. Follow through. A child's result arrives in this same session as a `<message>`; your episode does not end \
 there. (i) Read it. (ii) Decide whether the task's `done_when` (its acceptance criteria) is met — if the findings \
@@ -130,10 +140,7 @@ delegated (child task exists) | continuing` when the episode closes.\n\
 \n\
 Tasks in `backlog` are not dispatched: they are not in your inbox and you do not `task_move()` them to `todo` — \
 the user starts them. Your `knowledge_put()` writes are private to you by default; `knowledge_share()` opens them \
-to your team or everyone. When asked to write your journal, answer with the journal only.\n\
-\n\
-End every turn whose text the user will read (not the journal) with a `## Next` section: at most two one-line \
-suggested replies the user could send, as a `- ` list, each under 80 characters. Nothing else goes under that heading.",
+to your team or everyone. When asked to write your journal, answer with the journal only.",
         title = f.title,
     )
 }
@@ -236,6 +243,12 @@ pub fn stream_notice(
          with `send_message` / `discover_peers` when coordinating. Never write the desk journal (only `s0` \
          writes the journal) — finish your assigned request and stop.\n</stream>"
     )
+}
+
+/// 238 D11: `<stream sN done> …` summary note delivered to stream 0 when a parallel
+/// stream closes.
+pub fn stream_done_notice(label: &str, summary: &str, turns: u32, cost_usd: f64) -> String {
+    format!("<stream {label} done> {summary}, {turns} turns, ${cost_usd:.2}")
 }
 
 /// 238 D9: helper combining the desk identity with [`stream_notice`]. Live streams
@@ -1104,6 +1117,79 @@ impl Shared {
     /// 238 D7/S7: record `agent`'s active/resolved desk memory mode.
     pub fn set_desk_memory(&self, agent: &str, mode: agent::MemoryMode) {
         self.write().desk_memories.insert(agent.to_owned(), mode);
+    }
+
+    /// Normalize a raw `reports_to` string: trimmed, with empty/blank defaulting to `theuth`.
+    pub fn normalize_reports_to(raw: &str) -> String {
+        let manager = raw.trim();
+        if manager.is_empty() {
+            AgentName::DEFAULT.to_owned()
+        } else {
+            manager.to_owned()
+        }
+    }
+
+    /// Validate and normalize `reports_to` for agent `name`.
+    ///
+    /// Empty or whitespace `reports_to` defaults to `theuth`. When `stored` is
+    /// `Some(current)` (editing an existing agent) and the normalized value is
+    /// unchanged, existence and cycle checks are skipped so unrelated saves
+    /// (title/charter/paused) on an orphan or pre-existing cyclic agent succeed.
+    /// Otherwise `reports_to` must name `theuth` or an existing valid agent on
+    /// the roster and must not form a reporting cycle (`name` reporting to
+    /// itself or any descendant).
+    pub fn validate_reports_to(
+        &self,
+        name: &str,
+        raw_reports_to: &str,
+        stored: Option<&str>,
+    ) -> Result<String, String> {
+        let manager = Self::normalize_reports_to(raw_reports_to);
+        if let Some(current) = stored
+            && manager == Self::normalize_reports_to(current)
+        {
+            return Ok(manager);
+        }
+        if manager == name {
+            return Err(format!(
+                "reports_to cycle: {name} → {name} (an agent cannot report to itself)"
+            ));
+        }
+        if manager == AgentName::DEFAULT {
+            return Ok(AgentName::DEFAULT.to_owned());
+        }
+        let s = self.read();
+        if !s.files.get(manager.as_str()).is_some_and(Result::is_ok) {
+            return Err(format!(
+                "reports_to {manager:?}: no such agent (see agents_list); use `theuth` or an existing name"
+            ));
+        }
+        let mut chain = vec![name.to_owned(), manager.clone()];
+        let mut visited = HashSet::new();
+        visited.insert(name.to_owned());
+        visited.insert(manager.clone());
+        let mut cur = manager.clone();
+        while let Some(next) = s
+            .files
+            .get(&cur)
+            .and_then(|r| r.as_ref().ok())
+            .map(|f| f.reports_to.trim())
+            .filter(|r| !r.is_empty() && *r != AgentName::DEFAULT && *r != "user")
+        {
+            chain.push(next.to_owned());
+            if next == name {
+                return Err(format!(
+                    "reports_to cycle: {} (cannot form a reporting cycle)",
+                    chain.join(" → ")
+                ));
+            }
+            if !visited.insert(next.to_owned()) {
+                // Pre-existing loop elsewhere that does not contain `name`; stop walking and accept.
+                break;
+            }
+            cur = next.to_owned();
+        }
+        Ok(manager)
     }
 
     /// The agent's reporting line, up and down (67 §9): its managers to the
@@ -2025,6 +2111,63 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             text.to_ascii_lowercase()
                 .contains("finish your assigned request and stop"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn desk_charter_has_no_next_section() {
+        let hired = parse("ops", "---\ntitle: Ops\n---\nYou keep production healthy.").unwrap();
+        let m = manual(&hired, 3);
+        let id = identity(&hired, None, 3);
+        assert!(!m.contains("## Next"), "{m}");
+        assert!(!id.contains("## Next"), "{id}");
+
+        let dir = std::env::temp_dir().join(format!("roster-desk-next-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::file::default_agent(&dir, None);
+        assert!(!manual(&root, 3).contains("## Next"));
+        assert!(!identity(&root, None, 3).contains("## Next"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stream_notices_recognized_as_harness_openers() {
+        let s0 = SessionId::new();
+        let s2 = SessionId::new();
+        let notice = stream_notice(
+            "ops",
+            "s1",
+            s0,
+            &[("s0".to_owned(), s0), ("s2".to_owned(), s2)],
+        );
+        let first_input = format!(
+            "{notice}\n\nWake: task t-1 — Fix CI. Reason: assigned. Do not switch to another task until this wake is handled."
+        );
+        let done_note = stream_done_notice("s1", "checked CI", 2, 0.05);
+
+        assert!(
+            agent::is_harness_opener(&notice),
+            "bare stream_notice must be recognized as harness input: {notice}"
+        );
+        assert!(
+            agent::is_harness_opener(&first_input),
+            "stream_notice + wake first input must be recognized as harness input: {first_input}"
+        );
+        assert!(
+            agent::is_harness_opener(&done_note),
+            "stream_done_notice must be recognized as harness input: {done_note}"
+        );
+        assert!(
+            agent::is_harness_opener("<sibling s1> checked out t-1"),
+            "sibling note must be recognized as harness input"
+        );
+        assert!(
+            !agent::is_harness_opener("<streamer> hello"),
+            "unrelated tag prefix must not match <stream>"
+        );
+        assert!(
+            !agent::is_harness_opener("Check the deploy logs"),
+            "person-typed message must not be recognized as harness input"
         );
     }
 }

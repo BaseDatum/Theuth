@@ -91,7 +91,7 @@ internal sealed partial class RailWindow : ToolWindow
         this.store = store;
         suspended = !visible;
         Presence = presence;
-        Side = side == "left" ? "left" : "right";
+        Side = CompanionSettings.EffectiveRailSide(side, separatePills: false); // the one strip is vertical only: Top degrades to right
         animate = SystemEffects.AnimationsOn;
         // W6 item 2 (A7): Thin acrylic on the layered rail window was TESTED on build-B (as-built W6 §2) and does not work —
         // the controller paints no material (the fallback colour, black over a white canvas) and attaching it drops the window
@@ -188,7 +188,7 @@ internal sealed partial class RailWindow : ToolWindow
     public void Apply(RailPresence presence, string side)
     {
         Presence = presence;
-        Side = side == "left" ? "left" : "right";
+        Side = CompanionSettings.EffectiveRailSide(side, separatePills: false); // the one strip is vertical only: Top degrades to right
         quietTimer?.Stop();
         quietTimer = null;
         if (collapsed && (presence == RailPresence.Expanded || (presence == RailPresence.SliverWhenQuiet && !store.Rail.Quiet))) SetCollapsed(false);

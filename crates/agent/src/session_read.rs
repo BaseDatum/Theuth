@@ -188,7 +188,14 @@ pub fn render(
         Some([a, b]) => (a.max(1), b.min(n)),
         None => (1, n.min(MAX_TURNS)),
     };
-    let mut s = header(&read.summary, first_user_line(&read.history), n, from, to);
+    let mut s = header(
+        &read.summary,
+        &read.spaces,
+        first_user_line(&read.history),
+        n,
+        from,
+        to,
+    );
     if n == 0 {
         s.push_str("(no turns)\n");
         return s;
@@ -239,6 +246,7 @@ pub fn render(
 
 fn header(
     sum: &SessionSummary,
+    spaces: &[String],
     first_line: Option<String>,
     n: usize,
     from: usize,
@@ -246,9 +254,13 @@ fn header(
 ) -> String {
     let title = attach::session_title(&sum.title, first_line.as_deref(), Some(sum.created_at));
     let project = sum.project.as_deref().unwrap_or("no project");
-    let mut s = format!(
-        "[session_read {title:?} {}: {n} turns, {project}, {} – {}",
-        sum.id,
+    let mut s = format!("[session_read {title:?} {}: {n} turns, {project}, ", sum.id);
+    if !spaces.is_empty() {
+        let _ = write!(s, "spaces: {}, ", spaces.join(", "));
+    }
+    let _ = write!(
+        s,
+        "{} – {}",
         sum.created_at.format("%Y-%m-%d"),
         sum.updated_at.format("%Y-%m-%d %H:%M")
     );
@@ -521,6 +533,7 @@ mod tests {
         SessionRead {
             summary: summary("Fix relay reconnect loop"),
             history,
+            spaces: vec![],
         }
     }
 
@@ -635,6 +648,7 @@ mod tests {
         let read = SessionRead {
             summary: summary("  "),
             history: vec![],
+            spaces: vec![],
         };
         let out = render(&read, None, false, false);
         assert!(out.starts_with("[session_read \"Untitled chat · "), "{out}");

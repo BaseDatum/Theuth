@@ -148,8 +148,11 @@ internal sealed partial class SettingsWindow : Window
         }
     }
 
+    private Action? railSync; // Settings › Rail: captions and enabled choices follow Separate pills / side / shape in place
+
     private void OnSettingsChanged(CompanionSettings old, CompanionSettings now)
     {
+        if (CurrentPage == "rail") railSync?.Invoke();
         if (CurrentPage == "keys" && old.Keys != now.Keys) ShowPage(CurrentPage);
         if (CurrentPage == "login" && old.LaunchAtLogin != now.LaunchAtLogin)
         {
@@ -207,21 +210,59 @@ internal sealed partial class SettingsWindow : Window
     private void Rail(StackPanel page)
     {
         Heading(page, "Rail");
-        Combo(page, "Side", "settings-rail-side", new[] { ("right", "Right"), ("left", "Left") }, model.Value.RailSide,
-            v => model.Update(s => s.RailSide = v));
+        var v0 = model.Value;
+        bool syncing = false; // programmatic selection changes (the effective value) must not be written back as a choice
+        // Top and Dot need Separate pills (RailGeometry.AvailableDocks/Shapes, the rule the live rail uses too): while unavailable the pickers show
+        // the effective value and disable the choice; the stored keys are only written by a choice.
+        var side = Combo(page, "Side", "settings-rail-side", new[] { ("right", "Right"), ("left", "Left"), ("top", "Top") },
+            CompanionSettings.EffectiveRailSide(v0.RailSide, v0.RailPills), v => { if (!syncing) model.Update(s => s.RailSide = v); });
+        var sideNeedsPills = Caption(page, RailCaptions.SeparatePills);
+        AutomationProperties.SetAutomationId(sideNeedsPills, "settings-rail-side-caption");
+        var topCaption = Caption(page, RailCaptions.Top);
+        AutomationProperties.SetAutomationId(topCaption, "settings-rail-top-caption");
         var displays = new List<(string, string)> { ("", "Main") };
         foreach (var d in Displays()) displays.Add((d.Device, d.Title));
         Combo(page, "Display", "settings-rail-display", displays, model.Value.RailDisplay, v => model.Update(s => s.RailDisplay = v));
         var presences = Enum.GetValues<RailPresence>().Select(p => (p.RawValue(), p.Title())).ToList();
         Combo(page, "Rail presence", "settings-rail-presence", presences, model.Value.RailPresence.RawValue(),
             v => model.Update(s => s.RailPresence = RailPresenceText.FromRaw(v) ?? s.RailPresence));
-        Caption(page, model.Value.RailPresence == RailPresence.AlwaysSliver
-            ? "The rail stays a 4 px sliver; the tray icon's count is the indicator. Hover the sliver to see it."
-            : "Sliver when quiet: 4 px after 8 s with nothing needing you and nothing working; hover reveals it.");
+        var shape = Combo(page, "Collapsed shape", "settings-rail-shape", new[] { ("sliver", "Sliver"), ("dot", "Dot") },
+            RailGeometry.EffectiveShape(v0.CollapsedShape, v0.RailPills).Raw(), v => { if (!syncing) model.Update(s => s.CollapsedShape = RailShapeText.FromRaw(v)); });
+        var shapeNeedsPills = Caption(page, RailCaptions.SeparatePills);
+        AutomationProperties.SetAutomationId(shapeNeedsPills, "settings-rail-shape-caption");
+        var presenceCaption = Caption(page, RailCaptions.Presence(v0.RailPresence, RailGeometry.EffectiveShape(v0.CollapsedShape, v0.RailPills)));
+        AutomationProperties.SetAutomationId(presenceCaption, "settings-rail-presence-caption");
         // 149 §3.8 (recheck N4): the escape hatch — off = the pre-149 single strip, applied live.
         Toggle(page, "Separate pills", "settings-rail-pills", model.Value.RailPills, on => model.Update(s => s.RailPills = on));
         Caption(page, "On: four pills — inbox, agents, actions, more. Off: the one 26 px strip from before (marks only; the Ask bar and point-and-say stay on their keys).");
         Caption(page, "Side and display apply on the next layout; the rail never takes focus.");
+
+        void Pick(ComboBox box, string value)
+        {
+            foreach (var o in box.Items)
+                if (o is ComboBoxItem i && i.Tag is string t && t == value && !ReferenceEquals(box.SelectedItem, i)) { box.SelectedItem = i; break; }
+        }
+        void Enable(ComboBox box, string value, bool on)
+        {
+            foreach (var o in box.Items) if (o is ComboBoxItem i && i.Tag is string t && t == value) i.IsEnabled = on;
+        }
+        railSync = () =>
+        {
+            var v = model.Value;
+            var dock = RailDockText.FromRaw(CompanionSettings.EffectiveRailSide(v.RailSide, v.RailPills));
+            var effective = RailGeometry.EffectiveShape(v.CollapsedShape, v.RailPills);
+            syncing = true;
+            Enable(side, "top", v.RailPills);
+            Enable(shape, "dot", v.RailPills);
+            Pick(side, dock.Raw());
+            Pick(shape, effective.Raw());
+            syncing = false;
+            sideNeedsPills.Visibility = v.RailPills ? Visibility.Collapsed : Visibility.Visible;
+            shapeNeedsPills.Visibility = v.RailPills ? Visibility.Collapsed : Visibility.Visible;
+            topCaption.Visibility = dock == RailDock.Top ? Visibility.Visible : Visibility.Collapsed;
+            presenceCaption.Text = RailCaptions.Presence(v.RailPresence, effective);
+        };
+        railSync();
     }
 
     private void Keys(StackPanel page)
@@ -367,7 +408,7 @@ internal sealed partial class SettingsWindow : Window
         Row("Connection", () => store.Connection.ToString().ToLowerInvariant(), "connection", isLive: true);
         Row("Data dir", () => EngineLocation.DataDir(), "data-dir");
         Row("Client", () => "companion", "client");
-        Row("Hub", () => "— (Ask bar wave)", "hub");
+        Row("Hub", () => EngineInfo.HubName(store.Mesh), "hub", isLive: true); // Mac: store.meshStatus?.hubName ?? "—"
         Row("Items · desks · sessions", () => $"{store.Items.Count} · {store.Agents.Count} · {store.Activity.Count}", "counts", isLive: true);
         Row("Version", () => $"{AppInfo.Version} · {AppInfo.WinUI} · .NET {Environment.Version}", "version");
         Row("Log", () => Log.DailyFile, "log");

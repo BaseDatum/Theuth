@@ -279,13 +279,15 @@ pub const CATEGORIES: &[CategoryDef] = &[
     CategoryDef {
         id: "tasks",
         label: "Tasks",
-        description: "Create and track tasks and projects, and escalate to a human",
+        description: "Create and track tasks, projects, and Spaces, and escalate to a human",
         exact: &[
             "escalate",
             "project_list",
             "project_create",
             "project_update",
             "project_delete",
+            "space_list",
+            "session_move",
         ],
         prefixes: &["task_"],
     },
@@ -554,7 +556,16 @@ mod tests {
                     "agent_draft",
                 ],
             ),
-            ("tasks", &["task_create", "task_draft", "escalate"]),
+            (
+                "tasks",
+                &[
+                    "task_create",
+                    "task_draft",
+                    "escalate",
+                    "space_list",
+                    "session_move",
+                ],
+            ),
             (
                 "schedules",
                 &[

@@ -13,12 +13,48 @@ use crate::{ResumeReason, Sink, State, TalkConfig};
 
 /// One Opus/Mimi packet on the client sink: 80 ms = 1920 samples at `voice::out::RATE` (24 kHz).
 const CLIENT_PACKET_SAMPLES: u64 = 1920;
+/// Duration of one client-sink packet in milliseconds (80 ms).
+const CLIENT_PACKET_MS: u64 = CLIENT_PACKET_SAMPLES * 1000 / voice::out::RATE as u64;
 /// Grace added to a sentence's audio duration on the client sink before assuming
 /// a lost `played_seq` report so the talk cannot wedge in `Speaking`.
 const PLAYBACK_TIMEOUT_GRACE: Duration = Duration::from_secs(2);
 /// Client sink: window after a sentence is confirmed played during which late
 /// room echo of that sentence is still rejected.
 const ECHO_TAIL: Duration = Duration::from_millis(1500);
+/// Bounded grace after `EndOfTurn` when a committed, closed barge-in candidate
+/// still holds only a partial transcript, waiting for its STT final before
+/// falling back to the partial.
+///
+/// Justified from the STT finalization path: streaming Nemotron runs two 560 ms
+/// windows on `Gate::Close` (tail + zero lookahead flush; `voice::stt::WINDOW`
+/// in `crates/voice/src/stt.rs` and `Utterer::finish` in `crates/voice/src/live.rs`),
+/// dictation notes the flush may take ~1 s (`crates/voice/src/dictation.rs:1428`),
+/// and client mic audio adds 100 ms batching (`docs/design/76-talk.md`). With
+/// `end_of_turn_ms` (700 ms default) already elapsed before the grace starts,
+/// 1 000 ms gives ~1.7 s total post-commit budget — enough for a late final while
+/// staying well below `voice::mlx::deadline_for` (2.5 s+) when a final is lost.
+const LATE_FINAL_GRACE: Duration = Duration::from_millis(1_000);
+/// Maximum VAD gate-open span (`Gate::MAX_OPEN` = 937 × 16 ms = 14 992 ms,
+/// `crates/voice/src/vad.rs`).
+const VAD_MAX_OPEN: Duration =
+    Duration::from_millis((voice::vad::Gate::MAX_OPEN * voice::vad::FRAME * 1000 / 16_000) as u64);
+/// Headroom above [`VAD_MAX_OPEN`] for whole-utterance STT finalization before
+/// `Close` reaches the policy: `talk` emits `Close` only after `Live::chunk`
+/// returns (`crates/talk/src/lib.rs`), which runs `Utterer::finish` →
+/// `voice::mlx::final_text` (`crates/voice/src/live.rs`, `crates/voice/src/mlx.rs`).
+///
+/// At `Gate::MAX_OPEN` plus `Gate::PREROLL` (937 + 20 = 957 frames = 15.312 s
+/// of 16 kHz audio), `voice::mlx::deadline_for` (`2.5 s + 0.5 × utterance_secs`)
+/// is `10 156 ms`. `10 500 ms` covers the full MLX deadline plus the two
+/// streaming flush windows run before `final_text`, so a forced `Close` arrives
+/// before the cap while a wedged stream (no `Close`, frames stopped) still
+/// submits at a bounded deadline (~25.5 s from onset).
+const OPEN_GATE_FINISH_SLACK: Duration = Duration::from_millis(10_500);
+/// Maximum duration an open-gate hold may wait for `Close`, measured from onset:
+/// [`VAD_MAX_OPEN`] (14 992 ms) + [`OPEN_GATE_FINISH_SLACK`] (10 500 ms) = 25 492 ms.
+const OPEN_GATE_CAP: Duration = Duration::from_millis(
+    VAD_MAX_OPEN.as_millis() as u64 + OPEN_GATE_FINISH_SLACK.as_millis() as u64,
+);
 
 /// The actor's timers; each fires as [`Input::Timer`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,10 +240,14 @@ pub struct Sentence {
     pub harness: bool,
     /// Client sink: highest packet published.
     last_seq: Option<u32>,
-    /// Client sink: highest `played_seq` reported for this utterance.
+    /// Client sink: highest `played_seq` reported explicitly for this utterance.
     remote_played_seq: Option<u32>,
     /// Client sink: client confirmed the last packet was played (or fallback timed out).
     remote_played: bool,
+    /// Instant `SpeechStarted` arrived for this sentence (client-sink playback estimate).
+    started_at: Option<Instant>,
+    /// Instant the first `Packet` arrived for this sentence (client-sink playback estimate).
+    first_packet_at: Option<Instant>,
 }
 
 /// The turn ledger (76 §4.6): what was generated and what was heard.
@@ -218,6 +258,9 @@ pub struct Ledger {
     /// Client sink: the last `played_seq` reported (used by legacy reports
     /// without `played_speech`).
     last_played_seq: Option<u32>,
+    /// Client sink: the `seq` that just completed the previous sentence via
+    /// `PlayedSeq`, used to ignore ambiguous repeated legacy reports.
+    last_completed_seq: Option<u32>,
     /// `TurnFinished` arrived; nothing more will be enqueued.
     turn_done: bool,
     /// `TurnStarted.turn_seq` of the turn being spoken.
@@ -266,10 +309,72 @@ impl Ledger {
         }
     }
 
+    /// Client sink: lower-bound instant sentence `idx` could have begun playing —
+    /// `max(its SpeechStarted, its first Packet, the previous sentence's estimated
+    /// playback end)`. A sentence with no packet sent has no playback start yet.
+    /// Using the previous sentence's estimated end (`playback_start + packets × 80 ms`)
+    /// rather than a `PlayedSeq` arrival timestamp keeps this bound never later than
+    /// real playback even when completion reports arrive with batching or network lag.
+    fn playback_start(&self, idx: usize) -> Option<Instant> {
+        let mut prev_end: Option<Instant> = None;
+        for (i, s) in self.sentences[..=idx].iter().enumerate() {
+            let own_start = match (s.started_at, s.first_packet_at) {
+                (Some(st), Some(fp)) => Some(st.max(fp)),
+                _ => None,
+            };
+            let start = match (own_start, prev_end) {
+                (Some(st), Some(pe)) => Some(st.max(pe)),
+                (Some(st), None) => Some(st),
+                (None, _) => None,
+            };
+            if i == idx {
+                return start;
+            }
+            if let Some(st) = start {
+                let packets = s.last_seq.map_or(0, |last| u64::from(last) + 1);
+                let est_end = st + Duration::from_millis(packets.saturating_mul(CLIENT_PACKET_MS));
+                prev_end = Some(prev_end.map_or(est_end, |pe| pe.max(est_end)));
+            }
+        }
+        None
+    }
+
+    /// Client sink: `(heard_packets, total_packets)` for sentence `idx`.
+    /// Uses `remote_played_seq + 1` only when explicitly reported for this
+    /// utterance (`played_speech`), and clamps every count — reported or
+    /// estimated — by elapsed time since `playback_start(idx)` at
+    /// [`CLIENT_PACKET_MS`] (80 ms) per packet.
+    fn client_heard_packets(&self, idx: usize, now: Option<Instant>) -> (u64, u64) {
+        let Some(s) = self.sentences.get(idx) else {
+            return (0, 0);
+        };
+        if !matches!(s.status, Status::Playing | Status::Played) {
+            return (0, 0);
+        }
+        let Some(last) = s.last_seq else {
+            return (0, 0);
+        };
+        let total = u64::from(last) + 1;
+        let elapsed_cap = match (self.playback_start(idx), now) {
+            (Some(start), Some(now)) => {
+                let elapsed_ms = now.saturating_duration_since(start).as_millis() as u64;
+                Some((elapsed_ms / CLIENT_PACKET_MS).min(total))
+            }
+            _ => None,
+        };
+        let heard = if let Some(seq) = s.remote_played_seq {
+            let reported = (u64::from(seq) + 1).min(total);
+            elapsed_cap.map_or(reported, |cap| reported.min(cap))
+        } else {
+            elapsed_cap.unwrap_or(0)
+        };
+        (heard, total)
+    }
+
     /// Client sink: the client finished playing packet `seq` (for `speech` when
     /// reported; `None` keeps the legacy cursor meaning). Returns the texts of
     /// sentences newly confirmed as played, in order.
-    fn played_seq(&mut self, seq: u32, speech: Option<SpeechId>) -> Vec<String> {
+    fn played_seq(&mut self, seq: u32, speech: Option<SpeechId>, now: Instant) -> Vec<String> {
         let mut finished = Vec::new();
         if let Some(id) = speech {
             let Some(idx) = self.index_of(id) else {
@@ -291,18 +396,36 @@ impl Ledger {
                 && s.last_seq.is_some_and(|last| seq >= last)
             {
                 s.remote_played = true;
+                self.last_completed_seq = Some(seq);
                 finished.push(s.text.clone());
+            } else if !s.remote_played {
+                self.last_completed_seq = None;
             }
             return finished;
         }
 
-        let moved_on = self.last_played_seq.is_some_and(|prev| seq < prev);
-        self.last_played_seq = Some(seq);
+        let prev = self.last_played_seq;
+        let moved_on = self.last_completed_seq.is_none() && prev.is_some_and(|p| seq < p);
         let next_unplayed = |sentences: &[Sentence]| {
             sentences
                 .iter()
                 .position(|s| s.status != Status::Dropped && !s.remote_played)
         };
+        // An ambiguous repeated `speech: None` report matching the seq that just
+        // completed the previous sentence must not credit the next sentence unless
+        // enough time has elapsed since its playback start for `seq + 1` packets.
+        if self.last_completed_seq == Some(seq) && !moved_on {
+            let could_have_played = next_unplayed(&self.sentences)
+                .and_then(|i| self.playback_start(i))
+                .is_some_and(|start| {
+                    let elapsed_ms = now.saturating_duration_since(start).as_millis() as u64;
+                    elapsed_ms / CLIENT_PACKET_MS > u64::from(seq)
+                });
+            if !could_have_played {
+                return finished;
+            }
+        }
+        self.last_played_seq = Some(seq);
         if moved_on
             && let Some(i) = next_unplayed(&self.sentences)
             && self.sentences[i].status == Status::Played
@@ -311,10 +434,21 @@ impl Ledger {
             finished.push(self.sentences[i].text.clone());
         }
         if let Some(i) = next_unplayed(&self.sentences) {
+            let start = self.playback_start(i);
             let s = &mut self.sentences[i];
-            if s.status == Status::Played && s.last_seq.is_some_and(|last| seq >= last) {
+            let can_finish = s.last_seq.is_some_and(|last| {
+                seq >= last
+                    && start.is_none_or(|st| {
+                        let elapsed_ms = now.saturating_duration_since(st).as_millis() as u64;
+                        elapsed_ms / CLIENT_PACKET_MS > u64::from(last)
+                    })
+            });
+            if s.status == Status::Played && can_finish {
                 s.remote_played = true;
+                self.last_completed_seq = Some(seq);
                 finished.push(s.text.clone());
+            } else {
+                self.last_completed_seq = None;
             }
         }
         finished
@@ -345,6 +479,33 @@ fn playback_timeout(s: &Sentence) -> Duration {
     Duration::from_millis(audio_ms) + PLAYBACK_TIMEOUT_GRACE
 }
 
+/// Map `heard_packets` out of `total_packets` to a word-boundary prefix of
+/// `text`, never slicing inside a word or UTF-8 code point.
+fn heard_prefix(text: &str, heard_packets: u64, total_packets: u64) -> &str {
+    let trimmed = text.trim();
+    if heard_packets == 0 || total_packets == 0 || trimmed.is_empty() {
+        return "";
+    }
+    if heard_packets >= total_packets {
+        return trimmed;
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.is_empty() {
+        return "";
+    }
+    let keep_words = ((words.len() as u64)
+        .saturating_mul(heard_packets)
+        .saturating_add(total_packets / 2)
+        / total_packets)
+        .clamp(1, words.len() as u64) as usize;
+    if keep_words >= words.len() {
+        return trimmed;
+    }
+    let last = words[keep_words - 1];
+    let end = (last.as_ptr() as usize - trimmed.as_ptr() as usize) + last.len();
+    &trimmed[..end]
+}
+
 /// The candidate utterance while the agent speaks (76 §0.6).
 #[derive(Debug)]
 struct Candidate {
@@ -354,10 +515,23 @@ struct Candidate {
     utterance: Option<u32>,
     /// First partial (or final) text.
     text: Option<String>,
+    /// Whether `text` came from a final transcript (no later final will arrive).
+    is_final: bool,
     /// Stage 1 reached: the player is paused (or `hold: none` let it run).
     holding: bool,
     /// The gate closed already.
     closed: bool,
+}
+
+/// State of the post-EOT grace window for `pending_fallback`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FallbackGrace {
+    /// Not yet waited a grace for the current `pending_fallback`.
+    Pending,
+    /// EOT fired while holding only a partial; waiting [`LATE_FINAL_GRACE`] for its final.
+    Waiting,
+    /// Grace was superseded by further user speech before it expired.
+    Done,
 }
 
 /// The state machine and everything it decides on. One per talk.
@@ -405,6 +579,24 @@ pub struct Policy {
     /// Client sink: ledger index of the sentence `Timer::PlaybackTimeout` is
     /// currently armed for.
     playback_timeout_for: Option<usize>,
+    /// Last `now` passed to [`Policy::step`] (used by [`Policy::commit`] for
+    /// client-sink elapsed playback estimation without wall clock).
+    last_now: Option<Instant>,
+    /// A committed cut-in (or late addition) entered `Listening` while the VAD
+    /// gate was still open; `EndOfTurn` holds until `Close` arrives or this cap
+    /// (`candidate.onset + OPEN_GATE_CAP`) is reached.
+    gate_open_until: Option<Instant>,
+    /// Closed-partial fallback pushed into `pending` at commit: `(utterance, index)`.
+    /// A later non-empty final for the same utterance replaces that slot in place.
+    pending_fallback: Option<(u32, usize)>,
+    /// Whether `EndOfTurn` has already granted [`LATE_FINAL_GRACE`] for `pending_fallback`.
+    fallback_grace: FallbackGrace,
+    /// A cap-forced [`Self::submit`] fired while the VAD gate was still open
+    /// (no `Close` arrived before `gate_open_until`), recording the cap instant.
+    /// If that still-open utterance later produces a non-discarded final while
+    /// the policy is no longer `Listening`, route it through the active-state
+    /// speech path so none of its words are dropped.
+    post_cap_open: Option<Instant>,
 }
 
 impl Policy {
@@ -432,6 +624,11 @@ impl Policy {
             window: true,
             echo_tail: Vec::new(),
             playback_timeout_for: None,
+            last_now: None,
+            gate_open_until: None,
+            pending_fallback: None,
+            fallback_grace: FallbackGrace::Pending,
+            post_cap_open: None,
         }
     }
 
@@ -550,6 +747,7 @@ impl Policy {
 
     /// One input in; the actions out, in order.
     pub fn step(&mut self, input: Input, now: Instant) -> Vec<Action> {
+        self.last_now = Some(now);
         let mut out = Vec::new();
         match input {
             Input::Onset => self.onset(now, &mut out),
@@ -574,12 +772,25 @@ impl Policy {
             // A turn typed elsewhere during the talk is spoken like ours.
             Input::TurnStarted(turn) => {
                 if self.state == State::Listening {
-                    self.ledger = Ledger::default();
-                    self.cancel_playback_timeout(&mut out);
-                    self.reset_md();
-                    self.speech_start = None;
-                    self.tools = 0;
-                    self.set(State::Thinking, &mut out);
+                    if self.fallback_grace == FallbackGrace::Waiting && !self.pending.is_empty() {
+                        // A closed-partial fallback already reached EOT and was only
+                        // waiting its grace; submit it now so an incoming turn does
+                        // not strand it in `pending`.
+                        self.gate_open_until = None;
+                        out.push(Action::Timer(Timer::EndOfTurn, None));
+                        self.submit(now, &mut out);
+                    } else {
+                        self.ledger = Ledger::default();
+                        self.cancel_playback_timeout(&mut out);
+                        self.reset_md();
+                        self.speech_start = None;
+                        self.tools = 0;
+                        self.gate_open_until = None;
+                        self.pending_fallback = None;
+                        self.fallback_grace = FallbackGrace::Pending;
+                        self.post_cap_open = None;
+                        self.set(State::Thinking, &mut out);
+                    }
                 }
                 self.ledger.turn = Some(turn);
             }
@@ -588,6 +799,7 @@ impl Policy {
                 if let Some(i) = self.ledger.index_of(speech) {
                     let s = &mut self.ledger.sentences[i];
                     s.status = Status::Playing;
+                    s.started_at.get_or_insert(now);
                     out.push(Action::Saying {
                         speech,
                         text: s.text.clone(),
@@ -633,12 +845,13 @@ impl Policy {
             }
             Input::Packet { speech, seq } => {
                 if let Some(i) = self.ledger.index_of(speech) {
-                    let last = &mut self.ledger.sentences[i].last_seq;
-                    *last = Some(last.map_or(seq, |prev| prev.max(seq)));
+                    let s = &mut self.ledger.sentences[i];
+                    s.first_packet_at.get_or_insert(now);
+                    s.last_seq = Some(s.last_seq.map_or(seq, |prev| prev.max(seq)));
                 }
             }
             Input::PlayedSeq { seq, speech } => {
-                let finished = self.ledger.played_seq(seq, speech);
+                let finished = self.ledger.played_seq(seq, speech, now);
                 for text in finished {
                     self.record_echo_tail(text, now);
                 }
@@ -691,14 +904,28 @@ impl Policy {
     fn onset(&mut self, now: Instant, out: &mut Vec<Action>) {
         match self.state {
             State::Listening => {
-                out.push(Action::Timer(Timer::EndOfTurn, None));
+                self.post_cap_open = None;
                 self.turn_start.get_or_insert(now);
+                if !self.pending.is_empty() {
+                    let cap = *self.gate_open_until.get_or_insert(now + OPEN_GATE_CAP);
+                    out.push(Action::Timer(
+                        Timer::EndOfTurn,
+                        Some(cap.saturating_duration_since(now)),
+                    ));
+                } else {
+                    out.push(Action::Timer(Timer::EndOfTurn, None));
+                }
+                if self.fallback_grace == FallbackGrace::Waiting {
+                    self.fallback_grace = FallbackGrace::Done;
+                }
             }
             State::Thinking | State::Speaking | State::Working => {
+                self.post_cap_open = None;
                 self.candidate = Some(Candidate {
                     onset: now,
                     utterance: None,
                     text: None,
+                    is_final: false,
                     holding: false,
                     closed: false,
                 });
@@ -714,7 +941,18 @@ impl Policy {
 
     fn close(&mut self, now: Instant, out: &mut Vec<Action>) {
         match self.state {
-            State::Listening => self.turn_end = Some(now),
+            State::Listening => {
+                self.turn_end = Some(now);
+                if self.gate_open_until.take().is_some() && !self.pending.is_empty() {
+                    // Use the full end-of-turn window rather than `end_of_turn_punct_ms`:
+                    // `pending.last()` may be an earlier punctuated final while the
+                    // utterance that just closed is still being finalized by STT.
+                    out.push(Action::Timer(
+                        Timer::EndOfTurn,
+                        Some(Duration::from_millis(self.cfg.end_of_turn_ms)),
+                    ));
+                }
+            }
             _ => {
                 if let Some(c) = self.candidate.as_mut() {
                     c.closed = true;
@@ -765,6 +1003,15 @@ impl Policy {
                         out.push(Action::Steer(format!("[spoken, {secs} s] {text}")));
                     }
                 }
+            } else if is_final
+                && !discarded
+                && self.candidate.is_none()
+                && let Some(onset) = self.post_cap_open.take()
+                && !text.is_empty()
+                && self.classify_at(&text, now).is_none()
+            {
+                let secs = now.duration_since(onset).as_millis().div_ceil(1000).max(1);
+                out.push(Action::Steer(format!("[spoken, {secs} s] {text}")));
             }
             return;
         }
@@ -776,25 +1023,97 @@ impl Policy {
             && self.classify_at(&text, now) == Some(ResumeReason::Noise);
         if let Some(c) = self.candidate.as_mut().filter(|_| !discarded) {
             c.utterance.get_or_insert(utterance);
-            if c.utterance == Some(utterance) && c.text.is_none() {
-                if !text.is_empty() && !wordless {
+            if c.utterance == Some(utterance) {
+                if is_final {
+                    c.is_final = true;
+                    if !text.is_empty() {
+                        c.text = Some(text.clone());
+                    }
+                    if c.holding {
+                        self.settle(now, out);
+                        return;
+                    }
+                } else if c.text.is_none() && !text.is_empty() && !wordless {
                     c.text = Some(text.clone());
                     if c.holding {
                         self.settle(now, out);
                         return;
                     }
-                } else if is_final && c.holding {
-                    self.settle(now, out);
-                    return;
                 }
             }
         }
-        // 76 §4.7: partials are for the frontend; empty finals (a cough the VAD
+        // 76 §4.7: partials are for the frontend; while a turn is already
+        // pending, non-empty partials push back the end-of-turn deadline so
+        // speech in progress is not cut short. Empty finals (a cough the VAD
         // opened on) do not start the timer.
-        if !is_final || self.state != State::Listening || discarded {
+        if !is_final {
+            if self.state == State::Listening
+                && !discarded
+                && !text.is_empty()
+                && !self.pending.is_empty()
+            {
+                if self.fallback_grace == FallbackGrace::Waiting {
+                    self.fallback_grace = FallbackGrace::Done;
+                }
+                self.arm_end_of_turn(out);
+            }
+            return;
+        }
+        if discarded {
+            return;
+        }
+        let post_cap = if self.candidate.is_none() {
+            self.post_cap_open.take()
+        } else {
+            None
+        };
+        if self.state != State::Listening {
+            if let Some(onset) = post_cap
+                && !text.is_empty()
+            {
+                match self.state {
+                    State::Thinking
+                        if matches!(
+                            self.classify_at(&text, now),
+                            None | Some(ResumeReason::Backchannel)
+                        ) =>
+                    {
+                        self.candidate = Some(Candidate {
+                            onset,
+                            utterance: Some(utterance),
+                            text: Some(text),
+                            is_final: true,
+                            holding: true,
+                            closed: true,
+                        });
+                        self.late_addition(now, out);
+                    }
+                    State::Speaking if self.classify_at(&text, now).is_none() => {
+                        self.candidate = Some(Candidate {
+                            onset,
+                            utterance: Some(utterance),
+                            text: Some(text),
+                            is_final: true,
+                            holding: true,
+                            closed: true,
+                        });
+                        self.pause(now, out);
+                    }
+                    _ => {}
+                }
+            }
             return;
         }
         if text.is_empty() {
+            if self.pending_fallback.is_some_and(|(u, _)| u == utterance) {
+                self.pending_fallback = None;
+                if self.fallback_grace == FallbackGrace::Waiting {
+                    self.fallback_grace = FallbackGrace::Pending;
+                    out.push(Action::Timer(Timer::EndOfTurn, None));
+                    self.submit(now, out);
+                    return;
+                }
+            }
             // Nothing said yet: the turn's clock restarts at the next onset.
             if self.pending.is_empty() {
                 self.turn_start = None;
@@ -809,24 +1128,39 @@ impl Policy {
             }
             return;
         }
-        self.pending.push(text);
+        if let Some((u, idx)) = self.pending_fallback
+            && u == utterance
+            && let Some(slot) = self.pending.get_mut(idx)
+        {
+            *slot = text;
+            self.pending_fallback = None;
+            if self.fallback_grace == FallbackGrace::Waiting {
+                self.fallback_grace = FallbackGrace::Pending;
+                out.push(Action::Timer(Timer::EndOfTurn, None));
+                self.submit(now, out);
+                return;
+            }
+        } else {
+            if self.fallback_grace == FallbackGrace::Waiting {
+                self.fallback_grace = FallbackGrace::Done;
+            }
+            self.pending.push(text);
+        }
         self.arm_end_of_turn(out);
     }
 
     /// Start the end-of-turn clock for the last pending utterance (76 §4.7).
+    /// Open-gate holding is owned solely by [`Self::submit`].
     fn arm_end_of_turn(&self, out: &mut Vec<Action>) {
         let Some(last) = self.pending.last() else {
             return;
         };
         let wait = if last.ends_with(['.', '?', '!']) {
-            self.cfg.end_of_turn_punct_ms
+            Duration::from_millis(self.cfg.end_of_turn_punct_ms)
         } else {
-            self.cfg.end_of_turn_ms
+            Duration::from_millis(self.cfg.end_of_turn_ms)
         };
-        out.push(Action::Timer(
-            Timer::EndOfTurn,
-            Some(Duration::from_millis(wait)),
-        ));
+        out.push(Action::Timer(Timer::EndOfTurn, Some(wait)));
     }
 
     /// The end-of-turn timer fired: `[spoken, N s] …` to the session.
@@ -834,6 +1168,35 @@ impl Policy {
         if self.state != State::Listening || self.pending.is_empty() {
             return;
         }
+        let cap_forced = if let Some(cap) = self.gate_open_until {
+            if now < cap {
+                out.push(Action::Timer(
+                    Timer::EndOfTurn,
+                    Some(cap.saturating_duration_since(now)),
+                ));
+                return;
+            }
+            self.gate_open_until = None;
+            true
+        } else {
+            false
+        };
+        if !cap_forced
+            && self.pending_fallback.is_some()
+            && self.fallback_grace == FallbackGrace::Pending
+        {
+            self.fallback_grace = FallbackGrace::Waiting;
+            out.push(Action::Timer(Timer::EndOfTurn, Some(LATE_FINAL_GRACE)));
+            return;
+        }
+        if let Some((u, _)) = self.pending_fallback.take() {
+            self.discard = Some(u);
+            tracing::debug!(
+                utterance = u,
+                "talk: submitted closed-partial fallback after grace; ignoring later final"
+            );
+        }
+        self.fallback_grace = FallbackGrace::Pending;
         let start = self.turn_start.take().unwrap_or(now);
         let end = self.turn_end.take().unwrap_or(now);
         let secs = end.duration_since(start).as_millis().div_ceil(1000).max(1);
@@ -851,6 +1214,7 @@ impl Policy {
         self.played = None;
         self.cancelled = false;
         self.tools = 0;
+        self.post_cap_open = cap_forced.then_some(now);
         out.push(Action::Submit {
             text: marker + &body,
             interrupted,
@@ -947,7 +1311,7 @@ impl Policy {
                 // The dismissed utterance's later text is not a turn. The gate
                 // must close and reopen before another candidate is held —
                 // `onset` is the only place one is created.
-                self.discard = c.utterance.filter(|_| !c.closed);
+                self.discard = c.utterance.filter(|_| !c.is_final);
                 self.set(State::Speaking, out);
                 self.maybe_listen(out);
                 self.maybe_work(out);
@@ -955,12 +1319,18 @@ impl Policy {
             None => {
                 // The candidate is the first utterance of the next turn.
                 self.turn_start = Some(c.onset);
-                if c.closed {
+                if c.closed || c.is_final {
                     self.turn_end = Some(now);
                 }
+                self.gate_open_until = (!c.closed).then_some(c.onset + OPEN_GATE_CAP);
                 self.cut_text = c.text.clone();
-                if let Some(t) = c.text.filter(|t| !t.is_empty() && c.closed) {
+                if let Some(t) = c.text.filter(|t| !t.is_empty() && (c.closed || c.is_final)) {
+                    let idx = self.pending.len();
                     self.pending.push(t);
+                    if !c.is_final {
+                        self.pending_fallback = c.utterance.map(|u| (u, idx));
+                        self.fallback_grace = FallbackGrace::Pending;
+                    }
                 }
                 out.push(Action::Commit);
             }
@@ -971,16 +1341,39 @@ impl Policy {
     pub fn commit(&mut self, played: Option<Played>) -> Vec<Action> {
         let mut out = Vec::new();
         let played = self.played.take().or(played);
-        let heard = self.ledger.heard(self.sink, played);
+        let full_heard = self.ledger.heard(self.sink, played);
         // 145 §0.6: harness speech was never the model's words.
-        let kept = self.ledger.sentences[..heard]
+        let mut kept_parts: Vec<&str> = self.ledger.sentences[..full_heard]
             .iter()
             .filter(|s| !s.harness)
             .map(|s| s.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
+            .collect();
+        let mut heard = full_heard;
+        if self.sink == Sink::Client {
+            let mut idx = full_heard;
+            while let Some(s) = self.ledger.sentences.get(idx) {
+                let (heard_packets, total_packets) =
+                    self.ledger.client_heard_packets(idx, self.last_now);
+                if heard_packets == 0 {
+                    break;
+                }
+                heard += 1;
+                if !s.harness {
+                    let prefix = heard_prefix(&s.text, heard_packets, total_packets);
+                    if !prefix.is_empty() {
+                        kept_parts.push(prefix);
+                    }
+                }
+                if s.status == Status::Played && heard_packets >= total_packets {
+                    idx += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        let kept = kept_parts.join(" ");
         let dropped = self.ledger.sentences.len() - heard;
-        for s in &mut self.ledger.sentences[heard..] {
+        for s in &mut self.ledger.sentences[full_heard..] {
             s.status = Status::Dropped;
         }
         self.cancel_playback_timeout(&mut out);
@@ -1022,7 +1415,7 @@ impl Policy {
                 candidate = c.text.as_deref().unwrap_or(""),
                 "talk: dropped echo while thinking"
             );
-            self.discard = c.utterance.filter(|_| !c.closed);
+            self.discard = c.utterance.filter(|_| !c.is_final);
             return;
         }
         out.push(Action::StopSpeech);
@@ -1032,9 +1425,15 @@ impl Policy {
         self.cancel_playback_timeout(out);
         self.reset_md();
         self.turn_start = Some(c.onset);
-        if let Some(t) = c.text.filter(|t| !t.is_empty() && c.closed) {
+        self.gate_open_until = (!c.closed).then_some(c.onset + OPEN_GATE_CAP);
+        if let Some(t) = c.text.filter(|t| !t.is_empty() && (c.closed || c.is_final)) {
             self.turn_end = Some(now);
+            let idx = self.pending.len();
             self.pending.push(t);
+            if !c.is_final {
+                self.pending_fallback = c.utterance.map(|u| (u, idx));
+                self.fallback_grace = FallbackGrace::Pending;
+            }
         }
         self.set(State::Listening, out);
         self.arm_end_of_turn(out);
@@ -1176,6 +1575,8 @@ impl Policy {
             last_seq: None,
             remote_played_seq: None,
             remote_played: false,
+            started_at: None,
+            first_packet_at: None,
         });
         out.push(Action::Speak {
             index: self.ledger.sentences.len() - 1,
@@ -1224,6 +1625,10 @@ impl Policy {
                 self.cancel_playback_timeout(out);
                 self.ledger.turn_done = true;
                 self.candidate = None;
+                self.gate_open_until = None;
+                self.pending_fallback = None;
+                self.fallback_grace = FallbackGrace::Pending;
+                self.post_cap_open = None;
                 out.push(Action::Timer(Timer::Hold, None));
                 out.push(Action::Timer(Timer::Decide, None));
                 if matches!(
@@ -1492,9 +1897,10 @@ mod tests {
             timer(&a, Timer::EndOfTurn),
             Some(Some(Duration::from_millis(700)))
         );
-        // An onset inside the window cancels the timer and the turn goes on.
+        // An onset inside the window holds the turn open up to `OPEN_GATE_CAP`
+        // rather than cancelling end-of-turn outright.
         let a = p.step(Input::Onset, ms(t0, 1500));
-        assert_eq!(timer(&a, Timer::EndOfTurn), Some(None));
+        assert_eq!(timer(&a, Timer::EndOfTurn), Some(Some(OPEN_GATE_CAP)));
         p.step(Input::Close, ms(t0, 2300));
         let a = final_text(&mut p, 1, "in Lisbon?", ms(t0, 2400));
         assert_eq!(
@@ -1546,6 +1952,8 @@ mod tests {
             last_seq: None,
             remote_played_seq: None,
             remote_played: false,
+            started_at: None,
+            first_packet_at: None,
         });
         p.ledger.sentences.push(Sentence {
             text: "Two tests were skipped on the way.".into(),
@@ -1555,6 +1963,8 @@ mod tests {
             last_seq: None,
             remote_played_seq: None,
             remote_played: false,
+            started_at: None,
+            first_packet_at: None,
         });
         use ResumeReason::*;
         assert_eq!(p.classify("Yeah."), Some(Backchannel));
@@ -1596,6 +2006,8 @@ mod tests {
                 last_seq: None,
                 remote_played_seq: None,
                 remote_played: false,
+                started_at: None,
+                first_packet_at: None,
             });
         }
         let at = |id: Option<SpeechId>| {
@@ -1628,6 +2040,8 @@ mod tests {
                 last_seq: Some([4, 9, 2, 7][i]),
                 remote_played_seq: None,
                 remote_played: false,
+                started_at: None,
+                first_packet_at: None,
             });
         }
         p.step(
@@ -2926,20 +3340,39 @@ mod tests {
         );
         assert_eq!(p.state, State::Speaking);
 
-        // Echo heard while the sentence is still playing on the client.
+        // Echo heard while the sentence is still playing on the client: fire Hold so
+        // the candidate reaches stage 2 (decide -> is_echo_at) instead of being
+        // dropped as shorter than barge_in_min_ms.
         let mut actions = Vec::new();
         actions.extend(p.step(Input::Onset, ms(t0, 1700)));
-        actions.extend(final_text(&mut p, 1, sentence, ms(t0, 1900)));
-        actions.extend(p.step(Input::Timer(Timer::EndOfTurn), ms(t0, 2200)));
+        actions.extend(p.step(Input::Timer(Timer::Hold), ms(t0, 2100)));
+        assert_eq!(p.state, State::Holding);
+        let text_actions = final_text(&mut p, 1, sentence, ms(t0, 2150));
+        if text_actions.contains(&Action::Commit) {
+            actions.extend(text_actions);
+            actions.extend(p.commit(None));
+        } else {
+            actions.extend(text_actions);
+        }
+        actions.extend(p.step(Input::Close, ms(t0, 2200)));
+        actions.extend(p.step(Input::Timer(Timer::EndOfTurn), ms(t0, 2250)));
         assert!(
-            !actions.iter().any(|a| matches!(a, Action::Submit { .. })),
-            "echo while playing must not submit: {actions:?}"
+            actions.contains(&Action::Resume {
+                reason: ResumeReason::Echo,
+                text: Some(sentence.into()),
+            }),
+            "echo while playing must be rejected by the echo check: {actions:?}"
+        );
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, Action::Commit | Action::Submit { .. })),
+            "echo while playing must not commit or submit: {actions:?}"
         );
         assert_eq!(p.state, State::Speaking);
 
         // Client finishes playback -> Listening, but room echo within ECHO_TAIL
         // (even slightly misheard by STT) is still dropped before Submit.
-        p.step(Input::Close, ms(t0, 2250));
         p.step(
             Input::PlayedSeq {
                 seq: 9,
@@ -3218,7 +3651,9 @@ mod tests {
         );
         assert!(a.contains(&Action::Commit), "{a:?}");
         let a = p.commit(None);
-        // The same cuts as on the device sink, after the playback fallback is cancelled.
+        // 900 ms elapsed since SpeechStarted (1300 -> 2200) across 10 packets (800 ms):
+        // the elapsed-time estimate clamps to all 10 published packets, so the full
+        // sentence is kept in history rather than erased.
         assert_eq!(
             a,
             vec![
@@ -3226,11 +3661,11 @@ mod tests {
                 Action::StopSpeech,
                 Action::Trim {
                     turn: 7,
-                    keep: String::new()
+                    keep: "Let me check the release build quickly.".into()
                 },
                 Action::Interrupted {
-                    heard: 0,
-                    dropped: 1,
+                    heard: 1,
+                    dropped: 0,
                     text: Some("wait, stop".into()),
                 },
                 Action::State(State::Listening),
@@ -3310,5 +3745,2663 @@ mod tests {
             "real words inside the echo tail must be submitted, not dropped: {acts:?}"
         );
         assert_eq!(p.state, State::Thinking);
+    }
+
+    #[test]
+    fn barge_in_final_before_close_is_not_lost() {
+        for sink in [Sink::Device, Sink::Client] {
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            p.step(Input::Onset, ms(t0, 1700));
+            p.step(Input::Timer(Timer::Hold), ms(t0, 2100));
+            assert_eq!(p.state, State::Holding);
+            // STT final arrives BEFORE the VAD gate closes.
+            let a = final_text(&mut p, 1, "stop, wrong one", ms(t0, 2200));
+            assert!(a.contains(&Action::Commit), "{sink:?}: {a:?}");
+            let commit_actions = p.commit(None);
+            p.step(Input::Close, ms(t0, 2300));
+            let a = p.step(Input::Timer(Timer::EndOfTurn), ms(t0, 3000));
+            assert!(
+                a.iter().any(|x| matches!(
+                    x,
+                    Action::Submit { text, interrupted: true }
+                        if text.ends_with(", interrupted] stop, wrong one")
+                )),
+                "{sink:?}: cut-in final before Close must submit as interrupted: {a:?}"
+            );
+            assert!(
+                timer(&commit_actions, Timer::EndOfTurn).is_some(),
+                "{sink:?}: commit must arm EndOfTurn when cut-in is already final: {commit_actions:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn client_sink_cut_keeps_reported_played_packets() {
+        let (mut p, t0) = policy(Sink::Client);
+        let sentence = "One two three four five six seven eight nine ten.";
+        let ids = speaking(&mut p, t0, &[sentence]);
+        for seq in 0..10 {
+            p.step(
+                Input::Packet {
+                    speech: ids[0],
+                    seq,
+                },
+                ms(t0, 1310 + u64::from(seq) * 10),
+            );
+        }
+        p.step(
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+            ms(t0, 1500),
+        );
+        // Client reports packets 0..=5 (6 of 10) played.
+        p.step(
+            Input::PlayedSeq {
+                seq: 5,
+                speech: Some(ids[0]),
+            },
+            ms(t0, 1800),
+        );
+        p.step(Input::Onset, ms(t0, 1850));
+        p.step(Input::Timer(Timer::Hold), ms(t0, 2250));
+        let a = p.step(
+            Input::Text {
+                utterance: 1,
+                text: "wait, stop".into(),
+                is_final: false,
+            },
+            ms(t0, 2300),
+        );
+        assert!(a.contains(&Action::Commit), "{a:?}");
+        let a = p.commit(None);
+        let kept = a
+            .iter()
+            .find_map(|x| match x {
+                Action::Trim { keep, .. } => Some(keep.as_str()),
+                _ => None,
+            })
+            .expect("expected Trim action");
+        assert_eq!(kept, "One two three four five six");
+        let heard = a
+            .iter()
+            .find_map(|x| match x {
+                Action::Interrupted { heard, .. } => Some(*heard),
+                _ => None,
+            })
+            .expect("expected Interrupted action");
+        assert!(
+            heard > 0,
+            "expected Interrupted.heard > 0, got {heard}: {a:?}"
+        );
+    }
+
+    #[test]
+    fn client_sink_cut_without_played_report_estimates_from_elapsed_time() {
+        let (mut p, t0) = policy(Sink::Client);
+        let sentence = "One two three four five six seven eight nine ten.";
+        let ids = speaking(&mut p, t0, &[sentence]);
+        // SpeechStarted happened at ms(t0, 1300). 10 packets = 800 ms audio.
+        for seq in 0..10 {
+            p.step(
+                Input::Packet {
+                    speech: ids[0],
+                    seq,
+                },
+                ms(t0, 1310 + u64::from(seq) * 10),
+            );
+        }
+        p.step(
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+            ms(t0, 1450),
+        );
+        // No PlayedSeq arrives; user cuts in 480 ms after the first packet (6 of 10 packets).
+        p.step(Input::Onset, ms(t0, 1350));
+        p.step(Input::Timer(Timer::Hold), ms(t0, 1750));
+        let a = p.step(
+            Input::Text {
+                utterance: 1,
+                text: "wait, stop".into(),
+                is_final: false,
+            },
+            ms(t0, 1790),
+        );
+        assert!(a.contains(&Action::Commit), "{a:?}");
+        let a = p.commit(None);
+        let kept = a
+            .iter()
+            .find_map(|x| match x {
+                Action::Trim { keep, .. } => Some(keep.as_str()),
+                _ => None,
+            })
+            .expect("expected Trim action");
+        assert_eq!(kept, "One two three four five six");
+        let heard = a
+            .iter()
+            .find_map(|x| match x {
+                Action::Interrupted { heard, .. } => Some(*heard),
+                _ => None,
+            })
+            .expect("expected Interrupted action");
+        assert!(
+            heard > 0,
+            "expected Interrupted.heard > 0, got {heard}: {a:?}"
+        );
+    }
+
+    #[test]
+    fn client_sink_heard_prefix_word_boundaries_and_multi_sentence() {
+        // Word-boundary and UTF-8 safety (never slices mid-char or mid-word).
+        assert_eq!(heard_prefix("café résumé naïve über", 1, 2), "café résumé");
+        assert_eq!(heard_prefix("café résumé naïve über", 0, 4), "");
+        assert_eq!(
+            heard_prefix("café résumé naïve über", 10, 4),
+            "café résumé naïve über"
+        );
+        assert_eq!(heard_prefix("こんにちは世界", 1, 10), "こんにちは世界");
+
+        // Multi-sentence: sentence 0 confirmed played, sentence 1 partially played, sentence 2 queued.
+        let (mut p, t0) = policy(Sink::Client);
+        let ids = speaking(
+            &mut p,
+            t0,
+            &[
+                "First sentence complete.",
+                "One two three four five six seven eight nine ten.",
+                "Third never heard.",
+            ],
+        );
+        for seq in 0..4 {
+            p.step(
+                Input::Packet {
+                    speech: ids[0],
+                    seq,
+                },
+                ms(t0, 1310 + u64::from(seq) * 10),
+            );
+        }
+        p.step(
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+            ms(t0, 1400),
+        );
+        p.step(
+            Input::PlayedSeq {
+                seq: 3,
+                speech: Some(ids[0]),
+            },
+            ms(t0, 1650),
+        );
+        p.step(Input::SpeechStarted(ids[1]), ms(t0, 1700));
+        for seq in 0..10 {
+            p.step(
+                Input::Packet {
+                    speech: ids[1],
+                    seq,
+                },
+                ms(t0, 1710 + u64::from(seq) * 10),
+            );
+        }
+        p.step(
+            Input::SpeechFinished {
+                speech: ids[1],
+                done: true,
+            },
+            ms(t0, 1850),
+        );
+        p.step(
+            Input::PlayedSeq {
+                seq: 4,
+                speech: Some(ids[1]),
+            },
+            ms(t0, 2110),
+        );
+        let a = p.commit(None);
+        assert!(
+            a.contains(&Action::Trim {
+                turn: 7,
+                keep: "First sentence complete. One two three four five".into(),
+            }),
+            "{a:?}"
+        );
+        assert!(
+            a.contains(&Action::Interrupted {
+                heard: 2,
+                dropped: 1,
+                text: None,
+            }),
+            "{a:?}"
+        );
+
+        // Zero elapsed time and no PlayedSeq keeps nothing (heard == 0).
+        let (mut p, t0) = policy(Sink::Client);
+        let ids = speaking(&mut p, t0, &["One two three four."]);
+        p.step(
+            Input::Packet {
+                speech: ids[0],
+                seq: 0,
+            },
+            ms(t0, 1300),
+        );
+        let a = p.commit(None);
+        assert!(
+            a.contains(&Action::Trim {
+                turn: 7,
+                keep: String::new(),
+            }),
+            "{a:?}"
+        );
+        assert!(
+            a.contains(&Action::Interrupted {
+                heard: 0,
+                dropped: 1,
+                text: None,
+            }),
+            "{a:?}"
+        );
+    }
+
+    /// Host-like test driver: tracks armed timers from `Action::Timer`, fires
+    /// due timers in chronological order before each input, and executes
+    /// `Policy::commit(None)` immediately on `Action::Commit`.
+    struct Host {
+        policy: Policy,
+        timers: [Option<Instant>; 4],
+        log: Vec<(Instant, Action)>,
+    }
+
+    impl Host {
+        fn new(policy: Policy) -> Self {
+            Self {
+                policy,
+                timers: [None; 4],
+                log: Vec::new(),
+            }
+        }
+
+        fn slot(t: Timer) -> usize {
+            match t {
+                Timer::EndOfTurn => 0,
+                Timer::Hold => 1,
+                Timer::Decide => 2,
+                Timer::PlaybackTimeout => 3,
+            }
+        }
+
+        fn timer_for(slot: usize) -> Timer {
+            match slot {
+                0 => Timer::EndOfTurn,
+                1 => Timer::Hold,
+                2 => Timer::Decide,
+                3 => Timer::PlaybackTimeout,
+                _ => unreachable!(),
+            }
+        }
+
+        fn process(&mut self, at: Instant, actions: Vec<Action>) {
+            let mut queue: std::collections::VecDeque<Action> = actions.into();
+            while let Some(a) = queue.pop_front() {
+                match a {
+                    Action::Timer(t, Some(after)) => {
+                        self.timers[Self::slot(t)] = Some(at + after);
+                    }
+                    Action::Timer(t, None) => {
+                        self.timers[Self::slot(t)] = None;
+                    }
+                    Action::Commit => {
+                        self.log.push((at, a));
+                        for cut in self.policy.commit(None).into_iter().rev() {
+                            queue.push_front(cut);
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                self.log.push((at, a));
+            }
+        }
+
+        fn advance_to(&mut self, until: Instant) {
+            while let Some((slot, due)) = self
+                .timers
+                .iter()
+                .enumerate()
+                .filter_map(|(i, d)| d.filter(|&due| due <= until).map(|due| (i, due)))
+                .min_by_key(|&(_, due)| due)
+            {
+                self.timers[slot] = None;
+                let acts = self.policy.step(Input::Timer(Self::timer_for(slot)), due);
+                self.process(due, acts);
+            }
+        }
+
+        fn step(&mut self, input: Input, at: Instant) {
+            self.advance_to(at);
+            let acts = self.policy.step(input, at);
+            self.process(at, acts);
+        }
+
+        fn submits(&self) -> Vec<(Instant, String, bool)> {
+            self.log
+                .iter()
+                .filter_map(|(at, a)| match a {
+                    Action::Submit { text, interrupted } => Some((*at, text.clone(), *interrupted)),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn early_final_with_gate_open_waits_for_close_and_keeps_later_words() {
+        for sink in [Sink::Device, Sink::Client] {
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            // Hold fires at 2100 via Host; early final arrives at 2200 while gate stays open.
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "stop".into(),
+                    is_final: true,
+                },
+                ms(t0, 2200),
+            );
+            // User keeps talking while the gate is still open.
+            host.step(
+                Input::Text {
+                    utterance: 2,
+                    text: "go back".into(),
+                    is_final: false,
+                },
+                ms(t0, 2600),
+            );
+            host.step(
+                Input::Text {
+                    utterance: 2,
+                    text: "go back to the".into(),
+                    is_final: false,
+                },
+                ms(t0, 3000),
+            );
+            host.step(
+                Input::Text {
+                    utterance: 2,
+                    text: "go back to the first one".into(),
+                    is_final: true,
+                },
+                ms(t0, 3500),
+            );
+            host.step(Input::Close, ms(t0, 3600));
+            assert!(
+                host.submits().is_empty(),
+                "{sink:?}: must not submit before Close, got: {:?}",
+                host.submits()
+            );
+            host.advance_to(ms(t0, 5000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: expected one submit after Close, got: {submits:?}"
+            );
+            assert!(
+                submits[0].0 > ms(t0, 3600),
+                "{sink:?}: submit must happen after Close: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].1, "[spoken, 2 s, interrupted] stop go back to the first one",
+                "{sink:?}: unexpected submit text"
+            );
+            assert!(submits[0].2, "{sink:?}: expected interrupted: true");
+        }
+    }
+
+    #[test]
+    fn closed_partial_is_submitted_when_final_never_arrives() {
+        for sink in [Sink::Device, Sink::Client] {
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            // Hold fires at 2100, gate closes at 2150, only a partial arrives at 2200.
+            host.step(Input::Close, ms(t0, 2150));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait stop".into(),
+                    is_final: false,
+                },
+                ms(t0, 2200),
+            );
+            host.advance_to(ms(t0, 3000));
+            host.advance_to(ms(t0, 10_000));
+            host.advance_to(ms(t0, 30_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: closed partial must submit when final never arrives, got: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].1, "[spoken, 1 s, interrupted] wait stop",
+                "{sink:?}: unexpected submit text"
+            );
+            assert!(submits[0].2, "{sink:?}: expected interrupted: true");
+        }
+    }
+
+    #[test]
+    fn closed_partial_is_submitted_when_final_is_empty() {
+        for sink in [Sink::Device, Sink::Client] {
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(Input::Close, ms(t0, 2150));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait stop".into(),
+                    is_final: false,
+                },
+                ms(t0, 2200),
+            );
+            // STT final arrives empty.
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: String::new(),
+                    is_final: true,
+                },
+                ms(t0, 2300),
+            );
+            host.advance_to(ms(t0, 10_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: closed partial must submit when final is empty, got: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].1, "[spoken, 1 s, interrupted] wait stop",
+                "{sink:?}: unexpected submit text"
+            );
+            assert!(submits[0].2, "{sink:?}: expected interrupted: true");
+        }
+    }
+
+    #[test]
+    fn closed_partial_then_final_submits_once_with_the_final() {
+        for sink in [Sink::Device, Sink::Client] {
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(Input::Close, ms(t0, 2150));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait stop".into(),
+                    is_final: false,
+                },
+                ms(t0, 2200),
+            );
+            // Later final for the same utterance replaces the fallback rather than duplicating it.
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait, stop the build".into(),
+                    is_final: true,
+                },
+                ms(t0, 2300),
+            );
+            host.advance_to(ms(t0, 10_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: expected one submit, got: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].1, "[spoken, 1 s, interrupted] wait, stop the build",
+                "{sink:?}: final must replace closed partial without duplication"
+            );
+            assert!(submits[0].2, "{sink:?}: expected interrupted: true");
+        }
+    }
+
+    #[test]
+    fn client_sink_queued_sentence_keeps_only_what_could_have_played() {
+        let (mut p, t0) = policy(Sink::Client);
+        let a_text = "Alpha release build looks clean.";
+        let b_text = "One two three four five six seven eight nine ten.";
+        let ids = speaking(&mut p, t0, &[a_text, b_text]);
+        // A's 10 packets go out at 1300..1400 (800 ms of audio).
+        for seq in 0..10 {
+            p.step(
+                Input::Packet {
+                    speech: ids[0],
+                    seq,
+                },
+                ms(t0, 1300 + u64::from(seq) * 10),
+            );
+        }
+        p.step(
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+            ms(t0, 1400),
+        );
+        // B's SpeechStarted arrives at 1420 while A is still playing on the client.
+        p.step(Input::SpeechStarted(ids[1]), ms(t0, 1420));
+        for seq in 0..10 {
+            p.step(
+                Input::Packet {
+                    speech: ids[1],
+                    seq,
+                },
+                ms(t0, 1430 + u64::from(seq) * 10),
+            );
+        }
+        p.step(
+            Input::SpeechFinished {
+                speech: ids[1],
+                done: true,
+            },
+            ms(t0, 1520),
+        );
+        // A is confirmed played (seq 9) at 2100.
+        p.step(
+            Input::PlayedSeq {
+                seq: 9,
+                speech: Some(ids[0]),
+            },
+            ms(t0, 2100),
+        );
+        // Cut comes at 2600: only 500 ms (~6 of 10 packets) of B could have played.
+        let mut host = Host::new(p);
+        host.step(Input::Onset, ms(t0, 2150));
+        host.step(
+            Input::Text {
+                utterance: 1,
+                text: "wait, stop".into(),
+                is_final: false,
+            },
+            ms(t0, 2600),
+        );
+        let kept = host
+            .log
+            .iter()
+            .find_map(|(_, a)| match a {
+                Action::Trim { keep, .. } => Some(keep.as_str()),
+                _ => None,
+            })
+            .expect("expected Trim action");
+        assert_eq!(
+            kept, "Alpha release build looks clean. One two three four five six",
+            "B playback starts no earlier than A's end (2100), so at 2600 only ~6 of 10 packets played"
+        );
+        let (heard, dropped) = host
+            .log
+            .iter()
+            .find_map(|(_, a)| match a {
+                Action::Interrupted { heard, dropped, .. } => Some((*heard, *dropped)),
+                _ => None,
+            })
+            .expect("expected Interrupted action");
+        assert_eq!((heard, dropped), (2, 0));
+    }
+
+    #[test]
+    fn client_sink_repeated_legacy_report_does_not_credit_next_sentence() {
+        // Test both when B is still Playing and when B already finished synthesizing (Played).
+        for b_finished in [false, true] {
+            let (mut p, t0) = policy(Sink::Client);
+            let a_text = "Alpha release build looks clean.";
+            let b_text = "One two three four five six seven eight nine ten.";
+            let ids = speaking(&mut p, t0, &[a_text, b_text]);
+            for seq in 0..10 {
+                p.step(
+                    Input::Packet {
+                        speech: ids[0],
+                        seq,
+                    },
+                    ms(t0, 1300 + u64::from(seq) * 10),
+                );
+            }
+            p.step(
+                Input::SpeechFinished {
+                    speech: ids[0],
+                    done: true,
+                },
+                ms(t0, 1400),
+            );
+            p.step(Input::SpeechStarted(ids[1]), ms(t0, 1420));
+            for seq in 0..10 {
+                p.step(
+                    Input::Packet {
+                        speech: ids[1],
+                        seq,
+                    },
+                    ms(t0, 1430 + u64::from(seq) * 10),
+                );
+            }
+            if b_finished {
+                p.step(
+                    Input::SpeechFinished {
+                        speech: ids[1],
+                        done: true,
+                    },
+                    ms(t0, 1520),
+                );
+            }
+            // A finishes at 2100 via legacy report.
+            p.step(
+                Input::PlayedSeq {
+                    seq: 9,
+                    speech: None,
+                },
+                ms(t0, 2100),
+            );
+            // A repeated legacy report (seq 9, speech: None) arrives at 2100 (0 ms into B).
+            p.step(
+                Input::PlayedSeq {
+                    seq: 9,
+                    speech: None,
+                },
+                ms(t0, 2100),
+            );
+            // Cut comes at 2100 (0 ms into B).
+            let a = p.commit(None);
+            let kept = a
+                .iter()
+                .find_map(|x| match x {
+                    Action::Trim { keep, .. } => Some(keep.as_str()),
+                    _ => None,
+                })
+                .expect("expected Trim action");
+            assert_eq!(
+                kept, a_text,
+                "b_finished={b_finished}: ambiguous legacy report at 0 ms into B must keep only Alpha"
+            );
+            let (heard, dropped) = a
+                .iter()
+                .find_map(|x| match x {
+                    Action::Interrupted { heard, dropped, .. } => Some((*heard, *dropped)),
+                    _ => None,
+                })
+                .expect("expected Interrupted action");
+            assert_eq!(
+                (heard, dropped),
+                (1, 1),
+                "b_finished={b_finished}: only Alpha should count as heard"
+            );
+        }
+    }
+
+    #[test]
+    fn early_punctuated_final_with_gate_open_rearms_eot_until_close() {
+        for sink in [Sink::Device, Sink::Client] {
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            // Punctuated early final at 2200 while the gate is still open arms EOT for 250 ms
+            // (2450). With no partial before 2600, EOT fires at 2450 and must re-arm rather than
+            // submitting "Stop." alone.
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "Stop.".into(),
+                    is_final: true,
+                },
+                ms(t0, 2200),
+            );
+            host.step(
+                Input::Text {
+                    utterance: 2,
+                    text: "go back".into(),
+                    is_final: false,
+                },
+                ms(t0, 2600),
+            );
+            host.step(
+                Input::Text {
+                    utterance: 2,
+                    text: "go back to the first one".into(),
+                    is_final: true,
+                },
+                ms(t0, 3000),
+            );
+            host.step(Input::Close, ms(t0, 3100));
+            assert!(
+                host.submits().is_empty(),
+                "{sink:?}: must not submit before Close, got: {:?}",
+                host.submits()
+            );
+            host.advance_to(ms(t0, 10_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: expected one submit after Close, got: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].0,
+                ms(t0, 3800),
+                "{sink:?}: expected submit at 3800 (Close + 700 ms): {submits:?}"
+            );
+            assert_eq!(
+                submits[0].1, "[spoken, 2 s, interrupted] Stop. go back to the first one",
+                "{sink:?}: unexpected submit text"
+            );
+            assert!(submits[0].2, "{sink:?}: expected interrupted: true");
+        }
+    }
+
+    #[test]
+    fn client_sink_legacy_repeat_before_next_sentence_reports_does_not_overcredit() {
+        let (mut p, t0) = policy(Sink::Client);
+        let a_text = "Alpha one two three four five six seven eight nine.";
+        let b_text = "Bravo one two three four five six seven eight nine.";
+        let ids = speaking(&mut p, t0, &[a_text, b_text]);
+        let mut host = Host::new(p);
+        let mut events: Vec<(u64, Input)> = (0..10)
+            .map(|seq| {
+                (
+                    1300 + u64::from(seq) * 10,
+                    Input::Packet {
+                        speech: ids[0],
+                        seq,
+                    },
+                )
+            })
+            .collect();
+        events.push((
+            1400,
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+        ));
+        events.push((1420, Input::SpeechStarted(ids[1])));
+        events.extend((0..10).map(|seq| {
+            (
+                1421 + u64::from(seq) * 10,
+                Input::Packet {
+                    speech: ids[1],
+                    seq,
+                },
+            )
+        }));
+        events.push((
+            1521,
+            Input::SpeechFinished {
+                speech: ids[1],
+                done: true,
+            },
+        ));
+        // Legacy completion for A at 2100, repeated seq 9 at 2150, then B's seq 0/1/2.
+        events.push((2000, Input::Onset));
+        events.push((
+            2100,
+            Input::PlayedSeq {
+                seq: 9,
+                speech: None,
+            },
+        ));
+        events.push((
+            2150,
+            Input::PlayedSeq {
+                seq: 9,
+                speech: None,
+            },
+        ));
+        events.push((
+            2180,
+            Input::PlayedSeq {
+                seq: 0,
+                speech: None,
+            },
+        ));
+        events.push((
+            2260,
+            Input::PlayedSeq {
+                seq: 1,
+                speech: None,
+            },
+        ));
+        events.push((
+            2300,
+            Input::Text {
+                utterance: 1,
+                text: "wait stop".into(),
+                is_final: false,
+            },
+        ));
+        events.push((
+            2340,
+            Input::PlayedSeq {
+                seq: 2,
+                speech: None,
+            },
+        ));
+        events.sort_by_key(|(at, _)| *at);
+        for (at, input) in events {
+            host.step(input, ms(t0, at));
+        }
+        // Cut at 2400 (300 ms into B): B must keep 3 packets' words, not be marked fully played.
+        host.advance_to(ms(t0, 2400));
+        assert!(
+            !host.policy.ledger.sentences[1].remote_played,
+            "repeated legacy seq must not cause B's seq 0 to mark B fully played"
+        );
+        let kept = host
+            .log
+            .iter()
+            .find_map(|(_, a)| match a {
+                Action::Trim { keep, .. } => Some(keep.as_str()),
+                _ => None,
+            })
+            .expect("expected Trim action on cut at 2400");
+        assert_eq!(
+            kept, "Alpha one two three four five six seven eight nine. Bravo one two",
+            "B must keep 3 packets (Bravo one two) at 2400"
+        );
+        let (heard, dropped) = host
+            .log
+            .iter()
+            .find_map(|(_, a)| match a {
+                Action::Interrupted { heard, dropped, .. } => Some((*heard, *dropped)),
+                _ => None,
+            })
+            .expect("expected Interrupted action on cut at 2400");
+        assert_eq!((heard, dropped), (2, 0));
+    }
+
+    #[test]
+    fn client_sink_report_lag_does_not_undercredit_next_sentence() {
+        for lag_ms in [0u64, 100, 150, 250] {
+            let (mut p, t0) = policy(Sink::Client);
+            let a_text = "Alpha one two three four five six seven eight nine.";
+            let b_text = "Bravo one two three four five six seven eight nine.";
+            let ids = speaking(&mut p, t0, &[a_text, b_text]);
+            let mut host = Host::new(p);
+            let mut events: Vec<(u64, Input)> = (0..10)
+                .map(|seq| {
+                    (
+                        1300 + u64::from(seq) * 10,
+                        Input::Packet {
+                            speech: ids[0],
+                            seq,
+                        },
+                    )
+                })
+                .collect();
+            events.push((
+                1400,
+                Input::SpeechFinished {
+                    speech: ids[0],
+                    done: true,
+                },
+            ));
+            events.push((1420, Input::SpeechStarted(ids[1])));
+            events.extend((0..10).map(|seq| {
+                (
+                    1421 + u64::from(seq) * 10,
+                    Input::Packet {
+                        speech: ids[1],
+                        seq,
+                    },
+                )
+            }));
+            events.push((
+                1521,
+                Input::SpeechFinished {
+                    speech: ids[1],
+                    done: true,
+                },
+            ));
+            // A finishes real playback at 2100 (1300 + 10 * 80 ms), but its completion report
+            // arrives `lag_ms` late. B's seq 3 report arrives on time at 2420 (2100 + 4 * 80 ms),
+            // and the cut lands 10 ms later at 2430 (Onset 2030 + 400 ms hold).
+            events.push((2030, Input::Onset));
+            events.push((
+                2100 + lag_ms,
+                Input::PlayedSeq {
+                    seq: 9,
+                    speech: Some(ids[0]),
+                },
+            ));
+            events.push((
+                2300,
+                Input::Text {
+                    utterance: 1,
+                    text: "wait stop".into(),
+                    is_final: false,
+                },
+            ));
+            events.push((
+                2420,
+                Input::PlayedSeq {
+                    seq: 3,
+                    speech: Some(ids[1]),
+                },
+            ));
+            events.sort_by_key(|(at, _)| *at);
+            for (at, input) in events {
+                host.step(input, ms(t0, at));
+            }
+            host.advance_to(ms(t0, 2430));
+            let kept = host
+                .log
+                .iter()
+                .find_map(|(_, a)| match a {
+                    Action::Trim { keep, .. } => Some(keep.as_str()),
+                    _ => None,
+                })
+                .expect("expected Trim action");
+            assert_eq!(
+                kept, "Alpha one two three four five six seven eight nine. Bravo one two three",
+                "lag_ms={lag_ms}: A's report lag must not clamp B's 4 genuinely played packets"
+            );
+            let (heard, dropped) = host
+                .log
+                .iter()
+                .find_map(|(_, a)| match a {
+                    Action::Interrupted { heard, dropped, .. } => Some((*heard, *dropped)),
+                    _ => None,
+                })
+                .expect("expected Interrupted action");
+            assert_eq!((heard, dropped), (2, 0), "lag_ms={lag_ms}");
+        }
+    }
+
+    #[test]
+    fn closed_partial_late_final_within_grace_is_submitted_once() {
+        for sink in [Sink::Device, Sink::Client] {
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(Input::Close, ms(t0, 2150));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait stop".into(),
+                    is_final: false,
+                },
+                ms(t0, 2200),
+            );
+            // EOT fires at 2900; late final arrives at 3000 (within grace).
+            host.advance_to(ms(t0, 2999));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait, stop the build".into(),
+                    is_final: true,
+                },
+                ms(t0, 3000),
+            );
+            host.advance_to(ms(t0, 10_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: expected one submit, got: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].0,
+                ms(t0, 3000),
+                "{sink:?}: late final arriving during grace must submit immediately at 3000, got: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].1, "[spoken, 1 s, interrupted] wait, stop the build",
+                "{sink:?}: late final within grace must not lose words"
+            );
+            assert!(submits[0].2, "{sink:?}: expected interrupted: true");
+        }
+    }
+
+    #[test]
+    fn closed_partial_late_final_after_grace_falls_back_once_and_ignores_final() {
+        for sink in [Sink::Device, Sink::Client] {
+            // (1) Late final arrives while still in Thinking after grace expires.
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(Input::Close, ms(t0, 2150));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait stop".into(),
+                    is_final: false,
+                },
+                ms(t0, 2200),
+            );
+            host.advance_to(ms(t0, 4899));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait, stop the build".into(),
+                    is_final: true,
+                },
+                ms(t0, 4900),
+            );
+            host.advance_to(ms(t0, 10_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: late final after grace must never cause a second Submit: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].0,
+                ms(t0, 2900) + LATE_FINAL_GRACE,
+                "{sink:?}: fallback must submit at 2900 + grace: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].1, "[spoken, 1 s, interrupted] wait stop",
+                "{sink:?}: unexpected fallback text"
+            );
+            assert!(submits[0].2, "{sink:?}: expected interrupted: true");
+
+            // (2) Even if the next turn finishes quickly and returns to Listening before
+            // the stale final arrives at 4900, it must still never cause a second Submit.
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(Input::Close, ms(t0, 2150));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait stop".into(),
+                    is_final: false,
+                },
+                ms(t0, 2200),
+            );
+            host.advance_to(ms(t0, 4400));
+            host.step(Input::TurnStarted(8), ms(t0, 4500));
+            host.step(Input::TurnFinished("end_turn".into()), ms(t0, 4600));
+            assert_eq!(host.policy.state, State::Listening);
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait, stop the build".into(),
+                    is_final: true,
+                },
+                ms(t0, 4900),
+            );
+            host.advance_to(ms(t0, 10_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: stale final arriving in Listening must never cause a second Submit: {submits:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn open_gate_final_without_close_submits_at_cap() {
+        for sink in [Sink::Device, Sink::Client] {
+            // (1) Early final at commit (N1): submits at onset + OPEN_GATE_CAP.
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "stop".into(),
+                    is_final: true,
+                },
+                ms(t0, 2200),
+            );
+            host.advance_to(ms(t0, 40_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: open-gate hold without Close must submit at cap: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].0,
+                ms(t0, 1700) + OPEN_GATE_CAP,
+                "{sink:?}: submit must land at onset + cap: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].1, "[spoken, 1 s, interrupted] stop",
+                "{sink:?}: unexpected submit text"
+            );
+            assert!(submits[0].2, "{sink:?}: expected interrupted: true");
+
+            // (2) Final arrives well after onset while gate stays open: the cap is
+            // measured from onset (1700), not from the final (6000).
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait".into(),
+                    is_final: false,
+                },
+                ms(t0, 2200),
+            );
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait stop".into(),
+                    is_final: true,
+                },
+                ms(t0, 6000),
+            );
+            host.advance_to(ms(t0, 40_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: delayed final without Close must submit once at onset + cap: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].0,
+                ms(t0, 1700) + OPEN_GATE_CAP,
+                "{sink:?}: cap must be measured from onset (1700), not final (6000): {submits:?}"
+            );
+            assert!(
+                submits[0].1.ends_with(", interrupted] wait stop"),
+                "{sink:?}: unexpected submit text: {:?}",
+                submits[0].1
+            );
+            assert!(submits[0].2, "{sink:?}: expected interrupted: true");
+        }
+    }
+
+    #[test]
+    fn open_gate_final_with_close_before_cap_submits_after_close() {
+        for sink in [Sink::Device, Sink::Client] {
+            let (mut p, t0) = policy(sink);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "stop".into(),
+                    is_final: true,
+                },
+                ms(t0, 2200),
+            );
+            host.step(Input::Close, ms(t0, 8000));
+            host.advance_to(ms(t0, 30_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{sink:?}: Close before cap must submit once: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].0,
+                ms(t0, 8700),
+                "{sink:?}: submit must land at Close + end_of_turn_ms: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].1, "[spoken, 7 s, interrupted] stop",
+                "{sink:?}: unexpected submit text"
+            );
+            assert!(submits[0].2, "{sink:?}: expected interrupted: true");
+        }
+    }
+
+    #[test]
+    fn client_sink_queued_sentence_gets_no_credit_before_first_packet() {
+        let a_text = "Alpha one two three four five six seven eight nine.";
+        let b_text = "Bravo one two three four five six seven eight nine.";
+
+        // N15a: A has 4 packets (est end 1620, reported at 1620). B's SpeechStarted arrives at
+        // 1420, first packet at 3120 (1500 ms TTS lag after A's end), cut at 3320 (200 ms into B).
+        let (mut p, t0) = policy(Sink::Client);
+        let ids = speaking(&mut p, t0, &[a_text, b_text]);
+        let mut host = Host::new(p);
+        let mut events: Vec<(u64, Input)> = (0..4)
+            .map(|seq| {
+                (
+                    1300 + u64::from(seq) * 10,
+                    Input::Packet {
+                        speech: ids[0],
+                        seq,
+                    },
+                )
+            })
+            .collect();
+        events.push((
+            1340,
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+        ));
+        events.push((1420, Input::SpeechStarted(ids[1])));
+        events.push((
+            1620,
+            Input::PlayedSeq {
+                seq: 3,
+                speech: Some(ids[0]),
+            },
+        ));
+        events.extend((0..10).map(|seq| {
+            (
+                3120 + u64::from(seq) * 10,
+                Input::Packet {
+                    speech: ids[1],
+                    seq,
+                },
+            )
+        }));
+        events.push((
+            3220,
+            Input::SpeechFinished {
+                speech: ids[1],
+                done: true,
+            },
+        ));
+        events.push((2920, Input::Onset));
+        events.push((
+            3000,
+            Input::Text {
+                utterance: 1,
+                text: "wait stop".into(),
+                is_final: false,
+            },
+        ));
+        events.sort_by_key(|(at, _)| *at);
+        for (at, input) in events {
+            host.step(input, ms(t0, at));
+        }
+        host.advance_to(ms(t0, 3320));
+        let kept = host
+            .log
+            .iter()
+            .find_map(|(_, a)| match a {
+                Action::Trim { keep, .. } => Some(keep.as_str()),
+                _ => None,
+            })
+            .expect("expected Trim action for N15a");
+        let b_kept = kept
+            .strip_prefix(a_text)
+            .expect("A must be kept in full")
+            .trim();
+        assert!(
+            b_kept.split_whitespace().count() <= 3,
+            "N15a: at most 3 packets of B could have played in 200 ms after first packet, kept={kept:?}"
+        );
+        assert_eq!(kept, format!("{a_text} Bravo one"));
+
+        // N15b: cut at 2620, before B's first packet arrives -> B gets no credit and is dropped.
+        let (mut p, t0) = policy(Sink::Client);
+        let ids = speaking(&mut p, t0, &[a_text, b_text]);
+        let mut host = Host::new(p);
+        let mut events: Vec<(u64, Input)> = (0..4)
+            .map(|seq| {
+                (
+                    1300 + u64::from(seq) * 10,
+                    Input::Packet {
+                        speech: ids[0],
+                        seq,
+                    },
+                )
+            })
+            .collect();
+        events.push((
+            1340,
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+        ));
+        events.push((1420, Input::SpeechStarted(ids[1])));
+        events.push((
+            1620,
+            Input::PlayedSeq {
+                seq: 3,
+                speech: Some(ids[0]),
+            },
+        ));
+        events.push((2220, Input::Onset));
+        events.push((
+            2300,
+            Input::Text {
+                utterance: 1,
+                text: "wait stop".into(),
+                is_final: false,
+            },
+        ));
+        events.sort_by_key(|(at, _)| *at);
+        for (at, input) in events {
+            host.step(input, ms(t0, at));
+        }
+        host.advance_to(ms(t0, 2620));
+        let kept = host
+            .log
+            .iter()
+            .find_map(|(_, a)| match a {
+                Action::Trim { keep, .. } => Some(keep.as_str()),
+                _ => None,
+            })
+            .expect("expected Trim action for N15b");
+        assert_eq!(kept, a_text);
+        let (heard, dropped) = host
+            .log
+            .iter()
+            .find_map(|(_, a)| match a {
+                Action::Interrupted { heard, dropped, .. } => Some((*heard, *dropped)),
+                _ => None,
+            })
+            .expect("expected Interrupted action for N15b");
+        assert_eq!((heard, dropped), (1, 1));
+    }
+
+    #[test]
+    fn client_sink_first_sentence_gets_no_credit_before_first_packet() {
+        let a_text = "Alpha one two three four five six seven eight nine.";
+        // N15c: first sentence SpeechStarted at 1300, first packet at 2800 (1500 ms TTS lag),
+        // cut at 3000 (200 ms after first packet), no PlayedSeq reports.
+        let (mut p, t0) = policy(Sink::Client);
+        let ids = speaking(&mut p, t0, &[a_text]);
+        let mut host = Host::new(p);
+        let mut events: Vec<(u64, Input)> = (0..10)
+            .map(|seq| {
+                (
+                    2800 + u64::from(seq) * 10,
+                    Input::Packet {
+                        speech: ids[0],
+                        seq,
+                    },
+                )
+            })
+            .collect();
+        events.push((
+            2900,
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: true,
+            },
+        ));
+        events.push((2600, Input::Onset));
+        events.push((
+            2700,
+            Input::Text {
+                utterance: 1,
+                text: "wait stop".into(),
+                is_final: false,
+            },
+        ));
+        events.sort_by_key(|(at, _)| *at);
+        for (at, input) in events {
+            host.step(input, ms(t0, at));
+        }
+        host.advance_to(ms(t0, 3000));
+        let kept = host
+            .log
+            .iter()
+            .find_map(|(_, a)| match a {
+                Action::Trim { keep, .. } => Some(keep.as_str()),
+                _ => None,
+            })
+            .expect("expected Trim action for N15c");
+        assert!(
+            kept.split_whitespace().count() <= 3,
+            "N15c: at most 3 packets of A could have played in 200 ms after first packet, kept={kept:?}"
+        );
+        assert_eq!(kept, "Alpha one");
+    }
+
+    #[test]
+    fn speech_resuming_during_grace_keeps_all_words() {
+        for sink in [Sink::Device, Sink::Client] {
+            for (u1_final_at, expected_body) in [
+                (Some(3300u64), "wait, stop the build and the tests"),
+                (None, "wait stop and the tests"),
+                (Some(6000), "wait stop and the tests"),
+            ] {
+                for partials in [vec![3600u64], vec![3500, 4300]] {
+                    let (mut p, t0) = policy(sink);
+                    let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+                    let mut host = Host::new(p);
+                    let mut events: Vec<(u64, Input)> = vec![
+                        (1700, Input::Onset),
+                        (2150, Input::Close),
+                        (
+                            2200,
+                            Input::Text {
+                                utterance: 1,
+                                text: "wait stop".into(),
+                                is_final: false,
+                            },
+                        ),
+                        (3200, Input::Onset),
+                        (4400, Input::Close),
+                        (
+                            4600,
+                            Input::Text {
+                                utterance: 2,
+                                text: "and the tests".into(),
+                                is_final: true,
+                            },
+                        ),
+                    ];
+                    for &pt in &partials {
+                        events.push((
+                            pt,
+                            Input::Text {
+                                utterance: 2,
+                                text: "and the tests".into(),
+                                is_final: false,
+                            },
+                        ));
+                    }
+                    if let Some(ft) = u1_final_at {
+                        events.push((
+                            ft,
+                            Input::Text {
+                                utterance: 1,
+                                text: "wait, stop the build".into(),
+                                is_final: true,
+                            },
+                        ));
+                    }
+                    events.sort_by_key(|(at, _)| *at);
+                    for (at, input) in events {
+                        host.step(input, ms(t0, at));
+                    }
+                    host.advance_to(ms(t0, 12_000));
+                    let submits = host.submits();
+                    assert_eq!(
+                        submits.len(),
+                        1,
+                        "{sink:?} u1_final={u1_final_at:?} partials={partials:?}: expected exactly one submit: {submits:?}"
+                    );
+                    assert_eq!(
+                        submits[0].1,
+                        format!("[spoken, 3 s, interrupted] {expected_body}"),
+                        "{sink:?} u1_final={u1_final_at:?} partials={partials:?}: resumed speech lost words"
+                    );
+                    assert!(submits[0].2, "{sink:?}: expected interrupted: true");
+                }
+            }
+        }
+
+        // Bounded by cap if speech resumes during grace and Close never arrives.
+        let (mut p, t0) = policy(Sink::Device);
+        let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+        let mut host = Host::new(p);
+        host.step(Input::Onset, ms(t0, 1700));
+        host.step(Input::Close, ms(t0, 2150));
+        host.step(
+            Input::Text {
+                utterance: 1,
+                text: "wait stop".into(),
+                is_final: false,
+            },
+            ms(t0, 2200),
+        );
+        host.step(Input::Onset, ms(t0, 3200));
+        host.step(
+            Input::Text {
+                utterance: 2,
+                text: "and the tests".into(),
+                is_final: false,
+            },
+            ms(t0, 3600),
+        );
+        host.advance_to(ms(t0, 40_000));
+        let submits = host.submits();
+        assert_eq!(
+            submits.len(),
+            1,
+            "expected bounded submit at cap: {submits:?}"
+        );
+        assert_eq!(
+            submits[0].0,
+            ms(t0, 3200) + OPEN_GATE_CAP,
+            "resumed open gate without Close must submit at resumed onset + cap: {submits:?}"
+        );
+        assert_eq!(submits[0].1, "[spoken, 1 s, interrupted] wait stop");
+    }
+
+    #[test]
+    fn early_final_held_past_vad_max_open_keeps_all_words() {
+        for close in [16_712u64, 16_900, 19_692] {
+            for lag in [100u64, 200, 600] {
+                let (mut p, t0) = policy(Sink::Device);
+                let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+                let mut host = Host::new(p);
+                let mut events = vec![
+                    (1700u64, Input::Onset),
+                    (
+                        2200,
+                        Input::Text {
+                            utterance: 1,
+                            text: "Stop.".into(),
+                            is_final: true,
+                        },
+                    ),
+                ];
+                let mut t = 2300u64;
+                while t < close {
+                    events.push((
+                        t,
+                        Input::Text {
+                            utterance: 2,
+                            text: "and keep going with the build".into(),
+                            is_final: false,
+                        },
+                    ));
+                    t += 500;
+                }
+                events.push((close, Input::Close));
+                events.push((
+                    close + lag,
+                    Input::Text {
+                        utterance: 2,
+                        text: "and keep going with the build please".into(),
+                        is_final: true,
+                    },
+                ));
+                events.sort_by_key(|(at, _)| *at);
+                for (at, input) in events {
+                    host.step(input, ms(t0, at));
+                }
+                host.advance_to(ms(t0, 35_000));
+                let submits = host.submits();
+                assert_eq!(
+                    submits.len(),
+                    1,
+                    "close={close} lag={lag}: expected one submit, got: {submits:?}"
+                );
+                assert!(
+                    submits[0]
+                        .1
+                        .ends_with(", interrupted] Stop. and keep going with the build please"),
+                    "close={close} lag={lag}: lost words after early final: {:?}",
+                    submits[0].1
+                );
+                assert!(
+                    submits[0].2,
+                    "close={close} lag={lag}: expected interrupted"
+                );
+            }
+        }
+
+        let max_open_samples =
+            (voice::vad::Gate::MAX_OPEN + voice::vad::Gate::PREROLL) * voice::vad::FRAME;
+        assert!(
+            OPEN_GATE_FINISH_SLACK >= voice::mlx::deadline_for(max_open_samples),
+            "OPEN_GATE_FINISH_SLACK ({OPEN_GATE_FINISH_SLACK:?}) must cover mlx::deadline_for at MAX_OPEN+PREROLL ({:?})",
+            voice::mlx::deadline_for(max_open_samples)
+        );
+
+        // With no Close and no u2 final (frames stopped), the pending early final still
+        // submits at the bounded deadline owned by policy.rs.
+        let (mut p, t0) = policy(Sink::Device);
+        let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+        let mut host = Host::new(p);
+        host.step(Input::Onset, ms(t0, 1700));
+        host.step(
+            Input::Text {
+                utterance: 1,
+                text: "Stop.".into(),
+                is_final: true,
+            },
+            ms(t0, 2200),
+        );
+        host.advance_to(ms(t0, 40_000));
+        let submits = host.submits();
+        assert_eq!(
+            submits.len(),
+            1,
+            "no-Close fallback must submit once: {submits:?}"
+        );
+        assert_eq!(submits[0].0, ms(t0, 1700) + OPEN_GATE_CAP);
+        assert_eq!(submits[0].1, "[spoken, 1 s, interrupted] Stop.");
+    }
+
+    #[test]
+    fn turn_started_during_grace_submits_fallback_without_stranding() {
+        // (1) P8b: TurnStarted during grace, TurnFinished, no more speech at all.
+        let (mut p, t0) = policy(Sink::Device);
+        let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+        let mut host = Host::new(p);
+        host.step(Input::Onset, ms(t0, 1700));
+        host.step(Input::Close, ms(t0, 2150));
+        host.step(
+            Input::Text {
+                utterance: 1,
+                text: "wait stop".into(),
+                is_final: false,
+            },
+            ms(t0, 2200),
+        );
+        host.advance_to(ms(t0, 3299));
+        host.step(Input::TurnStarted(9), ms(t0, 3300));
+        host.step(Input::TurnFinished("end_turn".into()), ms(t0, 5000));
+        host.advance_to(ms(t0, 30_000));
+        let submits = host.submits();
+        assert_eq!(
+            submits.len(),
+            1,
+            "TurnStarted during grace must submit fallback rather than stranding it: {submits:?}"
+        );
+        assert_eq!(submits[0].0, ms(t0, 3300));
+        assert_eq!(submits[0].1, "[spoken, 1 s, interrupted] wait stop");
+        assert!(submits[0].2);
+        assert_eq!(host.policy.state, State::Listening);
+        assert!(
+            host.policy.pending.is_empty(),
+            "fallback must not be stranded in pending: {:?}",
+            host.policy.pending
+        );
+
+        // (2) A late u1 final after TurnStarted flushed the fallback is discarded, and
+        // a subsequent normal turn (G4 TurnStarted) submits cleanly on its own.
+        host.step(
+            Input::Text {
+                utterance: 1,
+                text: "wait, stop the build".into(),
+                is_final: true,
+            },
+            ms(t0, 30_500),
+        );
+        host.step(Input::Onset, ms(t0, 31_000));
+        host.step(
+            Input::Text {
+                utterance: 2,
+                text: "next thing".into(),
+                is_final: true,
+            },
+            ms(t0, 31_400),
+        );
+        host.step(Input::Close, ms(t0, 31_500));
+        host.advance_to(ms(t0, 35_000));
+        let submits = host.submits();
+        assert_eq!(
+            submits.len(),
+            2,
+            "late u1 final must not submit and next turn must submit independently: {submits:?}"
+        );
+        assert_eq!(submits[1].1, "[spoken, 1 s] next thing");
+        assert!(!submits[1].2);
+    }
+
+    #[test]
+    fn closed_partial_empty_final_during_grace_submits_immediately() {
+        let (mut p, t0) = policy(Sink::Device);
+        let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+        let mut host = Host::new(p);
+        host.step(Input::Onset, ms(t0, 1700));
+        host.step(Input::Close, ms(t0, 2150));
+        host.step(
+            Input::Text {
+                utterance: 1,
+                text: "wait stop".into(),
+                is_final: false,
+            },
+            ms(t0, 2200),
+        );
+        // EOT fires at 2900 -> Waiting; empty final arrives at 3100 -> submits at 3100.
+        host.advance_to(ms(t0, 3099));
+        host.step(
+            Input::Text {
+                utterance: 1,
+                text: String::new(),
+                is_final: true,
+            },
+            ms(t0, 3100),
+        );
+        host.advance_to(ms(t0, 10_000));
+        let submits = host.submits();
+        assert_eq!(submits.len(), 1, "expected one submit: {submits:?}");
+        assert_eq!(
+            submits[0].0,
+            ms(t0, 3100),
+            "empty final during grace must submit immediately at 3100: {submits:?}"
+        );
+        assert_eq!(submits[0].1, "[spoken, 1 s, interrupted] wait stop");
+        assert!(submits[0].2);
+    }
+
+    #[test]
+    fn cancel_error_and_turn_started_clear_gate_open_and_fallback_grace() {
+        // (1) TurnFinished("cancelled" | "error") clears gate_open_until.
+        for reason in ["cancelled", "error"] {
+            let (mut p, t0) = policy(Sink::Device);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "stop".into(),
+                    is_final: true,
+                },
+                ms(t0, 2200),
+            );
+            assert!(host.policy.gate_open_until.is_some());
+            host.step(Input::TurnFinished(reason.into()), ms(t0, 2500));
+            assert!(
+                host.policy.gate_open_until.is_none(),
+                "{reason}: must clear gate_open_until"
+            );
+            host.advance_to(ms(t0, 5_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "{reason}: cleared gate_open_until must let EOT submit at 2900: {submits:?}"
+            );
+            assert_eq!(submits[0].0, ms(t0, 2900));
+        }
+
+        // (2) TurnFinished("cancelled" | "error") clears pending_fallback and FallbackGrace.
+        for reason in ["cancelled", "error"] {
+            let (mut p, t0) = policy(Sink::Device);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(Input::Close, ms(t0, 2150));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "wait stop".into(),
+                    is_final: false,
+                },
+                ms(t0, 2200),
+            );
+            host.advance_to(ms(t0, 3299));
+            assert_eq!(host.policy.fallback_grace, FallbackGrace::Waiting);
+            host.step(Input::TurnFinished(reason.into()), ms(t0, 3300));
+            assert!(
+                host.policy.pending_fallback.is_none(),
+                "{reason}: must clear pending_fallback"
+            );
+            assert_eq!(
+                host.policy.fallback_grace,
+                FallbackGrace::Pending,
+                "{reason}: must reset fallback_grace to Pending"
+            );
+            // Empty final at 3500 must NOT early-exit now that grace state was cleared.
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: String::new(),
+                    is_final: true,
+                },
+                ms(t0, 3500),
+            );
+            host.advance_to(ms(t0, 5_000));
+            let submits = host.submits();
+            assert_eq!(submits.len(), 1);
+            assert_eq!(
+                submits[0].0,
+                ms(t0, 3900),
+                "{reason}: empty final after grace cleared must not early-submit at 3500: {submits:?}"
+            );
+        }
+
+        // (3) TurnStarted in Listening clears stale gate_open_until.
+        let (mut p, t0) = policy(Sink::Device);
+        let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+        let mut host = Host::new(p);
+        host.step(Input::Onset, ms(t0, 1700));
+        host.step(
+            Input::Text {
+                utterance: 1,
+                text: "wait stop".into(),
+                is_final: false,
+            },
+            ms(t0, 2200),
+        );
+        assert!(host.policy.gate_open_until.is_some());
+        host.step(Input::TurnStarted(9), ms(t0, 2500));
+        assert!(
+            host.policy.gate_open_until.is_none(),
+            "TurnStarted must clear gate_open_until"
+        );
+        host.step(Input::TurnFinished("end_turn".into()), ms(t0, 3000));
+        host.step(Input::Onset, ms(t0, 4000));
+        host.step(
+            Input::Text {
+                utterance: 2,
+                text: "next thing".into(),
+                is_final: true,
+            },
+            ms(t0, 4400),
+        );
+        host.advance_to(ms(t0, 6_000));
+        let submits = host.submits();
+        assert_eq!(
+            submits.len(),
+            1,
+            "next turn must submit at 5100 without being held by stale gate_open_until: {submits:?}"
+        );
+        assert_eq!(submits[0].0, ms(t0, 5100));
+    }
+
+    #[test]
+    fn onset_during_grace_without_close_submits_at_cap() {
+        // E3: Waiting with "wait stop" pending, Onset at 3200, then nothing ->
+        // exactly one Submit at 3200 + OPEN_GATE_CAP (28692).
+        let (mut p, t0) = policy(Sink::Device);
+        let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+        let mut host = Host::new(p);
+        host.step(Input::Onset, ms(t0, 1700));
+        host.step(Input::Close, ms(t0, 2150));
+        host.step(
+            Input::Text {
+                utterance: 1,
+                text: "wait stop".into(),
+                is_final: false,
+            },
+            ms(t0, 2200),
+        );
+        host.advance_to(ms(t0, 3199));
+        assert_eq!(host.policy.fallback_grace, FallbackGrace::Waiting);
+        host.step(Input::Onset, ms(t0, 3200));
+        host.advance_to(ms(t0, 60_000));
+        let submits = host.submits();
+        assert_eq!(
+            submits.len(),
+            1,
+            "E3: onset during Waiting with no Close must submit at cap: {submits:?}"
+        );
+        assert_eq!(submits[0].0, ms(t0, 3200) + OPEN_GATE_CAP);
+        assert_eq!(submits[0].1, "[spoken, 1 s, interrupted] wait stop");
+        assert!(submits[0].2);
+        assert_eq!(host.policy.state, State::Thinking);
+        assert!(host.policy.pending.is_empty());
+
+        // E3b: a late u1 final arriving after that cap-forced submit is discarded
+        // and must not produce a second Submit.
+        host.step(
+            Input::Text {
+                utterance: 1,
+                text: "wait, stop the build".into(),
+                is_final: true,
+            },
+            ms(t0, 61_000),
+        );
+        host.advance_to(ms(t0, 70_000));
+        let submits = host.submits();
+        assert_eq!(
+            submits.len(),
+            1,
+            "E3b: late u1 final after cap-forced fallback submit must not duplicate: {submits:?}"
+        );
+
+        // After E3b discards u1's late final, a short new utterance (< barge_in_min_ms)
+        // must clear any stale post_cap_open on Onset and not cancel the reply (pins N5b).
+        let log_before_short = host.log.len();
+        host.step(Input::Onset, ms(t0, 71_000));
+        host.step(Input::Close, ms(t0, 71_100));
+        host.step(
+            Input::Text {
+                utterance: 2,
+                text: "hello there".into(),
+                is_final: true,
+            },
+            ms(t0, 71_100),
+        );
+        host.advance_to(ms(t0, 75_000));
+        let unexpected: Vec<_> = host.log[log_before_short..]
+            .iter()
+            .filter(|(_, a)| {
+                matches!(
+                    a,
+                    Action::StopSpeech | Action::Cancel(_) | Action::Submit { .. }
+                )
+            })
+            .collect();
+        assert!(
+            unexpected.is_empty(),
+            "short utterance after E3b must not cancel or submit: {unexpected:?}"
+        );
+    }
+
+    fn run_e1_post_cap(close: u64, partials_after_cap: bool, send_turn_started: bool) {
+        let cap_ms = 1700 + OPEN_GATE_CAP.as_millis() as u64;
+        let (mut p, t0) = policy(Sink::Device);
+        let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+        let mut host = Host::new(p);
+        let mut events: Vec<(u64, Input)> = vec![
+            (1700, Input::Onset),
+            (
+                2200,
+                Input::Text {
+                    utterance: 1,
+                    text: "Stop.".into(),
+                    is_final: true,
+                },
+            ),
+        ];
+        let partial_limit = if partials_after_cap { close } else { cap_ms };
+        let mut t = 2300u64;
+        while t < partial_limit {
+            events.push((
+                t,
+                Input::Text {
+                    utterance: 2,
+                    text: "and keep going with the build".into(),
+                    is_final: false,
+                },
+            ));
+            t += 500;
+        }
+        if send_turn_started {
+            events.push((cap_ms + 50, Input::TurnStarted(8)));
+        }
+        events.push((close, Input::Close));
+        events.sort_by_key(|(at, _)| *at);
+        for (at, input) in events {
+            host.step(input, ms(t0, at));
+        }
+        assert_eq!(
+            host.policy.state,
+            State::Thinking,
+            "E1 close={close} partials_after_cap={partials_after_cap} turn_started={send_turn_started}: expected Thinking just before post-cap Final"
+        );
+        let log_before_final = host.log.len();
+        host.step(
+            Input::Text {
+                utterance: 2,
+                text: "and keep going with the build please".into(),
+                is_final: true,
+            },
+            ms(t0, close),
+        );
+        host.advance_to(ms(t0, 60_000));
+        let submits = host.submits();
+        assert_eq!(
+            submits.len(),
+            2,
+            "E1 close={close} partials_after_cap={partials_after_cap} turn_started={send_turn_started}: expected two submits (cap + rest), got: {submits:?}"
+        );
+        assert_eq!(submits[0].0, ms(t0, cap_ms));
+        assert_eq!(submits[0].1, "[spoken, 1 s, interrupted] Stop.");
+        assert!(submits[0].2);
+        let after_final = &host.log[log_before_final..];
+        let stop_idx = after_final
+            .iter()
+            .position(|(at, a)| *at == ms(t0, close) && matches!(a, Action::StopSpeech))
+            .unwrap_or_else(|| {
+                panic!("E1 close={close}: expected StopSpeech at post-cap Final in Thinking, got: {after_final:?}")
+            });
+        let cancel_idx = after_final
+            .iter()
+            .position(|(at, a)| *at == ms(t0, close) && matches!(a, Action::Cancel(None)))
+            .unwrap_or_else(|| {
+                panic!("E1 close={close}: expected Cancel(None) at post-cap Final in Thinking, got: {after_final:?}")
+            });
+        let submit_idx = after_final
+            .iter()
+            .position(|(at, a)| {
+                *at == ms(t0, close + 700)
+                    && matches!(
+                        a,
+                        Action::Submit { text, interrupted: false }
+                            if text.ends_with("] and keep going with the build please")
+                    )
+            })
+            .unwrap_or_else(|| {
+                panic!("E1 close={close}: expected Submit of rest after post-cap Final, got: {after_final:?}")
+            });
+        assert!(
+            stop_idx < cancel_idx && cancel_idx < submit_idx,
+            "E1 close={close}: expected StopSpeech ({stop_idx}) < Cancel(None) ({cancel_idx}) < Submit ({submit_idx}), got: {after_final:?}"
+        );
+        assert_eq!(submits[1].0, ms(t0, close + 700));
+        assert!(
+            submits[1]
+                .1
+                .ends_with("] and keep going with the build please"),
+            "E1 close={close}: second submit lost or altered words: {:?}",
+            submits[1].1
+        );
+        assert!(
+            !submits[1].1.contains("Stop."),
+            "E1 close={close}: second submit must not duplicate first: {:?}",
+            submits[1].1
+        );
+        assert!(!submits[1].2);
+        assert_eq!(host.policy.state, State::Thinking);
+        assert!(host.policy.pending.is_empty());
+    }
+
+    #[test]
+    fn post_cap_final_before_cap_and_at_cap_plus_200_reaches_submit() {
+        // E1 (i): Close and Final arrive together at 1700 + 24988 = 26688 (before
+        // cap 27192) -> one Submit with every word.
+        let (mut p, t0) = policy(Sink::Device);
+        let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+        let mut host = Host::new(p);
+        let mut events: Vec<(u64, Input)> = vec![
+            (1700, Input::Onset),
+            (
+                2200,
+                Input::Text {
+                    utterance: 1,
+                    text: "Stop.".into(),
+                    is_final: true,
+                },
+            ),
+        ];
+        let mut t = 2300u64;
+        while t < 26_688 {
+            events.push((
+                t,
+                Input::Text {
+                    utterance: 2,
+                    text: "and keep going with the build".into(),
+                    is_final: false,
+                },
+            ));
+            t += 500;
+        }
+        events.push((26_688, Input::Close));
+        events.push((
+            26_688,
+            Input::Text {
+                utterance: 2,
+                text: "and keep going with the build please".into(),
+                is_final: true,
+            },
+        ));
+        for (at, input) in events {
+            host.step(input, ms(t0, at));
+        }
+        host.advance_to(ms(t0, 60_000));
+        let submits = host.submits();
+        assert_eq!(
+            submits.len(),
+            1,
+            "E1 before cap (26688): expected one submit, got: {submits:?}"
+        );
+        assert_eq!(submits[0].0, ms(t0, 26_688 + 700));
+        assert_eq!(
+            submits[0].1,
+            "[spoken, 25 s, interrupted] Stop. and keep going with the build please"
+        );
+        assert!(submits[0].2);
+
+        // E1 (ii): Close and Final arrive together at cap + 200 (27392).
+        let cap_ms = 1700 + OPEN_GATE_CAP.as_millis() as u64;
+        for partials_after_cap in [true, false] {
+            for send_turn_started in [false, true] {
+                run_e1_post_cap(cap_ms + 200, partials_after_cap, send_turn_started);
+            }
+        }
+    }
+
+    #[test]
+    fn post_cap_final_at_cap_plus_3s_reaches_second_submit() {
+        // E1 (iii): Close and Final arrive together at cap + 3 s (30192) while Thinking.
+        let cap_ms = 1700 + OPEN_GATE_CAP.as_millis() as u64;
+        for partials_after_cap in [true, false] {
+            for send_turn_started in [false, true] {
+                run_e1_post_cap(cap_ms + 3_000, partials_after_cap, send_turn_started);
+            }
+        }
+    }
+
+    #[test]
+    fn post_cap_final_during_speaking_reaches_second_submit() {
+        // Post-cap final arriving after the agent already started speaking its
+        // reply to "Stop." still cuts in and delivers the remaining words once.
+        let cap_ms = 1700 + OPEN_GATE_CAP.as_millis() as u64;
+        for close in [cap_ms + 200, cap_ms + 3_000] {
+            let (mut p, t0) = policy(Sink::Device);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "Stop.".into(),
+                    is_final: true,
+                },
+                ms(t0, 2200),
+            );
+            host.advance_to(ms(t0, cap_ms + 40));
+            host.step(Input::TurnStarted(8), ms(t0, cap_ms + 50));
+            host.step(
+                Input::Delta("Okay, stopping now.".into()),
+                ms(t0, cap_ms + 100),
+            );
+            host.step(Input::TurnFinished("end_turn".into()), ms(t0, cap_ms + 148));
+            let reply_id = host
+                .log
+                .iter()
+                .rev()
+                .find_map(|(_, a)| match a {
+                    Action::Speak { index, .. } => {
+                        let id = SpeechId::new();
+                        host.policy.spoken(*index, id);
+                        Some(id)
+                    }
+                    _ => None,
+                })
+                .expect("expected Speak for reply to Stop.");
+            host.step(Input::SpeechStarted(reply_id), ms(t0, cap_ms + 168));
+            assert_eq!(host.policy.state, State::Speaking);
+            host.step(Input::Close, ms(t0, close));
+            host.step(
+                Input::Text {
+                    utterance: 2,
+                    text: "and keep going with the build please".into(),
+                    is_final: true,
+                },
+                ms(t0, close),
+            );
+            host.advance_to(ms(t0, 60_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                2,
+                "post-cap final during Speaking at {close} must submit once: {submits:?}"
+            );
+            assert_eq!(submits[0].0, ms(t0, cap_ms));
+            assert_eq!(submits[0].1, "[spoken, 1 s, interrupted] Stop.");
+            assert_eq!(submits[1].0, ms(t0, close + 700));
+            assert!(
+                submits[1]
+                    .1
+                    .ends_with(", interrupted] and keep going with the build please"),
+                "post-cap final during Speaking at {close}: {:?}",
+                submits[1].1
+            );
+            assert!(submits[1].2);
+        }
+    }
+
+    #[test]
+    fn post_cap_noise_final_does_not_cancel_pause_steer_or_submit() {
+        // B1 / Q3 (also pins N11a): a post-cap Close+Final of "", "." or "I" at
+        // cap+200 ms or cap+3 s while Thinking, Speaking or Working must not
+        // StopSpeech, Cancel, Pause, Steer or produce a second Submit.
+        let cap_ms = 1700 + OPEN_GATE_CAP.as_millis() as u64;
+        for expected in [State::Thinking, State::Speaking, State::Working] {
+            for at in [cap_ms + 200, cap_ms + 3_000] {
+                for noise in ["", ".", "I"] {
+                    let (mut p, t0) = policy(Sink::Device);
+                    let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+                    let mut host = Host::new(p);
+                    host.step(Input::Onset, ms(t0, 1700));
+                    host.step(
+                        Input::Text {
+                            utterance: 1,
+                            text: "Stop.".into(),
+                            is_final: true,
+                        },
+                        ms(t0, 2200),
+                    );
+                    let mut t = 2300u64;
+                    while t < cap_ms {
+                        host.step(
+                            Input::Text {
+                                utterance: 2,
+                                text: "and keep going with the build".into(),
+                                is_final: false,
+                            },
+                            ms(t0, t),
+                        );
+                        t += 500;
+                    }
+                    host.advance_to(ms(t0, cap_ms + 40));
+                    assert_eq!(host.submits().len(), 1);
+                    host.step(Input::TurnStarted(8), ms(t0, cap_ms + 50));
+                    match expected {
+                        State::Thinking => {}
+                        State::Speaking => {
+                            host.step(Input::Delta("Okay, stopping.".into()), ms(t0, cap_ms + 100));
+                            host.step(Input::BlockEnd, ms(t0, cap_ms + 148));
+                            let reply_id = host
+                                .log
+                                .iter()
+                                .rev()
+                                .find_map(|(_, a)| match a {
+                                    Action::Speak { index, .. } => {
+                                        let id = SpeechId::new();
+                                        host.policy.spoken(*index, id);
+                                        Some(id)
+                                    }
+                                    _ => None,
+                                })
+                                .expect("expected Speak for reply to Stop.");
+                            host.step(Input::SpeechStarted(reply_id), ms(t0, cap_ms + 168));
+                        }
+                        State::Working => {
+                            host.step(Input::Tools(1), ms(t0, cap_ms + 100));
+                        }
+                        _ => unreachable!(),
+                    }
+                    assert_eq!(host.policy.state, expected);
+                    let log_before = host.log.len();
+                    host.step(Input::Close, ms(t0, at));
+                    host.step(
+                        Input::Text {
+                            utterance: 2,
+                            text: noise.into(),
+                            is_final: true,
+                        },
+                        ms(t0, at),
+                    );
+                    host.advance_to(ms(t0, 60_000));
+                    let forbidden: Vec<_> = host.log[log_before..]
+                        .iter()
+                        .filter(|(_, a)| {
+                            matches!(
+                                a,
+                                Action::StopSpeech
+                                    | Action::Cancel(_)
+                                    | Action::Pause
+                                    | Action::Steer(_)
+                                    | Action::Submit { .. }
+                            )
+                        })
+                        .collect();
+                    assert!(
+                        forbidden.is_empty(),
+                        "post-cap noise {noise:?} in {expected:?} at {at} must not StopSpeech/Cancel/Pause/Steer/Submit: {forbidden:?}"
+                    );
+                    assert_eq!(host.submits().len(), 1);
+                    assert_eq!(host.policy.state, expected);
+                    assert!(host.policy.pending.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn post_cap_final_during_working_steers_once() {
+        // B2 / Q9 (pins N11b): cap Submit -> TurnStarted -> Tools(1) -> Close+Final
+        // at cap+200 ms and cap+3 s yields exactly one Steer with every word, and
+        // no second Submit or Cancel.
+        let cap_ms = 1700 + OPEN_GATE_CAP.as_millis() as u64;
+        for (at, expected_secs) in [(cap_ms + 200, 1u64), (cap_ms + 3_000, 3u64)] {
+            let (mut p, t0) = policy(Sink::Device);
+            let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+            let mut host = Host::new(p);
+            host.step(Input::Onset, ms(t0, 1700));
+            host.step(
+                Input::Text {
+                    utterance: 1,
+                    text: "Stop.".into(),
+                    is_final: true,
+                },
+                ms(t0, 2200),
+            );
+            let mut t = 2300u64;
+            while t < cap_ms {
+                host.step(
+                    Input::Text {
+                        utterance: 2,
+                        text: "and keep going with the build".into(),
+                        is_final: false,
+                    },
+                    ms(t0, t),
+                );
+                t += 500;
+            }
+            host.advance_to(ms(t0, cap_ms + 40));
+            assert_eq!(host.submits().len(), 1);
+            assert_eq!(host.submits()[0].0, ms(t0, cap_ms));
+            assert_eq!(host.submits()[0].1, "[spoken, 1 s, interrupted] Stop.");
+            host.step(Input::TurnStarted(8), ms(t0, cap_ms + 50));
+            host.step(Input::Tools(1), ms(t0, cap_ms + 100));
+            assert_eq!(host.policy.state, State::Working);
+            let log_before = host.log.len();
+            host.step(Input::Close, ms(t0, at));
+            host.step(
+                Input::Text {
+                    utterance: 2,
+                    text: "and keep going with the build please".into(),
+                    is_final: true,
+                },
+                ms(t0, at),
+            );
+            host.advance_to(ms(t0, 60_000));
+            let steers: Vec<(Instant, &str)> = host.log[log_before..]
+                .iter()
+                .filter_map(|(ts, a)| match a {
+                    Action::Steer(s) => Some((*ts, s.as_str())),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                steers.len(),
+                1,
+                "Q9 Working at {at}: expected one Steer, got: {steers:?}"
+            );
+            assert_eq!(steers[0].0, ms(t0, at));
+            assert_eq!(
+                steers[0].1,
+                format!("[spoken, {expected_secs} s] and keep going with the build please")
+            );
+            let bad: Vec<_> = host.log[log_before..]
+                .iter()
+                .filter(|(_, a)| matches!(a, Action::Submit { .. } | Action::Cancel(_)))
+                .collect();
+            assert!(
+                bad.is_empty(),
+                "Q9 Working at {at}: must not Submit or Cancel after cap Submit: {bad:?}"
+            );
+            assert_eq!(host.submits().len(), 1);
+            assert_eq!(host.policy.state, State::Working);
+            assert!(host.policy.pending.is_empty());
+        }
+    }
+
+    #[test]
+    fn plain_turn_resumed_speech_holds_across_partial_gap_to_close() {
+        // P8a (pins MB1w): a plain turn (not in FallbackGrace::Waiting) with a
+        // partial gap over 700 ms while the gate is open submits once at 3200
+        // with every word.
+        let (p, t0) = policy(Sink::Device);
+        let mut host = Host::new(p);
+        let events = vec![
+            (0u64, Input::Onset),
+            (
+                400,
+                Input::Text {
+                    utterance: 0,
+                    text: "check the build".into(),
+                    is_final: true,
+                },
+            ),
+            (500, Input::Close),
+            (900, Input::Onset),
+            (
+                1100,
+                Input::Text {
+                    utterance: 1,
+                    text: "and the tests".into(),
+                    is_final: false,
+                },
+            ),
+            (2300, Input::Close),
+            (
+                2500,
+                Input::Text {
+                    utterance: 1,
+                    text: "and the tests".into(),
+                    is_final: true,
+                },
+            ),
+        ];
+        for (at, input) in events {
+            host.step(input, ms(t0, at));
+        }
+        host.advance_to(ms(t0, 8_000));
+        let submits = host.submits();
+        assert_eq!(
+            submits.len(),
+            1,
+            "P8a: plain turn with resumed speech across >700 ms gap must submit once: {submits:?}"
+        );
+        assert_eq!(submits[0].0, ms(t0, 3200));
+        assert_eq!(submits[0].1, "[spoken, 3 s] check the build and the tests");
+        assert!(!submits[0].2);
+    }
+
+    #[test]
+    fn pending_punctuated_final_followed_by_noise_onset_close_submits_at_end_of_turn_ms() {
+        // L2 / L2r (pins MB2c with talk's real order): pending punctuated final,
+        // then noise Onset at 2200 and Close at 2400 with no final (or an empty
+        // final at 2400) -> one Submit at Close + end_of_turn_ms (3100), not
+        // Close + end_of_turn_punct_ms (2650).
+        for empty_final in [false, true] {
+            let (p, t0) = policy(Sink::Device);
+            let mut host = Host::new(p);
+            let mut events = vec![
+                (1000u64, Input::Onset),
+                (2000, Input::Close),
+                (
+                    2100,
+                    Input::Text {
+                        utterance: 0,
+                        text: "Check the build.".into(),
+                        is_final: true,
+                    },
+                ),
+                (2200, Input::Onset),
+                (2400, Input::Close),
+            ];
+            if empty_final {
+                events.push((
+                    2400,
+                    Input::Text {
+                        utterance: 1,
+                        text: String::new(),
+                        is_final: true,
+                    },
+                ));
+            }
+            for (at, input) in events {
+                host.step(input, ms(t0, at));
+            }
+            host.advance_to(ms(t0, 60_000));
+            let submits = host.submits();
+            assert_eq!(
+                submits.len(),
+                1,
+                "L2 empty_final={empty_final}: expected one submit: {submits:?}"
+            );
+            assert_eq!(
+                submits[0].0,
+                ms(t0, 3100),
+                "L2 empty_final={empty_final}: Close ending hold must arm end_of_turn_ms (3100): {submits:?}"
+            );
+            assert_eq!(submits[0].1, "[spoken, 2 s] Check the build.");
+            assert!(!submits[0].2);
+        }
+    }
+
+    #[test]
+    fn post_cap_backchannel_in_thinking_cancels_and_submits() {
+        // B1 (BC1): a post-cap Close+Final of "yeah", "okay" or "yes" in Thinking
+        // at cap+200 ms or cap+3 s must StopSpeech, Cancel(None), then Submit the
+        // word once, in that order (matching the fresh Thinking path).
+        let cap_ms = 1700 + OPEN_GATE_CAP.as_millis() as u64;
+        for (at, expected_secs) in [(cap_ms + 200, 1u64), (cap_ms + 3_000, 3u64)] {
+            for word in ["yeah", "okay", "yes"] {
+                let (mut p, t0) = policy(Sink::Device);
+                let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+                let mut host = Host::new(p);
+                host.step(Input::Onset, ms(t0, 1700));
+                host.step(
+                    Input::Text {
+                        utterance: 1,
+                        text: "Stop.".into(),
+                        is_final: true,
+                    },
+                    ms(t0, 2200),
+                );
+                let mut t = 2300u64;
+                while t < cap_ms {
+                    host.step(
+                        Input::Text {
+                            utterance: 2,
+                            text: "and keep going with the build".into(),
+                            is_final: false,
+                        },
+                        ms(t0, t),
+                    );
+                    t += 500;
+                }
+                host.advance_to(ms(t0, cap_ms + 40));
+                assert_eq!(host.submits().len(), 1);
+                assert_eq!(host.submits()[0].0, ms(t0, cap_ms));
+                assert_eq!(host.submits()[0].1, "[spoken, 1 s, interrupted] Stop.");
+                host.step(Input::TurnStarted(8), ms(t0, cap_ms + 50));
+                host.step(Input::Close, ms(t0, at));
+                assert_eq!(
+                    host.policy.state,
+                    State::Thinking,
+                    "BC1 {word:?} at {at}: expected Thinking before post-cap Final"
+                );
+                let log_before = host.log.len();
+                host.step(
+                    Input::Text {
+                        utterance: 2,
+                        text: word.into(),
+                        is_final: true,
+                    },
+                    ms(t0, at),
+                );
+                host.advance_to(ms(t0, 60_000));
+                let after = &host.log[log_before..];
+                let expected_text = format!("[spoken, {expected_secs} s] {word}");
+                let stop_idx = after
+                    .iter()
+                    .position(|(ts, a)| *ts == ms(t0, at) && matches!(a, Action::StopSpeech))
+                    .unwrap_or_else(|| {
+                        panic!("BC1 {word:?} at {at}: expected StopSpeech, got: {after:?}")
+                    });
+                let cancel_idx = after
+                    .iter()
+                    .position(|(ts, a)| *ts == ms(t0, at) && matches!(a, Action::Cancel(None)))
+                    .unwrap_or_else(|| {
+                        panic!("BC1 {word:?} at {at}: expected Cancel(None), got: {after:?}")
+                    });
+                let submit_idx = after
+                    .iter()
+                    .position(|(ts, a)| {
+                        *ts == ms(t0, at + 700)
+                            && matches!(
+                                a,
+                                Action::Submit { text, interrupted: false } if text == &expected_text
+                            )
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("BC1 {word:?} at {at}: expected Submit {expected_text:?}, got: {after:?}")
+                    });
+                assert!(
+                    stop_idx < cancel_idx && cancel_idx < submit_idx,
+                    "BC1 {word:?} at {at}: expected StopSpeech ({stop_idx}) < Cancel(None) ({cancel_idx}) < Submit ({submit_idx}), got: {after:?}"
+                );
+                let submits = host.submits();
+                assert_eq!(
+                    submits.len(),
+                    2,
+                    "BC1 {word:?} at {at}: expected cap Submit + one backchannel Submit, got: {submits:?}"
+                );
+                assert_eq!(submits[1].0, ms(t0, at + 700));
+                assert_eq!(submits[1].1, expected_text);
+                assert!(!submits[1].2);
+                assert_eq!(host.policy.state, State::Thinking);
+                assert!(host.policy.pending.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn post_cap_backchannel_in_working_matches_fresh_working_drop() {
+        // B1 (Working): a fresh backchannel while Working is dropped (no Steer,
+        // Cancel or Submit), and a post-cap Close+Final backchannel in Working
+        // does the same.
+        for word in ["yeah", "okay", "yes"] {
+            // Fresh Working path.
+            let (mut p, t0) = thinking();
+            p.step(Input::Tools(1), ms(t0, 900));
+            assert_eq!(p.state, State::Working);
+            p.step(Input::Onset, ms(t0, 2000));
+            p.step(Input::Timer(Timer::Hold), ms(t0, 2400));
+            p.step(Input::Close, ms(t0, 2500));
+            let acts = final_text(&mut p, 1, word, ms(t0, 2600));
+            assert!(
+                acts.iter().all(|a| matches!(a, Action::Heard { .. })),
+                "fresh Working backchannel {word:?} must drop without Steer/Cancel/Submit: {acts:?}"
+            );
+            assert_eq!(p.state, State::Working);
+            assert!(p.pending.is_empty());
+
+            // Post-cap Working path at cap+200 ms and cap+3 s.
+            let cap_ms = 1700 + OPEN_GATE_CAP.as_millis() as u64;
+            for at in [cap_ms + 200, cap_ms + 3_000] {
+                let (mut p, t0) = policy(Sink::Device);
+                let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+                let mut host = Host::new(p);
+                host.step(Input::Onset, ms(t0, 1700));
+                host.step(
+                    Input::Text {
+                        utterance: 1,
+                        text: "Stop.".into(),
+                        is_final: true,
+                    },
+                    ms(t0, 2200),
+                );
+                let mut t = 2300u64;
+                while t < cap_ms {
+                    host.step(
+                        Input::Text {
+                            utterance: 2,
+                            text: "and keep going with the build".into(),
+                            is_final: false,
+                        },
+                        ms(t0, t),
+                    );
+                    t += 500;
+                }
+                host.advance_to(ms(t0, cap_ms + 40));
+                assert_eq!(host.submits().len(), 1);
+                host.step(Input::TurnStarted(8), ms(t0, cap_ms + 50));
+                host.step(Input::Tools(1), ms(t0, cap_ms + 100));
+                assert_eq!(host.policy.state, State::Working);
+                let log_before = host.log.len();
+                host.step(Input::Close, ms(t0, at));
+                host.step(
+                    Input::Text {
+                        utterance: 2,
+                        text: word.into(),
+                        is_final: true,
+                    },
+                    ms(t0, at),
+                );
+                host.advance_to(ms(t0, 60_000));
+                let forbidden: Vec<_> = host.log[log_before..]
+                    .iter()
+                    .filter(|(_, a)| {
+                        matches!(
+                            a,
+                            Action::StopSpeech
+                                | Action::Cancel(_)
+                                | Action::Pause
+                                | Action::Steer(_)
+                                | Action::Submit { .. }
+                        )
+                    })
+                    .collect();
+                assert!(
+                    forbidden.is_empty(),
+                    "post-cap Working backchannel {word:?} at {at} must drop like fresh Working: {forbidden:?}"
+                );
+                assert_eq!(host.submits().len(), 1);
+                assert_eq!(host.policy.state, State::Working);
+                assert!(host.policy.pending.is_empty());
+            }
+        }
     }
 }

@@ -165,7 +165,21 @@ impl Cache {
         };
         // One past the limit: `has_more` is a fact, not a guess.
         Ok(match self.matched(index, query, limit + 1, scope).await {
-            Ok(hits) => SearchPage::ready(hits, limit),
+            Ok(mut hits) => {
+                if !hits.is_empty()
+                    && let Ok(workspaces) = store.workspaces_list(false).await
+                {
+                    for h in &mut hits {
+                        h.spaces = match h.project.as_deref() {
+                            Some(p) => {
+                                crate::space_tools::active_spaces_for_project(&workspaces, p)
+                            }
+                            None => Vec::new(),
+                        };
+                    }
+                }
+                SearchPage::ready(hits, limit)
+            }
             Err(e) => SearchPage::error(e.to_string()),
         })
     }
@@ -323,6 +337,10 @@ pub struct SearchHit {
     /// The session's root project label (design doc 233 §8).
     #[serde(default)]
     pub project: Option<String>,
+    /// Active Spaces whose project set contains `project` (Main is implied and omitted).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub spaces: Vec<String>,
 }
 
 struct Title {
@@ -351,6 +369,7 @@ struct Doc {
 pub struct Index {
     titles: Vec<Title>,
     docs: Vec<Doc>,
+    workspaces: Vec<crate::workspaces::Workspace>,
 }
 
 struct Candidate<'a> {
@@ -427,7 +446,12 @@ impl Index {
                 project: s.project,
             })
             .collect();
-        Ok(Index { titles, docs })
+        let workspaces = store.workspaces_list(false).await.unwrap_or_default();
+        Ok(Index {
+            titles,
+            docs,
+            workspaces,
+        })
     }
 
     /// Entries indexed (titles + message texts); for logging and tests.
@@ -545,6 +569,11 @@ impl Index {
                     None => (String::new(), Vec::new()),
                 };
                 let t = by_id.get(&c.session);
+                let project = t.and_then(|t| t.project.clone());
+                let spaces = project
+                    .as_deref()
+                    .map(|p| crate::space_tools::active_spaces_for_project(&self.workspaces, p))
+                    .unwrap_or_default();
                 SearchHit {
                     session: c.session,
                     title: t
@@ -563,7 +592,8 @@ impl Index {
                     archived: t.is_some_and(|t| t.archived),
                     parent: t.and_then(|t| t.parent),
                     root: t.and_then(|t| t.root),
-                    project: t.and_then(|t| t.project.clone()),
+                    project,
+                    spaces,
                 }
             })
             .collect()
@@ -618,6 +648,7 @@ mod tests {
                     removed: *seq < 0,
                 })
                 .collect(),
+            workspaces: Vec::new(),
         }
     }
 

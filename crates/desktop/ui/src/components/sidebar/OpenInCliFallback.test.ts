@@ -25,6 +25,7 @@ import { LOCAL, useEngines } from '@/link/engines'
 import { tileLeaf, usePanes } from '@/lib/panes'
 import { tiling, untile } from '@/lib/panes.testing'
 import { tileId } from '@/lib/tiles'
+import { resetTrace, setTrace } from '@/lib/trace'
 import { terminalPath, useUserTerminals } from '@/store/terminals'
 import { openInCli, TILE_READY_MS } from './OpenInCli'
 
@@ -70,6 +71,78 @@ describe('Open in CLI never fails silently', () => {
     expect(notifyMock.error).toHaveBeenCalledWith('Could not open the terminal tile.')
     expect(api.shell_input).not.toHaveBeenCalled()
     expect(usePanes.getState().leaves).toEqual(['A'])
+  })
+
+  test('with the interaction trace on, the entry, the early exit (with its reason) and the outcome are all recorded', async () => {
+    setTrace(true, false)
+    try {
+      tiling(['A'])
+      place.skip = true
+      standalone.fail = true
+      const failing = fakes()
+      await openInCli({ api: failing.api, client: failing.client as never, sessionId: 'B' })
+      standalone.fail = false
+      const ok = fakes()
+      await openInCli({ api: ok.api, client: ok.client as never, sessionId: 'B' })
+      const log = (window as unknown as { __theuthTrace: Array<Record<string, unknown>> }).__theuthTrace.filter((r) => String(r.k).startsWith('cli.'))
+      expect(log.map((r) => [r.k, r.reason ?? r.outcome ?? null])).toEqual([
+        ['cli.enter', null],
+        ['cli.shell', null],
+        ['cli.exit', 'tile-not-opened'],
+        ['cli.enter', null],
+        ['cli.shell', null],
+        ['cli.tile', null],
+        ['cli.typing', null],
+        ['cli.done', 'typed'],
+      ])
+      expect(log[0]).toMatchObject({ session: 'B' })
+    } finally {
+      resetTrace()
+    }
+  })
+
+  const exits = () =>
+    (window as unknown as { __theuthTrace: Array<Record<string, unknown>> }).__theuthTrace.filter((r) => r.k === 'cli.exit')
+
+  test('with the trace on, an id with shell syntax exits with reason unsafe-id before anything else happens', async () => {
+    setTrace(true, false)
+    try {
+      tiling(['A'])
+      const { api, client } = fakes()
+      expect(await openInCli({ api, client: client as never, sessionId: 'x;rm -rf' })).toBeNull()
+      expect(exits()).toMatchObject([{ reason: 'unsafe-id' }])
+      expect(api.engine_shell).not.toHaveBeenCalled()
+    } finally {
+      resetTrace()
+    }
+  })
+
+  test('with the trace on, another engine selected exits with reason needs-local-engine and says which condition failed', async () => {
+    setTrace(true, false)
+    try {
+      tiling(['A'])
+      useEngines.setState({ active: 'peer-9' })
+      const { api, client } = fakes()
+      expect(await openInCli({ api, client: client as never, sessionId: 'B' })).toBeNull()
+      expect(exits()).toMatchObject([{ reason: 'needs-local-engine', localActive: false }])
+      expect(api.engine_shell).not.toHaveBeenCalled()
+    } finally {
+      resetTrace()
+    }
+  })
+
+  test('with the trace on, a rejected shell records reason exception with the error name only, never its message', async () => {
+    setTrace(true, false)
+    try {
+      tiling(['A'])
+      const { api, client } = fakes()
+      api.engine_shell.mockRejectedValueOnce(new TypeError('hunter2 refused'))
+      expect(await openInCli({ api, client: client as never, sessionId: 'B' })).toBeNull()
+      expect(exits()).toMatchObject([{ reason: 'exception', error: 'TypeError' }])
+      expect(JSON.stringify((window as unknown as { __theuthTrace: unknown[] }).__theuthTrace)).not.toContain('hunter2')
+    } finally {
+      resetTrace()
+    }
   })
 
   test('a tile queued for a workspace that never mounted (`pendingDrop`) is not left behind: a toast and nothing typed', async () => {

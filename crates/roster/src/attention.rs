@@ -3702,6 +3702,7 @@ mod tests {
                 memory_model: None,
                 memory_effort: None,
                 streams: 1,
+                suggestions: false,
                 body: "x".into(),
             },
             status,
@@ -6141,87 +6142,93 @@ mod tests {
 
     /// 42 §5.5: publishing `SecretsEvent::Requested` / `UnlockRequested` wakes `Attention`
     /// immediately (scheduling a gather without waiting for `RescoreTick`).
-    #[tokio::test]
-    async fn secrets_event_wakes_attention_immediately() {
-        let dir = tempfile::tempdir().unwrap();
-        let rt = Runtime::new(Default::default(), dir.path().to_path_buf());
-        let store = Store::open(&dir.path().join("roster.sqlite"))
-            .await
-            .unwrap();
-        let actor = Attention::start(&rt, &store).await.unwrap();
-        // Wait for initial boot gather to finish.
-        let _ = actor.ask(ForceRecheck).await.unwrap();
+    #[test]
+    fn secrets_event_wakes_attention_immediately() {
+        crate::tests::with_engine_lock(async {
+            let _guard = crate::tests::RegistryGuard::new(&[ATTENTION_ACTOR]);
+            let dir = tempfile::tempdir().unwrap();
+            let rt = Runtime::new(Default::default(), dir.path().to_path_buf());
+            let store = Store::open(&dir.path().join("roster.sqlite"))
+                .await
+                .unwrap();
+            let actor = Attention::start(&rt, &store).await.unwrap();
+            // Wait for initial boot gather to finish.
+            let _ = actor.ask(ForceRecheck).await.unwrap();
 
-        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        struct CountingSource(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-        #[async_trait::async_trait]
-        impl Source for CountingSource {
-            async fn items(&self) -> Vec<AttentionItem> {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Vec::new()
+            let (tx, mut rx) = tokio::sync::watch::channel(0usize);
+            struct CountingSource(tokio::sync::watch::Sender<usize>);
+            #[async_trait::async_trait]
+            impl Source for CountingSource {
+                async fn items(&self) -> Vec<AttentionItem> {
+                    self.0.send_modify(|n| *n += 1);
+                    Vec::new()
+                }
             }
-        }
-        actor
-            .tell(RegisterSource(std::sync::Arc::new(CountingSource(
-                calls.clone(),
-            ))))
-            .await
-            .unwrap();
-        // Wait for the RegisterSource gather to complete.
-        for _ in 0..50 {
-            if calls.load(std::sync::atomic::Ordering::SeqCst) >= 1 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        let before = calls.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(before >= 1);
+            let wait_above =
+                async |rx: &mut tokio::sync::watch::Receiver<usize>, floor: usize, why: &str| {
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(30),
+                        rx.wait_for(|&n| n > floor),
+                    )
+                    .await
+                    .unwrap_or_else(|_| panic!("{why}"))
+                    .unwrap();
+                    *rx.borrow()
+                };
 
-        // Publish `SecretsEvent::UnlockRequested` on the bus; Attention must gather immediately.
-        rt.publish(secrets::SecretsEvent::UnlockRequested {
-            id: secrets::RequestId(uuid::Uuid::new_v4()),
-            conn: "personal".into(),
-            backend: "bw".into(),
-            account: "me@example.com".into(),
-            reason: "tool call needs bw/personal/x".into(),
-        })
-        .await;
-        for _ in 0..50 {
-            if calls.load(std::sync::atomic::Ordering::SeqCst) > before {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        let after_unlock = calls.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(
-            after_unlock > before,
-            "UnlockRequested must wake Attention immediately"
-        );
+            actor
+                .tell(RegisterSource(std::sync::Arc::new(CountingSource(tx))))
+                .await
+                .unwrap();
+            // Wait for the RegisterSource gather to complete.
+            let before = wait_above(&mut rx, 0, "RegisterSource must trigger gather").await;
+            assert!(before >= 1);
 
-        // Publish `SecretsEvent::Requested`; Attention must gather immediately again.
-        rt.publish(secrets::SecretsEvent::Requested {
-            id: secrets::RequestId(uuid::Uuid::new_v4()),
-            session: runtime::SessionId::new(),
-            name: "API_KEY".into(),
-            note: "for deploy".into(),
-            current: None,
-            title: None,
-            fields: vec![],
-            expires: None,
-            destination: None,
-        })
-        .await;
-        for _ in 0..50 {
-            if calls.load(std::sync::atomic::Ordering::SeqCst) > after_unlock {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        assert!(
-            calls.load(std::sync::atomic::Ordering::SeqCst) > after_unlock,
-            "SecretRequested must wake Attention immediately"
-        );
-        actor.kill();
-        actor.wait_for_shutdown().await;
+            // Publish `SecretsEvent::UnlockRequested` on the bus; Attention must gather immediately.
+            rt.publish(secrets::SecretsEvent::UnlockRequested {
+                id: secrets::RequestId(uuid::Uuid::new_v4()),
+                conn: "personal".into(),
+                backend: "bw".into(),
+                account: "me@example.com".into(),
+                reason: "tool call needs bw/personal/x".into(),
+            })
+            .await;
+            let after_unlock = wait_above(
+                &mut rx,
+                before,
+                "UnlockRequested must wake Attention immediately",
+            )
+            .await;
+            assert!(
+                after_unlock > before,
+                "UnlockRequested must wake Attention immediately"
+            );
+
+            // Publish `SecretsEvent::Requested`; Attention must gather immediately again.
+            rt.publish(secrets::SecretsEvent::Requested {
+                id: secrets::RequestId(uuid::Uuid::new_v4()),
+                session: runtime::SessionId::new(),
+                name: "API_KEY".into(),
+                note: "for deploy".into(),
+                current: None,
+                title: None,
+                fields: vec![],
+                expires: None,
+                destination: None,
+            })
+            .await;
+            let after_requested = wait_above(
+                &mut rx,
+                after_unlock,
+                "SecretRequested must wake Attention immediately",
+            )
+            .await;
+            assert!(
+                after_requested > after_unlock,
+                "SecretRequested must wake Attention immediately"
+            );
+            actor.kill();
+            actor.wait_for_shutdown().await;
+        });
     }
 }

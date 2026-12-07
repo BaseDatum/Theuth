@@ -541,6 +541,10 @@ pub struct SetTitlePin(pub bool);
 /// read at every turn end — a spoken turn gets no "What's next?" suggestions.
 pub struct SetTalking(pub bool);
 
+/// `tell`: whether person-typed turns in this desk session may publish "What's next?"
+/// reply suggestions ([`crate::SetDeskSuggestions`]).
+pub(crate) struct SetDeskSuggestions(pub bool);
+
 /// `ask` → `Result<u32 /* new epoch */, String>`: compact now, threshold
 /// ignored (07 §8.6). `Err("turn in flight")` while a turn runs;
 /// `Err("nothing to compact")` when nothing can be folded.
@@ -1092,6 +1096,9 @@ struct Shared {
     title_pinned: Arc<std::sync::atomic::AtomicBool>,
     /// [`SetTalking`]: a live talk runs on this session; no suggestions.
     talking: Arc<std::sync::atomic::AtomicBool>,
+    /// [`SetDeskSuggestions`]: whether this desk session's agent opted into
+    /// "What's next?" suggestions for person-typed UI turns.
+    desk_suggestions: Arc<std::sync::atomic::AtomicBool>,
     /// 220: this session's automatic cell nudges; shared with the detached promote task,
     /// which gives a stale attempt back.
     nudges: Arc<parking_lot::Mutex<cell_nudge::NudgeBook>>,
@@ -1365,6 +1372,7 @@ impl Session {
                 toolset: Arc::default(),
                 title_pinned: Arc::default(),
                 talking: Arc::default(),
+                desk_suggestions: Arc::default(),
                 nudges: Arc::default(),
                 turns_entered: Arc::default(),
                 agent_titled: Arc::default(),
@@ -1431,6 +1439,14 @@ impl Session {
     /// 125 §4.1: this session is the hidden advisor child (`kind = advisor`).
     pub(crate) fn with_kind(mut self, kind: SessionKind) -> Self {
         self.shared.kind = kind;
+        self
+    }
+
+    /// Seed whether person-typed UI turns in this desk session publish "What's next?" suggestions.
+    pub(crate) fn with_desk_suggestions(self, enabled: bool) -> Self {
+        self.shared
+            .desk_suggestions
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
         self
     }
 
@@ -2108,12 +2124,27 @@ impl Session {
     }
 }
 
-/// 238 D4 / Round-3 fix A: whether `text` is a desk-stream passive note
-/// (`<sibling …>` or `<stream …>`), as opposed to a quiet `<cell_result …>`
-/// harness result (171 §9.3, which stays in `Session.quiet` for repeat-folding).
+/// 238 D4 / Round-3 fix A: whether `text` is a desk-stream notice or passive note
+/// (`<sibling …>`, `<stream …>`, or `<stream>\n…\n</stream>`), as opposed to a
+/// quiet `<cell_result …>` harness result (171 §9.3, which stays in `Session.quiet`
+/// for repeat-folding).
 fn is_stream_note(text: &str) -> bool {
     let t = text.trim_start();
-    t.starts_with("<sibling ") || t.starts_with("<stream ")
+    t.starts_with("<sibling ")
+        || t.strip_prefix("<stream")
+            .is_some_and(|rest| rest.starts_with('>') || rest.starts_with(char::is_whitespace))
+}
+
+/// Whether `text` is a harness/wake input rather than a person's typed chat message:
+/// any harness wrapper/note (`Wake: …`, `<reminder>`, `<job_result>`, `<schedule>`,
+/// `<message>`, `<nudge>`, `<journal>`, …) or a desk stream/sibling notice
+/// (`<stream>`, `<stream …>`, `<sibling …>`).
+pub(crate) fn is_wake_or_harness_input(text: &str) -> bool {
+    let stripped = crate::clock::strip(text).trim();
+    if stripped.is_empty() {
+        return true;
+    }
+    crate::context::injected(text).is_some() || is_stream_note(stripped)
 }
 
 /// The run id of a `<cell_result run="…">` input (171 §9.1: `run` is its first attribute).
@@ -3763,6 +3794,20 @@ impl Message<SetTalking> for Session {
     }
 }
 
+impl Message<SetDeskSuggestions> for Session {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        SetDeskSuggestions(on): SetDeskSuggestions,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        self.shared
+            .desk_suggestions
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 impl Message<GetToolset> for Session {
     type Reply = Option<Toolset>;
 
@@ -4242,6 +4287,12 @@ struct Turn {
     /// The opener (or a joined input) came from a Slack/Telegram/Signal/WhatsApp channel
     /// (`TurnStarted.channel`): the turn gets no "What's next?" suggestions.
     channel_opened: bool,
+    /// An input in the turn's opening batch was a direct person-typed UI message
+    /// (not a wake, reminder, peer `<message>`, job result, schedule, stream notice,
+    /// channel message, advisory or passive note).
+    user_opened: bool,
+    /// Set once `drive()` begins so mid-turn steers do not retroactively flip `user_opened`.
+    opening_done: bool,
     /// 178 W3: dropping it frees the boot scan's resume slot this turn holds.
     resume_slot: Option<tokio::sync::oneshot::Sender<()>>,
     /// Seq of this turn's first persisted row; bounds [`Turn::result_text`].
@@ -5308,6 +5359,8 @@ impl Turn {
             scope: TurnScope::default(),
             peer_work: None,
             channel_opened: false,
+            user_opened: false,
+            opening_done: false,
             resume_slot: None,
             first_seq: None,
             vision_failed: BTreeSet::new(),
@@ -8655,6 +8708,12 @@ impl Turn {
                 }
             }
         }
+        let direct_user = input.peer.is_none()
+            && input.scope.is_none()
+            && input.channel.is_none()
+            && input.advisory.is_none()
+            && !input.passive
+            && (!input.files.is_empty() || !is_wake_or_harness_input(&input.text));
         let ticket = input.ticket;
         let peer = input.peer.take();
         let replayed = input.replay.is_some();
@@ -8816,6 +8875,9 @@ impl Turn {
                 turn,
             })
             .await;
+        }
+        if !self.opening_done && direct_user {
+            self.user_opened = true;
         }
         true
     }
@@ -9107,6 +9169,7 @@ impl Turn {
     /// The turn after its inputs: rounds until a stop, then the end-of-turn
     /// bookkeeping. `plan` = a resumed turn (109 §4.2).
     async fn drive(mut self, turn: TurnId, plan: Option<ResumePlan>) -> SessionState {
+        self.opening_done = true;
         self.shared
             .turns_entered
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -9483,8 +9546,20 @@ impl Turn {
             Err(e) => return tracing::warn!(session = %self.shared.id, "suggestions model: {e}"),
         };
         match self.shared.store.session(self.shared.id).await {
-            // An external harness or a desk drives its own chat.
-            Ok(Some(row)) if row.agent.is_none() && row.desk.is_none() => {}
+            // An external harness drives its own chat. A desk publishes suggestions
+            // only when its agent opted in and a person opened the turn in chat.
+            Ok(Some(row)) if row.agent.is_none() => {
+                if row.desk.is_some()
+                    && !(self.shared.kind != SessionKind::Stream
+                        && self
+                            .shared
+                            .desk_suggestions
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                        && self.user_opened)
+                {
+                    return;
+                }
+            }
             Ok(_) => return,
             Err(e) => return tracing::warn!(session = %self.shared.id, "suggestions: {e:#}"),
         }

@@ -141,6 +141,11 @@ pub mod local;
 pub mod log_index;
 pub mod loop_;
 pub mod notebook_context;
+
+/// Whether `text` is a harness/wake opener rather than a person's typed chat message.
+pub fn is_harness_opener(text: &str) -> bool {
+    loop_::is_wake_or_harness_input(text)
+}
 pub mod notebooks;
 #[cfg(not(target_os = "ios"))]
 pub mod overview_audio;
@@ -161,6 +166,7 @@ pub mod session_read;
 pub mod shells;
 pub mod skills;
 pub mod snap;
+pub mod space_tools;
 pub mod spill;
 pub mod status;
 pub mod store;
@@ -240,6 +246,51 @@ pub(crate) fn test_dir(tag: &str) -> TestDir {
         .prefix(&format!("theuth-{tag}-"))
         .tempdir()
         .unwrap()
+}
+
+/// Shared secret value for in-process `agent` unit tests (see [`install_test_vault`]).
+#[cfg(test)]
+pub(crate) const TEST_SECRET: &str = "sk-live-deadbeef42";
+
+/// Shared placeholder for [`TEST_SECRET`] (see [`install_test_vault`]).
+#[cfg(test)]
+pub(crate) const TEST_SECRET_PLACEHOLDER: &str = "{{secret:TOKEN}}";
+
+/// Install the shared in-process test vault (`TEST_SECRET` ↔ `TEST_SECRET_PLACEHOLDER`).
+///
+/// `tools::secrets::install` writes to a process-global `OnceLock` (first install
+/// wins), so every `agent` unit test that needs secret redaction shares this one
+/// implementation — including recursive JSON value redaction.
+#[cfg(test)]
+pub(crate) fn install_test_vault() {
+    struct TestVault;
+
+    impl tools::secrets::Secrets for TestVault {
+        fn expand(&self, _: &mut serde_json::Value) -> Result<usize, String> {
+            Ok(0)
+        }
+        fn redact<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+            if text.contains(TEST_SECRET) {
+                std::borrow::Cow::Owned(text.replace(TEST_SECRET, TEST_SECRET_PLACEHOLDER))
+            } else {
+                std::borrow::Cow::Borrowed(text)
+            }
+        }
+        fn redact_value(&self, v: &mut serde_json::Value) {
+            match v {
+                serde_json::Value::String(s) => {
+                    if let std::borrow::Cow::Owned(clean) = self.redact(s) {
+                        *s = clean;
+                    }
+                }
+                serde_json::Value::Array(a) => a.iter_mut().for_each(|v| self.redact_value(v)),
+                serde_json::Value::Object(o) => o.values_mut().for_each(|v| self.redact_value(v)),
+                _ => {}
+            }
+        }
+    }
+
+    tools::secrets::install(Arc::new(TestVault));
 }
 
 pub mod cost;
@@ -1418,6 +1469,9 @@ pub struct SessionRead {
     pub summary: SessionSummary,
     /// Every history entry, oldest first.
     pub history: Vec<HistoryEntry>,
+    /// Active Spaces whose project set contains `summary.project` (Main is implied and omitted).
+    #[serde(default)]
+    pub spaces: Vec<String>,
 }
 
 /// `ask` → `Result<(), String>`: set a session's title by hand and announce it
@@ -1499,6 +1553,18 @@ pub struct SetDeskEffort {
     pub model: Option<String>,
     /// The agent's configured effort, or `None` for the default.
     pub effort: Option<String>,
+}
+
+/// `ask` → `()`: whether person-typed turns in this desk session may publish
+/// "What's next?" reply suggestions. Sent by the roster when opening a desk or
+/// when its agent's `suggestions` setting changes; cleared with the desk on
+/// `MarkDesk { agent: None }` or `DeleteSession`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SetDeskSuggestions {
+    /// The desk session.
+    pub session: SessionId,
+    /// `true` when the desk's agent has `suggestions: true`.
+    pub enabled: bool,
 }
 
 /// `ask` → `Option<String>`: the model id stored on `session`'s row (148 R1

@@ -86,6 +86,11 @@ pub fn install_forward_hooks(hooks: ForwardHooks) {
     HOOKS.get_or_init(|| hooks);
 }
 
+/// Whether forwarding hooks have been installed (false only in isolated unit tests).
+pub(crate) fn hooks_installed() -> bool {
+    HOOKS.get().is_some()
+}
+
 pub(crate) fn hooks() -> &'static ForwardHooks {
     HOOKS
         .get()
@@ -368,6 +373,38 @@ pub async fn admit_forwarded(store: &Store, session: SessionId) -> RpcResult<()>
     }
 }
 
+/// Like [`route`], over an explicit `store` and `transport` (without reading the global
+/// `sessions` / `agent` / `replica` registries). Shared by [`route`] and in-process two-node tests.
+pub async fn route_via<T: DeserializeOwned>(
+    ext: &Extensions,
+    store: &Store,
+    transport: Option<Arc<dyn Transport>>,
+    session: SessionId,
+    method: &str,
+    params: impl Serialize,
+) -> RpcResult<Option<T>> {
+    // Already forwarded once: run here if ours, never a second hop.
+    if ext.get::<Forwarded>().is_some() {
+        return admit_forwarded(store, session).await.map(|()| None);
+    }
+    let connected = match &transport {
+        Some(t) => t.peers(),
+        None => Vec::new(),
+    };
+    let owner = match classify(store, session, &connected)
+        .await
+        .map_err(|e| internal(format!("{e:#}")))?
+    {
+        Route::Here => return Ok(None),
+        Route::Forward(owner) => owner,
+        Route::Offline(owner) => return Err(unreachable(owner.0, "not connected").await),
+    };
+    match to_peer_via_translated(ext, transport, &owner, method, params, TIMEOUT).await? {
+        Some(v) => Ok(Some(v)),
+        None => Err(unreachable(owner.0, "not connected").await),
+    }
+}
+
 /// The front door for one call. `Ok(None)`: proceed locally (the owner is
 /// here). `Ok(Some(reply))`: the owner answered the forwarded call. `Err`:
 /// the owner's error verbatim, [`OWNER_UNREACHABLE`], or (on a forwarded call
@@ -384,26 +421,7 @@ pub async fn route<T: DeserializeOwned>(
         return Ok(None);
     }
     let store = rpc_core::ask::<Agents, _>(agent::AGENT_ACTOR, agent::DurableStore).await?;
-    // Already forwarded once: run here if ours, never a second hop.
-    if ext.get::<Forwarded>().is_some() {
-        return admit_forwarded(&store, session).await.map(|()| None);
-    }
-    let connected = match transport().await {
-        Some(t) => t.peers(),
-        None => Vec::new(),
-    };
-    let owner = match classify(&store, session, &connected)
-        .await
-        .map_err(|e| internal(format!("{e:#}")))?
-    {
-        Route::Here => return Ok(None),
-        Route::Forward(owner) => owner,
-        Route::Offline(owner) => return Err(unreachable(owner.0, "not connected").await),
-    };
-    match to_peer(ext, &owner, method, params).await? {
-        Some(v) => Ok(Some(v)),
-        None => Err(unreachable(owner.0, "not connected").await),
-    }
+    route_via(ext, &store, transport().await, session, method, params).await
 }
 
 /// The mesh transport, when the replica plugin runs and the mesh is up.

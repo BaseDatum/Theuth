@@ -7,14 +7,16 @@ import { receiveComponent } from '@/rpc/bindings/receive'
 import type { BoardSearch } from './boardMemory'
 
 // The tests drive the real `Board` (its `byId`, `applyFilters`, both views); only data and routing are faked.
-const env = vi.hoisted(() => ({ search: {} as Record<string, unknown>, all: [] as unknown[] }))
+const env = vi.hoisted(() => ({ search: {} as Record<string, unknown>, all: [] as unknown[], phone: false, mesh: undefined as unknown }))
+// Every `useMoveTask().mutate` call: the drag, Start and the list's state menu share it.
+const moves = vi.hoisted(() => ({ mutate: vi.fn() }))
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ to, params, children }: { to: string; params?: { id: string }; children: unknown }) => createElement('a', { href: params ? to.replace('$id', params.id) : to }, children as never),
   useNavigate: () => () => {},
   getRouteApi: () => ({ useSearch: () => env.search, useNavigate: () => () => {} }),
 }))
-vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => false }))
+vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => env.phone }))
 vi.mock('@/rpc/capabilities', () => ({ useSupported: () => false }))
 vi.mock('@/components/nav/SectionBand', () => ({ SectionBand: () => null }))
 vi.mock('./NewTaskSheet', () => ({ NewTaskSheet: () => null }))
@@ -33,8 +35,8 @@ vi.mock('./queries', () => {
     useTasks: (f?: Parameters<typeof rows>[0]) => ({ data: rows(f), isPending: false, isError: false }),
     useAgents: () => ({ ...idle, data: [] }),
     useBoardProjects: () => [],
-    useMesh: () => idle,
-    useMoveTask: () => ({ mutate: () => {} }),
+    useMesh: () => ({ ...idle, data: env.mesh }),
+    useMoveTask: () => ({ mutate: moves.mutate }),
     useLiveTasks: () => {},
   }
 })
@@ -47,6 +49,14 @@ const task = (t: Partial<Task>): Task =>
     where: null, home: null, harness: null, external: [], thread: null, checkout: null, schedule: null, created_by: 'user',
     created_ms: 0, updated_ms: 0, no_progress_count: 0, next_wake_after_ms: null, priority: 'medium', resolved_blockers: [], ...t,
   })
+
+// jsdom has no layout, and the list view's rows are virtual: the vertical pane is 800 px tall, every row 32 px.
+Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', {
+  configurable: true,
+  get(this: HTMLElement) {
+    return this.className.includes('overflow-y-auto') ? 800 : 32
+  },
+})
 
 const BLOCKER = '00000000-0000-4000-8000-0000000000b1'
 const writer = { type: 'agent', name: 'writer' } as const
@@ -73,7 +83,12 @@ async function titles(search: BoardSearch, data: Task[] = ALL): Promise<string[]
 }
 const has = (shown: string[], title: string) => shown.some((s) => s.includes(title))
 
-beforeEach(() => localStorage.clear())
+beforeEach(() => {
+  env.phone = false
+  env.mesh = undefined
+  localStorage.clear()
+  moves.mutate.mockReset()
+})
 afterEach(async () => {
   await unmount()
   document.body.replaceChildren()
@@ -161,4 +176,79 @@ test('the bar offers State, Owner and Project show-only buttons that name the se
   expect(lastHost.querySelector('[aria-label="Agent"]')).toBeNull()
   expect(lastHost.querySelector('[aria-label="State"]')).toBeNull()
   expect(lastHost.querySelector('[data-slot="filter-chips"]')?.textContent).toContain('state: review, blocked')
+})
+
+test("list view: a row's state menu fires the board's move mutation once with (id, state)", async () => {
+  await titles({ view: 'list' })
+  const row = lastHost.querySelector<HTMLElement>('[data-task-id="clear-row"]')!
+  const trigger = row.querySelector<HTMLButtonElement>('button[data-slot="state-trigger"]')!
+  expect(trigger.textContent).toBe('todo')
+  await act(async () => void trigger.focus())
+  await act(async () => void trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+  const doing = items.find((i) => i.textContent === 'doing')!
+  expect(doing).toBeDefined()
+  expect(moves.mutate).not.toHaveBeenCalled()
+  await act(async () => void doing.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+  expect(moves.mutate).toHaveBeenCalledTimes(1)
+  expect(moves.mutate).toHaveBeenCalledWith({ id: 'clear-row', state: 'doing' })
+})
+
+// ---- phone: the Filters sheet and the two machine pickers (owner bug 2026-12-07, iPhone) ------------------------------
+
+const MESH = {
+  self_id: 'self-id', self_name: 'mac-1', peers: [{ id: 'peer-id', name: 'build-A', reachable: true }, { id: 'off-id', name: 'container-3', reachable: false }],
+}
+const pickers = () => ({
+  homed: lastHost.querySelector<HTMLElement>('button[aria-label="Homed on"]'),
+  running: lastHost.querySelector<HTMLElement>('button[aria-label="Running on"]'),
+})
+
+test.each([true, false])('the two machine pickers say what they filter, in one word (machine) (phone: %s)', async (phone) => {
+  env.phone = phone
+  env.mesh = MESH
+  await titles({ project: '', view: 'list' }, MIX)
+  const { homed, running } = pickers()
+  expect(homed?.textContent).toBe('Homed on: any machine')
+  expect(running?.textContent).toBe('Running on: any machine')
+  expect(homed?.getAttribute('title')).toContain('live on this machine')
+  expect(running?.getAttribute('title')).toContain('session is working on this machine')
+  // the old, unlabelled pair is gone
+  expect(lastHost.querySelector('[aria-label="Machine"]')).toBeNull()
+  expect(lastHost.querySelector('[aria-label="Work session on"]')).toBeNull()
+  // the visible hint explains the difference on a phone (a title never shows on a touch screen)
+  const hint = lastHost.textContent?.includes('Homed on: where a task lives. Running on: the machine its agent is working it on.')
+  expect(hint).toBe(phone)
+})
+
+test('each machine picker names its selection: Homed on by machine id, Running on by node name', async () => {
+  env.mesh = MESH
+  await titles({ project: '', machine: 'peer-id', engine: 'mac-1', view: 'list' }, MIX)
+  expect(pickers().homed?.textContent).toBe('Homed on: build-A')
+  expect(pickers().running?.textContent).toBe('Running on: mac-1')
+})
+
+test('phone: with no filter there is no chevron to expand and no empty chips row; Filters opens the sheet with every control', async () => {
+  env.phone = true
+  await titles({ project: '', view: 'list' }, MIX)
+  expect(lastHost.querySelector('button[aria-label$="filter chips"]')).toBeNull()
+  expect(lastHost.querySelector('[data-slot="filter-chips"]')).toBeNull()
+  await act(async () => lastHost.querySelector<HTMLElement>('button[aria-label="Filters"]')?.click())
+  const sheet = document.querySelector('[data-slot="sheet-content"]') as HTMLElement
+  expect(sheet).not.toBeNull()
+  const legends = [...sheet.querySelectorAll('legend')].map((l) => l.textContent)
+  expect(legends).toEqual(['Show only these states', 'Show only these owners', 'Show only these projects'])
+  expect(sheet.querySelector('input[aria-label="Search task titles"]')).not.toBeNull()
+  expect(sheet.querySelector('[aria-labelledby="filter-prio"]')).not.toBeNull()
+})
+
+test('phone: with a filter on the chevron toggles a chips row that holds the chip and Clear', async () => {
+  env.phone = true
+  await titles({ project: '', view: 'list', prio: ['urgent'] }, MIX)
+  const chevron = lastHost.querySelector<HTMLElement>('button[aria-label="Hide filter chips"]')
+  expect(chevron).not.toBeNull()
+  expect(lastHost.querySelector('[data-slot="filter-chips"]')?.textContent).toContain('priority urgent')
+  await act(async () => chevron?.click())
+  expect(lastHost.querySelector('[data-slot="filter-chips"]')).toBeNull()
+  expect(lastHost.querySelector('button[aria-label="Show filter chips"]')).not.toBeNull()
 })

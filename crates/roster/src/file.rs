@@ -41,6 +41,7 @@ struct FrontMatter {
     /// 238 S8: maximum concurrent streams (`1..=8`, default `1`); read as f64
     /// so fractional values return a clear validation error.
     streams: Option<f64>,
+    suggestions: Option<bool>,
 }
 
 /// Parse one file's text as the agent `name`. `Err` is the user-facing reason
@@ -174,6 +175,7 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
         memory_model: trimmed(fm.memory_model),
         memory_effort: trimmed(fm.memory_effort),
         streams,
+        suggestions: fm.suggestions.unwrap_or(false),
         body: body.to_owned(),
     })
 }
@@ -194,14 +196,14 @@ pub fn render(f: &AgentFile) -> String {
     if f.reports_to != AgentName::DEFAULT {
         s.push_str(&format!("reports_to: {}\n", f.reports_to.trim()));
     }
-    if let Some(m) = &f.model {
-        s.push_str(&format!("model: {}\n", m.trim()));
+    if let Some(m) = f.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        s.push_str(&format!("model: {m}\n"));
     }
-    if let Some(e) = &f.effort {
-        s.push_str(&format!("effort: {}\n", e.trim()));
+    if let Some(e) = f.effort.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+        s.push_str(&format!("effort: {e}\n"));
     }
-    if let Some(t) = &f.tools {
-        s.push_str(&format!("tools: {}\n", t.trim()));
+    if let Some(t) = f.tools.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        s.push_str(&format!("tools: {t}\n"));
     }
     if let Some(m) = &f.mcp {
         s.push_str(&format!("mcp: [{}]\n", m.join(", ")));
@@ -209,14 +211,24 @@ pub fn render(f: &AgentFile) -> String {
     if f.budget != Budget::None {
         s.push_str(&format!("budget: {}\n", f.budget));
     }
-    if let Some(c) = &f.capabilities {
-        s.push_str(&format!("capabilities: {}\n", yaml_str(c.trim())));
+    if let Some(c) = f
+        .capabilities
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+    {
+        s.push_str(&format!("capabilities: {}\n", yaml_str(c)));
     }
     if f.paused {
         s.push_str("paused: true\n");
     }
-    if let Some(p) = &f.proposed_by {
-        s.push_str(&format!("proposed_by: {}\n", p.trim()));
+    if let Some(p) = f
+        .proposed_by
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        s.push_str(&format!("proposed_by: {p}\n"));
     }
     if !f.runs_in.is_any() {
         s.push_str(&format!("runs_in: {}\n", f.runs_in));
@@ -248,14 +260,27 @@ pub fn render(f: &AgentFile) -> String {
     if let Some(p) = f.profile {
         s.push_str(&format!("profile: {p}\n"));
     }
-    if let Some(m) = &f.memory_model {
-        s.push_str(&format!("memory_model: {}\n", m.trim()));
+    if let Some(m) = f
+        .memory_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        s.push_str(&format!("memory_model: {m}\n"));
     }
-    if let Some(e) = &f.memory_effort {
-        s.push_str(&format!("memory_effort: {}\n", yaml_str(e.trim())));
+    if let Some(e) = f
+        .memory_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
+        s.push_str(&format!("memory_effort: {}\n", yaml_str(e)));
     }
     if f.streams > 1 {
         s.push_str(&format!("streams: {}\n", f.streams));
+    }
+    if f.suggestions {
+        s.push_str("suggestions: true\n");
     }
     if !s.is_empty() {
         s.insert_str(0, "---\n");
@@ -358,6 +383,7 @@ pub fn default_agent(data_dir: &Path, model: Option<String>) -> AgentFile {
         memory_model: None,
         memory_effort: None,
         streams: 1,
+        suggestions: true,
         body: body.to_owned(),
     }
 }
@@ -518,6 +544,9 @@ pub fn apply_theuth_overrides(f: &mut AgentFile, o: &crate::config::TheuthOverri
             ),
         }
     }
+    if let Some(s) = o.suggestions {
+        f.suggestions = s;
+    }
 }
 
 /// Validate the runtime fields of a `theuth` [`AgentFile`] (same rules as
@@ -622,6 +651,7 @@ pub fn validate_theuth_runtime(f: &AgentFile) -> Result<crate::config::TheuthOve
         tail_low_share: f.tail_low_share,
         tail_high_share: f.tail_high_share,
         profile: f.profile.map(|p| p.to_string()),
+        suggestions: (!f.suggestions).then_some(false),
     })
 }
 
@@ -888,6 +918,7 @@ mod tests {
             memory_model: Some("anthropic/claude-haiku-5-5".into()),
             memory_effort: Some("8000".into()),
             streams: 3,
+            suggestions: true,
             body: "You are Ops.\n\nYour charter is production.".into(),
         };
         assert_eq!(parse("ops", &render(&f)).unwrap(), f);
@@ -902,6 +933,62 @@ mod tests {
             (Some("p/m"), None)
         );
         assert!(render(&f).contains("memory_effort: \"8000\"\n"));
+    }
+
+    #[test]
+    fn agent_file_json_round_trip() {
+        // Every field set to a non-default value (and every Option set to Some)
+        // so custom Deserialize via `AgentFileDe` cannot silently drop a field.
+        let hired = AgentFile {
+            name: AgentName::new("ops").unwrap(),
+            title: "Ops: prod".into(),
+            reports_to: "cto".into(),
+            model: Some("anthropic/claude-opus-5-5".into()),
+            effort: Some("high".into()),
+            tools: Some("mutating".into()),
+            mcp: Some(vec![
+                "grafana".into(),
+                "argocd_prod.list_applications".into(),
+            ]),
+            budget: Budget::Monthly {
+                amount: 40.0,
+                currency: "USD".into(),
+            },
+            capabilities: Some("Production health. Not \"code\" review.".into()),
+            paused: true,
+            proposed_by: Some("agent:cto".into()),
+            runs_in: RunsIn::Vm("lab".into()),
+            memory: Some(agent::MemoryMode::Endless),
+            isolated_memory: true,
+            view_bytes: Some(96_000),
+            tail_mode: Some(agent::TailMode::Fixed),
+            tail_low_bytes: Some(16_000),
+            tail_high_bytes: Some(48_000),
+            tail_low_share: Some(0.1),
+            tail_high_share: Some(0.25),
+            profile: Some(agent::Profile::Standard),
+            memory_model: Some("anthropic/claude-haiku-5-5".into()),
+            memory_effort: Some("8000".into()),
+            streams: 3,
+            suggestions: true,
+            body: "You are Ops.\n\nYour charter is production.".into(),
+        };
+        let hired_json = serde_json::to_string(&hired).unwrap();
+        let hired_back: AgentFile = serde_json::from_str(&hired_json).unwrap();
+        assert_eq!(hired_back, hired);
+
+        // Built-in `theuth` defaults to `suggestions: true`, so `suggestions: false`
+        // is its non-default value; verify every other field survives too.
+        let theuth = AgentFile {
+            name: AgentName::theuth(),
+            title: "Theuth: custom".into(),
+            reports_to: "owner".into(),
+            suggestions: false,
+            ..hired
+        };
+        let theuth_json = serde_json::to_string(&theuth).unwrap();
+        let theuth_back: AgentFile = serde_json::from_str(&theuth_json).unwrap();
+        assert_eq!(theuth_back, theuth);
     }
 
     #[test]
@@ -983,6 +1070,79 @@ mod tests {
                 e.starts_with("streams: expected 1..=8, got "),
                 "{bad} -> {e}"
             );
+        }
+    }
+
+    #[test]
+    fn suggestions_frontmatter_and_defaults() {
+        // Hired agent: absent or false defaults to false and is omitted on render.
+        let def = parse("ops", "Ops.").unwrap();
+        assert!(!def.suggestions);
+        assert!(!render(&def).contains("suggestions:"));
+
+        let off = parse("ops", "---\nsuggestions: false\n---\nOps.").unwrap();
+        assert!(!off.suggestions);
+        assert_eq!(render(&off), "Ops.\n");
+
+        // Hired agent with suggestions: true renders and round-trips.
+        let on = parse("ops", "---\nsuggestions: true\n---\nOps.").unwrap();
+        assert!(on.suggestions);
+        assert_eq!(render(&on), "---\nsuggestions: true\n---\n\nOps.\n");
+        assert_eq!(parse("ops", &render(&on)).unwrap(), on);
+
+        // Built-in root `theuth` defaults to suggestions: true; config override can turn it off.
+        let dir = std::env::temp_dir().join(format!("roster-suggest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut root = default_agent(&dir, None);
+        assert!(root.suggestions);
+        apply_theuth_overrides(
+            &mut root,
+            &crate::config::TheuthOverrides {
+                suggestions: Some(false),
+                ..Default::default()
+            },
+        );
+        assert!(!root.suggestions);
+        let ov = validate_theuth_runtime(&root).unwrap();
+        assert_eq!(ov.suggestions, Some(false));
+        root.suggestions = true;
+        assert_eq!(validate_theuth_runtime(&root).unwrap().suggestions, None);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Deserializing JSON without `suggestions` leaves hired agents off and `theuth` on.
+        let mut hired_json = serde_json::to_value(&def).unwrap();
+        hired_json.as_object_mut().unwrap().remove("suggestions");
+        let hired_de: AgentFile = serde_json::from_value(hired_json).unwrap();
+        assert!(!hired_de.suggestions);
+
+        let mut root_json = serde_json::to_value(&root).unwrap();
+        root_json.as_object_mut().unwrap().remove("suggestions");
+        let root_de: AgentFile = serde_json::from_value(root_json).unwrap();
+        assert!(root_de.suggestions);
+    }
+
+    #[test]
+    fn render_skips_empty_optional_string_fields() {
+        let mut f = parse("ops", "Ops.").unwrap();
+        f.model = Some(String::new());
+        f.effort = Some("   ".into());
+        f.tools = Some(String::new());
+        f.capabilities = Some(" \t ".into());
+        f.proposed_by = Some(String::new());
+        f.memory_model = Some(String::new());
+        f.memory_effort = Some(" ".into());
+        let rendered = render(&f);
+        assert_eq!(rendered, "Ops.\n");
+        for key in [
+            "model:",
+            "effort:",
+            "tools:",
+            "capabilities:",
+            "proposed_by:",
+            "memory_model:",
+            "memory_effort:",
+        ] {
+            assert!(!rendered.contains(key), "unexpected {key} in:\n{rendered}");
         }
     }
 }

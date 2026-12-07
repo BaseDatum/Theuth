@@ -4,7 +4,6 @@
 //! scenario in sequence because the tool registry is a process-global actor
 //! bound to the runtime that spawned it.
 
-use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,8 +32,8 @@ const TRUNCATED: &str = "Working on it";
 /// content_filter`, no content chunk): a refused / filtered round.
 const EMPTY_REPLY_TRIGGER: &str = "EMPTY-REPLY";
 /// A vault value the main model leaks into its question (52 §5.3).
-const SECRET: &str = "sk-live-deadbeef42";
-const PLACEHOLDER: &str = "{{secret:TOKEN}}";
+const SECRET: &str = crate::TEST_SECRET;
+const PLACEHOLDER: &str = crate::TEST_SECRET_PLACEHOLDER;
 /// A question that quotes the secret.
 const LEAKY_QUESTION: &str = "Is the token sk-live-deadbeef42 visible in m0.p1?";
 /// Per-route usage `(prompt, completion)` so the turn's totals are attributable.
@@ -269,29 +268,6 @@ impl Respond for Fake {
             );
         }
         sse(FINAL, "stop", MAIN_USAGE)
-    }
-}
-
-/// An in-process vault: one known value ↔ one placeholder.
-struct Vault;
-
-impl tools::secrets::Secrets for Vault {
-    fn expand(&self, _: &mut Value) -> Result<usize, String> {
-        Ok(0)
-    }
-    fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        if text.contains(SECRET) {
-            Cow::Owned(text.replace(SECRET, PLACEHOLDER))
-        } else {
-            Cow::Borrowed(text)
-        }
-    }
-    fn redact_value(&self, v: &mut Value) {
-        if let Value::String(s) = v
-            && let Cow::Owned(clean) = self.redact(s)
-        {
-            *s = clean;
-        }
     }
 }
 
@@ -940,7 +916,7 @@ async fn vision_scenarios() {
     let reg_dir = scratch.path().to_path_buf();
     let reg_rt = Runtime::new(figment::Figment::new(), reg_dir.clone());
     tools::registry::start(&reg_rt).await.unwrap();
-    tools::secrets::install(Arc::new(Vault));
+    crate::install_test_vault();
 
     // Each scenario's future is built inside `boxed` and lives on the heap: a
     // debug build gives every `.await`ed temporary its own slot in this

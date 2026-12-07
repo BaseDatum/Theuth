@@ -1175,6 +1175,16 @@ impl ::tools::secrets::Secrets for GatedHook {
     fn sealed(&self) -> Option<String> {
         self.gate.is_sealed().then(|| self.gate.sealed_text())
     }
+
+    fn has_secret(&self, name: &str, back: u8) -> Option<bool> {
+        self.open().ok().and_then(|h| h.has_secret(name, back))
+    }
+
+    fn has_connection(&self, backend: &str, conn: &str) -> Option<bool> {
+        self.inner
+            .get()
+            .and_then(|h| h.has_connection(backend, conn))
+    }
 }
 
 /// The `tools::secrets` OAuth grants hook while the vault may be sealed: delegates to the open

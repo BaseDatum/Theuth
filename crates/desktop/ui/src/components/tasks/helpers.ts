@@ -128,9 +128,14 @@ export function columns(tasks: readonly Task[], withCancelled: boolean): { state
   return states.map((state) => ({ state, tasks: tasks.filter((t) => t.state === state) }))
 }
 
-/** The list view's order: the board's column order (`cancelled` last, only when asked), most recently updated first within a state. */
+/**
+ * The list view's order: the board's column order (`cancelled` last, only when asked); within a state the most urgent
+ * first (`PRIORITIES`), then the most recently updated.
+ */
 export const listOrder = (tasks: readonly Task[], withCancelled: boolean): Task[] =>
-  columns(tasks, withCancelled).flatMap(({ tasks: col }) => col.toSorted((a, b) => b.updated_ms - a.updated_ms))
+  columns(tasks, withCancelled).flatMap(({ tasks: col }) =>
+    col.toSorted((a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority) || b.updated_ms - a.updated_ms),
+  )
 
 /** Actions the detail page offers per state (67 §7.2 transitions the user may take, 69 backlog ↔ todo). */
 export function actionsFor(t: Task): { start: boolean; toBacklog: boolean; sendBack: boolean; markDone: boolean; cancel: boolean; canMarkDone: boolean; unblock: boolean } {

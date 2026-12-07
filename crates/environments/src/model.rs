@@ -1352,14 +1352,12 @@ impl wire::WireEvent for EnvironmentsEvent {
             Some("EnvironmentsChanged" | "LoginState") => {
                 p.always_wanted = true;
             }
-            Some("AccessRequested") => {
-                if p.session.is_none() {
-                    p.session = json
-                        .get("request")
-                        .and_then(|r| r.get("session"))
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned);
-                }
+            Some("AccessRequested") if p.session.is_none() => {
+                p.session = json
+                    .get("request")
+                    .and_then(|r| r.get("session"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
             }
             _ => {}
         }

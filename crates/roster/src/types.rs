@@ -211,7 +211,7 @@ fn default_streams() -> u8 {
 }
 
 /// `agents/<name>.md` parsed (67 §6.1): the front matter plus the charter body.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply)]
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema, kameo::Reply)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct AgentFile {
     /// File stem.
@@ -293,8 +293,92 @@ pub struct AgentFile {
     #[serde(default = "default_streams")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub streams: u8,
+    /// Whether person-typed turns in this agent's desk publish "What's next?"
+    /// reply suggestions (`true` by default for `theuth`, `false` for hired agents).
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub suggestions: bool,
     /// The charter (markdown body).
     pub body: String,
+}
+
+#[derive(Deserialize)]
+struct AgentFileDe {
+    name: AgentName,
+    title: String,
+    reports_to: String,
+    model: Option<String>,
+    effort: Option<String>,
+    tools: Option<String>,
+    mcp: Option<Vec<String>>,
+    budget: Budget,
+    capabilities: Option<String>,
+    paused: bool,
+    proposed_by: Option<String>,
+    #[serde(default)]
+    runs_in: RunsIn,
+    #[serde(default)]
+    memory: Option<agent::MemoryMode>,
+    #[serde(default)]
+    isolated_memory: bool,
+    #[serde(default)]
+    view_bytes: Option<u32>,
+    #[serde(default)]
+    tail_mode: Option<agent::TailMode>,
+    #[serde(default)]
+    tail_low_bytes: Option<u32>,
+    #[serde(default)]
+    tail_high_bytes: Option<u32>,
+    #[serde(default)]
+    tail_low_share: Option<f64>,
+    #[serde(default)]
+    tail_high_share: Option<f64>,
+    #[serde(default)]
+    profile: Option<agent::Profile>,
+    #[serde(default)]
+    memory_model: Option<String>,
+    #[serde(default)]
+    memory_effort: Option<String>,
+    #[serde(default = "default_streams")]
+    streams: u8,
+    #[serde(default)]
+    suggestions: Option<bool>,
+    body: String,
+}
+
+impl<'de> Deserialize<'de> for AgentFile {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = AgentFileDe::deserialize(deserializer)?;
+        let suggestions = raw.suggestions.unwrap_or_else(|| raw.name.is_default());
+        Ok(Self {
+            name: raw.name,
+            title: raw.title,
+            reports_to: raw.reports_to,
+            model: raw.model,
+            effort: raw.effort,
+            tools: raw.tools,
+            mcp: raw.mcp,
+            budget: raw.budget,
+            capabilities: raw.capabilities,
+            paused: raw.paused,
+            proposed_by: raw.proposed_by,
+            runs_in: raw.runs_in,
+            memory: raw.memory,
+            isolated_memory: raw.isolated_memory,
+            view_bytes: raw.view_bytes,
+            tail_mode: raw.tail_mode,
+            tail_low_bytes: raw.tail_low_bytes,
+            tail_high_bytes: raw.tail_high_bytes,
+            tail_low_share: raw.tail_low_share,
+            tail_high_share: raw.tail_high_share,
+            profile: raw.profile,
+            memory_model: raw.memory_model,
+            memory_effort: raw.memory_effort,
+            streams: raw.streams,
+            suggestions,
+            body: raw.body,
+        })
+    }
 }
 
 /// What the Agents view shows per agent (67 §12).

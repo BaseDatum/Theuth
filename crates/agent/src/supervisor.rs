@@ -102,11 +102,11 @@ use crate::{
     Regenerate, RemoveContext, RemoveProvider, RemoveSkill, RenameSession, ResetRuntime,
     ResolveModel, SearchRefresh, SearchSessionPage, SendInput, SessionActivity,
     SessionContextBreakdown, SessionModel, SessionRead, SessionSummary, SetCompactStyle,
-    SetCompaction, SetDeskModel, SetEffort, SetEscalateModel, SetMaxSalvages, SetMaxToolRounds,
-    SetModel, SetPeerChainLimit, SetStreamIdle, SetSubagentModel, SetSubagentTimeout, SetTalk,
-    SetTitleModel, SetToolset, SetVisionModel, ShowPrompt, SideCall, SideCallable, SideReply,
-    SkillBody, SkillMeta, Steer, TALK_COALESCE_MS, TALK_PARK_CAP_MS, TalkLive, TrimAssistant, Undo,
-    UseSkill, UserRenameSession, Withdraw, effort_of,
+    SetCompaction, SetDeskModel, SetDeskSuggestions, SetEffort, SetEscalateModel, SetMaxSalvages,
+    SetMaxToolRounds, SetModel, SetPeerChainLimit, SetStreamIdle, SetSubagentModel,
+    SetSubagentTimeout, SetTalk, SetTitleModel, SetToolset, SetVisionModel, ShowPrompt, SideCall,
+    SideCallable, SideReply, SkillBody, SkillMeta, Steer, TALK_COALESCE_MS, TALK_PARK_CAP_MS,
+    TalkLive, TrimAssistant, Undo, UseSkill, UserRenameSession, Withdraw, effort_of,
 };
 #[cfg(not(target_os = "ios"))]
 use crate::{
@@ -209,6 +209,8 @@ pub struct Agents {
     /// 194: desk session → its agent's configured effort ([`SetDeskModel`]); a native
     /// child of the desk spawned without `effort` starts on it before `subagent_effort`.
     desk_efforts: HashMap<SessionId, String>,
+    /// Desk session → its agent's `suggestions` setting ([`SetDeskSuggestions`]).
+    desk_suggestions: HashMap<SessionId, bool>,
     /// Live vision fallback model (52 §3.1); `None` = no fallback. Shared with
     /// every native session once the loop consults it; snapshot, never hold
     /// the lock across an await.
@@ -879,6 +881,12 @@ pub trait IdentitySource: Send + Sync {
     async fn inbox(&self, _agent: &str) -> Option<InboxPersona> {
         None
     }
+
+    /// Whether person-typed turns in `agent`'s desk session may publish
+    /// "What's next?" reply suggestions.
+    fn desk_suggestions(&self, _agent: &str) -> bool {
+        false
+    }
 }
 
 /// 183 §7.6: what a contact's inbox takes from the exported agent.
@@ -1300,6 +1308,11 @@ impl Agents {
             },
             None => None,
         };
+        let desk_suggestions = self.desk_suggestions.get(&id).copied().unwrap_or_else(|| {
+            desk.as_deref()
+                .zip(self.identity.as_ref())
+                .is_some_and(|(agent, src)| src.desk_suggestions(agent))
+        });
         let attached = Attached {
             model: model.0.clone(),
             effort: effort.as_deref().and_then(effort_of),
@@ -1339,6 +1352,7 @@ impl Agents {
             resources,
         )
         .with_kind(kind)
+        .with_desk_suggestions(desk_suggestions)
         .with_stream(stream_of, stream_label)
         .with_advisor(advised)
         .with_budget(budget)
@@ -11646,9 +11660,11 @@ async fn read_session(
     if let Ok(channels) = store.channels(session).await {
         mark_channels(&mut out, &channels);
     }
+    let spaces = crate::space_tools::spaces_for_project(store, summary.project.as_deref()).await;
     Ok(SessionRead {
         summary,
         history: out.into_iter().map(|(_, e)| e).collect(),
+        spaces,
     })
 }
 
@@ -13152,6 +13168,7 @@ impl Message<MarkDesk> for Agents {
         if m.agent.is_none() {
             self.desk_models.remove(&m.session);
             self.desk_efforts.remove(&m.session);
+            self.desk_suggestions.remove(&m.session);
         }
         if let Some(name) = &m.agent {
             #[derive(serde::Deserialize, Default)]
@@ -13256,6 +13273,19 @@ impl Message<SetDeskEffort> for Agents {
         let model = m.model.unwrap_or_else(|| self.default_model.clone());
         let effort = self.desk_effort(m.session, &model, m.effort);
         self.put_desk_effort(m.session, &model, effort).await;
+    }
+}
+
+impl Message<SetDeskSuggestions> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: SetDeskSuggestions, _: &mut Context<Self, Self::Reply>) {
+        self.desk_suggestions.insert(m.session, m.enabled);
+        if let Some(LiveActor::Native(actor)) = self.live(m.session) {
+            let _ = actor
+                .tell(crate::loop_::SetDeskSuggestions(m.enabled))
+                .await;
+        }
     }
 }
 
@@ -13406,6 +13436,7 @@ impl Message<DeleteSession> for Agents {
             self.remote_parent.remove(id);
             self.desk_models.remove(id);
             self.desk_efforts.remove(id);
+            self.desk_suggestions.remove(id);
             self.parked.remove(id);
             self.parking.remove(id);
             self.attached_terminals.remove(id);
@@ -16708,6 +16739,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             subagent_effort: Arc::new(RwLock::new(cfg.subagents.effort.clone())),
             desk_models: HashMap::new(),
             desk_efforts: HashMap::new(),
+            desk_suggestions: HashMap::new(),
             vision_model: Arc::new(RwLock::new(vision_model)),
             escalate_model: Arc::new(RwLock::new(escalate_model)),
             approval_model: Arc::new(RwLock::new(approval_model)),
@@ -17033,6 +17065,18 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         let _ = reg.ask(RegisterTool(Arc::new(ListModelsTool))).await;
         let _ = reg
             .ask(RegisterTool(Arc::new(crate::session_read::SessionReadTool)))
+            .await;
+        let _ = reg
+            .ask(RegisterPrompt {
+                plugin: "spaces",
+                text: crate::space_tools::PROMPT.to_owned(),
+            })
+            .await;
+        let _ = reg
+            .ask(RegisterTool(Arc::new(crate::space_tools::SpaceListTool)))
+            .await;
+        let _ = reg
+            .ask(RegisterTool(Arc::new(crate::space_tools::SessionMoveTool)))
             .await;
         let _ = reg
             .ask(RegisterTool(Arc::new(crate::shells::NodeShellTool)))
@@ -18096,6 +18140,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         attached_terminals: HashMap::new(),
         desk_models: HashMap::new(),
         desk_efforts: HashMap::new(),
+        desk_suggestions: HashMap::new(),
         running: HashSet::new(),
         running_turn_seq: HashMap::new(),
         #[cfg(not(target_os = "ios"))]

@@ -234,6 +234,39 @@ struct SettingsPersistenceTests {
         #expect(String(decoding: s.loginItemJSON, as: UTF8.self) == "{ \"launch_at_login\": true }\n")
     }
 
+    @Test func railDotAndTopAreOffByDefaultAndOldInstallsReadAsDefaults() throws {
+        let suite = "io.theuth.mac.companion.tests.\(UUID().uuidString)"
+        let d = try #require(UserDefaults(suiteName: suite))
+        defer { d.removePersistentDomain(forName: suite) }
+        // An install that predates the setting: only the keys it already wrote.
+        d.set("left", forKey: "railSide")
+        d.set("alwaysSliver", forKey: "railPresence")
+        d.set(true, forKey: "railPills")
+        let old = CompanionSettings.load(from: d)
+        #expect(old.railCollapsedShape == .sliver)
+        #expect(old.railSide == "left" && old.railDock == .left)
+        #expect(CompanionSettings().railCollapsedShape == .sliver && CompanionSettings().railDock == .right)
+        #expect(d.object(forKey: "railCollapsedShape") == nil, "loading never writes the new key")
+    }
+
+    @Test func railDotAndTopRoundTripUnderTheirOwnKeys() throws {
+        let suite = "io.theuth.mac.companion.tests.\(UUID().uuidString)"
+        let d = try #require(UserDefaults(suiteName: suite))
+        defer { d.removePersistentDomain(forName: suite) }
+        var s = CompanionSettings()
+        s.railCollapsedShape = .dot
+        s.railSide = "top"
+        s.save(to: d)
+        #expect(d.string(forKey: "railCollapsedShape") == "dot" && d.string(forKey: "railSide") == "top")
+        let back = CompanionSettings.load(from: d)
+        #expect(back == s && back.railDock == .top && back.railCollapsedShape == .dot)
+        // An unknown stored value is the default, not a crash or a hidden rail.
+        d.set("bottom", forKey: "railSide")
+        d.set("blob", forKey: "railCollapsedShape")
+        let junk = CompanionSettings.load(from: d)
+        #expect(junk.railSide == "right" && junk.railCollapsedShape == .sliver)
+    }
+
     @Test func w2CollapseToggleMigratesToPresence() throws {
         let suite = "io.theuth.mac.companion.tests.\(UUID().uuidString)"
         let d = try #require(UserDefaults(suiteName: suite))
