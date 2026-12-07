@@ -211,6 +211,20 @@ public sealed class RailParityTests
     }
 
     [Fact]
+    public void RailItem_ActivePillFollowsTheOpenPanel()
+    {
+        // Mac activeItem: the pill whose panel is open stays highlighted; a panel opened elsewhere (tray, key) highlights nothing.
+        Assert.Null(RailItems.ActivePill(inboxFromRail: false, agentsFromRail: false));
+        Assert.Equal(RailPillKind.Inbox, RailItems.ActivePill(inboxFromRail: true, agentsFromRail: false));
+        Assert.Equal(RailPillKind.Agents, RailItems.ActivePill(inboxFromRail: false, agentsFromRail: true));
+        Assert.Equal(RailPillKind.Inbox, RailItems.ActivePill(inboxFromRail: true, agentsFromRail: true)); // one at a time: the inbox wins
+        var p = PillsWith(2);
+        Assert.True(RailItems.State(RailPillKind.Agents, p, null, RailItems.ActivePill(false, true)).Highlighted);
+        Assert.False(RailItems.State(RailPillKind.Inbox, p, null, RailItems.ActivePill(false, true)).Highlighted);
+        Assert.False(RailItems.State(RailPillKind.Agents, p, null, RailItems.ActivePill(false, false)).Highlighted); // closed: back to normal
+    }
+
+    [Fact]
     public void RailItem_RunningDotCountsWorkersBeyondTheDotCap()
     {
         var asks = Enumerable.Range(1, 13).Select(i => CoreFx.Item($"ask:{i}", AttentionKind.Ask, agent: "a", session: $"s{i}")).ToArray();

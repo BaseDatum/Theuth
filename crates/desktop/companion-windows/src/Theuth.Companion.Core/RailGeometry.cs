@@ -170,6 +170,11 @@ public static class RailItems
         kind == RailPillKind.Agents && (p.AnyWorking || p.Dots.Any(d => d.Spins)),
         hovered == kind || active == kind);
 
+    /// <summary>The pill whose panel is open (the Mac's <c>activeItem</c>): the inbox or agents panel counts only when it was opened from the rail
+    /// (a panel opened from the tray or a key highlights nothing). One at a time: the inbox wins.</summary>
+    public static RailPillKind? ActivePill(bool inboxFromRail, bool agentsFromRail) =>
+        inboxFromRail ? RailPillKind.Inbox : agentsFromRail ? RailPillKind.Agents : null;
+
     /// <summary><paramref name="ink"/> at <see cref="HighlightAlpha"/> over <paramref name="pill"/>, per channel, rounded.</summary>
     public static (byte R, byte G, byte B) HighlightFill((byte R, byte G, byte B) pill, (byte R, byte G, byte B) ink)
     {

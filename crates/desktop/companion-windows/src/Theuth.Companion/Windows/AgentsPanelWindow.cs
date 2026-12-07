@@ -156,6 +156,9 @@ internal sealed partial class AgentsPanelWindow : ToolWindow
 
     public bool IsOpen { get; private set; }
 
+    /// <summary>Open and opened from a rail pill (the pill stays highlighted while it is).</summary>
+    public bool OpenFromRail => IsOpen && anchor.Kind == PanelAnchorKind.Rail;
+
     public bool ProbeMode { get; set; }
 
     public AgentRow? FocusedRow

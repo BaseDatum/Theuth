@@ -78,6 +78,7 @@ internal sealed class Surfaces : IDisposable
         rail.InboxClicked += pillRect => OpenInbox(rail.AnchorFor(pillRect));
         rail.DotClicked += (dot, pillRect) => OpenAgents(rail.AnchorFor(pillRect), dot.Session);
         rail.AgentsClicked += pillRect => OpenAgents(rail.AnchorFor(pillRect), null);
+        rail.Polled += () => rail.SetActivePill(RailItems.ActivePill(panel.OpenFromRail, agents.OpenFromRail)); // the open panel's pill stays highlighted
         rail.AskClicked += _ => { if (!probe) store.Perform(Intent.AskBar); };
         rail.PointClicked += () => { Log.Write("rail: point pressed"); PointRequested?.Invoke(null); };
         rail.DotHovered += session => store.HoveredSession = session;

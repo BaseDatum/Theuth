@@ -181,6 +181,9 @@ internal sealed partial class AttentionPanelWindow : ToolWindow
 
     public bool IsOpen { get; private set; }
 
+    /// <summary>Open and opened from a rail pill (the pill stays highlighted while it is).</summary>
+    public bool OpenFromRail => IsOpen && anchor.Kind == PanelAnchorKind.Rail;
+
     /// <summary>--probe: shown without activation and click-through, so nothing can lose focus to it.</summary>
     public bool ProbeMode { get; set; }
 
