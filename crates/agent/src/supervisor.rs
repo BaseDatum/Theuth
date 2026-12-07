@@ -332,9 +332,10 @@ pub struct Agents {
     /// `TurnFinished` lands as `"cancelled"`, `hand_off` suppresses the
     /// redundant `<subagent_result>` wake to the parent.
     stopped_by_parent: HashSet<SessionId>,
-    /// Quiet-children state per child session: `progress` opt-in, suppressed
-    /// interim turn-end digest, pending suppressed final, and last delivered
-    /// text for byte-identical dedup within a task.
+    /// Quiet-children state per child session: `progress` flag (default `true`;
+    /// `false` opts into quiet mode), suppressed interim turn-end digest,
+    /// pending suppressed final, and last delivered text for byte-identical
+    /// dedup within a task.
     child_delivery: HashMap<SessionId, ChildDelivery>,
     /// Idle backstop before flushing a suppressed child turn-end when no
     /// further turn runs (default: [`SUPPRESSED_IDLE_FLUSH_AFTER`]).
@@ -758,9 +759,9 @@ impl Drop for SuppressedCandidate {
 struct FlushSuppressedIdle;
 
 /// Quiet-children delivery state per child session.
-#[derive(Default)]
 struct ChildDelivery {
-    /// Opt-in from `spawn_subagent(progress: true)`: deliver every turn end.
+    /// From `spawn_subagent(progress: …)` (default `true`): deliver every turn end.
+    /// `false` opts into quiet mode (suppress interim turn-ends while pending work remains).
     progress: bool,
     /// Number of interim turn-ends suppressed since the last delivery to the parent.
     suppressed_count: usize,
@@ -776,6 +777,19 @@ struct ChildDelivery {
     /// consumption starts a new task (clearing prior suppressed state only once
     /// a real turn actually consumes the input, not on enqueue).
     new_task_tickets: HashSet<u64>,
+}
+
+impl Default for ChildDelivery {
+    fn default() -> Self {
+        Self {
+            progress: true,
+            suppressed_count: 0,
+            suppressed_tail: Vec::new(),
+            pending_final: None,
+            last_delivered: None,
+            new_task_tickets: HashSet::new(),
+        }
+    }
 }
 
 /// UTF-8 safe byte-prefix truncation: never slices inside a multi-byte char.
@@ -864,7 +878,7 @@ impl ChildDelivery {
     }
 
     /// Full reset on explicit stop or transcript rewind (`stop_child`,
-    /// `Regenerate`, `EditTurn`). Preserves the spawn-time `progress` opt-in.
+    /// `Regenerate`, `EditTurn`). Preserves the spawn-time `progress` mode.
     fn reset_all(&mut self) {
         self.last_delivered = None;
         self.new_task_tickets.clear();
@@ -921,8 +935,9 @@ pub struct SpawnChild {
     /// 139 §7.4: the `spawn_subagent` call's id — the `waits(child_result)`
     /// row's key; empty when no tool call spawned it (tests, internal).
     pub call_id: String,
-    /// Opt-in from `spawn_subagent(progress: true)`: deliver every child turn end
-    /// to the parent instead of suppressing interim turns until the final result.
+    /// From `spawn_subagent(progress: …)` (default `true`): deliver every child
+    /// turn end to the parent; `false` enables quiet mode (suppress interim
+    /// turn-ends until the final result).
     pub progress: bool,
 }
 
@@ -4002,10 +4017,11 @@ impl Agents {
         let scope = owned.map(|o| o.scope);
         let cancelled = owned.is_some_and(|o| o.cancelled);
 
-        // Quiet children: by default, suppress interim turn-ends while the child
-        // still has pending work; opt-in `progress: true`, errors/stops, cancelled
-        // scopes, and already-answered parent waits always proceed.
-        let progress = self.child_delivery.get(&child).is_some_and(|d| d.progress);
+        // Quiet children: by default (`progress: true`), deliver every interim
+        // turn-end; when opted into quiet mode (`progress: false`), suppress
+        // interim turn-ends while the child still has pending work (errors/stops,
+        // cancelled scopes, and already-answered parent waits always proceed).
+        let progress = self.child_delivery.get(&child).is_none_or(|d| d.progress);
         let has_pending_work = self.child_has_pending_work(child).await;
         if !progress && !is_error && !cancelled && !parent_answered && has_pending_work {
             let now = tokio::time::Instant::now();
@@ -6766,11 +6782,12 @@ impl Agents {
         self.bound.retain(|(s, _), _| !targets.contains(s));
         // Quiet children (N2): clear per-child delivery state (suppressed
         // count/tail, pending candidate, last_delivered) on stop while keeping
-        // any spawn-time `progress: true` opt-in if the parent revives it later.
+        // any spawn-time `progress: false` quiet-mode opt-in if the parent
+        // revives it later.
         for &id in &targets {
             if let Some(d) = self.child_delivery.get_mut(&id) {
                 d.reset_all();
-                if !d.progress {
+                if d.progress {
                     self.child_delivery.remove(&id);
                 }
             }
@@ -8478,8 +8495,8 @@ impl Message<SpawnChild> for Agents {
         if let (Some(_), Some(model)) = (&agent_name, &m.model) {
             self.requested_models.insert(id, model.clone());
         }
-        if m.progress {
-            self.child_delivery.entry(id).or_default().progress = true;
+        if !m.progress {
+            self.child_delivery.entry(id).or_default().progress = false;
         }
         // 139 §7.4 (W3): the parent's `waits(child_result)` row.
         child_waits::child_spawned(self, m.parent, id, &m.call_id, agent_name.as_deref()).await;
@@ -28332,7 +28349,7 @@ pub(crate) mod tests {
             cap: None,
             skills: Vec::new(),
             call_id: String::new(),
-            progress: false,
+            progress: true,
         }
     }
 
@@ -33099,7 +33116,7 @@ for line in sys.stdin:
                 cap: None,
                 skills: Vec::new(),
                 call_id: String::new(),
-                progress: false,
+                progress: true,
             })
             .await;
         assert_eq!(
@@ -33119,7 +33136,7 @@ for line in sys.stdin:
                 cap: None,
                 skills: Vec::new(),
                 call_id: String::new(),
-                progress: false,
+                progress: true,
             })
             .await;
         assert!(
@@ -33830,6 +33847,12 @@ for line in sys.stdin:
             a.child_finished(child, ct, stop_reason).await;
         }
 
+        async fn quiet_kid(a: &mut Agents, p: SessionId, name: &str) -> SessionId {
+            let child = kid(a, p, name).await;
+            a.child_delivery.entry(child).or_default().progress = false;
+            child
+        }
+
         async fn parent_inputs(a: &Agents, p: SessionId) -> Vec<PeerRecord> {
             let mut rows = a.store.peer_records(p, None, 20).await.unwrap();
             rows.retain(|r| r.receipt.to == format!("session:{p}"));
@@ -33837,12 +33860,13 @@ for line in sys.stdin:
             rows
         }
 
-        /// 1. Three interim turn-ends of a child produce zero parent wakes/inputs.
+        /// 1. Three interim turn-ends of a quiet (`progress: false`) child produce
+        ///    zero parent wakes/inputs.
         #[tokio::test]
         async fn interim_turn_ends_produce_zero_parent_wakes() {
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
-            let child = kid(&mut a, p, "worker").await;
+            let child = quiet_kid(&mut a, p, "worker").await;
             child_waits::child_spawned(&mut a, p, child, "call-1", None).await;
 
             // Interim 1: child has a running background job.
@@ -33903,7 +33927,7 @@ for line in sys.stdin:
         async fn final_turn_produces_one_parent_input_with_interim_digest() {
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
-            let child = kid(&mut a, p, "worker").await;
+            let child = quiet_kid(&mut a, p, "worker").await;
             child_waits::child_spawned(&mut a, p, child, "call-2", None).await;
 
             let job = dummy_op(child, tools::Kind::Command("cargo build"));
@@ -33955,9 +33979,9 @@ for line in sys.stdin:
         async fn reply_expected_send_message_from_child_wakes_parent() {
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
-            let child = kid(&mut a, p, "worker").await;
+            let child = quiet_kid(&mut a, p, "worker").await;
 
-            // Pending work active on child, quiet mode (default).
+            // Pending work active on child, quiet mode (`progress: false`).
             let job = dummy_op(child, tools::Kind::Command("long job"));
             a.ledger.admit_op(&job);
 
@@ -33997,7 +34021,7 @@ for line in sys.stdin:
         async fn child_ending_in_error_wakes_parent() {
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
-            let child = kid(&mut a, p, "worker").await;
+            let child = quiet_kid(&mut a, p, "worker").await;
 
             let job = dummy_op(child, tools::Kind::Command("long job"));
             a.ledger.admit_op(&job);
@@ -34032,15 +34056,16 @@ for line in sys.stdin:
             assert!(rows[1].text.contains("[child turn cancelled]"));
         }
 
-        /// 5. `progress: true` restores one parent input per child turn end,
-        ///    and `SpawnSubagentArgs` / tool description document it.
+        /// 5. `progress: true` (the default) delivers one parent input per child
+        ///    turn end, `progress: false` opts into quiet mode, and
+        ///    `SpawnSubagentArgs` / tool description document both.
         #[tokio::test]
         async fn progress_true_restores_per_turn_delivery() {
             // Schema & tool description checks.
             let schema = serde_json::to_value(schemars::schema_for!(SpawnSubagentArgs)).unwrap();
             let prop = &schema["properties"]["progress"];
             assert_eq!(prop["type"], "boolean", "{schema}");
-            assert_eq!(prop["default"], false, "{schema}");
+            assert_eq!(prop["default"], true, "{schema}");
             let scratch_desc = crate::test_dir("quiet-desc");
             let desc = SpawnSubagentTool {
                 data_dir: scratch_desc.path().to_path_buf(),
@@ -34048,9 +34073,10 @@ for line in sys.stdin:
             }
             .description();
             assert!(desc.contains("progress: true"), "{desc}");
+            assert!(desc.contains("progress: false"), "{desc}");
             assert!(desc.contains("interim turn ends"), "{desc}");
 
-            // Opt-in via SpawnChild { progress: true, .. } delivers every turn end.
+            // `progress: true` delivers every turn end.
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
             let child = kid(&mut a, p, "verbose").await;
@@ -34069,7 +34095,7 @@ for line in sys.stdin:
             assert_eq!(texts, vec!["step 1", "step 2", "step 3", "final"]);
             assert_eq!(a.ledger.pending_for_test(p).len(), 4);
 
-            // Also verify `SpawnChild { progress: true, .. }` wires the flag on the actor.
+            // Also verify `SpawnChild { progress: true | false, .. }` wires the flag on the actor.
             let (_scratch2, a2) = agents_with(true).await;
             let (agents, p2) = rooted(a2).await;
             let (_, c_prog, _) = agents
@@ -34079,12 +34105,18 @@ for line in sys.stdin:
                 })
                 .await
                 .unwrap();
-            let (_, c_quiet, _) = agents.ask(spawn(p2, "quiet", "go")).await.unwrap();
+            let (_, c_quiet, _) = agents
+                .ask(SpawnChild {
+                    progress: false,
+                    ..spawn(p2, "quiet", "go")
+                })
+                .await
+                .unwrap();
             let (flag_prog, flag_quiet) = agents
                 .ask(With(move |a: &mut Agents| {
                     (
-                        a.child_delivery.get(&c_prog).is_some_and(|d| d.progress),
-                        a.child_delivery.get(&c_quiet).is_some_and(|d| d.progress),
+                        a.child_delivery.get(&c_prog).is_none_or(|d| d.progress),
+                        a.child_delivery.get(&c_quiet).is_none_or(|d| d.progress),
                     )
                 }))
                 .await
@@ -34152,7 +34184,7 @@ for line in sys.stdin:
         async fn pty_and_unknown_do_not_suppress_child_turn_end() {
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
-            let child = kid(&mut a, p, "worker").await;
+            let child = quiet_kid(&mut a, p, "worker").await;
             child_waits::child_spawned(&mut a, p, child, "call-pty", None).await;
 
             // Long-lived interactive PTY (`start("npm run dev")`) does not block final delivery.
@@ -34216,7 +34248,7 @@ for line in sys.stdin:
         async fn pending_work_settle_flushes_suppressed_final_with_digest_once() {
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
-            let child = kid(&mut a, p, "worker").await;
+            let child = quiet_kid(&mut a, p, "worker").await;
             child_waits::child_spawned(&mut a, p, child, "call-settle", None).await;
 
             let job = dummy_op(child, tools::Kind::Command("cargo test"));
@@ -34285,7 +34317,7 @@ for line in sys.stdin:
             // Case 1: grandchild finishes silently (stopped_by_parent + cancelled).
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
-            let child = kid(&mut a, p, "mid").await;
+            let child = quiet_kid(&mut a, p, "mid").await;
             let grand = kid(&mut a, child, "leaf").await;
             let gt = TurnId::new();
             child_turn(&mut a, grand, gt, true);
@@ -34313,7 +34345,7 @@ for line in sys.stdin:
             // Case 2: descendant holding an op is deleted/forgotten via DeleteSession -> ancestor flushes.
             let (_scratch2, mut a2) = agents_with(true).await;
             let (p2, _) = in_turn(&mut a2).await;
-            let mid2 = kid(&mut a2, p2, "mid2").await;
+            let mid2 = quiet_kid(&mut a2, p2, "mid2").await;
             let leaf2 = kid(&mut a2, mid2, "leaf2").await;
             let leaf_op = dummy_op(leaf2, tools::Kind::Command("leaf work"));
             a2.ledger.admit_op(&leaf_op);
@@ -34345,7 +34377,7 @@ for line in sys.stdin:
         async fn idle_backstop_flushes_suppressed_turn_once() {
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
-            let child = kid(&mut a, p, "worker").await;
+            let child = quiet_kid(&mut a, p, "worker").await;
             child_waits::child_spawned(&mut a, p, child, "call-backstop", None).await;
 
             // Pending op stays stuck forever.
@@ -34451,7 +34483,7 @@ for line in sys.stdin:
         async fn followup_task_with_identical_final_text_is_delivered() {
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
-            let child = kid(&mut a, p, "worker").await;
+            let child = quiet_kid(&mut a, p, "worker").await;
             let sibling = kid(&mut a, p, "sibling").await;
 
             // Task 1 ends with "Done." -> delivered.
@@ -34679,7 +34711,7 @@ for line in sys.stdin:
         async fn stop_subagent_clears_child_delivery_state() {
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
-            let child = kid(&mut a, p, "worker").await;
+            let child = quiet_kid(&mut a, p, "worker").await;
 
             // Deliver once ("Done."), then suppress an interim turn.
             finish_turn(&mut a, child, "Done.", "end_turn").await;
@@ -34705,8 +34737,13 @@ for line in sys.stdin:
             .await
             .unwrap();
             assert!(
-                !a.child_delivery.contains_key(&child),
-                "stop_child must clear quiet child's delivery state"
+                a.child_delivery.get(&child).is_some_and(|d| !d.progress
+                    && d.suppressed_count == 0
+                    && d.suppressed_tail.is_empty()
+                    && d.pending_final.is_none()
+                    && d.last_delivered.is_none()
+                    && d.new_task_tickets.is_empty()),
+                "stop_child must clear quiet child's delivery state while preserving progress: false"
             );
 
             // Reviving the child later with "Done." delivers cleanly with no stale digest.
@@ -34715,6 +34752,23 @@ for line in sys.stdin:
             let rows = parent_inputs(&a, p).await;
             assert_eq!(rows.len(), 2);
             assert_eq!(rows[1].text, "Done.");
+
+            // Stopping a default (`progress: true`) child removes its delivery entry completely.
+            let verbose = kid(&mut a, p, "verbose").await;
+            finish_turn(&mut a, verbose, "Verbose done.", "end_turn").await;
+            assert!(a.child_delivery.contains_key(&verbose));
+            a.stop_child(StopChild {
+                caller: p,
+                to: format!("session:{verbose}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+            assert!(
+                !a.child_delivery.contains_key(&verbose),
+                "stop_child must drop default-progress child's delivery entry"
+            );
         }
 
         /// N4: reminder-only pending branch (both ledger `Kind::Reminder` op alone
@@ -34725,7 +34779,7 @@ for line in sys.stdin:
             // Subcase A: ledger `Kind::Reminder` op alone.
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
-            let child = kid(&mut a, p, "worker").await;
+            let child = quiet_kid(&mut a, p, "worker").await;
             let rem_op = dummy_op(child, tools::Kind::Reminder("r1".into()));
             a.ledger.admit_op(&rem_op);
 
@@ -34743,7 +34797,7 @@ for line in sys.stdin:
             // Subcase B: persisted store reminder row alone (no ledger op).
             let (_scratch2, mut a2) = agents_with(true).await;
             let (p2, _) = in_turn(&mut a2).await;
-            let child2 = kid(&mut a2, p2, "worker2").await;
+            let child2 = quiet_kid(&mut a2, p2, "worker2").await;
             a2.store
                 .insert_reminder(&store::ReminderRow {
                     id: "r2".into(),
@@ -34788,7 +34842,7 @@ for line in sys.stdin:
         async fn queued_input_only_pending_branch_suppresses_and_flushes_on_withdraw() {
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
-            let child = kid(&mut a, p, "worker").await;
+            let child = quiet_kid(&mut a, p, "worker").await;
 
             let input_id = InputId::new();
             let ticket = a
@@ -34839,7 +34893,7 @@ for line in sys.stdin:
             // Subcase A: peer follow-up fails intake (`peer_intake_failed`).
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
-            let child = kid(&mut a, p, "worker").await;
+            let child = quiet_kid(&mut a, p, "worker").await;
             child_waits::child_spawned(&mut a, p, child, "call-r3-b1a", None).await;
 
             let job = dummy_op(child, tools::Kind::Command("cargo build"));
@@ -34889,7 +34943,7 @@ for line in sys.stdin:
             // Subcase B: external input is dropped/withdrawn before entering a turn.
             let (_scratch2, mut a2) = agents_with(true).await;
             let (p2, _) = in_turn(&mut a2).await;
-            let child2 = kid(&mut a2, p2, "worker2").await;
+            let child2 = quiet_kid(&mut a2, p2, "worker2").await;
             let job2 = dummy_op(child2, tools::Kind::Command("cargo test"));
             a2.ledger.admit_op(&job2);
             finish_turn(
@@ -34944,7 +34998,7 @@ for line in sys.stdin:
             // turn (`InputConsumed`), prior suppressed digest is cleared.
             let (_scratch3, mut a3) = agents_with(true).await;
             let (p3, _) = in_turn(&mut a3).await;
-            let child3 = kid(&mut a3, p3, "worker3").await;
+            let child3 = quiet_kid(&mut a3, p3, "worker3").await;
             let job3 = dummy_op(child3, tools::Kind::Command("cargo clippy"));
             a3.ledger.admit_op(&job3);
             finish_turn(&mut a3, child3, "old task interim", "end_turn").await;
@@ -35030,7 +35084,7 @@ for line in sys.stdin:
         async fn acp_harness_continued_preserves_suppressed_final() {
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
-            let child = kid(&mut a, p, "worker").await;
+            let child = quiet_kid(&mut a, p, "worker").await;
             child_waits::child_spawned(&mut a, p, child, "call-r3-b2", None).await;
 
             let job = dummy_op(child, tools::Kind::Command("cargo build"));
@@ -35106,7 +35160,7 @@ for line in sys.stdin:
             let dir = scratch.path().to_path_buf();
             let mut a1 = agents_on(dir.clone(), Some("b"), true).await;
             let (p, _) = in_turn(&mut a1).await;
-            let child = kid(&mut a1, p, "worker").await;
+            let child = quiet_kid(&mut a1, p, "worker").await;
             child_waits::child_spawned(&mut a1, p, child, "call-r3-b3", None).await;
 
             // Also add an untimed `peer_state` wait on `child` so we verify
@@ -35245,7 +35299,7 @@ for line in sys.stdin:
             // Order A: idle flush first, then Settle.
             let (_scratch1, mut a1) = agents_with(true).await;
             let (p1, _) = in_turn(&mut a1).await;
-            let c1 = kid(&mut a1, p1, "w1").await;
+            let c1 = quiet_kid(&mut a1, p1, "w1").await;
             let job1 = dummy_op(c1, tools::Kind::Command("job1"));
             a1.ledger.admit_op(&job1);
             finish_turn(&mut a1, c1, "race report A", "end_turn").await;
@@ -35262,7 +35316,7 @@ for line in sys.stdin:
             // Order B: Settle first, then idle flush.
             let (_scratch2, mut a2) = agents_with(true).await;
             let (p2, _) = in_turn(&mut a2).await;
-            let c2 = kid(&mut a2, p2, "w2").await;
+            let c2 = quiet_kid(&mut a2, p2, "w2").await;
             let job2 = dummy_op(c2, tools::Kind::Command("job2"));
             a2.ledger.admit_op(&job2);
             finish_turn(&mut a2, c2, "race report B", "end_turn").await;
@@ -35285,7 +35339,7 @@ for line in sys.stdin:
         async fn new_turn_error_carries_earlier_suppressed_full_text() {
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
-            let child = kid(&mut a, p, "worker").await;
+            let child = quiet_kid(&mut a, p, "worker").await;
 
             let rem = dummy_op(child, tools::Kind::Reminder("r1".into()));
             a.ledger.admit_op(&rem);
@@ -35373,7 +35427,7 @@ for line in sys.stdin:
             // Empty text with suppressed digest -> no leading "\n\n".
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
-            let child = kid(&mut a, p, "worker").await;
+            let child = quiet_kid(&mut a, p, "worker").await;
             let job = dummy_op(child, tools::Kind::Command("build"));
             a.ledger.admit_op(&job);
             finish_turn(&mut a, child, "interim line", "end_turn").await;
@@ -35416,6 +35470,148 @@ for line in sys.stdin:
                     .get(&child)
                     .is_some_and(|d| d.suppressed_count == 0 && d.pending_final.is_none()),
                 "missing turn_text must clear suppressed state"
+            );
+        }
+
+        /// Default spawn with NO `progress` argument (deserialised from JSON
+        /// without the key, through the real `SpawnChild` path) delivers
+        /// interim turn-ends to the parent while pending work remains.
+        #[tokio::test]
+        async fn quiet_children_default_spawn_delivers_interim_turn_ends() {
+            let args: SpawnSubagentArgs = serde_json::from_value(serde_json::json!({
+                "task": "run checks",
+                "name": "worker",
+            }))
+            .unwrap();
+
+            let (_scratch, a) = agents_with(true).await;
+            let store = a.store.clone();
+            let (agents, p) = rooted(a).await;
+            let (_, child, _) = agents
+                .ask(SpawnChild {
+                    parent: p,
+                    name: args.name,
+                    task: args.task,
+                    agent: args.agent,
+                    cwd: args.cwd,
+                    model: args.model,
+                    effort: args.effort,
+                    cap: None,
+                    skills: args.skills,
+                    call_id: "call-default-progress".into(),
+                    progress: args.progress,
+                })
+                .await
+                .unwrap();
+
+            // Admit a pending background op on `child` so `has_pending_work` is true.
+            let job = dummy_op(child, tools::Kind::Command("cargo test"));
+            let job_id = job.id;
+            agents
+                .ask(With(move |a: &mut Agents| {
+                    a.ledger.admit_op(&job);
+                }))
+                .await
+                .unwrap();
+
+            // Complete two interim turns while the background job is still running.
+            for text in ["interim 1: compiling", "interim 2: running tests"] {
+                let t = TurnId::new();
+                agents
+                    .ask(TurnEntered {
+                        session: child,
+                        turn: Some(t),
+                    })
+                    .await
+                    .unwrap();
+                agents
+                    .ask(PeerTurnFinished {
+                        session: child,
+                        turn: t,
+                        scope: None,
+                        text: text.into(),
+                        stop_reason: "end_turn".into(),
+                    })
+                    .await
+                    .unwrap();
+                agents
+                    .ask(TurnReturned {
+                        session: child,
+                        turn: Some(t),
+                    })
+                    .await
+                    .unwrap();
+                agents
+                    .ask(AgentEvent::TurnFinished {
+                        session: child,
+                        turn: t,
+                        stop_reason: "end_turn".into(),
+                        usage: crate::Usage::default(),
+                        context: 0,
+                    })
+                    .await
+                    .unwrap();
+            }
+
+            let mut rows = store.peer_records(p, None, 20).await.unwrap();
+            rows.retain(|r| r.receipt.to == format!("session:{p}"));
+            rows.reverse();
+            let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
+            assert_eq!(
+                texts,
+                vec!["interim 1: compiling", "interim 2: running tests"],
+                "default spawn without progress key must deliver interim turn-ends"
+            );
+
+            // Settle the background job and deliver the final turn as well.
+            agents.ask(Settle::Finished { op: job_id }).await.unwrap();
+            let t_final = TurnId::new();
+            agents
+                .ask(TurnEntered {
+                    session: child,
+                    turn: Some(t_final),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(PeerTurnFinished {
+                    session: child,
+                    turn: t_final,
+                    scope: None,
+                    text: "all green".into(),
+                    stop_reason: "end_turn".into(),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(TurnReturned {
+                    session: child,
+                    turn: Some(t_final),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(AgentEvent::TurnFinished {
+                    session: child,
+                    turn: t_final,
+                    stop_reason: "end_turn".into(),
+                    usage: crate::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+
+            let mut rows = store.peer_records(p, None, 20).await.unwrap();
+            rows.retain(|r| r.receipt.to == format!("session:{p}"));
+            rows.reverse();
+            let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
+            assert_eq!(
+                texts,
+                vec![
+                    "interim 1: compiling",
+                    "interim 2: running tests",
+                    "all green"
+                ]
             );
         }
     }
