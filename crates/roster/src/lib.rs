@@ -5957,7 +5957,7 @@ async fn close_knowledge_review_task(concept_id: &str, task_id: String, outcome:
         .ask(tasks::CommentTask {
             id: id.clone(),
             text: outcome.to_owned(),
-            progress: false,
+            progress: true,
             actor: "user".into(),
             session: None,
         })
@@ -6011,7 +6011,9 @@ impl knowledge::ReviewNotifier for Desks {
         // wake the manager again.
         if let Ok(Some(existing)) = store.get_knowledge_proposal(&p.id).await {
             let still_open = match tasks::actor() {
-                Some(t) => match t.ask(tasks::GetTask(tasks::TaskId(existing.task_id.clone()))).await
+                Some(t) => match t
+                    .ask(tasks::GetTask(tasks::TaskId(existing.task_id.clone())))
+                    .await
                 {
                     Ok(task) => !matches!(
                         task.state,
@@ -11253,8 +11255,20 @@ pub(crate) mod tests {
                         && t.title.contains("procedures/run-pacer")
                 })
                 .collect();
-            assert_eq!(cto_reviews.len(), 1, "expected 1 review task for cto: {open_tasks:?}");
+            assert_eq!(
+                cto_reviews.len(),
+                1,
+                "expected 1 review task for cto: {open_tasks:?}"
+            );
             let first_task_id = cto_reviews[0].id.clone();
+            assert_eq!(
+                tasks_actor
+                    .ask(tasks::HeldWakes("cto".into()))
+                    .await
+                    .unwrap(),
+                1,
+                "first proposal must enqueue exactly one wake for manager cto"
+            );
 
             // Verify hint gate and approval authorization through real `Desks`:
             // hinted to `ops`, hidden from sibling `dev`; `dev` refused on approve.
@@ -11272,7 +11286,11 @@ pub(crate) mod tests {
                     .unwrap()
                     .is_empty()
             );
-            assert!(k.approve("procedures/run-pacer", Some(dev_s)).await.is_err());
+            assert!(
+                k.approve("procedures/run-pacer", Some(dev_s))
+                    .await
+                    .is_err()
+            );
 
             // 2. Two more edits before approval + direct duplicate notification → STILL 1 review task.
             for body in ["Revised 1", "Revised 2"] {
@@ -11314,6 +11332,14 @@ pub(crate) mod tests {
                     .count(),
                 1,
                 "deduplication must keep exactly one review task"
+            );
+            assert_eq!(
+                tasks_actor
+                    .ask(tasks::HeldWakes("cto".into()))
+                    .await
+                    .unwrap(),
+                1,
+                "re-putting a proposed concept must not enqueue a second wake for manager cto"
             );
 
             // 3. `cto` approves → task closes (`Done`), proposal row removed, and `dev` gets the hint.
@@ -11403,6 +11429,7 @@ pub(crate) mod tests {
                     knowledge_proposals: owner_rows,
                     ..Default::default()
                 },
+                &HashMap::new(),
                 now_ms(),
             );
             let rev = items

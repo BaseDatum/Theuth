@@ -1644,7 +1644,10 @@ impl Knowledge {
             let manager = self.manager_for(&effective_owner);
             let authorized = AgentScope::may_approve(scope.as_ref(), manager.as_deref());
             if gated && !authorized {
-                fm.set("status", Value::String(Status::Proposed.as_str().to_owned()));
+                fm.set(
+                    "status",
+                    Value::String(Status::Proposed.as_str().to_owned()),
+                );
                 fm.as_mapping_mut().remove("approved_by");
                 if !was_proposed {
                     notify_proposal = Some(KnowledgeProposal {
@@ -1757,8 +1760,10 @@ impl Knowledge {
         let mut notify_proposal: Option<KnowledgeProposal> = None;
         let mut notify_resolved: Option<String> = None;
         if gated && !authorized {
-            doc.frontmatter
-                .set("status", Value::String(Status::Proposed.as_str().to_owned()));
+            doc.frontmatter.set(
+                "status",
+                Value::String(Status::Proposed.as_str().to_owned()),
+            );
             doc.frontmatter.as_mapping_mut().remove("approved_by");
             if !was_proposed {
                 notify_proposal = Some(KnowledgeProposal {
@@ -2232,8 +2237,10 @@ impl Knowledge {
                     .description()
                     .unwrap_or_default()
                     .into_owned();
-                doc.frontmatter
-                    .set("status", Value::String(Status::Proposed.as_str().to_owned()));
+                doc.frontmatter.set(
+                    "status",
+                    Value::String(Status::Proposed.as_str().to_owned()),
+                );
                 doc.frontmatter.as_mapping_mut().remove("approved_by");
                 text = doc.serialize();
                 if !was_proposed {
@@ -5359,7 +5366,14 @@ mod tests {
             m,
             scope(
                 "agent:m",
-                &["agent:m", "agent:a", "agent:b", "agent:s", "agent:theuth", "user"],
+                &[
+                    "agent:m",
+                    "agent:a",
+                    "agent:b",
+                    "agent:s",
+                    "agent:theuth",
+                    "user",
+                ],
             ),
         );
         scopes.insert(
@@ -5411,9 +5425,8 @@ mod tests {
         let empty = BTreeSet::new();
 
         // 1. Agent A writes a shared procedure directly via `put_for`.
-        let (meta, created) = r
-            .k
-            .put_for(
+        let (meta, created) =
+            r.k.put_for(
                 proc_put(
                     "procedures/pacer-guard",
                     "procedure",
@@ -5431,21 +5444,19 @@ mod tests {
         assert_eq!(meta.approved_by, None);
 
         // Hinted to author A, NOT to sibling B, manager M, or root theuth.
-        let a_hints = r
-            .k
-            .hint_for("rollback checklist", cwd, &empty, 10, Some(r.a))
-            .await
-            .unwrap();
+        let a_hints =
+            r.k.hint_for("rollback checklist", cwd, &empty, 10, Some(r.a))
+                .await
+                .unwrap();
         assert_eq!(
             a_hints.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
             ["procedures/pacer-guard"]
         );
         for other in [Some(r.b), Some(r.m), Some(r.theuth), None] {
-            let hints = r
-                .k
-                .hint_for("rollback checklist", cwd, &empty, 10, other)
-                .await
-                .unwrap();
+            let hints =
+                r.k.hint_for("rollback checklist", cwd, &empty, 10, other)
+                    .await
+                    .unwrap();
             assert!(
                 hints.is_empty(),
                 "proposed procedure must not be hinted to {other:?}: {hints:?}"
@@ -5453,20 +5464,18 @@ mod tests {
         }
 
         // Still findable by `search_for` and `get` for sibling B, marked `proposed`.
-        let hits = r
-            .k
-            .search_for("rollback checklist", cwd, 10, Some(r.b))
-            .await
-            .unwrap();
+        let hits =
+            r.k.search_for("rollback checklist", cwd, 10, Some(r.b))
+                .await
+                .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].meta.status, Status::Proposed);
         let doc = r.k.get("procedures/pacer-guard").await.unwrap();
         assert!(doc.text.contains("status: proposed"), "{}", doc.text);
 
         // 2. Agent A writes a private warning, then shares it to `team` via `share`.
-        let (priv_warn, _) = r
-            .k
-            .put_for(
+        let (priv_warn, _) =
+            r.k.put_for(
                 proc_put(
                     "warnings/no-force-push",
                     "warning",
@@ -5482,11 +5491,10 @@ mod tests {
         assert_eq!(priv_warn.visibility, Visibility::Private);
         assert_eq!(priv_warn.status, Status::Tidy);
 
-        let team_warn = r
-            .k
-            .share("warnings/no-force-push", Visibility::Team, Some(r.a))
-            .await
-            .unwrap();
+        let team_warn =
+            r.k.share("warnings/no-force-push", Visibility::Team, Some(r.a))
+                .await
+                .unwrap();
         assert_eq!(team_warn.visibility, Visibility::Team);
         assert_eq!(team_warn.status, Status::Proposed);
         // Subordinate S is in A's reporting line (`team`), still must NOT get hint while proposed.
@@ -5505,35 +5513,31 @@ mod tests {
         );
 
         // 3. Manager M approves both → now hinted to sibling B / subordinate S.
-        let approved = r
-            .k
-            .approve("procedures/pacer-guard", Some(r.m))
-            .await
-            .unwrap();
+        let approved =
+            r.k.approve("procedures/pacer-guard", Some(r.m))
+                .await
+                .unwrap();
         assert_eq!(approved.status, Status::Tidy);
         assert_eq!(approved.approved_by.as_deref(), Some("agent:m"));
-        let b_hints = r
-            .k
-            .hint_for("rollback checklist", cwd, &empty, 10, Some(r.b))
-            .await
-            .unwrap();
+        let b_hints =
+            r.k.hint_for("rollback checklist", cwd, &empty, 10, Some(r.b))
+                .await
+                .unwrap();
         assert_eq!(
             b_hints.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
             ["procedures/pacer-guard"]
         );
 
-        let approved_warn = r
-            .k
-            .approve("warnings/no-force-push", Some(r.m))
-            .await
-            .unwrap();
+        let approved_warn =
+            r.k.approve("warnings/no-force-push", Some(r.m))
+                .await
+                .unwrap();
         assert_eq!(approved_warn.status, Status::Tidy);
         assert_eq!(approved_warn.approved_by.as_deref(), Some("agent:m"));
-        let s_hints = r
-            .k
-            .hint_for("force push main", cwd, &empty, 10, Some(r.s))
-            .await
-            .unwrap();
+        let s_hints =
+            r.k.hint_for("force push main", cwd, &empty, 10, Some(r.s))
+                .await
+                .unwrap();
         assert_eq!(
             s_hints.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
             ["warnings/no-force-push"]
@@ -5562,12 +5566,11 @@ mod tests {
 
         // Sibling B, author A, and subordinate S are all refused with a clear error.
         for bad in [r.b, r.a, r.s] {
-            let err = r
-                .k
-                .approve("procedures/gated", Some(bad))
-                .await
-                .unwrap_err()
-                .to_string();
+            let err =
+                r.k.approve("procedures/gated", Some(bad))
+                    .await
+                    .unwrap_err()
+                    .to_string();
             assert!(
                 err.contains("agent:m") && err.contains("owner"),
                 "expected clear manager/owner error, got: {err}"
@@ -5598,12 +5601,11 @@ mod tests {
         .await
         .unwrap();
         // Non-owner agent B cannot approve M's concept (owner-only).
-        let err = r
-            .k
-            .approve("warnings/rpc-warn", Some(r.b))
-            .await
-            .unwrap_err()
-            .to_string();
+        let err =
+            r.k.approve("warnings/rpc-warn", Some(r.b))
+                .await
+                .unwrap_err()
+                .to_string();
         assert!(err.contains("only the owner may approve"), "{err}");
 
         let _actor_lock = crate::KNOWLEDGE_ACTOR_LOCK.lock().await;
@@ -5652,9 +5654,8 @@ mod tests {
         );
 
         // Edit by author A reverts it to `proposed` and hides it from B's hints.
-        let (edited_a, _) = r
-            .k
-            .put_for(
+        let (edited_a, _) =
+            r.k.put_for(
                 proc_put(
                     "procedures/release",
                     "procedure",
@@ -5687,9 +5688,8 @@ mod tests {
         r.k.approve("procedures/release", Some(r.m)).await.unwrap();
 
         // Edit by manager M keeps it approved and hinted to B.
-        let (edited_m, _) = r
-            .k
-            .put_for(
+        let (edited_m, _) =
+            r.k.put_for(
                 proc_put(
                     "procedures/release",
                     "procedure",
@@ -5713,9 +5713,8 @@ mod tests {
         );
 
         // Edit by owner keeps it approved.
-        let (edited_owner, _) = r
-            .k
-            .put_for(
+        let (edited_owner, _) =
+            r.k.put_for(
                 proc_put(
                     "procedures/release",
                     "procedure",
@@ -5731,9 +5730,8 @@ mod tests {
         assert_eq!(edited_owner.status, Status::Tidy);
 
         // Edit by sibling B (not manager/owner) also reverts it to `proposed`.
-        let (edited_b, _) = r
-            .k
-            .put_for(
+        let (edited_b, _) =
+            r.k.put_for(
                 proc_put(
                     "procedures/release",
                     "procedure",
@@ -5838,11 +5836,10 @@ mod tests {
         assert_eq!(r.notifier.proposed.lock().unwrap().len(), 2);
 
         // Withdrawing to private resets status to tidy and resolves the proposal.
-        let withdrawn = r
-            .k
-            .share("procedures/dedup", Visibility::Private, Some(r.a))
-            .await
-            .unwrap();
+        let withdrawn =
+            r.k.share("procedures/dedup", Visibility::Private, Some(r.a))
+                .await
+                .unwrap();
         assert_eq!(withdrawn.status, Status::Tidy);
         assert_eq!(r.notifier.resolved.lock().unwrap().len(), 2);
         assert_eq!(
@@ -5858,9 +5855,8 @@ mod tests {
         let empty = BTreeSet::new();
 
         // Owner write lands approved immediately.
-        let (owner_proc, _) = r
-            .k
-            .put(
+        let (owner_proc, _) =
+            r.k.put(
                 proc_put(
                     "procedures/owner-rule",
                     "procedure",
@@ -5875,9 +5871,8 @@ mod tests {
         assert_eq!(owner_proc.status, Status::Tidy);
 
         // Root `theuth` session write lands approved immediately.
-        let (theuth_warn, _) = r
-            .k
-            .put_for(
+        let (theuth_warn, _) =
+            r.k.put_for(
                 proc_put(
                     "warnings/theuth-rule",
                     "warning",
@@ -5893,9 +5888,8 @@ mod tests {
         assert_eq!(theuth_warn.status, Status::Tidy);
 
         // Fact-type (and decision-type) shares by agent A are unaffected.
-        let (fact, _) = r
-            .k
-            .put_for(
+        let (fact, _) =
+            r.k.put_for(
                 proc_put(
                     "facts/host-port",
                     "fact",

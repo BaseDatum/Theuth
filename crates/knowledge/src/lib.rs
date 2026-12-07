@@ -729,5 +729,4 @@ pub(crate) fn test_dir(tag: &str) -> tempfile::TempDir {
 /// Serialises tests in this crate that register the process-global
 /// [`KNOWLEDGE_ACTOR`].
 #[cfg(test)]
-pub(crate) static KNOWLEDGE_ACTOR_LOCK: tokio::sync::Mutex<()> =
-    tokio::sync::Mutex::const_new(());
+pub(crate) static KNOWLEDGE_ACTOR_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

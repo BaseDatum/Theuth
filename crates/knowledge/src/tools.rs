@@ -2140,8 +2140,8 @@ mod tests {
 
         let scratch = crate::test_dir("kapprove-tool");
         let dir = scratch.path().to_path_buf();
-        let rt = runtime::Runtime::new(figment::Figment::new(), dir);
-        let k = Knowledge::open(&rt.data_dir, rt).await.unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.clone());
+        let k = Knowledge::open(&dir, rt).await.unwrap();
         let (a_cx, b_cx, m_cx, owner_cx) = (cx(false), cx(false), cx(false), cx(false));
         k.set_scoper(Arc::new(OrgScopes {
             a: a_cx.session,

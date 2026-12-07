@@ -275,7 +275,10 @@ impl Store {
 
     /// Record a pending shared knowledge approval review (replaces any stale row
     /// for the same `concept_id`).
-    pub async fn insert_knowledge_proposal(&self, row: &KnowledgeProposalRow) -> anyhow::Result<()> {
+    pub async fn insert_knowledge_proposal(
+        &self,
+        row: &KnowledgeProposalRow,
+    ) -> anyhow::Result<()> {
         sqlx::query(
             "INSERT INTO knowledge_proposals \
              (concept_id, owner, reviewer, task_id, title, type_, visibility, created_ms) \
