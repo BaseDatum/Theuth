@@ -290,9 +290,15 @@ mod tests {
         let run = call_json(&module, "voice_bench", json!({})).await;
         let obj = run.as_object().expect("run object");
         assert!(obj.contains_key("atMs"), "missing atMs: {run}");
-        assert!(!obj.contains_key("at_ms"), "unexpected snake_case at_ms: {run}");
+        assert!(
+            !obj.contains_key("at_ms"),
+            "unexpected snake_case at_ms: {run}"
+        );
         assert_eq!(run["machine"]["accelerator"], "auto");
-        assert_eq!(run["machine"]["label"], "aarch64-apple-darwin (Apple silicon)");
+        assert_eq!(
+            run["machine"]["label"],
+            "aarch64-apple-darwin (Apple silicon)"
+        );
         assert_eq!(run["summary"]["ok"], false);
         assert!(run["summary"]["text"].is_string());
 
@@ -370,5 +376,23 @@ mod tests {
             .find(|m| m.name == "voice_bench_last")
             .expect("voice_bench_last descriptor");
         assert!(last.params.is_empty());
+    }
+
+    #[tokio::test]
+    async fn voice_bench_last_returns_null_on_corrupt_store() {
+        let dir = TempDir::new();
+        let path = voice::bench::store_path(&dir.0);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"{corrupt json").unwrap();
+
+        let module = TalkHubApiServer::into_rpc(FakeBenchServer {
+            data_dir: dir.0.clone(),
+            measurer: FakeMeasurer,
+        });
+        let res = call_json(&module, "voice_bench_last", json!([])).await;
+        assert!(
+            res.is_null(),
+            "corrupt store must yield null, not error: {res}"
+        );
     }
 }

@@ -53,9 +53,7 @@ const STT_SAMPLE_RATE: u32 = 16_000;
 const FALLBACK_CLIP_SECS: usize = 5;
 
 /// Which speech component a benchmark row measures.
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "kebab-case")]
 pub enum VoiceBenchComponentId {
@@ -168,7 +166,7 @@ pub struct VoiceBenchComponent {
     pub ttfa_ms: Option<u64>,
     /// Threshold verdict.
     pub verdict: VoiceBenchVerdict,
-    /// Switch recommendation; `null` for `fast` and `missing`.
+    /// Switch recommendation; `null` for `fast`, `missing`, and `ok` when no cheaper local fix exists.
     pub switch: Option<VoiceBenchSwitch>,
     /// Extra context: missing file/path details, timeout notice, or runtime note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -310,7 +308,8 @@ pub fn verdict(ctx: &ComponentContext, measurement: ComponentMeasurement) -> Voi
             let v = classify(ctx.id, rtf, ttfa_ms);
             let switch = match v {
                 VoiceBenchVerdict::Fast | VoiceBenchVerdict::Missing => None,
-                VoiceBenchVerdict::Ok | VoiceBenchVerdict::Slow => Some(recommend_switch(ctx)),
+                VoiceBenchVerdict::Ok => recommend_local_switch(ctx),
+                VoiceBenchVerdict::Slow => Some(recommend_switch(ctx)),
             };
             VoiceBenchComponent {
                 id: ctx.id,
@@ -345,37 +344,45 @@ fn classify(id: VoiceBenchComponentId, rtf: f64, ttfa_ms: u64) -> VoiceBenchVerd
     }
 }
 
-/// Choose the switch recommendation for an `ok` or `slow` component:
-/// (a) `mlx` on Apple silicon when MLX is available for that component and it runs on ONNX/CPU;
-/// (b) `smaller-tier` when the config defines a smaller tier for it;
-/// (c) `cloud` otherwise.
-fn recommend_switch(ctx: &ComponentContext) -> VoiceBenchSwitch {
+/// Choose a cheaper local switch recommendation (`mlx` or `smaller-tier`), if available.
+///
+/// Used directly for `ok` components (never falls back to `cloud`) and as the local-first prefix
+/// of [`recommend_switch`] for `slow` components.
+fn recommend_local_switch(ctx: &ComponentContext) -> Option<VoiceBenchSwitch> {
     if ctx.apple_silicon && ctx.mlx_available && ctx.running_on_onnx_or_cpu {
         let key = ctx
             .mlx_config_key
             .as_deref()
             .unwrap_or(STT_ENGINE_CONFIG_KEY);
-        return VoiceBenchSwitch {
+        return Some(VoiceBenchSwitch {
             kind: VoiceBenchSwitchKind::Mlx,
             text: format!("set {key} = \"mlx\""),
             tier: None,
             cloud_settings: None,
-        };
+        });
     }
     if let Some(smaller) = &ctx.smaller_tier {
-        return VoiceBenchSwitch {
+        return Some(VoiceBenchSwitch {
             kind: VoiceBenchSwitchKind::SmallerTier,
             text: format!("set {} = \"{}\"", smaller.config_key, smaller.tier),
             tier: Some(smaller.tier.clone()),
             cloud_settings: None,
-        };
+        });
     }
-    VoiceBenchSwitch {
+    None
+}
+
+/// Choose the switch recommendation for a `slow` component:
+/// (a) `mlx` on Apple silicon when MLX is available for that component and it runs on ONNX/CPU;
+/// (b) `smaller-tier` when the config defines a smaller tier for it;
+/// (c) `cloud` otherwise.
+fn recommend_switch(ctx: &ComponentContext) -> VoiceBenchSwitch {
+    recommend_local_switch(ctx).unwrap_or_else(|| VoiceBenchSwitch {
         kind: VoiceBenchSwitchKind::Cloud,
         text: format!("configure a cloud speech provider in Settings ({CLOUD_SETTINGS_ROUTE})"),
         tier: None,
         cloud_settings: Some(CLOUD_SETTINGS_ROUTE.to_owned()),
-    }
+    })
 }
 
 /// Compute the aggregate summary across all benchmarked components.
@@ -514,10 +521,20 @@ impl BenchStore {
         &self.path
     }
 
-    /// Load the last stored benchmark run, or `Ok(None)` when none has been written yet.
+    /// Load the last stored benchmark run, or `Ok(None)` when none has been written yet or the
+    /// stored file is corrupt.
     pub fn load(&self) -> anyhow::Result<Option<VoiceBenchRun>> {
         match std::fs::read(&self.path) {
-            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(run) => Ok(Some(run)),
+                Err(e) => {
+                    tracing::warn!(
+                        path = %self.path.display(),
+                        "voice bench: corrupt bench-last.json, ignoring: {e}"
+                    );
+                    Ok(None)
+                }
+            },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -573,11 +590,14 @@ impl LocalMeasurer {
     }
 
     fn stt_stream_dir(&self) -> PathBuf {
-        self.voice_cfg.dictation_model_dir.clone().unwrap_or_else(|| {
-            self.data_dir
-                .join("models")
-                .join(crate::STREAMING_MODEL_SUBDIR)
-        })
+        self.voice_cfg
+            .dictation_model_dir
+            .clone()
+            .unwrap_or_else(|| {
+                self.data_dir
+                    .join("models")
+                    .join(crate::STREAMING_MODEL_SUBDIR)
+            })
     }
 
     fn stt_utterance_dir(&self) -> PathBuf {
@@ -612,7 +632,10 @@ impl LocalMeasurer {
             *self.clip_16k.lock() = Some(pcm.clone());
             return (pcm, true);
         }
-        (vec![0.0f32; STT_SAMPLE_RATE as usize * FALLBACK_CLIP_SECS], false)
+        (
+            vec![0.0f32; STT_SAMPLE_RATE as usize * FALLBACK_CLIP_SECS],
+            false,
+        )
     }
 
     fn measure_tts(&self) -> ComponentMeasurement {
@@ -757,16 +780,15 @@ impl LocalMeasurer {
     }
 
     fn measure_stt_utterance(&self) -> ComponentMeasurement {
-        let (clip, real_speech) = self.speech_clip_16k();
-        let audio_secs = clip.len() as f64 / f64::from(STT_SAMPLE_RATE);
-        if audio_secs <= 0.0 {
-            return ComponentMeasurement::TimedOut {
-                detail: "empty speech clip".to_owned(),
-            };
-        }
-        let detail = (!real_speech).then(|| "measured on fallback silence clip".to_owned());
-
         if self.using_mlx_for_utterance() {
+            let (clip, real_speech) = self.speech_clip_16k();
+            let audio_secs = clip.len() as f64 / f64::from(STT_SAMPLE_RATE);
+            if audio_secs <= 0.0 {
+                return ComponentMeasurement::TimedOut {
+                    detail: "empty speech clip".to_owned(),
+                };
+            }
+            let detail = (!real_speech).then(|| "measured on fallback silence clip".to_owned());
             let engine = mlx::Mlx::new(&self.data_dir, Duration::ZERO);
             // Warm once so the measurement reflects steady-state transcription rather than weight load.
             let _ = engine.transcribe_clip(&[0.0f32; STT_SAMPLE_RATE as usize]);
@@ -794,7 +816,10 @@ impl LocalMeasurer {
         let dir = self.stt_utterance_dir();
         if !dir.is_dir() {
             return ComponentMeasurement::Missing {
-                detail: format!("whole-utterance STT checkpoint missing at {}", dir.display()),
+                detail: format!(
+                    "whole-utterance STT checkpoint missing at {}",
+                    dir.display()
+                ),
             };
         }
         let engine = match stt::Engine::load(&dir, &self.data_dir) {
@@ -805,6 +830,14 @@ impl LocalMeasurer {
                 };
             }
         };
+        let (clip, real_speech) = self.speech_clip_16k();
+        let audio_secs = clip.len() as f64 / f64::from(STT_SAMPLE_RATE);
+        if audio_secs <= 0.0 {
+            return ComponentMeasurement::TimedOut {
+                detail: "empty speech clip".to_owned(),
+            };
+        }
+        let detail = (!real_speech).then(|| "measured on fallback silence clip".to_owned());
         let t0 = Instant::now();
         match engine.transcribe(&clip, false) {
             Ok(_) => {
@@ -826,43 +859,67 @@ impl LocalMeasurer {
         let voice_cfg = self.voice_cfg.clone();
         let accelerator = self.accelerator;
         let cached = self.clip_16k.lock().clone();
-        let (tx, rx) = mpsc::channel();
-        let spawn = std::thread::Builder::new()
-            .name(format!("voice-bench-{}", component.as_str()))
-            .spawn(move || {
-                let m = LocalMeasurer {
-                    data_dir,
-                    voice_cfg,
-                    accelerator,
-                    clip_16k: Mutex::new(cached),
-                };
-                let outcome = match component {
-                    VoiceBenchComponentId::Tts => m.measure_tts(),
-                    VoiceBenchComponentId::SttStream => m.measure_stt_stream(),
-                    VoiceBenchComponentId::SttUtterance => m.measure_stt_utterance(),
-                };
-                let clip = m.clip_16k.into_inner();
-                let _ = tx.send((outcome, clip));
-            });
-        if let Err(e) = spawn {
-            return ComponentMeasurement::TimedOut {
-                detail: format!("failed to spawn benchmark worker: {e}"),
+        let (outcome, clip) = run_capped_with(component, COMPONENT_TIMEOUT, move || {
+            let m = LocalMeasurer {
+                data_dir,
+                voice_cfg,
+                accelerator,
+                clip_16k: Mutex::new(cached),
             };
+            let outcome = match component {
+                VoiceBenchComponentId::Tts => m.measure_tts(),
+                VoiceBenchComponentId::SttStream => m.measure_stt_stream(),
+                VoiceBenchComponentId::SttUtterance => m.measure_stt_utterance(),
+            };
+            let clip = m.clip_16k.into_inner();
+            (outcome, clip)
+        });
+        if let Some(pcm) = clip {
+            *self.clip_16k.lock() = Some(pcm);
         }
-        match rx.recv_timeout(COMPONENT_TIMEOUT) {
-            Ok((outcome, clip)) => {
-                if let Some(pcm) = clip {
-                    *self.clip_16k.lock() = Some(pcm);
-                }
-                outcome
-            }
-            Err(RecvTimeoutError::Timeout) => ComponentMeasurement::TimedOut {
-                detail: format!("timed out after {} s", COMPONENT_TIMEOUT.as_secs()),
+        outcome
+    }
+}
+
+/// Run `work` on a dedicated OS thread with a hard `timeout` cap.
+fn run_capped_with<F>(
+    component: VoiceBenchComponentId,
+    timeout: Duration,
+    work: F,
+) -> (ComponentMeasurement, Option<Vec<f32>>)
+where
+    F: FnOnce() -> (ComponentMeasurement, Option<Vec<f32>>) + Send + 'static,
+{
+    let (tx, rx) = mpsc::channel();
+    let spawn = std::thread::Builder::new()
+        .name(format!("voice-bench-{}", component.as_str()))
+        .spawn(move || {
+            let _ = tx.send(work());
+        });
+    if let Err(e) = spawn {
+        return (
+            ComponentMeasurement::TimedOut {
+                detail: format!("failed to spawn benchmark worker: {e}"),
             },
-            Err(RecvTimeoutError::Disconnected) => ComponentMeasurement::TimedOut {
+            None,
+        );
+    }
+    match rx.recv_timeout(timeout) {
+        Ok(res) => res,
+        Err(RecvTimeoutError::Timeout) => {
+            let detail = if timeout.as_secs() > 0 {
+                format!("timed out after {} s", timeout.as_secs())
+            } else {
+                format!("timed out after {} ms", timeout.as_millis())
+            };
+            (ComponentMeasurement::TimedOut { detail }, None)
+        }
+        Err(RecvTimeoutError::Disconnected) => (
+            ComponentMeasurement::TimedOut {
                 detail: "benchmark worker panicked".to_owned(),
             },
-        }
+            None,
+        ),
     }
 }
 
@@ -905,8 +962,8 @@ impl VoiceBenchMeasurer for LocalMeasurer {
             },
             VoiceBenchComponentId::SttUtterance => {
                 let using_mlx = self.using_mlx_for_utterance();
-                let mlx_available =
-                    mlx::compiled() && !matches!(mlx::state(&self.data_dir), MlxState::Unavailable { .. });
+                let mlx_available = mlx::compiled()
+                    && !matches!(mlx::state(&self.data_dir), MlxState::Unavailable { .. });
                 let tier = if using_mlx {
                     mlx::MLX_MODEL_SUBDIR.to_owned()
                 } else {
@@ -1121,7 +1178,11 @@ mod tests {
 
         let summary = summarize(&[c]);
         assert!(!summary.ok);
-        assert!(summary.text.contains(CLOUD_SETTINGS_ROUTE), "{}", summary.text);
+        assert!(
+            summary.text.contains(CLOUD_SETTINGS_ROUTE),
+            "{}",
+            summary.text
+        );
     }
 
     #[test]
@@ -1186,7 +1247,7 @@ mod tests {
             },
         );
         assert_eq!(c.verdict, VoiceBenchVerdict::Ok);
-        assert!(c.switch.is_some());
+        assert!(c.switch.is_none());
         let summary = summarize(&[c]);
         assert!(summary.ok);
         assert_eq!(summary.text, "realtime OK");
@@ -1255,7 +1316,10 @@ mod tests {
     fn store_round_trips_and_returns_none_before_first_write() {
         let tmp = tempfile::tempdir().unwrap();
         let store = BenchStore::new(tmp.path());
-        assert_eq!(store.path(), tmp.path().join("voice").join("bench-last.json"));
+        assert_eq!(
+            store.path(),
+            tmp.path().join("voice").join("bench-last.json")
+        );
         assert!(store.load().unwrap().is_none());
 
         let run = VoiceBenchRun {
@@ -1513,7 +1577,10 @@ mod tests {
         let sw_stream = stream["switch"].as_object().unwrap();
         assert_eq!(sw_stream["kind"], "smaller-tier");
         assert_eq!(sw_stream["tier"], "small");
-        assert_eq!(sw_stream["text"], "set voice.dictation_model_dir = \"small\"");
+        assert_eq!(
+            sw_stream["text"],
+            "set voice.dictation_model_dir = \"small\""
+        );
         assert!(!sw_stream.contains_key("cloudSettings"));
         assert!(!sw_stream.contains_key("cloud_settings"));
 
@@ -1555,5 +1622,269 @@ mod tests {
         assert!(missing_json["ttfaMs"].is_null());
         assert!(missing_json["switch"].is_null());
         assert_eq!(missing_json["detail"], "missing at /tmp/tts");
+    }
+
+    #[test]
+    fn verdict_ok_with_no_local_fix_has_null_switch() {
+        for (id, rtf, ttfa_ms) in [
+            (VoiceBenchComponentId::Tts, 0.75, 200),
+            (VoiceBenchComponentId::SttStream, 0.72, 410),
+            (VoiceBenchComponentId::SttUtterance, 0.85, 4250),
+        ] {
+            let c = verdict(
+                &ctx(id),
+                ComponentMeasurement::Measured {
+                    rtf,
+                    ttfa_ms,
+                    detail: None,
+                },
+            );
+            assert_eq!(c.verdict, VoiceBenchVerdict::Ok, "{c:?}");
+            assert!(
+                c.switch.is_none(),
+                "ok without cheaper local fix must have null switch (never cloud): {c:?}"
+            );
+            let json = serde_json::to_value(&c).unwrap();
+            assert!(json["switch"].is_null(), "{json}");
+        }
+
+        // Apple silicon already running MLX (not on ONNX/CPU) with no smaller tier -> null.
+        let mut on_mlx = ctx(VoiceBenchComponentId::SttUtterance);
+        on_mlx.apple_silicon = true;
+        on_mlx.mlx_available = true;
+        on_mlx.running_on_onnx_or_cpu = false;
+        on_mlx.mlx_config_key = Some(STT_ENGINE_CONFIG_KEY.to_owned());
+        let c = verdict(
+            &on_mlx,
+            ComponentMeasurement::Measured {
+                rtf: 0.80,
+                ttfa_ms: 4000,
+                detail: None,
+            },
+        );
+        assert_eq!(c.verdict, VoiceBenchVerdict::Ok);
+        assert!(c.switch.is_none(), "{c:?}");
+    }
+
+    #[test]
+    fn verdict_ok_with_local_fix_recommends_mlx_or_smaller_tier() {
+        let mut mlx_ctx = ctx(VoiceBenchComponentId::SttUtterance);
+        mlx_ctx.apple_silicon = true;
+        mlx_ctx.mlx_available = true;
+        mlx_ctx.running_on_onnx_or_cpu = true;
+        mlx_ctx.mlx_config_key = Some(STT_ENGINE_CONFIG_KEY.to_owned());
+
+        let c_mlx = verdict(
+            &mlx_ctx,
+            ComponentMeasurement::Measured {
+                rtf: 0.80,
+                ttfa_ms: 4000,
+                detail: None,
+            },
+        );
+        assert_eq!(c_mlx.verdict, VoiceBenchVerdict::Ok);
+        let sw_mlx = c_mlx
+            .switch
+            .as_ref()
+            .expect("ok with mlx fix must suggest mlx");
+        assert_eq!(sw_mlx.kind, VoiceBenchSwitchKind::Mlx);
+        assert_eq!(sw_mlx.text, "set voice.stt_engine = \"mlx\"");
+        assert!(sw_mlx.tier.is_none());
+        assert!(sw_mlx.cloud_settings.is_none());
+
+        let mut smaller_ctx = ctx(VoiceBenchComponentId::SttStream);
+        smaller_ctx.smaller_tier = Some(SmallerTier {
+            tier: "small".to_owned(),
+            config_key: "voice.dictation_model_dir".to_owned(),
+        });
+
+        let c_small = verdict(
+            &smaller_ctx,
+            ComponentMeasurement::Measured {
+                rtf: 0.78,
+                ttfa_ms: 420,
+                detail: None,
+            },
+        );
+        assert_eq!(c_small.verdict, VoiceBenchVerdict::Ok);
+        let sw_small = c_small
+            .switch
+            .as_ref()
+            .expect("ok with smaller tier must suggest smaller-tier");
+        assert_eq!(sw_small.kind, VoiceBenchSwitchKind::SmallerTier);
+        assert_eq!(sw_small.tier.as_deref(), Some("small"));
+        assert_eq!(sw_small.text, "set voice.dictation_model_dir = \"small\"");
+        assert!(sw_small.cloud_settings.is_none());
+    }
+
+    #[test]
+    fn verdict_boundary_and_invalid_rtf_edges() {
+        // rtf = 0.51 with fast TTFA -> Ok across all components.
+        for (id, ttfa_ms) in [
+            (VoiceBenchComponentId::Tts, 100),
+            (VoiceBenchComponentId::SttStream, 100),
+            (VoiceBenchComponentId::SttUtterance, 100),
+        ] {
+            let c = verdict(
+                &ctx(id),
+                ComponentMeasurement::Measured {
+                    rtf: 0.51,
+                    ttfa_ms,
+                    detail: None,
+                },
+            );
+            assert_eq!(c.verdict, VoiceBenchVerdict::Ok, "rtf 0.51 on {id:?}");
+        }
+
+        // Exact rtf = 1.00 on both STT components -> Ok.
+        assert_eq!(
+            verdict(
+                &ctx(VoiceBenchComponentId::SttStream),
+                ComponentMeasurement::Measured {
+                    rtf: 1.00,
+                    ttfa_ms: 200,
+                    detail: None,
+                },
+            )
+            .verdict,
+            VoiceBenchVerdict::Ok
+        );
+        assert_eq!(
+            verdict(
+                &ctx(VoiceBenchComponentId::SttUtterance),
+                ComponentMeasurement::Measured {
+                    rtf: 1.00,
+                    ttfa_ms: 5000,
+                    detail: None,
+                },
+            )
+            .verdict,
+            VoiceBenchVerdict::Ok
+        );
+
+        // rtf = 0.0 with fast TTFA (including ttfa_ms = 0) -> Fast; with slow TTFA -> Ok.
+        assert_eq!(
+            verdict(
+                &ctx(VoiceBenchComponentId::Tts),
+                ComponentMeasurement::Measured {
+                    rtf: 0.0,
+                    ttfa_ms: 0,
+                    detail: None,
+                },
+            )
+            .verdict,
+            VoiceBenchVerdict::Fast
+        );
+        assert_eq!(
+            verdict(
+                &ctx(VoiceBenchComponentId::Tts),
+                ComponentMeasurement::Measured {
+                    rtf: 0.0,
+                    ttfa_ms: 400,
+                    detail: None,
+                },
+            )
+            .verdict,
+            VoiceBenchVerdict::Ok
+        );
+
+        // Negative, NaN, +inf, -inf -> Slow; non-finite serializes rtf as None.
+        let neg = verdict(
+            &ctx(VoiceBenchComponentId::SttStream),
+            ComponentMeasurement::Measured {
+                rtf: -0.01,
+                ttfa_ms: 100,
+                detail: None,
+            },
+        );
+        assert_eq!(neg.verdict, VoiceBenchVerdict::Slow);
+        assert!(neg.switch.is_some());
+
+        for bad_rtf in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let c = verdict(
+                &ctx(VoiceBenchComponentId::SttUtterance),
+                ComponentMeasurement::Measured {
+                    rtf: bad_rtf,
+                    ttfa_ms: 100,
+                    detail: None,
+                },
+            );
+            assert_eq!(c.verdict, VoiceBenchVerdict::Slow, "rtf={bad_rtf}");
+            assert!(c.rtf.is_none(), "non-finite rtf must become None: {c:?}");
+            assert!(c.switch.is_some());
+        }
+    }
+
+    #[test]
+    fn store_corrupt_json_returns_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = BenchStore::new(tmp.path());
+        std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
+
+        std::fs::write(store.path(), b"{not valid json").unwrap();
+        assert_eq!(store.load().unwrap(), None);
+
+        std::fs::write(store.path(), b"{}").unwrap();
+        assert_eq!(store.load().unwrap(), None);
+    }
+
+    #[test]
+    fn run_capped_times_out_on_hanging_worker() {
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let t0 = Instant::now();
+        let (measurement, clip) = run_capped_with(
+            VoiceBenchComponentId::SttStream,
+            Duration::from_millis(40),
+            move || {
+                let _ = release_rx.recv();
+                (
+                    ComponentMeasurement::Measured {
+                        rtf: 0.1,
+                        ttfa_ms: 10,
+                        detail: None,
+                    },
+                    None,
+                )
+            },
+        );
+        let elapsed = t0.elapsed();
+        drop(release_tx);
+
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "cap took too long: {elapsed:?}"
+        );
+        assert!(clip.is_none());
+        match &measurement {
+            ComponentMeasurement::TimedOut { detail } => {
+                assert!(detail.contains("timed out"), "{detail}");
+            }
+            other => panic!("expected TimedOut, got {other:?}"),
+        }
+
+        let judged = verdict(&ctx(VoiceBenchComponentId::SttStream), measurement);
+        assert_eq!(judged.verdict, VoiceBenchVerdict::Slow);
+        assert!(judged.rtf.is_none());
+        assert!(judged.ttfa_ms.is_none());
+        assert!(judged.switch.is_some());
+    }
+
+    #[test]
+    fn measure_stt_utterance_missing_skips_clip_synthesis() {
+        let tmp = tempfile::tempdir().unwrap();
+        let measurer = LocalMeasurer::new(
+            tmp.path().to_owned(),
+            VoiceConfig::default(),
+            Accelerator::Cpu,
+        );
+        let measurement = measurer.measure_stt_utterance();
+        assert!(
+            matches!(measurement, ComponentMeasurement::Missing { .. }),
+            "expected Missing, got {measurement:?}"
+        );
+        assert!(
+            measurer.clip_16k.lock().is_none(),
+            "missing ORT/checkpoint must return before synthesizing a speech clip"
+        );
     }
 }

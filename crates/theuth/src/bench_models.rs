@@ -210,8 +210,8 @@ fn run_speech_bench<M: VoiceBenchMeasurer>(data_dir: &Path, measurer: &M) -> (St
 mod tests {
     use super::*;
     use voice::bench::{
-        CLOUD_SETTINGS_ROUTE, ComponentContext, ComponentMeasurement, STT_ENGINE_CONFIG_KEY,
-        VoiceBenchComponentId, VoiceBenchMachine,
+        ComponentContext, ComponentMeasurement, STT_ENGINE_CONFIG_KEY, VoiceBenchComponentId,
+        VoiceBenchMachine, VoiceBenchSwitchKind,
     };
 
     struct FakeCliMeasurer {
@@ -320,17 +320,16 @@ mod tests {
             .unwrap()
             .expect("persisted run");
         assert_eq!(stored.components.len(), 3);
-        assert_eq!(
+        assert!(
+            stored.components[1].switch.is_none(),
+            "ok without cheaper local fix must have null switch: {:?}",
             stored.components[1]
-                .switch
-                .as_ref()
-                .and_then(|s| s.cloud_settings.as_deref()),
-            Some(CLOUD_SETTINGS_ROUTE)
         );
         assert_eq!(
-            format!("verdict: {}", stored.summary.text),
-            verdict_line
+            stored.components[2].switch.as_ref().map(|s| s.kind),
+            Some(VoiceBenchSwitchKind::Mlx)
         );
+        assert_eq!(format!("verdict: {}", stored.summary.text), verdict_line);
     }
 
     #[test]

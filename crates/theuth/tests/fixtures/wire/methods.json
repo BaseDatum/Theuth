@@ -897,6 +897,8 @@
   "vault_unseal_requests",
   "vision_effort",
   "vision_model",
+  "voice_bench",
+  "voice_bench_last",
   "voice_mlx_download",
   "voice_mlx_status",
   "voice_settings",
