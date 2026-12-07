@@ -35,6 +35,9 @@ public sealed record RailPills
     /// <summary>The last <c>DictationLevel</c> packet, oldest first (one bar per value, newest right, D8).</summary>
     public required ValueList<float> Levels { get; init; }
 
+    /// <summary>Any agent works, including those beyond the dot cap (the agents pill's running dot, the Mac's <c>anyRunning</c>).</summary>
+    public bool AnyWorking { get; init; }
+
     /// <summary>The hovered dot's id (grows 1.4×, 120 ms) or null.</summary>
     public string? Hovered { get; init; }
 
@@ -49,6 +52,9 @@ public sealed record RailPills
 
 /// <summary>Geometry of the pill stack in effective pixels (D1: 52 pt capsules, 12 pt gaps; the Mac's points are Windows' epx).</summary>
 public readonly record struct PillSlot(RailPillKind Kind, double Top, double Height);
+
+/// <summary>A pill's rectangle inside the stack, from (0, 0) at the stack's top-left (effective px). The vertical stack is today's; Top lays the same pills along x.</summary>
+public readonly record struct PillRect(RailPillKind Kind, double X, double Y, double Width, double Height);
 
 public static class RailPillsModel
 {
@@ -104,6 +110,7 @@ public static class RailPillsModel
             Connected = connected,
             Dots = dots.Take(MaxDots).ToValueList(),
             Overflow = overflow,
+            AnyWorking = rail.WorkingCount > 0 || dots.Any(d => d.Spins), // the rail caps its marks at 12; WorkingCount covers every agent
             Recording = recording,
             Levels = (levels ?? Array.Empty<float>()).ToValueList(),
             Hovered = hovered,
@@ -141,6 +148,48 @@ public static class RailPillsModel
         var l = Layout(dots, overflow);
         var last = l[^1];
         return last.Top + last.Height;
+    }
+
+    /// <summary>The actions pill's length along x under the Top dock: ask · mic · point side by side.</summary>
+    public const double ActionsLength = 108;
+
+    /// <summary>Under the Top dock the "+N" overflow text needs more room along x than the 12 epx of the vertical pill.</summary>
+    public const double OverflowRun = 24;
+
+    /// <summary>The agents pill's length along the dock axis (height in a vertical rail, width under Top).</summary>
+    public static double AgentsPillLength(RailDock dock, int dots, int overflow) =>
+        !dock.IsHorizontal() ? AgentsPillHeight(dots, overflow)
+        : dots <= 0 ? PillWidth
+        : Math.Max(PillWidth, DotPad * 2 + dots * DotSize + (dots - 1) * DotGap + (overflow > 0 ? OverflowRun : 0));
+
+    /// <summary>The four pills' rectangles. Left/right: today's vertical stack (<see cref="Layout"/>). Top: the same pills in the same
+    /// order along x, each 52 epx tall; the more pill is 44 epx wide.</summary>
+    public static IReadOnlyList<PillRect> Slots(RailDock dock, int dots, int overflow = 0)
+    {
+        var rects = new List<PillRect>(4);
+        if (!dock.IsHorizontal())
+        {
+            foreach (var s in Layout(dots, overflow)) rects.Add(new PillRect(s.Kind, 0, s.Top, PillWidth, s.Height));
+            return rects;
+        }
+        double x = 0;
+        void Add(RailPillKind k, double w)
+        {
+            rects.Add(new PillRect(k, x, 0, w, PillWidth));
+            x += w + Gap;
+        }
+        Add(RailPillKind.Inbox, PillWidth);
+        Add(RailPillKind.Agents, AgentsPillLength(dock, dots, overflow));
+        Add(RailPillKind.Actions, ActionsLength);
+        Add(RailPillKind.More, MoreHeight);
+        return rects;
+    }
+
+    /// <summary>The whole pill stack (without the window margins).</summary>
+    public static RailSize StackSize(RailDock dock, int dots, int overflow = 0)
+    {
+        var last = Slots(dock, dots, overflow)[^1];
+        return new RailSize(last.X + last.Width, last.Y + last.Height);
     }
 
     /// <summary>The dot's scale: 1.4 while hovered (also under Reduce Motion — a scale without animation is still a state).</summary>

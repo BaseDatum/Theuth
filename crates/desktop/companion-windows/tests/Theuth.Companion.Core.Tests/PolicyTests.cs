@@ -413,7 +413,6 @@ public sealed class SettingsPersistenceTests
     }
 
     [Theory]
-    [InlineData("top")] // written by the macOS companion's Top dock into the shared settings
     [InlineData("banana")]
     [InlineData("")]
     [InlineData("Left")] // case-sensitive: only the exact "left" is left
