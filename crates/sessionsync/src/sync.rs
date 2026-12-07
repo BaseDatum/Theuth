@@ -204,6 +204,11 @@ pub struct Node {
     /// Sender side: per-`(remote, origin)` durable chunked-snapshot resume
     /// cursor reported by `remote` via `Msg::Hello` or `Msg::SnapshotAck`.
     peer_snapshot_resumes: Mutex<HashMap<(PeerId, PeerId), SnapshotCursor>>,
+    /// Sender side: `(remote, origin, snapshot_id)` tuples issued by this
+    /// process for in-progress chunked snapshots. Only a `snapshot_id` in this
+    /// set is accepted for resume, preventing cross-sender or post-restart
+    /// (e.g. post-VACUUM) rowid mismatches.
+    issued_snapshots: Mutex<HashSet<(PeerId, PeerId, u64)>>,
     /// Sender side: per-`remote` active or resumable chunked-snapshot log pin
     /// for our own origin (`self.me`), holding back `prune` from deleting
     /// `session_log` below `start_seq` while the snapshot progresses or waits
@@ -262,6 +267,39 @@ pub struct Node {
 struct SnapshotPin {
     start_seq: u64,
     last_progress: Instant,
+    replaying: bool,
+}
+
+/// Keeps `SnapshotPin::replaying` armed while post-snapshot `ship_log` runs so
+/// intermediate `Msg::Ack`s advance the pin instead of dropping it mid-replay.
+struct ReplayPinGuard<'a> {
+    node: &'a Node,
+    remote: &'a PeerId,
+    active: bool,
+}
+
+impl<'a> ReplayPinGuard<'a> {
+    fn start(node: &'a Node, remote: &'a PeerId) -> Self {
+        node.set_snapshot_replaying(remote, true);
+        Self {
+            node,
+            remote,
+            active: true,
+        }
+    }
+
+    fn finish(mut self) {
+        self.active = false;
+        self.node.clear_snapshot_pin(self.remote);
+    }
+}
+
+impl Drop for ReplayPinGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.node.set_snapshot_replaying(self.remote, false);
+        }
+    }
 }
 
 /// Sender-side circuit breaker state for `(remote, origin)` snapshot attempts.
@@ -336,6 +374,7 @@ impl Node {
             db_path: Mutex::new(db_path),
             peer_confirmed: Mutex::default(),
             peer_snapshot_resumes: Mutex::default(),
+            issued_snapshots: Mutex::default(),
             snapshot_pins: Mutex::default(),
             snapshot_backoff: Mutex::default(),
             snapshot_backoff_bounds: Mutex::new((SNAPSHOT_BACKOFF_MIN, SNAPSHOT_BACKOFF_MAX)),
@@ -461,6 +500,30 @@ impl Node {
             .cloned()
     }
 
+    fn record_issued_snapshot(&self, remote: &PeerId, origin: &PeerId, snapshot_id: u64) {
+        self.issued_snapshots
+            .lock()
+            .insert((remote.clone(), origin.clone(), snapshot_id));
+    }
+
+    fn is_issued_snapshot(&self, remote: &PeerId, origin: &PeerId, snapshot_id: u64) -> bool {
+        self.issued_snapshots
+            .lock()
+            .contains(&(remote.clone(), origin.clone(), snapshot_id))
+    }
+
+    fn retain_issued_snapshot(&self, remote: &PeerId, origin: &PeerId, snapshot_id: u64) {
+        self.issued_snapshots
+            .lock()
+            .retain(|(r, o, sid)| r != remote || o != origin || *sid == snapshot_id);
+    }
+
+    fn clear_issued_snapshots(&self, remote: &PeerId, origin: &PeerId) {
+        self.issued_snapshots
+            .lock()
+            .retain(|(r, o, _)| r != remote || o != origin);
+    }
+
     fn clear_snapshot_backoff(&self, remote: &PeerId, origin: &PeerId) {
         self.snapshot_backoff
             .lock()
@@ -488,8 +551,18 @@ impl Node {
             SnapshotPin {
                 start_seq,
                 last_progress: now,
+                replaying: false,
             },
         );
+    }
+
+    fn set_snapshot_replaying(&self, remote: &PeerId, replaying: bool) {
+        if let Some(pin) = self.snapshot_pins.lock().get_mut(remote) {
+            pin.replaying = replaying;
+            if replaying {
+                pin.last_progress = self.pin_now();
+            }
+        }
     }
 
     /// Clear `remote`'s chunked-snapshot prune pin once its snapshot (and
@@ -591,8 +664,15 @@ impl Node {
                 confirmed.insert((remote.clone(), origin.clone()), *seq);
                 if *origin == self.me {
                     let mut pins = self.snapshot_pins.lock();
-                    if pins.get(remote).is_some_and(|p| *seq > p.start_seq) {
-                        pins.remove(remote);
+                    if let Some(pin) = pins.get_mut(remote)
+                        && *seq > pin.start_seq
+                    {
+                        if pin.replaying {
+                            pin.start_seq = *seq;
+                            pin.last_progress = self.pin_now();
+                        } else {
+                            pins.remove(remote);
+                        }
                     }
                 }
             }
@@ -642,8 +722,15 @@ impl Node {
         }
         if *origin == self.me {
             let mut pins = self.snapshot_pins.lock();
-            if pins.get(remote).is_some_and(|p| seq > p.start_seq) {
-                pins.remove(remote);
+            if let Some(pin) = pins.get_mut(remote)
+                && seq > pin.start_seq
+            {
+                if pin.replaying {
+                    pin.start_seq = seq;
+                    pin.last_progress = self.pin_now();
+                } else {
+                    pins.remove(remote);
+                }
             }
         }
         advanced
@@ -1457,7 +1544,7 @@ async fn stream(
     let ours = node.held_here(&asked).await.context(Phase::Hello)?;
     let snapshot_resumes = if (ours_caps & CAP_CHUNKED_SNAPSHOT) != 0 {
         let db_path = node.snapshot_db_path().await.context(Phase::Hello)?;
-        snapshot::load_resumes(&node.store, Some(&db_path))
+        snapshot::load_resumes(&node.store, Some(&db_path), Some(remote))
             .await
             .context(Phase::Hello)?
     } else {
@@ -2157,35 +2244,48 @@ async fn send_snapshot_chunked(
         }
     }
 
-    // Resume from the peer's durable cursor if it is valid and its `start_seq`
-    // is still replayable from our log (so no concurrent writes can be missed).
+    // Resume from the peer's durable cursor only if THIS process issued its
+    // `snapshot_id` for `(remote, origin)` (preventing cross-sender and
+    // post-restart / post-VACUUM rowid mismatches) and its `start_seq` is
+    // still replayable from our log (so no concurrent writes can be missed).
     let mut cursor = match node.peer_snapshot_resume(remote, origin) {
         Some(resumed) if usize::from(resumed.table_idx) <= agent::store::ATTACHED.len() => {
-            let still_valid = if *origin == node.me {
-                can_replay_from(node, resumed.start_seq).await?
-            } else {
-                node.cursor(origin)
-                    .await?
-                    .is_some_and(|c| c >= resumed.start_seq)
-            };
-            if still_valid {
-                tracing::info!(
-                    "sessions: resuming chunked snapshot of {origin} to {remote} from \
-                     table {} rowid {} (start_seq {})",
-                    resumed.table_idx,
-                    resumed.last_rowid,
-                    resumed.start_seq,
-                );
-                #[cfg(test)]
-                node.snapshot_resumed_from.lock().push(resumed.clone());
-                Some(resumed)
-            } else {
+            if !node.is_issued_snapshot(remote, origin, resumed.snapshot_id) {
                 tracing::info!(
                     "sessions: starting fresh chunked snapshot of {origin} to {remote}: \
-                     saved resume start_seq {} is no longer reachable in log",
-                    resumed.start_seq,
+                     resume snapshot_id {} was not issued by this process",
+                    resumed.snapshot_id,
                 );
+                node.record_peer_snapshot_resume(remote, origin, None);
                 None
+            } else {
+                let still_valid = if *origin == node.me {
+                    can_replay_from(node, resumed.start_seq).await?
+                } else {
+                    node.cursor(origin)
+                        .await?
+                        .is_some_and(|c| c >= resumed.start_seq)
+                };
+                if still_valid {
+                    tracing::info!(
+                        "sessions: resuming chunked snapshot of {origin} to {remote} from \
+                         table {} rowid {} (start_seq {})",
+                        resumed.table_idx,
+                        resumed.last_rowid,
+                        resumed.start_seq,
+                    );
+                    #[cfg(test)]
+                    node.snapshot_resumed_from.lock().push(resumed.clone());
+                    Some(resumed)
+                } else {
+                    tracing::info!(
+                        "sessions: starting fresh chunked snapshot of {origin} to {remote}: \
+                         saved resume start_seq {} is no longer reachable in log",
+                        resumed.start_seq,
+                    );
+                    node.record_peer_snapshot_resume(remote, origin, None);
+                    None
+                }
             }
         }
         _ => None,
@@ -2230,10 +2330,13 @@ async fn send_snapshot_chunked(
         };
         total_left_out += chunk.left_out;
         let next_cursor = chunk.next_cursor;
+        let done = chunk.done;
+        if cursor.is_none() && !done {
+            node.record_issued_snapshot(remote, origin, next_cursor.snapshot_id);
+        }
         if own_origin {
             node.pin_snapshot(remote, next_cursor.start_seq);
         }
-        let done = chunk.done;
         let msg = Msg::SnapshotChunk {
             origin: origin.clone(),
             next_cursor: next_cursor.clone(),
@@ -2268,6 +2371,9 @@ async fn send_snapshot_chunked(
             // later transient drop resumes immediately from the last acked chunk.
             attempt.disarm();
             node.clear_snapshot_backoff(remote, origin);
+            if !done {
+                node.retain_issued_snapshot(remote, origin, next_cursor.snapshot_id);
+            }
         }
         #[cfg(test)]
         if let Some(cb) = node.on_snapshot_chunk_ack.lock().clone() {
@@ -2276,6 +2382,7 @@ async fn send_snapshot_chunked(
         cursor = Some(next_cursor.clone());
 
         if done {
+            node.clear_issued_snapshots(remote, origin);
             let seq = next_cursor.start_seq;
             node.mark(remote, origin, seq);
             tracing::info!(
@@ -2297,12 +2404,13 @@ async fn send_snapshot_chunked(
             // never lost, holding the prune pin until `ship_log` finishes.
             let head = u64::try_from(node.store.log_head()).unwrap_or(0);
             if own_origin {
+                let replay_guard = ReplayPinGuard::start(node, remote);
                 let shipped = if seq < head {
                     ship_log(node, remote, out, seq).await?
                 } else {
                     true
                 };
-                node.clear_snapshot_pin(remote);
+                replay_guard.finish();
                 if !shipped {
                     return Ok(false);
                 }
@@ -2643,7 +2751,7 @@ async fn receive_snapshot_chunk(
     let (applied_flag, sessions) = {
         let lock = node.origin_lock(&origin);
         let _guard = lock.lock().await;
-        snapshot::apply_chunk_offloaded(&node.store, &origin, &next_cursor, &tables, done)
+        snapshot::apply_chunk_offloaded(&node.store, remote, &origin, &next_cursor, &tables, done)
             .await
             .map_err(|e| {
                 e.context(format!(
@@ -5178,8 +5286,11 @@ mod tests {
         // Clear the hook so the resumed attempt runs to completion.
         *a.shipper.node().on_snapshot_chunk_ack.lock() = None;
 
-        // B must have a durable resume cursor persisted past table 0 / rowid 0.
-        let saved = crate::snapshot::load_resumes(&b.store, None).await.unwrap();
+        // B must have a durable resume cursor persisted past table 0 / rowid 0
+        // and must have already durably applied the rows from those first chunks.
+        let saved = crate::snapshot::load_resumes(&b.store, None, Some(&a.me()))
+            .await
+            .unwrap();
         let (_, saved_cursor) = saved
             .iter()
             .find(|(o, _)| o.0 == "A")
@@ -5188,6 +5299,16 @@ mod tests {
         assert!(
             saved_cursor.table_idx >= 1 && saved_cursor.last_rowid > 0,
             "expected resume cursor mid-messages table, got {saved_cursor:?}"
+        );
+        let applied_before_resume = texts(&b.store, id).await.len();
+        assert!(
+            applied_before_resume > 1 && applied_before_resume < 25,
+            "expected B to have durably applied partial chunks before reconnect, got {applied_before_resume}"
+        );
+        assert_eq!(
+            applied_before_resume,
+            usize::try_from(saved_cursor.last_rowid).unwrap(),
+            "B's applied message count before reconnect must match saved cursor rowid"
         );
         let chunks_before_resume = a
             .shipper
@@ -5224,7 +5345,7 @@ mod tests {
             "resumed transfer sent {resumed_chunks} chunks (before={chunks_before_resume}, total={total_chunks}); expected strict progress without restarting from zero"
         );
         assert!(
-            crate::snapshot::load_resumes(&b.store, None)
+            crate::snapshot::load_resumes(&b.store, None, None)
                 .await
                 .unwrap()
                 .is_empty(),
@@ -5751,7 +5872,9 @@ mod tests {
         .await;
         *a.shipper.node().on_snapshot_chunk_ack.lock() = None;
 
-        let saved = crate::snapshot::load_resumes(&b.store, None).await.unwrap();
+        let saved = crate::snapshot::load_resumes(&b.store, None, Some(&a.me()))
+            .await
+            .unwrap();
         let (_, saved_cursor) = saved
             .iter()
             .find(|(o, _)| o.0 == "A")
@@ -5761,6 +5884,16 @@ mod tests {
         assert!(
             saved_cursor.table_idx >= 1 && saved_cursor.last_rowid > 0,
             "expected resume cursor mid-messages table, got {saved_cursor:?}"
+        );
+        let applied_before_resume = texts(&b.store, id).await.len();
+        assert!(
+            applied_before_resume > 1 && applied_before_resume < 25,
+            "expected B to have durably applied partial chunks before reconnect, got {applied_before_resume}"
+        );
+        assert_eq!(
+            applied_before_resume,
+            usize::try_from(saved_cursor.last_rowid).unwrap(),
+            "B's applied message count before reconnect must match saved cursor rowid"
         );
         assert_eq!(
             a.shipper.node().snapshot_pin(&b.me()),
@@ -5822,7 +5955,7 @@ mod tests {
         assert_eq!(texts(&b.store, id).await, texts(&a.store, id).await);
         assert_eq!(texts(&b.store, id).await.len(), 37);
         assert!(
-            crate::snapshot::load_resumes(&b.store, None)
+            crate::snapshot::load_resumes(&b.store, None, None)
                 .await
                 .unwrap()
                 .is_empty()
@@ -5952,5 +6085,558 @@ mod tests {
             rows.len()
         );
         assert_eq!(rows.last().map(|r| r.seq), Some(final_head));
+    }
+
+    /// B1 end-to-end: R starts receiving A's chunked snapshot via relay H (whose
+    /// local rowids for A's rows are shifted above A's own rowids), the stream
+    /// breaks mid-snapshot, and R then connects directly to A. Neither side may
+    /// resume at H's rowids against A's database; every row of A must arrive.
+    #[tokio::test]
+    async fn chunked_catchup_resume_from_relay_cursor_does_not_skip_origin_rows() {
+        let switch = Arc::new(Switch::default());
+        let a = node("A", &switch).await;
+        let h = node("H", &switch).await;
+        let r = node("R", &switch).await;
+
+        // Populate H with its own sessions/messages first so that when H later
+        // replicates A's rows, A's rows live at strictly higher rowids in H's DB
+        // than in A's own DB.
+        for s_idx in 0..10 {
+            let sid = SessionId::new();
+            h.store
+                .create_session(sid, "m", None, None, None)
+                .await
+                .unwrap();
+            for m_idx in 0..5 {
+                h.store
+                    .append(sid, &user(&format!("h-{s_idx}-{m_idx}")))
+                    .await
+                    .unwrap();
+            }
+        }
+        let h_head = h.store.log_head();
+
+        // Sync H -> R first so H will only need to snapshot origin A later.
+        link(&switch, &h, &r, true);
+        until("R catches H's own sessions", || async {
+            acked(&r.store, "H", "").await == Some(h_head)
+                && acked(&h.store, "H", "R").await == Some(h_head)
+        })
+        .await;
+        link(&switch, &h, &r, false);
+        until("H-R stream down", || async {
+            !sync_of(&h, "R").up && !sync_of(&r, "H").up
+        })
+        .await;
+
+        // Create A's session (rowid 1 in A's sessions, rowids 1..=20 in A's messages).
+        let sid_a = SessionId::new();
+        a.store
+            .create_session(sid_a, "m", None, None, None)
+            .await
+            .unwrap();
+        for n in 0..20 {
+            a.store
+                .append(sid_a, &user(&format!("a-msg-{n:02}")))
+                .await
+                .unwrap();
+        }
+        let a_head = a.store.log_head();
+
+        // Replicate A -> H so H holds A's rows at shifted rowids (messages rowids > 50).
+        link(&switch, &a, &h, true);
+        until("H replicates A", || async {
+            acked(&h.store, "A", "").await == Some(a_head)
+                && acked(&a.store, "A", "H").await == Some(a_head)
+        })
+        .await;
+        link(&switch, &a, &h, false);
+        until("A-H stream down", || async {
+            !sync_of(&a, "H").up && !sync_of(&h, "A").up
+        })
+        .await;
+
+        // H starts a chunked snapshot of origin A to R, and the link breaks after
+        // 2 acked chunks (leaving R with a durable resume cursor from H whose
+        // `last_rowid` is > 50, above every message rowid in A's own database).
+        h.shipper.node().set_snapshot_chunk_max_rows(2);
+        h.shipper
+            .node()
+            .set_snapshot_per_row_delay(Duration::from_millis(20));
+
+        let severed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let severed_cb = severed.clone();
+        let switch_cb = switch.clone();
+        let h_ev = h.transport.events.clone();
+        let r_ev = r.transport.events.clone();
+        let ph = h.me();
+        let pr = r.me();
+        *h.shipper.node().on_snapshot_chunk_ack.lock() =
+            Some(Arc::new(move |acked_n, _cur, done| {
+                if !done
+                    && acked_n == 2
+                    && !severed_cb.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    switch_cb
+                        .links
+                        .lock()
+                        .retain(|(x, y)| !((*x == ph && *y == pr) || (*x == pr && *y == ph)));
+                    let _ = h_ev.send(PeerEvent::Disconnected(pr.clone()));
+                    let _ = r_ev.send(PeerEvent::Disconnected(ph.clone()));
+                }
+            }));
+
+        link(&switch, &h, &r, true);
+        until("H-R stream severed mid-snapshot of A", || async {
+            severed.load(std::sync::atomic::Ordering::SeqCst)
+                && !sync_of(&h, "R").up
+                && !sync_of(&r, "H").up
+        })
+        .await;
+        *h.shipper.node().on_snapshot_chunk_ack.lock() = None;
+
+        // Verify R recorded H's cursor with shifted rowids (> 50) for sender H,
+        // and does not offer it to sender A.
+        let resumes_for_h = crate::snapshot::load_resumes(&r.store, None, Some(&h.me()))
+            .await
+            .unwrap();
+        let (_, saved_cursor) = resumes_for_h
+            .iter()
+            .find(|(o, _)| o.0 == "A")
+            .expect("R must hold a durable resume cursor for A from sender H")
+            .clone();
+        assert!(
+            saved_cursor.table_idx >= 1 && saved_cursor.last_rowid > 50,
+            "expected H's cursor to carry H-shifted rowid > 50, got {saved_cursor:?}"
+        );
+        assert!(
+            crate::snapshot::load_resumes(&r.store, None, Some(&a.me()))
+                .await
+                .unwrap()
+                .is_empty(),
+            "cursor recorded from relay H must not be offered to origin A"
+        );
+        let applied_from_h = texts(&r.store, sid_a).await.len();
+        assert!(
+            applied_from_h > 0 && applied_from_h < 20,
+            "expected partial A rows from H before reconnect to A, got {applied_from_h}"
+        );
+
+        // Now connect R directly to origin A: A must start a fresh snapshot and
+        // deliver every single row of A without skipping any.
+        link(&switch, &a, &r, true);
+        until("R receives all of A's rows directly from A", || async {
+            acked(&r.store, "A", "").await == Some(a_head)
+                && acked(&a.store, "A", "R").await == Some(a_head)
+        })
+        .await;
+
+        assert!(
+            a.shipper.node().snapshot_resumed_from.lock().is_empty(),
+            "A must not resume from a relay cursor it did not issue"
+        );
+        assert_eq!(texts(&r.store, sid_a).await.len(), 20);
+        assert_eq!(texts(&r.store, sid_a).await, texts(&a.store, sid_a).await);
+        assert!(
+            crate::snapshot::load_resumes(&r.store, None, None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// B1 guard (b): a sender rejects any resume cursor whose `snapshot_id` it
+    /// did not issue in this process (e.g. from another sender or from before a
+    /// restart / VACUUM) and starts a fresh chunked snapshot from table 0.
+    #[tokio::test]
+    async fn chunked_catchup_unknown_snapshot_id_starts_fresh() {
+        use futures::{SinkExt as _, StreamExt as _};
+
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_z = tempfile::tempdir().unwrap();
+        let a_id = PeerId("A".into());
+        let z_id = PeerId("Z".into());
+        let store_a = Store::open(
+            &dir_a.path().join("sessions.sqlite"),
+            Some(a_id.clone().into()),
+        )
+        .await
+        .unwrap();
+        let store_z = Store::open(
+            &dir_z.path().join("sessions.sqlite"),
+            Some(z_id.clone().into()),
+        )
+        .await
+        .unwrap();
+        let node_a = super::Node::new(store_a.clone(), None, Duration::from_secs(60));
+        node_a.set_snapshot_chunk_max_rows(4);
+
+        let sid = SessionId::new();
+        store_a
+            .create_session(sid, "m", None, None, None)
+            .await
+            .unwrap();
+        for n in 0..20 {
+            store_a
+                .append(sid, &user(&format!("fresh-msg-{n:02}")))
+                .await
+                .unwrap();
+        }
+        let head = store_a.log_head();
+        store_a.prune_log_below(head).await.unwrap();
+
+        let (mine, theirs) = tokio::io::duplex(1 << 20);
+        let run = tokio::spawn({
+            let node_a = node_a.clone();
+            let z_id = z_id.clone();
+            async move { super::run_stream(&node_a, z_id, Box::new(mine)).await }
+        });
+        let mut z = crate::events::framed(Box::new(theirs));
+        let _hello = crate::types::Msg::decode(&z.next().await.unwrap().unwrap()).unwrap();
+
+        // Offer a cursor with a valid `start_seq` (`head`, so `can_replay_from`
+        // passes) and `last_rowid = 999` (past all of A's rows), but a
+        // `snapshot_id` that A never issued.
+        let forged_snapshot_id = 0xDEAD_BEEF_CAFE_0001u64;
+        let forged_cursor = crate::types::SnapshotCursor {
+            snapshot_id: forged_snapshot_id,
+            start_seq: u64::try_from(head).unwrap(),
+            sessions_max_rowid: 999,
+            table_idx: 1,
+            last_rowid: 999,
+        };
+        z.send(
+            crate::types::Msg::Hello {
+                cursors: Vec::new(),
+                schema: Some(agent::store::SESSIONS_WIRE_SCHEMA),
+                caps: crate::types::CAP_CHUNKED_SNAPSHOT,
+                snapshot_resumes: vec![(a_id.clone(), forged_cursor)],
+            }
+            .encode()
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let mut chunks = 0u64;
+        let mut saw_done = false;
+        while let Some(Ok(frame)) = tokio::time::timeout(Duration::from_secs(10), z.next())
+            .await
+            .expect("timed out waiting for SnapshotChunk")
+        {
+            if let crate::types::Msg::SnapshotChunk {
+                origin,
+                next_cursor,
+                tables,
+                done,
+            } = crate::types::Msg::decode(&frame).unwrap()
+            {
+                chunks += 1;
+                assert_ne!(
+                    next_cursor.snapshot_id, forged_snapshot_id,
+                    "sender must mint a fresh snapshot_id instead of reusing an unknown one"
+                );
+                crate::snapshot::apply_chunk_offloaded(
+                    &store_z,
+                    &a_id,
+                    &origin,
+                    &next_cursor,
+                    &tables,
+                    done,
+                )
+                .await
+                .unwrap();
+                z.send(
+                    crate::types::Msg::SnapshotAck {
+                        origin,
+                        cursor: next_cursor,
+                        done,
+                    }
+                    .encode()
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+                if done {
+                    saw_done = true;
+                    break;
+                }
+            }
+        }
+        drop(z);
+        let _ = run.await;
+
+        assert!(saw_done, "expected fresh chunked snapshot to complete");
+        assert!(
+            chunks >= 2,
+            "expected multiple chunks for fresh snapshot, got {chunks}"
+        );
+        assert!(
+            node_a.snapshot_resumed_from.lock().is_empty(),
+            "sender must not resume from an unissued snapshot_id"
+        );
+        assert_eq!(texts(&store_z, sid).await.len(), 20);
+        assert_eq!(texts(&store_z, sid).await, texts(&store_a, sid).await);
+        store_a.close().await;
+        store_z.close().await;
+    }
+
+    /// B1 guard (a): receiver's `Msg::Hello` offers a saved resume cursor only
+    /// to the peer that sent it, and cleanly ignores/recreates a pre-upgrade
+    /// `session_snapshot_resume` table lacking the `sender` column.
+    #[tokio::test]
+    async fn chunked_catchup_hello_offers_resume_cursor_only_to_original_sender() {
+        use futures::StreamExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let r_id = PeerId("R".into());
+        let h_id = PeerId("H".into());
+        let a_id = PeerId("A".into());
+        let store_r = Store::open(
+            &dir.path().join("sessions.sqlite"),
+            Some(r_id.clone().into()),
+        )
+        .await
+        .unwrap();
+        let node_r = super::Node::new(store_r.clone(), None, Duration::from_secs(60));
+
+        // Simulate a pre-upgrade `session_snapshot_resume` table without `sender`:
+        // `load_resumes` must not fail or leak unattributed cursors.
+        {
+            let mut tx = store_r.begin_apply().await.unwrap();
+            sqlx::query(
+                "CREATE TABLE session_snapshot_resume ( \
+                    origin TEXT PRIMARY KEY, \
+                    snapshot_id INTEGER NOT NULL, \
+                    start_seq INTEGER NOT NULL, \
+                    sessions_max_rowid INTEGER NOT NULL, \
+                    table_idx INTEGER NOT NULL, \
+                    last_rowid INTEGER NOT NULL, \
+                    fenced_json TEXT NOT NULL DEFAULT '[]' \
+                 )",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO session_snapshot_resume \
+                 (origin, snapshot_id, start_seq, sessions_max_rowid, table_idx, last_rowid) \
+                 VALUES ('A', 77, 10, 1, 1, 5)",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+        assert!(
+            crate::snapshot::load_resumes(&store_r, None, Some(&a_id))
+                .await
+                .unwrap()
+                .is_empty(),
+            "legacy resume table without `sender` must yield no cursors"
+        );
+
+        // Apply a chunk from sender H for origin A: upgrades table and records sender = "H".
+        let cursor = crate::types::SnapshotCursor {
+            snapshot_id: 0x1234_5678_9ABC_DEF1,
+            start_seq: 42,
+            sessions_max_rowid: 11,
+            table_idx: 1,
+            last_rowid: 55,
+        };
+        let (applied, _) =
+            crate::snapshot::apply_chunk_offloaded(&store_r, &h_id, &a_id, &cursor, &[], false)
+                .await
+                .unwrap();
+        assert!(applied);
+
+        // Hello sent by R to A must NOT include H's resume cursor.
+        let hello_to = |peer: PeerId| {
+            let node_r = node_r.clone();
+            async move {
+                let (mine, theirs) = tokio::io::duplex(1 << 20);
+                let run =
+                    tokio::spawn(
+                        async move { super::run_stream(&node_r, peer, Box::new(mine)).await },
+                    );
+                let mut framed = crate::events::framed(Box::new(theirs));
+                let frame = tokio::time::timeout(Duration::from_secs(5), framed.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                drop(framed);
+                let _ = run.await;
+                match crate::types::Msg::decode(&frame).unwrap() {
+                    crate::types::Msg::Hello {
+                        snapshot_resumes, ..
+                    } => snapshot_resumes,
+                    other => panic!("expected Hello, got {other:?}"),
+                }
+            }
+        };
+
+        assert!(
+            hello_to(a_id.clone()).await.is_empty(),
+            "Hello to A must not offer a resume cursor recorded from sender H"
+        );
+        assert_eq!(
+            hello_to(h_id.clone()).await,
+            vec![(a_id, cursor)],
+            "Hello to H must offer the resume cursor recorded from sender H"
+        );
+        store_r.close().await;
+    }
+
+    /// N5: updating and deleting already-sent rows while a chunked snapshot is
+    /// still in progress converge cleanly via post-snapshot log replay from `S0`.
+    #[tokio::test]
+    async fn chunked_catchup_delivers_update_and_delete_of_already_sent_rows_during_snapshot() {
+        let switch = Arc::new(Switch::default());
+        let a = node("A", &switch).await;
+        let b = node("B", &switch).await;
+        link(&switch, &a, &b, true);
+
+        let s_upd = SessionId::new();
+        let s_del = SessionId::new();
+        a.store
+            .create_session(s_upd, "m", None, None, None)
+            .await
+            .unwrap();
+        a.store.set_title(s_upd, "before-snapshot").await.unwrap();
+        a.store.append(s_upd, &user("upd-seed")).await.unwrap();
+        a.store
+            .create_session(s_del, "m", None, None, None)
+            .await
+            .unwrap();
+        a.store.append(s_del, &user("del-seed")).await.unwrap();
+        let seed_seq = a.store.log_head();
+        until("B catches seed sessions", || async {
+            acked(&b.store, "A", "").await == Some(seed_seq)
+        })
+        .await;
+
+        link(&switch, &a, &b, false);
+        until("stream down", || async {
+            !sync_of(&a, "B").up && !sync_of(&b, "A").up
+        })
+        .await;
+        for n in 0..20 {
+            a.store
+                .append(s_upd, &user(&format!("upd-pre-{n:02}")))
+                .await
+                .unwrap();
+        }
+        a.store.append(s_del, &user("del-pre-00")).await.unwrap();
+        let s0 = a.store.log_head();
+        a.store.prune_log_below(s0).await.unwrap();
+
+        // With `chunk_max_rows = 2`, chunk 1 ships both sessions (`s_upd` and
+        // `s_del`) from table 0; chunk 2 ships the first 2 messages.
+        a.shipper.node().set_snapshot_chunk_max_rows(2);
+        a.shipper
+            .node()
+            .set_snapshot_per_row_delay(Duration::from_millis(25));
+
+        let trigger = Arc::new(tokio::sync::Notify::new());
+        let trigger_cb = trigger.clone();
+        let done_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_seen_cb = done_seen.clone();
+        let triggered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        *a.shipper.node().on_snapshot_chunk_ack.lock() =
+            Some(Arc::new(move |acked_n, _cur, done| {
+                if done {
+                    done_seen_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+                } else if acked_n == 2 && !triggered.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    trigger_cb.notify_one();
+                }
+            }));
+
+        let store_a = a.store.clone();
+        let done_seen_writer = done_seen.clone();
+        let writer = tokio::spawn(async move {
+            trigger.notified().await;
+            let was_done_before_mutation =
+                done_seen_writer.load(std::sync::atomic::Ordering::SeqCst);
+            // Mutate rows that were already shipped in chunk 1: update `s_upd`
+            // and delete `s_del` (along with its already-sent messages).
+            store_a
+                .set_title(s_upd, "updated-during-snapshot")
+                .await
+                .unwrap();
+            store_a.delete_session(s_del).await.unwrap();
+            let final_head = store_a.log_head();
+            (was_done_before_mutation, final_head)
+        });
+
+        link(&switch, &a, &b, true);
+        let (was_done_before_mutation, final_head) = writer.await.unwrap();
+        assert!(
+            !was_done_before_mutation,
+            "update and delete must run while chunked snapshot is still in progress"
+        );
+        assert!(final_head > s0);
+
+        until(
+            "B converges after mid-snapshot update and delete",
+            || async {
+                acked(&b.store, "A", "").await == Some(final_head)
+                    && acked(&a.store, "A", "B").await == Some(final_head)
+            },
+        )
+        .await;
+
+        assert_eq!(sync_of(&a, "B").behind_out, Some(0));
+        assert_eq!(
+            b.store.session(s_upd).await.unwrap().unwrap().title,
+            "updated-during-snapshot"
+        );
+        assert!(
+            b.store.session(s_del).await.unwrap().is_none(),
+            "deleted session must be removed on B after replay"
+        );
+        assert!(texts(&b.store, s_del).await.is_empty());
+        assert_eq!(texts(&b.store, s_upd).await, texts(&a.store, s_upd).await);
+        assert_eq!(texts(&b.store, s_upd).await.len(), 21);
+        assert_eq!(sessions(&b.store).await, sessions(&a.store).await);
+    }
+
+    /// N2: an intermediate `Msg::Ack` above `S0` while post-snapshot `ship_log`
+    /// is still running advances the prune pin instead of dropping it early.
+    #[tokio::test]
+    async fn chunked_catchup_replay_ack_does_not_drop_pin_while_shipping_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let me = PeerId("A".into());
+        let remote = PeerId("B".into());
+        let store = Store::open(&dir.path().join("sessions.sqlite"), Some(me.clone().into()))
+            .await
+            .unwrap();
+        let node = super::Node::new(store.clone(), None, Duration::from_secs(60));
+
+        node.pin_snapshot(&remote, 10);
+        {
+            let _guard = super::ReplayPinGuard::start(&node, &remote);
+            node.record_confirmed_ack(&remote, &me, 15);
+            assert_eq!(
+                node.snapshot_pin(&remote),
+                Some(15),
+                "ack above S0 during ship_log must advance pin, not drop it"
+            );
+        }
+        // After guard drops without `finish()`, `replaying` is cleared so a
+        // subsequent ack above the pin drops it normally.
+        assert_eq!(node.snapshot_pin(&remote), Some(15));
+        node.record_confirmed_ack(&remote, &me, 16);
+        assert_eq!(node.snapshot_pin(&remote), None);
+
+        // `finish()` clears the pin immediately once `ship_log` completes.
+        node.pin_snapshot(&remote, 20);
+        let guard = super::ReplayPinGuard::start(&node, &remote);
+        node.record_confirmed_ack(&remote, &me, 25);
+        assert_eq!(node.snapshot_pin(&remote), Some(25));
+        guard.finish();
+        assert_eq!(node.snapshot_pin(&remote), None);
+        store.close().await;
     }
 }

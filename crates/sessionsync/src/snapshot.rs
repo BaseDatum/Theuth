@@ -1213,9 +1213,12 @@ async fn apply_inner(
 
 /// Engine-local (unreplicated) table persisting in-progress chunked-snapshot
 /// resume cursors and fenced-session sets across disconnects and restarts.
+/// Each row records the `sender` peer that issued `snapshot_id` so the
+/// receiver offers a resume cursor only back to that same sender.
 const RESUME_TABLE_DDL: &str = "\
 CREATE TABLE IF NOT EXISTS session_snapshot_resume (
     origin TEXT PRIMARY KEY,
+    sender TEXT NOT NULL,
     snapshot_id INTEGER NOT NULL,
     start_seq INTEGER NOT NULL,
     sessions_max_rowid INTEGER NOT NULL,
@@ -1224,11 +1227,26 @@ CREATE TABLE IF NOT EXISTS session_snapshot_resume (
     fenced_json TEXT NOT NULL DEFAULT '[]'
 )";
 
-/// Read every durable in-progress chunked-snapshot resume cursor without
-/// taking the store's write lock.
+async fn ensure_resume_table(conn: &mut SqliteConnection) -> anyhow::Result<()> {
+    let cols = table_info(conn, "session_snapshot_resume").await?;
+    if !cols.is_empty() && !cols.iter().any(|c| c.name == "sender") {
+        // Transient engine-local resume table from before `sender` existed:
+        // recreate it so unattributed rows cannot be offered to the wrong peer.
+        sqlx::query("DROP TABLE session_snapshot_resume")
+            .execute(&mut *conn)
+            .await?;
+    }
+    sqlx::query(RESUME_TABLE_DDL).execute(conn).await?;
+    Ok(())
+}
+
+/// Read durable in-progress chunked-snapshot resume cursors without taking the
+/// store's write lock. When `sender` is `Some(peer)`, only cursors recorded
+/// from `peer` are returned (used when building `Msg::Hello` for `peer`).
 pub(crate) async fn load_resumes(
     store: &Store,
     db_path: Option<&Path>,
+    sender: Option<&PeerId>,
 ) -> anyhow::Result<Vec<(PeerId, SnapshotCursor)>> {
     let owned_path;
     let path = match db_path {
@@ -1240,20 +1258,25 @@ pub(crate) async fn load_resumes(
     };
     let mut tx = ReadTx::open(path).await?;
     let res: anyhow::Result<Vec<(PeerId, SnapshotCursor)>> = async {
-        let exists: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = 'session_snapshot_resume'",
-        )
-        .fetch_optional(&mut *tx)
-        .await?;
-        if exists.is_none() {
+        let cols = table_info(&mut tx, "session_snapshot_resume").await?;
+        if cols.is_empty() || !cols.iter().any(|c| c.name == "sender") {
             return Ok(Vec::new());
         }
-        let rows: Vec<(String, i64, i64, i64, i64, i64)> = sqlx::query_as(
-            "SELECT origin, snapshot_id, start_seq, sessions_max_rowid, table_idx, last_rowid \
-             FROM main.session_snapshot_resume ORDER BY origin",
-        )
-        .fetch_all(&mut *tx)
-        .await?;
+        let rows: Vec<(String, i64, i64, i64, i64, i64)> = match sender {
+            Some(peer) => sqlx::query_as(
+                "SELECT origin, snapshot_id, start_seq, sessions_max_rowid, table_idx, last_rowid \
+                     FROM main.session_snapshot_resume WHERE sender = ? ORDER BY origin",
+            )
+            .bind(&peer.0)
+            .fetch_all(&mut *tx)
+            .await?,
+            None => sqlx::query_as(
+                "SELECT origin, snapshot_id, start_seq, sessions_max_rowid, table_idx, last_rowid \
+                     FROM main.session_snapshot_resume ORDER BY origin",
+            )
+            .fetch_all(&mut *tx)
+            .await?,
+        };
         let mut out = Vec::with_capacity(rows.len());
         for (origin, snapshot_id, start_seq, sessions_max_rowid, table_idx, last_rowid) in rows {
             out.push((
@@ -1304,16 +1327,18 @@ pub(crate) async fn clear_resume(store: &Store, origin: &PeerId) -> anyhow::Resu
 /// local cursor already reached `next_cursor.start_seq`).
 pub(crate) async fn apply_chunk_offloaded(
     store: &Store,
+    sender: &PeerId,
     origin: &PeerId,
     next_cursor: &SnapshotCursor,
     tables: &[(String, Vec<u8>)],
     done: bool,
 ) -> anyhow::Result<(bool, Vec<AppliedSession>)> {
-    apply_chunk_inner(store, origin, next_cursor, tables, done, true).await
+    apply_chunk_inner(store, sender, origin, next_cursor, tables, done, true).await
 }
 
 async fn apply_chunk_inner(
     store: &Store,
+    sender: &PeerId,
     origin: &PeerId,
     next_cursor: &SnapshotCursor,
     tables: &[(String, Vec<u8>)],
@@ -1321,7 +1346,7 @@ async fn apply_chunk_inner(
     offload: bool,
 ) -> anyhow::Result<(bool, Vec<AppliedSession>)> {
     let mut tx = store.begin_apply().await?;
-    sqlx::query(RESUME_TABLE_DDL).execute(&mut *tx).await?;
+    ensure_resume_table(&mut tx).await?;
 
     let existing_cursor: Option<i64> =
         sqlx::query_scalar("SELECT seq FROM session_cursors WHERE origin = ? AND peer = ''")
@@ -1340,14 +1365,16 @@ async fn apply_chunk_inner(
         return Ok((false, Vec::new()));
     }
 
-    let existing_resume: Option<(i64, String)> = sqlx::query_as(
-        "SELECT snapshot_id, fenced_json FROM session_snapshot_resume WHERE origin = ?",
+    let existing_resume: Option<(String, i64, String)> = sqlx::query_as(
+        "SELECT sender, snapshot_id, fenced_json FROM session_snapshot_resume WHERE origin = ?",
     )
     .bind(&origin.0)
     .fetch_optional(&mut *tx)
     .await?;
     let mut fenced: HashSet<String> = match existing_resume {
-        Some((sid, json)) if (sid as u64) == next_cursor.snapshot_id => {
+        Some((saved_sender, sid, json))
+            if saved_sender == sender.0 && (sid as u64) == next_cursor.snapshot_id =>
+        {
             serde_json::from_str::<Vec<String>>(&json)
                 .unwrap_or_default()
                 .into_iter()
@@ -1480,9 +1507,10 @@ async fn apply_chunk_inner(
         let fenced_json = serde_json::to_string(&fenced_vec)?;
         sqlx::query(
             "INSERT INTO session_snapshot_resume \
-             (origin, snapshot_id, start_seq, sessions_max_rowid, table_idx, last_rowid, fenced_json) \
-             VALUES (?, ?, ?, ?, ?, ?, ?) \
+             (origin, sender, snapshot_id, start_seq, sessions_max_rowid, table_idx, last_rowid, fenced_json) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(origin) DO UPDATE SET \
+               sender = excluded.sender, \
                snapshot_id = excluded.snapshot_id, \
                start_seq = excluded.start_seq, \
                sessions_max_rowid = excluded.sessions_max_rowid, \
@@ -1491,6 +1519,7 @@ async fn apply_chunk_inner(
                fenced_json = excluded.fenced_json",
         )
         .bind(&origin.0)
+        .bind(&sender.0)
         .bind(next_cursor.snapshot_id as i64)
         .bind(i64::try_from(next_cursor.start_seq)?)
         .bind(next_cursor.sessions_max_rowid)
