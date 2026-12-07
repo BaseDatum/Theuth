@@ -137,13 +137,64 @@ test('every section expanded: the drawer stops under the header, scrolls inside,
   expect(r.bottom).toBeLessThanOrEqual(window.innerHeight)
 })
 
-test('capped drawer is an opaque surface on the composer fade colour, so no chat text shows between cards', async () => {
-  populate()
-  await mount()
-  const cls = shell().className
-  expect(cls).toContain('bg-[var(--composer-fade-color)]')
-  expect(cls).toContain('pointer-events-auto')
-})
+// The drawer's background, transparency and fade are the owner's design (2026-12-05) and are not part of this fix: the
+// shell and stage class lists below are copied from bd/main (ec898f149), and no `bg-` class may appear on either.
+const MAIN_SHELL = 'pointer-events-none absolute inset-x-0 -bottom-5 mx-auto w-full max-w-[768px] px-4 max-h-[calc(var(--visible-band,100dvh)/2)] overflow-y-auto'.split(' ')
+const MAIN_STAGE = 'horizon-stage flex flex-col gap-1.5 pt-3 pb-6 [&>*]:pointer-events-auto [&>[data-tray-tiles]]:pointer-events-none [&>[data-tray-tiles]>*]:pointer-events-auto'.split(' ')
+const SCROLL_ADDED = ['overscroll-contain', '[-webkit-overflow-scrolling:touch]']
+const tokens = (el: Element) => el.className.split(/\s+/).filter(Boolean)
+const stage = () => document.querySelector<HTMLElement>('.horizon-stage')!
+const viewports = [['phone', 390], ['wide pane', 1100]] as const
+const fits = [['capped', 330, STACK], ['uncapped', 600, 120]] as const
+
+for (const [vp, width] of viewports) {
+  for (const [fitName, room, stackH] of fits) {
+    test(`${vp}, ${fitName}: the drawer paints no background and keeps bd/main's transparency and fade`, async () => {
+      Object.assign(window, { innerWidth: width })
+      state.room = room
+      state.stack = stackH
+      populate()
+      await mount()
+      const el = shell()
+      expect(el.hasAttribute('data-capped')).toBe(fitName === 'capped')
+      for (const root of [el, stage(), el.parentElement!]) {
+        expect(tokens(root).filter((t) => /(^|:)bg-|composer-fade-color|backdrop|opacity|mask/.test(t))).toEqual([])
+      }
+      expect(el.getAttribute('style') ?? '').not.toMatch(/background|opacity|mask/)
+      // The stage is bd/main's, token for token.
+      expect(tokens(stage()).sort()).toEqual([...MAIN_STAGE].sort())
+      // The shell keeps every bd/main class except `pointer-events-none`, which only a capped drawer swaps for `-auto` (below).
+      for (const t of MAIN_SHELL) if (t !== 'pointer-events-none') expect(tokens(el)).toContain(t)
+    })
+  }
+}
+
+for (const [vp, width] of viewports) {
+  test(`${vp}, uncapped: the shell and the gaps between cards stay pointer-events-none, as on bd/main, so taps reach the chat behind`, async () => {
+    Object.assign(window, { innerWidth: width })
+    state.room = 600
+    state.stack = 120
+    populate()
+    await mount()
+    const t = tokens(shell())
+    expect(t).toContain('pointer-events-none')
+    expect(t.filter((c) => /pointer-events-auto/.test(c))).toEqual([])
+    expect(t.filter((c) => /clip-path/.test(c))).toEqual([])
+    // Nothing but bd/main's classes and the scroll containment.
+    expect(t.filter((c) => !MAIN_SHELL.includes(c) && !SCROLL_ADDED.includes(c))).toEqual([])
+  })
+
+  test(`${vp}, capped: the scrolling shell takes touch (pointer-events-auto) and is cut at the line, with no background`, async () => {
+    Object.assign(window, { innerWidth: width })
+    populate()
+    await mount()
+    const t = tokens(shell())
+    expect(t).toContain('pointer-events-auto')
+    expect(t).not.toContain('pointer-events-none')
+    expect(t).toContain('[clip-path:inset(0_0_20px_0)]')
+    expect(t.filter((c) => !MAIN_SHELL.includes(c) && !SCROLL_ADDED.includes(c))).toEqual(['pointer-events-auto', '[clip-path:inset(0_0_20px_0)]'])
+  })
+}
 
 test('a capped drawer opens at its bottom, the cards nearest the handle, so the last card is never the one under the cut', async () => {
   populate()
@@ -159,7 +210,6 @@ test('a few items on a roomy pane: the cap is half the band as before, no scroll
   expect(shell().style.maxHeight).toBe('422px')
   expect(shell().hasAttribute('data-capped')).toBe(false)
   expect(scrolled).toEqual([])
-  expect(shell().className).not.toMatch(/(^|\s)bg-\[var\(--composer-fade-color\)\]/)
 })
 
 test('the handle: a tap closes the open drawer, a swipe down closes it and the click it ends with does not reopen it', async () => {

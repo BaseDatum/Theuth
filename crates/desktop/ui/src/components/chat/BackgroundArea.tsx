@@ -181,8 +181,9 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
           instead of pushing it up onto a pane-coloured band. The shell and the gaps between cards let clicks and wheel
           through to the transcript (`pointer-events-none`); only the cards themselves take them. The shell reaches 20px
           below the anchor and the stage pads that back (`pb-6` = the old `pb-1` + 20px), with `pt-3` on top: room for the
-          cards' drop shadow inside the shell's clip, the cards themselves where they were. On a phone, and wherever the stack
-          is taller than the pane (`useTrayFit`), the shell is instead an opaque panel that takes the clicks, cut at the anchor. */}
+          cards' drop shadow inside the shell's clip, the cards themselves where they were. The drawer paints no background of its
+          own: the composer's fade and the chat show through it as they always did. Only a stack taller than the pane
+          (`useTrayFit`) changes the shell: it scrolls, so it takes touch (`pointer-events-auto`) and is cut at the anchor. */}
       {hasActivity && mounted && (
         <div ref={anchorRef} data-tray-anchor="" className="relative z-20 h-0 w-full shrink-0">
           <div
@@ -196,10 +197,10 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
               // While gliding, the stage sits on the shell's floor: the growing height reveals it from the grabber up, in one motion.
               // Open, an overflowing stack scrolls inside the shell (`fit.max` caps it to the pane under the header).
               phase === 'open' ? 'max-h-[calc(var(--visible-band,100dvh)/2)] overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch]' : 'flex flex-col justify-end overflow-hidden',
-              // An opaque panel on the composer's own surface (no chat text between the cards), cut at the line so a scrolled card
-              // never covers the grabber: always on a phone, elsewhere only once the stack scrolls. Unscrolled on a wide pane the cards still float.
-              'max-md:pointer-events-auto max-md:bg-[var(--composer-fade-color)] max-md:[clip-path:inset(0_0_20px_0)]',
-              fit.capped && 'pointer-events-auto bg-[var(--composer-fade-color)] [clip-path:inset(0_0_20px_0)]',
+              // A capped drawer scrolls, so its shell takes the touch (an uncapped one lets every gap through, as ever), and is
+              // cut at the anchor (`clip-path`, no paint: the shell's 20px overhang below it is the stage's empty `pb-6`) so a
+              // scrolled card never covers the grabber.
+              fit.capped && 'pointer-events-auto [clip-path:inset(0_0_20px_0)]',
             )}
           >
             <div

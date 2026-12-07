@@ -19,7 +19,7 @@ const SWIPE_MIN = 24
  */
 export const trayMaxHeight = (band: number, room: number): number => Math.max(MIN_HEIGHT, Math.min(Math.floor(band / 2), Math.floor(room + OVERHANG - TOP_GAP)))
 
-/** The stack (`natural` px) does not fit under `max`: the drawer scrolls inside, as an opaque panel. */
+/** The stack (`natural` px) does not fit under `max`: the drawer scrolls inside. */
 export const trayCapped = (natural: number, max: number): boolean => natural > max
 
 /** A finger moved `dx`, `dy` px from where it landed: mostly down, and far enough. */
