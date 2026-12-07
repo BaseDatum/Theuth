@@ -7105,19 +7105,28 @@ impl Turn {
                 .as_ref()
                 .is_some_and(|e| e.take_trim_request(id));
         self.ensure_context_marks_loaded().await;
-        let cut = tail::trim(
+        let should_trim = tail::trim(
             &self.state.history,
             u64::from(low),
             u64::from(high),
             cold || asked,
-        );
+        )
+        .is_some();
         let mut trimmed = false;
-        if cut.is_some() || forced {
+        if should_trim || forced {
             let _ = self
                 .apply_context_marks(crate::context_marks::TrimMode::Boundary)
                 .await;
+            // Compute `keep_from` after `apply_context_marks` coalesces contiguous
+            // whole-trimmed messages into a single stub; using a pre-coalescing index
+            // shifts past the intended tail boundary when earlier messages shrink.
+            let cut = if should_trim {
+                tail::trim(&self.state.history, u64::from(low), u64::from(high), true)
+            } else {
+                None
+            };
             let before = tail::bytes(&self.state.history);
-            let keep_from = cut.map_or(0, |c| c.keep_from).min(self.state.history.len());
+            let keep_from = cut.map_or(0, |c| c.keep_from);
             let pinned_keep = crate::context_marks::pinned_survivors(
                 &self.state.history,
                 keep_from,
@@ -7307,21 +7316,30 @@ impl Turn {
         // while a turn ran): down to the low mark even under the high mark.
         let asked = asked || endless.take_trim_request(id);
         self.ensure_context_marks_loaded().await;
-        let cut = tail::trim(
+        let should_trim = tail::trim(
             &self.state.history,
             u64::from(low),
             u64::from(high),
             cold || asked,
-        );
+        )
+        .is_some();
         let mut trimmed = fresh;
         // 201 R1-3b: rows removed from the context: a new generation now,
         // so the frozen view no longer shows them.
         let regen = !fresh && endless.take_regen_request(id);
-        if cut.is_some() || forced || regen {
+        if should_trim || forced || regen {
             let _ = self
                 .apply_context_marks(crate::context_marks::TrimMode::Boundary)
                 .await;
-            let keep_from = cut.map_or(0, |c| c.keep_from).min(self.state.history.len());
+            // Compute `keep_from` after `apply_context_marks` coalesces contiguous
+            // whole-trimmed messages into a single stub; using a pre-coalescing index
+            // shifts past the intended tail boundary when earlier messages shrink.
+            let cut = if should_trim {
+                tail::trim(&self.state.history, u64::from(low), u64::from(high), true)
+            } else {
+                None
+            };
+            let keep_from = cut.map_or(0, |c| c.keep_from);
             let pinned_keep = crate::context_marks::pinned_survivors(
                 &self.state.history,
                 keep_from,
@@ -19223,5 +19241,174 @@ mod tests {
             .unwrap();
         assert_eq!(t_stream.log_tail_marks(2_000_000).await, (16_000, 48_000));
         assert_eq!(t_desk.log_tail_marks(2_000_000).await, (32_000, 96_000));
+    }
+
+    /// Regression test (Item 1): when several fully-trimmed messages before the
+    /// tail boundary coalesce into one stub, `keep_from` MUST be computed after
+    /// `apply_context_marks` so the kept tail is pinned to the exact intended
+    /// turn boundary rather than shifting past it.
+    #[tokio::test]
+    async fn log_and_endless_tail_keep_from_computed_after_coalescing() {
+        use crate::context_marks::{MarkKind, MarkTarget};
+
+        let dir = crate::test_dir("keep-from-after-coalesce");
+        let db = dir.path().join("sessions.sqlite");
+        let store = Store::open(&db, None).await.unwrap();
+        let log = crate::log_index::LogIndex::open(
+            dir.path().join("log.sqlite"),
+            db,
+            crate::LogConfig::default(),
+        )
+        .await
+        .unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let endless = crate::Endless::new(
+            store.clone(),
+            rt,
+            Client::new().unwrap(),
+            Auth::stub(dir.path()),
+            Arc::new(models::Catalog::load(dir.path())),
+            crate::EndlessConfig::default(),
+            None,
+        );
+
+        let setup_session = |mode: MemoryMode| {
+            let store = store.clone();
+            let log = log.clone();
+            let endless = endless.clone();
+            let dir_path = dir.path().to_path_buf();
+            async move {
+                let id = SessionId::new();
+                store
+                    .create_session(id, "fake/m", None, None, None)
+                    .await
+                    .unwrap();
+                store.set_session_memory(id, mode).await.unwrap();
+                store
+                    .set_endless_tail(
+                        id,
+                        Some(crate::TailOverride {
+                            mode: crate::TailMode::Fixed,
+                            low: 8_000.0,
+                            high: 16_000.0,
+                        }),
+                    )
+                    .await
+                    .unwrap();
+
+                // 4 turns: turns 0 & 1 (seqs s0..=s3) will be whole-trimmed and
+                // coalesced into a single stub; turn 2 (s4, s5) is large (12 KB);
+                // turn 3 (s6, s7) is the small (~2 KB) tail that MUST be kept.
+                let s0 = store.append(id, &ChatMessage::user("t0")).await.unwrap();
+                let _s1 = store
+                    .append(
+                        id,
+                        &ChatMessage::assistant(format!("a0 {}", "x".repeat(6_000))),
+                    )
+                    .await
+                    .unwrap();
+                let _s2 = store.append(id, &ChatMessage::user("t1")).await.unwrap();
+                let s3 = store
+                    .append(
+                        id,
+                        &ChatMessage::assistant(format!("a1 {}", "y".repeat(6_000))),
+                    )
+                    .await
+                    .unwrap();
+                let _s4 = store.append(id, &ChatMessage::user("t2")).await.unwrap();
+                let _s5 = store
+                    .append(
+                        id,
+                        &ChatMessage::assistant(format!("a2 {}", "z".repeat(12_000))),
+                    )
+                    .await
+                    .unwrap();
+                let s6 = store
+                    .append(id, &ChatMessage::user("t3-tail-user"))
+                    .await
+                    .unwrap();
+                let s7 = store
+                    .append(
+                        id,
+                        &ChatMessage::assistant(format!("t3-tail-reply {}", "w".repeat(2_000))),
+                    )
+                    .await
+                    .unwrap();
+
+                store
+                    .add_context_marks(
+                        id,
+                        MarkKind::Trim,
+                        &[MarkTarget::SeqRange { from: s0, to: s3 }],
+                        "old turns",
+                    )
+                    .await
+                    .unwrap();
+
+                let (mut s, _rx) =
+                    gateway_session(&dir_path, store.clone(), id, "http://127.0.0.1:1".into())
+                        .await;
+                s = s.with_log(log).with_endless(endless);
+                let (epoch, head, history) = store.frame(id).await.unwrap();
+                let turn = Turn::new(
+                    s.shared.clone(),
+                    Some(TurnId::new()),
+                    CancellationToken::new(),
+                    SessionState::resume(epoch, head, history),
+                );
+                (id, turn, vec![s6, s7])
+            }
+        };
+
+        // 1) Log mode (`Turn::log_tail`).
+        let (_log_id, mut log_turn, expected_log_tail) = setup_session(MemoryMode::Log).await;
+        let view = log_turn
+            .log_tail(&log, 200_000, false, false)
+            .await
+            .unwrap();
+        assert!(view.trimmed, "log tail should trigger boundary trim");
+        let kept_log_seqs: Vec<i64> = log_turn.state.history.iter().map(|(s, _)| *s).collect();
+        assert_eq!(
+            kept_log_seqs, expected_log_tail,
+            "log_tail must keep exact post-coalescing tail turn"
+        );
+        assert_eq!(view.first_seq, expected_log_tail[0]);
+
+        // 2) Endless mode (`Turn::endless_tail`) with an active generation at first_seq = 0.
+        let (endless_id, mut endless_turn, expected_endless_tail) =
+            setup_session(MemoryMode::Endless).await;
+        endless
+            .attach(
+                endless_id,
+                crate::endless::Attached {
+                    model: Resolved {
+                        id: "fake/m".into(),
+                        genai: "fake::m".into(),
+                        provider: Some("fake".into()),
+                        model: None,
+                    },
+                    effort: None,
+                    agent: "theuth".into(),
+                    store: None,
+                },
+            )
+            .await
+            .unwrap();
+        endless
+            .start_generation(endless_id, Some(0), 64_000, false)
+            .await
+            .unwrap();
+        let view = endless_turn
+            .endless_tail(&endless, 200_000, false)
+            .await
+            .unwrap();
+        assert!(view.trimmed, "endless tail should trigger boundary trim");
+        let kept_endless_seqs: Vec<i64> =
+            endless_turn.state.history.iter().map(|(s, _)| *s).collect();
+        assert_eq!(
+            kept_endless_seqs, expected_endless_tail,
+            "endless_tail must keep exact post-coalescing tail turn"
+        );
+        assert_eq!(view.first_seq, expected_endless_tail[0]);
     }
 }
