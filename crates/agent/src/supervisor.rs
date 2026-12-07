@@ -3281,7 +3281,7 @@ impl Agents {
             }
         }
         self.expire_waits(REASON, |w| !w.generation.live());
-        self.expire_blocking_waits(REASON, |w| w.generation.as_ref().is_some_and(|g| !g.live()));
+        self.expire_blocking_waits(REASON, |w| !w.generation.live());
         self.network_revoked(subtree, REASON).await;
     }
 
@@ -10085,11 +10085,16 @@ impl Message<AnswerPeerRequest> for Agents {
         if request.from == me {
             // The blocked sender's own request: resolve its wait as the owner,
             // no peer identity forged, the recipient's copy untouched.
-            if !self
+            let awaiting_reply = self
                 .waits
                 .get(&m.reply_to)
                 .is_some_and(|w| w.session == m.session)
-            {
+                || self.activity.blocking_waits.values().any(|w| {
+                    w.caller == m.session
+                        && w.conditions
+                            .contains(&crate::activity::PeerMessageCondition::Replied(m.reply_to))
+                });
+            if !awaiting_reply {
                 return Err("this session is not awaiting a reply to that message".into());
             }
             let text = self.redact(&m.text).into_owned();
@@ -10110,10 +10115,10 @@ impl Message<AnswerPeerRequest> for Agents {
                 })
                 .await;
             self.settle_wait(&original);
-            if let Some(requester) = PeerAddress::local(&request.from)
+            if let Some(target) = PeerAddress::local(&request.receipt.to)
                 && let Some(reply_text) = original.reply.as_deref()
             {
-                self.settle_reply_waits(requester, m.session, m.reply_to, original.id, reply_text);
+                self.settle_reply_waits(m.session, target, m.reply_to, original.id, reply_text);
             }
             self.peer_changed(&original).await;
             return Ok(original);
@@ -10180,7 +10185,11 @@ impl Message<AnswerPeerRequest> for Agents {
                 contact: false,
             })
             .await;
-        if self.settle_wait(&original) {
+        let mut taken = self.settle_wait(&original);
+        if let Some(reply_text) = original.reply.as_deref() {
+            taken |= self.settle_reply_waits(sender, m.session, m.reply_to, reply.id, reply_text);
+        }
+        if taken {
             let settled = self
                 .store
                 .consume_exchange_direct(reply.id, sender, generation.revision() as i64)

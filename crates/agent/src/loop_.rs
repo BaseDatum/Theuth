@@ -10779,6 +10779,28 @@ impl Turn {
             ));
         }
         if cancelled {
+            // If any `wait_peer` in this cancelled batch had already finished
+            // and directly consumed a child final or peer reply before cancel
+            // cut the turn short, release it back to `accepted` and enqueue
+            // normal `<message>` intake so the desk never loses it unread.
+            let release_ids: Vec<Uuid> = calls
+                .iter()
+                .zip(&outs)
+                .filter(|(c, _)| c.fn_name == <crate::peers::WaitPeerTool as tools::Tool>::NAME)
+                .filter_map(|(_, out)| crate::peers::consumed_exchange_id(out))
+                .collect();
+            if !release_ids.is_empty()
+                && let Ok(Some(agents)) = ActorRef::<Agents>::lookup(AGENT_ACTOR)
+            {
+                for exchange_id in release_ids {
+                    let _ = agents
+                        .tell(crate::activity::ReleaseWaitedMessage {
+                            caller: session,
+                            exchange_id,
+                        })
+                        .await;
+                }
+            }
             return Round::Stop("cancelled".into());
         }
         Round::Tools

@@ -479,6 +479,12 @@ pub enum PeerMessageWaitResult {
         /// `true` when the message had already arrived before `wait_peer` was called.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         already_arrived: bool,
+        /// Effective timeout applied (after default/clamping).
+        #[serde(default)]
+        timeout_secs: u64,
+        /// `true` when the requested `timeout_secs` exceeded 3600 s and was clamped.
+        #[serde(default)]
+        clamped: bool,
     },
     /// A reply from `to` matching `reply_to` arrived (or had already arrived).
     Replied {
@@ -495,6 +501,12 @@ pub enum PeerMessageWaitResult {
         /// `true` when the reply had already arrived before `wait_peer` was called.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         already_arrived: bool,
+        /// Effective timeout applied (after default/clamping).
+        #[serde(default)]
+        timeout_secs: u64,
+        /// `true` when the requested `timeout_secs` exceeded 3600 s and was clamped.
+        #[serde(default)]
+        clamped: bool,
     },
     /// The child is already finished/idle with no matching message, or went away / was stopped.
     NotRunning {
@@ -506,6 +518,12 @@ pub enum PeerMessageWaitResult {
         child_state: PeerStateWord,
         /// Human-readable explanation.
         reason: String,
+        /// Effective timeout applied (after default/clamping).
+        #[serde(default)]
+        timeout_secs: u64,
+        /// `true` when the requested `timeout_secs` exceeded 3600 s and was clamped.
+        #[serde(default)]
+        clamped: bool,
     },
     /// The wait timed out before any matching message arrived.
     Timeout {
@@ -517,9 +535,54 @@ pub enum PeerMessageWaitResult {
         waited_secs: u64,
         /// Effective timeout applied (after default/clamping).
         timeout_secs: u64,
+        /// `true` when the requested `timeout_secs` exceeded 3600 s and was clamped.
+        #[serde(default)]
+        clamped: bool,
         /// The child's state when the timeout elapsed.
         child_state: PeerStateWord,
     },
+}
+
+impl PeerMessageWaitResult {
+    /// The durable peer-exchange id consumed by this result, if any (`Final` or `Replied`).
+    #[must_use]
+    pub const fn exchange_id(&self) -> Option<Uuid> {
+        match self {
+            Self::Final { id, .. } | Self::Replied { id, .. } => Some(*id),
+            Self::NotRunning { .. } | Self::Timeout { .. } => None,
+        }
+    }
+
+    /// Stamp the effective `timeout_secs` and `clamped` flag onto any variant.
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: u64, was_clamped: bool) -> Self {
+        match &mut self {
+            Self::Final {
+                timeout_secs,
+                clamped,
+                ..
+            }
+            | Self::Replied {
+                timeout_secs,
+                clamped,
+                ..
+            }
+            | Self::NotRunning {
+                timeout_secs,
+                clamped,
+                ..
+            }
+            | Self::Timeout {
+                timeout_secs,
+                clamped,
+                ..
+            } => {
+                *timeout_secs = timeout;
+                *clamped = was_clamped;
+            }
+        }
+        self
+    }
 }
 
 /// One in-flight blocking `wait_peer` waiter stored on `Agents.activity`.
@@ -536,7 +599,7 @@ pub struct PeerMessageWait {
     /// Conditions that satisfy this wait.
     pub conditions: Vec<PeerMessageCondition>,
     /// Route generation at registration (revoked if communication is disabled).
-    pub generation: Option<Generation>,
+    pub generation: Generation,
     /// Oneshot that wakes the blocked `wait_peer` tool call.
     pub tx: oneshot::Sender<PeerMessageWaitResult>,
 }
@@ -602,6 +665,12 @@ pub struct PeerWaitRegistered {
     pub holds: bool,
     /// Seconds since `state` became true (0 when unknown).
     pub since_secs: u64,
+    /// Effective timeout in seconds (`None` = no deadline).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+    /// `true` when the requested `timeout_secs` exceeded 3600 s and was clamped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clamped: bool,
 }
 
 /// `ask` → `Result<PeerMessageWaitOutcome, String>`: register a blocking
@@ -639,9 +708,26 @@ pub enum PeerMessageWaitOutcome {
 #[derive(Clone, Copy, Debug)]
 pub struct DropPeerMessageWait(pub Uuid);
 
+/// `tell`: release an exchange that was directly marked `consumed` for a
+/// blocking `wait_peer` when the wait was cancelled or dropped before the
+/// model could read it, flipping it back to `accepted` and enqueueing normal
+/// `<message>` intake for `caller`.
+#[derive(Clone, Copy, Debug)]
+pub struct ReleaseWaitedMessage {
+    /// The waiting session (the exchange's recipient).
+    pub caller: SessionId,
+    /// The durable peer-exchange id that was consumed directly.
+    pub exchange_id: Uuid,
+}
+
 /// `ask` → `PeerStateWord`: current state word of `child` (used on timeout).
 #[derive(Clone, Copy, Debug)]
 pub struct GetPeerWord(pub SessionId);
+
+/// `ask` → `usize`: current number of live blocking `wait_peer` waiters (tests).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub struct BlockingWaitCount;
 
 #[cfg(test)]
 mod tests {
