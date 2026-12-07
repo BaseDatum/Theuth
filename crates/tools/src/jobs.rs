@@ -2640,7 +2640,11 @@ impl Message<PauseAllJobs> for Jobs {
                 let my_pgid = unsafe { libc::getpgrp() };
                 let owners = lock(&self.ownership).owners.clone();
                 let mut candidates = std::collections::BTreeSet::new();
-                for sj in self.sessions.values() {
+                for (session, sj) in &self.sessions {
+                    // Round 5: jobs/PTYs started by owner-driven sessions run while paused.
+                    if self.rt.is_owner_driven(*session) {
+                        continue;
+                    }
                     for job in &sj.jobs {
                         if job.exit.is_some() {
                             continue;

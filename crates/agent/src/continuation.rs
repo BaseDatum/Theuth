@@ -38,12 +38,21 @@ use crate::supervisor::Agents;
 use crate::todo::{self, MAX_CONTINUE_REMINDERS, TodoSnapshot};
 
 /// Who initiated an input (47 §4.5). Decided by the ingress path, never by
-/// content: a human message or a child's initial assignment is `External`
-/// and starts a fresh reminder budget; results, peer messages and other
-/// harness-made inputs are `Automatic` and keep the current one.
+/// content:
+/// - `Owner` is structured owner-origin input set ONLY at the owner's own UI/RPC
+///   client ingress (typed or app voice). Like `External`, it opens a fresh
+///   reminder budget; additionally, it marks the target session's tree
+///   owner-driven so it runs even while `pause_all` is engaged.
+/// - `External` covers non-owner external inputs (channels, desk/board wakes,
+///   schedules, routines, and a child's initial assignment). It opens a fresh
+///   reminder budget, but does NOT mark a session owner-driven while paused.
+/// - `Automatic` covers results, peer messages and other harness-made inputs,
+///   keeping the current reminder budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputOrigin {
-    /// A human message or a child's initial assignment.
+    /// Owner-origin interactive input from the owner UI/RPC client (typed or app voice).
+    Owner,
+    /// A non-owner external message or a child's initial assignment.
     External,
     /// A result, peer message or other harness-made input.
     Automatic,
@@ -368,7 +377,9 @@ impl Ledger {
             return;
         };
         match e.pending.remove(&m.id) {
-            Some((InputOrigin::External, _, _)) => e.request = Request::default(),
+            Some((InputOrigin::Owner | InputOrigin::External, _, _)) => {
+                e.request = Request::default()
+            }
             Some((InputOrigin::Automatic, _, inherited)) => {
                 e.request.chain = e.request.chain.max(inherited).saturating_add(1);
             }

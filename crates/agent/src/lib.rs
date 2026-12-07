@@ -410,6 +410,34 @@ pub struct Steer {
     pub channel: Option<ChannelOrigin>,
 }
 
+/// `ask` → [`SessionId`]: structured owner-origin [`SendInput`], constructed ONLY
+/// at the owner's own client ingress (owner RPC `send_input` and app voice `talk`).
+/// Marks the session tree owner-driven while `pause_all` is active.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OwnerSendInput(pub SendInput);
+
+/// `ask` → `()`: structured owner-origin [`Steer`], constructed ONLY at the owner's
+/// own client ingress (owner RPC `steer` and app voice `talk`).
+/// Marks the session tree owner-driven while `pause_all` is active.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OwnerSteer(pub Steer);
+
+/// `ask` → [`SessionId`]: structured owner-origin [`UseSkill`], constructed ONLY at
+/// the owner RPC `use_skill` / `use_skills` ingress.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OwnerUseSkill(pub UseSkill);
+
+/// `ask` → [`BroadcastReceipt`]: structured owner-origin [`Broadcast`], constructed
+/// ONLY at the owner RPC `broadcast` ingress.
+#[derive(Clone, Debug)]
+pub struct OwnerBroadcast(pub BroadcastRequest);
+
+/// `ask` → [`SessionOpen`]: structured owner-origin [`CreateSession`], constructed
+/// ONLY at the owner RPC `create_session` ingress (for root sessions with no remote
+/// parent). Marks the newly created session owner-driven if `pause_all` is active.
+#[derive(Debug)]
+pub struct OwnerCreateSession(pub CreateSession);
+
 /// `ask` → `Result<String, String>`: pull a queued steer back before it enters
 /// the context; `Ok(text)` is the removed input, `Err("not queued")` when it
 /// was already injected (or never queued).

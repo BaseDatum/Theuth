@@ -218,3 +218,160 @@ async fn pause_all_does_not_stop_owner_pty() {
         })
         .await;
 }
+
+/// Round 5: a job started in an owner-driven tree stays running (NOT state `T`),
+/// while a job in a held tree is SIGSTOPped (state `T`).
+#[tokio::test]
+async fn round5_owner_tree_job_runs_while_held_tree_job_is_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = Runtime::new(Default::default(), dir.path().to_path_buf());
+    let jobs = Jobs::spawn(Jobs::new(
+        rt.clone(),
+        Duration::ZERO,
+        Duration::from_secs(60),
+    ));
+
+    let held_session = SessionId::new();
+    let owner_session = SessionId::new();
+    let held_pid_file = dir.path().join("held_sleep.pid");
+    let owner_pid_file = dir.path().join("owner_sleep.pid");
+    let shell = ShellTool::new(jobs.clone(), false);
+
+    // 1. Start a job in the held tree before pause turns on.
+    let held_cmd = format!(
+        "sh -c 'echo $$ > {:?}; exec sleep 60'",
+        held_pid_file.display()
+    );
+    let _ = shell
+        .call(
+            serde_json::from_value(serde_json::json!({ "command": held_cmd })).unwrap(),
+            ToolCx {
+                session: held_session,
+                call_id: "c_held_job".into(),
+                quiet: false,
+                resources: Arc::new(SessionResources::durable(dir.path())),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                promote_after: None,
+            },
+        )
+        .await
+        .unwrap();
+    let held_job_id = jobs
+        .ask(ListJobs(held_session))
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("held shell job listed")
+        .id;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let held_pgid: u32 = loop {
+        if let Ok(raw) = std::fs::read_to_string(&held_pid_file)
+            && let Ok(p) = raw.trim().parse::<u32>()
+        {
+            break p;
+        }
+        assert!(Instant::now() < deadline, "held pid file not written");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+
+    // 2. Engage pause_all and SIGSTOP held jobs.
+    rt.pause_all_gate()
+        .set(runtime::PauseAll::active(1_700_000_000_000, "test"))
+        .unwrap();
+    let stopped = jobs.ask(PauseAllJobs { paused: true }).await.unwrap();
+    assert!(
+        stopped.contains(&held_pgid),
+        "held pgid {held_pgid} must be SIGSTOPped: {stopped:?}"
+    );
+
+    // 3. Mark owner_session owner-driven and start a job in it while paused.
+    rt.pause_all_gate()
+        .mark_owner_driven(owner_session, owner_session);
+    let owner_cmd = format!(
+        "sh -c 'echo $$ > {:?}; exec sleep 60'",
+        owner_pid_file.display()
+    );
+    let _ = shell
+        .call(
+            serde_json::from_value(serde_json::json!({ "command": owner_cmd })).unwrap(),
+            ToolCx {
+                session: owner_session,
+                call_id: "c_owner_job".into(),
+                quiet: false,
+                resources: Arc::new(SessionResources::durable(dir.path())),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                promote_after: None,
+            },
+        )
+        .await
+        .unwrap();
+    let owner_job_id = jobs
+        .ask(ListJobs(owner_session))
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("owner shell job listed")
+        .id;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let owner_pgid: u32 = loop {
+        if let Ok(raw) = std::fs::read_to_string(&owner_pid_file)
+            && let Ok(p) = raw.trim().parse::<u32>()
+        {
+            break p;
+        }
+        assert!(Instant::now() < deadline, "owner pid file not written");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+
+    // Even a repeat PauseAllJobs { paused: true } must NOT stop the owner-driven job.
+    let stopped_again = jobs.ask(PauseAllJobs { paused: true }).await.unwrap();
+    assert!(
+        !stopped_again.contains(&owner_pgid),
+        "owner-driven job pgid {owner_pgid} must NOT be SIGSTOPped: {stopped_again:?}"
+    );
+
+    let check_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let held_stat = ps_stat(held_pgid);
+        let owner_stat = ps_stat(owner_pgid);
+        if held_stat.starts_with('T') && !owner_stat.is_empty() && !owner_stat.starts_with('T') {
+            break;
+        }
+        assert!(
+            Instant::now() < check_deadline,
+            "expected held job in state T (got {held_stat:?}) and owner job running (got {owner_stat:?})"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // Resume and wait for held job to leave state T before cancelling cleanly.
+    let _ = jobs.ask(PauseAllJobs { paused: false }).await.unwrap();
+    let cont_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let st = ps_stat(held_pgid);
+        if !st.is_empty() && !st.starts_with('T') {
+            break;
+        }
+        assert!(
+            Instant::now() < cont_deadline,
+            "held job {held_pgid} did not resume from state T, got {st:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    rt.pause_all_gate()
+        .set(runtime::PauseAll::inactive())
+        .unwrap();
+    for (sess, jid) in [(held_session, held_job_id), (owner_session, owner_job_id)] {
+        let _ = jobs
+            .ask(CancelJob {
+                session: sess,
+                id: jid,
+                origin: CancelOrigin::Ui,
+            })
+            .await;
+    }
+}

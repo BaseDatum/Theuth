@@ -314,14 +314,14 @@ impl TurnsApiServer for Server {
         let files = forward::resolve_files(ext, &self.rt.data_dir, files).await?;
         ask::<Agents, _>(
             agent::AGENT_ACTOR,
-            SendInput {
+            agent::OwnerSendInput(SendInput {
                 session: Some(session),
                 text,
                 files,
                 delivery: delivery.unwrap_or_default(),
                 id,
                 channel: None,
-            },
+            }),
         )
         .await
         .map_err(|e| session_draining(session, e))
@@ -351,14 +351,14 @@ impl TurnsApiServer for Server {
         let files = forward::resolve_files(ext, &self.rt.data_dir, files).await?;
         ask::<Agents, _>(
             agent::AGENT_ACTOR,
-            Steer {
+            agent::OwnerSteer(Steer {
                 session,
                 id,
                 text,
                 files,
                 delivery: delivery.unwrap_or_default(),
                 channel: None,
-            },
+            }),
         )
         .await
         .map_err(|e| session_draining(session, e))?;
@@ -436,7 +436,7 @@ impl TurnsApiServer for Server {
         let allowed: HashSet<SessionId> = permitted.iter().copied().collect();
         let mut sent = ask::<Agents, _>(
             agent::AGENT_ACTOR,
-            Broadcast(BroadcastRequest {
+            agent::OwnerBroadcast(BroadcastRequest {
                 targets: BroadcastTargets::Sessions { ids: permitted },
                 files,
                 ..req

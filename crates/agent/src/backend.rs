@@ -551,7 +551,8 @@ impl Backend {
         }
     }
 
-    /// Open the stream for one model call. `session` is Cursor's conversation id.
+    /// Open the stream for one model call (default: ALWAYS refused while `pause_all` is ON;
+    /// used by background side calls, titles, suggestions, consolidation, etc.).
     /// 137G G1: the one choke point — a request over the model's ceiling is
     /// refused here, locally ([`crate::tokens::preflight`]); every reported
     /// usage (and a provider's overflow count) teaches the model's bytes/token.
@@ -562,16 +563,39 @@ impl Backend {
         opts: &ChatOptions,
         session: SessionId,
     ) -> Result<EventStream, String> {
-        let paused = match self {
-            Backend::Genai { auth, .. } => auth
-                .pause_all
-                .as_ref()
-                .is_some_and(runtime::PauseAllGate::is_paused),
-            Backend::Cursor { pause_all, .. } => pause_all
-                .as_ref()
-                .is_some_and(runtime::PauseAllGate::is_paused),
+        self.stream_inner(resolved, req, opts, session, None).await
+    }
+
+    /// Open the stream for a turn round call on `turn_session`: passes while `pause_all`
+    /// is ON if and only if `turn_session` belongs to an owner-driven tree.
+    pub(crate) async fn stream_for_turn(
+        &self,
+        resolved: &Resolved,
+        req: ChatRequest,
+        opts: &ChatOptions,
+        conversation: SessionId,
+        turn_session: SessionId,
+    ) -> Result<EventStream, String> {
+        self.stream_inner(resolved, req, opts, conversation, Some(turn_session))
+            .await
+    }
+
+    async fn stream_inner(
+        &self,
+        resolved: &Resolved,
+        req: ChatRequest,
+        opts: &ChatOptions,
+        session: SessionId,
+        owner_turn_session: Option<SessionId>,
+    ) -> Result<EventStream, String> {
+        let gate = match self {
+            Backend::Genai { auth, .. } => auth.pause_all.as_ref(),
+            Backend::Cursor { pause_all, .. } => pause_all.as_ref(),
         };
-        if paused {
+        if let Some(gate) = gate
+            && gate.is_paused()
+            && !owner_turn_session.is_some_and(|s| gate.is_owner_driven(s))
+        {
             return Err(runtime::PAUSED_ERROR.to_owned());
         }
         let reply = opts

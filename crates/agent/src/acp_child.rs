@@ -41,8 +41,9 @@ use crate::continuation::{
 use crate::cost::{MeterUpdate, Money, TokenTotals};
 use crate::durability::handoff;
 use crate::loop_::{
-    CancelPeerScope, CancelTurn, DISPLAY_OUTPUT_CHARS, IsRunning, PEER_INTAKE, PeerInput, PeerMeta,
-    QueuedInputs, SuppressPeerInputs, UserInput, WithdrawInput, peer_wrapper, refuse_peer,
+    AllowedPeerInput, AllowedUserInput, CancelPeerScope, CancelTurn, DISPLAY_OUTPUT_CHARS,
+    IsRunning, PEER_INTAKE, PeerInput, PeerMeta, QueuedInputs, SuppressPeerInputs, UserInput,
+    WithdrawInput, peer_wrapper, refuse_peer,
 };
 use crate::store::Store;
 use crate::store::communication::CommError;
@@ -177,6 +178,9 @@ pub struct AcpChild {
     /// `session/prompt`s sent on this connection; [`Turn::prompt`] names
     /// the one whose response ends the turn.
     prompts: u64,
+    /// Change B (`pause_all`): watcher armed when `next`/`prompt`/`reprompt`
+    /// holds inputs back while paused; tells `DrainPaused` on resume.
+    pause_all_waiter: Option<AbortHandle>,
 }
 
 /// Why theuth itself cancelled the prompt in flight (06 §8.6): not a stop —
@@ -218,6 +222,9 @@ struct Queued {
     synthetic: bool,
     /// When this actor accepted the input: the busy-retry deadline counts from here.
     admitted: Instant,
+    /// Round 5 (`pause_all`): structured authorization from the supervisor that
+    /// this input is owner-origin or within an owner-driven tree.
+    allow_paused: bool,
 }
 
 impl Queued {
@@ -660,6 +667,7 @@ impl AcpChild {
             steer: acp::Steer::default(),
             steer_timer: None,
             prompts: 0,
+            pause_all_waiter: None,
         }
     }
 
@@ -1134,12 +1142,55 @@ impl AcpChild {
         }
     }
 
+    /// Change B (`pause_all` safety net): whether a queued item must stay held
+    /// while `pause_all` is ON. Only an owner-driven session with an authorized
+    /// owner-origin or in-tree item passes.
+    fn paused_for_item(&self, allow_paused: bool) -> bool {
+        self.rt.is_paused_all() && !(self.rt.is_owner_driven(self.id) && allow_paused)
+    }
+
+    /// Change B (`pause_all` safety net): whether sending/reprompting a prompt
+    /// on this ACP child must be held while `pause_all` is ON.
+    fn paused_for_turn(&self) -> bool {
+        self.rt.is_paused_all() && !self.rt.is_owner_driven(self.id)
+    }
+
+    /// Arm a single watcher on `rt.pause_all_gate()` so held items drain once
+    /// `pause_all` turns OFF.
+    fn arm_pause_all_waiter(&mut self, me: &ActorRef<Self>) {
+        if self.pause_all_waiter.is_some() {
+            return;
+        }
+        let mut rx = self.rt.pause_all_gate().subscribe();
+        let me = me.downgrade();
+        let handle = tokio::spawn(async move {
+            loop {
+                if !rx.borrow().paused {
+                    break;
+                }
+                if rx.changed().await.is_err() {
+                    return;
+                }
+            }
+            if let Some(me) = me.upgrade() {
+                let _ = me.tell(DrainPaused).await;
+            }
+        })
+        .abort_handle();
+        self.pause_all_waiter = Some(handle);
+    }
+
     /// Send one `session/prompt`; its result arrives as [`PromptDone`]. Pending
     /// [`Note`]s go ahead of the text on the wire only — the persisted user
     /// message is the text alone — and stay with the turn for a busy retry.
     /// A peer message is watched for activity (06 §8.6).
     async fn start(&mut self, q: Queued, me: &ActorRef<Self>) {
         if self.harness.is_none() {
+            return;
+        }
+        if self.paused_for_item(q.allow_paused) {
+            self.queue.push_front(q);
+            self.arm_pause_all_waiter(me);
             return;
         }
         if self.open(&q).await.is_err() {
@@ -1171,6 +1222,12 @@ impl AcpChild {
     /// Send `text` (and any attached `files`) as `session/prompt`; its result
     /// arrives as [`PromptDone`] under the id the open turn now waits for.
     async fn prompt(&mut self, text: &str, files: &[PathBuf], me: &ActorRef<Self>) {
+        // Change B (`pause_all` safety net): never send `session/prompt` while
+        // paused unless this child belongs to an owner-driven tree.
+        if self.paused_for_turn() {
+            self.arm_pause_all_waiter(me);
+            return;
+        }
         let Some(harness) = self.harness.clone() else {
             return;
         };
@@ -1326,6 +1383,12 @@ impl AcpChild {
     /// the harness never accepted it (a busy refusal was being waited
     /// out). No `TurnFinished`: the parent, ledger and board see one turn.
     async fn reprompt(&mut self, why: Interrupt, me: &ActorRef<Self>) {
+        // Change B (`pause_all` safety net): do not dequeue steers or reprompt
+        // while paused unless this child belongs to an owner-driven tree.
+        if self.paused_for_turn() {
+            self.arm_pause_all_waiter(me);
+            return;
+        }
         let Some(turn) = &mut self.turn else { return };
         turn.cut();
         let (id, scope) = (turn.id, turn.scope);
@@ -1367,6 +1430,10 @@ impl AcpChild {
     /// for queued steerable message(s): one new turn, opened by the first and
     /// joined by the rest, prompted under [`STEER_NOTE`].
     async fn start_steer(&mut self, me: &ActorRef<Self>) {
+        if self.paused_for_turn() {
+            self.arm_pause_all_waiter(me);
+            return;
+        }
         if self.turn.is_some() {
             return self.next(me).await;
         }
@@ -1648,6 +1715,15 @@ impl AcpChild {
     /// during the turn just ended (75 §8), so it precedes the prompt on the wire.
     async fn next(&mut self, me: &ActorRef<Self>) {
         if self.turn.is_none() && self.harness.is_some() {
+            // Change B (`pause_all` safety net): while paused, do not dequeue
+            // or send `session/prompt` unless this child is owner-driven and the
+            // front item is authorized.
+            if let Some(front) = self.queue.front()
+                && self.paused_for_item(front.allow_paused)
+            {
+                self.arm_pause_all_waiter(me);
+                return;
+            }
             self.apply_pending_options().await;
             if let Some(q) = self.queue.pop_front() {
                 self.start(q, me).await;
@@ -1670,6 +1746,7 @@ impl AcpChild {
             defer: false,
             synthetic: true,
             admitted: Instant::now(),
+            allow_paused: false,
         }
     }
 
@@ -2171,6 +2248,9 @@ impl Actor for AcpChild {
         if let Some(h) = self.stall.take() {
             h.abort();
         }
+        if let Some(h) = self.pause_all_waiter.take() {
+            h.abort();
+        }
         // 141 D11: the harness that ran the watch-only children is gone.
         self.observed_lost().await;
         Ok(())
@@ -2261,10 +2341,22 @@ impl Message<Connected> for AcpChild {
     }
 }
 
-impl Message<UserInput> for AcpChild {
+/// Internal `tell` fired when `pause_all` flips OFF so any inputs held by
+/// `AcpChild` drain in exact arrival order.
+struct DrainPaused;
+
+impl Message<DrainPaused> for AcpChild {
     type Reply = ();
 
-    async fn handle(
+    async fn handle(&mut self, _: DrainPaused, ctx: &mut Context<Self, Self::Reply>) {
+        self.pause_all_waiter = None;
+        let me = ctx.actor_ref().clone();
+        self.next(&me).await;
+    }
+}
+
+impl AcpChild {
+    async fn handle_user_input(
         &mut self,
         UserInput {
             id,
@@ -2275,7 +2367,8 @@ impl Message<UserInput> for AcpChild {
             ticket,
             scope,
         }: UserInput,
-        ctx: &mut Context<Self, Self::Reply>,
+        allow_paused: bool,
+        ctx: &mut Context<Self, ()>,
     ) {
         let q = Queued {
             id,
@@ -2288,6 +2381,7 @@ impl Message<UserInput> for AcpChild {
             defer,
             synthetic: false,
             admitted: Instant::now(),
+            allow_paused,
         };
         if let Some(why) = self.dead.clone() {
             self.fail(q, &why).await;
@@ -2295,11 +2389,12 @@ impl Message<UserInput> for AcpChild {
             return;
         }
         let me = ctx.actor_ref().clone();
-        let can_steer = !q.defer && self.steer.mode == acp::SteerMode::Interrupt;
-        if !can_steer {
+        let paused_hold = self.paused_for_item(q.allow_paused);
+        let can_steer = !paused_hold && !q.defer && self.steer.mode == acp::SteerMode::Interrupt;
+        if !paused_hold && !can_steer {
             self.end_continuation().await;
         }
-        if self.harness.is_none() || self.turn.is_some() {
+        if self.harness.is_none() || self.turn.is_some() || paused_hold {
             if let Some(id) = q.id {
                 self.publish(AgentEvent::InputQueued {
                     session: self.id,
@@ -2311,12 +2406,34 @@ impl Message<UserInput> for AcpChild {
                 .await;
             }
             self.queue.push_back(q);
-            if can_steer {
+            if paused_hold {
+                self.arm_pause_all_waiter(&me);
+            } else if can_steer {
                 self.arm_steer(&me);
             }
             return;
         }
         self.start(q, &me).await;
+    }
+}
+
+impl Message<UserInput> for AcpChild {
+    type Reply = ();
+
+    async fn handle(&mut self, u: UserInput, ctx: &mut Context<Self, Self::Reply>) {
+        self.handle_user_input(u, false, ctx).await;
+    }
+}
+
+impl Message<AllowedUserInput> for AcpChild {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        AllowedUserInput(u): AllowedUserInput,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) {
+        self.handle_user_input(u, true, ctx).await;
     }
 }
 
@@ -2378,10 +2495,13 @@ impl Message<QueuedInputs> for AcpChild {
 /// (`isolated`) is refused at the ask and never accepted into its queue; the
 /// supervisor fails the exchange visibly. An external harness has no reverse
 /// peer tools; a remote theuth child answers through [`Self::uplink`] (67 §8).
-impl Message<PeerInput> for AcpChild {
-    type Reply = Result<(), String>;
-
-    async fn handle(&mut self, m: PeerInput, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+impl AcpChild {
+    async fn handle_peer_input(
+        &mut self,
+        m: PeerInput,
+        allow_paused: bool,
+        ctx: &mut Context<Self, Result<(), String>>,
+    ) -> Result<(), String> {
         if m.record.session != self.id {
             return Err(format!(
                 "exchange {} is addressed to {}, not this session",
@@ -2407,6 +2527,7 @@ impl Message<PeerInput> for AcpChild {
             defer: false,
             synthetic: false,
             admitted: Instant::now(),
+            allow_paused,
         };
         if let Some(why) = self.dead.clone() {
             self.fail(q, &why).await;
@@ -2414,18 +2535,43 @@ impl Message<PeerInput> for AcpChild {
             return Ok(());
         }
         let me = ctx.actor_ref().clone();
+        let paused_hold = self.paused_for_item(q.allow_paused);
         // 06 §8.6: an open continuation turn is the harness's own work; an
         // interrupt cancels it after the window instead of prompting into it.
-        if self.steer.mode == acp::SteerMode::Queue {
+        if !paused_hold && self.steer.mode == acp::SteerMode::Queue {
             self.end_continuation().await;
         }
-        if self.harness.is_none() || self.turn.is_some() {
+        if self.harness.is_none() || self.turn.is_some() || paused_hold {
             self.queue.push_back(q);
-            self.arm_steer(&me);
+            if paused_hold {
+                self.arm_pause_all_waiter(&me);
+            } else {
+                self.arm_steer(&me);
+            }
             return Ok(());
         }
         self.start(q, &me).await;
         Ok(())
+    }
+}
+
+impl Message<PeerInput> for AcpChild {
+    type Reply = Result<(), String>;
+
+    async fn handle(&mut self, m: PeerInput, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.handle_peer_input(m, false, ctx).await
+    }
+}
+
+impl Message<AllowedPeerInput> for AcpChild {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        AllowedPeerInput(m): AllowedPeerInput,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.handle_peer_input(m, true, ctx).await
     }
 }
 

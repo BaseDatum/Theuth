@@ -34,6 +34,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 use genai::chat::ChatMessage;
 use kameo::actor::ActorRef;
 use kameo::message::{Context, Message};
@@ -44,7 +45,9 @@ use tools::{JOBS_ACTOR, Jobs, PauseAllJobs};
 use super::{Agents, Held, LiveActor};
 use crate::communication::PeerAddress;
 use crate::continuation::InputOrigin;
-use crate::loop_::{PeerInput, RecordPausedUser, StartPausedTurn};
+#[cfg(test)]
+use crate::loop_::RecordPausedUser;
+use crate::loop_::{PeerInput, StartPausedTurn};
 use crate::{AgentEvent, ChannelOrigin, Delivery, PauseAllGet, PauseAllSet, PeerRecord};
 
 const PAUSE_ALL_QUEUED_FILE: &str = "pause_all_queued.json";
@@ -320,6 +323,11 @@ impl Agents {
     /// - Expire active waits and clear bound request turns
     /// - SIGSTOP agent-started jobs/PTYs and hold reminders via `Jobs`
     async fn pause_all_engage(&mut self) {
+        // 0. Clear any prior owner-driven session marks: turning pause ON stops
+        // everything currently running (including pre-existing owner trees), and
+        // only NEW owner-origin inputs after pause-on mark a tree owner-driven.
+        self.rt.pause_all_gate().clear_owner_driven();
+
         // 1. Drop every queued child spawn before it can start.
         let queued_ids: Vec<SessionId> = self.queued.keys().copied().collect();
         for id in queued_ids {
@@ -599,6 +607,7 @@ impl Agents {
                                     last_channel,
                                     ticket,
                                     None,
+                                    false,
                                     false,
                                 )
                                 .await;
@@ -890,10 +899,9 @@ impl Agents {
         }
     }
 
-    /// Record an owner message while `pause_all` is ON:
-    /// - Persisted to the transcript immediately (for native sessions) so the app stays browsable
-    /// - Buffered in `pause_all_queued` so resume starts exactly ONE turn per chat
-    /// - Publishes `AgentEvent::InputQueued`; starts NO turn.
+    /// Legacy round-4 owner-input queueing helper (kept under `#[cfg(test)]` to verify
+    /// restart/resume recovery of `pause_all_queued.json` queued under the old rule).
+    #[cfg(test)]
     pub(super) async fn queue_owner_input_while_paused(
         &mut self,
         sid: SessionId,
@@ -1014,6 +1022,7 @@ impl Agents {
     }
 }
 
+#[cfg(test)]
 fn mime_for_path(path: &std::path::Path) -> &'static str {
     match path
         .extension()

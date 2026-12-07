@@ -78,6 +78,13 @@ impl Runtime {
         self.pause_all.is_paused()
     }
 
+    /// Whether `session` belongs to an owner-driven tree while `pause_all` is active.
+    #[inline]
+    #[must_use]
+    pub fn is_owner_driven(&self, session: SessionId) -> bool {
+        self.pause_all.is_owner_driven(session)
+    }
+
     /// Snapshot of the engine's current [`PauseAll`] state.
     #[must_use]
     pub fn pause_all_state(&self) -> PauseAll {

@@ -217,7 +217,21 @@ pub struct Input {
     /// `pause_all`: the owner's user message(s) were already appended to the
     /// transcript while paused; open one turn without writing a duplicate row.
     pub already_persisted: bool,
+    /// Round 5 (`pause_all`): structured authorization from the supervisor that
+    /// this input is owner-origin or within an owner-driven tree and may start
+    /// a turn while `pause_all` is ON (checked alongside `rt.is_owner_driven`).
+    pub allow_paused: bool,
 }
+
+/// `tell`: [`UserInput`] authorized by the supervisor to run while `pause_all`
+/// is ON (structured owner-origin input or in-tree owner-driven brief/result).
+/// Raw [`UserInput`] tells always carry `allow_paused = false`.
+pub(crate) struct AllowedUserInput(pub UserInput);
+
+/// `ask`: [`PeerInput`] authorized by the supervisor to run while `pause_all`
+/// is ON (sender and recipient are in the SAME owner-driven tree).
+/// Raw [`PeerInput`] asks always carry `allow_paused = false`.
+pub(crate) struct AllowedPeerInput(pub PeerInput);
 
 /// `tell`: record an owner user message that was already persisted to the
 /// transcript while `pause_all` is ON into the live actor's in-memory history
@@ -1005,6 +1019,9 @@ pub struct Session {
     /// 171 §9.3 (W-m): quiet harness results ([`QuietInput`]) waiting for the next turn,
     /// in arrival order. In memory only.
     quiet: Vec<Queued>,
+    /// Change B (`pause_all`): watcher task armed when `start_turn` holds inputs
+    /// back while paused; tells `DrainPaused` once `pause_all` flips OFF.
+    pause_all_waiter: Option<tokio::task::AbortHandle>,
 }
 
 impl Actor for Session {
@@ -1033,6 +1050,9 @@ impl Actor for Session {
         _: ActorStopReason,
     ) -> Result<(), Infallible> {
         self.shared.closed.cancel();
+        if let Some(h) = self.pause_all_waiter.take() {
+            h.abort();
+        }
         let detached = |s: &mut SessionState| {
             [
                 s.title_task.take(),
@@ -1404,6 +1424,7 @@ impl Session {
             gated: false,
             opener_context: Vec::new(),
             quiet: Vec::new(),
+            pause_all_waiter: None,
         }
     }
 
@@ -1741,6 +1762,7 @@ impl Session {
             passive: true,
             persist_when_idle: true,
             already_persisted: false,
+            allow_paused: false,
         };
         self.shared
             .steer
@@ -1800,6 +1822,50 @@ impl Session {
         }
     }
 
+    /// Change B (`pause_all` safety net): whether `inputs` must be held without
+    /// starting a turn because `pause_all` is ON and this session is not an
+    /// owner-driven session receiving an authorized owner-origin / in-tree input.
+    fn should_hold_turn_while_paused(&self, inputs: &[Queued]) -> bool {
+        if !self.shared.rt.is_paused_all() {
+            return false;
+        }
+        let allowed = self.shared.rt.is_owner_driven(self.shared.id)
+            && inputs.iter().any(|(_, i)| i.allow_paused);
+        !allowed
+    }
+
+    /// Push held `inputs` back to the front of `shared.steer`, preserving exact order.
+    fn requeue_front(&self, mut inputs: Vec<Queued>) {
+        let mut q = self.shared.steer.lock().unwrap_or_else(|p| p.into_inner());
+        inputs.append(&mut *q);
+        *q = inputs;
+    }
+
+    /// Arm a single watcher on `rt.pause_all_gate()` so held inputs drain once
+    /// `pause_all` turns OFF.
+    fn arm_pause_all_waiter(&mut self, me: &ActorRef<Self>) {
+        if self.pause_all_waiter.is_some() {
+            return;
+        }
+        let mut rx = self.shared.rt.pause_all_gate().subscribe();
+        let me = me.downgrade();
+        let handle = tokio::spawn(async move {
+            loop {
+                if !rx.borrow().paused {
+                    break;
+                }
+                if rx.changed().await.is_err() {
+                    return;
+                }
+            }
+            if let Some(me) = me.upgrade() {
+                let _ = me.tell(DrainPaused).await;
+            }
+        })
+        .abort_handle();
+        self.pause_all_waiter = Some(handle);
+    }
+
     /// Claim the state and start a turn over `inputs`, whose first entry fixes
     /// the turn's scope. Inputs are consumed here until one enters the frame,
     /// so `TurnStarted` can carry its seq (design doc 29 §4.2); the rest are
@@ -1808,6 +1874,13 @@ impl Session {
     /// straight back: no model call, no `TurnStarted`. `true` whenever the
     /// state is owned afterwards (a turn started, or one was already running).
     async fn start_turn(&mut self, inputs: Vec<Queued>, me: &ActorRef<Self>) -> bool {
+        // Change B (`pause_all` actor safety net): BEFORE claim()/take_input,
+        // hold non-owner / non-in-tree turns while paused, preserving input order.
+        if self.should_hold_turn_while_paused(&inputs) {
+            self.requeue_front(inputs);
+            self.arm_pause_all_waiter(me);
+            return false;
+        }
         // 47 §5.2: a resumed actor starts with an unread plan.
         // ponytail: version 0 also means "never had a plan", so such a session
         // re-reads one indexed row per turn start; keep a loaded flag if that shows.
@@ -2156,10 +2229,8 @@ impl Message<OpenerContext> for Session {
     }
 }
 
-impl Message<UserInput> for Session {
-    type Reply = ();
-
-    async fn handle(
+impl Session {
+    async fn handle_user_input(
         &mut self,
         UserInput {
             id,
@@ -2170,7 +2241,8 @@ impl Message<UserInput> for Session {
             scope,
             defer,
         }: UserInput,
-        ctx: &mut Context<Self, Self::Reply>,
+        allow_paused: bool,
+        ctx: &mut Context<Self, ()>,
     ) {
         if ticket.is_some() {
             self.unpark_run(&text);
@@ -2189,8 +2261,15 @@ impl Message<UserInput> for Session {
             passive: false,
             persist_when_idle: false,
             already_persisted: false,
+            allow_paused,
         };
-        if self.inflight.is_none() {
+        let queue_empty = self
+            .shared
+            .steer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
+        if self.inflight.is_none() && (allow_paused || queue_empty) {
             let me = ctx.actor_ref().clone();
             self.start_turn(vec![(id, input)], &me).await;
             return;
@@ -2207,9 +2286,63 @@ impl Message<UserInput> for Session {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push((id, input));
+        if self.inflight.is_none() && self.shared.rt.is_paused_all() {
+            let me = ctx.actor_ref().clone();
+            self.arm_pause_all_waiter(&me);
+        }
         if let Some(event) = event {
             self.shared.rt.publish(event).await;
         }
+    }
+}
+
+impl Message<UserInput> for Session {
+    type Reply = ();
+
+    async fn handle(&mut self, u: UserInput, ctx: &mut Context<Self, Self::Reply>) {
+        self.handle_user_input(u, false, ctx).await;
+    }
+}
+
+impl Message<AllowedUserInput> for Session {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        AllowedUserInput(u): AllowedUserInput,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) {
+        self.handle_user_input(u, true, ctx).await;
+    }
+}
+
+/// Internal `tell` fired when `pause_all` flips OFF so any inputs held by
+/// `Session::start_turn` drain in exact arrival order.
+struct DrainPaused;
+
+impl Message<DrainPaused> for Session {
+    type Reply = ();
+
+    async fn handle(&mut self, _: DrainPaused, ctx: &mut Context<Self, Self::Reply>) {
+        self.pause_all_waiter = None;
+        if self.inflight.is_some() {
+            return;
+        }
+        if self.shared.rt.is_paused_all() {
+            let has_queued = !self
+                .shared
+                .steer
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty();
+            if has_queued {
+                let me = ctx.actor_ref().clone();
+                self.arm_pause_all_waiter(&me);
+            }
+            return;
+        }
+        let me = ctx.actor_ref().clone();
+        self.drain_queued_batches(&me, false).await;
     }
 }
 
@@ -2262,8 +2395,15 @@ impl Message<StartPausedTurn> for Session {
             passive: false,
             persist_when_idle: false,
             already_persisted: true,
+            allow_paused: false,
         };
-        if self.inflight.is_none() {
+        let queue_empty = self
+            .shared
+            .steer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
+        if self.inflight.is_none() && queue_empty {
             let me = ctx.actor_ref().clone();
             self.start_turn(vec![(id, input)], &me).await;
             return;
@@ -2273,6 +2413,10 @@ impl Message<StartPausedTurn> for Session {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push((id, input));
+        if self.inflight.is_none() && self.shared.rt.is_paused_all() {
+            let me = ctx.actor_ref().clone();
+            self.arm_pause_all_waiter(&me);
+        }
     }
 }
 
@@ -2309,6 +2453,7 @@ impl Message<QuietInput> for Session {
             passive: self.inflight.is_some(),
             persist_when_idle: false,
             already_persisted: false,
+            allow_paused: false,
         };
         if input.passive {
             self.shared
@@ -2431,10 +2576,13 @@ impl Message<Resume> for Session {
     }
 }
 
-impl Message<PeerInput> for Session {
-    type Reply = Result<(), String>;
-
-    async fn handle(&mut self, m: PeerInput, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+impl Session {
+    async fn handle_peer_input(
+        &mut self,
+        m: PeerInput,
+        allow_paused: bool,
+        ctx: &mut Context<Self, Result<(), String>>,
+    ) -> Result<(), String> {
         if m.record.session != self.shared.id {
             return Err(format!(
                 "exchange {} is addressed to {}, not this session",
@@ -2463,20 +2611,51 @@ impl Message<PeerInput> for Session {
             passive: false,
             persist_when_idle: false,
             already_persisted: false,
+            allow_paused,
         };
-        if self.inflight.is_none() {
+        let queue_empty = self
+            .shared
+            .steer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
+        if self.inflight.is_none() && (allow_paused || queue_empty) {
             let me = ctx.actor_ref().clone();
             self.start_turn(vec![(None, input)], &me).await;
         } else {
             // Steered into the running turn at its next batch when its scope
-            // admits it, else waits for its own turn (`TurnDone`).
+            // admits it, else waits for its own turn (`TurnDone` / `DrainPaused`).
             self.shared
                 .steer
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .push((None, input));
+            if self.inflight.is_none() && self.shared.rt.is_paused_all() {
+                let me = ctx.actor_ref().clone();
+                self.arm_pause_all_waiter(&me);
+            }
         }
         Ok(())
+    }
+}
+
+impl Message<PeerInput> for Session {
+    type Reply = Result<(), String>;
+
+    async fn handle(&mut self, m: PeerInput, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.handle_peer_input(m, false, ctx).await
+    }
+}
+
+impl Message<AllowedPeerInput> for Session {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        AllowedPeerInput(m): AllowedPeerInput,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.handle_peer_input(m, true, ctx).await
     }
 }
 
@@ -2901,7 +3080,8 @@ impl Message<RestartTurn> for Session {
         m: RestartTurn,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        if self.shared.rt.is_paused_all() {
+        let owner_driven = self.shared.rt.is_owner_driven(self.shared.id);
+        if self.shared.rt.is_paused_all() && !owner_driven {
             return Err(runtime::PAUSED_ERROR.into());
         }
         if !self.idle() {
@@ -2929,6 +3109,7 @@ impl Message<RestartTurn> for Session {
                 passive: false,
                 persist_when_idle: false,
                 already_persisted: false,
+                allow_paused: owner_driven,
             },
             None => {
                 let opener = store
@@ -2957,6 +3138,7 @@ impl Message<RestartTurn> for Session {
                     passive: false,
                     persist_when_idle: false,
                     already_persisted: false,
+                    allow_paused: owner_driven,
                 }
             }
         };
@@ -2980,6 +3162,9 @@ impl Message<CancelTurn> for Session {
             c.cancel();
         }
         if m.drain_queue {
+            if let Some(h) = self.pause_all_waiter.take() {
+                h.abort();
+            }
             self.drop_queued(|_| true, "stopped by parent", true).await;
         } else if self.inflight.is_some() {
             // 125 §4.10: the user's Stop preserves queued advisor steers as
@@ -3124,6 +3309,7 @@ fn advisory_input(
         passive,
         persist_when_idle: false,
         already_persisted: false,
+        allow_paused: false,
     }
 }
 
@@ -3730,13 +3916,23 @@ impl Message<TurnDone> for Session {
             .await;
         }
         let me = ctx.actor_ref().clone();
+        self.drain_queued_batches(&me, true).await;
+    }
+}
+
+impl Session {
+    /// Drain queued batches from `shared.steer` until a turn starts, the queue
+    /// empties, or `start_turn` holds the batch back while `pause_all` is ON.
+    async fn drain_queued_batches(&mut self, me: &ActorRef<Self>, publish_settled: bool) {
         loop {
             let Some(batch) = self.next_batch() else {
                 // 48 §3.3: one coalesced notification per handback (turn, `/compact`,
                 // harvest) so clients reconcile live cards with persisted identities.
                 // With queued input the next turn starts at once: clients see it
                 // busy through `TurnStarted`, and its own handback notifies later.
-                self.publish_revision("settled").await;
+                if publish_settled {
+                    self.publish_revision("settled").await;
+                }
                 return;
             };
             // 125 §4.10: passive-only leftovers (asides, preserved steers)
@@ -3772,7 +3968,15 @@ impl Message<TurnDone> for Session {
             if remaining.is_empty() {
                 continue;
             }
-            if self.start_turn(remaining, &me).await {
+            if self.start_turn(remaining, me).await {
+                return;
+            }
+            if self.pause_all_waiter.is_some() {
+                // `start_turn` held the batch back while `pause_all` is ON;
+                // stop draining until `DrainPaused` wakes us on resume.
+                if publish_settled {
+                    self.publish_revision("settled").await;
+                }
                 return;
             }
         }
@@ -7997,7 +8201,9 @@ impl Turn {
         let mut healed = false;
         let budget = self.shared.budget.read().clone();
         loop {
-            if self.shared.rt.is_paused_all() {
+            let allowed_while_paused =
+                kind == CallKind::Round && self.shared.rt.is_owner_driven(self.shared.id);
+            if self.shared.rt.is_paused_all() && !allowed_while_paused {
                 return Err(Abort::Model(runtime::PAUSED_ERROR.to_owned()));
             }
             let reserved = Reserved::open(
@@ -8196,9 +8402,19 @@ impl Turn {
         } else {
             opts
         };
-        let open = current
-            .backend
-            .stream(&current.model, req, &opts, conversation);
+        let open = async {
+            if kind == CallKind::Round {
+                current
+                    .backend
+                    .stream_for_turn(&current.model, req, &opts, conversation, self.shared.id)
+                    .await
+            } else {
+                current
+                    .backend
+                    .stream(&current.model, req, &opts, conversation)
+                    .await
+            }
+        };
         let mut stream = tokio::select! {
             _ = self.cancel.cancelled() => return Err(self.aborted()),
             r = open => r.map_err(Abort::Model)?,
@@ -14957,6 +15173,7 @@ mod tests {
             passive: false,
             persist_when_idle: false,
             already_persisted: false,
+            allow_paused: false,
         }
     }
 
@@ -14975,6 +15192,7 @@ mod tests {
             passive: false,
             persist_when_idle: false,
             already_persisted: false,
+            allow_paused: false,
         }
     }
 
@@ -17685,6 +17903,7 @@ mod tests {
             passive: false,
             persist_when_idle: false,
             already_persisted: false,
+            allow_paused: false,
         })
         .await;
         assert_eq!(user_text_of(&msg.content), "please review");
@@ -17988,6 +18207,7 @@ mod tests {
                     passive: true,
                     persist_when_idle: false,
                     already_persisted: false,
+                    allow_paused: false,
                 },
             )
         };

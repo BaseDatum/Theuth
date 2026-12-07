@@ -5,14 +5,18 @@
 //! while paused comes back paused before any plugin starts, and is replicated
 //! across the mesh via `mesh_meta["pause_all"]` (HLC last-writer-wins).
 
+use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
+
+use crate::SessionId;
 
 /// Persisted engine state filename under `<data_dir>`.
 pub const PAUSE_ALL_FILE: &str = "pause_all.json";
@@ -81,6 +85,15 @@ impl PauseAll {
 ///
 /// Lock-free reads (`is_paused`) for hot paths (provider choke point, dispatch loops),
 /// plus a `watch` channel so subsystems wake immediately on transitions.
+///
+/// Also tracks the in-memory set of **owner-driven session trees** while `pause_all`
+/// is engaged: sessions the owner actively drives (via structured owner-origin ingress)
+/// and their spawned descendants. Each entry maps `session -> owner_driven_tree_root`
+/// so within-tree child results and peer messages flow while cross-tree automation
+/// stays held. This map is intentionally in-memory only (not persisted across restart):
+/// after a restart while paused, nothing resumes unsupervised until the owner sends a
+/// new input. It is cleared whenever `pause_all` flips ON (stopping everything running
+/// at that moment, including prior owner trees) or OFF (resume).
 #[derive(Clone, Debug)]
 pub struct PauseAllGate {
     paused: Arc<AtomicBool>,
@@ -88,6 +101,8 @@ pub struct PauseAllGate {
     path: PathBuf,
     /// Serializes concurrent `set` writers so disk and in-memory state cannot reorder.
     write_lock: Arc<Mutex<()>>,
+    /// In-memory per-engine map: `session -> owner_driven_tree_root`.
+    owner_driven: Arc<RwLock<HashMap<SessionId, SessionId>>>,
 }
 
 impl PauseAllGate {
@@ -103,6 +118,7 @@ impl PauseAllGate {
             tx: Arc::new(tx),
             path,
             write_lock: Arc::new(Mutex::new(())),
+            owner_driven: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -111,6 +127,49 @@ impl PauseAllGate {
     #[must_use]
     pub fn is_paused(&self) -> bool {
         self.paused.load(Ordering::Acquire)
+    }
+
+    /// Mark `session` as belonging to the owner-driven tree rooted at `tree_root`.
+    pub fn mark_owner_driven(&self, session: SessionId, tree_root: SessionId) {
+        self.owner_driven.write().insert(session, tree_root);
+    }
+
+    /// If `parent` is owner-driven, mark `child` with the same owner-driven tree root
+    /// and return `true`; otherwise return `false`.
+    pub fn inherit_owner_driven(&self, parent: SessionId, child: SessionId) -> bool {
+        let mut map = self.owner_driven.write();
+        let Some(&root) = map.get(&parent) else {
+            return false;
+        };
+        map.insert(child, root);
+        true
+    }
+
+    /// Return the owner-driven tree root for `session`, if `session` is currently owner-driven.
+    #[inline]
+    #[must_use]
+    pub fn owner_driven_tree(&self, session: SessionId) -> Option<SessionId> {
+        self.owner_driven.read().get(&session).copied()
+    }
+
+    /// Whether `session` is currently in an owner-driven tree.
+    #[inline]
+    #[must_use]
+    pub fn is_owner_driven(&self, session: SessionId) -> bool {
+        self.owner_driven.read().contains_key(&session)
+    }
+
+    /// Whether `a` and `b` are both owner-driven and belong to the SAME owner-driven tree.
+    #[inline]
+    #[must_use]
+    pub fn same_owner_driven_tree(&self, a: SessionId, b: SessionId) -> bool {
+        let map = self.owner_driven.read();
+        map.get(&a).is_some_and(|ra| map.get(&b) == Some(ra))
+    }
+
+    /// Clear all owner-driven session marks (called on pause-on and resume).
+    pub fn clear_owner_driven(&self) {
+        self.owner_driven.write().clear();
     }
 
     /// Snapshot of the current [`PauseAll`] state.
@@ -141,7 +200,10 @@ impl PauseAllGate {
     /// Returns `true` if the state changed.
     pub fn apply_in_memory(&self, next: PauseAll) -> bool {
         let next = next.normalized();
-        self.paused.store(next.paused, Ordering::Release);
+        let was_paused = self.paused.swap(next.paused, Ordering::AcqRel);
+        if was_paused != next.paused {
+            self.clear_owner_driven();
+        }
         self.tx.send_if_modified(|cur| {
             if *cur == next {
                 false
@@ -229,6 +291,53 @@ mod tests {
         );
         assert!(!reloaded.is_paused());
         assert_eq!(reloaded.state(), PauseAll::inactive());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn owner_driven_trees_inherit_isolate_and_clear_on_transitions() {
+        let dir = std::env::temp_dir().join(format!("theuth-pause-od-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let gate = PauseAllGate::load(&dir);
+        let root_a = SessionId::new();
+        let child_a = SessionId::new();
+        let grandchild_a = SessionId::new();
+        let root_b = SessionId::new();
+        let held = SessionId::new();
+
+        gate.set(PauseAll::active(100, "mac")).unwrap();
+        gate.mark_owner_driven(root_a, root_a);
+        assert!(gate.is_owner_driven(root_a));
+        assert!(gate.inherit_owner_driven(root_a, child_a));
+        assert!(gate.inherit_owner_driven(child_a, grandchild_a));
+        assert!(!gate.inherit_owner_driven(held, SessionId::new()));
+
+        gate.mark_owner_driven(root_b, root_b);
+        assert!(gate.same_owner_driven_tree(root_a, child_a));
+        assert!(gate.same_owner_driven_tree(grandchild_a, root_a));
+        assert!(!gate.same_owner_driven_tree(root_a, root_b));
+        assert!(!gate.same_owner_driven_tree(held, root_a));
+
+        // Idempotent active set does NOT clear marks.
+        assert!(!gate.set(PauseAll::active(100, "mac")).unwrap());
+        assert!(gate.is_owner_driven(root_a));
+
+        // Reload from disk does NOT persist owner-driven marks.
+        let reloaded = PauseAllGate::load(&dir);
+        assert!(reloaded.is_paused());
+        assert!(!reloaded.is_owner_driven(root_a));
+
+        // Resume clears marks.
+        assert!(gate.set(PauseAll::inactive()).unwrap());
+        assert!(!gate.is_owner_driven(root_a));
+        assert!(!gate.is_owner_driven(child_a));
+
+        // Pause-on also clears any pre-existing marks.
+        gate.mark_owner_driven(root_a, root_a);
+        assert!(gate.set(PauseAll::active(200, "mac")).unwrap());
+        assert!(!gate.is_owner_driven(root_a));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
