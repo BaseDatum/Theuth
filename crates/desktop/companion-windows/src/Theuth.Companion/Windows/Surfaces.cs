@@ -29,6 +29,7 @@ internal sealed class Surfaces : IDisposable
     private readonly HostWindow host;
     private readonly Tray tray;
     private readonly RailPillsWindow rail; // 149 WW2: the rail as separate pills
+    private readonly RailCapsuleWindow? capsule; // a2b8: the flag-gated single-capsule rail (null unless --rail-capsule)
     private readonly RailWindow strip; // 149 §3.8 escape hatch (recheck N4): the pre-149 single strip, shown while Settings › Rail › Separate pills is off
     private readonly AttentionPanelWindow panel;
     private readonly AgentsPanelWindow agents; // 149 WW2 §3.2
@@ -87,6 +88,8 @@ internal sealed class Surfaces : IDisposable
         legend = new LegendWindow(store);
         menu = new TrayMenu(host);
         rail.MoreClicked += at => { if (!probe) menu.Show(BuildMenu(), at); };
+        capsule = RailCapsuleInstall.TryCreate(store, settings.RailSide, rail, strip, new RailCapsuleInstall.Actions(
+            a => OpenInbox(a), a => OpenAgents(a, null), () => { if (!probe) store.Perform(Intent.AskBar); }, () => store.Perform(Intent.Settings)));
         SystemEffects.ApplyTransitions(legend.Hwnd, effects.AnimationsEnabled);
         effects.Changed += () => SystemEffects.ApplyTransitions(legend.Hwnd, effects.AnimationsEnabled);
 
@@ -473,6 +476,7 @@ internal sealed class Surfaces : IDisposable
         foreach (var t in timers) t.Stop();
         store.PropertyChanged -= OnStoreChanged;
         rail.Stop();
+        capsule?.Stop();
         strip.Stop();
         panel.Stop();
         agents.Stop();
