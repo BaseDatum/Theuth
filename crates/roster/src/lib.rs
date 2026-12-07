@@ -5904,8 +5904,21 @@ impl runtime::Plugin for RosterPlugin {
             runtime::subscriber_mailbox(),
         );
         actor.register(ROSTER_ACTOR)?;
-        if let Err(e) = attention::Attention::start(rt, &attention_store).await {
-            tracing::warn!("attention inbox not started: {e:#}");
+        match attention::Attention::start(rt, &attention_store).await {
+            Ok(attn) => {
+                let sink = Arc::new(attention::UnpinnedRoutineSink::new(attn.downgrade()));
+                let _ = attn.tell(attention::RegisterSource(sink.clone())).await;
+                let rt2 = rt.clone();
+                tokio::spawn(async move {
+                    if let Some(sched) = rt2
+                        .lookup_when::<schedule::Schedule>(schedule::SCHEDULE_ACTOR)
+                        .await
+                    {
+                        let _ = sched.ask(schedule::RegisterAttentionSink(sink)).await;
+                    }
+                });
+            }
+            Err(e) => tracing::warn!("attention inbox not started: {e:#}"),
         }
         rt.subscribe::<Roster, agent::AgentEvent>(&actor).await;
         // The charter document's exports become the file's body.

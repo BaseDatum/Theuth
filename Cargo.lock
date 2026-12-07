@@ -20371,6 +20371,7 @@ dependencies = [
  "rpc-core-macros",
  "runtime",
  "sandbox",
+ "schedule",
  "schemars 1.2.3",
  "secrets",
  "serde",
