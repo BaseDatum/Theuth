@@ -4,7 +4,6 @@ import { COMPOSER_ICON, COMPOSER_ICON_BOX, COMPOSER_ICON_STROKE } from './compos
 import { useEffect, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { ResponsivePopover } from '@/components/ui/responsive-popover'
-import { useIsMobile } from '@/hooks/use-mobile'
 import { useMesh } from '@/components/tasks/queries'
 import { useTileHost } from '@/components/tiles/host'
 import { openMemoryTile } from '@/components/tiles/open'
@@ -13,7 +12,7 @@ import { forEngine } from '@/lib/engine-call'
 import { fmtBytes } from '@/lib/files'
 import { approvalsOff } from '@/lib/header'
 import type { LogIndexStatus } from '@/lib/logIndex'
-import { usePointerCoarse } from '@/lib/mobile'
+import { useTouchLayout } from '@/lib/mobile'
 import { costTitle, costTotal, moneyParts } from '@/lib/money'
 import { engineLabel, ownerUnreachable, routed, useOwnerOffline } from '@/lib/owner'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -397,7 +396,7 @@ function ContextActions({ onAction, agent, hasSession = true }: { onAction(actio
   const canClear = hasSession && caps.can('clear')
   const [hint, setHint] = useState<CompactPick | null>(null)
   const [armed, setArmed] = useState(false)
-  const touchLabels = useIsMobile() || usePointerCoarse()
+  const touchLabels = useTouchLayout()
   useEffect(() => {
     if (!armed) return
     const t = setTimeout(() => setArmed(false), CLEAR_CONFIRM_MS)
