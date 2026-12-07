@@ -52,6 +52,7 @@ internal sealed class PanelModeWindow : ToolWindow
     private readonly TextBlock footer = new() { FontSize = 10.5, Margin = new Thickness(12, 0, 12, 8) };
     private readonly Border headerBorder = new() { Padding = new Thickness(12, 9, 12, 9) };
     private readonly DispatcherQueueTimer timer;
+    private Action? unfollowTheme; // fix 2
     private HWND previous;
     private bool sending;
     private bool loading;
@@ -114,6 +115,7 @@ internal sealed class PanelModeWindow : ToolWindow
         targetBox.Items.Add(BroadcastRules.TargetLabel(BroadcastTarget.Roots));
         targetBox.SelectedIndex = 0;
         targetBox.SelectionChanged += (_, _) => { if (!suppressBoxEvents) Render(); };
+        projectBox.SelectionChanged += (_, _) => { if (!suppressBoxEvents) Render(); }; // fix 3: the placeholder follows the project at once
         input.TextChanged += (_, _) => UpdateSendEnabled();
         input.KeyDown += (_, e) =>
         {
@@ -126,7 +128,7 @@ internal sealed class PanelModeWindow : ToolWindow
         openBtn.Click += (_, _) => OpenChatInTheuth();
         host.PreviewKeyDown += OnPreviewKeyDown;
 
-        Theme.Follow(host, () =>
+        unfollowTheme = Theme.Follow(host, () =>
         {
             FrameworkBackdrop.ImmersiveDark(Hwnd, host.ActualTheme);
             if (state.IsOpen) Render();
@@ -171,6 +173,7 @@ internal sealed class PanelModeWindow : ToolWindow
     private void ResetFields()
     {
         input.Text = "";
+        targetBox.SelectedIndex = 0; // fix 3
         error = null;
         receipt = null;
         entries = Array.Empty<TranscriptEntry>();
@@ -238,6 +241,9 @@ internal sealed class PanelModeWindow : ToolWindow
 
     protected override void OnClosingForGood()
     {
+        timer.Stop(); // fix 2
+        unfollowTheme?.Invoke();
+        unfollowTheme = null;
         try { SystemBackdrop = null; } catch (Exception) { }
     }
 

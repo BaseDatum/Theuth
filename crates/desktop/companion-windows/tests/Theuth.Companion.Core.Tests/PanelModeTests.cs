@@ -81,12 +81,12 @@ public sealed class PanelModeTests
     }
 
     [Fact]
-    public void SessionSummary_FinishedAtWinsForAge()
+    public void SessionSummary_UpdatedAtWinsForAge_FinishedAtOnlyFeedsLastFinished() // a2b8 stage 3 fix 4 (was ..._FinishedAtWinsForAge): Mac RailPillsModel.swift:302,328 ages a row from updatedAt ?? lastFinished
     {
         var now = new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero);
         var s = new SessionSummary { Id = "a", Title = "t", Running = true, UpdatedAt = now.AddHours(-2), FinishedAt = now.AddMinutes(-5) };
         var model = RailItemsModel.Derive(0, 0, Array.Empty<RailAttentionFact>(), new[] { s }, Array.Empty<AgentInfo>(), Array.Empty<ProjectStyle>(), now);
         var row = model.Item("active")!.Popover!.Rows.Single();
-        Assert.Equal("5m", row.Age);
+        Assert.Equal("2h", row.Age);
     }
 }
