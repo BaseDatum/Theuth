@@ -6184,21 +6184,20 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             // Keep the periodic rescore tick far above the 5 s hang guard so it can never
             // satisfy a wait that was meant to prove an immediate SecretsEvent wake.
-            let cfg = figment::Figment::new()
-                .merge(Yaml::string("roster:\n  attention:\n    rescore_secs: 3600\n"));
+            let cfg = figment::Figment::new().merge(Yaml::string(
+                "roster:\n  attention:\n    rescore_secs: 3600\n",
+            ));
             let rt = Runtime::new(cfg, dir.path().to_path_buf());
             let store = Store::open(&dir.path().join("roster.sqlite"))
                 .await
                 .unwrap();
             let actor = Attention::start(&rt, &store).await.unwrap();
             // Wait for initial boot gather to finish.
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                actor.ask(ForceRecheck),
-            )
-            .await
-            .expect("initial ForceRecheck timed out")
-            .unwrap();
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(5), actor.ask(ForceRecheck))
+                    .await
+                    .expect("initial ForceRecheck timed out")
+                    .unwrap();
 
             let (tx, mut rx) = tokio::sync::watch::channel(0usize);
             struct CountingSource(tokio::sync::watch::Sender<usize>);
@@ -6277,7 +6276,7 @@ mod tests {
         });
     }
 
-    /// A gather that started before an eager cache mutation (`TurnFinished`, `DismissMany`)
+    /// A gather that started before an eager cache mutation (`DismissMany`, `TurnFinished`)
     /// must not overwrite `self.cached` when its `ApplyGather` lands, and `ForceRecheck`
     /// waiters must still resolve via the fresh gather spawned in its place.
     #[test]
@@ -6287,6 +6286,7 @@ mod tests {
         use std::time::Duration;
 
         use figment::providers::{Format, Yaml};
+        use runtime::kameo_actors::message_bus::Publish;
         use tokio::sync::oneshot;
 
         type Gate = (oneshot::Sender<()>, oneshot::Receiver<()>);
@@ -6305,6 +6305,15 @@ mod tests {
             }
         }
 
+        #[derive(kameo::Actor)]
+        struct SeenApproval(tokio::sync::watch::Sender<bool>);
+        impl Message<ApprovalRequested> for SeenApproval {
+            type Reply = ();
+            async fn handle(&mut self, _: ApprovalRequested, _: &mut Context<Self, ()>) {
+                let _ = self.0.send(true);
+            }
+        }
+
         let make_gate = || {
             let (entered_tx, entered_rx) = oneshot::channel();
             let (release_tx, release_rx) = oneshot::channel();
@@ -6312,7 +6321,11 @@ mod tests {
         };
 
         crate::tests::with_engine_lock(async {
-            let _guard = crate::tests::RegistryGuard::new(&[agent::AGENT_ACTOR, ATTENTION_ACTOR]);
+            let _guard = crate::tests::RegistryGuard::new(&[
+                agent::AGENT_ACTOR,
+                ATTENTION_ACTOR,
+                tools::APPROVAL_ACTOR,
+            ]);
             let dir = tempfile::tempdir().unwrap();
             let cfg = figment::Figment::new().merge(Yaml::string(
                 "roster:\n  alert_delay_ms: 600000\n  attention:\n    rescore_secs: 3600\n",
@@ -6321,23 +6334,72 @@ mod tests {
             let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
                 .await
                 .unwrap();
+            let approval =
+                tools::Approval::spawn(tools::Approval::new(rt.clone(), Duration::from_secs(60)));
+            approval.register(tools::APPROVAL_ACTOR).unwrap();
             let store = Store::open(&dir.path().join("roster.sqlite"))
                 .await
                 .unwrap();
             let actor = Attention::start(&rt, &store).await.unwrap();
-            // Settle initial boot gather before installing the gated source.
+            let (req_tx, mut req_rx) = tokio::sync::watch::channel(false);
+            let seen_approval = SeenApproval::spawn(SeenApproval(req_tx));
+            rt.subscribe::<SeenApproval, ApprovalRequested>(&seen_approval)
+                .await;
+
+            // Settle initial boot gather, then enqueue a pending approval so `self.pending`
+            // holds it before any gated gather starts.
             let _ = tokio::time::timeout(Duration::from_secs(5), actor.ask(ForceRecheck))
                 .await
                 .expect("boot ForceRecheck timed out")
                 .unwrap();
+            let approved = tokio::spawn({
+                let approval = approval.clone();
+                async move {
+                    approval
+                        .ask(tools::approval::RequestApproval {
+                            session: runtime::SessionId::new(),
+                            tool: "shell".into(),
+                            args: serde_json::json!({"command": "echo hi"}),
+                            risk: tools::Risk::Mutating,
+                            call_id: Some("stale-c1".into()),
+                            always_ask: None,
+                            secret_reads: Vec::new(),
+                            root_session: None,
+                        })
+                        .await
+                        .unwrap()
+                }
+            });
+            tokio::time::timeout(Duration::from_secs(5), req_rx.wait_for(|&seen| seen))
+                .await
+                .expect("ApprovalRequested was not published")
+                .unwrap();
+            rt.bus.ask(Publish(())).await.unwrap();
+            let initial = tokio::time::timeout(Duration::from_secs(5), actor.ask(ForceRecheck))
+                .await
+                .expect("approval ForceRecheck timed out")
+                .unwrap();
+            let approval_id = initial
+                .iter()
+                .find(|i| i.kind == AttentionKind::Approval)
+                .expect("approval must be listed before gated gather")
+                .id
+                .clone();
 
             let (gate1, g1_entered, g1_release) = make_gate();
             let (gate2, g2_entered, g2_release) = make_gate();
             let (gate3, g3_entered, g3_release) = make_gate();
             let (gate4, g4_entered, g4_release) = make_gate();
-            let gates = Arc::new(Mutex::new(VecDeque::from([gate1, gate2, gate3, gate4])));
+            let (gate5, g5_entered, g5_release) = make_gate();
+            let (gate6, g6_entered, g6_release) = make_gate();
+            let gates = Arc::new(Mutex::new(VecDeque::from([
+                gate1, gate2, gate3, gate4, gate5, gate6,
+            ])));
 
-            // Phase 1: RegisterSource kicks off Gather #1, which blocks on gate1.
+            // Phase 1: RegisterSource kicks off Gather #1, which snapshots `self.pending`
+            // (containing `approval_id`) synchronously before spawning and blocks on gate1.
+            // Because `approvals` comes solely from that snapshot, releasing Gather #1 after
+            // `DismissMany` is guaranteed to hold a stale snapshot regardless of SQLite timing.
             actor
                 .ask(RegisterSource(Arc::new(GatedSource(gates))))
                 .await
@@ -6347,7 +6409,69 @@ mod tests {
                 .expect("gather #1 did not start")
                 .unwrap();
 
-            // Mutate while Gather #1 is in flight and await acknowledgement.
+            let outcomes = actor
+                .ask(DismissMany {
+                    target: AttentionTarget {
+                        ids: vec![approval_id.clone()],
+                        filter: None,
+                    },
+                    actor: "user".into(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(outcomes.len(), 1);
+            assert_eq!(outcomes[0].resolution, AttentionResolution::NotRun);
+            let r = tokio::time::timeout(Duration::from_secs(5), approved)
+                .await
+                .expect("approval request did not resolve")
+                .unwrap();
+            assert!(r.dismissed && !r.timed_out);
+            rt.bus.ask(Publish(())).await.unwrap();
+
+            let pending1 = actor.ask(ForceRecheck).enqueue().await.unwrap();
+            let recheck1 = tokio::spawn(async move { pending1.await.unwrap() });
+            let after_dismiss_immediate = actor.ask(ListAttention).await.unwrap();
+            assert!(
+                after_dismiss_immediate.iter().all(|i| i.id != approval_id),
+                "DismissMany must eagerly remove approval from cached list: {after_dismiss_immediate:?}"
+            );
+
+            // Release stale Gather #1; waiting for g2_entered proves Gather #1's
+            // ApplyGather finished while corrective Gather #2 is still held in flight.
+            g1_release.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), g2_entered)
+                .await
+                .expect("corrective gather #2 did not start")
+                .unwrap();
+
+            let after_approval_stale = actor.ask(ListAttention).await.unwrap();
+            assert!(
+                after_approval_stale.iter().all(|i| i.id != approval_id),
+                "stale ApplyGather must not resurrect dismissed approval: {after_approval_stale:?}"
+            );
+            assert!(
+                !recheck1.is_finished(),
+                "ForceRecheck waiter must not resolve from a dropped stale gather"
+            );
+
+            g2_release.send(()).unwrap();
+            let settled1 = tokio::time::timeout(Duration::from_secs(5), recheck1)
+                .await
+                .expect("recheck1 timed out")
+                .unwrap();
+            assert!(
+                settled1.iter().all(|i| i.id != approval_id),
+                "ForceRecheck must resolve without the dismissed approval: {settled1:?}"
+            );
+
+            // Phase 2: GatherTick kicks off Gather #3 (blocks on gate3), then TurnFinished
+            // eagerly adds a `finished:` item to `self.cached`.
+            actor.tell(GatherTick).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), g3_entered)
+                .await
+                .expect("gather #3 did not start")
+                .unwrap();
+
             let session = runtime::SessionId::new();
             let turn = runtime::TurnId::new();
             let expected_id = format!("finished:{session}:{turn}");
@@ -6369,17 +6493,17 @@ mod tests {
 
             // Enqueue ForceRecheck directly into the actor's FIFO mailbox before
             // round-tripping ListAttention so its waiter is guaranteed registered
-            // before gate1 opens.
-            let pending1 = actor.ask(ForceRecheck).enqueue().await.unwrap();
-            let recheck1 = tokio::spawn(async move { pending1.await.unwrap() });
+            // before gate3 opens.
+            let pending2 = actor.ask(ForceRecheck).enqueue().await.unwrap();
+            let recheck2 = tokio::spawn(async move { pending2.await.unwrap() });
             let _ = actor.ask(ListAttention).await.unwrap();
 
-            // Release stale Gather #1; waiting for g2_entered proves Gather #1's
-            // ApplyGather finished while corrective Gather #2 is still held in flight.
-            g1_release.send(()).unwrap();
-            tokio::time::timeout(Duration::from_secs(5), g2_entered)
+            // Release stale Gather #3; waiting for g4_entered proves Gather #3's
+            // ApplyGather finished while corrective Gather #4 is still held in flight.
+            g3_release.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), g4_entered)
                 .await
-                .expect("corrective gather #2 did not start")
+                .expect("corrective gather #4 did not start")
                 .unwrap();
 
             // Direct ListAttention right after stale ApplyGather must still show the patch.
@@ -6389,29 +6513,29 @@ mod tests {
                 "stale ApplyGather must not overwrite eager TurnFinished patch: {after_stale:?}"
             );
             assert!(
-                !recheck1.is_finished(),
+                !recheck2.is_finished(),
                 "ForceRecheck waiter must not resolve from a dropped stale gather"
             );
 
-            // Release Gather #2 and verify ForceRecheck resolves with the fresh snapshot.
-            g2_release.send(()).unwrap();
-            let settled1 = tokio::time::timeout(Duration::from_secs(5), recheck1)
+            // Release Gather #4 and verify ForceRecheck resolves with the fresh snapshot.
+            g4_release.send(()).unwrap();
+            let settled2 = tokio::time::timeout(Duration::from_secs(5), recheck2)
                 .await
-                .expect("recheck1 timed out")
+                .expect("recheck2 timed out")
                 .unwrap();
             assert!(
-                settled1.iter().any(|i| i.id == expected_id),
-                "ForceRecheck must resolve with the finished card: {settled1:?}"
+                settled2.iter().any(|i| i.id == expected_id),
+                "ForceRecheck must resolve with the finished card: {settled2:?}"
             );
 
-            // Phase 2: ForceRecheck starts Gather #3 (`gather_pending == false`), then a
+            // Phase 3: ForceRecheck starts Gather #5 (`gather_pending == false`), then a
             // hidden-only DismissMany patches `cached` without scheduling a gather.
-            // Dropping stale Gather #3 must still re-gather and resolve recheck2 (no hang).
-            let pending2 = actor.ask(ForceRecheck).enqueue().await.unwrap();
-            let recheck2 = tokio::spawn(async move { pending2.await.unwrap() });
-            tokio::time::timeout(Duration::from_secs(5), g3_entered)
+            // Dropping stale Gather #5 must still re-gather and resolve recheck3 (no hang).
+            let pending3 = actor.ask(ForceRecheck).enqueue().await.unwrap();
+            let recheck3 = tokio::spawn(async move { pending3.await.unwrap() });
+            tokio::time::timeout(Duration::from_secs(5), g5_entered)
                 .await
-                .expect("gather #3 did not start")
+                .expect("gather #5 did not start")
                 .unwrap();
 
             let outcomes = actor
@@ -6427,12 +6551,12 @@ mod tests {
             assert_eq!(outcomes.len(), 1);
             assert_eq!(outcomes[0].resolution, AttentionResolution::Hidden);
 
-            // Release stale Gather #3 (captured before DismissMany); waiting for g4_entered
-            // proves Gather #3 was dropped and a fresh Gather #4 was spawned in its place.
-            g3_release.send(()).unwrap();
-            tokio::time::timeout(Duration::from_secs(5), g4_entered)
+            // Release stale Gather #5 (captured before DismissMany); waiting for g6_entered
+            // proves Gather #5 was dropped and a fresh Gather #6 was spawned in its place.
+            g5_release.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), g6_entered)
                 .await
-                .expect("fresh gather #4 after stale drop did not start")
+                .expect("fresh gather #6 after stale drop did not start")
                 .unwrap();
 
             let after_dismiss_stale = actor.ask(ListAttention).await.unwrap();
@@ -6441,22 +6565,25 @@ mod tests {
                 "stale ApplyGather must not resurrect a dismissed item: {after_dismiss_stale:?}"
             );
             assert!(
-                !recheck2.is_finished(),
-                "ForceRecheck waiter must wait for the fresh gather #4"
+                !recheck3.is_finished(),
+                "ForceRecheck waiter must wait for the fresh gather #6"
             );
 
-            g4_release.send(()).unwrap();
-            let settled2 = tokio::time::timeout(Duration::from_secs(5), recheck2)
+            g6_release.send(()).unwrap();
+            let settled3 = tokio::time::timeout(Duration::from_secs(5), recheck3)
                 .await
-                .expect("recheck2 must resolve after stale gather drop (no hang)")
+                .expect("recheck3 must resolve after stale gather drop (no hang)")
                 .unwrap();
             assert!(
-                settled2.iter().all(|i| i.id != expected_id),
-                "settled post-dismiss list must omit the dismissed item: {settled2:?}"
+                settled3.iter().all(|i| i.id != expected_id),
+                "settled post-dismiss list must omit the dismissed item: {settled3:?}"
             );
 
+            seen_approval.kill();
             actor.kill();
             actor.wait_for_shutdown().await;
+            approval.kill();
+            approval.wait_for_shutdown().await;
             agents.kill();
             agents.wait_for_shutdown().await;
         });

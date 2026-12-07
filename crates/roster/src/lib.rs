@@ -8363,7 +8363,11 @@ pub(crate) mod tests {
         }
         impl Message<ReadSeen> for Seen {
             type Reply = (usize, usize);
-            async fn handle(&mut self, _: ReadSeen, _: &mut Context<Self, (usize, usize)>) -> (usize, usize) {
+            async fn handle(
+                &mut self,
+                _: ReadSeen,
+                _: &mut Context<Self, (usize, usize)>,
+            ) -> (usize, usize) {
                 (self.changed, self.agent_events)
             }
         }
@@ -8457,13 +8461,10 @@ pub(crate) mod tests {
             .unwrap();
             // Wait until both spawned request tasks have published on the bus, flush the
             // bus so `Attention` has both events queued, then settle with `ForceRecheck`.
-            tokio::time::timeout(
-                Duration::from_secs(5),
-                req_rx.wait_for(|&(a, q)| a && q),
-            )
-            .await
-            .expect("approval and ask requests were not published")
-            .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), req_rx.wait_for(|&(a, q)| a && q))
+                .await
+                .expect("approval and ask requests were not published")
+                .unwrap();
             rt.bus.ask(Publish(())).await.unwrap();
             let initial =
                 tokio::time::timeout(Duration::from_secs(5), att.ask(attention::ForceRecheck))
@@ -8526,7 +8527,10 @@ pub(crate) mod tests {
                     .await
                     .expect("post-dismiss ForceRecheck timed out")
                     .unwrap();
-            assert!(settled.is_empty(), "settled list must be empty: {settled:?}");
+            assert!(
+                settled.is_empty(),
+                "settled list must be empty: {settled:?}"
+            );
             assert!(att.ask(attention::ListAttention).await.unwrap().is_empty());
             rt.bus.ask(Publish(())).await.unwrap();
             let after = sub.ask(ReadSeen).await.unwrap();
