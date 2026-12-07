@@ -367,7 +367,7 @@ internal sealed partial class SettingsWindow : Window
         Row("Connection", () => store.Connection.ToString().ToLowerInvariant(), "connection", isLive: true);
         Row("Data dir", () => EngineLocation.DataDir(), "data-dir");
         Row("Client", () => "companion", "client");
-        Row("Hub", () => "— (Ask bar wave)", "hub");
+        Row("Hub", () => EngineInfo.HubName(store.Mesh), "hub", isLive: true); // Mac: store.meshStatus?.hubName ?? "—"
         Row("Items · desks · sessions", () => $"{store.Items.Count} · {store.Agents.Count} · {store.Activity.Count}", "counts", isLive: true);
         Row("Version", () => $"{AppInfo.Version} · {AppInfo.WinUI} · .NET {Environment.Version}", "version");
         Row("Log", () => Log.DailyFile, "log");

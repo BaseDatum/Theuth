@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
+using Theuth.Companion.Core;
 using Theuth.Companion.Interop;
 using Windows.Win32;
 using Windows.Win32.Foundation;
@@ -93,7 +94,7 @@ internal sealed class Tray : IDisposable
         bool light = LightTaskbar();
         if (!force && needsYou == count && light == lightTaskbar) return;
         count = needsYou;
-        Tooltip = needsYou == 0 ? "theuth · nothing needs you" : needsYou == 1 ? "theuth · 1 needs you" : $"theuth · {needsYou} need you";
+        Tooltip = TrayStatus.Tooltip(needsYou); // Core: Mac updateStatusItem's "N need you" / "nothing needs you" value (the icon's accessible name)
         LoadIcon(needsYou);
         if (!added)
         {
@@ -117,7 +118,7 @@ internal sealed class Tray : IDisposable
     private void LoadIcon(int needsYou)
     {
         lightTaskbar = LightTaskbar();
-        var name = $"tray-{(lightTaskbar ? "light" : "dark")}-{(needsYou <= 0 ? "0" : needsYou > 9 ? "9plus" : needsYou.ToString(System.Globalization.CultureInfo.InvariantCulture))}.ico";
+        var name = $"tray-{(lightTaskbar ? "light" : "dark")}-{TrayStatus.SpriteKey(needsYou)}.ico";
         var file = Path.Combine(AssetsDir, name);
         uint dpi = PInvoke.GetDpiForWindow(host.Handle);
         int size = (int)Math.Round(16 * (dpi == 0 ? 96 : dpi) / 96.0);
