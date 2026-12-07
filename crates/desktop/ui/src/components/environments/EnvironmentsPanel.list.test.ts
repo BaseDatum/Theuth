@@ -20,7 +20,7 @@ import type { ActiveEnvSummary, EnvironmentSummary, SessionEnvironmentsState } f
 
 vi.mock('@/lib/rpc', async (original) => ({
   ...(await original<typeof Rpc>()),
-  useApi: () => new Proxy({}, { get: () => vi.fn(async () => []) }),
+  useApi: () => new Proxy({}, { get: (_t, k: string) => vi.fn(async () => (k.startsWith('list_') ? [] : null)) }),
 }))
 
 vi.mock('@tanstack/react-router', async (original) => ({
@@ -100,14 +100,16 @@ let root: Root | null = null
 let host: HTMLDivElement | null = null
 const toggleCalls: unknown[][] = []
 const onOpenChange = vi.fn()
+let available: string[] = []
 
 function connect() {
   toggleCalls.length = 0
+  available = []
   useConnection.setState({
     client: {
       call: async (method: string, params: unknown[] = []) => {
         if (method === 'list_environments') return ALL
-        if (method === 'get_session_environments') return SESSION_STATE
+        if (method === 'get_session_environments') return { ...SESSION_STATE, available }
         if (method === 'set_session_environments') {
           toggleCalls.push(params)
           return SESSION_STATE
@@ -377,6 +379,27 @@ describe('Environments panel with 50 environments', () => {
     expect(timed.querySelector('[data-env-auto-off-row]')!.textContent).toContain('auto-off in')
     expect(timed.querySelector('[data-env-extend="beta-dev"]')).not.toBeNull()
     expect(timed.querySelector<HTMLElement>('[data-env-details]')!.hidden).toBe(true)
+  })
+
+  test('many pinned one-tap defaults fold behind a single header so they do not eat the viewport, and a few stay open', async () => {
+    available = FILLER.slice(0, 8)
+    await openPopover()
+    const block = document.querySelector<HTMLElement>('[data-available-envs]')!
+    const header = block.querySelector<HTMLButtonElement>('button[aria-expanded]')!
+    expect(header.getAttribute('aria-expanded')).toBe('false')
+    expect(block.querySelectorAll('button')).toHaveLength(1)
+    expect(block.textContent).toContain('8')
+    await click(header)
+    expect(block.querySelectorAll('button')).toHaveLength(9)
+    expect(scrollBody().contains(block)).toBe(true)
+
+    await act(async () => root!.unmount())
+    root = null
+    host?.remove()
+    document.body.innerHTML = ''
+    available = FILLER.slice(0, 3)
+    await openPopover()
+    expect(document.querySelector('[data-available-envs]')!.querySelectorAll('button')).toHaveLength(3)
   })
 
   test('Escape in a non-empty search clears it and keeps the popover open; a second Escape closes it', async () => {

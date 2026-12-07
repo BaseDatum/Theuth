@@ -8,10 +8,12 @@ import {
   Layers,
   LogIn,
   Plus,
+  Search,
   Settings2,
   Shield,
+  X,
 } from 'lucide-react'
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { usePickedMachine } from '@/components/settings/machine-target'
 import { Button } from '@/components/ui/button'
 import { ResponsivePopover } from '@/components/ui/responsive-popover'
@@ -37,7 +39,25 @@ import { EnvColorDot, EnvFenceBadge, EnvRulesBadge, EnvSandboxedBadge, LoginStat
 import { formatAutoOffCountdown, summarizePrimitiveCounts } from './helpers'
 import { NewFromParentDialog } from './NewFromParentDialog'
 import { ToggleOffDialog, type ToggleOffPrompt } from './ToggleOffDialog'
-import type { ToggleOffWhen } from './types'
+import type { EnvironmentSummary, ToggleOffWhen } from './types'
+
+type EnvFilter = 'all' | 'active' | 'approved'
+const ENV_FILTERS: { id: EnvFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'active', label: 'Active' },
+  { id: 'approved', label: 'Approved' },
+]
+/** More pinned one-tap defaults than this fold behind a one-line header. */
+const AVAILABLE_FOLD_AT = 6
+
+/**
+ * Case-insensitive substring over what the summary carries: slug and title. (`list_environments` has no separate
+ * account-id field; the account ids people search for live in the slug, e.g. `cust-4471-dev`.)
+ */
+const matchesEnvQuery = (e: EnvironmentSummary, q: string) =>
+  e.name.toLowerCase().includes(q) || e.title.toLowerCase().includes(q)
+/** Slugs are lowercase ASCII: a plain code-unit compare is the same on every device. */
+const compareEnvNames = (a: EnvironmentSummary, b: EnvironmentSummary) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
 
 /**
  * Shared desktop popover width/padding for Environments (360px, Liquid Glass safe:
@@ -200,7 +220,12 @@ export function EnvironmentsPanel({
   const navigate = useNavigate()
   const isMobile = useIsMobile()
   const coarse = usePointerCoarse()
-  const backRef = useRef<HTMLButtonElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const rowRefs = useRef(new Map<string, HTMLLIElement>())
+  /** Set when a key moved focus to a row: a re-sort that moves the row re-focuses it. */
+  const keyboardFocus = useRef(false)
+  const uid = useId()
   const ownerEngine = useSessionOwnerEngine(session, targetEngine)
   const ownerLabel = useRemoteMachineLabel(ownerEngine)
   const isRemoteOwner = ownerEngine !== null
@@ -219,12 +244,11 @@ export function EnvironmentsPanel({
   const [extendingName, setExtendingName] = useState<string | null>(null)
   const [signingInName, setSigningInName] = useState<string | null>(null)
   const [draftsOpen, setDraftsOpen] = useState(false)
-
-  useEffect(() => {
-    if (open && onBack && !isMobile && !coarse) {
-      backRef.current?.focus()
-    }
-  }, [open, onBack, isMobile, coarse])
+  const [availableOpen, setAvailableOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<EnvFilter>('all')
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const [roving, setRoving] = useState<string | null>(null)
   const [localDialog, setLocalDialog] = useState<EnvironmentsDialogAction | null>(null)
 
   const activeList = sessionEnvs.data?.active ?? []
@@ -246,10 +270,40 @@ export function EnvironmentsPanel({
     return () => clearInterval(timer)
   }, [open, hasTimed])
 
-  const all = list.data ?? []
-  const isArchived = (e: (typeof all)[number]) => e.status === 'archived' || Boolean(e.archived)
-  const approved = all.filter((e) => !isArchived(e) && e.status === 'approved')
-  const drafts = all.filter((e) => !isArchived(e) && e.status === 'draft')
+  // Desktop focuses the search on open; a touch device must not pop the soft keyboard.
+  useEffect(() => {
+    if (open && !isMobile && !coarse) searchRef.current?.focus()
+  }, [open, isMobile, coarse, list.isPending])
+
+  // Escape in a non-empty search clears it instead of closing. Radix listens for Escape on `document` in the capture
+  // phase, so this has to sit on `window` (earlier in the capture path) to win.
+  const queryRef = useRef(query)
+  queryRef.current = query
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !queryRef.current) return
+      if (!(e.target instanceof Node) || !rootRef.current?.contains(e.target)) return
+      e.preventDefault()
+      e.stopPropagation()
+      setQuery('')
+      searchRef.current?.focus()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [])
+
+  // A key-driven toggle re-sorts the list (active first): React moves the row's node, which drops its focus, so
+  // hand focus back to the row the keyboard was on.
+  useLayoutEffect(() => {
+    if (keyboardFocus.current && document.activeElement === document.body && roving) rowRefs.current.get(roving)?.focus()
+  })
+
+  const all = list.data
+  const approved = useMemo(
+    () => (all ?? []).filter((e) => e.status === 'approved' && !e.archived),
+    [all],
+  )
+  const drafts = (all ?? []).filter((e) => e.status === 'draft' && !e.archived)
   const anyActiveSandboxed = session
     ? activeList.some((a) => a.guard === 'sandboxed' || a.guard === 'vm')
     : approved.some((e) => draftActiveSet.has(e.name) && (e.guard === 'sandboxed' || e.guard === 'vm'))
@@ -366,14 +420,52 @@ export function EnvironmentsPanel({
     ? 'Toggle approved access bundles for this chat. Changes take effect on the next tool call.'
     : 'Chosen environments switch on when you send the first message.'
 
+  // Search + chips + ordering. Active (this chat, or the draft) first, then A to Z by name; the chip and the search
+  // narrow the same set, and the chip counts follow the search.
+  const q = query.trim().toLowerCase()
+  const searched = useMemo(() => (q ? approved.filter((e) => matchesEnvQuery(e, q)) : approved), [approved, q])
+  const activeCount = searched.filter((e) => isEnvOn(e.name)).length
+  const chipCounts: Record<EnvFilter, number> = {
+    all: searched.length,
+    active: activeCount,
+    approved: searched.length - activeCount,
+  }
+  const visible = searched
+    .filter((e) => filter === 'all' || (filter === 'active') === isEnvOn(e.name))
+    .sort((a, b) => Number(isEnvOn(b.name)) - Number(isEnvOn(a.name)) || compareEnvNames(a, b))
+  const rovingName = visible.some((e) => e.name === roving) ? roving : (visible[0]?.name ?? null)
+  const showToolbar = !list.isError && (list.isPending || approved.length > 0)
+  // Many pinned defaults would eat the viewport: past this many they fold behind a one-line header.
+  const availableShown = q ? availableEnvs.filter((e) => matchesEnvQuery(e, q)) : availableEnvs
+  const availableFolded = availableShown.length > AVAILABLE_FOLD_AT && !availableOpen && !q
+
+  const focusRow = (name: string | undefined) => {
+    if (!name) return
+    keyboardFocus.current = true
+    setRoving(name)
+    rowRefs.current.get(name)?.focus()
+  }
+  const toggleExpanded = (name: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (!next.delete(name)) next.add(name)
+      return next
+    })
+
   return (
     <>
-      <div data-environments-popover="" className="flex min-h-0 flex-1 flex-col text-sm">
+      <div
+        ref={rootRef}
+        data-environments-popover=""
+        onPointerDownCapture={() => {
+          keyboardFocus.current = false
+        }}
+        className="flex min-h-0 flex-1 flex-col text-sm"
+      >
         <div className="shrink-0 border-b border-border-subtle px-3 py-2">
           {onBack ? (
             <div className="flex items-center gap-1">
               <Button
-                ref={backRef}
                 variant="ghost"
                 size="sm"
                 onClick={onBack}
@@ -393,46 +485,125 @@ export function EnvironmentsPanel({
           <p className="mt-0.5 text-[11px] leading-snug text-fg-tertiary">{description}</p>
         </div>
 
+        {showToolbar && (
+          <div data-environments-toolbar="" className="flex shrink-0 flex-col gap-2 border-b border-border-subtle px-3 py-2">
+            <div className="relative">
+              <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-tertiary" />
+              <input
+                ref={searchRef}
+                type="text"
+                inputMode="search"
+                enterKeyHint="search"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-label="Search environments"
+                placeholder={`Search ${approved.length} environment${approved.length === 1 ? '' : 's'}`}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    focusRow(visible[0]?.name)
+                  }
+                }}
+                className="h-9 w-full min-w-0 rounded-lg border border-border-strong bg-layer-1/60 pr-8 pl-8 text-[13px] text-foreground outline-none placeholder:text-fg-secondary focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:h-11 pointer-coarse:text-base"
+              />
+              {query && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setQuery('')
+                    searchRef.current?.focus()
+                  }}
+                  className="absolute top-1/2 right-1 flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-fg-secondary hover:bg-layer-2 hover:text-foreground pointer-coarse:size-10"
+                >
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </div>
+            <div role="group" aria-label="Filter environments" className="flex items-center gap-1.5">
+              {ENV_FILTERS.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  data-env-filter={f.id}
+                  aria-pressed={filter === f.id}
+                  onClick={() => setFilter(f.id)}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors pointer-coarse:min-h-11 pointer-coarse:px-3.5 pointer-coarse:text-xs',
+                    filter === f.id
+                      ? 'border-foreground/40 bg-foreground text-background'
+                      : 'border-border-strong bg-layer-1 text-foreground hover:bg-layer-2',
+                  )}
+                >
+                  {f.label}
+                  <span className="tabular-nums opacity-80">{chipCounts[f.id]}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* The one scroll body. It is a plain block, not a flex column: as a flex column its children (the list had
+            `overflow-hidden`, so a min-height of 0) shrank to the cap instead of overflowing it, the body never had
+            anything to scroll and the list was clipped to its first rows. */}
         <div
           data-environments-scroll=""
-          className="flex min-h-0 max-h-[min(22rem,calc(var(--visible-band,100dvh)-14rem))] flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain p-3"
+          className="max-h-[min(28rem,calc(var(--visible-band,100dvh)-17rem))] min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 [-webkit-overflow-scrolling:touch]"
         >
-          {list.isPending && <p className="py-3 text-xs text-fg-tertiary">Loading environments…</p>}
-          {list.isError && <p className="py-2 text-xs text-danger">{list.error.message}</p>}
+          {list.isPending && <p className="px-1 py-3 text-xs text-fg-tertiary">Loading environments…</p>}
+          {list.isError && <p className="px-1 py-2 text-xs text-danger">{list.error.message}</p>}
 
-          {/* Pinned available environments as one-tap chips (§22) */}
-          {availableEnvs.length > 0 && (
+          {/* Pinned available environments as one-tap chips (§22); folded behind one line when there are many. */}
+          {availableShown.length > 0 && (
             <div
               data-available-envs=""
-              className="flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-layer-1/50 p-2.5"
+              className="mb-2 flex flex-col gap-1 rounded-xl border border-border-subtle bg-layer-1/50 px-2 py-1.5"
             >
-              <div className="text-[11px] font-semibold tracking-wider text-fg-tertiary uppercase">
-                Available (one-tap)
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {availableEnvs.map((env) => {
-                  const isOn = isEnvOn(env.name)
-                  const isBusy = pendingName === env.name
-                  return (
-                    <button
-                      key={env.name}
-                      type="button"
-                      disabled={isSwitchDisabled(isBusy)}
-                      onClick={() => toggle(env.name, env.title, !isOn)}
-                      className={cn(
-                        'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 pointer-coarse:min-h-9',
-                        isOn
-                          ? 'border-foreground/40 bg-foreground text-background'
-                          : 'border-border-strong bg-layer-1 text-foreground hover:bg-layer-2',
-                      )}
-                    >
-                      <EnvColorDot color={env.color} />
-                      <span>{env.title}</span>
-                      {isOn ? <Check className="size-3" /> : <Plus className="size-3 opacity-70" />}
-                    </button>
-                  )
-                })}
-              </div>
+              {availableShown.length > AVAILABLE_FOLD_AT && !q && (
+                <button
+                  type="button"
+                  aria-expanded={availableOpen}
+                  onClick={() => setAvailableOpen((v) => !v)}
+                  className="flex items-center gap-1.5 text-left text-[11px] font-semibold tracking-wider text-fg-secondary uppercase pointer-coarse:min-h-11"
+                >
+                  {availableOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                  Available (one-tap)
+                  <span className="font-medium tabular-nums">{availableShown.length}</span>
+                </button>
+              )}
+              {!availableFolded && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(availableShown.length <= AVAILABLE_FOLD_AT || q) && (
+                    <span className="text-[11px] font-semibold tracking-wider text-fg-secondary uppercase">Available (one-tap)</span>
+                  )}
+                  {availableShown.map((env) => {
+                    const isOn = isEnvOn(env.name)
+                    const isBusy = pendingName === env.name
+                    return (
+                      <button
+                        key={env.name}
+                        type="button"
+                        disabled={isSwitchDisabled(isBusy)}
+                        onClick={() => toggle(env.name, env.title, !isOn)}
+                        className={cn(
+                          'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 pointer-coarse:min-h-11',
+                          isOn
+                            ? 'border-foreground/40 bg-foreground text-background'
+                            : 'border-border-strong bg-layer-1 text-foreground hover:bg-layer-2',
+                        )}
+                      >
+                        <EnvColorDot color={env.color} />
+                        <span>{env.title}</span>
+                        {isOn ? <Check className="size-3" /> : <Plus className="size-3 opacity-70" />}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -445,9 +616,19 @@ export function EnvironmentsPanel({
             </div>
           )}
 
-          {approved.length > 0 && (
-            <ul className="flex flex-col divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-layer-1/40">
-              {approved.map((env) => {
+          {approved.length > 0 && visible.length === 0 && (
+            <p role="status" className="px-1 py-6 text-center text-xs text-fg-secondary">
+              No environments match
+            </p>
+          )}
+
+          {visible.length > 0 && (
+            <ul
+              data-environments-list=""
+              aria-label="Environments"
+              className="flex flex-col rounded-xl border border-border-subtle bg-layer-1/40"
+            >
+              {visible.map((env, index) => {
                 const active = activeMap.get(env.name)
                 const isOn = isEnvOn(env.name)
                 const isBusy = pendingName === env.name
@@ -455,84 +636,159 @@ export function EnvironmentsPanel({
                 const isAskAll = env.rules === 'ask_all'
                 const isPendingOff = pendingOffSet.has(env.name)
                 const needsLogin = Boolean(env.needs_login || active?.needs_login)
+                const isExpanded = expanded.has(env.name)
+                const detailsId = `${uid}-${env.name}`
+                const switchDisabled = isSwitchDisabled(isBusy)
+                const summary = summarizePrimitiveCounts(env.primitive_counts)
                 return (
-                  <li key={env.name} className="flex items-center gap-2.5 px-2.5 py-2">
-                    <EnvColorDot color={env.color} className="size-2.5" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                  <li
+                    key={env.name}
+                    ref={(el) => {
+                      if (el) rowRefs.current.set(env.name, el)
+                      else rowRefs.current.delete(env.name)
+                    }}
+                    data-env-row={env.name}
+                    data-active={isOn ? '' : undefined}
+                    tabIndex={env.name === rovingName ? 0 : -1}
+                    aria-label={`${env.title}${isOn ? ', on' : ', off'}`}
+                    onFocus={() => setRoving(env.name)}
+                    onKeyDown={(e) => {
+                      const own = e.target === e.currentTarget
+                      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                        e.preventDefault()
+                        if (e.key === 'ArrowUp' && index === 0) {
+                          searchRef.current?.focus()
+                        } else {
+                          focusRow(visible[e.key === 'ArrowDown' ? Math.min(index + 1, visible.length - 1) : index - 1]?.name)
+                        }
+                      } else if (e.key === 'Home' && own) {
+                        e.preventDefault()
+                        focusRow(visible[0]?.name)
+                      } else if (e.key === 'End' && own) {
+                        e.preventDefault()
+                        focusRow(visible[visible.length - 1]?.name)
+                      } else if (e.key === ' ' && own) {
+                        e.preventDefault()
+                        keyboardFocus.current = true
+                        if (!switchDisabled) toggle(env.name, env.title, !isOn)
+                      } else if (e.key === 'Enter' && own) {
+                        e.preventDefault()
+                        toggleExpanded(env.name)
+                      }
+                    }}
+                    className="border-b border-border-subtle outline-none first:rounded-t-xl last:rounded-b-xl last:border-b-0 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+                  >
+                    <div
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement).closest('a,button,input,[role="switch"]')) return
+                        toggleExpanded(env.name)
+                      }}
+                      className="flex min-h-10 cursor-pointer items-center gap-2 px-2.5 py-0.5 pointer-coarse:min-h-11 pointer-coarse:py-0"
+                    >
+                      <EnvColorDot color={env.color} className="size-2.5" />
+                      <div className="min-w-0 flex-1">
                         <Link
                           to="/vault/environments/$name"
                           params={{ name: env.name }}
+                          tabIndex={-1}
                           onClick={() => {
                             selectOwnerMachine()
                             onClose()
                           }}
-                          className="truncate text-[13px] font-medium text-foreground hover:underline"
+                          className="block max-w-full truncate text-[13px] leading-[18px] font-medium text-foreground hover:underline"
                         >
                           {env.title}
                         </Link>
-                        <EnvSandboxedBadge guard={active?.guard ?? env.guard} />
-                        <EnvRulesBadge rules={env.rules} />
-                        <EnvFenceBadge fence={env.fence} />
-                        {needsLogin && <LoginStatusBadge state="expired" />}
-                      </div>
-                      <div className="mt-0.5 truncate text-[11px] text-fg-tertiary">
-                        {summarizePrimitiveCounts(env.primitive_counts)}
-                        {inheritedSet.has(env.name) ? ' · inherited' : ''}
-                      </div>
-                      {needsLogin && (
-                        <div className="mt-1 flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            data-env-sign-in={env.name}
-                            disabled={isSigningIn || isBusy || isRemoteOwner || !ownerApi}
-                            title={remoteTip}
-                            onClick={() => void signIn(env.name, env.title)}
-                            className="inline-flex items-center gap-1 rounded-full bg-amber-600/20 px-2 py-0.5 text-[11px] font-semibold text-amber-950 transition-colors hover:bg-amber-600/30 disabled:opacity-50 dark:bg-amber-500/25 dark:text-amber-100 dark:hover:bg-amber-500/35 pointer-coarse:min-h-8"
-                          >
-                            <LogIn className="size-2.5" />
-                            {isSigningIn ? 'Signing in…' : 'Sign in'}
-                          </button>
+                        <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[11px] leading-4 whitespace-nowrap text-fg-secondary">
+                          {needsLogin && (
+                            <>
+                              <LoginStatusBadge state="expired" className="h-4 shrink-0 px-1.5 py-0 text-[10px]" />
+                              <button
+                                type="button"
+                                data-env-sign-in={env.name}
+                                disabled={isSigningIn || isBusy || isRemoteOwner || !ownerApi}
+                                title={remoteTip}
+                                onClick={() => void signIn(env.name, env.title)}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-600/20 px-2 py-0 text-[11px] font-semibold text-amber-950 transition-colors hover:bg-amber-600/30 disabled:opacity-50 dark:bg-amber-500/25 dark:text-amber-100 dark:hover:bg-amber-500/35 pointer-coarse:min-h-8"
+                              >
+                                <LogIn className="size-2.5" />
+                                {isSigningIn ? 'Signing in…' : 'Sign in'}
+                              </button>
+                            </>
+                          )}
+                          {active?.expires_at_ms != null && (
+                            <span
+                              data-env-auto-off-row=""
+                              className={cn(
+                                'inline-flex shrink-0 items-center gap-1 font-medium tabular-nums',
+                                isAskAll ? 'text-orange-700 dark:text-orange-300' : 'text-fg-secondary',
+                              )}
+                            >
+                              <Clock className="size-3 shrink-0" />
+                              <span>auto-off in {formatAutoOffCountdown(active.expires_at_ms, now)}</span>
+                              <button
+                                type="button"
+                                data-env-extend={env.name}
+                                disabled={!session || extendingName === env.name || isBusy || isRemoteOwner}
+                                title={remoteTip}
+                                onClick={() => void extendAutoOff(env.name, env.title)}
+                                className="rounded px-1 py-0 text-[11px] font-semibold underline decoration-current/40 underline-offset-2 transition-colors hover:bg-layer-2 hover:decoration-current disabled:opacity-50 pointer-coarse:min-h-8"
+                              >
+                                {extendingName === env.name ? 'Extending…' : 'Extend'}
+                              </button>
+                            </span>
+                          )}
+                          <EnvSandboxedBadge compact guard={active?.guard ?? env.guard} className="h-4 shrink-0 leading-none" />
+                          {env.rules !== 'normal' && <EnvRulesBadge rules={env.rules} className="h-4 shrink-0 px-1.5 py-0 text-[10px]" />}
+                          <span className="min-w-0 truncate">{summary}</span>
                         </div>
-                      )}
+                      </div>
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        aria-expanded={isExpanded}
+                        aria-controls={detailsId}
+                        aria-label={`${isExpanded ? 'Hide' : 'Show'} details for ${env.title}`}
+                        onClick={() => toggleExpanded(env.name)}
+                        className="flex size-6 shrink-0 items-center justify-center rounded-md text-fg-secondary hover:bg-layer-2 hover:text-foreground pointer-coarse:h-11 pointer-coarse:w-8"
+                      >
+                        <ChevronDown className={cn('size-3.5 transition-transform', isExpanded && 'rotate-180')} />
+                      </button>
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex shrink-0 items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                      >
+                        <Switch
+                          size={coarse ? 'default' : 'sm'}
+                          tabIndex={-1}
+                          aria-label={`Toggle ${env.title}`}
+                          checked={isOn}
+                          disabled={switchDisabled}
+                          onCheckedChange={(checked) => toggle(env.name, env.title, checked)}
+                          className={cn(isOn && isAskAll && 'data-[state=checked]:bg-orange-600')}
+                        />
+                      </div>
+                    </div>
+                    {/* Always mounted, hidden until the row is expanded: network chip, full badges, inherited, pending-off. */}
+                    <div
+                      id={detailsId}
+                      data-env-details=""
+                      hidden={!isExpanded}
+                      className={cn('flex-wrap items-center gap-1.5 pr-3 pb-2 pl-[26px]', isExpanded ? 'flex' : 'hidden')}
+                    >
+                      <EnvSandboxedBadge guard={active?.guard ?? env.guard} />
+                      <EnvRulesBadge rules={env.rules} />
+                      <EnvFenceBadge fence={env.fence} />
+                      <span className="text-[11px] text-fg-secondary">
+                        {summary}
+                        {inheritedSet.has(env.name) ? ' · inherited' : ''}
+                      </span>
                       {isPendingOff && (
-                        <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-warning">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-warning">
                           <Clock className="size-3" />
                           turning off after current job
-                        </div>
+                        </span>
                       )}
-                      {active?.expires_at_ms != null && (
-                        <div
-                          data-env-auto-off-row=""
-                          className={cn(
-                            'mt-1 flex items-center gap-1.5 text-[11px] font-medium tabular-nums',
-                            isAskAll ? 'text-orange-700 dark:text-orange-300' : 'text-fg-secondary',
-                          )}
-                        >
-                          <Clock className="size-3 shrink-0" />
-                          <span>auto-off in {formatAutoOffCountdown(active.expires_at_ms, now)}</span>
-                          <button
-                            type="button"
-                            data-env-extend={env.name}
-                            disabled={!session || extendingName === env.name || isBusy || isRemoteOwner}
-                            title={remoteTip}
-                            onClick={() => void extendAutoOff(env.name, env.title)}
-                            className="rounded px-1.5 py-0.5 text-[11px] font-semibold underline decoration-current/40 underline-offset-2 transition-colors hover:bg-layer-2 hover:decoration-current disabled:opacity-50 pointer-coarse:min-h-8"
-                          >
-                            {extendingName === env.name ? 'Extending…' : 'Extend'}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex shrink-0 items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11">
-                      <Switch
-                        size={coarse ? 'default' : 'sm'}
-                        aria-label={`Toggle ${env.title}`}
-                        checked={isOn}
-                        disabled={isSwitchDisabled(isBusy)}
-                        onCheckedChange={(checked) => toggle(env.name, env.title, checked)}
-                        className={cn(isOn && isAskAll && 'data-[state=checked]:bg-orange-600')}
-                      />
                     </div>
                   </li>
                 )
@@ -542,7 +798,7 @@ export function EnvironmentsPanel({
 
           {/* Collapsed Drafts (N) footer per §10 */}
           {drafts.length > 0 && (
-            <div className="rounded-xl border border-border-subtle bg-layer-1/30">
+            <div className="mt-2 rounded-xl border border-border-subtle bg-layer-1/30">
               <button
                 type="button"
                 aria-expanded={draftsOpen}
@@ -591,13 +847,16 @@ export function EnvironmentsPanel({
           </div>
         )}
 
-        <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-border-subtle px-2.5 py-2">
+        <div
+          data-environments-footer=""
+          className="flex shrink-0 items-center justify-between gap-1.5 border-t border-border-subtle px-2.5 py-2"
+        >
           <div className="flex items-center gap-1">
             <Button
               size="sm"
               variant="outline"
               data-environments-popover-new=""
-              className="h-7 px-2 text-xs pointer-coarse:min-h-10"
+              className="h-7 px-2 text-xs pointer-coarse:min-h-11"
               onClick={() => requestDialog({ kind: 'new' })}
             >
               <Plus className="size-3.5" /> New
@@ -605,7 +864,7 @@ export function EnvironmentsPanel({
             <Button
               size="sm"
               variant="ghost"
-              className="h-7 px-2 text-xs pointer-coarse:min-h-10"
+              className="h-7 px-2 text-xs pointer-coarse:min-h-11"
               onClick={() => {
                 selectOwnerMachine()
                 onClose()
@@ -618,7 +877,7 @@ export function EnvironmentsPanel({
           <Button
             size="sm"
             variant="ghost"
-            className="h-7 px-2 text-xs pointer-coarse:min-h-10"
+            className="h-7 px-2 text-xs pointer-coarse:min-h-11"
             onClick={onClose}
           >
             Done
@@ -663,6 +922,7 @@ export function EnvironmentsPopover({
   side?: 'top' | 'right' | 'bottom' | 'left'
   align?: 'start' | 'center' | 'end'
 }) {
+  const coarse = usePointerCoarse()
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const [dialogAction, setDialogAction] = useState<EnvironmentsDialogAction | null>(null)
   const open = controlledOpen ?? uncontrolledOpen
@@ -684,6 +944,8 @@ export function EnvironmentsPopover({
         title="Environments"
         popoverClassName={ENVIRONMENTS_POPOVER_CLASS}
         sheetBodyClassName="flex flex-col overflow-hidden p-0"
+        // The search field is the first tabbable: on a touch device Radix would focus it and raise the soft keyboard.
+        onOpenAutoFocus={coarse ? (e) => e.preventDefault() : undefined}
         trigger={trigger ?? fallbackTrigger}
       >
         <EnvironmentsPanel
