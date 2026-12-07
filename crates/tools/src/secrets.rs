@@ -331,6 +331,18 @@ impl TestLock {
         TestReadGuard(self)
     }
 
+    fn try_read(&'static self) -> Option<TestReadGuard> {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if st.writer || st.writers_waiting > 0 {
+            return None;
+        }
+        st.readers += 1;
+        Some(TestReadGuard(self))
+    }
+
     fn lock(&'static self) -> TestLockGuard {
         let mut st = self
             .state
@@ -398,6 +410,13 @@ pub(crate) fn test_secrets_read() -> TestReadGuard {
     TEST_OVERRIDE_LOCK.read()
 }
 
+/// Non-blocking shared read access to [`TEST_OVERRIDE_LOCK`]; returns `None`
+/// when a writer holds or is waiting on the lock.
+#[cfg(test)]
+pub(crate) fn test_secrets_try_read() -> Option<TestReadGuard> {
+    TEST_OVERRIDE_LOCK.try_read()
+}
+
 /// Scoped test-only override for [`INSTALLED`]; serializes tests that install an
 /// override and restores `None` on drop before releasing the lock.
 #[cfg(test)]
@@ -453,6 +472,13 @@ static TEST_GRANTS_OVERRIDE: std::sync::RwLock<Option<Arc<dyn ::oauth::Grants>>>
 #[cfg(test)]
 pub(crate) fn test_grants_read() -> TestReadGuard {
     TEST_GRANTS_LOCK.read()
+}
+
+/// Non-blocking shared read access to [`TEST_GRANTS_LOCK`]; returns `None`
+/// when a writer holds or is waiting on the lock.
+#[cfg(test)]
+pub(crate) fn test_grants_try_read() -> Option<TestReadGuard> {
+    TEST_GRANTS_LOCK.try_read()
 }
 
 /// Private RAII guard restoring `::oauth::IS_HUB` on drop. Stored inside
@@ -721,5 +747,89 @@ mod tests {
         let mut out = ToolOutput::ok("hunter22");
         redact_output(&mut out);
         assert_eq!(out.content, "hunter22");
+    }
+
+    #[test]
+    fn test_lock_try_read_returns_none_while_writer_active_or_waiting() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        static LOCAL_LOCK: TestLock = TestLock::new();
+
+        // 1. Writer holding TEST_OVERRIDE_LOCK: try_read must return None
+        // without blocking (bounded by a 5 s channel timeout on a worker thread).
+        let writer = TEST_OVERRIDE_LOCK.lock();
+        let (tx, rx) = mpsc::channel();
+        let probe = std::thread::spawn(move || {
+            let _ = tx.send(test_secrets_try_read().is_none());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("try_read must not block while writer holds TEST_OVERRIDE_LOCK"),
+            "try_read must return None while writer holds TEST_OVERRIDE_LOCK"
+        );
+        probe.join().expect("probe thread panicked");
+        drop(writer);
+
+        // After the writer drops, try_read succeeds once no sibling test holds
+        // TEST_OVERRIDE_LOCK (immediate when uncontended; bounded wait under
+        // parallel test execution).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut acquired = None;
+        while Instant::now() < deadline {
+            if let Some(guard) = test_secrets_try_read() {
+                acquired = Some(guard);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            acquired.is_some(),
+            "try_read must return Some after writer drops TEST_OVERRIDE_LOCK"
+        );
+        drop(acquired);
+
+        // 2. Private TestLock: deterministic immediate checks for both an active
+        // writer and a queued waiting writer (writer-preferring path).
+        let local_writer = LOCAL_LOCK.lock();
+        assert!(LOCAL_LOCK.try_read().is_none());
+        drop(local_writer);
+        assert!(LOCAL_LOCK.try_read().is_some());
+
+        let reader = LOCAL_LOCK.read();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let _ = started_tx.send(());
+            let _w = LOCAL_LOCK.lock();
+            let _ = done_tx.send(());
+        });
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("waiter thread should start");
+        let wait_deadline = Instant::now() + Duration::from_secs(5);
+        while LOCAL_LOCK
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .writers_waiting
+            == 0
+        {
+            assert!(
+                Instant::now() < wait_deadline,
+                "timed out waiting for writer to queue"
+            );
+            std::thread::yield_now();
+        }
+        assert!(
+            LOCAL_LOCK.try_read().is_none(),
+            "try_read must return None while a writer is waiting"
+        );
+        drop(reader);
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("queued writer should acquire lock after reader drops");
+        waiter.join().expect("waiter thread panicked");
+        assert!(LOCAL_LOCK.try_read().is_some());
     }
 }

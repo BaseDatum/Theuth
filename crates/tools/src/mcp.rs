@@ -3912,24 +3912,34 @@ async fn proactive_oauth_refresher(
     let mut tick = tokio::time::interval(OAUTH_REFRESH_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
+        #[cfg(test)]
+        if let Some(_grants) = secrets::test_grants_try_read()
+            && let Some(_secrets) = secrets::test_secrets_try_read()
         {
-            #[cfg(test)]
-            let _grants = secrets::test_grants_read();
-            #[cfg(test)]
-            let _secrets = secrets::test_secrets_read();
-            if !migrated {
-                migrated = oauth::migrate_files(&auth_dir).await;
-            }
-            if ::oauth::is_hub() {
-                refresh_due_mcp_oauth(&dir, &auth_dir, &mut backoff).await;
-            } else {
-                backoff.clear();
-            }
+            run_oauth_refresh_tick(&dir, &auth_dir, &mut migrated, &mut backoff).await;
         }
+        #[cfg(not(test))]
+        run_oauth_refresh_tick(&dir, &auth_dir, &mut migrated, &mut backoff).await;
         tokio::select! {
             _ = tick.tick() => {}
             () = shutdown.cancelled() => return,
         }
+    }
+}
+
+async fn run_oauth_refresh_tick(
+    dir: &Path,
+    auth_dir: &Path,
+    migrated: &mut bool,
+    backoff: &mut HashMap<String, (u32, u32, tokio::time::Instant)>,
+) {
+    if !*migrated {
+        *migrated = oauth::migrate_files(auth_dir).await;
+    }
+    if ::oauth::is_hub() {
+        refresh_due_mcp_oauth(dir, auth_dir, backoff).await;
+    } else {
+        backoff.clear();
     }
 }
 
