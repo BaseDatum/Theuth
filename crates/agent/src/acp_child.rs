@@ -133,7 +133,7 @@ pub struct AcpChild {
     titled: bool,
     /// An unusable `usage_update.cost` was already logged (once per connection).
     meter_warned: bool,
-    /// `agents.yaml` `model:` — shown when the harness reports no model (06 §8.2).
+    /// `agents.yaml` `model:`, or a node child's spawn `model` — shown when the harness reports no model (06 §8.2).
     fallback_model: Option<String>,
     /// The model last persisted and published for this session (06 §8.2):
     /// the harness's `configOptions` model select, else [`Self::fallback_model`].
@@ -584,7 +584,7 @@ const OPTION_TIMEOUT: Duration = Duration::from_secs(10);
 impl AcpChild {
     /// Bind session `id` to harness `name` reached over `transport`, prompting
     /// in `cwd`; `resume` is the stored ACP session id to `session/load`;
-    /// `fallback_model` is the entry's `model:` label (06 §8.2); `meta` is
+    /// `fallback_model` is the entry's `model:` label, or a node child's spawn `model` (06 §8.2); `meta` is
     /// what a remote theuth reads from `session/new` `_meta` and `model` /
     /// `effort` the picks a local harness switches to through its options
     /// (67 §8, 75 §8); `mcp_servers` goes into `session/new.mcpServers`
@@ -4015,7 +4015,7 @@ pub(crate) mod tests {
             )
         }
 
-        fn send(&self, v: serde_json::Value) {
+        pub(crate) fn send(&self, v: serde_json::Value) {
             self.to_client.send(v.to_string()).unwrap();
         }
 
