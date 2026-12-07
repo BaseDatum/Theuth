@@ -773,26 +773,9 @@ mod tests {
         probe.join().expect("probe thread panicked");
         drop(writer);
 
-        // After the writer drops, try_read succeeds once no sibling test holds
-        // TEST_OVERRIDE_LOCK (immediate when uncontended; bounded wait under
-        // parallel test execution).
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut acquired = None;
-        while Instant::now() < deadline {
-            if let Some(guard) = test_secrets_try_read() {
-                acquired = Some(guard);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert!(
-            acquired.is_some(),
-            "try_read must return Some after writer drops TEST_OVERRIDE_LOCK"
-        );
-        drop(acquired);
-
-        // 2. Private TestLock: deterministic immediate checks for both an active
-        // writer and a queued waiting writer (writer-preferring path).
+        // 2. Private TestLock: deterministic immediate checks for an active
+        // writer, post-drop acquisition, and a queued waiting writer
+        // (writer-preferring path), without polling global TEST_OVERRIDE_LOCK.
         let local_writer = LOCAL_LOCK.lock();
         assert!(LOCAL_LOCK.try_read().is_none());
         drop(local_writer);
