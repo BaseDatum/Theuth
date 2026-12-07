@@ -578,6 +578,7 @@
   "polish",
   "polish_effort",
   "polish_model",
+  "preflight_schedule",
   "probe_secret_connection",
   "project_create",
   "project_delete",
