@@ -2592,6 +2592,7 @@ mod tests {
 
     #[tokio::test]
     async fn middle_truncation_keeps_20_head_and_80_tail_with_sentinel() {
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = crate::test_dir("tlog-trunc");
         let cfg = TerminalHistoryConfig {
             max_bytes_per_terminal: 1000,
@@ -2629,6 +2630,7 @@ mod tests {
 
     #[tokio::test]
     async fn alt_screen_dropped_from_plain_preserved_in_raw_zst() {
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = crate::test_dir("tlog-alt");
         let rec = TerminalRecorder::create(make_init(
             dir.path(),
@@ -2657,6 +2659,7 @@ mod tests {
 
     #[tokio::test]
     async fn echo_off_and_password_prompt_suppress_input_in_events_jsonl() {
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = crate::test_dir("tlog-echo");
         let rec = TerminalRecorder::create(make_init(
             dir.path(),
@@ -2754,6 +2757,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn permissions_are_0700_dir_and_0600_files() {
+        let _secrets = crate::secrets::test_secrets_read();
         use std::os::unix::fs::PermissionsExt;
         let dir = crate::test_dir("tlog-perms");
         let rec = TerminalRecorder::create(make_init(
@@ -2813,6 +2817,7 @@ mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn cell_kernel_strict_exclusion_creates_zero_dirs_and_zero_journal_calls() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::pty::{StartArgs, StartPty};
         use crate::jobs::tests::fixture;
 
@@ -2869,6 +2874,7 @@ mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn owner_agent_and_shell_job_all_record_and_quiet_excluded() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::jobs::tests::{fixture, settled};
         use crate::pty::{
             OpenOwnerTerminal, OwnerTerminalInput, OwnerTerminalResize, StartArgs, StartTool,
@@ -3027,6 +3033,7 @@ mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn owner_pty_agent_visible_triggered_by_attach_send_wait_and_screen() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::jobs::tests::fixture;
         use crate::pty::{
             AttachWatcher, OpenOwnerTerminal, Screen, SendArgs, SendInput, Wait, WaitArgs,
@@ -3163,6 +3170,7 @@ mod tests {
     #[cfg(all(unix, not(target_os = "ios")))]
     #[tokio::test]
     async fn real_pty_termios_echo_off_suppresses_password_in_events_jsonl() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::jobs::tests::fixture;
         use crate::pty::{OpenOwnerTerminal, OwnerTerminalInput};
 
@@ -3253,6 +3261,7 @@ mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn close_sessions_preserves_terminal_history_and_removes_cell_dir() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::jobs::tests::fixture;
         use crate::pty::{StartArgs, StartPty};
 
@@ -3332,6 +3341,7 @@ mod tests {
     /// and must count dropped bytes/events when the bounded channel fills up.
     #[tokio::test]
     async fn stalled_background_writer_never_blocks_and_counts_dropped_bytes() {
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = crate::test_dir("tlog-nonblocking");
         let gate = Arc::new(Mutex::new(()));
         let held = gate.lock().unwrap();

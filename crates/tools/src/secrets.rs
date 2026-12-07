@@ -278,8 +278,28 @@ pub trait Secrets: Send + Sync {
 static INSTALLED: OnceLock<Arc<dyn Secrets>> = OnceLock::new();
 
 #[cfg(test)]
+struct TestLockState {
+    readers: usize,
+    writer: bool,
+    writers_waiting: usize,
+}
+
+/// Process-wide test lock protecting global test hooks ([`TEST_OVERRIDE`],
+/// [`TEST_GRANTS_OVERRIDE`], and `::oauth::IS_HUB`).
+///
+/// - Blocks the calling OS thread on a [`std::sync::Condvar`] until shared
+///   (`read`) or exclusive (`lock`) access is available.
+/// - **Not reentrant**: never take the same `TestLock` twice on one thread (in
+///   any combination of `read` and `lock`), or it will deadlock — `lock` always
+///   blocks on itself, and writer-preferring `read` blocks if a writer arrives
+///   between two nested `read` calls.
+/// - **Must not be held across a nested runtime's `block_on`** (or any blocking
+///   wait on work that might acquire the same lock on the same thread).
+/// - **Lock order**: whenever a test needs both [`TEST_GRANTS_LOCK`] and
+///   [`TEST_OVERRIDE_LOCK`], always acquire [`TEST_GRANTS_LOCK`] first.
+#[cfg(test)]
 struct TestLock {
-    held: std::sync::Mutex<bool>,
+    state: std::sync::Mutex<TestLockState>,
     ready: std::sync::Condvar,
 }
 
@@ -287,24 +307,65 @@ struct TestLock {
 impl TestLock {
     const fn new() -> Self {
         Self {
-            held: std::sync::Mutex::new(false),
+            state: std::sync::Mutex::new(TestLockState {
+                readers: 0,
+                writer: false,
+                writers_waiting: 0,
+            }),
             ready: std::sync::Condvar::new(),
         }
     }
 
-    fn lock(&'static self) -> TestLockGuard {
-        let mut held = self
-            .held
+    fn read(&'static self) -> TestReadGuard {
+        let mut st = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while *held {
-            held = self
+        while st.writer || st.writers_waiting > 0 {
+            st = self
                 .ready
-                .wait(held)
+                .wait(st)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
-        *held = true;
+        st.readers += 1;
+        TestReadGuard(self)
+    }
+
+    fn lock(&'static self) -> TestLockGuard {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.writers_waiting += 1;
+        while st.writer || st.readers > 0 {
+            st = self
+                .ready
+                .wait(st)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        st.writers_waiting -= 1;
+        st.writer = true;
         TestLockGuard(self)
+    }
+}
+
+/// Shared reader guard for a [`TestLock`]; allows concurrent readers while
+/// excluding any writer override until dropped.
+#[cfg(test)]
+pub(crate) struct TestReadGuard(&'static TestLock);
+
+#[cfg(test)]
+impl Drop for TestReadGuard {
+    fn drop(&mut self) {
+        let mut st = self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.readers -= 1;
+        if st.readers == 0 {
+            self.0.ready.notify_all();
+        }
     }
 }
 
@@ -314,13 +375,13 @@ struct TestLockGuard(&'static TestLock);
 #[cfg(test)]
 impl Drop for TestLockGuard {
     fn drop(&mut self) {
-        let mut held = self
+        let mut st = self
             .0
-            .held
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *held = false;
-        self.0.ready.notify_one();
+        st.writer = false;
+        self.0.ready.notify_all();
     }
 }
 
@@ -329,6 +390,13 @@ static TEST_OVERRIDE_LOCK: TestLock = TestLock::new();
 
 #[cfg(test)]
 static TEST_OVERRIDE: std::sync::RwLock<Option<Arc<dyn Secrets>>> = std::sync::RwLock::new(None);
+
+/// Hold shared read access to [`TEST_OVERRIDE_LOCK`] so no concurrent test can
+/// install a [`test_override`] while this test reads `secrets::*` hooks.
+#[cfg(test)]
+pub(crate) fn test_secrets_read() -> TestReadGuard {
+    TEST_OVERRIDE_LOCK.read()
+}
 
 /// Scoped test-only override for [`INSTALLED`]; serializes tests that install an
 /// override and restores `None` on drop before releasing the lock.
@@ -379,11 +447,60 @@ static TEST_GRANTS_LOCK: TestLock = TestLock::new();
 static TEST_GRANTS_OVERRIDE: std::sync::RwLock<Option<Arc<dyn ::oauth::Grants>>> =
     std::sync::RwLock::new(None);
 
-/// Scoped test-only override for [`OAUTH_GRANTS`]; serializes tests that install
-/// an override and restores `None` on drop before releasing the lock.
+/// Hold shared read access to [`TEST_GRANTS_LOCK`] so no concurrent test can
+/// install a [`test_grants_override`] or mutate `::oauth::IS_HUB` while this
+/// test reads [`oauth_grants`] or `::oauth::is_hub`.
+#[cfg(test)]
+pub(crate) fn test_grants_read() -> TestReadGuard {
+    TEST_GRANTS_LOCK.read()
+}
+
+/// Private RAII guard restoring `::oauth::IS_HUB` on drop. Stored inside
+/// [`TestGrantsGuard`] ahead of `_lock` so `::oauth::IS_HUB` cannot be mutated
+/// without holding [`TEST_GRANTS_LOCK`] and is always restored before the lock
+/// is released.
+#[cfg(test)]
+struct HubGuard {
+    prev: bool,
+}
+
+#[cfg(test)]
+impl Drop for HubGuard {
+    fn drop(&mut self) {
+        ::oauth::set_hub(self.prev);
+    }
+}
+
+/// Scoped test-only override for [`OAUTH_GRANTS`] (and optionally
+/// `::oauth::IS_HUB`); serializes tests that install an override and restores
+/// `None` and the previous hub state on drop before releasing
+/// [`TEST_GRANTS_LOCK`].
 #[cfg(test)]
 pub(crate) struct TestGrantsGuard {
+    // Drop order is load-bearing: `hub` restores `::oauth::IS_HUB` before
+    // `_lock` releases `TEST_GRANTS_LOCK`.
+    hub: Option<HubGuard>,
     _lock: TestLockGuard,
+}
+
+#[cfg(test)]
+impl TestGrantsGuard {
+    /// Override `::oauth::IS_HUB` while this grants guard is held. May be
+    /// called multiple times to toggle hub mode mid-test; the initial value
+    /// before the first call is restored on drop before releasing
+    /// [`TEST_GRANTS_LOCK`].
+    pub(crate) fn set_hub(&mut self, hub: bool) {
+        let _ = self.hub.get_or_insert_with(|| HubGuard {
+            prev: ::oauth::is_hub(),
+        });
+        ::oauth::set_hub(hub);
+    }
+
+    /// Builder form of [`Self::set_hub`] for tests that set hub state up front.
+    pub(crate) fn with_hub(mut self, hub: bool) -> Self {
+        self.set_hub(hub);
+        self
+    }
 }
 
 #[cfg(test)]
@@ -399,7 +516,10 @@ impl Drop for TestGrantsGuard {
 pub(crate) fn test_grants_override(g: Arc<dyn ::oauth::Grants>) -> TestGrantsGuard {
     let lock = TEST_GRANTS_LOCK.lock();
     *TEST_GRANTS_OVERRIDE.write().expect("test grants lock") = Some(g);
-    TestGrantsGuard { _lock: lock }
+    TestGrantsGuard {
+        hub: None,
+        _lock: lock,
+    }
 }
 
 /// Install the vault-backed OAuth grants store (for replicated MCP OAuth
@@ -592,7 +712,9 @@ mod tests {
 
     #[test]
     fn identity_when_nothing_installed() {
-        let _lock = TEST_OVERRIDE_LOCK.lock();
+        let _grants = test_grants_read();
+        let _secrets = test_secrets_read();
+        assert!(oauth_grants().is_none());
         let mut args = serde_json::json!({"a": "{{secret:X}}"});
         assert_eq!(expand(&mut args), Ok(0));
         assert!(matches!(redact("{{secret:X}} hunter22"), Cow::Borrowed(_)));
