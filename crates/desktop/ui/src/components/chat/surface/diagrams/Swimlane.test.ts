@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'vitest'
+import { LINE_PX, PAD_X, PAD_Y, SUB_PX, textWidth, wrapLabel } from '@/lib/diagram/elk'
+import { drawnLines } from './drawn-text.testutil'
 import type { DiagramTokens } from '@/lib/diagram-theme'
 import { fixedLayout } from '@/lib/graph-layout'
 import { bands, dropDangling, type SwimlaneData, SwimlaneSvg, swimlaneText, toElk } from './Swimlane'
@@ -70,4 +72,20 @@ test('streaming drops steps in unknown lanes and dangling edges; the text twin e
   expect(d.edges).toHaveLength(p.edges.length)
   const golden = readFileSync(new URL('tests/golden/valid-swimlane-w100.txt', RUST), 'utf8')
   expect(`${swimlaneText(p)}\n`).toBe(golden)
+})
+
+test('an overlong sub wraps and the step box covers every drawn line, decision and data boxes included', () => {
+  const sub = 'waiting for the approver to sign the long form off today and tomorrow, then archive it somewhere safe and keep going'
+  const p = { lanes: [{ id: 'l', label: 'Lane' }], steps: [{ id: 'a', lane: 'l', label: 'Review', sub }, { id: 'b', lane: 'l', kind: 'decision', label: 'Ok?', sub: 'x'.repeat(70) }, { id: 'c', lane: 'l', kind: 'data', label: 'Out', sub }], edges: [] } as unknown as SwimlaneData
+  const layout = fixedLayout(toElk(p))
+  const html = renderToStaticMarkup(createElement(SwimlaneSvg, { props: p, layout, tokens: TOKENS, markerId: 'sw' }))
+  for (const s of p.steps) {
+    const box = layout.nodes.find((n) => n.id === s.id)!
+    const lines = drawnLines(html, s.id)
+    const sub = lines.slice(wrapLabel(s.label).length)
+    const slack = s.kind === 'decision' || s.kind === 'data' ? 20 : 0
+    expect(sub.length).toBeGreaterThanOrEqual(2)
+    expect(box.h).toBeGreaterThanOrEqual(lines.length * LINE_PX + 2 * PAD_Y)
+    for (const l of sub) expect(textWidth(l.text, SUB_PX, true) + 2 * PAD_X).toBeLessThanOrEqual(box.w - slack)
+  }
 })

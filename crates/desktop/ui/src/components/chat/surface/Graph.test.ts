@@ -7,6 +7,7 @@ import type { GraphData, Layout } from '@/lib/graph-layout'
 import { adjacencyText, edgeLabelAt, GraphSvg } from './Graph'
 import { parseSpec } from './parse'
 import { fixedLayout as elkFixed, toElk } from '@/lib/graph-layout'
+import { boxText, PAD_X, SUB_PX, subExtra, tagExtra, textWidth } from '@/lib/diagram/elk'
 import { labelBox, LABEL_GAP, truncate } from '@/lib/diagram/label'
 
 const HERE = new URL('./__fixtures__/', import.meta.url)
@@ -110,7 +111,7 @@ test('valid-graph-extended draws nested groups, boundary dashes, sub/tag/icon, t
   // Nodes: every unit carries `data-unit` beside `data-node`; `sub` mono, `tag` rx=2, icons inline (no foreignObject).
   expect(html.match(/data-unit="/g)?.length).toBe(g.nodes.length + g.edges.length)
   expect(html.match(/data-node="/g)?.length).toBe(g.nodes.length)
-  expect(html).toContain('>:8080</text>')
+  expect(html).toContain('>:8080</tspan>')
   expect(/<g data-tag="SERVICE"><rect[^>]*rx="2"/.test(html)).toBe(true)
   expect(html.match(/data-icon="/g)?.length).toBe(4)
   expect(html).not.toContain('foreignObject')
@@ -163,9 +164,9 @@ test('adjacencyText prints sub, tag, nested groups and ✗→ like crates/surfac
   expect(`${adjacencyText(graphOf('valid-graph-extended', true))}\n`).toBe(golden)
 })
 
-test('over-long node sub (>40) and tag (>12) parse and render visually truncated with full <title>', () => {
-  const sub41 = 's'.repeat(41)
-  const tag15 = 'A VERY LONG TAG'
+test('an over-long node sub and tag wrap, then end in an ellipsis on the last shown line with the full text as <title>', () => {
+  const sub = Array.from({ length: 80 }, () => 'word').join(' ')
+  const tag = 'A VERY LONG TAG THAT KEEPS GOING AND GOING ON AND ON'
   const parsed = parseSpec(
     JSON.stringify({
       root: 'g',
@@ -173,7 +174,7 @@ test('over-long node sub (>40) and tag (>12) parse and render visually truncated
         g: {
           type: 'Graph',
           props: {
-            nodes: [{ id: 'api', label: 'API', sub: sub41, tag: tag15 }],
+            nodes: [{ id: 'api', label: 'API', sub, tag }],
             edges: [],
           },
         },
@@ -183,7 +184,34 @@ test('over-long node sub (>40) and tag (>12) parse and render visually truncated
   expect('spec' in parsed).toBe(true)
   if (!('spec' in parsed)) return
   const g = parsed.spec.elements.g!.props as unknown as GraphData
-  const html = renderToStaticMarkup(createElement(GraphSvg, { graph: g, layout: elkFixed(toElk(g)), tokens: TOKENS, markerId: 'm' }))
-  expect(html).toContain(`<title>${sub41}</title>${truncate(sub41, 40)}</text>`)
-  expect(html).toContain(`<title>${tag15}</title>${truncate(tag15, 12)}</text>`)
+  const layout = elkFixed(toElk(g))
+  const html = renderToStaticMarkup(createElement(GraphSvg, { graph: g, layout, tokens: TOKENS, markerId: 'm' }))
+  const text = boxText('API', [subExtra(sub), tagExtra(tag)])
+  expect(text.extras[0]!.lines).toHaveLength(3)
+  expect(text.extras[0]!.lines[2]!.endsWith('…')).toBe(true)
+  expect(html).toContain(`<title>${sub}</title><tspan`)
+  expect(html).toContain(`<title>${tag}</title>${text.extras[1]!.lines[0]}</text>`)
+  expect(layout.nodes[0]!.h).toBe(text.size.h)
+})
+
+test('the owner\'s LR graph: every sub is drawn in wrapped mono lines that sit inside its box', () => {
+  const nodes = [
+    { id: 'tasks', label: 'Tasks', sub: '4 tasks, in flight' },
+    { id: 'drafts', label: 'Drafts', sub: 'format, approve drafts' },
+    { id: 'programs', label: 'Programs', sub: 'software + non-software' },
+    { id: 'views', label: 'Views', sub: 'Graphs view, stage lit' },
+    { id: 'agents', label: 'Agents', sub: 'a long description of what the agents do, in four or five words more' },
+  ]
+  const g = { direction: 'LR', nodes, edges: [{ from: 'tasks', to: 'drafts' }, { from: 'drafts', to: 'programs' }, { from: 'programs', to: 'views' }] } as unknown as GraphData
+  const layout = elkFixed(toElk(g))
+  const html = renderToStaticMarkup(createElement(GraphSvg, { graph: g, layout, tokens: TOKENS, markerId: 'm' }))
+  for (const n of nodes) {
+    const box = layout.nodes.find((b) => b.id === n.id)!
+    const lines = boxText(n.label, [subExtra(n.sub)]).extras[0]!.lines
+    for (const line of lines) {
+      expect(textWidth(line, SUB_PX, true) + 2 * PAD_X).toBeLessThanOrEqual(box.w)
+      expect(html).toContain(`>${line}</tspan>`)
+    }
+    expect(box.h).toBe(boxText(n.label, [subExtra(n.sub)]).size.h)
+  }
 })
