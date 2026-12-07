@@ -176,7 +176,7 @@ export function AttachPicker({
 
   // ---- Browse sources (§7.4), fetched in parallel, shown as they arrive.
   const browsing = open && debounced === ''
-  const attachableTerminals = useLiveUserTerminals(api, open && tab === 'all')
+  const attachableTerminals = useLiveUserTerminals(api, open && tab === 'all', 'all')
   const notes = useNotes()
   const knowledge = useQuery({
     queryKey: [...queryKeys.knowledgeList, 'attach'],
