@@ -57,7 +57,8 @@ impl LoginRunner {
             .states
             .read()
             .iter()
-            .filter_map(|((e, _), st)| (e == env_name).then(|| st.clone()))
+            .filter(|((e, _), _)| e == env_name)
+            .map(|(_, st)| st.clone())
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out

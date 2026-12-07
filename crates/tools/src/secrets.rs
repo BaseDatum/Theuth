@@ -278,12 +278,64 @@ pub trait Secrets: Send + Sync {
 static INSTALLED: OnceLock<Arc<dyn Secrets>> = OnceLock::new();
 
 #[cfg(test)]
+struct TestLock {
+    held: std::sync::Mutex<bool>,
+    ready: std::sync::Condvar,
+}
+
+#[cfg(test)]
+impl TestLock {
+    const fn new() -> Self {
+        Self {
+            held: std::sync::Mutex::new(false),
+            ready: std::sync::Condvar::new(),
+        }
+    }
+
+    fn lock(&'static self) -> TestLockGuard {
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *held {
+            held = self
+                .ready
+                .wait(held)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *held = true;
+        TestLockGuard(self)
+    }
+}
+
+#[cfg(test)]
+struct TestLockGuard(&'static TestLock);
+
+#[cfg(test)]
+impl Drop for TestLockGuard {
+    fn drop(&mut self) {
+        let mut held = self
+            .0
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *held = false;
+        self.0.ready.notify_one();
+    }
+}
+
+#[cfg(test)]
+static TEST_OVERRIDE_LOCK: TestLock = TestLock::new();
+
+#[cfg(test)]
 static TEST_OVERRIDE: std::sync::RwLock<Option<Arc<dyn Secrets>>> = std::sync::RwLock::new(None);
 
-/// Scoped test-only override for [`INSTALLED`]; restores `None` on drop so
-/// tests that assert the uninstalled identity path stay isolated.
+/// Scoped test-only override for [`INSTALLED`]; serializes tests that install an
+/// override and restores `None` on drop before releasing the lock.
 #[cfg(test)]
-pub(crate) struct TestSecretsGuard;
+pub(crate) struct TestSecretsGuard {
+    _lock: TestLockGuard,
+}
 
 #[cfg(test)]
 impl Drop for TestSecretsGuard {
@@ -296,8 +348,9 @@ impl Drop for TestSecretsGuard {
 
 #[cfg(test)]
 pub(crate) fn test_override(s: Arc<dyn Secrets>) -> TestSecretsGuard {
+    let lock = TEST_OVERRIDE_LOCK.lock();
     *TEST_OVERRIDE.write().expect("test secrets lock") = Some(s);
-    TestSecretsGuard
+    TestSecretsGuard { _lock: lock }
 }
 
 fn active() -> Option<Arc<dyn Secrets>> {
@@ -320,13 +373,18 @@ pub fn install(s: Arc<dyn Secrets>) {
 static OAUTH_GRANTS: OnceLock<Arc<dyn ::oauth::Grants>> = OnceLock::new();
 
 #[cfg(test)]
+static TEST_GRANTS_LOCK: TestLock = TestLock::new();
+
+#[cfg(test)]
 static TEST_GRANTS_OVERRIDE: std::sync::RwLock<Option<Arc<dyn ::oauth::Grants>>> =
     std::sync::RwLock::new(None);
 
-/// Scoped test-only override for [`OAUTH_GRANTS`]; restores `None` on drop so
-/// tests that assert the uninstalled fallback path stay isolated.
+/// Scoped test-only override for [`OAUTH_GRANTS`]; serializes tests that install
+/// an override and restores `None` on drop before releasing the lock.
 #[cfg(test)]
-pub(crate) struct TestGrantsGuard;
+pub(crate) struct TestGrantsGuard {
+    _lock: TestLockGuard,
+}
 
 #[cfg(test)]
 impl Drop for TestGrantsGuard {
@@ -339,8 +397,9 @@ impl Drop for TestGrantsGuard {
 
 #[cfg(test)]
 pub(crate) fn test_grants_override(g: Arc<dyn ::oauth::Grants>) -> TestGrantsGuard {
+    let lock = TEST_GRANTS_LOCK.lock();
     *TEST_GRANTS_OVERRIDE.write().expect("test grants lock") = Some(g);
-    TestGrantsGuard
+    TestGrantsGuard { _lock: lock }
 }
 
 /// Install the vault-backed OAuth grants store (for replicated MCP OAuth
@@ -533,6 +592,7 @@ mod tests {
 
     #[test]
     fn identity_when_nothing_installed() {
+        let _lock = TEST_OVERRIDE_LOCK.lock();
         let mut args = serde_json::json!({"a": "{{secret:X}}"});
         assert_eq!(expand(&mut args), Ok(0));
         assert!(matches!(redact("{{secret:X}} hunter22"), Cow::Borrowed(_)));
