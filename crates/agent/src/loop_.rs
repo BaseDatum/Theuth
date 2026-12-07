@@ -1682,6 +1682,9 @@ impl Session {
     /// `messages` row without opening a turn or leaving a duplicate copy in
     /// `self.quiet` / `shared.steer`.
     async fn append_passive_note_idle(&mut self, text: String) {
+        if text.trim().is_empty() {
+            return;
+        }
         let id = self.shared.id;
         if let Err(e) = self.shared.store.commit_cut(id).await {
             tracing::warn!(session = %id, "passive note commit_cut: {e:#}");
@@ -8382,7 +8385,12 @@ impl Turn {
             None if advisory.is_some()
                 || (input.passive && (input.persist_when_idle || is_stream_note(&input.text))) =>
             {
-                ChatMessage::user(std::mem::take(&mut input.text))
+                let text = std::mem::take(&mut input.text);
+                if text.trim().is_empty() {
+                    ChatMessage::user(frame::EMPTY_PLACEHOLDER)
+                } else {
+                    ChatMessage::user(text)
+                }
             }
             None => {
                 // 137 §7.3: the date left the system prompt; the opener of an
@@ -10037,13 +10045,17 @@ impl Turn {
             // `end_turn` with no blocks) used to end the turn with nothing in the
             // transcript or the log: the user's message looked swallowed
             // (session 01a0e834, 2026-09-28: ten such turns over 1h50). Say so.
-            if end.captured_content.as_ref().is_none_or(|c| c.is_empty()) {
+            let captured = end
+                .captured_content
+                .map(frame::strip_empty_text_parts)
+                .filter(|c| !c.is_empty());
+            if captured.is_none() {
                 self.error(format!(
                     "model returned an empty reply (stop_reason={stop})"
                 ))
                 .await;
             }
-            if let Some(content) = end.captured_content.filter(|c| !c.is_empty()) {
+            if let Some(content) = captured {
                 // Design doc 30 §5 as-built: up to `correct_rounds` `<surface_error>`
                 // rounds per turn while a fence would not render, then one final
                 // move-on note; the frontends already saw the text.
@@ -10133,9 +10145,10 @@ impl Turn {
                 Round::Stop(stop)
             };
         }
-        let assistant = end
+        let mut assistant = end
             .into_assistant_message_for_tool_use()
             .unwrap_or_else(|| ChatMessage::from(calls.clone()));
+        assistant.content = frame::strip_empty_text_parts(assistant.content);
         // 109 §3.3 step 5: the `tool_use` row, `turn_steps(tool_batch)` and
         // the batch's `planned` rows in one transaction; `read_only` for the
         // loop-local tools and for a name the registry does not know (refused
@@ -12634,18 +12647,31 @@ async fn user_message(
         ..
     }: Input,
 ) -> ChatMessage {
+    let context: Vec<String> = context
+        .into_iter()
+        .filter(|c| !c.trim().is_empty())
+        .collect();
     if files.is_empty() && context.is_empty() {
-        return ChatMessage::user(text);
+        return if text.trim().is_empty() {
+            ChatMessage::user(frame::EMPTY_PLACEHOLDER)
+        } else {
+            ChatMessage::user(text)
+        };
     }
     let mut parts = Vec::with_capacity(context.len() + files.len() + 1);
     // 137 R1-D1: a parent's view blocks ride as their own parts before the text.
     parts.extend(context.into_iter().map(ContentPart::Text));
-    parts.push(ContentPart::Text(text));
+    if !text.trim().is_empty() {
+        parts.push(ContentPart::Text(text));
+    }
     for f in files {
         parts.push(match attachment_part(&f).await {
             Ok(p) => p,
             Err(e) => ContentPart::Text(format!("[file {} unreadable: {e}]", f.display())),
         });
+    }
+    if parts.is_empty() {
+        parts.push(ContentPart::Text(frame::EMPTY_PLACEHOLDER.to_owned()));
     }
     ChatMessage::user(MessageContent::from_parts(parts))
 }
@@ -13515,6 +13541,10 @@ mod compact_floor_tests;
 /// 70 THINKING-TRACES: the `thinking` field per effort and the signed round trip, at a fake Anthropic.
 #[cfg(test)]
 pub(crate) mod thinking_tests;
+
+/// v2.42.2 field bug: empty/whitespace text blocks must never be stored or sent to Claude adapters.
+#[cfg(test)]
+mod empty_text_tests;
 
 /// 76 §7: `CancelTurn { keep }` persists the heard prefix and stops with `interrupted`.
 #[cfg(test)]

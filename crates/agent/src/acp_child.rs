@@ -348,7 +348,9 @@ impl Turn {
     fn flush_text(&mut self) {
         if self.flushed < self.text.len() {
             let tail = self.text[self.flushed..].to_owned();
-            self.assistant(&tail);
+            if !tail.trim().is_empty() {
+                self.assistant(&tail);
+            }
             self.flushed = self.text.len();
         }
     }
@@ -978,10 +980,16 @@ impl AcpChild {
     /// reported; nothing to run).
     async fn persist_input(&self, q: &Queued, turn: TurnId) -> Result<i64, Option<String>> {
         let msg = if q.files.is_empty() {
-            ChatMessage::user(&q.text)
+            if q.text.trim().is_empty() {
+                ChatMessage::user(crate::frame::EMPTY_PLACEHOLDER)
+            } else {
+                ChatMessage::user(&q.text)
+            }
         } else {
             let mut parts = Vec::with_capacity(q.files.len() + 1);
-            parts.push(genai::chat::ContentPart::Text(q.text.clone()));
+            if !q.text.trim().is_empty() {
+                parts.push(genai::chat::ContentPart::Text(q.text.clone()));
+            }
             for f in &q.files {
                 parts.push(match crate::loop_::attachment_part(f).await {
                     Ok(p) => p,
@@ -990,6 +998,11 @@ impl AcpChild {
                         f.display()
                     )),
                 });
+            }
+            if parts.is_empty() {
+                parts.push(genai::chat::ContentPart::Text(
+                    crate::frame::EMPTY_PLACEHOLDER.to_owned(),
+                ));
             }
             ChatMessage::user(MessageContent::from_parts(parts))
         };
