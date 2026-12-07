@@ -127,6 +127,7 @@ internal sealed partial class IslandWindow : ToolWindow
     private DateTimeOffset lastGripPress;
     private bool wantsKey;
     private bool hiddenFromCapture;
+    private readonly CaptureAffinityGate affinityGate;
     private Rectangle? micBar, sysBar;
     private float micLevel, sysLevel;
     private string? oracleMode;
@@ -198,6 +199,7 @@ internal sealed partial class IslandWindow : ToolWindow
         dragTimer = Timer(16, DragTick);
         dragTimer.IsRepeating = true;
         hiddenFromCapture = ExcludedFromCapture;
+        affinityGate = new CaptureAffinityGate(ExcludedFromCapture);
         subclass149 = Subclass149;
         if (!PInvoke.SetWindowSubclass(Hwnd, subclass149, Subclass149Id, 0)) Log.Write($"island: SetWindowSubclass failed {Win32.LastError()}");
         Render();
@@ -229,11 +231,19 @@ internal sealed partial class IslandWindow : ToolWindow
     public void SetHiddenFromCapture(bool hidden)
     {
         hiddenFromCapture = hidden;
+        // White-ghost fix (01a24e17): never change the affinity of the hidden island — DWM would compose its never-painted surface as a
+        // white, immovable rectangle until the process exits. The change waits for the next ShowOn.
+        if (affinityGate.Request(hidden, IsShown)) ApplyAffinity(hidden);
+        else if (affinityGate.Pending) Log.Write($"island: capture affinity {(hidden ? "exclude" : "none")} deferred until the island is shown");
+        Render();
+    }
+
+    private void ApplyAffinity(bool hidden)
+    {
         if (!PInvoke.SetWindowDisplayAffinity(Hwnd, hidden ? WINDOW_DISPLAY_AFFINITY.WDA_EXCLUDEFROMCAPTURE : WINDOW_DISPLAY_AFFINITY.WDA_NONE))
         {
             Log.Write($"island: SetWindowDisplayAffinity({(hidden ? "exclude" : "none")}) failed {Win32.LastError()}");
         }
-        Render();
     }
 
     private DispatcherQueueTimer Timer(int ms, Action tick)
@@ -267,6 +277,7 @@ internal sealed partial class IslandWindow : ToolWindow
         if (!IsShown)
         {
             ShowPassive();
+            if (affinityGate.Shown() is bool pending) ApplyAffinity(pending);
             dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => { root.InvalidateMeasure(); root.UpdateLayout(); Render(); });
             Log.Write($"island shown: rect={Win32.Text(ScreenRect)} on {m.Device} mode={model.Mode} exstyle={Win32.ExStyleText(Win32.ExStyle(Hwnd))} affinity=0x{Win32.DisplayAffinity(Hwnd):X}");
         }
