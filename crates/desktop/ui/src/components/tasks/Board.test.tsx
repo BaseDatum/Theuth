@@ -1,10 +1,11 @@
 import '../settings/test-dom'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { Task } from '@/rpc/bindings/method.roster.output'
 import { receiveComponent } from '@/rpc/bindings/receive'
 import type { BoardSearch } from './boardMemory'
+import { FLAGGED_COST, FLAG_5_2_CALLS, FLAG_7_2, HUGE_COST, THREE_SESSION_COST, TWO_X_COST, costed } from './cost.fixtures'
 
 // The tests drive the real `Board` (its `byId`, `applyFilters`, both views); only data and routing are faked.
 const env = vi.hoisted(() => ({ search: {} as Record<string, unknown>, all: [] as unknown[], phone: false, mesh: undefined as unknown }))
@@ -251,4 +252,65 @@ test('phone: with a filter on the chevron toggles a chips row that holds the chi
   await act(async () => chevron?.click())
   expect(lastHost.querySelector('[data-slot="filter-chips"]')).toBeNull()
   expect(lastHost.querySelector('button[aria-label="Show filter chips"]')).not.toBeNull()
+})
+
+// ---- cost on the card and the list row ---------------------------------------------------------------------------------
+
+const COSTS = [
+  // three sessions rolled up: calls 5+9+3 = 17, tokens 182k, two children
+  costed(task({ id: 'c3', title: 'Three sessions', state: 'review' }), THREE_SESSION_COST),
+  costed(task({ id: 'cf', title: 'Flagged on tokens', state: 'review' }), FLAGGED_COST, FLAG_7_2),
+  costed(task({ id: 'cc', title: 'Flagged on calls', state: 'review' }), FLAGGED_COST, FLAG_5_2_CALLS),
+  costed(task({ id: 'c2', title: 'Twice the median', state: 'review' }), TWO_X_COST, null),
+  costed(task({ id: 'ch', title: 'Huge but unflagged', state: 'review' }), HUGE_COST),
+  costed(task({ id: 'c0', title: 'No sessions yet', state: 'review' }), null),
+  task({ id: 'cn', title: 'Old engine', state: 'review' }),
+]
+const rowOf = (id: string) => lastHost.querySelector<HTMLElement>(`[data-task-id="${id}"]`)!
+const chip = (id: string) => rowOf(id).querySelector<HTMLElement>('[data-slot="cost-chip"]')
+const flag = (id: string) => rowOf(id).querySelector<HTMLElement>('[data-slot="cost-flag"]')
+
+describe.each(['board', 'list'] as const)('%s view: task cost', (view) => {
+  test('a task rolled up from three sessions shows the summed calls and tokens, with the children in the tooltip', async () => {
+    await titles({ view }, COSTS)
+    expect(chip('c3')?.textContent).toBe('182k tok · 17 calls')
+    expect(chip('c3')?.getAttribute('title')).toContain('17 calls · 182k tokens · 2 children')
+    expect(flag('c3')).toBeNull()
+  })
+
+  test('a flagged task shows a Costly badge whose tooltip and label carry the engine ratio and basis', async () => {
+    await titles({ view }, COSTS)
+    expect(flag('cf')?.textContent).toBe('Costly 7.2x')
+    const text = "7.2x the median token use of this owner's done tasks (median 75k tokens)"
+    expect(flag('cf')?.getAttribute('title')).toBe(text)
+    expect(flag('cf')?.getAttribute('aria-label')).toBe(text)
+    expect(flag('cf')?.querySelector('svg')).not.toBeNull()
+    expect(chip('cf')?.textContent).toBe('540k tok · 31 calls')
+    expect(flag('cc')?.getAttribute('title')).toContain("5.2x the median model calls of this owner's done tasks")
+  })
+
+  test('a 2x task shows its cost and no flag; a huge cost with no cost_flag is not flagged by the UI', async () => {
+    await titles({ view }, COSTS)
+    expect(chip('c2')?.textContent).toBe('150k tok · 12 calls')
+    expect(flag('c2')).toBeNull()
+    expect(chip('ch')?.textContent).toBe('99M tok · 4000 calls')
+    expect(flag('ch')).toBeNull()
+    expect(rowOf('ch').textContent).not.toMatch(/Costly/)
+  })
+
+  test('cost null or absent renders nothing: no chip, no flag, no empty wrapper', async () => {
+    await titles({ view }, COSTS)
+    for (const id of ['c0', 'cn']) {
+      expect(chip(id)).toBeNull()
+      expect(flag(id)).toBeNull()
+      expect(rowOf(id).querySelector('[data-slot^="cost"]')).toBeNull()
+    }
+    // a costed row and an uncosted one hold the same other content
+    expect(rowOf('c0').textContent).not.toMatch(/tok|calls/)
+  })
+
+  test('a cost with no calls yet shows no chip', async () => {
+    await titles({ view }, [costed(task({ id: 'z', title: 'Started', state: 'doing' }), { calls: 0, input_tokens: 0, output_tokens: 0, children: 0, sessions: 1 })])
+    expect(chip('z')).toBeNull()
+  })
 })

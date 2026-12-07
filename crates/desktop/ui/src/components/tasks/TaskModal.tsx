@@ -33,6 +33,7 @@ import { AttachmentsEditor } from './Attachments'
 import { AccentField, AccentSwatches, ChildrenList, ParentBreadcrumb, ParentField } from './HierarchyFields'
 import { OwnerSelect } from './OwnerSelect'
 import { TaskChips } from './TaskChips'
+import { TaskCostBlock } from './TaskCost'
 import { TaskPicker } from './TaskPicker'
 import { STATES, USER, defaultReviewer, nodesOf, ownerText, parseBlocker, parseOwner, shortId } from './helpers'
 import { type AccentKey, accentColor, isAccent } from './hierarchy'
@@ -1427,6 +1428,7 @@ function EditTaskBody({
               {priorityField}
             </div>
             {closingBlock}
+            <TaskCostBlock task={t} />
             <MoreOptions open={moreOpen} onToggle={() => setMoreOpen((o) => !o)}>
               <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-layer-1/60">
                 {ownerField}
@@ -1455,6 +1457,7 @@ function EditTaskBody({
               {harnessField}
             </div>
             {closingBlock}
+            <TaskCostBlock task={t} />
             {briefBlock}
             {doneWhenBlock}
             {attachmentsBlock}

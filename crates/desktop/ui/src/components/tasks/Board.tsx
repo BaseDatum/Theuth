@@ -22,6 +22,7 @@ import type { Task } from "@/rpc/bindings/method.roster.output"
 import type { TaskState } from "@/rpc/bindings/method.roster.output"
 import { AttachmentCount } from './Attachments'
 import { NewTaskSheet } from './NewTaskSheet'
+import { CostChip, CostFlag } from './TaskCost'
 import { type BoardView, applyBaseFilters, applyFilters, recallBoard, recallBoardScroll, rememberBoard, rememberBoardScroll, resolveView, takeOpenedTask } from './boardMemory'
 import { TaskList } from './TaskList'
 import { QueueBar, QueueList, useQueue, useQueueOpen } from './Queue'
@@ -507,6 +508,8 @@ export function TaskCard({
               {children.done}/{children.total}
             </span>
           )}
+          <CostFlag task={t} />
+          <CostChip task={t} />
           <span className="ml-auto text-fg-tertiary tabular-nums">{age(t.updated_ms)}</span>
         </div>
         {(t.blockers.length > 0 || kids) && (

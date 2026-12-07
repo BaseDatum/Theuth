@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterAll, afterEach, expect, test, vi } from 'vitest'
 import { receiveComponent } from '@/rpc/bindings/receive'
 import type { Task } from '@/rpc/bindings/method.roster.output'
+import { FLAGGED_COST, FLAG_7_2, THREE_SESSION_COST, costed } from './cost.fixtures'
 import { listOrder } from './helpers'
 import { TaskList } from './TaskList'
 
@@ -203,4 +204,26 @@ test('the returned task, outside the window, is scrolled into view and ringed', 
   expect(row(host, 'id0')).toBeNull()
   expect(row(host, 'id400')).not.toBeNull()
   expect(row(host, 'id400').firstElementChild?.className).toContain('ring-primary')
+})
+
+test('a costed row carries the chip and the flag inside the one link, none when cost is absent', async () => {
+  const host = await mount([
+    costed(task({ id: 'p', title: 'three sessions' }), THREE_SESSION_COST),
+    costed(task({ id: 'q', title: 'flagged' }), FLAGGED_COST, FLAG_7_2),
+    costed(task({ id: 'r', title: 'no sessions' }), null),
+  ])
+  const [p, q, r] = [...host.querySelectorAll('li')]
+  expect(p?.querySelector('a [data-slot="cost-chip"]')?.textContent).toBe('182k tok · 17 calls')
+  expect(p?.querySelector('[data-slot="cost-flag"]')).toBeNull()
+  expect(q?.querySelector('a [data-slot="cost-flag"]')?.textContent).toBe('Costly 7.2x')
+  expect(q?.querySelector('[data-slot="cost-flag"]')?.getAttribute('aria-label')).toContain('7.2x the median token use')
+  expect(r?.querySelector('[data-slot^="cost"]')).toBeNull()
+  // The cost rides next to the title, ahead of the fixed project/progress columns; a phone keeps only the flag.
+  expect(p?.querySelector('[data-slot="cost-chip"]')?.className).toContain('max-sm:hidden')
+  expect(q?.querySelector('[data-slot="cost-flag"]')?.className).not.toContain('max-sm:hidden')
+  expect(p?.querySelector('[data-slot="cost-chip"]')?.previousElementSibling?.textContent).toBe('three sessions')
+  expect(q?.querySelector('[data-slot="cost-flag"]')?.previousElementSibling?.textContent).toBe('flagged')
+  // every row is still one link, beside the state menu's trigger
+  expect(host.querySelectorAll('li a')).toHaveLength(3)
+  expect(host.querySelectorAll('li button[data-slot="state-trigger"]')).toHaveLength(3)
 })
