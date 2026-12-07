@@ -501,9 +501,9 @@ mod tests {
 
     #[tokio::test]
     async fn vault_store_load_save_clear_round_trip() {
-        let _hub = HubGuard::set(true);
         let grants = Arc::new(MemGrants::default());
         let _grants_guard = crate::secrets::test_grants_override(grants.clone());
+        let _hub = HubGuard::set(true);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("linear.json");
 
@@ -613,9 +613,9 @@ mod tests {
 
     #[tokio::test]
     async fn non_hub_login_store_allows_save_while_runtime_refuses_save_and_clear() {
-        let _hub = HubGuard::set(false);
         let grants = Arc::new(MemGrants::default());
         let _grants_guard = crate::secrets::test_grants_override(grants.clone());
+        let _hub = HubGuard::set(false);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("linear.json");
 
@@ -657,9 +657,9 @@ mod tests {
 
     #[tokio::test]
     async fn sealed_vault_returns_credential_store_error_not_none() {
-        let _hub = HubGuard::set(true);
         let grants = Arc::new(MemGrants::default());
         let _grants_guard = crate::secrets::test_grants_override(grants);
+        let _hub = HubGuard::set(true);
         let _sealed_guard = crate::secrets::test_override(Arc::new(SealedSecrets(
             "the vault is sealed on sky-cloud — unlock it".into(),
         )));
@@ -680,9 +680,9 @@ mod tests {
 
     #[tokio::test]
     async fn migration_imports_legacy_file_and_renames_to_migrated() {
-        let _hub = HubGuard::set(true);
         let grants = Arc::new(MemGrants::default());
         let _grants_guard = crate::secrets::test_grants_override(grants.clone());
+        let _hub = HubGuard::set(true);
         let dir = tempfile::tempdir().unwrap();
 
         let linear_path = dir.path().join("linear.json");
@@ -756,9 +756,9 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_server_name_falls_back_to_file_store() {
-        let _hub = HubGuard::set(true);
         let grants = Arc::new(MemGrants::default());
         let _grants_guard = crate::secrets::test_grants_override(grants.clone());
+        let _hub = HubGuard::set(true);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("my server!.json");
 
@@ -814,9 +814,9 @@ mod tests {
 
     #[tokio::test]
     async fn due_for_refresh_checks_expiry_and_refresh_token() {
-        let _hub = HubGuard::set(true);
         let grants = Arc::new(MemGrants::default());
         let _grants_guard = crate::secrets::test_grants_override(grants);
+        let _hub = HubGuard::set(true);
         let dir = tempfile::tempdir().unwrap();
         let now = now_epoch_secs();
 

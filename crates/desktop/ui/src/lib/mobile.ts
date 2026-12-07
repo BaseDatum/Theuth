@@ -22,6 +22,17 @@ const readCoarse = () => typeof matchMedia === 'function' && matchMedia(COARSE).
 /** `pointer: coarse`, read at mount and re-read on `change` (a mouse plugged into an iPad). */
 export const usePointerCoarse = (): boolean => useSyncExternalStore(subscribeCoarse, readCoarse, () => false)
 
+/**
+ * A phone-width layout or a finger: `useIsMobile() || usePointerCoarse()`. Both hooks run on every render. Written inline
+ * the `||` skips `usePointerCoarse` while the width is under 768 px and runs it above, so a phone rotated to landscape
+ * rendered one hook more than in portrait ("Rendered more hooks than during the previous render").
+ */
+export function useTouchLayout(): boolean {
+  const mobile = useIsMobile()
+  const coarse = usePointerCoarse()
+  return mobile || coarse
+}
+
 let hwKeyboard: boolean | null = null
 let hwInitStarted = false
 let hwEventSeen = false

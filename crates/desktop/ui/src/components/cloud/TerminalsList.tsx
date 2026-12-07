@@ -1,5 +1,6 @@
 import { useNavigate } from '@tanstack/react-router'
-import { AppWindow, Loader2, Plus, Terminal } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
+import { AppWindow, Loader2, Plus, Power, Terminal } from 'lucide-react'
 import { useState } from 'react'
 import { useCreateDrag, useViewDrag } from '@/components/chat/Panes'
 import { SectionBand } from '@/components/nav/SectionBand'
@@ -12,8 +13,19 @@ import {
   terminalNodes,
 } from '@/components/sidebar/CreateTerminal'
 import { useMesh } from '@/components/tasks/queries'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { type DropPlacement } from '@/lib/panes'
+import { endLiveTerminal, endNeedsConfirm, useLiveUserTerminals } from '@/lib/liveTerminals'
 import { canPopout, openPopout } from '@/lib/popout'
 import { useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
@@ -21,8 +33,8 @@ import {
   terminalKey,
   terminalName,
   terminalPath,
-  useUserTerminals,
   type UserTerminal,
+  useUserTerminals,
 } from '@/store/terminals'
 
 function NodeRow({
@@ -80,10 +92,17 @@ function NodeRow({
 
 function SessionTerminalRow({
   terminal,
+  nodeName,
+  ending,
   onOpen,
+  onEnd,
 }: {
   terminal: UserTerminal
+  /** The node's name when the mesh names it, else the row's own label. */
+  nodeName: string
+  ending: boolean
   onOpen(terminal: UserTerminal): void
+  onEnd(terminal: UserTerminal): void
 }) {
   const drag = useViewDrag(terminalPath(terminal), terminal.name)
   const allowWindow = canPopout()
@@ -98,7 +117,7 @@ function SessionTerminalRow({
       >
         <Terminal className="size-4 shrink-0 text-fg-tertiary" aria-hidden />
         <span className="min-w-0 flex-1 truncate">{terminal.name}</span>
-        <span className="shrink-0 text-xs text-fg-tertiary">{terminal.node}</span>
+        <span className="shrink-0 text-xs text-fg-tertiary">{nodeName}</span>
       </button>
       {allowWindow && (
         <Button
@@ -106,7 +125,7 @@ function SessionTerminalRow({
           size="icon-sm"
           aria-label="Open in new window"
           title="Open in new window"
-          className="opacity-0 group-hover:opacity-100 focus:opacity-100"
+          className="opacity-0 group-hover:opacity-100 focus:opacity-100 pointer-coarse:opacity-100"
           onClick={() =>
             void openPopout({
               kind: 'node-terminal',
@@ -120,6 +139,17 @@ function SessionTerminalRow({
           <AppWindow className="size-4" />
         </Button>
       )}
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="End terminal"
+        title="End terminal"
+        disabled={ending}
+        className="opacity-0 group-hover:opacity-100 focus:opacity-100 pointer-coarse:opacity-100"
+        onClick={() => onEnd(terminal)}
+      >
+        {ending ? <Loader2 className="size-4 animate-spin" /> : <Power className="size-4" />}
+      </Button>
     </li>
   )
 }
@@ -129,12 +159,31 @@ export function TerminalsList() {
   const api = useApi()
   const navigate = useNavigate()
   const { data: mesh } = useMesh()
-  const terminals = useUserTerminals((s) => s.terminals)
+  const qc = useQueryClient()
+  const terminals = useLiveUserTerminals(api)
+  const records = useUserTerminals((s) => s.terminals)
   const nodes = terminalNodes(mesh)
   const localNode = nodes[0]!
 
   const [pending, setPending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState<UserTerminal | null>(null)
+  const [ending, setEnding] = useState<ReadonlySet<string>>(new Set())
+
+  const end = (t: UserTerminal) => {
+    const key = terminalKey(t)
+    setConfirming(null)
+    setEnding((s) => new Set(s).add(key))
+    void endLiveTerminal(api, qc, t, mesh?.self_id).finally(() =>
+      setEnding((s) => {
+        const next = new Set(s)
+        next.delete(key)
+        return next
+      }),
+    )
+  }
+  /** The node's name for a row: a peer's or this machine's from the mesh, else what the row carries. */
+  const nodeName = (t: UserTerminal) => nodes.find((n) => (t.engine ? n.id === t.engine : n.self))?.name ?? t.node
 
   const launch = (node: TerminalNode, placement?: DropPlacement) => {
     if (!node.reachable || pending !== null) return
@@ -202,7 +251,7 @@ export function TerminalsList() {
             </h2>
             {terminals.length === 0 ? (
               <p className="px-2.5 py-4 text-sm text-fg-tertiary">
-                No terminals opened in this session yet. Pick a machine above or click New terminal to start a login shell.
+                No live terminals. Pick a machine above or click New terminal to start a login shell.
               </p>
             ) : (
               <ul>
@@ -210,7 +259,10 @@ export function TerminalsList() {
                   <SessionTerminalRow
                     key={terminalKey(t)}
                     terminal={t}
+                    nodeName={nodeName(t)}
+                    ending={ending.has(terminalKey(t))}
                     onOpen={(term) => openTerminalPane(term, navigate)}
+                    onEnd={(term) => (endNeedsConfirm(records, term) ? setConfirming(term) : end(term))}
                   />
                 ))}
               </ul>
@@ -218,6 +270,20 @@ export function TerminalsList() {
           </section>
         </div>
       </div>
+      <AlertDialog open={confirming !== null} onOpenChange={(open) => !open && setConfirming(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>End this terminal?</AlertDialogTitle>
+            <AlertDialogDescription>Anything running in it stops.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => confirming && end(confirming)}>
+              End terminal
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </article>
   )
 }

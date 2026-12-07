@@ -588,6 +588,10 @@ pub struct ClaimedWake(pub String);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct IsPaused(pub String);
 
+/// `ask` → `bool`: the router says `agent` exists (true when no router is registered yet).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HasAgent(pub String);
+
 /// `ask` → `Vec<String>` (XTICK): the router's [`DeskRouter::engines_with`];
 /// empty before the roster registered it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1026,6 +1030,28 @@ impl Message<CreateTask> for Tasks {
                 WakeReason::Assigned,
             )
             .await
+    }
+}
+
+/// `ask` → `Result<(), String>`: validate whether `created_by` may set priority on a new
+/// (or drafted) task owned by `owner`.
+#[derive(Clone, Debug)]
+pub struct CheckCreatePriority {
+    /// Intended owner of the task.
+    pub owner: Owner,
+    /// Actor (`user` | `agent:<name>`).
+    pub created_by: String,
+}
+
+impl Message<CheckCreatePriority> for Tasks {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        m: CheckCreatePriority,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger.check_create_priority(&m.created_by, &m.owner)
     }
 }
 
@@ -1571,6 +1597,18 @@ impl Message<IsPaused> for Tasks {
     }
 }
 
+impl Message<HasAgent> for Tasks {
+    type Reply = bool;
+
+    async fn handle(&mut self, m: HasAgent, _: &mut Context<Self, Self::Reply>) -> bool {
+        self.ledger
+            .router
+            .as_ref()
+            .and_then(|r| r.has_agent(&m.0))
+            .unwrap_or(true)
+    }
+}
+
 impl Message<EnginesWith> for Tasks {
     type Reply = Vec<String>;
 
@@ -1832,6 +1870,13 @@ impl schedule::TaskCreator for ScheduleTasks {
         match actor() {
             Some(t) => t.ask(IsPaused(agent.to_owned())).await.unwrap_or(false),
             None => false,
+        }
+    }
+
+    async fn agent_exists(&self, agent: &str) -> bool {
+        match actor() {
+            Some(t) => t.ask(HasAgent(agent.to_owned())).await.unwrap_or(true),
+            None => true,
         }
     }
 

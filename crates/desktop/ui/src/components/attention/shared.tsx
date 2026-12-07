@@ -113,9 +113,9 @@ export function OptionCards({ options, picked, recommended, onPick }: { options:
 export const PRIORITIES: readonly Priority[] = ['urgent', 'high', 'medium', 'low']
 
 /**
- * 132 D4: the task's priority, the user's to set — `task_update(task, { priority })`, then the inbox refetches (the
- * engine re-ranks). Only task-born items have one; the control renders nothing otherwise. Sits in the Footer row and
- * wraps with it at 390 px.
+ * 132 D4: the task's priority (owner-set overrides desks) — `task_update(task, { priority })`, then the inbox
+ * refetches (the engine re-ranks). Only task-born items have one; the control renders nothing otherwise. Sits in the
+ * Footer row and wraps with it at 390 px.
  */
 export function PrioritySelect({ item }: { item: AttentionItem }) {
   const act = useInboxActions()

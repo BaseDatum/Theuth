@@ -5,3 +5,5 @@ obj-*/
 TestResults/
 *.user
 .vs/
+# 01a24f13-a183: five runtime-MSIX files build.ps1 checks for; supplied from the main checkout, never committed
+src/Theuth.Companion/runtime-msix-payload/
