@@ -92,6 +92,9 @@ public static class RailGeometry
         return shape == RailCollapsedShape.Dot ? new RailSize(Math.Max(v.Width, DotHoverSize), Math.Max(v.Height, DotHoverSize)) : v;
     }
 
+    /// <summary>The collapsed dot's circle inside its window (window coordinates, origin top-left).</summary>
+    public static RailRect DotRect(RailSize window) => new(0, 0, DotDiameter, DotDiameter);
+
     /// <summary>The one neutral fill of the collapsed rail (theme token): sliver and dot ask here and get the same value.</summary>
     public static string CollapsedFill(RailCollapsedShape shape) => NativeLook.TextTertiary;
 
