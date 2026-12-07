@@ -141259,6 +141259,14 @@
               "string",
               "null"
             ]
+          },
+          "why": {
+            "default": null,
+            "description": "Optional short reason for setting `priority` (recorded in the task thread).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -141473,6 +141481,14 @@
           "where": {
             "default": null,
             "description": "Engine name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "why": {
+            "default": null,
+            "description": "Optional short reason for changing `priority` (recorded in the task thread).",
             "type": [
               "string",
               "null"

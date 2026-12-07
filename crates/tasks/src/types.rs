@@ -641,6 +641,9 @@ pub struct TaskCreate {
     /// Accent colour: a name from [`ACCENTS`]; `""` or `"none"` clears it.
     #[serde(default)]
     pub accent: Option<String>,
+    /// Optional short reason for setting `priority` (recorded in the task thread).
+    #[serde(default)]
+    pub why: Option<String>,
 }
 
 impl TaskCreate {
@@ -725,6 +728,8 @@ pub struct TaskPatch {
     pub parent: Option<String>,
     /// Accent colour: a name from [`ACCENTS`]; `""` or `"none"` clears it.
     pub accent: Option<String>,
+    /// Optional short reason for changing `priority` (recorded in the task thread).
+    pub why: Option<String>,
 }
 
 #[cfg(test)]
@@ -767,6 +772,7 @@ mod tests {
             priority: None,
             blockers: vec![],
             accent: None,
+            why: None,
         };
         let v = serde_json::to_value(&t).unwrap();
         assert_eq!(v["where"], "build-A");

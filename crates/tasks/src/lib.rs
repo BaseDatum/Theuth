@@ -1029,6 +1029,28 @@ impl Message<CreateTask> for Tasks {
     }
 }
 
+/// `ask` → `Result<(), String>`: validate whether `created_by` may set priority on a new
+/// (or drafted) task owned by `owner`.
+#[derive(Clone, Debug)]
+pub struct CheckCreatePriority {
+    /// Intended owner of the task.
+    pub owner: Owner,
+    /// Actor (`user` | `agent:<name>`).
+    pub created_by: String,
+}
+
+impl Message<CheckCreatePriority> for Tasks {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        m: CheckCreatePriority,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger.check_create_priority(&m.created_by, &m.owner)
+    }
+}
+
 impl Message<UpdateTask> for Tasks {
     type Reply = Result<Task, String>;
 

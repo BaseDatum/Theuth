@@ -222,8 +222,9 @@ pub struct TaskCreateArgs {
     /// user's message when the task is drafted from it.
     #[serde(default)]
     pub attachments: Vec<AttachRef>,
-    /// `urgent` | `high` | `medium` | `low` (default medium). The user's to set — only when the user said so;
-    /// an agent's call with it is refused.
+    /// `urgent` | `high` | `medium` | `low` (default medium). Root `theuth` may set priority on any
+    /// row, a manager on its reporting line, and an engineer on its own rows only (never above an owner
+    /// or manager setting); an owner-set priority cannot be changed by a desk.
     #[serde(default)]
     pub priority: Option<Priority>,
     /// What this task waits on: ids of tasks that must finish first (the edges of a plan's
@@ -237,6 +238,9 @@ pub struct TaskCreateArgs {
     /// parent's faded.
     #[serde(default)]
     pub accent: Option<String>,
+    /// Optional short reason for setting `priority` (recorded in the task thread).
+    #[serde(default)]
+    pub why: Option<String>,
 }
 
 /// `task_create`: a new task record; owner and reviewer default per the line.
@@ -299,6 +303,7 @@ impl Tool for TaskCreateTool {
             priority: a.priority,
             blockers: a.blockers,
             accent: a.accent,
+            why: a.why,
         };
         let r = flat(
             actor
@@ -1148,10 +1153,14 @@ pub struct TaskUpdateArgs {
     /// evident intention), or `follow_ups_filed {tasks}` (the work continues in those tasks).
     #[serde(default)]
     pub done_because: Option<DoneBecause>,
-    /// `urgent` | `high` | `medium` | `low`. The user's to set: pass it only when the user said so; otherwise
-    /// say why it should change in `task_note` and the user decides.
+    /// `urgent` | `high` | `medium` | `low`. Root `theuth` may set priority on any row, a manager on
+    /// its reporting line, and an engineer on its own rows only (never above an owner or manager setting);
+    /// an owner-set priority cannot be changed by a desk.
     #[serde(default)]
     pub priority: Option<Priority>,
+    /// Optional short reason for changing `priority` (recorded in the task thread).
+    #[serde(default)]
+    pub why: Option<String>,
     /// With `disposition: review`: the review packet's one-paragraph summary (≤ 16 KiB). Required when the
     /// reviewer is the user.
     #[serde(default)]
@@ -1218,8 +1227,10 @@ impl Tool for TaskUpdateTool {
          `if_wrong` (optional): one honest line on the cost of approving wrongly. When the reviewer is the user \
          the `summary` and the `board` are required (the board must exist, be a board and open with those \
          sections) and the tool refuses without them, naming what to fix. Caps: summary 16 KiB, 12 pointers \
-         (text 32 KiB each), 4 options, `if_wrong` 200 chars. `priority` is the user's to set: pass it only when \
-         the user said so. `state: doing` \
+         (text 32 KiB each), 4 options, `if_wrong` 200 chars. `priority` may be set by the owner, root \
+         `theuth` on any row, a manager on its reporting line, or an engineer on its own rows (never \
+         above an owner or manager setting; an owner-set priority cannot be changed by a desk), with \
+         optional `why` logged to the thread. `state: doing` \
          sends a reviewed task back to its owner; `state: cancelled` drops it. A write by a session that does \
          not hold the checkout is refused once the checkout moved on (`superseded`). One session may write to \
          at most 20 tasks it does not own. Every change is logged to the thread with your session and \
@@ -1248,6 +1259,7 @@ impl Tool for TaskUpdateTool {
             priority: a.priority,
             parent: a.parent,
             accent: a.accent,
+            why: a.why,
             ..Default::default()
         };
         match a.state {
@@ -2731,6 +2743,7 @@ mod review_gate_tests {
                     priority: None,
                     blockers: vec![blocker.id.0.clone()],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -3067,6 +3080,7 @@ mod task_list_events_tests {
                     priority: None,
                     blockers: vec![],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -3095,6 +3109,7 @@ mod task_list_events_tests {
                     priority: None,
                     blockers: vec![],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -3124,6 +3139,7 @@ mod task_list_events_tests {
                     priority: None,
                     blockers: vec![blocker.id.0.clone()],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -3154,6 +3170,7 @@ mod task_list_events_tests {
                     priority: None,
                     blockers: vec![],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -3182,6 +3199,7 @@ mod task_list_events_tests {
                     priority: None,
                     blockers: vec![],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -3364,6 +3382,7 @@ mod task_list_events_tests {
                     priority: None,
                     blockers: vec![],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -3390,6 +3409,7 @@ mod task_list_events_tests {
                     priority: None,
                     blockers: vec![],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -3416,6 +3436,7 @@ mod task_list_events_tests {
                     priority: None,
                     blockers: vec![],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -3663,6 +3684,7 @@ mod task_list_events_tests {
             priority: None,
             blockers: vec![],
             accent: None,
+            why: None,
         };
 
         let t_bob = r

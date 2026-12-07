@@ -50,6 +50,14 @@ pub struct Draft {
     /// `[attached …]` lines of the user's message are added for you; list here anything else you propose.
     #[serde(default)]
     pub attachments: Vec<AttachRef>,
+    /// `urgent` | `high` | `medium` | `low` (default medium). Root `theuth` may set priority on any
+    /// row, a manager on its reporting line, and an engineer on its own rows only (never above an owner
+    /// or manager setting); an owner-set priority cannot be changed by a desk.
+    #[serde(default)]
+    pub priority: Option<tasks::Priority>,
+    /// Optional short reason for setting `priority` (carried to `task_create` and recorded in the thread).
+    #[serde(default)]
+    pub why: Option<String>,
 }
 
 /// Arguments of `task_draft`.
@@ -76,14 +84,17 @@ impl Tool for TaskDraftTool {
     fn description(&self) -> String {
         "Propose tasks for the user's approval before anything is created. When the user describes work \
          (\"we need to…\", \"can someone…\", a plan with several pieces), split it into tasks and call this \
-         with 1..n drafts {title, brief, done_when, owner?, project?, where?, blocks?, blocked_by?, attachments?} — \
+         with 1..n drafts {title, brief, done_when, owner?, project?, where?, blocks?, blocked_by?, attachments?, priority?, why?} — \
          `done_when` is the acceptance criteria, drafted from the brief when the user did not state them; \
-         `attachments` are references the owner will read (the user's `[attached …]` lines are added by default). \
+         `attachments` are references the owner will read (the user's `[attached …]` lines are added by default); \
+         `priority` (`urgent` | `high` | `medium` | `low`, with optional `why`) may be set by the owner, root \
+         `theuth` on any row, a manager on its reporting line, or an engineer on its own rows (never above an \
+         owner or manager setting; an owner-set priority cannot be changed by a desk). \
          Each renders as a card with three buttons: Add to backlog, Start now, Discard. Then STOP and wait: the \
          press arrives as the user's next message (it begins `[app task-drafts …]`) naming the draft id and the \
          choice — `add to backlog` → `task_create` with `state: backlog`; `start now` → `task_create` with \
-         `state: todo`; `discard` → nothing. Create only what was approved, with the draft's fields (attachments \
-         included); create blockers first and pass a draft's `blocked_by` as `task_create`'s `blockers` (the \
+         `state: todo`; `discard` → nothing. Create only what was approved, with the draft's fields (attachments, \
+         priority and why included); create blockers first and pass a draft's `blocked_by` as `task_create`'s `blockers` (the \
          created task ids) in the same call. Drafts are not tasks: nothing exists until approval."
             .into()
     }
@@ -97,6 +108,17 @@ impl Tool for TaskDraftTool {
                 "task_draft: task {} has no title",
                 i + 1
             )));
+        }
+        if args.tasks.iter().any(|d| d.priority.is_some())
+            && let Some(tasks_actor) = tasks::actor()
+        {
+            let me = tasks_actor
+                .ask(tasks::tools::CallerOf(cx.session.to_string()))
+                .await
+                .unwrap_or_else(|_| "user".to_owned());
+            if let Err(e) = validate_draft_priorities(&tasks_actor, &args.tasks, &me).await {
+                return Ok(ToolOutput::err(format!("task_draft: {e}")));
+            }
         }
         let context = turn_attachments(cx.session).await;
         for d in &mut args.tasks {
@@ -137,6 +159,12 @@ impl Tool for TaskDraftTool {
             .zip(&args.tasks)
             .map(|(id, d)| {
                 let mut l = format!("{id} · {}", d.title.trim());
+                if let Some(p) = d.priority {
+                    l.push_str(&format!(" · priority {}", p.as_str()));
+                    if let Some(w) = d.why.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+                        l.push_str(&format!(" ({w})"));
+                    }
+                }
                 if !d.attachments.is_empty() {
                     l.push_str(&format!(
                         " · attachments: {}",
@@ -154,7 +182,7 @@ impl Tool for TaskDraftTool {
             "drafted {} task card{} (record_call_id {}):\n{}\nWait for the user. Their press arrives as a message \
              beginning `[app {APP_NAME} …]` with `draft <id>: add to backlog | start now | discard`. Then call \
              `task_create` with `state: backlog` or `state: todo` using that draft's fields — `attachments` \
-             included, as `{{kind, id, title}}`, and `blockers` as the ids of the tasks it waits on, created \
+             included, as `{{kind, id, title}}`, `priority` and `why` if set, and `blockers` as the ids of the tasks it waits on, created \
              first — (nothing for discard).",
             ids.len(),
             if ids.len() == 1 { "" } else { "s" },
@@ -164,11 +192,46 @@ impl Tool for TaskDraftTool {
         Ok(ToolOutput {
             structured: Some(serde_json::json!({
                 "record_call_id": loaded.artifact.call_id,
-                "drafts": ids.iter().zip(&args.tasks).map(|(id, d)| serde_json::json!({ "id": id, "title": d.title, "attachments": d.attachments })).collect::<Vec<_>>(),
+                "drafts": ids.iter().zip(&args.tasks).map(|(id, d)| serde_json::json!({
+                    "id": id,
+                    "title": d.title,
+                    "attachments": d.attachments,
+                    "priority": d.priority,
+                    "why": d.why,
+                })).collect::<Vec<_>>(),
             })),
             ..ToolOutput::ok(content)
         })
     }
+}
+
+/// Validate that `actor` may set priority on every draft that specifies one.
+async fn validate_draft_priorities(
+    tasks_actor: &kameo::actor::ActorRef<tasks::Tasks>,
+    drafts: &[Draft],
+    actor: &str,
+) -> Result<(), String> {
+    for d in drafts {
+        if d.priority.is_none() {
+            continue;
+        }
+        let owner = match d.owner.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => s.parse::<tasks::Owner>()?,
+            None => actor.parse::<tasks::Owner>().unwrap_or(tasks::Owner::User),
+        };
+        match tasks_actor
+            .ask(tasks::CheckCreatePriority {
+                owner,
+                created_by: actor.to_owned(),
+            })
+            .await
+        {
+            Ok(()) => {}
+            Err(kameo::error::SendError::HandlerError(msg)) => return Err(msg),
+            Err(other) => return Err(format!("tasks actor: {other}")),
+        }
+    }
+    Ok(())
 }
 
 /// A double-quoted OpenUI string literal: the tokenizer reads it as JSON.
@@ -256,6 +319,13 @@ pub fn source(tasks: &[Draft], suffix: &str) -> (String, Vec<String>) {
                 d.where_.as_deref().unwrap_or("theuth decides")
             ),
         ];
+        if let Some(p) = d.priority {
+            let mut item = format!("priority `{}`", p.as_str());
+            if let Some(w) = d.why.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+                item.push_str(&format!(" ({w})"));
+            }
+            meta.push(item);
+        }
         if !d.blocked_by.is_empty() {
             meta.push(format!("blocked by {}", d.blocked_by.join(", ")));
         }
@@ -396,5 +466,50 @@ mod tests {
         };
         let (src, _) = source(&[d], "");
         assert!(src.contains(r#"c1_brief = TextContent("b\n\n**Attached:** note \"Groceries\" · artifact \"Q3 \"report\"\"")"#), "{src}");
+    }
+
+    #[tokio::test]
+    async fn task_draft_accepts_priority_from_root() {
+        use runtime::Plugin as _;
+        let d: Draft = serde_json::from_value(serde_json::json!({
+            "title": "Mitigate incident",
+            "brief": "Page on-call and roll back.",
+            "owner": "agent:ops",
+            "priority": "high",
+            "why": "customer traffic affected"
+        }))
+        .unwrap();
+        let val = serde_json::to_value(&d).unwrap();
+        assert_eq!(
+            val.get("priority").and_then(|v| v.as_str()),
+            Some("high"),
+            "Draft should retain priority: {val}"
+        );
+        assert_eq!(
+            val.get("why").and_then(|v| v.as_str()),
+            Some("customer traffic affected"),
+            "Draft should retain why: {val}"
+        );
+        let (src, _) = source(std::slice::from_ref(&d), "ab12");
+        assert!(
+            src.contains("priority `high` (customer traffic affected)"),
+            "draft card should show priority and why: {src}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+        let tasks_actor = tasks::actor().expect("tasks actor started");
+        validate_draft_priorities(&tasks_actor, std::slice::from_ref(&d), "agent:theuth")
+            .await
+            .expect("root theuth should be allowed to draft priority on any row");
+        let err = validate_draft_priorities(&tasks_actor, std::slice::from_ref(&d), "agent:mkt")
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("own rows"),
+            "engineer drafting priority on another agent's row should be refused: {err}"
+        );
+        tasks_actor.kill();
     }
 }

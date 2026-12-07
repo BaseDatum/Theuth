@@ -303,9 +303,17 @@ pub struct MoveHow<'a> {
     pub session_moved: bool,
 }
 
-/// 132 D4: `priority` from anyone but the user.
-pub const PRIORITY_IS_THE_USERS: &str =
-    "priority is the user's to set; say why in task_note and the user decides";
+/// Thread line written on every accepted priority change (create or update).
+fn priority_note(actor: &str, from: Priority, to: Priority, why: Option<&str>) -> String {
+    match why.map(str::trim).filter(|w| !w.is_empty()) {
+        Some(w) => format!(
+            "{actor} set priority {} → {}: {w}",
+            from.as_str(),
+            to.as_str()
+        ),
+        None => format!("{actor} set priority {} → {}", from.as_str(), to.as_str()),
+    }
+}
 
 /// 132 D5: the same actor's second escalation to the user on a task already waiting on one.
 pub fn already_waiting(decision: &str) -> String {
@@ -877,6 +885,125 @@ impl Ledger {
         false
     }
 
+    /// Whether any other agent in the roster reports to `agent`.
+    fn has_reports(&self, agent: &str) -> bool {
+        self.router.as_ref().is_some_and(|r| {
+            r.agents()
+                .into_iter()
+                .any(|a| a != agent && r.manager_of(&a).as_deref() == Some(agent))
+        })
+    }
+
+    /// Whether `actor` is the owner (user) or a manager above `agent`
+    /// (root `theuth` or any ancestor via `manager_of`).
+    fn is_superior_of(&self, actor: &str, agent: &str) -> bool {
+        if is_user(actor) {
+            return true;
+        }
+        let Some(other) = actor.strip_prefix("agent:") else {
+            return false;
+        };
+        if other == agent {
+            return false;
+        }
+        other == UNCAPPED_AGENT || self.in_line(other, &Owner::Agent(agent.to_owned()))
+    }
+
+    /// Whether `actor` may set priority when creating (or drafting) a task owned by `owner`.
+    ///
+    /// - User and root `theuth` desk: any row.
+    /// - Manager desk (agent with reports): rows owned by itself or any agent on its reporting line.
+    /// - Engineer desk (agent with no reports): its own rows only (no prior owner/manager cap exists yet).
+    pub fn check_create_priority(&self, actor: &str, owner: &Owner) -> R<()> {
+        if is_user(actor) {
+            return Ok(());
+        }
+        let Some(agent) = actor.strip_prefix("agent:") else {
+            return Err("only the user or a desk may set priority".into());
+        };
+        if agent == UNCAPPED_AGENT {
+            return Ok(());
+        }
+        if self.has_reports(agent) {
+            if self.in_line(agent, owner) {
+                return Ok(());
+            }
+            return Err(format!(
+                "cannot set priority on task owned by {owner}: outside {agent}'s reporting line"
+            ));
+        }
+        if matches!(owner, Owner::Agent(o) if o == agent) {
+            return Ok(());
+        }
+        Err(format!(
+            "cannot set priority on task owned by {owner}: an engineer desk may only set priority on its own rows"
+        ))
+    }
+
+    /// Whether `actor` may set priority to `desired` on existing task `t`.
+    ///
+    /// - User: always allowed.
+    /// - Any desk: refused if the latest `priority` event on `t` was by the user.
+    /// - Root `theuth` desk: any row.
+    /// - Manager desk (agent with reports): rows owned by itself or any agent on its reporting line.
+    /// - Engineer desk (agent with no reports): its own rows only, and never above the latest
+    ///   priority set by the owner (user) or a manager above it (no cap if neither has set one).
+    async fn check_update_priority(&self, t: &Task, actor: &str, desired: Priority) -> R<()> {
+        if is_user(actor) {
+            return Ok(());
+        }
+        let Some(agent) = actor.strip_prefix("agent:") else {
+            return Err("only the user or a desk may set priority".into());
+        };
+        let events = self.store.events(&t.id).await.map_err(db)?;
+        if let Some(latest) = events.iter().rev().find(|e| e.field == "priority")
+            && is_user(&latest.actor)
+        {
+            let level = latest.after.as_deref().unwrap_or(t.priority.as_str());
+            return Err(format!(
+                "priority on this row was set by the owner ({level}); a desk can't change it — ask the owner"
+            ));
+        }
+        if agent == UNCAPPED_AGENT {
+            return Ok(());
+        }
+        if self.has_reports(agent) {
+            if self.in_line(agent, &t.owner) {
+                return Ok(());
+            }
+            return Err(format!(
+                "cannot set priority on task owned by {}: outside {agent}'s reporting line",
+                t.owner
+            ));
+        }
+        if !matches!(&t.owner, Owner::Agent(o) if o == agent) {
+            return Err(format!(
+                "cannot set priority on task owned by {}: an engineer desk may only set priority on its own rows",
+                t.owner
+            ));
+        }
+        if let Some((cap_actor, cap)) = events
+            .iter()
+            .rev()
+            .filter(|e| e.field == "priority")
+            .find_map(|e| {
+                if !self.is_superior_of(&e.actor, agent) {
+                    return None;
+                }
+                let p = e.after.as_deref().and_then(Priority::parse)?;
+                Some((e.actor.as_str(), p))
+            })
+            && desired.weight() > cap.weight()
+        {
+            return Err(format!(
+                "cannot raise priority to {} above {} (set by {cap_actor}); ask your manager or the owner",
+                desired.as_str(),
+                cap.as_str(),
+            ));
+        }
+        Ok(())
+    }
+
     /// 238 D8: canonical session key for cross-task `write_budget` — maps a
     /// desk stream back to its desk session so all streams share the desk cap.
     fn budget_key<'a>(&self, session: &'a str) -> std::borrow::Cow<'a, str> {
@@ -1075,8 +1202,8 @@ impl Ledger {
                 input.state.as_str()
             ));
         }
-        if input.priority.is_some() && !is_user(created_by) {
-            return Err(PRIORITY_IS_THE_USERS.into());
+        if input.priority.is_some() {
+            self.check_create_priority(created_by, &input.owner)?;
         }
         let accent = input
             .accent
@@ -1183,6 +1310,24 @@ impl Ledger {
             Some(format!("owner {}", t.owner)),
         )
         .await;
+        if let Some(to) = input.priority {
+            let from = Priority::default();
+            self.event(
+                &t,
+                created_by,
+                session,
+                "priority",
+                Some(from.as_str().into()),
+                Some(to.as_str().into()),
+            )
+            .await;
+            self.say(
+                &t,
+                created_by,
+                &priority_note(created_by, from, to, input.why.as_deref()),
+            )
+            .await;
+        }
         if t.state == TaskState::Todo {
             self.wake(&t, &t.owner, wake, created_by).await;
         }
@@ -1235,6 +1380,7 @@ impl Ledger {
             priority: None,
             blockers: vec![],
             accent: None,
+            why: None,
         };
         let mut t = self
             .create(input, "system", None, WakeReason::Schedule)
@@ -1608,8 +1754,8 @@ impl Ledger {
         self.charge(session, &t).await?;
         self.check_epoch(session, &t).await?;
         let before = t.clone();
-        if patch.priority.is_some() && !is_user(actor) {
-            return Err(PRIORITY_IS_THE_USERS.into());
+        if let Some(desired) = patch.priority {
+            self.check_update_priority(&t, actor, desired).await?;
         }
 
         let mut patch = patch;
@@ -1771,9 +1917,11 @@ impl Ledger {
             }
         }
         set!(done_when, "done_when");
+        let mut priority_change = None;
         if let Some(v) = patch.priority
             && v != t.priority
         {
+            priority_change = Some((t.priority, v));
             changes.push((
                 "priority",
                 Some(t.priority.as_str().into()),
@@ -1868,6 +2016,14 @@ impl Ledger {
         }
         for (field, b, a) in changes {
             self.event(&t, actor, session, field, b, a).await;
+        }
+        if let Some((from, to)) = priority_change {
+            self.say(
+                &t,
+                actor,
+                &priority_note(actor, from, to, patch.why.as_deref()),
+            )
+            .await;
         }
         if let Some(b) = &done_because {
             self.say(&t, actor, &format!("done because: {b}")).await;
@@ -4408,6 +4564,7 @@ pub(crate) mod tests {
                         priority: None,
                         blockers: vec![],
                         accent: None,
+                        why: None,
                     },
                     "user",
                     None,
@@ -4503,7 +4660,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// 132 D4: `priority` is the user's; an agent's create or patch with it is refused, the user's lands and is logged.
+    /// Desk priority rule: engineers may set priority on their own rows (uncapped when no
+    /// owner/manager has set one, never on another agent's row); the user can always set it and
+    /// an owner-set priority cannot be changed by a desk.
     #[tokio::test]
     async fn priority_is_the_users_to_set() {
         use crate::types::Priority;
@@ -4514,12 +4673,21 @@ pub(crate) mod tests {
             priority: Some(p),
             ..Default::default()
         };
-        let e = r
+        // Engineer on its own row with no prior owner/manager setting can set priority.
+        let t = r
             .ledger
             .update(&t.id, patch(Priority::High), "agent:ops", None)
             .await
+            .unwrap();
+        assert_eq!(t.priority, Priority::High);
+        // Another engineer cannot set priority on ops's row.
+        let e = r
+            .ledger
+            .update(&t.id, patch(Priority::Low), "agent:mkt", None)
+            .await
             .unwrap_err();
-        assert_eq!(e, PRIORITY_IS_THE_USERS);
+        assert!(e.contains("own rows"), "{e}");
+        // The user can always change it; the change is stored and logged.
         let t = r
             .ledger
             .update(&t.id, patch(Priority::Urgent), "user@desktop", None)
@@ -4536,6 +4704,13 @@ pub(crate) mod tests {
             ev.iter()
                 .any(|e| e.field == "priority" && e.after.as_deref() == Some("urgent"))
         );
+        // Once set by the user, a desk cannot override it.
+        let e = r
+            .ledger
+            .update(&t.id, patch(Priority::Low), "agent:ops", None)
+            .await
+            .unwrap_err();
+        assert!(e.contains("set by the owner"), "{e}");
         let mut input = TaskCreate {
             state: TaskState::Todo,
             title: "hot".into(),
@@ -4552,20 +4727,31 @@ pub(crate) mod tests {
             priority: Some(Priority::Low),
             blockers: vec![],
             accent: None,
+            why: None,
         };
+        // Engineer cannot set priority on another agent's row at create time.
         let e = r
+            .ledger
+            .create(input.clone(), "agent:mkt", None, WakeReason::Assigned)
+            .await
+            .unwrap_err();
+        assert!(e.contains("own rows"), "{e}");
+        // Engineer can set priority on its own row at create time.
+        let own = r
             .ledger
             .create(input.clone(), "agent:ops", None, WakeReason::Assigned)
             .await
-            .unwrap_err();
-        assert_eq!(e, PRIORITY_IS_THE_USERS);
+            .unwrap();
+        assert_eq!(own.priority, Priority::Low);
+        // Without priority, another agent can still create a task for ops.
         input.priority = None;
         assert!(
             r.ledger
-                .create(input.clone(), "agent:ops", None, WakeReason::Assigned)
+                .create(input.clone(), "agent:mkt", None, WakeReason::Assigned)
                 .await
                 .is_ok()
         );
+        // User can create with priority, and a desk cannot then change it.
         input.priority = Some(Priority::Low);
         let t = r
             .ledger
@@ -4573,6 +4759,240 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(t.priority, Priority::Low);
+        let e = r
+            .ledger
+            .update(&t.id, patch(Priority::High), "agent:theuth", None)
+            .await
+            .unwrap_err();
+        assert!(e.contains("set by the owner"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn root_theuth_sets_priority_on_create_and_update() {
+        let mut r = rig().await;
+        let input = TaskCreate {
+            state: TaskState::Todo,
+            title: "root prioritized".into(),
+            brief: String::new(),
+            owner: Owner::Agent("ops".into()),
+            reviewer: None,
+            parent: None,
+            project: None,
+            where_: None,
+            harness: None,
+            external: vec![],
+            done_when: None,
+            attachments: vec![],
+            priority: Some(Priority::High),
+            blockers: vec![],
+            accent: None,
+            why: Some("customer impact".into()),
+        };
+        let t = r
+            .ledger
+            .create(input, "agent:theuth", None, WakeReason::Assigned)
+            .await
+            .expect("root theuth should be allowed to set priority on create");
+        assert_eq!(t.priority, Priority::High);
+        let doc = t.thread.clone().unwrap();
+        {
+            let lines = r.thread.0.lock().unwrap();
+            assert!(
+                lines[&doc].iter().any(|l| {
+                    l.contains("agent:theuth set priority medium → high: customer impact")
+                }),
+                "thread should contain create priority line with why: {:?}",
+                lines[&doc]
+            );
+        }
+        let t = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    priority: Some(Priority::Urgent),
+                    why: Some("escalated to sev0".into()),
+                    ..Default::default()
+                },
+                "agent:theuth",
+                None,
+            )
+            .await
+            .expect("root theuth should be allowed to set priority on update");
+        assert_eq!(t.priority, Priority::Urgent);
+        let lines = r.thread.0.lock().unwrap();
+        assert!(
+            lines[&doc].iter().any(|l| {
+                l.contains("agent:theuth set priority high → urgent: escalated to sev0")
+            }),
+            "thread should contain update priority line with why: {:?}",
+            lines[&doc]
+        );
+    }
+
+    #[tokio::test]
+    async fn manager_sets_priority_on_report_and_refused_outside_line() {
+        let mut r = rig().await;
+        let mut router = MemRouter::default();
+        router.managers.insert("ops".into(), "lead".into());
+        router.managers.insert("mkt".into(), "sales_lead".into());
+        r.ledger.router = Some(Arc::new(router));
+
+        let t_in_line = r.task("agent:ops").await;
+        let t_out_line = r.task("agent:mkt").await;
+
+        let updated = r
+            .ledger
+            .update(
+                &t_in_line.id,
+                TaskPatch {
+                    priority: Some(Priority::High),
+                    ..Default::default()
+                },
+                "agent:lead",
+                None,
+            )
+            .await
+            .expect("manager should be allowed to set priority on report's row");
+        assert_eq!(updated.priority, Priority::High);
+
+        let err = r
+            .ledger
+            .update(
+                &t_out_line.id,
+                TaskPatch {
+                    priority: Some(Priority::High),
+                    ..Default::default()
+                },
+                "agent:lead",
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("reporting line"),
+            "expected reporting line refusal, got: {err}"
+        );
+        assert_eq!(
+            r.ledger.get(&t_out_line.id).await.unwrap().priority,
+            Priority::Medium
+        );
+    }
+
+    #[tokio::test]
+    async fn desk_cannot_override_owner_set_priority() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        let t = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    priority: Some(Priority::High),
+                    ..Default::default()
+                },
+                "user@desktop",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(t.priority, Priority::High);
+
+        let err = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    priority: Some(Priority::Low),
+                    ..Default::default()
+                },
+                "agent:theuth",
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("set by the owner"),
+            "expected owner-set refusal, got: {err}"
+        );
+        assert_eq!(r.ledger.get(&t.id).await.unwrap().priority, Priority::High);
+
+        // The owner can still change it.
+        let t = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    priority: Some(Priority::Urgent),
+                    ..Default::default()
+                },
+                "user",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(t.priority, Priority::Urgent);
+    }
+
+    #[tokio::test]
+    async fn engineer_can_lower_but_not_raise_above_manager_priority() {
+        let mut r = rig().await;
+        let mut router = MemRouter::default();
+        router.managers.insert("ops".into(), "lead".into());
+        r.ledger.router = Some(Arc::new(router));
+
+        let t = r.task("agent:ops").await;
+        // Manager sets priority to High.
+        let t = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    priority: Some(Priority::High),
+                    ..Default::default()
+                },
+                "agent:lead",
+                None,
+            )
+            .await
+            .expect("manager sets High");
+        assert_eq!(t.priority, Priority::High);
+
+        // Engineer on its own row can lower it.
+        let t = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    priority: Some(Priority::Low),
+                    ..Default::default()
+                },
+                "agent:ops",
+                None,
+            )
+            .await
+            .expect("engineer can lower priority on own row");
+        assert_eq!(t.priority, Priority::Low);
+
+        // Engineer cannot raise it above the manager-set High.
+        let err = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    priority: Some(Priority::Urgent),
+                    ..Default::default()
+                },
+                "agent:ops",
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("high"),
+            "expected refusal citing manager cap (high), got: {err}"
+        );
+        assert_eq!(r.ledger.get(&t.id).await.unwrap().priority, Priority::Low);
     }
 
     #[tokio::test]
@@ -4779,6 +5199,7 @@ pub(crate) mod tests {
             priority: None,
             blockers: vec![],
             accent: None,
+            why: None,
         };
         let t = r
             .ledger
@@ -5156,6 +5577,7 @@ pub(crate) mod tests {
                     priority: None,
                     blockers: vec![],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -5255,6 +5677,7 @@ pub(crate) mod tests {
                         priority: None,
                         blockers: vec![],
                         accent: None,
+                        why: None,
                     },
                     "agent:lead",
                     None,
@@ -5422,6 +5845,7 @@ pub(crate) mod tests {
                     priority: None,
                     blockers: vec![],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -5448,6 +5872,7 @@ pub(crate) mod tests {
                     priority: None,
                     blockers: vec![],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -8501,6 +8926,7 @@ pub(crate) mod tests {
             priority: Some(Priority::Low),
             blockers: vec![],
             accent: None,
+            why: None,
         };
         let ranked = r
             .ledger
@@ -8878,6 +9304,7 @@ pub(crate) mod tests {
                     priority: None,
                     blockers: vec![],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -9233,6 +9660,7 @@ pub(crate) mod tests {
             priority: None,
             blockers: blockers.iter().map(|b| (*b).to_owned()).collect(),
             accent: None,
+            why: None,
         }
     }
 
