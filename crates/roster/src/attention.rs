@@ -39,6 +39,26 @@ pub const BUDGET_WARN: f64 = 0.8;
 /// (base class Notice), no alert; dismiss hides it, Unblock still works.
 pub const LEFT_DECISION: &str = "Decision left to the agent; it will act when it next runs";
 
+/// Action id for the one-press Lift action on every `limit:` [`AttentionItem`],
+/// invoking `agent_limit_lift`.
+pub const LIMIT_LIFT_ACTION_ID: &str = "lift_limit";
+
+/// Explicit one-press action offered by an [`AttentionItem`] (e.g. `lift_limit` → `agent_limit_lift`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct AttentionAction {
+    /// Stable action identifier (e.g. `"lift_limit"`).
+    pub id: String,
+    /// Human-readable button label (e.g. `"Lift"`).
+    pub label: String,
+    /// RPC method invoked when the owner presses this action (e.g. `"agent_limit_lift"`).
+    pub method: String,
+    /// Named RPC arguments passed to `method`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts", ts(type = "Record<string, string>", optional))]
+    pub params: std::collections::BTreeMap<String, String>,
+}
+
 /// What kind of decision an item wants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -215,6 +235,10 @@ pub struct AttentionItem {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub stop: Option<AttentionStop>,
+    /// Explicit one-press actions offered by this item (e.g. `lift_limit` calling `agent_limit_lift`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<AttentionAction>>", optional))]
+    pub actions: Vec<AttentionAction>,
 }
 
 impl AttentionItem {
@@ -264,6 +288,7 @@ impl AttentionItem {
             parent_session: None,
             path: Vec::new(),
             stop: None,
+            actions: Vec::new(),
         }
     }
 }
@@ -647,6 +672,8 @@ pub struct Inputs {
     pub packets: Vec<tasks::packet::Packet>,
     /// The roster.
     pub agents: Vec<AgentSummary>,
+    /// Active per-agent rate-limit breach episodes (at most one per `(subject, limit)`).
+    pub limit_breaches: Vec<crate::limits::LimitBreach>,
     /// Pending permission prompts with when they arrived.
     pub approvals: Vec<(ApprovalRequested, u64)>,
     /// Mesh peers.
@@ -1282,6 +1309,72 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
         }
     }
 
+    // Per-agent engine-enforced rate-limit breach episodes: exactly one item per breach until lifted.
+    for b in &inputs.limit_breaches {
+        let who = b.subject_label();
+        let limit_name = b.kind.as_str();
+        let unit = match b.kind {
+            crate::limits::LimitKind::MaxSpawnsPerHour => "spawns",
+            crate::limits::LimitKind::MaxModelCallsPerHour => "model calls",
+        };
+        let exempt = b
+            .agent
+            .as_deref()
+            .is_none_or(|a| a == crate::types::AgentName::DEFAULT);
+        let status = if b.paused {
+            "paused"
+        } else if exempt {
+            "not paused (exempt)"
+        } else {
+            "refusing spawns (not paused)"
+        };
+        let children = if b.recent_children.is_empty() {
+            String::new()
+        } else {
+            let ids: Vec<String> = b.recent_children.iter().map(ToString::to_string).collect();
+            format!(" · recent children: {}", ids.join(", "))
+        };
+        let lift_hint = if b.paused {
+            "lift (Attention › Lift or `agent_limit_lift`) to resume and reset window"
+        } else {
+            "lift (Attention › Lift or `agent_limit_lift`) to reset window"
+        };
+        let title = format!(
+            "{who} hit {limit_name} ({}/{} in {}m)",
+            b.count, b.limit, b.window_mins
+        );
+        let detail = format!(
+            "{status}: {}/{} {unit} in last {}m{children}; {lift_hint}",
+            b.count, b.limit, b.window_mins
+        );
+        let lift_target = b
+            .agent
+            .clone()
+            .or_else(|| b.session.map(|s| format!("session:{s}")))
+            .unwrap_or_default();
+        let mut params = std::collections::BTreeMap::new();
+        params.insert("name".into(), lift_target);
+        params.insert("limit".into(), limit_name.to_owned());
+        let actions = vec![AttentionAction {
+            id: LIMIT_LIFT_ACTION_ID.to_owned(),
+            label: "Lift".to_owned(),
+            method: "agent_limit_lift".to_owned(),
+            params,
+        }];
+        out.push(AttentionItem {
+            agent: b.agent.clone(),
+            session: b.session.map(|s| s.to_string()),
+            actions,
+            ..item(
+                b.attention_id(),
+                AttentionKind::Budget,
+                title,
+                Some(detail),
+                b.at_ms,
+            )
+        });
+    }
+
     // 182 D9: one item per unreachable engine, id `node:<id>` — kind `home`
     // when tasks wait on it (the lease holder's view, past
     // `home_offline_ask_secs`): move them here, or keep waiting; nothing moves
@@ -1831,6 +1924,12 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
             None => vec![],
         }
     };
+    let limit_breaches_fut = async {
+        match &roster_actor {
+            Some(r) => r.ask(crate::ListLimitBreaches).await.unwrap_or_default(),
+            None => vec![],
+        }
+    };
     let mesh_fut = async {
         match &mesh_actor {
             Some(m) => match m.ask(mesh::Peers).await {
@@ -1942,6 +2041,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
     let (
         tasks,
         agents,
+        limit_breaches,
         (peers, engines),
         handoffs,
         secrets,
@@ -1958,6 +2058,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
     ) = tokio::join!(
         tasks_fut,
         agents_fut,
+        limit_breaches_fut,
         mesh_fut,
         handoffs_fut,
         secrets_fut,
@@ -2275,6 +2376,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         tasks,
         packets,
         agents,
+        limit_breaches,
         approvals: snap.pending.values().cloned().collect(),
         peers,
         handoffs,
@@ -3771,10 +3873,12 @@ mod tests {
                 memory_effort: None,
                 streams: 1,
                 suggestions: false,
+                limits: None,
                 body: "x".into(),
             },
             status,
             desk: None,
+            effective_limits: None,
             open_tasks: 0,
             spent_month: spent,
             error: None,

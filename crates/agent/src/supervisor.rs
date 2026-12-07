@@ -417,6 +417,10 @@ pub struct Agents {
     /// roster installs it with [`InstallIdentitySource`]. `None`: every
     /// session is theuth's.
     pub(crate) identity: Option<Arc<dyn IdentitySource>>,
+    /// Engine-enforced per-agent limits gate installed by the roster plugin
+    /// ([`InstallLimitGate`]). Shared with every live [`Session`] so model
+    /// calls consult the live gate immediately after installation.
+    pub(crate) limit_gate: Arc<parking_lot::RwLock<Option<Arc<dyn AgentLimitGate>>>>,
     /// 191 (D2): the flag the a2a plugin sets once the mesh latch and its first contact
     /// reconcile are done ([`crate::communication::network::CONTACTS_READY`]; a test's own).
     /// Read, never asked for: the agent never waits on the a2a actor.
@@ -877,6 +881,77 @@ impl Message<InstallIdentitySource> for Agents {
     }
 }
 
+/// Decision returned by the roster's per-agent limit gate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LimitDecision {
+    /// Allowed to proceed.
+    Allow,
+    /// Refused with a clear error message.
+    Refuse(String),
+}
+
+/// Summary of one live (unfinished) subagent child session, passed to [`AgentLimitGate::check_spawn`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveChildInfo {
+    /// Child session id.
+    pub session: SessionId,
+    /// Direct parent session id.
+    pub parent: SessionId,
+    /// Child peer name when known.
+    pub name: Option<String>,
+    /// Ancestry `[child, parent, ..., root]` used to attribute the child to its roster agent.
+    pub lineage: Vec<SessionId>,
+}
+
+/// Engine-enforced per-agent limits hook installed by the roster plugin via [`InstallLimitGate`].
+#[async_trait::async_trait]
+pub trait AgentLimitGate: Send + Sync {
+    /// Check before `spawn_subagent` creates a child of `parent`.
+    /// `lineage` is `[parent, grandparent, …, root]`.
+    /// `live_children` lists all currently live (unfinished) non-stream subagent child sessions
+    /// on this engine (each carrying its `parent` and `lineage`, so the gate can enforce both
+    /// per-session and agent-wide live-children caps).
+    async fn check_spawn(
+        &self,
+        parent: SessionId,
+        lineage: &[SessionId],
+        live_children: &[LiveChildInfo],
+    ) -> LimitDecision;
+
+    /// Record the newly allocated child session id after a spawn is allowed, for breach evidence.
+    fn record_spawned_child(&self, _lineage: &[SessionId], _child: SessionId) {}
+
+    /// Check before a turn issues a provider model call for `session` (`lineage[0] == session`).
+    async fn check_model_call(&self, session: SessionId, lineage: &[SessionId]) -> LimitDecision;
+}
+
+/// `ask` → `Vec<SessionId>`: `[session, parent, …, root]` from live sessions and the store.
+#[derive(Clone, Copy, Debug)]
+pub struct SessionLineage(pub SessionId);
+
+impl Message<SessionLineage> for Agents {
+    type Reply = Vec<SessionId>;
+
+    async fn handle(
+        &mut self,
+        m: SessionLineage,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.lineage_of(m.0).await
+    }
+}
+
+/// `ask` → `()`: install the [`AgentLimitGate`]; installing again replaces it.
+pub struct InstallLimitGate(pub Arc<dyn AgentLimitGate>);
+
+impl Message<InstallLimitGate> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: InstallLimitGate, _: &mut Context<Self, Self::Reply>) {
+        *self.limit_gate.write() = Some(m.0);
+    }
+}
+
 /// `ask` → `Option<String>`: the session's identity block ([`IdentitySource`]
 /// over its lineage); `None` for a session of theuth's.
 #[derive(Clone, Copy, Debug)]
@@ -929,6 +1004,13 @@ impl Agents {
             return identity;
         }
         let source = self.identity.as_ref()?;
+        let lineage = self.lineage_of(session).await;
+        source.identity(&lineage).await
+    }
+
+    /// `[session, parent, …, root]` from live actors, falling back to the store
+    /// so post-restart sessions still resolve their full ancestry.
+    pub(crate) async fn lineage_of(&self, session: SessionId) -> Vec<SessionId> {
         let mut lineage = vec![session];
         let mut cur = session;
         while let Some((parent, _)) = self.sessions.get(&cur).and_then(|l| l.parent.as_ref()) {
@@ -938,7 +1020,102 @@ impl Agents {
             lineage.push(*parent);
             cur = *parent;
         }
-        source.identity(&lineage).await
+        if let Ok(stored) = self.store_for(session).lineage(cur).await {
+            for sid in stored.chain {
+                if !lineage.contains(&sid) {
+                    lineage.push(sid);
+                }
+            }
+        }
+        lineage
+    }
+
+    /// Whether `id` currently has live in-flight work on this engine: a live actor with
+    /// a running turn, active child turn, queued spawn, pending approval, or active peer
+    /// wait, or an ACP child whose boot respawn is pending or in flight.
+    fn child_in_flight(&self, id: SessionId) -> bool {
+        let live_actor = self.sessions.get(&id).is_some_and(|l| l.actor.is_alive());
+        let active = live_actor
+            && (self.running.contains(&id)
+                || self.child_turns.contains_key(&id)
+                || self.queued.contains_key(&id)
+                || self.approvals.contains_key(&id)
+                || self.waits.values().any(|w| w.session == id));
+        #[cfg(not(target_os = "ios"))]
+        let boot_respawn = self.boot.as_ref().is_some_and(|b| b.contains(id));
+        #[cfg(target_os = "ios")]
+        let boot_respawn = false;
+        active || boot_respawn
+    }
+
+    /// All currently live (unfinished) non-stream subagent child sessions on this engine,
+    /// each tagged with its direct `parent` and ancestry `lineage` so the limit gate can
+    /// enforce both per-session (`max_live_children`) and agent-wide (`max_live_children_agent`) caps.
+    pub(crate) async fn all_live_children(&self, parent_hint: SessionId) -> Vec<LiveChildInfo> {
+        let mut raw: Vec<(SessionId, SessionId, Option<String>)> = Vec::new();
+        let mut seen: HashSet<SessionId> = HashSet::new();
+        for (&id, l) in &self.sessions {
+            let Some((p, ref name)) = l.parent else {
+                continue;
+            };
+            if l.kind == SessionKind::Stream {
+                continue;
+            }
+            if !l.actor.is_alive() {
+                continue;
+            }
+            let unfinished = self.running.contains(&id)
+                || self.child_turns.contains_key(&id)
+                || self.queued.contains_key(&id)
+                || self.approvals.contains_key(&id)
+                || self.waits.values().any(|w| w.session == id);
+            if unfinished && seen.insert(id) {
+                raw.push((id, p, Some(name.clone())));
+            }
+        }
+        // Check both the primary store and parent_hint's store (for private sessions),
+        // counting a stored `child_result` wait only when its target is in flight on
+        // this engine (ignoring stale rows left across restart or spared delivery).
+        let primary = self.store.child_waits(crate::store::Scope::Here).await;
+        let hint_store = self.store_for(parent_hint);
+        let extra = if std::ptr::eq(&self.store, hint_store) {
+            None
+        } else {
+            Some(hint_store.child_waits(crate::store::Scope::Here).await)
+        };
+        for waits in [primary].into_iter().chain(extra).flatten() {
+            for w in waits {
+                if let Ok(child) = w.target.parse::<SessionId>()
+                    && !self
+                        .sessions
+                        .get(&child)
+                        .is_some_and(|l| l.kind == SessionKind::Stream)
+                    && self.child_in_flight(child)
+                    && seen.insert(child)
+                {
+                    let name = self
+                        .sessions
+                        .get(&child)
+                        .and_then(|l| l.parent.as_ref().map(|(_, n)| n.clone()));
+                    raw.push((child, w.session, name));
+                }
+            }
+        }
+        let mut live: Vec<LiveChildInfo> = Vec::with_capacity(raw.len());
+        for (session, parent, name) in raw {
+            let mut lineage = self.lineage_of(parent).await;
+            if !lineage.contains(&session) {
+                lineage.insert(0, session);
+            }
+            live.push(LiveChildInfo {
+                session,
+                parent,
+                name,
+                lineage,
+            });
+        }
+        live.sort_by_key(|a| a.session.0);
+        live
     }
 }
 
@@ -1326,7 +1503,8 @@ impl Agents {
         .with_epochs_settings(self.epochs_settings.clone())
         .with_endless(self.endless.clone())
         .with_log(self.log_index.clone())
-        .with_parent_view(parent_view);
+        .with_parent_view(parent_view)
+        .with_limit_gate(self.limit_gate.clone());
         if let Some((marker_count, marker_blocks, ledger)) = forked_log_frame {
             session = session.with_forked_log_frame(marker_count, marker_blocks, ledger);
         }
@@ -7968,6 +8146,19 @@ impl Message<SpawnChild> for Agents {
                 "unknown effort `{e}`; use low|medium|high|off|default or a token budget"
             ));
         }
+        // Per-agent limits: enforce max_live_children, max_live_children_agent, and max_spawns_per_hour before creating the child.
+        let limit_gate = self.limit_gate.read().clone();
+        let spawn_lineage = if let Some(gate) = &limit_gate {
+            let lineage = self.lineage_of(m.parent).await;
+            let live = self.all_live_children(m.parent).await;
+            if let LimitDecision::Refuse(reason) = gate.check_spawn(m.parent, &lineage, &live).await
+            {
+                return Err(reason);
+            }
+            Some(lineage)
+        } else {
+            None
+        };
         let id = SessionId::new();
         let base = m.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
             let b = id.0.as_bytes();
@@ -7998,6 +8189,9 @@ impl Message<SpawnChild> for Agents {
         )
         .await
         .map_err(|e| format!("{e:#}"))?;
+        if let (Some(gate), Some(lineage)) = (&limit_gate, &spawn_lineage) {
+            gate.record_spawned_child(lineage, id);
+        }
         if agent_name.is_none() {
             let retention = if self.private_member.contains_key(&m.parent) {
                 Retention::Private
@@ -16623,6 +16817,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             transport: None,
             inbound_chain: None,
             identity: None,
+            limit_gate: Arc::default(),
             contacts_ready: crate::communication::network::CONTACTS_READY.clone(),
             advisors: HashSet::new(),
             advisor_cfg: cfg.advisor.clone(),
@@ -17977,6 +18172,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         transport: None,
         inbound_chain: None,
         identity: None,
+        limit_gate: Arc::default(),
         // A test rig is past the latch unless it says otherwise (its own flag, never the
         // process-wide one).
         contacts_ready: Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -33572,6 +33768,540 @@ for line in sys.stdin:
             .unwrap();
         assert_eq!(crate::env_hooks::session_created_lens(opened.session), None);
         assert_eq!(tools::registry::session_env_paused(opened.session), None);
+    }
+
+    #[tokio::test]
+    async fn limit_gate_enforces_spawn_child_and_tracks_live_children() {
+        struct CapTwoGate {
+            seen_live: parking_lot::Mutex<Vec<usize>>,
+            recorded: parking_lot::Mutex<Vec<SessionId>>,
+        }
+        #[async_trait::async_trait]
+        impl AgentLimitGate for CapTwoGate {
+            async fn check_spawn(
+                &self,
+                _parent: SessionId,
+                lineage: &[SessionId],
+                live_children: &[LiveChildInfo],
+            ) -> LimitDecision {
+                assert!(!lineage.is_empty());
+                self.seen_live.lock().push(live_children.len());
+                if live_children.len() >= 2 {
+                    LimitDecision::Refuse(format!(
+                        "limit: max_live_children 2 reached ({} live)",
+                        live_children.len()
+                    ))
+                } else {
+                    LimitDecision::Allow
+                }
+            }
+
+            fn record_spawned_child(&self, _lineage: &[SessionId], child: SessionId) {
+                self.recorded.lock().push(child);
+            }
+
+            async fn check_model_call(
+                &self,
+                _session: SessionId,
+                _lineage: &[SessionId],
+            ) -> LimitDecision {
+                LimitDecision::Allow
+            }
+        }
+
+        let (_scratch, a) = agents().await;
+        let agents = Agents::spawn(a);
+        let gate = Arc::new(CapTwoGate {
+            seen_live: parking_lot::Mutex::new(Vec::new()),
+            recorded: parking_lot::Mutex::new(Vec::new()),
+        });
+        agents.ask(InstallLimitGate(gate.clone())).await.unwrap();
+
+        let parent = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions::default(),
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+
+        let spawn_req = |name: &str, call_id: &str| SpawnChild {
+            parent,
+            name: Some(name.into()),
+            task: "work".into(),
+            agent: None,
+            cwd: None,
+            model: None,
+            effort: None,
+            cap: None,
+            skills: Vec::new(),
+            call_id: call_id.into(),
+        };
+
+        let (_, c1, _) = agents.ask(spawn_req("c1", "call-1")).await.unwrap();
+        let (_, c2, _) = agents.ask(spawn_req("c2", "call-2")).await.unwrap();
+        let err = agents
+            .ask(spawn_req("c3", "call-3"))
+            .await
+            .expect_err("3rd live child must be refused by limit gate");
+        assert!(err.to_string().contains("max_live_children 2"), "{err}");
+        assert_eq!(*gate.seen_live.lock(), vec![0, 1, 2]);
+        assert_eq!(*gate.recorded.lock(), vec![c1, c2]);
+        agents.kill();
+    }
+
+    struct HasSession(SessionId);
+
+    impl Message<HasSession> for Agents {
+        type Reply = bool;
+
+        async fn handle(&mut self, m: HasSession, _: &mut Context<Self, Self::Reply>) -> bool {
+            self.sessions.contains_key(&m.0)
+        }
+    }
+
+    struct CapGate {
+        max: usize,
+        seen_live: parking_lot::Mutex<Vec<usize>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentLimitGate for CapGate {
+        async fn check_spawn(
+            &self,
+            _parent: SessionId,
+            lineage: &[SessionId],
+            live_children: &[LiveChildInfo],
+        ) -> LimitDecision {
+            assert!(!lineage.is_empty());
+            self.seen_live.lock().push(live_children.len());
+            if live_children.len() >= self.max {
+                LimitDecision::Refuse(format!(
+                    "limit: max_live_children {} reached ({} live)",
+                    self.max,
+                    live_children.len()
+                ))
+            } else {
+                LimitDecision::Allow
+            }
+        }
+
+        fn record_spawned_child(&self, _lineage: &[SessionId], _child: SessionId) {}
+
+        async fn check_model_call(
+            &self,
+            _session: SessionId,
+            _lineage: &[SessionId],
+        ) -> LimitDecision {
+            LimitDecision::Allow
+        }
+    }
+
+    #[tokio::test]
+    async fn limit_live_children_drops_on_turn_finished_and_stop_child() {
+        let (_scratch, a) = agents().await;
+        let agents = Agents::spawn(a);
+        let gate = Arc::new(CapGate {
+            max: 2,
+            seen_live: parking_lot::Mutex::new(Vec::new()),
+        });
+        agents.ask(InstallLimitGate(gate.clone())).await.unwrap();
+
+        let parent = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions::default(),
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+
+        let spawn_req = |name: &str, call_id: &str| SpawnChild {
+            parent,
+            name: Some(name.into()),
+            task: "work".into(),
+            agent: None,
+            cwd: None,
+            model: None,
+            effort: None,
+            cap: None,
+            skills: Vec::new(),
+            call_id: call_id.into(),
+        };
+
+        let (_, c1, _) = agents.ask(spawn_req("c1", "call-1")).await.unwrap();
+        let (_, c2, _) = agents.ask(spawn_req("c2", "call-2")).await.unwrap();
+        let err = agents
+            .ask(spawn_req("c3", "call-3"))
+            .await
+            .expect_err("3rd live child must be refused while c1 and c2 are live");
+        assert!(err.to_string().contains("max_live_children 2"), "{err}");
+
+        // Finish c1 normally (TurnFinished) while keeping its warm session in `self.sessions`.
+        let t1 = TurnId::new();
+        agents
+            .ask(PeerTurnFinished {
+                session: c1,
+                turn: t1,
+                scope: None,
+                text: "done".into(),
+                stop_reason: "end_turn".into(),
+            })
+            .await
+            .unwrap();
+        agents
+            .ask(AgentEvent::TurnFinished {
+                session: c1,
+                turn: t1,
+                stop_reason: "end_turn".into(),
+                usage: crate::Usage::default(),
+                context: 0,
+            })
+            .await
+            .unwrap();
+        assert!(
+            agents.ask(HasSession(c1)).await.unwrap(),
+            "c1 must remain loaded in self.sessions after normal TurnFinished"
+        );
+
+        // Stop c2 via StopChild + its cancelled TurnFinished while keeping its session loaded.
+        agents
+            .ask(StopChild {
+                caller: parent,
+                to: "c2".into(),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        let t2 = TurnId::new();
+        agents
+            .ask(AgentEvent::TurnFinished {
+                session: c2,
+                turn: t2,
+                stop_reason: "cancelled".into(),
+                usage: crate::Usage::default(),
+                context: 0,
+            })
+            .await
+            .unwrap();
+        assert!(
+            agents.ask(HasSession(c2)).await.unwrap(),
+            "c2 must remain loaded in self.sessions after StopChild"
+        );
+
+        // Both c1 and c2 are idle/stopped; next spawns must see 0 then 1 live and succeed.
+        agents
+            .ask(spawn_req("c3", "call-3b"))
+            .await
+            .expect("spawn after finishing c1 and stopping c2 must succeed");
+        agents
+            .ask(spawn_req("c4", "call-4"))
+            .await
+            .expect("second fresh spawn under cap 2 must succeed");
+        assert_eq!(*gate.seen_live.lock(), vec![0, 1, 2, 0, 1]);
+        agents.kill();
+    }
+
+    #[tokio::test]
+    async fn limit_live_children_ignores_orphan_op_and_unknown_or_dead_child() {
+        let (_scratch, mut a) = agents().await;
+        let (parent, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        let c1 = SessionId::new();
+        a.session(Some(c1), Some((parent, "c1")), None, (None, None))
+            .await
+            .unwrap();
+        assert!(a.sessions.contains_key(&c1));
+        assert!(a.all_live_children(parent).await.is_empty());
+
+        // (1) Orphan op whose owner the ledger has never seen makes `ledger.activity(c1)`
+        // return `Some(...)` for every session, but must NOT count warm idle child `c1`.
+        let unknown_owner = SessionId::new();
+        let orphan = tools::Operation {
+            id: tools::Activity::untracked(unknown_owner, tools::Kind::Command("orphan")).id(),
+            owner: unknown_owner,
+            kind: tools::Kind::Command("orphan"),
+        };
+        a.ledger.admit_op(&orphan);
+        assert!(!a.ledger.knows(unknown_owner));
+        assert!(
+            a.ledger.activity(c1).is_some(),
+            "orphan op must poison ledger.activity(c1)"
+        );
+        assert!(
+            a.all_live_children(parent).await.is_empty(),
+            "orphan op must not cause warm idle children to count as live"
+        );
+        a.ledger.retire_op(orphan.id);
+
+        // (2) Child marked unknown via `session_unknown` (e.g. `AcpChild::lose`) stays sticky
+        // in `ledger.activity(c1)`, but must NOT count when idle or dead.
+        a.ledger.session_unknown(SessionUnknown {
+            session: c1,
+            failure: "c1: remote harness lost".into(),
+        });
+        assert!(
+            a.ledger.activity(c1).is_some(),
+            "session_unknown must make ledger.activity(c1) sticky"
+        );
+        assert!(
+            a.all_live_children(parent).await.is_empty(),
+            "idle child marked unknown must not count as live"
+        );
+
+        // (3) Dead actor entry left in `self.sessions` (even with stale running state) must NOT count.
+        a.sessions[&c1].actor.kill().await;
+        for _ in 0..50 {
+            if !a.sessions[&c1].actor.is_alive() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(a.sessions.contains_key(&c1));
+        assert!(!a.sessions[&c1].actor.is_alive());
+        a.running.insert(c1);
+        assert!(
+            a.all_live_children(parent).await.is_empty(),
+            "dead actor left in self.sessions must not count as live"
+        );
+    }
+
+    #[tokio::test]
+    async fn limit_live_children_ignores_stale_wait_after_restart_resume_off() {
+        let scratch = crate::test_dir("limit-stale-resume-off");
+        let dir = scratch.path().to_path_buf();
+        let parent = SessionId::new();
+        let c_off = SessionId::new();
+        {
+            let mut a = agents_on(dir.clone(), None, true).await;
+            a.store
+                .create_session(parent, "m", None, None, None)
+                .await
+                .unwrap();
+            a.store
+                .create_session(c_off, "m", Some(parent), Some("c-off"), None)
+                .await
+                .unwrap();
+            child_waits::child_spawned(&mut a, parent, c_off, "call-off", None).await;
+            assert_eq!(
+                a.store
+                    .child_waits(crate::store::Scope::Here)
+                    .await
+                    .unwrap()
+                    .len(),
+                1
+            );
+            a.store.close().await;
+        }
+
+        // Simulated restart with `durability.resume = Off`: boot skips resuming, leaving the wait row.
+        let mut b = agents_on(dir, None, true).await;
+        Arc::make_mut(&mut b.cfg).durability.resume = crate::durability::ResumeMode::Off;
+        let open = b.open_here().await;
+        b.resume_scan(&open).await;
+        #[cfg(not(target_os = "ios"))]
+        b.respawn_acp_children(0, Vec::new()).await;
+        b.deliver_spared_results(&open).await;
+
+        assert_eq!(
+            b.store
+                .child_waits(crate::store::Scope::Here)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "stale child_waits row remains persisted under resume=Off"
+        );
+        assert!(
+            b.all_live_children(parent).await.is_empty(),
+            "stale child_waits row under resume=Off must not count as a live child"
+        );
+
+        let gate = Arc::new(CapGate {
+            max: 1,
+            seen_live: parking_lot::Mutex::new(Vec::new()),
+        });
+        let agents = Agents::spawn(b);
+        agents.ask(InstallLimitGate(gate.clone())).await.unwrap();
+        agents
+            .ask(SpawnChild {
+                parent,
+                name: Some("fresh".into()),
+                task: "work".into(),
+                agent: None,
+                cwd: None,
+                model: None,
+                effort: None,
+                cap: None,
+                skills: Vec::new(),
+                call_id: "call-fresh".into(),
+            })
+            .await
+            .expect("spawn must succeed when only a stale resume=Off wait row exists");
+        assert_eq!(*gate.seen_live.lock(), vec![0]);
+        agents.kill();
+    }
+
+    #[tokio::test]
+    async fn limit_live_children_ignores_stale_wait_after_restart_skipped_queued_child() {
+        let scratch = crate::test_dir("limit-stale-skipped-queued");
+        let dir = scratch.path().to_path_buf();
+        let parent = SessionId::new();
+        let c_queued = SessionId::new();
+        {
+            let mut a = agents_on(dir.clone(), None, true).await;
+            a.store
+                .create_session(parent, "m", None, None, None)
+                .await
+                .unwrap();
+            // Native child (agent = None) queued before starting a turn: no `open_turns` row,
+            // only a `child_result` wait row.
+            a.store
+                .create_session(c_queued, "m", Some(parent), Some("c-queued"), None)
+                .await
+                .unwrap();
+            child_waits::child_spawned(&mut a, parent, c_queued, "call-q", None).await;
+            a.store.close().await;
+        }
+
+        // Simulated restart with `durability.resume = Auto`: `respawn_acp_child` returns
+        // `Outcome::Skipped` for the native child without clearing its wait row.
+        let mut b = agents_on(dir, None, true).await;
+        Arc::make_mut(&mut b.cfg).durability.resume = crate::durability::ResumeMode::Auto;
+        let open = b.open_here().await;
+        #[cfg(not(target_os = "ios"))]
+        let (acp_open, native) = b.split_acp_turns(&open).await;
+        #[cfg(target_os = "ios")]
+        let native = open.clone();
+        b.resume_scan(&native).await;
+        #[cfg(not(target_os = "ios"))]
+        b.respawn_acp_children(native.len() as u32, acp_open).await;
+        b.deliver_spared_results(&open).await;
+
+        assert_eq!(
+            b.store
+                .child_waits(crate::store::Scope::Here)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "skipped queued native child leaves its wait row in store"
+        );
+        assert!(
+            b.all_live_children(parent).await.is_empty(),
+            "stale wait row of a skipped queued native child must not count as live"
+        );
+
+        let gate = Arc::new(CapGate {
+            max: 1,
+            seen_live: parking_lot::Mutex::new(Vec::new()),
+        });
+        let agents = Agents::spawn(b);
+        agents.ask(InstallLimitGate(gate.clone())).await.unwrap();
+        agents
+            .ask(SpawnChild {
+                parent,
+                name: Some("fresh".into()),
+                task: "work".into(),
+                agent: None,
+                cwd: None,
+                model: None,
+                effort: None,
+                cap: None,
+                skills: Vec::new(),
+                call_id: "call-fresh".into(),
+            })
+            .await
+            .expect("spawn must succeed when only a skipped queued wait row exists");
+        assert_eq!(*gate.seen_live.lock(), vec![0]);
+        agents.kill();
+    }
+
+    #[tokio::test]
+    async fn limit_live_children_clears_and_ignores_stale_wait_after_spared_delivery() {
+        use crate::store::communication::AcceptExchange;
+
+        let scratch = crate::test_dir("limit-stale-spared");
+        let dir = scratch.path().to_path_buf();
+        let parent = SessionId::new();
+        let c_spared = SessionId::new();
+        {
+            let mut a = agents_on(dir.clone(), None, true).await;
+            a.store
+                .create_session(parent, "m", None, None, None)
+                .await
+                .unwrap();
+            a.store
+                .create_session(c_spared, "m", Some(parent), Some("c-spared"), None)
+                .await
+                .unwrap();
+            child_waits::child_spawned(&mut a, parent, c_spared, "call-spared", None).await;
+            let turn = TurnId::new();
+            let from = format!("session:{c_spared}");
+            let to = format!("session:{parent}");
+            let rid = format!("result:{turn}");
+            a.mirror(c_spared).await;
+            let g = a.communication.0.write().route(c_spared, parent).unwrap();
+            a.store
+                .accept_exchange(&AcceptExchange {
+                    sender: &from,
+                    recipient: &to,
+                    sender_session: Some(c_spared),
+                    recipient_session: Some(parent),
+                    request_id: Some(&rid),
+                    reply_to: None,
+                    request_scope: None,
+                    generation: g.revision() as i64,
+                    body: "spared child result",
+                })
+                .await
+                .unwrap();
+            a.store.close().await;
+        }
+
+        // Simulated restart: `deliver_spared_results` delivers the spared result and clears the wait.
+        let mut b = agents_on(dir, None, true).await;
+        Arc::make_mut(&mut b.cfg).durability.resume = crate::durability::ResumeMode::Auto;
+        let open = b.open_here().await;
+        b.deliver_spared_results(&open).await;
+
+        assert!(
+            b.store
+                .child_waits(crate::store::Scope::Here)
+                .await
+                .unwrap()
+                .is_empty(),
+            "deliver_spared must clear the delivered child_result wait row"
+        );
+        assert!(
+            b.all_live_children(parent).await.is_empty(),
+            "child whose spared result was delivered must not count as live"
+        );
+
+        let gate = Arc::new(CapGate {
+            max: 1,
+            seen_live: parking_lot::Mutex::new(Vec::new()),
+        });
+        let agents = Agents::spawn(b);
+        agents.ask(InstallLimitGate(gate.clone())).await.unwrap();
+        agents
+            .ask(SpawnChild {
+                parent,
+                name: Some("fresh".into()),
+                task: "work".into(),
+                agent: None,
+                cwd: None,
+                model: None,
+                effort: None,
+                cap: None,
+                skills: Vec::new(),
+                call_id: "call-fresh".into(),
+            })
+            .await
+            .expect("spawn must succeed after spared child result delivery");
+        assert_eq!(*gate.seen_live.lock(), vec![0]);
+        agents.kill();
     }
 
     #[tokio::test]

@@ -1191,6 +1191,8 @@ struct Shared {
     /// 177 R1-1: the "context window is unknown" notice of a local model was
     /// given in this session (once per session).
     window_noted: Arc<std::sync::atomic::AtomicBool>,
+    /// Per-agent limits gate shared with the supervisor (`InstallLimitGate`).
+    limit_gate: Arc<parking_lot::RwLock<Option<Arc<dyn crate::AgentLimitGate>>>>,
     /// Test hook: the view an endless turn renders instead of asking the service.
     #[cfg(test)]
     test_view: Arc<parking_lot::Mutex<Option<ViewRender>>>,
@@ -1387,6 +1389,7 @@ impl Session {
                 parent_view: false,
                 meeting_filter: Arc::default(),
                 window_noted: Arc::default(),
+                limit_gate: Arc::default(),
                 #[cfg(test)]
                 test_view: Arc::default(),
                 permits,
@@ -1438,6 +1441,15 @@ impl Session {
     /// 235: the log index this session's turns consult (the supervisor).
     pub(crate) fn with_log(mut self, log: crate::log_index::LogIndex) -> Self {
         self.shared.log = Some(log);
+        self
+    }
+
+    /// Share the supervisor's per-agent limits gate so every model call consults it.
+    pub(crate) fn with_limit_gate(
+        mut self,
+        gate: Arc<parking_lot::RwLock<Option<Arc<dyn crate::AgentLimitGate>>>>,
+    ) -> Self {
+        self.shared.limit_gate = gate;
         self
     }
 
@@ -8259,6 +8271,27 @@ impl Turn {
         let mut shrunk = false;
         let mut healed = false;
         let budget = self.shared.budget.read().clone();
+        // Per-agent limits: count and enforce max_model_calls_per_hour before opening a provider call.
+        let limit_gate = self.shared.limit_gate.read().clone();
+        if let Some(gate) = limit_gate {
+            let mut lineage = self
+                .shared
+                .store
+                .lineage(self.shared.id)
+                .await
+                .map(|l| l.chain)
+                .unwrap_or_else(|_| vec![self.shared.id]);
+            if let Some(desk) = self.shared.stream_of
+                && !lineage.contains(&desk)
+            {
+                lineage.push(desk);
+            }
+            if let crate::LimitDecision::Refuse(reason) =
+                gate.check_model_call(self.shared.id, &lineage).await
+            {
+                return Err(Abort::Model(reason));
+            }
+        }
         loop {
             let reserved = Reserved::open(
                 &self.shared.store,
@@ -17348,6 +17381,112 @@ mod tests {
         );
         assert!(note.contains("0.25 USD of a 0.01 USD cap"));
         assert!(note.ends_with("\n</budget>"));
+    }
+
+    #[tokio::test]
+    async fn limit_gate_refuses_model_call_without_hitting_provider() {
+        struct StubGate {
+            calls: std::sync::atomic::AtomicU32,
+            limit: u32,
+        }
+        #[async_trait::async_trait]
+        impl crate::AgentLimitGate for StubGate {
+            async fn check_spawn(
+                &self,
+                _parent: SessionId,
+                _lineage: &[SessionId],
+                _live_children: &[crate::LiveChildInfo],
+            ) -> crate::LimitDecision {
+                crate::LimitDecision::Allow
+            }
+
+            async fn check_model_call(
+                &self,
+                _session: SessionId,
+                lineage: &[SessionId],
+            ) -> crate::LimitDecision {
+                assert!(!lineage.is_empty(), "lineage must include calling session");
+                let prev = self.calls.fetch_add(1, Ordering::SeqCst);
+                if prev >= self.limit {
+                    crate::LimitDecision::Refuse(
+                        "limit: max_model_calls_per_hour 1 reached for agent `ops`".into(),
+                    )
+                } else {
+                    crate::LimitDecision::Allow
+                }
+            }
+        }
+
+        let scratch = crate::test_dir("limit-gate");
+        let dir = scratch.path().to_path_buf();
+        let store = Store::open_memory().await.unwrap();
+        let id = SessionId::new();
+        store
+            .create_session(id, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        let reply =
+            || sse(r#"{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"cost":0.01}"#);
+        let (base_url, hits, _) = fake_openai(vec![reply(), reply()]).await;
+        let (turn, current, transport, _events) =
+            gateway_turn(&dir, store.clone(), id, base_url).await;
+        let gate = Arc::new(StubGate {
+            calls: std::sync::atomic::AtomicU32::new(0),
+            limit: 1,
+        });
+        *turn.shared.limit_gate.write() = Some(gate);
+
+        let history = [ChatMessage::user("hi")];
+        let frame = || Frame {
+            tools: &[],
+            system: "s",
+            head: None,
+            history: &history,
+            trailer: None,
+            vision: false,
+            strip_reasoning: false,
+            max_tokens: None,
+        };
+
+        assert!(
+            turn.call(
+                &current,
+                frame(),
+                transport,
+                turn.turn,
+                id,
+                CallKind::Round,
+                &mut None,
+            )
+            .await
+            .is_ok(),
+            "first call under limit must succeed"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        match turn
+            .call(
+                &current,
+                frame(),
+                transport,
+                turn.turn,
+                id,
+                CallKind::Round,
+                &mut None,
+            )
+            .await
+        {
+            Err(Abort::Model(msg)) => {
+                assert!(msg.contains("max_model_calls_per_hour"), "{msg}");
+            }
+            Ok(_) => panic!("second call must be refused by limit gate"),
+            Err(_) => panic!("a limit gate refusal must return Abort::Model"),
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "refused model call must not hit the provider"
+        );
     }
 
     fn resolved(id: &str) -> Resolved {
