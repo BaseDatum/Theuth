@@ -257,6 +257,8 @@ pub struct Ledger {
     pub changed: Option<tokio::sync::mpsc::UnboundedSender<TaskChanged>>,
     /// Per-task model-call cost rollup provider (`None` = skip cost rollup).
     pub cost: Option<Arc<dyn crate::cost::CostProvider>>,
+    /// Per-owner done-peer token cache (N1) and error-log rate limiter (N5).
+    pub(crate) cost_cache: std::sync::Mutex<crate::cost::CostCache>,
 }
 
 type R<T> = Result<T, String>;
@@ -465,6 +467,7 @@ impl Ledger {
             misplaced: HashSet::new(),
             changed: None,
             cost: None,
+            cost_cache: std::sync::Mutex::new(crate::cost::CostCache::default()),
         }
     }
 
@@ -755,13 +758,44 @@ impl Ledger {
         self.record(t, &e, &line).await;
     }
 
+    /// Invalidate cached done-peer cost totals for `owner`.
+    pub(crate) fn invalidate_cost_owner(&self, owner: &Owner) {
+        self.cost_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .invalidate_owner(owner);
+    }
+
+    /// Clear all cached done-peer cost totals (e.g. when the cost provider changes).
+    pub(crate) fn clear_cost_cache(&self) {
+        self.cost_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_peers();
+    }
+
     /// Fill `cost` and `cost_flag` on `tasks` using batched store/provider queries.
     async fn enrich_costs(&self, tasks: &mut [Task]) {
         let Some(provider) = &self.cost else {
             return;
         };
-        if let Err(e) = crate::cost::enrich_tasks(&self.store, provider.as_ref(), tasks).await {
-            tracing::warn!("tasks: cost rollup failed: {e:#}");
+        let now_ms = self.now();
+        if let Err(e) = crate::cost::enrich_tasks_cached(
+            &self.store,
+            provider.as_ref(),
+            &self.cost_cache,
+            now_ms,
+            tasks,
+        )
+        .await
+        {
+            let mut seen = HashSet::new();
+            let mut cache = self.cost_cache.lock().unwrap_or_else(|p| p.into_inner());
+            for t in tasks.iter() {
+                if seen.insert(t.owner.clone()) && cache.should_log_error(&t.owner, now_ms) {
+                    tracing::warn!(owner = %t.owner, "tasks: cost rollup failed: {e:#}");
+                }
+            }
         }
     }
 
@@ -811,6 +845,9 @@ impl Ledger {
             self.store.put_reopen(t).await.map_err(db)?;
         } else {
             self.store.put(t).await.map_err(db)?;
+        }
+        if t.state == TaskState::Done || reopen {
+            self.invalidate_cost_owner(&t.owner);
         }
         match self.store.drop_stale_wakes(&t.id, t.state).await {
             Ok(0) => {}
@@ -1885,6 +1922,12 @@ impl Ledger {
         } else {
             self.save(&t).await?;
         }
+        if before.state == TaskState::Done || t.state == TaskState::Done {
+            self.invalidate_cost_owner(&before.owner);
+            if t.owner != before.owner {
+                self.invalidate_cost_owner(&t.owner);
+            }
+        }
         for (field, b, a) in changes {
             self.event(&t, actor, session, field, b, a).await;
         }
@@ -2096,6 +2139,10 @@ impl Ledger {
             self.complete_wake(&mut t, agent, false).await;
         }
         self.save(&t).await?;
+        if before.state == TaskState::Done || t.state == TaskState::Done {
+            self.invalidate_cost_owner(&before.owner);
+            self.invalidate_cost_owner(&t.owner);
+        }
         self.event(
             &t,
             actor,

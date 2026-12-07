@@ -144003,10 +144003,10 @@
         "type": "object"
       },
       "method.roster.output.TaskCost": {
-        "description": "Rolled-up model-call cost over every session attributed to a task.",
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
         "properties": {
           "calls": {
-            "description": "Total model calls across attributed sessions (excluding `not_dispatched`).",
+            "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -144018,13 +144018,13 @@
             "type": "integer"
           },
           "input_tokens": {
-            "description": "Sum of `input_tokens` across attributed sessions.",
+            "description": "Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
           },
           "output_tokens": {
-            "description": "Sum of `output_tokens` across attributed sessions.",
+            "description": "Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -144049,7 +144049,7 @@
         "description": "Outlier cost flag set when a task's token spend exceeds 5x the median of\nsame-owner done peers (at least 3 done peers with non-null cost required).",
         "properties": {
           "basis": {
-            "description": "Metric basis (`\"tokens\"`).",
+            "description": "Metric basis (`\"tokens\"` = `input_tokens + output_tokens`, excluding cache tokens).",
             "type": "string"
           },
           "median": {
@@ -144058,7 +144058,7 @@
             "type": "number"
           },
           "ratio": {
-            "description": "`metric / median`, rounded to 1 decimal place.",
+            "description": "`metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).",
             "format": "double",
             "type": "number"
           }
@@ -146536,10 +146536,10 @@
         "type": "object"
       },
       "method.roster.receiver.TaskCost": {
-        "description": "Rolled-up model-call cost over every session attributed to a task.",
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
         "properties": {
           "calls": {
-            "description": "Total model calls across attributed sessions (excluding `not_dispatched`).",
+            "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -146551,13 +146551,13 @@
             "type": "integer"
           },
           "input_tokens": {
-            "description": "Sum of `input_tokens` across attributed sessions.",
+            "description": "Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
           },
           "output_tokens": {
-            "description": "Sum of `output_tokens` across attributed sessions.",
+            "description": "Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -146582,7 +146582,7 @@
         "description": "Outlier cost flag set when a task's token spend exceeds 5x the median of\nsame-owner done peers (at least 3 done peers with non-null cost required).",
         "properties": {
           "basis": {
-            "description": "Metric basis (`\"tokens\"`).",
+            "description": "Metric basis (`\"tokens\"` = `input_tokens + output_tokens`, excluding cache tokens).",
             "type": "string"
           },
           "median": {
@@ -146591,7 +146591,7 @@
             "type": "number"
           },
           "ratio": {
-            "description": "`metric / median`, rounded to 1 decimal place.",
+            "description": "`metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).",
             "format": "double",
             "type": "number"
           }
@@ -168917,10 +168917,10 @@
         "type": "object"
       },
       "method.tasks.output.TaskCost": {
-        "description": "Rolled-up model-call cost over every session attributed to a task.",
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
         "properties": {
           "calls": {
-            "description": "Total model calls across attributed sessions (excluding `not_dispatched`).",
+            "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -168932,13 +168932,13 @@
             "type": "integer"
           },
           "input_tokens": {
-            "description": "Sum of `input_tokens` across attributed sessions.",
+            "description": "Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
           },
           "output_tokens": {
-            "description": "Sum of `output_tokens` across attributed sessions.",
+            "description": "Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -168963,7 +168963,7 @@
         "description": "Outlier cost flag set when a task's token spend exceeds 5x the median of\nsame-owner done peers (at least 3 done peers with non-null cost required).",
         "properties": {
           "basis": {
-            "description": "Metric basis (`\"tokens\"`).",
+            "description": "Metric basis (`\"tokens\"` = `input_tokens + output_tokens`, excluding cache tokens).",
             "type": "string"
           },
           "median": {
@@ -168972,7 +168972,7 @@
             "type": "number"
           },
           "ratio": {
-            "description": "`metric / median`, rounded to 1 decimal place.",
+            "description": "`metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).",
             "format": "double",
             "type": "number"
           }
@@ -169548,10 +169548,10 @@
         "type": "object"
       },
       "method.tasks.receiver.TaskCost": {
-        "description": "Rolled-up model-call cost over every session attributed to a task.",
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
         "properties": {
           "calls": {
-            "description": "Total model calls across attributed sessions (excluding `not_dispatched`).",
+            "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -169563,13 +169563,13 @@
             "type": "integer"
           },
           "input_tokens": {
-            "description": "Sum of `input_tokens` across attributed sessions.",
+            "description": "Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
           },
           "output_tokens": {
-            "description": "Sum of `output_tokens` across attributed sessions.",
+            "description": "Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -169594,7 +169594,7 @@
         "description": "Outlier cost flag set when a task's token spend exceeds 5x the median of\nsame-owner done peers (at least 3 done peers with non-null cost required).",
         "properties": {
           "basis": {
-            "description": "Metric basis (`\"tokens\"`).",
+            "description": "Metric basis (`\"tokens\"` = `input_tokens + output_tokens`, excluding cache tokens).",
             "type": "string"
           },
           "median": {
@@ -169603,7 +169603,7 @@
             "type": "number"
           },
           "ratio": {
-            "description": "`metric / median`, rounded to 1 decimal place.",
+            "description": "`metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).",
             "format": "double",
             "type": "number"
           }

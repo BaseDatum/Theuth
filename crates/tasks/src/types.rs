@@ -227,16 +227,22 @@ pub fn parse_accent(s: &str) -> Result<Option<String>, String> {
 }
 
 /// Rolled-up model-call cost over every session attributed to a task.
+///
+/// Checkout sessions contribute only calls whose `created_at` falls inside one
+/// of the task's checkout windows; child sessions spawned in-window and their
+/// transitive descendants contribute whole-session totals. Token sums count
+/// `input_tokens + output_tokens` (excluding `cache_read_tokens` and
+/// `cache_write_tokens`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct TaskCost {
-    /// Total model calls across attributed sessions (excluding `not_dispatched`).
+    /// Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub calls: u64,
-    /// Sum of `input_tokens` across attributed sessions.
+    /// Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub input_tokens: u64,
-    /// Sum of `output_tokens` across attributed sessions.
+    /// Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub output_tokens: u64,
     /// Distinct child sessions attributed to the task.
@@ -252,11 +258,11 @@ pub struct TaskCost {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct TaskCostFlag {
-    /// `metric / median`, rounded to 1 decimal place.
+    /// `metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).
     pub ratio: f64,
     /// Median of the same metric across same-owner done peers.
     pub median: f64,
-    /// Metric basis (`"tokens"`).
+    /// Metric basis (`"tokens"` = `input_tokens + output_tokens`, excluding cache tokens).
     pub basis: String,
 }
 

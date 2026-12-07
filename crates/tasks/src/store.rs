@@ -1211,8 +1211,9 @@ impl Store {
             .collect())
     }
 
-    /// Minimal metadata for every `done` task owned by any of `owners`, in one batched query
-    /// (indexed by `tasks_owner_state(owner, state)`). Used for per-owner cost-flag medians.
+    /// Minimal metadata for up to the most recent [`DONE_PEER_CAP`] `done` tasks
+    /// owned by each of `owners`, in one batched query (indexed by
+    /// `tasks_owner_state(owner, state)`). Used for per-owner cost-flag medians.
     pub async fn done_tasks_for_owners(
         &self,
         owners: &[Owner],
@@ -1226,10 +1227,15 @@ impl Store {
         let owners_json = serde_json::to_string(&owner_strs)?;
         type R = (String, String, Option<String>, i64, i64);
         let rows: Vec<R> = sqlx::query_as(
-            "SELECT id, owner, checkout_json, created_ms, updated_ms FROM tasks \
-             WHERE state = 'done' AND owner IN (SELECT value FROM json_each(?1))",
+            "SELECT id, owner, checkout_json, created_ms, updated_ms FROM ( \
+                 SELECT id, owner, checkout_json, created_ms, updated_ms, \
+                        ROW_NUMBER() OVER (PARTITION BY owner ORDER BY updated_ms DESC, id DESC) AS rn \
+                 FROM tasks \
+                 WHERE state = 'done' AND owner IN (SELECT value FROM json_each(?1)) \
+             ) WHERE rn <= ?2",
         )
         .bind(owners_json)
+        .bind(DONE_PEER_CAP as i64)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
@@ -1291,6 +1297,9 @@ impl Store {
         Ok(out)
     }
 }
+
+/// Maximum number of recent `done` peers fetched per owner for cost-flag medians.
+pub const DONE_PEER_CAP: usize = 50;
 
 /// Minimal row of a `done` task needed to compute same-owner cost medians.
 #[derive(Clone, Debug)]

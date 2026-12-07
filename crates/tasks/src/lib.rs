@@ -865,6 +865,7 @@ impl Message<RegisterCostProvider> for Tasks {
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.ledger.cost = Some(m.0);
+        self.ledger.clear_cost_cache();
     }
 }
 

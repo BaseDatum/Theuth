@@ -1667,21 +1667,29 @@ impl Store {
         Ok(qb.build_query_as().fetch_all(&self.read).await?)
     }
 
-    /// Batched session-descendant lineage and per-session `model_calls` token/call
-    /// totals for `roots`, used by per-task cost rollups.
+    /// Batched session-descendant lineage, descendant whole-session `model_calls` totals,
+    /// and window-scoped checkout-session `model_calls` totals for `windows`, used by
+    /// per-task cost rollups.
     ///
-    /// Runs at most three indexed queries (no N+1):
+    /// Runs at most four indexed queries (no N+1):
     /// 1. Recursive descendants in `cost_owners` (keeps tombstoned children).
     /// 2. Recursive descendants in `sessions` (covers live children without a `cost_owners` row).
-    /// 3. Batched `GROUP BY owner_id` over `model_calls` excluding `not_dispatched`.
+    /// 3. Batched `GROUP BY owner_id` over `model_calls` for descendant sessions (whole-session).
+    /// 4. Batched `json_each` join over `model_calls` for checkout windows, indexed by
+    ///    `model_calls_created(owner_id, created_at)` and filtered to `[start_ms, end_ms]`.
     pub async fn session_cost_rollup_snapshot(
         &self,
-        roots: &[String],
+        windows: &[SessionCostWindow],
     ) -> anyhow::Result<SessionRollupSnapshot> {
-        if roots.is_empty() {
+        if windows.is_empty() {
             return Ok(SessionRollupSnapshot::default());
         }
-        let mut unique_roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+        let mut unique_windows: Vec<SessionCostWindow> = windows.to_vec();
+        unique_windows.sort();
+        unique_windows.dedup();
+
+        let mut unique_roots: Vec<&str> =
+            unique_windows.iter().map(|w| w.session.as_str()).collect();
         unique_roots.sort_unstable();
         unique_roots.dedup();
         let roots_json = serde_json::to_string(&unique_roots)?;
@@ -1743,46 +1751,136 @@ impl Store {
                 .or_insert(ts);
         }
 
-        let mut all_ids: Vec<String> = unique_roots.into_iter().map(str::to_owned).collect();
-        for (id, _) in links.keys() {
-            all_ids.push(id.clone());
-        }
-        all_ids.sort_unstable();
-        all_ids.dedup();
-        let all_json = serde_json::to_string(&all_ids)?;
+        let mut descendant_ids: Vec<String> = links.keys().map(|(id, _)| id.clone()).collect();
+        descendant_ids.sort_unstable();
+        descendant_ids.dedup();
 
-        type UsageRow = (String, i64, i64, i64, Option<String>);
-        let rows: Vec<UsageRow> = sqlx::query_as(
-            "SELECT
-                 owner_id,
+        let mut usage = HashMap::new();
+        let mut first_call_ms: HashMap<String, u64> = HashMap::new();
+        if !descendant_ids.is_empty() {
+            let desc_json = serde_json::to_string(&descendant_ids)?;
+            type UsageRow = (String, i64, i64, i64, Option<String>);
+            let rows: Vec<UsageRow> = sqlx::query_as(
+                "SELECT
+                     owner_id,
+                     COUNT(*) AS calls,
+                     COALESCE(SUM(CASE WHEN input_tokens > 0 THEN input_tokens ELSE 0 END), 0),
+                     COALESCE(SUM(CASE WHEN output_tokens > 0 THEN output_tokens ELSE 0 END), 0),
+                     MIN(created_at)
+                 FROM model_calls
+                 WHERE owner_id IN (SELECT value FROM json_each(?1))
+                   AND status <> ?2
+                 GROUP BY owner_id",
+            )
+            .bind(&desc_json)
+            .bind(CallStatus::NotDispatched.as_str())
+            .fetch_all(&self.read)
+            .await?;
+
+            usage.reserve(rows.len());
+            for (owner_id, calls, input_tokens, output_tokens, first_at) in rows {
+                if let Some(ms) = parse_ms(first_at.as_deref()) {
+                    first_call_ms.insert(owner_id.clone(), ms);
+                }
+                usage.insert(
+                    owner_id,
+                    SessionCallTotals {
+                        calls: u64::try_from(calls).unwrap_or(0),
+                        input_tokens: u64::try_from(input_tokens).unwrap_or(0),
+                        output_tokens: u64::try_from(output_tokens).unwrap_or(0),
+                    },
+                );
+            }
+        }
+
+        #[derive(Serialize)]
+        struct WindowParam<'a> {
+            idx: i64,
+            owner_id: &'a str,
+            start_ms: i64,
+            end_ms: Option<i64>,
+            min_ts: String,
+            max_ts: String,
+        }
+        let utc_coarse_floor = |ms: u64| -> String {
+            let secs = i64::try_from((ms / 1000).saturating_sub(1)).unwrap_or(0);
+            chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
+                .map(|dt| dt.format("%Y-%m-%dT%H:%M:%S").to_string())
+                .unwrap_or_default()
+        };
+        let utc_coarse_ceil = |ms: Option<u64>| -> String {
+            match ms {
+                Some(end_ms) => {
+                    let secs = i64::try_from((end_ms / 1000).saturating_add(2)).unwrap_or(i64::MAX);
+                    chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
+                        .map(|dt| dt.format("%Y-%m-%dT%H:%M:%S").to_string())
+                        .unwrap_or_else(|| "9999-12-31T23:59:59Z".to_owned())
+                }
+                None => "9999-12-31T23:59:59Z".to_owned(),
+            }
+        };
+        let window_params: Vec<WindowParam<'_>> = unique_windows
+            .iter()
+            .enumerate()
+            .map(|(idx, w)| WindowParam {
+                idx: idx as i64,
+                owner_id: &w.session,
+                start_ms: i64::try_from(w.start_ms).unwrap_or(i64::MAX),
+                end_ms: w.end_ms.and_then(|e| i64::try_from(e).ok()),
+                min_ts: utc_coarse_floor(w.start_ms),
+                max_ts: utc_coarse_ceil(w.end_ms),
+            })
+            .collect();
+        let windows_json = serde_json::to_string(&window_params)?;
+
+        type WindowUsageRow = (i64, i64, i64, i64);
+        let window_rows: Vec<WindowUsageRow> = sqlx::query_as(
+            "WITH w(idx, owner_id, start_ms, end_ms, min_ts, max_ts) AS (
+                 SELECT
+                     CAST(json_extract(value, '$.idx') AS INTEGER),
+                     json_extract(value, '$.owner_id'),
+                     CAST(json_extract(value, '$.start_ms') AS INTEGER),
+                     CAST(json_extract(value, '$.end_ms') AS INTEGER),
+                     json_extract(value, '$.min_ts'),
+                     json_extract(value, '$.max_ts')
+                 FROM json_each(?1)
+             )
+             SELECT
+                 w.idx,
                  COUNT(*) AS calls,
-                 COALESCE(SUM(CASE WHEN input_tokens > 0 THEN input_tokens ELSE 0 END), 0),
-                 COALESCE(SUM(CASE WHEN output_tokens > 0 THEN output_tokens ELSE 0 END), 0),
-                 MIN(created_at)
-             FROM model_calls
-             WHERE owner_id IN (SELECT value FROM json_each(?1))
-               AND status <> ?2
-             GROUP BY owner_id",
+                 COALESCE(SUM(CASE WHEN m.input_tokens > 0 THEN m.input_tokens ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN m.output_tokens > 0 THEN m.output_tokens ELSE 0 END), 0)
+             FROM w
+             JOIN model_calls m
+               ON m.owner_id = w.owner_id
+              AND m.created_at BETWEEN w.min_ts AND w.max_ts
+             WHERE m.status <> ?2
+               AND CAST(ROUND(unixepoch(m.created_at, 'subsec') * 1000.0) AS INTEGER) >= w.start_ms
+               AND (
+                   w.end_ms IS NULL
+                   OR CAST(ROUND(unixepoch(m.created_at, 'subsec') * 1000.0) AS INTEGER) <= w.end_ms
+               )
+             GROUP BY w.idx",
         )
-        .bind(&all_json)
+        .bind(&windows_json)
         .bind(CallStatus::NotDispatched.as_str())
         .fetch_all(&self.read)
         .await?;
 
-        let mut usage = HashMap::with_capacity(rows.len());
-        let mut first_call_ms: HashMap<String, u64> = HashMap::new();
-        for (owner_id, calls, input_tokens, output_tokens, first_at) in rows {
-            if let Some(ms) = parse_ms(first_at.as_deref()) {
-                first_call_ms.insert(owner_id.clone(), ms);
+        let mut window_usage = HashMap::with_capacity(window_rows.len());
+        for (idx, calls, input_tokens, output_tokens) in window_rows {
+            if let Ok(i) = usize::try_from(idx)
+                && let Some(win) = unique_windows.get(i)
+            {
+                window_usage.insert(
+                    win.clone(),
+                    SessionCallTotals {
+                        calls: u64::try_from(calls).unwrap_or(0),
+                        input_tokens: u64::try_from(input_tokens).unwrap_or(0),
+                        output_tokens: u64::try_from(output_tokens).unwrap_or(0),
+                    },
+                );
             }
-            usage.insert(
-                owner_id,
-                SessionCallTotals {
-                    calls: u64::try_from(calls).unwrap_or(0),
-                    input_tokens: u64::try_from(input_tokens).unwrap_or(0),
-                    output_tokens: u64::try_from(output_tokens).unwrap_or(0),
-                },
-            );
         }
 
         let descendants = links
@@ -1794,8 +1892,23 @@ impl Store {
             })
             .collect();
 
-        Ok(SessionRollupSnapshot { descendants, usage })
+        Ok(SessionRollupSnapshot {
+            descendants,
+            usage,
+            window_usage,
+        })
     }
+}
+
+/// One inclusive checkout window `[start_ms, end_ms]` for a checkout session.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SessionCostWindow {
+    /// Checkout session id.
+    pub session: String,
+    /// Inclusive start timestamp (ms since epoch).
+    pub start_ms: u64,
+    /// Inclusive end timestamp (ms since epoch); `None` if still open.
+    pub end_ms: Option<u64>,
 }
 
 /// One descendant link returned by [`Store::session_cost_rollup_snapshot`].
@@ -1820,13 +1933,16 @@ pub struct SessionCallTotals {
     pub output_tokens: u64,
 }
 
-/// Batched session-tree descendants and per-session `model_calls` totals.
+/// Batched session-tree descendants, whole-session descendant totals, and window-scoped
+/// checkout-session totals.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionRollupSnapshot {
     /// Direct and transitive descendants of the requested root sessions.
     pub descendants: Vec<SessionDescendant>,
-    /// Per-session totals for requested root sessions and their descendants.
+    /// Whole-session totals for descendant sessions.
     pub usage: HashMap<String, SessionCallTotals>,
+    /// Window-scoped totals for each requested checkout window.
+    pub window_usage: HashMap<SessionCostWindow, SessionCallTotals>,
 }
 
 /// The index a [`Store::cost_call_rows`] scan runs on (160 R2), chosen by
@@ -3185,8 +3301,13 @@ mod tests {
         // Tombstone grandchild (delete its `sessions` row while keeping `cost_owners`).
         store.delete_session(grandchild).await.unwrap();
 
+        let root_win = SessionCostWindow {
+            session: root.to_string(),
+            start_ms: 0,
+            end_ms: None,
+        };
         let snap = store
-            .session_cost_rollup_snapshot(&[root.to_string()])
+            .session_cost_rollup_snapshot(std::slice::from_ref(&root_win))
             .await
             .unwrap();
 
@@ -3211,7 +3332,7 @@ mod tests {
         );
 
         assert_eq!(
-            snap.usage.get(&root.to_string()),
+            snap.window_usage.get(&root_win),
             Some(&SessionCallTotals {
                 calls: 1,
                 input_tokens: 100,
@@ -3235,5 +3356,127 @@ mod tests {
             })
         );
         assert!(!snap.usage.contains_key(&unrelated.to_string()));
+    }
+
+    #[tokio::test]
+    async fn session_cost_rollup_snapshot_windows_checkout_calls_and_keeps_descendants_whole() {
+        let (store, _dir) = fresh().await;
+        let desk = SessionId::new();
+        let child = SessionId::new();
+
+        store
+            .create_session(desk, "m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .create_session(child, "m", Some(desk), Some("c1"), None)
+            .await
+            .unwrap();
+
+        let record_at =
+            |sid: SessionId, req: &'static str, ts: &'static str, inp: u32, out: u32| {
+                let store = store.clone();
+                async move {
+                    let call = store
+                        .reserve_call(sid, req, 1, None, CallKind::Round, None, None)
+                        .await
+                        .unwrap();
+                    store
+                        .settle_call(
+                            &call,
+                            CallStatus::Settled,
+                            CostObservation {
+                                input_tokens: Some(inp),
+                                output_tokens: Some(out),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    sqlx::query("UPDATE model_calls SET created_at = ? WHERE call_id = ?")
+                        .bind(ts)
+                        .bind(&call.0)
+                        .execute(store.pool())
+                        .await
+                        .unwrap();
+                }
+            };
+
+        // Calls on `desk` across five timestamps:
+        // - before win_a (10:00:00.000)
+        // - at win_a start (10:00:10.000) & end (10:00:20.000)
+        // - between win_a and win_b (10:00:30.000)
+        // - inside win_b (10:00:45.500)
+        // - after win_b (10:01:00.000)
+        record_at(desk, "r-before", "2026-10-01T10:00:00.000+00:00", 1000, 100).await;
+        record_at(desk, "r-a1", "2026-10-01T10:00:10.000+00:00", 100, 20).await;
+        record_at(desk, "r-a2", "2026-10-01T10:00:20.000+00:00", 50, 10).await;
+        record_at(desk, "r-mid", "2026-10-01T10:00:30.000+00:00", 9000, 900).await;
+        record_at(desk, "r-b1", "2026-10-01T10:00:45.500+00:00", 300, 75).await;
+        record_at(desk, "r-after", "2026-10-01T10:01:00.000+00:00", 8000, 800).await;
+        // Descendant call at an arbitrary later time stays whole-session.
+        record_at(child, "r-child", "2026-10-01T12:00:00.000+00:00", 40, 15).await;
+
+        let ms = |s: &str| {
+            u64::try_from(
+                chrono::DateTime::parse_from_rfc3339(s)
+                    .unwrap()
+                    .timestamp_millis(),
+            )
+            .unwrap()
+        };
+        let win_a = SessionCostWindow {
+            session: desk.to_string(),
+            start_ms: ms("2026-10-01T10:00:10.000+00:00"),
+            end_ms: Some(ms("2026-10-01T10:00:20.000+00:00")),
+        };
+        let win_b = SessionCostWindow {
+            session: desk.to_string(),
+            start_ms: ms("2026-10-01T10:00:40.000+00:00"),
+            end_ms: Some(ms("2026-10-01T10:00:50.000+00:00")),
+        };
+        let win_open = SessionCostWindow {
+            session: desk.to_string(),
+            start_ms: ms("2026-10-01T10:00:40.000+00:00"),
+            end_ms: None,
+        };
+
+        let snap = store
+            .session_cost_rollup_snapshot(&[win_a.clone(), win_b.clone(), win_open.clone()])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            snap.window_usage.get(&win_a),
+            Some(&SessionCallTotals {
+                calls: 2,
+                input_tokens: 150,
+                output_tokens: 30,
+            })
+        );
+        assert_eq!(
+            snap.window_usage.get(&win_b),
+            Some(&SessionCallTotals {
+                calls: 1,
+                input_tokens: 300,
+                output_tokens: 75,
+            })
+        );
+        assert_eq!(
+            snap.window_usage.get(&win_open),
+            Some(&SessionCallTotals {
+                calls: 2,
+                input_tokens: 8300,
+                output_tokens: 875,
+            })
+        );
+        assert_eq!(
+            snap.usage.get(&child.to_string()),
+            Some(&SessionCallTotals {
+                calls: 1,
+                input_tokens: 40,
+                output_tokens: 15,
+            })
+        );
     }
 }

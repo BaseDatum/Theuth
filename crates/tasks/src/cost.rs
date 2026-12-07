@@ -2,10 +2,16 @@
 //!
 //! Attribution rule:
 //! - (a) Every session that held a checkout of the task (from `task_events`
-//!   `checkout` rows plus the current `task.checkout`).
+//!   `checkout` rows plus the current `task.checkout`), windowed to the
+//!   inclusive `[start_ms, end_ms]` spans during which that session held the
+//!   task's checkout.
 //! - (b) Every child session spawned by an attributed checkout session while
 //!   that session held the checkout (inclusive `[start_ms, end_ms]`), plus all
-//!   transitive descendants of such children.
+//!   transitive descendants of such children (whole-session totals). Note: if a
+//!   single session holds two checkouts simultaneously, a child spawned during
+//!   the overlap is attributed to both tasks. A session appearing as both a
+//!   checkout session and a descendant of another checkout session of the same
+//!   task counts once (via its checkout windows).
 //!
 //! All queries against `tasks.sqlite` and `agent::store::Store` are batched
 //! per read call (no N+1 per task or per session), and `AgentCostProvider`
@@ -13,6 +19,7 @@
 //! `Agents` actor (avoiding mailbox deadlocks).
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Mutex;
 
 use crate::store::{CheckoutLifecycleEvent, Store};
 use crate::types::{Checkout, Owner, Task, TaskCost, TaskCostFlag, TaskId};
@@ -26,14 +33,21 @@ const FLAG_MULTIPLIER: f64 = 5.0;
 /// Metric basis name reported in [`TaskCostFlag::basis`].
 pub const COST_FLAG_BASIS: &str = "tokens";
 
-/// Aggregated model-call usage for a single session.
+/// TTL (ms) for cached per-owner `done` peer token totals; done-state transitions
+/// also invalidate immediately.
+const DONE_PEER_CACHE_TTL_MS: u64 = 60_000;
+
+/// Minimum interval (ms) between cost-rollup failure warnings for the same owner.
+const ERROR_LOG_INTERVAL_MS: u64 = 60_000;
+
+/// Aggregated model-call usage for a single session or checkout window.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionUsage {
-    /// Non-`not_dispatched` model calls owned by this session.
+    /// Non-`not_dispatched` model calls (counts settled, failed, pending, and unresolved rows).
     pub calls: u64,
-    /// Sum of `input_tokens` across those calls.
+    /// Sum of `input_tokens` across those calls (excluding cache tokens).
     pub input_tokens: u64,
-    /// Sum of `output_tokens` across those calls.
+    /// Sum of `output_tokens` across those calls (excluding cache tokens).
     pub output_tokens: u64,
 }
 
@@ -54,16 +68,20 @@ pub struct ChildSession {
 pub struct SessionCostSnapshot {
     /// Direct and transitive descendants of the queried checkout sessions.
     pub descendants: Vec<ChildSession>,
-    /// Per-session model-call usage for queried checkout sessions and their descendants.
+    /// Whole-session model-call usage for descendant sessions.
     pub usage: HashMap<String, SessionUsage>,
+    /// Window-scoped model-call usage for each queried checkout window.
+    pub window_usage: HashMap<CheckoutWindow, SessionUsage>,
 }
 
-/// Read-only seam for task cost rollups: resolves session descendants and
-/// per-session `model_calls` totals in one batch.
+/// Read-only seam for task cost rollups: resolves session descendants,
+/// whole-session descendant totals, and window-scoped checkout-session totals
+/// in one batch.
 #[async_trait::async_trait]
 pub trait CostProvider: Send + Sync {
-    /// Fetch descendants and per-session token/call totals for all `sessions` in one batch.
-    async fn snapshot(&self, sessions: &[String]) -> anyhow::Result<SessionCostSnapshot>;
+    /// Fetch descendants, descendant whole-session totals, and windowed totals
+    /// for all checkout `windows` in one batch.
+    async fn snapshot(&self, windows: &[CheckoutWindow]) -> anyhow::Result<SessionCostSnapshot>;
 }
 
 /// Production [`CostProvider`] backed directly by `agent::store::Store`'s read pool.
@@ -81,8 +99,16 @@ impl AgentCostProvider {
 
 #[async_trait::async_trait]
 impl CostProvider for AgentCostProvider {
-    async fn snapshot(&self, sessions: &[String]) -> anyhow::Result<SessionCostSnapshot> {
-        let snap = self.store.session_cost_rollup_snapshot(sessions).await?;
+    async fn snapshot(&self, windows: &[CheckoutWindow]) -> anyhow::Result<SessionCostSnapshot> {
+        let req: Vec<agent::store::accounting::SessionCostWindow> = windows
+            .iter()
+            .map(|w| agent::store::accounting::SessionCostWindow {
+                session: w.session.clone(),
+                start_ms: w.start_ms,
+                end_ms: w.end_ms,
+            })
+            .collect();
+        let snap = self.store.session_cost_rollup_snapshot(&req).await?;
         let descendants = snap
             .descendants
             .into_iter()
@@ -106,12 +132,82 @@ impl CostProvider for AgentCostProvider {
                 )
             })
             .collect();
-        Ok(SessionCostSnapshot { descendants, usage })
+        let window_usage = snap
+            .window_usage
+            .into_iter()
+            .map(|(w, v)| {
+                (
+                    CheckoutWindow {
+                        session: w.session,
+                        start_ms: w.start_ms,
+                        end_ms: w.end_ms,
+                    },
+                    SessionUsage {
+                        calls: v.calls,
+                        input_tokens: v.input_tokens,
+                        output_tokens: v.output_tokens,
+                    },
+                )
+            })
+            .collect();
+        Ok(SessionCostSnapshot {
+            descendants,
+            usage,
+            window_usage,
+        })
+    }
+}
+
+/// Per-`Ledger` cache of same-owner `done` peer token totals (bounded to the
+/// latest [`crate::store::DONE_PEER_CAP`] peers per owner, invalidated on done
+/// transitions and refreshed after [`DONE_PEER_CACHE_TTL_MS`]) plus per-owner
+/// error-log rate-limiting timestamps.
+#[derive(Default)]
+pub struct CostCache {
+    done_peers: HashMap<Owner, (u64, Vec<(TaskId, u64)>)>,
+    last_error_log_ms: HashMap<Owner, u64>,
+}
+
+impl CostCache {
+    /// Return cached done-peer `(task_id, total_tokens)` for `owner` if still fresh.
+    pub fn get_done_peers(&self, owner: &Owner, now_ms: u64) -> Option<Vec<(TaskId, u64)>> {
+        let (at_ms, peers) = self.done_peers.get(owner)?;
+        if now_ms.saturating_sub(*at_ms) < DONE_PEER_CACHE_TTL_MS {
+            Some(peers.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Store computed done-peer `(task_id, total_tokens)` for `owner`.
+    pub fn put_done_peers(&mut self, owner: Owner, now_ms: u64, peers: Vec<(TaskId, u64)>) {
+        self.done_peers.insert(owner, (now_ms, peers));
+    }
+
+    /// Drop cached done-peer totals for `owner`.
+    pub fn invalidate_owner(&mut self, owner: &Owner) {
+        self.done_peers.remove(owner);
+    }
+
+    /// Drop all cached done-peer totals.
+    pub fn clear_peers(&mut self) {
+        self.done_peers.clear();
+    }
+
+    /// Return `true` at most once per owner per minute (`ERROR_LOG_INTERVAL_MS`).
+    pub fn should_log_error(&mut self, owner: &Owner, now_ms: u64) -> bool {
+        if let Some(&prev_ms) = self.last_error_log_ms.get(owner)
+            && now_ms.saturating_sub(prev_ms) < ERROR_LOG_INTERVAL_MS
+        {
+            return false;
+        }
+        self.last_error_log_ms.insert(owner.clone(), now_ms);
+        true
     }
 }
 
 /// One interval `[start_ms, end_ms]` during which `session` held a checkout of a task.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CheckoutWindow {
     /// Session id that held the checkout.
     pub session: String,
@@ -128,6 +224,34 @@ impl CheckoutWindow {
             None => true,
         }
     }
+}
+
+/// Merge overlapping or touching checkout windows belonging to the same session
+/// so per-window call sums never double-count calls at shared boundaries.
+pub fn merge_checkout_windows(mut windows: Vec<CheckoutWindow>) -> Vec<CheckoutWindow> {
+    if windows.len() <= 1 {
+        return windows;
+    }
+    windows.sort_by(|a, b| {
+        a.session
+            .cmp(&b.session)
+            .then_with(|| a.start_ms.cmp(&b.start_ms))
+    });
+    let mut merged: Vec<CheckoutWindow> = Vec::with_capacity(windows.len());
+    for w in windows {
+        if let Some(prev) = merged.last_mut()
+            && prev.session == w.session
+            && prev.end_ms.is_none_or(|end| w.start_ms <= end)
+        {
+            prev.end_ms = match (prev.end_ms, w.end_ms) {
+                (None, _) | (_, None) => None,
+                (Some(a), Some(b)) => Some(a.max(b)),
+            };
+        } else {
+            merged.push(w);
+        }
+    }
+    merged
 }
 
 fn extract_checkout_session(event_session: Option<&str>, after: Option<&str>) -> Option<String> {
@@ -245,21 +369,28 @@ pub fn extract_checkout_windows(
         });
     }
 
-    windows
+    merge_checkout_windows(windows)
 }
 
 /// Compute [`TaskCost`] for one task given its checkout windows and the batched session snapshot.
+///
+/// Checkout sessions are summed over their merged checkout windows (`window_usage`);
+/// child sessions spawned in-window and their transitive descendants are summed
+/// whole-session (`descendant_usage`). A session that appears in both roles counts
+/// once (as a checkout session).
 pub fn compute_task_cost(
     windows: &[CheckoutWindow],
     children_by_parent: &HashMap<&str, Vec<&ChildSession>>,
-    usage: &HashMap<String, SessionUsage>,
+    descendant_usage: &HashMap<String, SessionUsage>,
+    window_usage: &HashMap<CheckoutWindow, SessionUsage>,
 ) -> Option<TaskCost> {
     if windows.is_empty() {
         return None;
     }
 
+    let merged = merge_checkout_windows(windows.to_vec());
     let mut windows_by_session: HashMap<&str, Vec<&CheckoutWindow>> = HashMap::new();
-    for w in windows {
+    for w in &merged {
         windows_by_session
             .entry(w.session.as_str())
             .or_default()
@@ -298,8 +429,15 @@ pub fn compute_task_cost(
     let mut input_tokens: u64 = 0;
     let mut output_tokens: u64 = 0;
 
-    for sid in checkout_sessions.iter().chain(child_sessions.iter()) {
-        if let Some(u) = usage.get(*sid) {
+    for w in &merged {
+        if let Some(u) = window_usage.get(w) {
+            calls = calls.saturating_add(u.calls);
+            input_tokens = input_tokens.saturating_add(u.input_tokens);
+            output_tokens = output_tokens.saturating_add(u.output_tokens);
+        }
+    }
+    for sid in &child_sessions {
+        if let Some(u) = descendant_usage.get(*sid) {
             calls = calls.saturating_add(u.calls);
             input_tokens = input_tokens.saturating_add(u.input_tokens);
             output_tokens = output_tokens.saturating_add(u.output_tokens);
@@ -350,7 +488,7 @@ pub fn compute_cost_flag(
         return None;
     }
 
-    let ratio = ((metric / median) * 10.0).round() / 10.0;
+    let ratio = (((metric * 10.0) / median).ceil() / 10.0).max(FLAG_MULTIPLIER + 0.1);
     Some(TaskCostFlag {
         ratio,
         median,
@@ -359,10 +497,31 @@ pub fn compute_cost_flag(
 }
 
 /// Populate `cost` and `cost_flag` on every task in `tasks` using batched queries against
-/// `store` (`tasks.sqlite`) and `provider` (`sessions.sqlite`).
+/// `store` (`tasks.sqlite`) and `provider` (`sessions.sqlite`), without caching.
 pub async fn enrich_tasks(
     store: &Store,
     provider: &dyn CostProvider,
+    tasks: &mut [Task],
+) -> anyhow::Result<()> {
+    enrich_tasks_inner(store, provider, None, tasks).await
+}
+
+/// Populate `cost` and `cost_flag` on every task in `tasks`, reusing cached per-owner
+/// done-peer token totals from `cache` when fresh (`now_ms`).
+pub async fn enrich_tasks_cached(
+    store: &Store,
+    provider: &dyn CostProvider,
+    cache: &Mutex<CostCache>,
+    now_ms: u64,
+    tasks: &mut [Task],
+) -> anyhow::Result<()> {
+    enrich_tasks_inner(store, provider, Some((cache, now_ms)), tasks).await
+}
+
+async fn enrich_tasks_inner(
+    store: &Store,
+    provider: &dyn CostProvider,
+    cache: Option<(&Mutex<CostCache>, u64)>,
     tasks: &mut [Task],
 ) -> anyhow::Result<()> {
     if tasks.is_empty() {
@@ -377,7 +536,26 @@ pub async fn enrich_tasks(
         }
     }
 
-    let done_peers = store.done_tasks_for_owners(&owners).await?;
+    let mut cached_peers: HashMap<Owner, Vec<(TaskId, u64)>> = HashMap::new();
+    let mut uncached_owners: Vec<Owner> = Vec::new();
+    if let Some((cache_mu, now_ms)) = cache {
+        let guard = cache_mu.lock().unwrap_or_else(|e| e.into_inner());
+        for owner in &owners {
+            if let Some(peers) = guard.get_done_peers(owner, now_ms) {
+                cached_peers.insert(owner.clone(), peers);
+            } else {
+                uncached_owners.push(owner.clone());
+            }
+        }
+    } else {
+        uncached_owners = owners.clone();
+    }
+
+    let done_peers = if uncached_owners.is_empty() {
+        Vec::new()
+    } else {
+        store.done_tasks_for_owners(&uncached_owners).await?
+    };
 
     struct TaskMeta<'a> {
         checkout: Option<&'a Checkout>,
@@ -423,8 +601,8 @@ pub async fn enrich_tasks(
 
     let mut windows_by_task: HashMap<&TaskId, Vec<CheckoutWindow>> =
         HashMap::with_capacity(all_ids.len());
-    let mut all_sessions: Vec<String> = Vec::new();
-    let mut seen_sessions: HashSet<String> = HashSet::new();
+    let mut all_windows: Vec<CheckoutWindow> = Vec::new();
+    let mut seen_windows: HashSet<CheckoutWindow> = HashSet::new();
 
     for id in &all_ids {
         let Some(meta) = meta_by_id.get(id) else {
@@ -434,22 +612,19 @@ pub async fn enrich_tasks(
         let windows =
             extract_checkout_windows(events, meta.checkout, meta.created_ms, meta.updated_ms);
         for w in &windows {
-            if seen_sessions.insert(w.session.clone()) {
-                all_sessions.push(w.session.clone());
+            if seen_windows.insert(w.clone()) {
+                all_windows.push(w.clone());
             }
         }
         windows_by_task.insert(id, windows);
     }
 
-    if all_sessions.is_empty() {
-        for t in tasks.iter_mut() {
-            t.cost = None;
-            t.cost_flag = None;
-        }
-        return Ok(());
-    }
+    let snapshot = if all_windows.is_empty() {
+        SessionCostSnapshot::default()
+    } else {
+        provider.snapshot(&all_windows).await?
+    };
 
-    let snapshot = provider.snapshot(&all_sessions).await?;
     let mut children_by_parent: HashMap<&str, Vec<&ChildSession>> = HashMap::new();
     for child in &snapshot.descendants {
         children_by_parent
@@ -462,19 +637,37 @@ pub async fn enrich_tasks(
         HashMap::with_capacity(all_ids.len());
     for id in &all_ids {
         let windows = windows_by_task.get(id).map(Vec::as_slice).unwrap_or(&[]);
-        let cost = compute_task_cost(windows, &children_by_parent, &snapshot.usage);
+        let cost = compute_task_cost(
+            windows,
+            &children_by_parent,
+            &snapshot.usage,
+            &snapshot.window_usage,
+        );
         costs_by_task.insert(id, cost);
     }
 
-    let mut done_tokens_by_owner: HashMap<&Owner, Vec<(TaskId, u64)>> = HashMap::new();
-    for p in &done_peers {
-        if let Some(Some(cost)) = costs_by_task.get(&p.id) {
-            let total = cost.input_tokens.saturating_add(cost.output_tokens);
-            done_tokens_by_owner
-                .entry(&p.owner)
-                .or_default()
-                .push((p.id.clone(), total));
+    let mut done_tokens_by_owner: HashMap<Owner, Vec<(TaskId, u64)>> = cached_peers;
+    if !uncached_owners.is_empty() {
+        let mut computed: HashMap<Owner, Vec<(TaskId, u64)>> = uncached_owners
+            .iter()
+            .map(|o| (o.clone(), Vec::new()))
+            .collect();
+        for p in &done_peers {
+            if let Some(Some(cost)) = costs_by_task.get(&p.id) {
+                let total = cost.input_tokens.saturating_add(cost.output_tokens);
+                computed
+                    .entry(p.owner.clone())
+                    .or_default()
+                    .push((p.id.clone(), total));
+            }
         }
+        if let Some((cache_mu, now_ms)) = cache {
+            let mut guard = cache_mu.lock().unwrap_or_else(|e| e.into_inner());
+            for (owner, peers) in &computed {
+                guard.put_done_peers(owner.clone(), now_ms, peers.clone());
+            }
+        }
+        done_tokens_by_owner.extend(computed);
     }
 
     for t in tasks.iter_mut() {
@@ -495,25 +688,42 @@ pub async fn enrich_tasks(
 mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::cost::{
-        AgentCostProvider, ChildSession, CostProvider, SessionCostSnapshot, SessionUsage,
+        AgentCostProvider, CheckoutWindow, ChildSession, CostCache, CostProvider,
+        SessionCostSnapshot, SessionUsage, compute_task_cost,
     };
     use crate::ledger::TaskListQuery;
     use crate::ledger::tests::rig;
-    use crate::types::{TaskCost, TaskCostFlag, TaskFilter, TaskState};
+    use crate::types::{
+        Owner, TaskCost, TaskCostFlag, TaskCreate, TaskFilter, TaskPatch, TaskState, WakeReason,
+    };
 
     #[derive(Default)]
     struct MemCostProvider {
         descendants: Vec<ChildSession>,
         usage: HashMap<String, SessionUsage>,
+        window_usage: HashMap<CheckoutWindow, SessionUsage>,
+        fail: Option<String>,
+        snapshot_calls: AtomicUsize,
+        last_window_count: AtomicUsize,
     }
 
     #[async_trait::async_trait]
     impl CostProvider for MemCostProvider {
-        async fn snapshot(&self, sessions: &[String]) -> anyhow::Result<SessionCostSnapshot> {
+        async fn snapshot(
+            &self,
+            windows: &[CheckoutWindow],
+        ) -> anyhow::Result<SessionCostSnapshot> {
+            self.snapshot_calls.fetch_add(1, Ordering::SeqCst);
+            self.last_window_count
+                .store(windows.len(), Ordering::SeqCst);
+            if let Some(err) = &self.fail {
+                anyhow::bail!("{err}");
+            }
             let mut wanted: std::collections::HashSet<&str> =
-                sessions.iter().map(String::as_str).collect();
+                windows.iter().map(|w| w.session.as_str()).collect();
             let mut descendants = Vec::new();
             loop {
                 let before = wanted.len();
@@ -526,13 +736,29 @@ mod tests {
                     break;
                 }
             }
+            let desc_ids: std::collections::HashSet<&str> =
+                descendants.iter().map(|d| d.id.as_str()).collect();
             let usage = self
                 .usage
                 .iter()
-                .filter(|(k, _)| wanted.contains(k.as_str()))
+                .filter(|(k, _)| desc_ids.contains(k.as_str()))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
-            Ok(SessionCostSnapshot { descendants, usage })
+            let mut window_usage = HashMap::new();
+            for w in windows {
+                if let Some(u) = self
+                    .window_usage
+                    .get(w)
+                    .or_else(|| self.usage.get(&w.session))
+                {
+                    window_usage.insert(w.clone(), u.clone());
+                }
+            }
+            Ok(SessionCostSnapshot {
+                descendants,
+                usage,
+                window_usage,
+            })
         }
     }
 
@@ -959,7 +1185,51 @@ mod tests {
             .await
             .unwrap();
 
-        // End checkout right now, then wait briefly so `late_child_sid` is created strictly after.
+        // Record settled call on parent WHILE checkout is open, plus a not_dispatched call.
+        let parent_call = agent_store
+            .reserve_call(
+                parent_sid,
+                &format!("req-{parent_sid}"),
+                1,
+                None,
+                agent::cost::CallKind::Round,
+                Some("anthropic"),
+                Some("claude"),
+            )
+            .await
+            .unwrap();
+        agent_store
+            .settle_call(
+                &parent_call,
+                agent::cost::CallStatus::Settled,
+                agent::cost::CostObservation {
+                    input_tokens: Some(100),
+                    output_tokens: Some(50),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let skipped = agent_store
+            .reserve_call(
+                parent_sid,
+                "req-skipped",
+                1,
+                None,
+                agent::cost::CallKind::Round,
+                Some("anthropic"),
+                Some("claude"),
+            )
+            .await
+            .unwrap();
+        agent_store
+            .mark_not_dispatched(&skipped, "local cancel")
+            .await
+            .unwrap();
+
+        // End checkout after parent's in-window call, then wait briefly so late child and
+        // post-checkout parent calls land strictly after the window.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         let close_ms = platform::time::now_ms();
         r.clock.store(close_ms, std::sync::atomic::Ordering::SeqCst);
         r.set_state(&t.id, TaskState::Review, "agent:ops")
@@ -967,16 +1237,41 @@ mod tests {
             .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 
+        // Post-checkout call on parent: must NOT be attributed to this task's closed window.
+        let late_parent = agent_store
+            .reserve_call(
+                parent_sid,
+                "req-parent-after",
+                1,
+                None,
+                agent::cost::CallKind::Round,
+                Some("anthropic"),
+                Some("claude"),
+            )
+            .await
+            .unwrap();
+        agent_store
+            .settle_call(
+                &late_parent,
+                agent::cost::CallStatus::Settled,
+                agent::cost::CostObservation {
+                    input_tokens: Some(8888),
+                    output_tokens: Some(7777),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
         // Late child created after checkout closed: must NOT be attributed.
         agent_store
             .create_session(late_child_sid, "m", Some(parent_sid), Some("late"), None)
             .await
             .unwrap();
 
-        // Record settled calls on parent, child, grandchild, late_child, plus a not_dispatched call.
+        // Record settled calls on child, grandchild, and late_child (descendants stay whole-session).
         for (sid, inp, out) in [
-            (parent_sid, 100u32, 50u32),
-            (child_sid, 200, 75),
+            (child_sid, 200u32, 75u32),
             (grandchild_sid, 50, 25),
             (late_child_sid, 9999, 9999),
         ] {
@@ -1005,23 +1300,6 @@ mod tests {
                 .await
                 .unwrap();
         }
-        // A not_dispatched call on parent must be ignored.
-        let skipped = agent_store
-            .reserve_call(
-                parent_sid,
-                "req-skipped",
-                1,
-                None,
-                agent::cost::CallKind::Round,
-                Some("anthropic"),
-                Some("claude"),
-            )
-            .await
-            .unwrap();
-        agent_store
-            .mark_not_dispatched(&skipped, "local cancel")
-            .await
-            .unwrap();
 
         r.ledger.cost = Some(Arc::new(AgentCostProvider::new(agent_store)));
 
@@ -1036,5 +1314,650 @@ mod tests {
                 sessions: 3,
             })
         );
+    }
+
+    async fn record_settled_call(
+        store: &agent::store::Store,
+        sid: runtime::SessionId,
+        req: &str,
+        inp: u32,
+        out: u32,
+    ) {
+        let call = store
+            .reserve_call(
+                sid,
+                req,
+                1,
+                None,
+                agent::cost::CallKind::Round,
+                Some("anthropic"),
+                Some("claude"),
+            )
+            .await
+            .unwrap();
+        store
+            .settle_call(
+                &call,
+                agent::cost::CallStatus::Settled,
+                agent::cost::CostObservation {
+                    input_tokens: Some(inp),
+                    output_tokens: Some(out),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn one_session_windows_two_tasks_and_enables_cost_flag() {
+        let agent_store = agent::store::Store::open_memory().await.unwrap();
+        let desk_sid = runtime::SessionId::new();
+        agent_store
+            .create_session(desk_sid, "m", None, None, None)
+            .await
+            .unwrap();
+        let desk_str = desk_sid.to_string();
+
+        let mut r = rig().await;
+
+        // Same desk session completes 3 done peers (100 tokens each in its own window).
+        for i in 0..3 {
+            let start = platform::time::now_ms();
+            r.clock.store(start, Ordering::SeqCst);
+            let peer = r.task("agent:ops").await;
+            r.ledger
+                .checkout(&peer.id, &desk_str, "agent:ops")
+                .await
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            record_settled_call(&agent_store, desk_sid, &format!("peer-{i}"), 60, 40).await;
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            r.clock.store(platform::time::now_ms(), Ordering::SeqCst);
+            r.set_state(&peer.id, TaskState::Review, "agent:ops")
+                .await
+                .unwrap();
+            r.set_state(&peer.id, TaskState::Done, "user")
+                .await
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        // Desk session checks out task A: 1 call of 120 in + 80 out = 200 tokens (2x median -> no flag).
+        r.clock.store(platform::time::now_ms(), Ordering::SeqCst);
+        let task_a = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&task_a.id, &desk_str, "agent:ops")
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        record_settled_call(&agent_store, desk_sid, "a-call", 120, 80).await;
+        tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        r.clock.store(platform::time::now_ms(), Ordering::SeqCst);
+        r.set_state(&task_a.id, TaskState::Review, "agent:ops")
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+        // Call strictly outside both A and B's checkout windows: must not count for either.
+        record_settled_call(&agent_store, desk_sid, "outside-between", 9000, 900).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+        // Desk session checks out task B: 2 calls totalling 500 in + 100 out = 600 tokens (6x median -> flagged).
+        r.clock.store(platform::time::now_ms(), Ordering::SeqCst);
+        let task_b = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&task_b.id, &desk_str, "agent:ops")
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        record_settled_call(&agent_store, desk_sid, "b-call-1", 350, 50).await;
+        record_settled_call(&agent_store, desk_sid, "b-call-2", 150, 50).await;
+        tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        r.clock.store(platform::time::now_ms(), Ordering::SeqCst);
+        r.set_state(&task_b.id, TaskState::Review, "agent:ops")
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+        // Another outside call after B closed.
+        record_settled_call(&agent_store, desk_sid, "outside-after", 7000, 700).await;
+
+        r.ledger.cost = Some(Arc::new(AgentCostProvider::new(agent_store)));
+
+        let expected_a = Some(TaskCost {
+            calls: 1,
+            input_tokens: 120,
+            output_tokens: 80,
+            children: 0,
+            sessions: 1,
+        });
+        let expected_b = Some(TaskCost {
+            calls: 2,
+            input_tokens: 500,
+            output_tokens: 100,
+            children: 0,
+            sessions: 1,
+        });
+        let expected_b_flag = Some(TaskCostFlag {
+            ratio: 6.0,
+            median: 100.0,
+            basis: "tokens".into(),
+        });
+
+        // Assert on get().
+        let got_a = r.ledger.get(&task_a.id).await.unwrap();
+        assert_eq!(got_a.cost, expected_a);
+        assert_eq!(got_a.cost_flag, None);
+
+        let got_b = r.ledger.get(&task_b.id).await.unwrap();
+        assert_eq!(got_b.cost, expected_b);
+        assert_eq!(got_b.cost_flag, expected_b_flag);
+
+        // Assert on list().
+        let listed = r.ledger.list(&TaskFilter::default()).await.unwrap();
+        let row_a = listed.iter().find(|x| x.id == task_a.id).unwrap();
+        assert_eq!(row_a.cost, expected_a);
+        assert_eq!(row_a.cost_flag, None);
+        let row_b = listed.iter().find(|x| x.id == task_b.id).unwrap();
+        assert_eq!(row_b.cost, expected_b);
+        assert_eq!(row_b.cost_flag, expected_b_flag);
+
+        // A session that is both a checkout session and a descendant of another checkout
+        // session of the same task counts once (via its checkout window, not double-counted).
+        let w_parent = CheckoutWindow {
+            session: "s-parent".into(),
+            start_ms: 100,
+            end_ms: Some(300),
+        };
+        let w_dual = CheckoutWindow {
+            session: "s-dual".into(),
+            start_ms: 200,
+            end_ms: Some(400),
+        };
+        let dual_child = ChildSession {
+            id: "s-dual".into(),
+            parent_id: "s-parent".into(),
+            created_at_ms: Some(150),
+        };
+        let mut children_by_parent: HashMap<&str, Vec<&ChildSession>> = HashMap::new();
+        children_by_parent.insert("s-parent", vec![&dual_child]);
+        let mut desc_usage = HashMap::new();
+        desc_usage.insert(
+            "s-dual".into(),
+            SessionUsage {
+                calls: 99,
+                input_tokens: 9999,
+                output_tokens: 9999,
+            },
+        );
+        let mut win_usage = HashMap::new();
+        win_usage.insert(
+            w_parent.clone(),
+            SessionUsage {
+                calls: 1,
+                input_tokens: 10,
+                output_tokens: 5,
+            },
+        );
+        win_usage.insert(
+            w_dual.clone(),
+            SessionUsage {
+                calls: 2,
+                input_tokens: 20,
+                output_tokens: 10,
+            },
+        );
+        let dual_cost = compute_task_cost(
+            &[w_parent, w_dual],
+            &children_by_parent,
+            &desc_usage,
+            &win_usage,
+        );
+        assert_eq!(
+            dual_cost,
+            Some(TaskCost {
+                calls: 3,
+                input_tokens: 30,
+                output_tokens: 15,
+                children: 0,
+                sessions: 2,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn done_peer_cache_hits_and_invalidates_on_done_transition() {
+        let mut r = rig().await;
+        let mut provider = MemCostProvider::default();
+
+        finish_task_with_tokens(&mut r, "agent:ops", "s-p1", 1, 60, 40, &mut provider).await;
+        finish_task_with_tokens(&mut r, "agent:ops", "s-p2", 1, 60, 40, &mut provider).await;
+        finish_task_with_tokens(&mut r, "agent:ops", "s-p3", 1, 60, 40, &mut provider).await;
+
+        let target = r.task("agent:ops").await;
+        r.tick(100);
+        r.ledger
+            .checkout(&target.id, "s-target", "agent:ops")
+            .await
+            .unwrap();
+        provider.usage.insert(
+            "s-target".into(),
+            SessionUsage {
+                calls: 5,
+                input_tokens: 400,
+                output_tokens: 200,
+            },
+        );
+        provider.usage.insert(
+            "s-p4".into(),
+            SessionUsage {
+                calls: 5,
+                input_tokens: 800,
+                output_tokens: 200,
+            },
+        );
+        provider.usage.insert(
+            "s-p5".into(),
+            SessionUsage {
+                calls: 5,
+                input_tokens: 800,
+                output_tokens: 200,
+            },
+        );
+        provider.usage.insert(
+            "s-p6".into(),
+            SessionUsage {
+                calls: 5,
+                input_tokens: 800,
+                output_tokens: 200,
+            },
+        );
+
+        let provider = Arc::new(provider);
+        r.ledger.cost = Some(provider.clone());
+
+        // First get: cache miss -> queries target + 3 done peers = 4 windows.
+        let got1 = r.ledger.get(&target.id).await.unwrap();
+        assert_eq!(
+            got1.cost_flag,
+            Some(TaskCostFlag {
+                ratio: 6.0,
+                median: 100.0,
+                basis: "tokens".into(),
+            })
+        );
+        assert_eq!(provider.last_window_count.load(Ordering::SeqCst), 4);
+
+        // Second get within TTL: cache hit -> queries ONLY target (1 window), flag still computed.
+        let got2 = r.ledger.get(&target.id).await.unwrap();
+        assert_eq!(got2.cost_flag, got1.cost_flag);
+        assert_eq!(provider.last_window_count.load(Ordering::SeqCst), 1);
+
+        // Finishing three high-cost peer tasks invalidates the cache on each done transition;
+        // the mutation reply itself recomputes the new peer set (6 done peers on the 3rd),
+        // moving the median from 100 to 550.
+        let mut last_done_id = None;
+        for sid in ["s-p4", "s-p5", "s-p6"] {
+            let p = r.task("agent:ops").await;
+            r.tick(100);
+            r.ledger.checkout(&p.id, sid, "agent:ops").await.unwrap();
+            r.tick(100);
+            r.set_state(&p.id, TaskState::Review, "agent:ops")
+                .await
+                .unwrap();
+            r.tick(100);
+            r.set_state(&p.id, TaskState::Done, "user").await.unwrap();
+            last_done_id = Some(p.id);
+        }
+        // The 3rd done transition invalidated and refreshed all 6 done peers.
+        assert_eq!(provider.last_window_count.load(Ordering::SeqCst), 6);
+
+        // Next get hits the freshly populated cache (only target = 1 window) and clears the flag.
+        let got3 = r.ledger.get(&target.id).await.unwrap();
+        assert_eq!(got3.cost_flag, None);
+        assert_eq!(provider.last_window_count.load(Ordering::SeqCst), 1);
+
+        // Reopening one done peer invalidates the cache again (5 remaining done peers + reopened target = 6).
+        r.tick(100);
+        r.set_state(last_done_id.as_ref().unwrap(), TaskState::Todo, "user")
+            .await
+            .unwrap();
+        assert_eq!(provider.last_window_count.load(Ordering::SeqCst), 6);
+        let got4 = r.ledger.get(&target.id).await.unwrap();
+        assert_eq!(
+            got4.cost_flag,
+            Some(TaskCostFlag {
+                ratio: 6.0,
+                median: 100.0,
+                basis: "tokens".into(),
+            })
+        );
+        assert_eq!(provider.last_window_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn done_peer_cap_limits_peers_to_latest_fifty() {
+        let mut r = rig().await;
+        let mut provider = MemCostProvider::default();
+
+        // 5 old done tasks with 10_000 tokens each (pushed out by the 50-peer cap).
+        for i in 0..5 {
+            finish_task_with_tokens(
+                &mut r,
+                "agent:ops",
+                &format!("s-old-{i}"),
+                5,
+                6000,
+                4000,
+                &mut provider,
+            )
+            .await;
+        }
+        // 50 newer done tasks with 100 tokens each -> capped peer set is all 50 at 100.
+        for i in 0..50 {
+            finish_task_with_tokens(
+                &mut r,
+                "agent:ops",
+                &format!("s-new-{i}"),
+                1,
+                60,
+                40,
+                &mut provider,
+            )
+            .await;
+        }
+
+        let target = r.task("agent:ops").await;
+        r.tick(100);
+        r.ledger
+            .checkout(&target.id, "s-cap-target", "agent:ops")
+            .await
+            .unwrap();
+        provider.usage.insert(
+            "s-cap-target".into(),
+            SessionUsage {
+                calls: 6,
+                input_tokens: 400,
+                output_tokens: 200,
+            },
+        );
+        let provider = Arc::new(provider);
+        r.ledger.cost = Some(provider.clone());
+
+        let got = r.ledger.get(&target.id).await.unwrap();
+        assert_eq!(
+            got.cost_flag,
+            Some(TaskCostFlag {
+                ratio: 6.0,
+                median: 100.0,
+                basis: "tokens".into(),
+            })
+        );
+        // 1 target + at most 50 capped done peers = 51 windows (not 56).
+        assert_eq!(provider.last_window_count.load(Ordering::SeqCst), 51);
+    }
+
+    #[tokio::test]
+    async fn cost_rollup_populated_on_children_and_mutation_reply() {
+        let mut r = rig().await;
+        let mut provider = MemCostProvider::default();
+
+        finish_task_with_tokens(&mut r, "agent:ops", "s-p1", 1, 60, 40, &mut provider).await;
+        finish_task_with_tokens(&mut r, "agent:ops", "s-p2", 1, 60, 40, &mut provider).await;
+        finish_task_with_tokens(&mut r, "agent:ops", "s-p3", 1, 60, 40, &mut provider).await;
+
+        let parent = r.task("agent:ops").await;
+        let child = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "child".into(),
+                    brief: String::new(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: Some(parent.id.clone()),
+                    project: None,
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                },
+                "user",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        r.tick(100);
+        r.ledger
+            .checkout(&child.id, "s-child-work", "agent:ops")
+            .await
+            .unwrap();
+        provider.usage.insert(
+            "s-child-work".into(),
+            SessionUsage {
+                calls: 4,
+                input_tokens: 450,
+                output_tokens: 150,
+            },
+        );
+        r.ledger.cost = Some(Arc::new(provider));
+
+        let expected_cost = Some(TaskCost {
+            calls: 4,
+            input_tokens: 450,
+            output_tokens: 150,
+            children: 0,
+            sessions: 1,
+        });
+        let expected_flag = Some(TaskCostFlag {
+            ratio: 6.0,
+            median: 100.0,
+            basis: "tokens".into(),
+        });
+
+        // children() returns populated cost and cost_flag.
+        let kids = r.ledger.children(&parent.id).await.unwrap();
+        assert_eq!(kids.len(), 1);
+        assert_eq!(kids[0].cost, expected_cost);
+        assert_eq!(kids[0].cost_flag, expected_flag);
+
+        // Mutation reply (task_update) returns populated cost and cost_flag.
+        let updated = r
+            .ledger
+            .update(
+                &child.id,
+                TaskPatch {
+                    title: Some("child renamed".into()),
+                    ..Default::default()
+                },
+                "user",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.cost, expected_cost);
+        assert_eq!(updated.cost_flag, expected_flag);
+    }
+
+    #[tokio::test]
+    async fn cost_flag_even_n_median_and_self_exclusion_discriminating() {
+        // Part 1: even-n median [100, 200, 300, 400] -> 250.0.
+        // At 1500 tokens: median 250 -> 6.0x (flagged); lower middle 200 -> 7.5x;
+        // upper middle 300 -> 5.0x (not flagged).
+        let mut r = rig().await;
+        let mut provider = MemCostProvider::default();
+
+        finish_task_with_tokens(&mut r, "agent:ops", "s-100", 1, 60, 40, &mut provider).await;
+        finish_task_with_tokens(&mut r, "agent:ops", "s-200", 1, 120, 80, &mut provider).await;
+        finish_task_with_tokens(&mut r, "agent:ops", "s-300", 1, 180, 120, &mut provider).await;
+        finish_task_with_tokens(&mut r, "agent:ops", "s-400", 1, 240, 160, &mut provider).await;
+
+        let target = r.task("agent:ops").await;
+        r.tick(100);
+        r.ledger
+            .checkout(&target.id, "s-1500", "agent:ops")
+            .await
+            .unwrap();
+        provider.usage.insert(
+            "s-1500".into(),
+            SessionUsage {
+                calls: 5,
+                input_tokens: 1000,
+                output_tokens: 500,
+            },
+        );
+        r.ledger.cost = Some(Arc::new(provider));
+
+        let got = r.ledger.get(&target.id).await.unwrap();
+        assert_eq!(
+            got.cost_flag,
+            Some(TaskCostFlag {
+                ratio: 6.0,
+                median: 250.0,
+                basis: "tokens".into(),
+            })
+        );
+
+        // Part 2: self-exclusion discriminating case.
+        // Peers [100, 100, 500] + done self at 1000:
+        // - Excluding self: median([100, 100, 500]) = 100.0 -> 1000 > 500 -> flagged 10.0x.
+        // - Including self: median([100, 100, 500, 1000]) = 300.0 -> 1000 <= 1500 -> None.
+        let mut r2 = rig().await;
+        let mut p2 = MemCostProvider::default();
+        finish_task_with_tokens(&mut r2, "agent:ops", "s-a", 1, 60, 40, &mut p2).await;
+        finish_task_with_tokens(&mut r2, "agent:ops", "s-b", 1, 60, 40, &mut p2).await;
+        finish_task_with_tokens(&mut r2, "agent:ops", "s-c", 2, 300, 200, &mut p2).await;
+        let done_self =
+            finish_task_with_tokens(&mut r2, "agent:ops", "s-self", 4, 700, 300, &mut p2).await;
+        r2.ledger.cost = Some(Arc::new(p2));
+
+        let got_self = r2.ledger.get(&done_self.id).await.unwrap();
+        assert_eq!(
+            got_self.cost_flag,
+            Some(TaskCostFlag {
+                ratio: 10.0,
+                median: 100.0,
+                basis: "tokens".into(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn cost_flag_ratio_ceils_above_five_point_zero() {
+        let mut r = rig().await;
+        let mut provider = MemCostProvider::default();
+
+        finish_task_with_tokens(&mut r, "agent:ops", "s-p1", 1, 60, 40, &mut provider).await;
+        finish_task_with_tokens(&mut r, "agent:ops", "s-p2", 1, 60, 40, &mut provider).await;
+        finish_task_with_tokens(&mut r, "agent:ops", "s-p3", 1, 60, 40, &mut provider).await;
+
+        let t504 = r.task("agent:ops").await;
+        r.tick(100);
+        r.ledger
+            .checkout(&t504.id, "s-504", "agent:ops")
+            .await
+            .unwrap();
+        provider.usage.insert(
+            "s-504".into(),
+            SessionUsage {
+                calls: 2,
+                input_tokens: 304,
+                output_tokens: 200,
+            },
+        );
+
+        let t501 = r.task("agent:ops").await;
+        r.tick(100);
+        r.ledger
+            .checkout(&t501.id, "s-501", "agent:ops")
+            .await
+            .unwrap();
+        provider.usage.insert(
+            "s-501".into(),
+            SessionUsage {
+                calls: 2,
+                input_tokens: 301,
+                output_tokens: 200,
+            },
+        );
+
+        let t570 = r.task("agent:ops").await;
+        r.tick(100);
+        r.ledger
+            .checkout(&t570.id, "s-570", "agent:ops")
+            .await
+            .unwrap();
+        provider.usage.insert(
+            "s-570".into(),
+            SessionUsage {
+                calls: 2,
+                input_tokens: 370,
+                output_tokens: 200,
+            },
+        );
+
+        r.ledger.cost = Some(Arc::new(provider));
+
+        assert_eq!(
+            r.ledger.get(&t504.id).await.unwrap().cost_flag,
+            Some(TaskCostFlag {
+                ratio: 5.1,
+                median: 100.0,
+                basis: "tokens".into(),
+            })
+        );
+        assert_eq!(
+            r.ledger.get(&t501.id).await.unwrap().cost_flag,
+            Some(TaskCostFlag {
+                ratio: 5.1,
+                median: 100.0,
+                basis: "tokens".into(),
+            })
+        );
+        assert_eq!(
+            r.ledger.get(&t570.id).await.unwrap().cost_flag,
+            Some(TaskCostFlag {
+                ratio: 5.7,
+                median: 100.0,
+                basis: "tokens".into(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn cost_provider_error_keeps_null_and_rate_limits_logs_per_owner() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t.id, "s-err", "agent:ops")
+            .await
+            .unwrap();
+
+        let provider = MemCostProvider {
+            fail: Some("simulated sqlite busy".into()),
+            ..Default::default()
+        };
+        r.ledger.cost = Some(Arc::new(provider));
+
+        let got = r.ledger.get(&t.id).await.unwrap();
+        assert_eq!(got.cost, None);
+        assert_eq!(got.cost_flag, None);
+
+        // Rate-limiter logs at most once per owner per minute.
+        let mut cache = CostCache::default();
+        let ops = Owner::Agent("ops".into());
+        let lead = Owner::Agent("lead".into());
+        assert!(cache.should_log_error(&ops, 10_000));
+        assert!(!cache.should_log_error(&ops, 10_000 + 30_000));
+        assert!(!cache.should_log_error(&ops, 10_000 + 59_999));
+        assert!(cache.should_log_error(&lead, 10_000 + 30_000));
+        assert!(cache.should_log_error(&ops, 10_000 + 60_000));
     }
 }
