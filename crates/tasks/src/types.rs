@@ -256,6 +256,12 @@ pub fn parse_accent(s: &str) -> Result<Option<String>, String> {
 /// transitive descendants contribute whole-session totals. Token sums count
 /// `input_tokens + output_tokens` (excluding `cache_read_tokens` and
 /// `cache_write_tokens`).
+///
+/// Because attribution is computed per task from each task's own checkout
+/// windows, a single session holding overlapping checkouts on multiple `doing`
+/// tasks attributes calls (and child sessions spawned) inside the overlap to
+/// every overlapping task — summing `TaskCost` across tasks double-counts those
+/// shared calls.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct TaskCost {

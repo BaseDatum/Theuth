@@ -144019,7 +144019,7 @@
         "type": "object"
       },
       "method.roster.output.TaskCost": {
-        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).\n\nBecause attribution is computed per task from each task's own checkout\nwindows, a single session holding overlapping checkouts on multiple `doing`\ntasks attributes calls (and child sessions spawned) inside the overlap to\nevery overlapping task — summing `TaskCost` across tasks double-counts those\nshared calls.",
         "properties": {
           "calls": {
             "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
@@ -146552,7 +146552,7 @@
         "type": "object"
       },
       "method.roster.receiver.TaskCost": {
-        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).\n\nBecause attribution is computed per task from each task's own checkout\nwindows, a single session holding overlapping checkouts on multiple `doing`\ntasks attributes calls (and child sessions spawned) inside the overlap to\nevery overlapping task — summing `TaskCost` across tasks double-counts those\nshared calls.",
         "properties": {
           "calls": {
             "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
@@ -169249,7 +169249,7 @@
         "type": "object"
       },
       "method.tasks.output.TaskCost": {
-        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).\n\nBecause attribution is computed per task from each task's own checkout\nwindows, a single session holding overlapping checkouts on multiple `doing`\ntasks attributes calls (and child sessions spawned) inside the overlap to\nevery overlapping task — summing `TaskCost` across tasks double-counts those\nshared calls.",
         "properties": {
           "calls": {
             "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
@@ -169880,7 +169880,7 @@
         "type": "object"
       },
       "method.tasks.receiver.TaskCost": {
-        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).\n\nBecause attribution is computed per task from each task's own checkout\nwindows, a single session holding overlapping checkouts on multiple `doing`\ntasks attributes calls (and child sessions spawned) inside the overlap to\nevery overlapping task — summing `TaskCost` across tasks double-counts those\nshared calls.",
         "properties": {
           "calls": {
             "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
