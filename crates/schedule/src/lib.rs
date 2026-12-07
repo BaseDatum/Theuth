@@ -144,9 +144,9 @@ pub struct ListSchedules;
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct ListSensors;
 
-/// `ask` → `Result<Verdict, String>`: the 40 §1.12 dry run on an unsaved file
-/// (108 §9.4) — nothing written, bound or reconciled. `Err` with the parse
-/// error or `not a watcher`.
+/// `ask` → `Result<Verdict, String>`: pre-flight checklist (and 40 §1.12 sensor
+/// dry run for a watcher) on an unsaved file (108 §9.4) — nothing written, bound
+/// or reconciled. `Err` with the name rule, parse error, or sensor dry-run error.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TestFile(pub file::ScheduleFile);
 
@@ -371,14 +371,37 @@ pub struct Done {
     pub why: String,
 }
 
-/// `ask` → `Result<Verdict, String>`: the 40 §1.12 verdict on demand
-/// (`/schedules test <name>`, `schedule_status <name>`): dry-run the sensor
-/// twice, run `probe`, report. `Err("no such schedule" | "not a watcher" | …)`.
+/// `ask` → `Result<Verdict, String>`: pre-flight checklist on demand
+/// (`/schedules test <name>`, `test_schedule`); for a watcher, also dry-runs the
+/// sensor twice and runs `probe`. `Err("no such schedule" | <parse error> | …)`.
 /// Runs through `validate.rs`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TestSchedule {
     /// File stem.
     pub name: String,
+}
+
+/// `ask` → `Result<PreflightResult, String>`: cheap pre-flight checklist for a
+/// saved routine without running any sensor dry-run.
+/// `Err("no such schedule" | <parse error>)`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PreflightSchedule {
+    /// File stem.
+    pub name: String,
+}
+
+/// `ask` → `Vec<validate::Check>`: run preflight on an in-memory spec using the
+/// actor's [`validate::PreflightCtx`].
+pub(crate) struct PreflightSpec(pub file::Spec);
+
+/// Result of [`PreflightSchedule`] (`preflight_schedule` RPC).
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct PreflightResult {
+    /// Pre-flight checklist items in fixed order.
+    pub checks: Vec<validate::Check>,
 }
 
 /// `ask` → `Result<SessionId, String>`: create the watcher's session now, before
@@ -492,6 +515,9 @@ pub struct Verdict {
     pub needs_approvals_off: bool,
     /// The dry run failed; the reason (`SensorError` display). Other fields are then defaults.
     pub error: Option<String>,
+    /// Pre-flight checklist items in fixed order.
+    #[serde(default)]
+    pub checks: Vec<validate::Check>,
 }
 
 /// How a fire with `agent:` becomes a task (67 §7.4): the tasks plugin
@@ -520,6 +546,11 @@ pub trait TaskCreator: Send + Sync {
     async fn agent_paused(&self, agent: &str) -> bool {
         let _ = agent;
         false
+    }
+    /// Whether `agent` exists in the roster (preflight `agent` check).
+    async fn agent_exists(&self, agent: &str) -> bool {
+        let _ = agent;
+        true
     }
     /// XTICK: the engines (mesh ids) whose roster has `agent` (182 D8);
     /// empty when unknown. Claims a legacy `agent:` file for that engine.
@@ -614,6 +645,10 @@ pub struct ScheduleInfo {
     pub created: Option<DateTime<Local>>,
     /// The last sensor check (40 §3.1); `None` before the first or for a clock-only file.
     pub last_check: Option<LastCheck>,
+    /// Whether the most recent preflight check passed (`None` = never pre-flighted).
+    #[serde(default, rename = "lastPreflightOk")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub last_preflight_ok: Option<bool>,
 }
 
 /// What a history row is (108 §9.3), computed from the row on read.
@@ -1014,6 +1049,8 @@ struct Entry {
     /// XTICK: this engine has local history for the file — a runs row at
     /// load, or a fire / check here since. Runs rows never replicate.
     ran_here: bool,
+    /// Outcome of the most recent preflight check on fire (`None` = never pre-flighted).
+    last_preflight_ok: Option<bool>,
 }
 
 impl Entry {
@@ -1031,6 +1068,7 @@ impl Entry {
             last: None,
             last_result: None,
             ran_here: false,
+            last_preflight_ok: None,
         };
         e.arm(now, made_here);
         e
@@ -1265,6 +1303,9 @@ pub struct Schedule {
     /// Stands in for [`mesh::is_paired`] in tests (no endpoint there).
     #[cfg(test)]
     fake_paired: Option<fn(&str) -> Option<bool>>,
+    /// Overrides the preflight lookup context in tests.
+    #[cfg(test)]
+    fake_preflight: Option<validate::PreflightCtx>,
 }
 
 impl Message<RegisterTaskCreator> for Schedule {
@@ -1275,6 +1316,7 @@ impl Message<RegisterTaskCreator> for Schedule {
         m: RegisterTaskCreator,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        validate::register_live_task_creator(m.0.clone());
         self.task_creator = Some(m.0);
     }
 }
@@ -1350,6 +1392,8 @@ impl Schedule {
             fake_sensor: None,
             #[cfg(test)]
             fake_paired: None,
+            #[cfg(test)]
+            fake_preflight: None,
         }
     }
 
@@ -1450,6 +1494,54 @@ impl Schedule {
         self.fire_with(name, now, forced, when, None, None).await
     }
 
+    /// Build the live [`validate::PreflightCtx`] scoped to this actor's sensors,
+    /// task creator, and mesh identity.
+    fn preflight_ctx(&self) -> validate::PreflightCtx {
+        #[cfg(test)]
+        if let Some(ctx) = &self.fake_preflight {
+            return ctx.clone();
+        }
+        let me = mesh::self_id().or_else(|| self.me.clone());
+        let hub = self.hub;
+        #[cfg(test)]
+        let fake_paired = self.fake_paired;
+        validate::PreflightCtx::live()
+            .with_sensors(self.sensors.clone())
+            .with_task_creator(self.task_creator.clone())
+            .with_engine(gate_engine_known(me, hub, move |engine| {
+                #[cfg(test)]
+                if let Some(f) = fake_paired {
+                    return f(engine);
+                }
+                mesh::is_paired(engine)
+            }))
+    }
+
+    /// Run preflight for `name`, record `last_preflight_ok`, and on failure
+    /// deliver a notice and write a `skipped: preflight: <item>: <reason>` row.
+    async fn gate_preflight(
+        &mut self,
+        name: &str,
+        spec: &file::Spec,
+        session: Option<SessionId>,
+        now: DateTime<Local>,
+    ) -> Result<(), String> {
+        let ctx = self.preflight_ctx();
+        let checks = validate::preflight(spec, &ctx).await;
+        if let Some(reason) = validate::skip_reason(&checks) {
+            if let Some(e) = self.entries.get_mut(name) {
+                e.last_preflight_ok = Some(false);
+            }
+            let notice = format!("Routine `{name}` aborted before run: {reason}");
+            deliver(session, name.to_owned(), notice);
+            return Err(self.skip(name, session, now, &reason).await);
+        }
+        if let Some(e) = self.entries.get_mut(name) {
+            e.last_preflight_ok = Some(true);
+        }
+        Ok(())
+    }
+
     /// [`Self::fire`] with 136 §2.3 per-run `overrides` (budget, run timeout,
     /// `<request>` payload) or a pre-rendered untrusted trigger/event block
     /// (`<trigger …>` or `<event …>`).
@@ -1462,8 +1554,24 @@ impl Schedule {
         overrides: Option<&FireOverrides>,
         extra_block: Option<&str>,
     ) -> Result<Fired, String> {
+        self.fire_with_inner(name, now, forced, when, overrides, extra_block, false)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn fire_with_inner(
+        &mut self,
+        name: &str,
+        now: DateTime<Local>,
+        forced: bool,
+        when: Option<WhenFire>,
+        overrides: Option<&FireOverrides>,
+        extra_block: Option<&str>,
+        preflighted: bool,
+    ) -> Result<Fired, String> {
         let entry = self.entries.get(name).ok_or("no such schedule")?;
         let spec = entry.spec.as_ref().map_err(Clone::clone)?;
+        let spec_owned = spec.clone();
         let session = entry.session;
         let (quiet, model, prompt) = (spec.quiet, spec.model.clone(), spec.prompt.clone());
         let effort = spec.effort.clone();
@@ -1530,23 +1638,11 @@ impl Schedule {
         {
             return Err(self.skip(name, session, now, "project archived").await);
         }
-        // 232 §17.4 L3 & §21.3 & B9: unattended routine environments pre-check — missing
-        // runtime hook, archived, draft, `ask_all`, or failing `login.check` aborts with a
-        // `message_user` notice (fail closed, never runs unguarded).
-        if !environments.is_empty() {
-            let check_res =
-                check_routine_environments(&environments, agent::env_hooks::env_runtime_hook())
-                    .await;
-            if let Err(reason) = check_res {
-                let notice = format!(
-                    "Routine `{name}` aborted before run: {reason} (unattended routines cannot run with archived, ask_all, expired-login, or unverified environments)."
-                );
-                deliver(session, name.to_owned(), notice);
-                return Err(
-                    self.skip(name, session, now, &format!("environment blocked: {reason}"))
-                        .await,
-                );
-            }
+        // Unified preflight gate (model, effort, cwd, agent, engine, sensor, until, secrets,
+        // and environments via `check_routine_environments`): the first failing check skips
+        // with `preflight: <item>: <reason>`, delivers a notice, and creates no session/task.
+        if !preflighted {
+            self.gate_preflight(name, &spec_owned, session, now).await?;
         }
 
         // 33 §3.1–3.2: `until` first (a passing check is `done`, not capped),
@@ -1858,6 +1954,7 @@ impl Schedule {
                 delivery: agent::Delivery::default(),
                 id: None,
                 channel: None,
+                origin: Some(agent::InputOrigin::Harness),
             })
             .await
             .map_err(|e| format!("agent: {e}"))?;
@@ -2360,7 +2457,7 @@ async fn live_children(agents: &ActorRef<agent::Agents>, session: SessionId) -> 
 
 /// 232 §17.4 L3 & §21.3 & B9: pre-check routine `environments:` before firing.
 /// Fails CLOSED if the `EnvRuntimeHook` is not installed (never runs unguarded).
-async fn check_routine_environments(
+pub(crate) async fn check_routine_environments(
     environments: &[String],
     hook: Option<Arc<dyn agent::env_hooks::EnvRuntimeHook>>,
 ) -> Result<(), String> {
@@ -3300,6 +3397,7 @@ impl Schedule {
             run_timeout: spec.and_then(|s| s.run_timeout).map(dur),
             created: spec.and_then(|s| s.created),
             last_check,
+            last_preflight_ok: e.last_preflight_ok,
         }
     }
 }
@@ -3372,7 +3470,8 @@ impl Message<TestFile> for Schedule {
     type Reply = Result<Verdict, String>;
 
     async fn handle(&mut self, m: TestFile, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        validate::test_file(&m.0, &self.sensors).await
+        let ctx = self.preflight_ctx();
+        validate::test_file_with_ctx(&m.0, &self.sensors, &ctx).await
     }
 }
 
@@ -3401,28 +3500,31 @@ impl Schedule {
         overrides: Option<&FireOverrides>,
     ) -> Result<SessionId, String> {
         let e = self.entries.get(name).ok_or("no such schedule")?;
-        let spec = e.spec.as_ref().map_err(Clone::clone)?;
+        let spec = e.spec.as_ref().map_err(Clone::clone)?.clone();
+        let session = e.session;
         if !spec.enabled {
             return Err("disabled".to_owned());
         }
         // 40 §3.2: `/schedules run` on a watcher means *run* — the sensor supplies
         // the payload, its verdict is ignored, state commits as usual.
-        let when = match spec.sensor.clone() {
-            None => None,
+        // Preflight runs before executing the sensor so a broken routine skips cleanly.
+        let (when, preflighted) = match spec.sensor.clone() {
+            None => (None, false),
             Some(sensor) => {
-                let spec = spec.clone();
+                self.gate_preflight(name, &spec, session, Local::now())
+                    .await?;
                 let state = self.state_of(name).await;
                 let done = self
                     .check_future(&spec, &sensor, state)
                     .map_err(|e| format!("check broken: {e}"))?
                     .await;
                 let r = done.result.map_err(|e| format!("check broken: {e}"))?;
-                Some(WhenFire::new(&r, 0))
+                (Some(WhenFire::new(&r, 0)), true)
             }
         };
         // Not gated on the hub (67 §4.4): *run now* is the user's ask on this engine.
         match self
-            .fire_with(name, Local::now(), true, when, overrides, None)
+            .fire_with_inner(name, Local::now(), true, when, overrides, None, preflighted)
             .await?
         {
             Fired::Session(s) => Ok(s),
@@ -4088,8 +4190,13 @@ impl Message<TestSchedule> for Schedule {
     async fn handle(&mut self, m: TestSchedule, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let e = self.entries.get(&m.name).ok_or("no such schedule")?;
         let spec = e.spec.as_ref().map_err(Clone::clone)?;
+        let ctx = self.preflight_ctx();
         if spec.sensor.is_none() {
-            return Err("not a watcher".into());
+            let checks = validate::preflight(spec, &ctx).await;
+            return Ok(Verdict {
+                checks,
+                ..Verdict::default()
+            });
         }
         // 40 §1.12, §6: the verdict on demand. `would_fire` compares against the
         // last fired hash, as the gate would.
@@ -4100,7 +4207,8 @@ impl Message<TestSchedule> for Schedule {
                 None
             }
         };
-        let verdict = validate::dry_run(spec, &self.sensors, last_hash.as_deref()).await?;
+        let verdict =
+            validate::dry_run_with_ctx(spec, &self.sensors, last_hash.as_deref(), &ctx).await?;
         let outcome = format!(
             "test: {}",
             if verdict.would_fire {
@@ -4117,6 +4225,58 @@ impl Message<TestSchedule> for Schedule {
             tracing::error!(name = %m.name, "test not recorded: {e:#}");
         }
         Ok(verdict)
+    }
+}
+
+impl Message<PreflightSchedule> for Schedule {
+    type Reply = Result<PreflightResult, String>;
+
+    async fn handle(
+        &mut self,
+        m: PreflightSchedule,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let e = self.entries.get(&m.name).ok_or("no such schedule")?;
+        let spec = e.spec.as_ref().map_err(Clone::clone)?;
+        let ctx = self.preflight_ctx();
+        let checks = validate::preflight(spec, &ctx).await;
+        Ok(PreflightResult { checks })
+    }
+}
+
+impl Message<PreflightSpec> for Schedule {
+    type Reply = Vec<validate::Check>;
+
+    async fn handle(
+        &mut self,
+        m: PreflightSpec,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let ctx = self.preflight_ctx();
+        validate::preflight(&m.0, &ctx).await
+    }
+}
+
+/// Shared engine predicate for [`Schedule::preflight_ctx`] and the `schedule`
+/// tool's actor-down fallback ([`tools::ScheduleTool::fallback_preflight_ctx`]).
+///
+/// 182 S8 (restored by XTICK R1): our own engine id is always known, the hub
+/// lease holder accepts any stamped engine (falling back to firing on the hub;
+/// `validate::checklist` still flags it), and otherwise only an explicit
+/// `Some(false)` from `is_paired` fails.
+pub(crate) fn gate_engine_known(
+    me: Option<String>,
+    hub: bool,
+    is_paired: impl Fn(&str) -> Option<bool> + Send + Sync + 'static,
+) -> impl Fn(&str) -> bool + Send + Sync + 'static {
+    move |engine| {
+        if me.as_deref() == Some(engine) {
+            return true;
+        }
+        if hub {
+            return true;
+        }
+        is_paired(engine) != Some(false)
     }
 }
 
@@ -4222,6 +4382,7 @@ impl runtime::Plugin for SchedulePlugin {
             None,
             profile,
         ));
+        validate::register_live_sensors(sensors.clone());
         if let Err(e) = sensors.install_builtins() {
             tracing::warn!("sensors directory not created: {e}");
         }
@@ -4370,7 +4531,7 @@ mod fire_tests {
 
     /// Tests that register or look up the process-global `tools` registry actor serialize on
     /// this lock so a sibling test never observes a registry whose runtime is shutting down.
-    pub(super) static REGISTRY_TEST_LOCK: tokio::sync::Mutex<()> =
+    pub(crate) static REGISTRY_TEST_LOCK: tokio::sync::Mutex<()> =
         tokio::sync::Mutex::const_new(());
 
     /// 183 R1 (E-M2): the pin is persisted on the row now, so a fire with
@@ -5166,6 +5327,485 @@ mod fire_tests {
         assert!(!resets("watch"), "memory: continue keeps frame and runtime");
         assert!(resets("watch-clear"));
         assert!(!resets("watch-clear-keep"));
+    }
+
+    struct CaptureSink {
+        tx: tokio::sync::mpsc::UnboundedSender<agent::Outbound>,
+        sent: Mutex<Vec<agent::Outbound>>,
+    }
+
+    #[async_trait::async_trait]
+    impl agent::UserSink for CaptureSink {
+        fn name(&self) -> &'static str {
+            "capture"
+        }
+
+        async fn deliver(
+            &self,
+            m: &agent::Outbound,
+            _fallback: bool,
+        ) -> Result<Option<String>, String> {
+            self.sent.lock().unwrap().push(m.clone());
+            let _ = self.tx.send(m.clone());
+            Ok(Some("capture".to_owned()))
+        }
+    }
+
+    struct RegisteredActors {
+        agents: ActorRef<agent::Agents>,
+        users: ActorRef<agent::UserChannels>,
+    }
+
+    impl Drop for RegisteredActors {
+        fn drop(&mut self) {
+            self.agents.kill();
+            self.users.kill();
+            let mut actors = kameo::registry::ACTOR_REGISTRY
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            actors.remove(agent::AGENT_ACTOR);
+            actors.remove(agent::USER_ACTOR);
+        }
+    }
+
+    async fn setup_live_actors(
+        dir: &Path,
+    ) -> (
+        RegisteredActors,
+        Arc<CaptureSink>,
+        tokio::sync::mpsc::UnboundedReceiver<agent::Outbound>,
+    ) {
+        let agents = effort_engine(dir).await;
+        agents.register(agent::AGENT_ACTOR).unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = Arc::new(CaptureSink {
+            tx,
+            sent: Mutex::new(Vec::new()),
+        });
+        let users = agent::UserChannels::spawn(agent::UserChannels::default());
+        users
+            .ask(agent::RegisterUserSink(sink.clone()))
+            .await
+            .unwrap();
+        users.register(agent::USER_ACTOR).unwrap();
+        (RegisteredActors { agents, users }, sink, rx)
+    }
+
+    #[tokio::test]
+    async fn preflight_model_nope_skips_with_notice_and_no_session() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (live, sink, mut rx) = setup_live_actors(dir.path()).await;
+        let (mut s, _) = actor(
+            dir.path(),
+            &[(
+                "bad-model",
+                "---\nevery: 1h\nmodel: nope/none\n---\ncheck status\n",
+            )],
+        )
+        .await;
+
+        let err = s
+            .fire("bad-model", Local::now(), true, None)
+            .await
+            .expect_err("model: nope/none must be skipped by preflight");
+        assert!(
+            err.starts_with("preflight: model:"),
+            "expected preflight: model: reason, got: {err}"
+        );
+        let h = s.store.history("bad-model", 5).await.unwrap();
+        assert_eq!(h.len(), 1);
+        assert!(
+            h[0].result
+                .as_deref()
+                .is_some_and(|r| r.starts_with("skipped: preflight: model:")),
+            "history row: {:?}",
+            h[0].result
+        );
+        let notice = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("expected a delivered notice")
+            .expect("channel open");
+        assert_eq!(notice.origin, "schedule bad-model");
+        assert!(
+            notice.text.contains("preflight: model:"),
+            "notice text: {}",
+            notice.text
+        );
+        assert_eq!(sink.sent.lock().unwrap().len(), 1);
+        assert!(
+            live.agents
+                .ask(agent::ListSessions)
+                .await
+                .unwrap()
+                .is_empty(),
+            "no session may be created when preflight skips"
+        );
+        let info = s.info("bad-model", &s.entries["bad-model"]).await;
+        assert_eq!(info.last_preflight_ok, Some(false));
+        assert_eq!(
+            serde_json::to_value(&info).unwrap()["lastPreflightOk"],
+            serde_json::json!(false)
+        );
+    }
+
+    #[tokio::test]
+    async fn preflight_cwd_missing_skips_with_notice_and_no_session() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (live, sink, mut rx) = setup_live_actors(dir.path()).await;
+        let (mut s, _) = actor(
+            dir.path(),
+            &[(
+                "bad-cwd",
+                "---\nevery: 1h\ncwd: /does/not/exist\n---\ncheck status\n",
+            )],
+        )
+        .await;
+
+        let initial = s.info("bad-cwd", &s.entries["bad-cwd"]).await;
+        assert_eq!(initial.last_preflight_ok, None);
+        assert_eq!(
+            serde_json::to_value(&initial).unwrap()["lastPreflightOk"],
+            serde_json::Value::Null
+        );
+
+        let err = s
+            .fire("bad-cwd", Local::now(), true, None)
+            .await
+            .expect_err("cwd: /does/not/exist must be skipped by preflight");
+        assert!(err.starts_with("preflight: cwd:"), "{err}");
+        let h = s.store.history("bad-cwd", 5).await.unwrap();
+        assert_eq!(h.len(), 1);
+        assert!(
+            h[0].result
+                .as_deref()
+                .is_some_and(|r| r.starts_with("skipped: preflight: cwd:")),
+            "history row: {:?}",
+            h[0].result
+        );
+        let notice = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("expected a delivered notice")
+            .expect("channel open");
+        assert_eq!(notice.origin, "schedule bad-cwd");
+        assert!(notice.text.contains("preflight: cwd:"), "{}", notice.text);
+        assert_eq!(sink.sent.lock().unwrap().len(), 1);
+        assert!(
+            live.agents
+                .ask(agent::ListSessions)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let after = s.info("bad-cwd", &s.entries["bad-cwd"]).await;
+        assert_eq!(after.last_preflight_ok, Some(false));
+    }
+
+    #[tokio::test]
+    async fn preflight_missing_secret_skips_with_notice_and_no_session() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (live, sink, mut rx) = setup_live_actors(dir.path()).await;
+        let (mut s, _) = actor(
+            dir.path(),
+            &[(
+                "bad-secret",
+                "---\nevery: 1h\n---\nuse {{secret:MISSING_LOCAL_TOKEN}}\n",
+            )],
+        )
+        .await;
+
+        let err = s
+            .fire("bad-secret", Local::now(), true, None)
+            .await
+            .expect_err("missing local secret must be skipped by preflight");
+        assert!(err.starts_with("preflight: secrets:"), "{err}");
+        let h = s.store.history("bad-secret", 5).await.unwrap();
+        assert_eq!(h.len(), 1);
+        assert!(
+            h[0].result
+                .as_deref()
+                .is_some_and(|r| r.starts_with("skipped: preflight: secrets:")),
+            "history row: {:?}",
+            h[0].result
+        );
+        let notice = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("expected a delivered notice")
+            .expect("channel open");
+        assert_eq!(notice.origin, "schedule bad-secret");
+        assert!(
+            notice.text.contains("preflight: secrets:"),
+            "{}",
+            notice.text
+        );
+        assert_eq!(sink.sent.lock().unwrap().len(), 1);
+        assert!(
+            live.agents
+                .ask(agent::ListSessions)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let after = s.info("bad-secret", &s.entries["bad-secret"]).await;
+        assert_eq!(after.last_preflight_ok, Some(false));
+    }
+
+    #[tokio::test]
+    async fn preflight_all_ok_fires_and_sets_last_preflight_ok() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (live, sink, _rx) = setup_live_actors(dir.path()).await;
+        let (mut s, rec) = actor(
+            dir.path(),
+            &[
+                ("ok-session", "---\nevery: 1h\n---\nping\n"),
+                ("ok-agent", "---\nevery: 1h\nagent: ops\n---\nping\n"),
+            ],
+        )
+        .await;
+
+        assert_eq!(
+            s.info("ok-session", &s.entries["ok-session"])
+                .await
+                .last_preflight_ok,
+            None
+        );
+        let fired = s
+            .fire("ok-session", Local::now(), true, None)
+            .await
+            .expect("all-ok routine must fire");
+        assert!(matches!(fired, Fired::Session(_)));
+        let info = s.info("ok-session", &s.entries["ok-session"]).await;
+        assert_eq!(info.last_preflight_ok, Some(true));
+        assert_eq!(
+            serde_json::to_value(&info).unwrap()["lastPreflightOk"],
+            serde_json::json!(true)
+        );
+        assert_eq!(live.agents.ask(agent::ListSessions).await.unwrap().len(), 1);
+        assert!(sink.sent.lock().unwrap().is_empty());
+
+        let fired_task = s
+            .fire("ok-agent", Local::now(), true, None)
+            .await
+            .expect("all-ok agent routine must fire");
+        assert!(matches!(fired_task, Fired::Task(_)));
+        assert_eq!(rec.calls.lock().unwrap().len(), 1);
+        assert_eq!(
+            s.info("ok-agent", &s.entries["ok-agent"])
+                .await
+                .last_preflight_ok,
+            Some(true)
+        );
+    }
+
+    #[tokio::test]
+    async fn preflight_environments_folds_into_single_gate_with_notice() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (live, sink, mut rx) = setup_live_actors(dir.path()).await;
+        let (mut s, _) = actor(
+            dir.path(),
+            &[(
+                "bad-env",
+                "---\nevery: 1h\nenvironments:\n  - acme-prod\n---\ndeploy\n",
+            )],
+        )
+        .await;
+
+        let err = s
+            .fire("bad-env", Local::now(), true, None)
+            .await
+            .expect_err("missing env runtime hook must skip via preflight");
+        assert!(err.starts_with("preflight: environments:"), "{err}");
+        let h = s.store.history("bad-env", 5).await.unwrap();
+        assert!(
+            h[0].result
+                .as_deref()
+                .is_some_and(|r| r.starts_with("skipped: preflight: environments:")),
+            "history row: {:?}",
+            h[0].result
+        );
+        let notice = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("expected a delivered notice")
+            .expect("channel open");
+        assert!(
+            notice.text.contains("preflight: environments:"),
+            "{}",
+            notice.text
+        );
+        assert_eq!(sink.sent.lock().unwrap().len(), 1);
+        assert!(
+            live.agents
+                .ask(agent::ListSessions)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            s.info("bad-env", &s.entries["bad-env"])
+                .await
+                .last_preflight_ok,
+            Some(false)
+        );
+    }
+
+    #[tokio::test]
+    async fn preflight_bad_effort_blocks_fire() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (live, sink, mut rx) = setup_live_actors(dir.path()).await;
+        let (mut s, _) = actor(
+            dir.path(),
+            &[(
+                "bad-effort",
+                "---\nevery: 1h\nmodel: testp/thinker\neffort: medium\n---\nthink\n",
+            )],
+        )
+        .await;
+        // Let `model` pass so `effort` is the first failing item against the live catalog.
+        s.fake_preflight = Some(validate::PreflightCtx::live().with_model(|_| Ok(())));
+
+        let err = s
+            .fire("bad-effort", Local::now(), true, None)
+            .await
+            .expect_err("incompatible effort must block via preflight");
+        assert!(err.starts_with("preflight: effort:"), "{err}");
+        let notice = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("expected a delivered notice")
+            .expect("channel open");
+        assert!(
+            notice.text.contains("preflight: effort:"),
+            "{}",
+            notice.text
+        );
+        assert_eq!(sink.sent.lock().unwrap().len(), 1);
+        assert!(
+            live.agents
+                .ask(agent::ListSessions)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn preflight_gates_fire_now_trigger_event_when_and_debounced() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("sensors")).unwrap();
+        std::fs::write(
+            dir.path().join("sensors/fs_exists.py"),
+            "# theuth-sensor: fs_exists 1\nasync def check(state, args):\n    return {}\n",
+        )
+        .unwrap();
+        let (mut s, rec) = actor(
+            dir.path(),
+            &[
+                (
+                    "plain-bad",
+                    "---\nevery: 1h\nagent: ops\ncwd: /does/not/exist\n---\ngo\n",
+                ),
+                (
+                    "watch-bad",
+                    "---\nevery: 60s\nwhen: fs_exists.py\nmax_runs: 2\nagent: ops\ncwd: /does/not/exist\n---\ngo\n",
+                ),
+                (
+                    "event-bad",
+                    "---\non:\n  event: hook\n  type: push\nagent: ops\ncwd: /does/not/exist\n---\ngo\n",
+                ),
+            ],
+        )
+        .await;
+
+        // fire_now
+        let err = s.fire_now("plain-bad", None).await.unwrap_err();
+        assert!(err.starts_with("preflight: cwd:"), "{err}");
+        assert_eq!(s.entries["plain-bad"].last_preflight_ok, Some(false));
+
+        // fire_now on a watcher skips before executing sensor check
+        let err = s.fire_now("watch-bad", None).await.unwrap_err();
+        assert!(err.starts_with("preflight: cwd:"), "{err}");
+        assert_eq!(s.entries["watch-bad"].last_preflight_ok, Some(false));
+
+        // fire_trigger
+        let trig = TriggerEventPayload {
+            source: "deck".into(),
+            source_id: "d1".into(),
+            trigger_id: "t1".into(),
+            payload: serde_json::json!({}),
+        };
+        let err = s
+            .fire_trigger("plain-bad", Local::now(), &trig)
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("preflight: cwd:"), "{err}");
+
+        // fire_when
+        let w = WhenFire {
+            payload: "subject=x".into(),
+            hash: "h1".into(),
+            state: "{}".into(),
+            coalesced: 0,
+        };
+        s.fire_when("watch-bad", Local::now(), w).await;
+        let hw = s.store.history("watch-bad", 1).await.unwrap();
+        assert!(
+            hw[0]
+                .result
+                .as_deref()
+                .is_some_and(|r| r.starts_with("skipped: preflight: cwd:")),
+            "{:?}",
+            hw[0].result
+        );
+
+        // fire_event_now
+        let on = s.entries["event-bad"]
+            .spec
+            .as_ref()
+            .unwrap()
+            .on_event()
+            .unwrap()
+            .clone();
+        let m = s
+            .fire_event_now("event-bad", &on, "<event/>", Local::now())
+            .await;
+        assert_eq!(m.outcome, "skipped");
+        assert!(
+            m.reason
+                .as_deref()
+                .is_some_and(|r| r.starts_with("preflight: cwd:")),
+            "{:?}",
+            m.reason
+        );
+        assert_eq!(s.entries["event-bad"].last_preflight_ok, Some(false));
+
+        // fire_debounced
+        s.debounced.insert(
+            ("event-bad".into(), "k1".into()),
+            DebounceSlot {
+                r#gen: 1,
+                block: "<event/>".into(),
+                timer: None,
+            },
+        );
+        s.fire_debounced("event-bad", "k1", 1, Local::now()).await;
+        let he = s.store.history("event-bad", 5).await.unwrap();
+        assert_eq!(he.len(), 2);
+        assert!(
+            he.iter().all(|r| r
+                .result
+                .as_deref()
+                .is_some_and(|s| s.starts_with("skipped: preflight: cwd:"))),
+            "{he:?}"
+        );
+
+        assert!(
+            rec.calls.lock().unwrap().is_empty(),
+            "no entry point may create a task when preflight fails"
+        );
     }
 }
 

@@ -658,6 +658,7 @@ async fn private_turn(cx: &Ctx, project: &str, prompt: String) -> Result<String,
                 delivery: agent::Delivery::default(),
                 id: None,
                 channel: None,
+                origin: Some(agent::InputOrigin::Harness),
             })
             .await
             .map_err(|e| e.to_string())?;

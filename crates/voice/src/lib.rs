@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use tools::{CloseAck, CloseTree, RegisterLifecycle};
 
+pub mod bench;
 mod clip;
 mod dictation;
 pub mod dictionary;

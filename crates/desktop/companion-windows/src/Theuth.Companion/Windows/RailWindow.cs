@@ -88,10 +88,11 @@ internal sealed partial class RailWindow : ToolWindow
         : base("theuth rail strip", WINDOW_EX_STYLE.WS_EX_NOACTIVATE | WINDOW_EX_STYLE.WS_EX_LAYERED | WINDOW_EX_STYLE.WS_EX_TRANSPARENT,
                excludeFromCapture: !Flags.Shareable)
     {
+        UseChrome(RailWindowChrome.Rail); // 0578: the one-strip rail drops the 3 px non-client frame, the DWM border and the rounded corners like the pills
         this.store = store;
         suspended = !visible;
         Presence = presence;
-        Side = CompanionSettings.EffectiveRailSide(side);
+        Side = CompanionSettings.EffectiveRailSide(side, separatePills: false); // the one strip is vertical only: Top degrades to right
         animate = SystemEffects.AnimationsOn;
         // W6 item 2 (A7): Thin acrylic on the layered rail window was TESTED on build-B (as-built W6 §2) and does not work —
         // the controller paints no material (the fallback colour, black over a white canvas) and attaching it drops the window
@@ -188,7 +189,7 @@ internal sealed partial class RailWindow : ToolWindow
     public void Apply(RailPresence presence, string side)
     {
         Presence = presence;
-        Side = CompanionSettings.EffectiveRailSide(side);
+        Side = CompanionSettings.EffectiveRailSide(side, separatePills: false); // the one strip is vertical only: Top degrades to right
         quietTimer?.Stop();
         quietTimer = null;
         if (collapsed && (presence == RailPresence.Expanded || (presence == RailPresence.SliverWhenQuiet && !store.Rail.Quiet))) SetCollapsed(false);
@@ -518,6 +519,9 @@ internal sealed partial class RailWindow : ToolWindow
 
     /// <summary>The shell's WM_CLOSE goes to the host window (class <c>TheuthCompanionRail</c>); a close of the rail itself is ignored.</summary>
     protected override void OnCloseRequested() { }
+
+    /// <summary>01a24f80-0578: a scale change moves the strip with it (epx × the new scale).</summary>
+    protected override void OnDpiChanged() => Layout();
 
     public void Stop()
     {

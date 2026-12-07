@@ -2072,10 +2072,12 @@ async fn run() -> anyhow::Result<()> {
             .try_init();
         let decision_cfg: decision::DecisionConfig =
             config.extract_inner("decision").unwrap_or_default();
+        let voice_cfg: voice::VoiceConfig = config.extract_inner("voice").unwrap_or_default();
         let accel = cli.accelerator.unwrap_or(models_cfg.accelerator);
-        let code =
-            tokio::task::spawn_blocking(move || bench_models::run(&data_dir, &decision_cfg, accel))
-                .await?;
+        let code = tokio::task::spawn_blocking(move || {
+            bench_models::run(&data_dir, &decision_cfg, &voice_cfg, accel)
+        })
+        .await?;
         std::process::exit(code);
     }
     if cli.update {

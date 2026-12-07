@@ -1,5 +1,5 @@
 //! One score for the inbox and an agent's wake dispatch (132 D4): the
-//! project's place in `tasks.project_order` dominates, the user's priority
+//! project's place in `tasks.project_order` dominates, the task's priority
 //! breaks ties. Higher sooner.
 
 use crate::types::Priority;

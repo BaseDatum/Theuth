@@ -64,10 +64,12 @@ export type Boot = {
   path?: string
   /** Sidebar rows (`sessionRow`). */
   rows: SessionSummary[]
+  /** Engine answers added to (or replacing) the built-in ones, by method name. */
+  answers?: Record<string, (...a: unknown[]) => unknown>
 }
 
 /** Mount the real app at `/c/<chat>` with a fake engine; resolves with the router. */
-export function bootRealApp({ chat, path, rows }: Boot) {
+export function bootRealApp({ chat, path, rows, answers: extra }: Boot) {
   initTheme()
   installTrace()
   setTheme(query.has('light') ? 'light' : 'dark')
@@ -113,6 +115,7 @@ export function bootRealApp({ chat, path, rows }: Boot) {
     shell_input: () => null,
     shell_close: () => null,
     load_session: (id) => ({ id, history: [], running: false, agent: null, resume: null, has_more: false, total: 0, parent: rows.find((r) => r.id === id)?.parent ?? null, project: rows.find((r) => r.id === id)?.project ?? null }),
+    ...extra,
   }
   const api = new Proxy({} as Api, {
     get: (_t, name: string) =>

@@ -303,7 +303,6 @@ fn desk_suggestions_gate() {
         let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
         tools::registry::start(&reg_rt).await.unwrap();
 
-        #[derive(Clone, Copy)]
         struct DeskCase {
             desk_suggestions: bool,
             global_off: bool,
@@ -312,7 +311,7 @@ fn desk_suggestions_gate() {
             channel: bool,
             talking: bool,
             seed_history: bool,
-            input: &'static str,
+            input: String,
         }
         impl Default for DeskCase {
             fn default() -> Self {
@@ -324,7 +323,7 @@ fn desk_suggestions_gate() {
                     channel: false,
                     talking: false,
                     seed_history: false,
-                    input: "Check the deploy logs",
+                    input: "Check the deploy logs".to_owned(),
                 }
             }
         }
@@ -370,7 +369,7 @@ fn desk_suggestions_gate() {
                 );
             }
 
-            let mut state = turn.run(tid, vec![h.input(c.input, false)]).await;
+            let mut state = turn.run(tid, vec![h.input(&c.input, false)]).await;
             let events = h.drain().await;
             assert!(
                 !events
@@ -428,54 +427,89 @@ fn desk_suggestions_gate() {
         );
 
         // 4) Wake-opened desk turns with suggestions on -> none.
+        let now = chrono::Local::now();
         for (why, input) in [
             (
                 "task assigned wake",
-                "Wake: task t-1 — Fix CI. Reason: assigned. Do not switch to another task until this wake is handled.",
+                "Wake: task t-1 — Fix CI. Reason: assigned. Do not switch to another task until this wake is handled.".to_owned(),
             ),
             (
                 "task review wake",
-                "Wake: task t-1 — Fix CI. Reason: review. Do not switch to another task until this wake is handled.",
+                "Wake: task t-1 — Fix CI. Reason: review. Do not switch to another task until this wake is handled.".to_owned(),
             ),
             (
                 "task comment wake",
-                "Wake: task t-1 — Fix CI. Reason: comment. Do not switch to another task until this wake is handled.",
+                "Wake: task t-1 — Fix CI. Reason: comment. Do not switch to another task until this wake is handled.".to_owned(),
             ),
             (
                 "task answer wake",
-                "Wake: task t-1 — Fix CI. Reason: answer. Do not switch to another task until this wake is handled.",
+                "Wake: task t-1 — Fix CI. Reason: answer. Do not switch to another task until this wake is handled.".to_owned(),
             ),
             (
                 "reminder wake",
-                "<reminder id=\"r1\" after=\"60\" set_at=\"2026-12-06T10:00:00Z\" late=\"false\" at=\"10:01\">\ncheck deploy\n</reminder>",
+                "<reminder id=\"r1\" after=\"60\" set_at=\"2026-12-06T10:00:00Z\" late=\"false\" at=\"10:01\">\ncheck deploy\n</reminder>".to_owned(),
             ),
             (
                 "peer message wake",
-                "<message from=\"agent:qa\" id=\"m1\">\nstatus?\n</message>",
+                "<message from=\"agent:qa\" id=\"m1\">\nstatus?\n</message>".to_owned(),
             ),
             (
                 "job_result wake",
-                "<job_result id=\"j1\" command=\"ls\" exit=\"0\" secs=\"1\" at=\"10:01\">\nok\n</job_result>",
+                "<job_result id=\"j1\" command=\"ls\" exit=\"0\" secs=\"1\" at=\"10:01\">\nok\n</job_result>".to_owned(),
+            ),
+            (
+                "job_idle wake",
+                crate::supervisor::job_idle(
+                    &tools::JobId("j4".into()),
+                    "tail -f app.log",
+                    None,
+                    63,
+                    912,
+                    1,
+                    None,
+                    "",
+                    ">>> \ncursor: row 1 col 5",
+                    now,
+                ),
+            ),
+            (
+                "cell_result wake",
+                "<cell_result run=\"r1\" name=\"check\" exit=\"0\" secs=\"1\" cwd=\"~\" interpreter=\"python\" edited=\"false\" pressed=\"user\" at=\"10:01\">\nok\n</cell_result>".to_owned(),
+            ),
+            (
+                "surface_error wake",
+                surface::surface_error_final(1),
+            ),
+            (
+                "subagent_result wake",
+                "<subagent_result id=\"sub-1\" stop=\"done\" at=\"10:01\">\nFinished checking the deploy logs; all green.\n</subagent_result>".to_owned(),
+            ),
+            (
+                "real roster wake with <time> prefix and task tail",
+                format!(
+                    "{}\nWake: task t-1 — Fix CI. Reason: assigned. Do not switch to another task until this wake is handled.\n\n<task id=\"t-1\" state=\"todo\" owner=\"agent:ops\" reviewer=\"user\">\nInvestigate flaky build on main.\n\nDone when: CI is green.\n</task>\n\n<comments>\n**user** (10:00): please check the failing test\n</comments>",
+                    crate::clock::stamp(now, None),
+                ),
             ),
             (
                 "schedule wake",
-                "<schedule name=\"daily\" at=\"2026-12-06T10:00:00Z\" quiet=\"false\">\ncheck metrics\n</schedule>",
+                "<schedule name=\"daily\" at=\"2026-12-06T10:00:00Z\" quiet=\"false\">\ncheck metrics\n</schedule>".to_owned(),
             ),
             (
                 "stream opening notice",
-                "<stream>\nYou are parallel stream `s1` of agent `ops`'s desk (stream 0 is `s0`, `session:00000000-0000-0000-0000-000000000000`). Live sibling streams: s0 (session:00000000-0000-0000-0000-000000000000). You share this desk's log (`log_search(scope=\"desk\")`), desk-level ledger, and knowledge bundle; reach siblings directly with `send_message` / `discover_peers` when coordinating. Never write the desk journal (only `s0` writes the journal) — finish your assigned request and stop.\n</stream>\n\nWake: task t-1 — Fix CI. Reason: assigned. Do not switch to another task until this wake is handled.",
+                "<stream>\nYou are parallel stream `s1` of agent `ops`'s desk (stream 0 is `s0`, `session:00000000-0000-0000-0000-000000000000`). Live sibling streams: s0 (session:00000000-0000-0000-0000-000000000000). You share this desk's log (`log_search(scope=\"desk\")`), desk-level ledger, and knowledge bundle; reach siblings directly with `send_message` / `discover_peers` when coordinating. Never write the desk journal (only `s0` writes the journal) — finish your assigned request and stop.\n</stream>\n\nWake: task t-1 — Fix CI. Reason: assigned. Do not switch to another task until this wake is handled.".to_owned(),
             ),
             (
                 "stream opening notice (bare)",
-                "<stream>\nYou are parallel stream `s1` of agent `ops`'s desk (stream 0 is `s0`, `session:00000000-0000-0000-0000-000000000000`). Live sibling streams: s0 (session:00000000-0000-0000-0000-000000000000). You share this desk's log (`log_search(scope=\"desk\")`), desk-level ledger, and knowledge bundle; reach siblings directly with `send_message` / `discover_peers` when coordinating. Never write the desk journal (only `s0` writes the journal) — finish your assigned request and stop.\n</stream>",
+                "<stream>\nYou are parallel stream `s1` of agent `ops`'s desk (stream 0 is `s0`, `session:00000000-0000-0000-0000-000000000000`). Live sibling streams: s0 (session:00000000-0000-0000-0000-000000000000). You share this desk's log (`log_search(scope=\"desk\")`), desk-level ledger, and knowledge bundle; reach siblings directly with `send_message` / `discover_peers` when coordinating. Never write the desk journal (only `s0` writes the journal) — finish your assigned request and stop.\n</stream>".to_owned(),
             ),
             (
                 "stream-done notice",
-                "<stream s1 done> checked CI, 2 turns, $0.05",
+                "<stream s1 done> checked CI, 2 turns, $0.05".to_owned(),
             ),
-            ("sibling note", "<sibling s1> checked out t-1"),
-            ("desk nudge", "<nudge>\nmove the task\n</nudge>"),
-            ("desk journal", "<journal>\nWrite your journal.\n</journal>"),
+            ("sibling note", "<sibling s1> checked out t-1".to_owned()),
+            ("desk nudge", "<nudge>\nmove the task\n</nudge>".to_owned()),
+            ("desk journal", "<journal>\nWrite your journal.\n</journal>".to_owned()),
         ] {
             assert_eq!(
                 run(DeskCase {
@@ -542,6 +576,11 @@ fn desk_suggestions_wakes_with_seeded_history() {
 
         enum WakeInput {
             Text(String),
+            WithOrigin {
+                text: String,
+                origin: Option<crate::InputOrigin>,
+                with_image: bool,
+            },
             Peer {
                 sender: &'static str,
                 body: &'static str,
@@ -576,6 +615,14 @@ fn desk_suggestions_wakes_with_seeded_history() {
             let mut _policy_guard = None;
             let opener = match wake {
                 WakeInput::Text(text) => h.input(&text, false),
+                WakeInput::WithOrigin {
+                    text,
+                    origin,
+                    with_image,
+                } => Input {
+                    origin,
+                    ..h.input(&text, with_image)
+                },
                 WakeInput::Peer {
                     sender,
                     body,
@@ -643,6 +690,7 @@ fn desk_suggestions_wakes_with_seeded_history() {
                             isolated: false,
                             contact: None,
                         }),
+                        origin: Some(crate::InputOrigin::Harness),
                         ..h.input("", false)
                     }
                 }
@@ -799,6 +847,40 @@ fn desk_suggestions_wakes_with_seeded_history() {
                     request_id: Some(format!("result:{}", TurnId::new())),
                 },
             ),
+            (
+                "real roster wake with <time now=…/> prefix and task tail (fallback text)",
+                WakeInput::Text(format!(
+                    "{}\nWake: task t-1 — Fix CI. Reason: assigned. Do not switch to another task until this wake is handled.\n\n<task id=\"t-1\" state=\"todo\" owner=\"agent:ops\" reviewer=\"user\">\nInvestigate flaky build on main.\n\nDone when: CI is green.\n</task>\n\n<comments>\n**user** (10:00): please check the failing test\n</comments>",
+                    crate::clock::stamp(now, None),
+                )),
+            ),
+            (
+                "real roster wake with <time now=…/> prefix and task tail (origin Wake)",
+                WakeInput::WithOrigin {
+                    text: format!(
+                        "{}\nWake: task t-1 — Fix CI. Reason: assigned. Do not switch to another task until this wake is handled.\n\n<task id=\"t-1\" state=\"todo\" owner=\"agent:ops\" reviewer=\"user\">\nInvestigate flaky build on main.\n\nDone when: CI is green.\n</task>",
+                        crate::clock::stamp(now, None),
+                    ),
+                    origin: Some(crate::InputOrigin::Wake),
+                    with_image: false,
+                },
+            ),
+            (
+                "<job_result> with attached file (origin Harness)",
+                WakeInput::WithOrigin {
+                    text: crate::supervisor::job_result(
+                        &tools::JobId("j5".into()),
+                        "screenshot",
+                        &tools::JobExit::Exited(0),
+                        1,
+                        "captured",
+                        tools::JobKind::Shell,
+                        now,
+                    ),
+                    origin: Some(crate::InputOrigin::Harness),
+                    with_image: true,
+                },
+            ),
         ];
 
         let mut failures = Vec::new();
@@ -811,6 +893,142 @@ fn desk_suggestions_wakes_with_seeded_history() {
             failures.is_empty(),
             "wake turns published Suggestions with seeded history:\n{}",
             failures.join("\n")
+        );
+    });
+}
+
+/// Key structured-origin test: `user_opened` decides from `Input.origin` first,
+/// before falling back to text-prefix/wrapper inspection.
+/// - `origin: Some(InputOrigin::Wake)` with plain text matching no wrapper/prefix
+///   ("please check the build") gets NO suggestions.
+/// - The same plain text with `origin: Some(InputOrigin::User)` DOES get suggestions.
+/// - `origin: Some(InputOrigin::Harness)` with attached files gets NO suggestions.
+/// - `origin: Some(InputOrigin::User)` with a `channel` still gets NO suggestions.
+/// - `origin: None` (unknown / older sender) falls back to the legacy text check.
+#[test]
+fn desk_suggestions_origin_overrides_text() {
+    // Backward compatibility: older SendInput JSON without `origin` deserializes as None.
+    let legacy: crate::SendInput =
+        serde_json::from_str(r#"{"session":null,"text":"please check the build"}"#).unwrap();
+    assert_eq!(legacy.origin, None);
+
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("desk-suggestions-origin-reg");
+        let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
+        tools::registry::start(&reg_rt).await.unwrap();
+
+        let run_case = |text: &'static str,
+                        origin: Option<crate::InputOrigin>,
+                        with_image: bool,
+                        channel: Option<crate::ChannelOrigin>| async move {
+            let mut h = Harness::new(Fake::harvest_held(Duration::ZERO)).await;
+            h.store.set_desk(h.id, Some("ops")).await.unwrap();
+            // Seed prior person-typed history so `suggest::digest` always has
+            // something to suggest unless `user_opened` gates it off.
+            h.store
+                .append(h.id, &ChatMessage::user("Earlier person ask"))
+                .await
+                .unwrap();
+            h.store
+                .append(h.id, &ChatMessage::assistant("Earlier reply"))
+                .await
+                .unwrap();
+
+            let cfg = AgentConfig {
+                suggestions: true,
+                ..AgentConfig::default()
+            };
+            let (mut turn, tid) = h
+                .turn_with("openai/textonly", CancellationToken::new(), cfg)
+                .await;
+            turn.shared.desk_suggestions.store(true, Relaxed);
+            if channel.is_some() {
+                turn.channel_opened = true;
+            }
+            let opener = Input {
+                origin,
+                channel,
+                ..h.input(text, with_image)
+            };
+            let mut state = turn.run(tid, vec![opener]).await;
+            h.drain().await;
+            if let Some(t) = state.title_task.take() {
+                let _ = t.await;
+            }
+            state.suggest_task.take()?.await.unwrap();
+            let late = h
+                .drain_until(|e| matches!(e, AgentEvent::Suggestions { .. }))
+                .await;
+            match late.last() {
+                Some(AgentEvent::Suggestions { items, .. }) => Some(items.clone()),
+                other => panic!("{other:?}"),
+            }
+        };
+
+        let plain = "please check the build";
+        let expected = Some(vec![super::vision_fallback_tests::FINAL.to_owned()]);
+
+        // Key assertions: Wake with plain text -> NO suggestions; User with same text -> YES.
+        assert_eq!(
+            run_case(plain, Some(crate::InputOrigin::Wake), false, None).await,
+            None,
+            "origin Wake with plain text must publish no suggestions"
+        );
+        assert_eq!(
+            run_case(plain, Some(crate::InputOrigin::User), false, None).await,
+            expected,
+            "origin User with plain text must publish suggestions"
+        );
+
+        // Harness origin with plain text AND an attached file -> NO suggestions.
+        assert_eq!(
+            run_case(plain, Some(crate::InputOrigin::Harness), true, None).await,
+            None,
+            "origin Harness with attached file must publish no suggestions"
+        );
+
+        // User origin overrides text that happens to look like a Wake prefix.
+        assert_eq!(
+            run_case(
+                "Wake: task t-1 — Fix CI. Reason: assigned.",
+                Some(crate::InputOrigin::User),
+                false,
+                None,
+            )
+            .await,
+            expected,
+            "origin User must publish suggestions even if text starts with Wake:"
+        );
+
+        // Existing channel exclusion stays intact even with origin User.
+        let slack = Some(crate::ChannelOrigin {
+            via: crate::communication::ChannelVia::Slack,
+            chat: crate::communication::ChannelChat::Dm,
+            from: None,
+            title: None,
+        });
+        assert_eq!(
+            run_case(plain, Some(crate::InputOrigin::User), false, slack).await,
+            None,
+            "channel turn must still publish no suggestions with origin User"
+        );
+
+        // Unknown origin (None) falls back to legacy text-prefix/wrapper check.
+        assert_eq!(
+            run_case(plain, None, false, None).await,
+            expected,
+            "unknown origin with plain text falls back to typed"
+        );
+        assert_eq!(
+            run_case(
+                "Wake: task t-1 — Fix CI. Reason: assigned.",
+                None,
+                false,
+                None,
+            )
+            .await,
+            None,
+            "unknown origin with Wake: prefix falls back to not typed"
         );
     });
 }

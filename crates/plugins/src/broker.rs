@@ -170,6 +170,7 @@ pub(crate) async fn input(plugin: String, params: Value) -> Result<Value, PipeEr
                 from: Some(plugin),
                 title: None,
             }),
+            origin: Some(agent::InputOrigin::Harness),
         })
         .await
         .map_err(|e| PipeError {

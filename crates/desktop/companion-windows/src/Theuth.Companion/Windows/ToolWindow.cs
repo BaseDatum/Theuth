@@ -27,6 +27,42 @@ internal abstract partial class ToolWindow : Window
     private int minWidth = 1;
     private int minHeight = 1;
     private bool minimumLogged;
+    private bool noNonClient;
+    private WindowChrome frameChrome = new(WindowBorder.SystemDefault, WindowCorners.SystemDefault, NonClientInset: 3);
+    private double lastScale = 1;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct StyleStruct
+    {
+        public uint StyleOld;
+        public uint StyleNew;
+    }
+
+    /// <summary>01a24f60-3bfd: a window shaped by <c>SetWindowRgn</c> that floats on nothing (the rail): no non-client frame (its style bits are cleared and
+    /// <c>WM_NCCALCSIZE</c> keeps the client area equal to the window, so XAML content and the region share one origin), and the DWM border colour and
+    /// corner preference from <paramref name="chrome"/>. Call from the derived constructor, before the first show.</summary>
+    protected void UseChrome(WindowChrome chrome)
+    {
+        frameChrome = chrome;
+        noNonClient = chrome.NonClientInset == 0;
+        Win32.SetStyle(Hwnd, frameChrome.FrameStyle(Win32.Style(Hwnd)));
+        Shape.ApplyChrome(Hwnd, chrome, Title);
+        Win32.FrameChanged(Hwnd);
+    }
+
+    /// <summary>01a24f80-0578: the OverlappedPresenter puts <c>WS_DLGFRAME | WS_SYSMENU</c> back when it applies itself on a show (the 3bfd diag still read
+    /// <c>style=0x14480000</c> with only <c>WM_NCCALCSIZE</c> hiding the frame). Every style change of a chrome-less window now goes through
+    /// <c>WM_STYLECHANGING</c> (see <see cref="SubclassProc"/>), and this re-checks the live style after a show or a move and logs the one case that slips past.</summary>
+    private void KeepFrameStyleCleared()
+    {
+        if (!noNonClient) return;
+        uint now = Win32.Style(Hwnd);
+        uint want = frameChrome.FrameStyle(now);
+        if (want == now) return;
+        Win32.SetStyle(Hwnd, want);
+        Win32.FrameChanged(Hwnd);
+        Log.Write($"{Title}: frame style 0x{now:X8} -> 0x{want:X8} (re-cleared after the presenter)");
+    }
 
     protected ToolWindow(string title, WINDOW_EX_STYLE extra, bool excludeFromCapture)
     {
@@ -34,6 +70,7 @@ internal abstract partial class ToolWindow : Window
         Hwnd = Win32.Hwnd(this);
         subclass = SubclassProc;
         if (!PInvoke.SetWindowSubclass(Hwnd, subclass, SubclassId, 0)) Log.Write($"{title}: SetWindowSubclass failed {Win32.LastError()}");
+        lastScale = Win32.Scale(Hwnd);
         presenter = OverlappedPresenter.Create();
         presenter.SetBorderAndTitleBar(false, false);
         presenter.IsResizable = false;
@@ -117,7 +154,12 @@ internal abstract partial class ToolWindow : Window
             Log.Write($"{Title}: PreferredMinimumWidth/Height failed hr=0x{e.HResult:X8} {e.Message}");
         }
         AppWindow.MoveAndResize(r);
+        KeepFrameStyleCleared();
     }
+
+    /// <summary><c>WM_DPICHANGED</c> with a real scale change (the window moved to a monitor of another scale, or the scale was changed in Settings), after the
+    /// default handling: a window whose geometry is computed in epx × scale lays itself out again (the island does the same in <c>DisplayChanged</c>).</summary>
+    protected virtual void OnDpiChanged() { }
 
     /// <summary>Runs just before every show (<see cref="ShowPassive"/> and <see cref="ShowActive"/>). The island applies a pending capture-affinity EXCLUDE here.</summary>
     protected virtual void OnBeforeShow() { }
@@ -129,12 +171,17 @@ internal abstract partial class ToolWindow : Window
     // island's affinity is applied by the hooks and no caller can show it around the capture-affinity gate (01a24f13-a183).
 
     /// <summary>On screen without taking the foreground (<c>AppWindow.Show(false)</c>, never <c>Activate()</c>).</summary>
-    public void ShowPassive() => ShowHooks.Run(OnBeforeShow, () => AppWindow.Show(false), OnAfterShow);
+    public void ShowPassive()
+    {
+        ShowHooks.Run(OnBeforeShow, () => AppWindow.Show(false), OnAfterShow);
+        KeepFrameStyleCleared();
+    }
 
     /// <summary>Shown and activated (<c>AppWindow.Show(true)</c> + <c>SetForegroundWindow</c>, spike S3). False when Windows refused the foreground.</summary>
     public bool ShowActive()
     {
         ShowHooks.Run(OnBeforeShow, () => AppWindow.Show(true), OnAfterShow);
+        KeepFrameStyleCleared();
         bool ok = PInvoke.SetForegroundWindow(Hwnd);
         return ok || PInvoke.GetForegroundWindow() == Hwnd;
     }
@@ -152,6 +199,35 @@ internal abstract partial class ToolWindow : Window
             {
                 var mmi = (MINMAXINFO*)l.Value;
                 mmi->ptMinTrackSize = new System.Drawing.Point(minWidth, minHeight);
+            }
+            return r;
+        }
+        if (msg == 0x0083 /* WM_NCCALCSIZE */ && noNonClient) return default; // client == window: no frame area, wParam TRUE or FALSE
+        if (msg == 0x007C /* WM_STYLECHANGING */ && noNonClient && unchecked((nint)w.Value) == -16 /* GWL_STYLE */)
+        {
+            unsafe
+            {
+                var ss = (StyleStruct*)l.Value;
+                ss->StyleNew = frameChrome.FrameStyle(ss->StyleNew); // whoever sets the style (the presenter included), the frame bits stay off
+            }
+            return default;
+        }
+        if (msg == 0x02E0 /* WM_DPICHANGED */)
+        {
+            var r = PInvoke.DefSubclassProc(h, msg, w, l);
+            try
+            {
+                double s = RailDpi.ScaleOf((uint)(w.Value & 0xFFFF)); // the new DPI is in the low word of wParam
+                if (RailDpi.NeedsRelayout(lastScale, s))
+                {
+                    Log.Write($"{Title}: scale {lastScale:0.##} -> {s:0.##} (WM_DPICHANGED)");
+                    lastScale = s;
+                    OnDpiChanged();
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Write($"{Title}: WM_DPICHANGED handler failed: {e.GetType().Name}: {e.Message}");
             }
             return r;
         }

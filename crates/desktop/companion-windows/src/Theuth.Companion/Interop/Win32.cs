@@ -26,6 +26,11 @@ internal static class Win32
     public static void SetExStyle(HWND h, WINDOW_EX_STYLE s) =>
         PInvoke.SetWindowLongPtr(h, WINDOW_LONG_PTR_INDEX.GWL_EXSTYLE, unchecked((nint)(uint)s));
 
+    public static uint Style(HWND h) => unchecked((uint)PInvoke.GetWindowLongPtr(h, WINDOW_LONG_PTR_INDEX.GWL_STYLE));
+
+    public static void SetStyle(HWND h, uint style) =>
+        PInvoke.SetWindowLongPtr(h, WINDOW_LONG_PTR_INDEX.GWL_STYLE, unchecked((nint)style));
+
     /// <summary>Re-asserts topmost and makes a style change take effect, never activating.</summary>
     public static void FrameChanged(HWND h) =>
         PInvoke.SetWindowPos(h, Topmost, 0, 0, 0, 0,

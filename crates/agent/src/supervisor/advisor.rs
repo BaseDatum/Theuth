@@ -398,6 +398,7 @@ impl Message<AdvisorInput> for Agents {
                 ticket,
                 None,
                 false,
+                Some(crate::InputOrigin::Harness),
             )
             .await
         {

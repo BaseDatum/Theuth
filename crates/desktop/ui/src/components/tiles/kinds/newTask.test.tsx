@@ -201,6 +201,8 @@ function makeTask(overrides: Partial<Task> = {}): Task {
     blockers: [],
     blocks: [],
     accent: null,
+    cost: null,
+    cost_flag: null,
     ...overrides,
   } as unknown as Task
 }

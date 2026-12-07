@@ -366,6 +366,7 @@ fn endless_session_does_not_reinject_when_it_folds() {
                     ticket: None,
                     scope: None,
                     defer: false,
+                    origin: None,
                 })
                 .await
                 .unwrap();

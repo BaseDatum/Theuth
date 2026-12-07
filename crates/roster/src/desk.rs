@@ -858,6 +858,49 @@ orphaned is re-placed by task_place.",
         Block,
     }
 
+    /// For an `assigned` / `reassigned` wake on a `doing` task that `session`
+    /// itself holds checked out (unfenced), returns the child session id if the
+    /// latest non-`left_to_agent:` disposition recorded at any time since that
+    /// checkout is `continuing:session:<child>`.
+    pub fn continuing_session_since_checkout(
+        s: &Serving,
+        t: &Task,
+        session: &str,
+        all_events: &[TaskEvent],
+    ) -> Option<String> {
+        if !matches!(s.wake.reason, WakeReason::Assigned | WakeReason::Reassigned) {
+            return None;
+        }
+        if t.state != TaskState::Doing {
+            return None;
+        }
+        let checkout = t.checkout.as_ref()?;
+        if checkout.orphaned || checkout.session != session {
+            return None;
+        }
+        for e in all_events.iter().rev() {
+            if e.field == "checkout" {
+                break;
+            }
+            if e.field == "disposition"
+                && !e
+                    .after
+                    .as_deref()
+                    .is_some_and(|a| a.starts_with("left_to_agent:"))
+            {
+                if e.session.as_deref() != Some(session) {
+                    return None;
+                }
+                return e
+                    .after
+                    .as_deref()
+                    .and_then(tasks::ledger::continuing_session)
+                    .map(str::to_owned);
+            }
+        }
+        None
+    }
+
     /// The verdict on serving `s` after a turn that stopped with
     /// `stop_reason`. `judged` is the wake's task and the desk agent's events
     /// on it since delivery; `None` for a wake without a task.
@@ -866,6 +909,21 @@ orphaned is re-placed by task_place.",
         s: &Serving,
         judged: Option<(&Task, &[TaskEvent])>,
         live_child: bool,
+    ) -> Verdict {
+        verdict_with_continuing(stop_reason, s, judged, live_child, false)
+    }
+
+    /// Like [`verdict`], also accepting `live_continuing`: `true` when the
+    /// waking session itself holds the `doing` checkout and the latest
+    /// disposition since that checkout is `continuing:session:<child>` for a
+    /// currently live session. An `assigned` / `reassigned` wake then needs no
+    /// restated disposition (no nudge, no `blocked: no continuation`).
+    pub fn verdict_with_continuing(
+        stop_reason: &str,
+        s: &Serving,
+        judged: Option<(&Task, &[TaskEvent])>,
+        live_child: bool,
+        live_continuing: bool,
     ) -> Verdict {
         if !yielded(stop_reason) {
             return Verdict::Release {
@@ -882,6 +940,12 @@ orphaned is re-placed by task_place.",
         let Some(Nudge::TurnEnd { unhandled, .. }) = for_reason(s.wake.reason) else {
             return Verdict::Handled;
         };
+        if live_continuing
+            && matches!(s.wake.reason, WakeReason::Assigned | WakeReason::Reassigned)
+            && task.state == TaskState::Doing
+        {
+            return Verdict::Handled;
+        }
         if !unhandled(s, task, mine, live_child) {
             Verdict::Handled
         } else if live_child {
@@ -1399,6 +1463,8 @@ pub(crate) mod tests {
             }],
             priority: tasks::Priority::Medium,
             home: None,
+            cost: None,
+            cost_flag: None,
         };
         let wake = tasks::Wake {
             id: "w1".into(),
@@ -1684,6 +1750,8 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             attachments: vec![],
             priority: tasks::Priority::Medium,
             home: None,
+            cost: None,
+            cost_flag: None,
         };
         let id = t.id.clone();
         let wake = move |reason| tasks::Wake {
@@ -1776,6 +1844,78 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
                 .filter(|n| matches!(n, nudges::Nudge::Time { .. }))
                 .count()
                 >= 2
+        );
+
+        // continuing_session_since_checkout: honours pre-delivery continuing on Assigned/Reassigned
+        // only when held unfenced by the waking session and recorded since its checkout.
+        let mut t_co = t.clone();
+        t_co.state = S::Doing;
+        t_co.checkout = Some(tasks::Checkout {
+            session: "s-karol".into(),
+            engine: "mac".into(),
+            epoch: 1,
+            progress_at_ms: 0,
+            orphaned: false,
+            taken: false,
+        });
+        let s_assigned = serving(R::Assigned, S::Doing, "agent:karol");
+        let mut pre_disp = ev("disposition", "continuing:session:child-42");
+        pre_disp.session = Some("s-karol".into());
+        let pre_events = vec![
+            ev("checkout", "s-karol@mac#1"),
+            pre_disp,
+            ev("disposition", "left_to_agent:d1"),
+        ];
+        assert_eq!(
+            nudges::continuing_session_since_checkout(&s_assigned, &t_co, "s-karol", &pre_events),
+            Some("child-42".into())
+        );
+        // Disposition written by another session does not match even when s-karol holds checkout.
+        let mut foreign_disp = ev("disposition", "continuing:session:child-42");
+        foreign_disp.session = Some("s-other".into());
+        let foreign_events = vec![ev("checkout", "s-karol@mac#1"), foreign_disp];
+        assert_eq!(
+            nudges::continuing_session_since_checkout(
+                &s_assigned,
+                &t_co,
+                "s-karol",
+                &foreign_events
+            ),
+            None
+        );
+        // Different session holding checkout does not match.
+        assert_eq!(
+            nudges::continuing_session_since_checkout(&s_assigned, &t_co, "s-other", &pre_events),
+            None
+        );
+        // Disposition from before the latest checkout does not carry over.
+        let stale_events = vec![
+            ev("disposition", "continuing:session:old-child"),
+            ev("checkout", "s-karol@mac#2"),
+        ];
+        assert_eq!(
+            nudges::continuing_session_since_checkout(&s_assigned, &t_co, "s-karol", &stale_events),
+            None
+        );
+        assert_eq!(
+            nudges::verdict_with_continuing(
+                "end_turn",
+                &s_assigned,
+                Some((&t_co, &[])),
+                false,
+                true
+            ),
+            nudges::Verdict::Handled
+        );
+        assert_eq!(
+            nudges::verdict_with_continuing(
+                "end_turn",
+                &s_assigned,
+                Some((&t_co, &[])),
+                false,
+                false
+            ),
+            nudges::Verdict::Nudge
         );
     }
 
@@ -1882,6 +2022,8 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             attachments: vec![],
             priority: tasks::Priority::Medium,
             home: None,
+            cost: None,
+            cost_flag: None,
         }
     }
 
@@ -2168,6 +2310,57 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
         assert!(
             !agent::is_harness_opener("Check the deploy logs"),
             "person-typed message must not be recognized as harness input"
+        );
+    }
+
+    #[test]
+    fn real_roster_wake_with_time_prefix_and_task_tail_is_harness_opener() {
+        let mut task = task_in(tasks::TaskState::Todo);
+        task.title = "Fix CI build".into();
+        task.brief = "Investigate the flaky test on main.".into();
+        task.done_when = Some("CI is green.".into());
+        let wake = tasks::Wake {
+            id: "w-1".into(),
+            agent: "ops".into(),
+            task: Some(task.id.clone()),
+            reason: tasks::WakeReason::Assigned,
+            key: tasks::Wake::key_of("ops", Some(&task.id), tasks::WakeReason::Assigned),
+            count: 1,
+            claimed_by: None,
+            created_ms: 0,
+        };
+        let comments = vec![tasks::WakeComment {
+            actor: "user".into(),
+            at_ms: 1_700_000_000_000,
+            text: "please check the failing test".into(),
+        }];
+        let mut body = wake_text_with_comments(&wake, Some(&task), None, &comments);
+        body.push_str("\n\n");
+        body.push_str(&roster_block("ops", std::iter::empty()));
+
+        let stamp = agent::clock::stamp(chrono::Local::now(), None);
+        let stamped = format!("{stamp}\n{body}");
+
+        assert!(stamped.starts_with("<time now=\""), "{stamped}");
+        assert!(stamped.contains("\nWake: task "), "{stamped}");
+        assert!(stamped.contains("<task id=\""), "{stamped}");
+        assert!(stamped.contains("</task>"), "{stamped}");
+        assert!(stamped.contains("<comments>"), "{stamped}");
+        assert!(
+            agent::is_harness_opener(&body),
+            "production roster wake body must be recognized as harness opener: {body}"
+        );
+        assert!(
+            agent::is_harness_opener(&stamped),
+            "production roster wake with <time now=…/> prefix and task tail must be recognized as harness opener: {stamped}"
+        );
+
+        let s0 = SessionId::new();
+        let notice = stream_notice("ops", "s1", s0, &[("s0".to_owned(), s0)]);
+        let stamped_stream_wake = format!("{stamp}\n{notice}\n\n{body}");
+        assert!(
+            agent::is_harness_opener(&stamped_stream_wake),
+            "stamped forked stream wake must be recognized as harness opener: {stamped_stream_wake}"
         );
     }
 }

@@ -174,6 +174,9 @@ pub struct UserInput {
     /// `true`: hold until the running turn ends instead of injecting after
     /// the current tool batch (62 §0.3). Ignored when idle: a turn starts now.
     pub defer: bool,
+    /// Engine-side provenance (`SendInput::origin` / `Steer::origin` / harness injector).
+    /// `None` means unknown and falls back to the text check.
+    pub origin: Option<crate::InputOrigin>,
 }
 
 /// What one input carries into the context: text plus image files (17 §2).
@@ -214,6 +217,9 @@ pub struct Input {
     /// when a running turn ends before draining it) instead of parking in
     /// memory-only `Session.quiet`.
     pub persist_when_idle: bool,
+    /// Engine-side provenance (`User`, `Wake`, `Harness`); `None` means unknown
+    /// and falls back to the text check.
+    pub origin: Option<crate::InputOrigin>,
 }
 
 /// `tell` (137 R1-D1): the blocks the next opener of this session carries
@@ -1736,6 +1742,7 @@ impl Session {
             advisory: None,
             passive: true,
             persist_when_idle: true,
+            origin: Some(crate::InputOrigin::Harness),
         };
         self.shared
             .steer
@@ -2179,6 +2186,7 @@ impl Message<UserInput> for Session {
             ticket,
             scope,
             defer,
+            origin,
         }: UserInput,
         ctx: &mut Context<Self, Self::Reply>,
     ) {
@@ -2198,6 +2206,7 @@ impl Message<UserInput> for Session {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            origin,
         };
         if self.inflight.is_none() {
             let me = ctx.actor_ref().clone();
@@ -2254,6 +2263,7 @@ impl Message<QuietInput> for Session {
             advisory: None,
             passive: self.inflight.is_some(),
             persist_when_idle: false,
+            origin: Some(crate::InputOrigin::Harness),
         };
         if input.passive {
             self.shared
@@ -2407,6 +2417,7 @@ impl Message<PeerInput> for Session {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            origin: Some(crate::InputOrigin::Harness),
         };
         if self.inflight.is_none() {
             let me = ctx.actor_ref().clone();
@@ -2869,6 +2880,7 @@ impl Message<RestartTurn> for Session {
                 advisory: None,
                 passive: false,
                 persist_when_idle: false,
+                origin: Some(crate::InputOrigin::User),
             },
             None => {
                 let opener = store
@@ -2896,6 +2908,7 @@ impl Message<RestartTurn> for Session {
                     advisory: None,
                     passive: false,
                     persist_when_idle: false,
+                    origin: None,
                 }
             }
         };
@@ -3048,6 +3061,7 @@ fn advisory_input(
         advisory: Some(advisory),
         passive,
         persist_when_idle: false,
+        origin: Some(crate::InputOrigin::Harness),
     }
 }
 
@@ -8346,7 +8360,11 @@ impl Turn {
             && input.channel.is_none()
             && input.advisory.is_none()
             && !input.passive
-            && (!input.files.is_empty() || !is_wake_or_harness_input(&input.text));
+            && match input.origin {
+                Some(crate::InputOrigin::User) => true,
+                Some(crate::InputOrigin::Wake | crate::InputOrigin::Harness) => false,
+                None => !input.files.is_empty() || !is_wake_or_harness_input(&input.text),
+            };
         let ticket = input.ticket;
         let peer = input.peer.take();
         let replayed = input.replay.is_some();
@@ -14207,6 +14225,7 @@ mod tests {
                     ticket: None,
                     scope: None,
                     defer: false,
+                    origin: None,
                 })
                 .await
                 .unwrap();
@@ -14875,6 +14894,7 @@ mod tests {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            origin: Some(crate::InputOrigin::Harness),
         }
     }
 
@@ -14892,6 +14912,7 @@ mod tests {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            origin: None,
         }
     }
 
@@ -17601,6 +17622,7 @@ mod tests {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            origin: None,
         })
         .await;
         assert_eq!(user_text_of(&msg.content), "please review");
@@ -17903,6 +17925,7 @@ mod tests {
                     advisory: None,
                     passive: true,
                     persist_when_idle: false,
+                    origin: Some(crate::InputOrigin::Harness),
                 },
             )
         };
@@ -18349,6 +18372,7 @@ mod tests {
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
