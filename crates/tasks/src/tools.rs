@@ -672,23 +672,9 @@ impl StringOrList {
 
 /// Parse `agent:<name>`, `user`, `system`, or a bare agent name.
 fn parse_flexible_owner(s: Option<&str>) -> Result<Option<Owner>, String> {
-    let Some(raw) = s else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    match trimmed {
-        "user" => Ok(Some(Owner::User)),
-        "system" => Ok(Some(Owner::System)),
-        _ => match trimmed.strip_prefix("agent:") {
-            Some(name) if !name.is_empty() => Ok(Some(Owner::Agent(name.to_owned()))),
-            Some(_) => Err(format!(
-                "expected agent:<name>, user, or bare agent name, got {raw:?}"
-            )),
-            None => Ok(Some(Owner::Agent(trimmed.to_owned()))),
-        },
+    match s.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(trimmed) => Owner::parse_flexible(trimmed).map(Some),
+        None => Ok(None),
     }
 }
 

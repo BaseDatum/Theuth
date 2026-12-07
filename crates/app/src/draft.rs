@@ -216,7 +216,7 @@ async fn validate_draft_priorities(
             continue;
         }
         let owner = match d.owner.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(s) => s.parse::<tasks::Owner>()?,
+            Some(s) => tasks::Owner::parse_flexible(s)?,
             None => actor.parse::<tasks::Owner>().unwrap_or(tasks::Owner::User),
         };
         match tasks_actor
@@ -300,7 +300,10 @@ pub fn source(tasks: &[Draft], suffix: &str) -> (String, Vec<String>) {
         .collect();
     let mut out = String::new();
     let cards: Vec<String> = (1..=tasks.len()).map(|i| format!("c{i}")).collect();
-    out.push_str(&format!("root = Card([intro, drafts], \"clear\")\ndrafts = Stack([{}])\n", cards.join(", ")));
+    out.push_str(&format!(
+        "root = Card([intro, drafts], \"clear\")\ndrafts = Stack([{}])\n",
+        cards.join(", ")
+    ));
     out.push_str(&format!(
         "intro = TextContent({}, \"small\")\n",
         lit(&format!(
@@ -413,7 +416,9 @@ mod tests {
         ];
         let (src, ids) = source(&drafts, "ab12");
         assert_eq!(ids, ["d1-ab12", "d2-ab12"]);
-        assert!(src.starts_with("root = Card([intro, drafts], \"clear\")\ndrafts = Stack([c1, c2])\n"));
+        assert!(
+            src.starts_with("root = Card([intro, drafts], \"clear\")\ndrafts = Stack([c1, c2])\n")
+        );
         for (id, c) in ids.iter().zip(["c1", "c2"]) {
             assert!(src.contains(&format!("{c}_backlog = Button(\"Add to backlog\", @ToAssistant(\"draft {id}: add to backlog\"))")), "{src}");
             assert!(src.contains(&format!("{c}_start = Button(\"Start now\", @ToAssistant(\"draft {id}: start now\"), \"secondary\")")), "{src}");
@@ -468,9 +473,74 @@ mod tests {
         assert!(src.contains(r#"c1_brief = TextContent("b\n\n**Attached:** note \"Groceries\" · artifact \"Q3 \"report\"\"")"#), "{src}");
     }
 
+    static GLOBAL_TASKS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct TasksActorGuard {
+        actor: Option<kameo::actor::ActorRef<tasks::Tasks>>,
+    }
+
+    impl Drop for TasksActorGuard {
+        fn drop(&mut self) {
+            if let Some(a) = self.actor.take() {
+                a.kill();
+            }
+            let mut reg = kameo::registry::ACTOR_REGISTRY
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            reg.remove(tasks::TASKS_ACTOR);
+        }
+    }
+
+    struct TestDeskRouter {
+        managers: std::collections::HashMap<String, String>,
+    }
+
+    #[async_trait::async_trait]
+    impl tasks::DeskRouter for TestDeskRouter {
+        fn desk_for(&self, _agent: &str) -> Option<String> {
+            None
+        }
+
+        async fn deliver(
+            &self,
+            _agent: &str,
+            _wake: &tasks::Wake,
+            _task: Option<&tasks::Task>,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn manager_of(&self, agent: &str) -> Option<String> {
+            self.managers.get(agent).cloned()
+        }
+
+        fn agents(&self) -> Vec<String> {
+            let mut set: std::collections::BTreeSet<String> =
+                self.managers.keys().cloned().collect();
+            set.extend(self.managers.values().cloned());
+            set.into_iter().collect()
+        }
+    }
+
+    async fn start_tasks_actor() -> (
+        tempfile::TempDir,
+        kameo::actor::ActorRef<tasks::Tasks>,
+        TasksActorGuard,
+    ) {
+        use runtime::Plugin as _;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+        let tasks_actor = tasks::actor().expect("tasks actor started");
+        let guard = TasksActorGuard {
+            actor: Some(tasks_actor.clone()),
+        };
+        (dir, tasks_actor, guard)
+    }
+
     #[tokio::test]
     async fn task_draft_accepts_priority_from_root() {
-        use runtime::Plugin as _;
+        let _lock = GLOBAL_TASKS_LOCK.lock().await;
         let d: Draft = serde_json::from_value(serde_json::json!({
             "title": "Mitigate incident",
             "brief": "Page on-call and roll back.",
@@ -496,10 +566,7 @@ mod tests {
             "draft card should show priority and why: {src}"
         );
 
-        let dir = tempfile::tempdir().unwrap();
-        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
-        Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
-        let tasks_actor = tasks::actor().expect("tasks actor started");
+        let (_dir, tasks_actor, _guard) = start_tasks_actor().await;
         validate_draft_priorities(&tasks_actor, std::slice::from_ref(&d), "agent:theuth")
             .await
             .expect("root theuth should be allowed to draft priority on any row");
@@ -510,6 +577,82 @@ mod tests {
             err.contains("own rows"),
             "engineer drafting priority on another agent's row should be refused: {err}"
         );
-        tasks_actor.kill();
+    }
+
+    #[tokio::test]
+    async fn task_draft_accepts_bare_owner_with_priority() {
+        let _lock = GLOBAL_TASKS_LOCK.lock().await;
+        let d: Draft = serde_json::from_value(serde_json::json!({
+            "title": "Bare owner priority draft",
+            "brief": "Check bare owner parsing.",
+            "owner": "ops",
+            "priority": "high",
+            "why": "customer impact"
+        }))
+        .unwrap();
+
+        let (_dir, tasks_actor, _guard) = start_tasks_actor().await;
+        validate_draft_priorities(&tasks_actor, std::slice::from_ref(&d), "agent:theuth")
+            .await
+            .expect("root theuth should be allowed to draft priority with bare owner name");
+        validate_draft_priorities(&tasks_actor, std::slice::from_ref(&d), "agent:ops")
+            .await
+            .expect("engineer should be allowed to draft priority on its own bare-named row");
+        let err = validate_draft_priorities(&tasks_actor, std::slice::from_ref(&d), "agent:mkt")
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("own rows"),
+            "bare owner 'ops' should resolve to agent:ops and refuse other engineers: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn task_draft_manager_priority_on_line_and_refused_outside_line() {
+        let _lock = GLOBAL_TASKS_LOCK.lock().await;
+        let (_dir, tasks_actor, _guard) = start_tasks_actor().await;
+        let mut managers = std::collections::HashMap::new();
+        managers.insert("ops".into(), "lead".into());
+        managers.insert("mkt".into(), "sales_lead".into());
+        tasks_actor
+            .ask(tasks::RegisterDeskRouter(Arc::new(TestDeskRouter {
+                managers,
+            })))
+            .await
+            .unwrap();
+
+        let d_report: Draft = serde_json::from_value(serde_json::json!({
+            "title": "Report task",
+            "brief": "In manager's line.",
+            "owner": "agent:ops",
+            "priority": "high",
+            "why": "sprint priority"
+        }))
+        .unwrap();
+        let d_bare_report: Draft = serde_json::from_value(serde_json::json!({
+            "title": "Bare report task",
+            "brief": "In manager's line with bare owner.",
+            "owner": "ops",
+            "priority": "high"
+        }))
+        .unwrap();
+        let d_outside: Draft = serde_json::from_value(serde_json::json!({
+            "title": "Outside line task",
+            "brief": "Not in manager's line.",
+            "owner": "agent:mkt",
+            "priority": "high"
+        }))
+        .unwrap();
+
+        validate_draft_priorities(&tasks_actor, &[d_report, d_bare_report], "agent:lead")
+            .await
+            .expect("manager should be allowed to draft priority on report's row");
+        let err = validate_draft_priorities(&tasks_actor, &[d_outside], "agent:lead")
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("reporting line"),
+            "manager drafting priority outside reporting line should be refused: {err}"
+        );
     }
 }
