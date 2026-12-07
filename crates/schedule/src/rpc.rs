@@ -77,7 +77,7 @@ impl RoutinesApiServer for Server {
     }
 
     async fn fire_schedule(&self, name: String) -> RpcResult<SessionId> {
-        send(&schedule()?, schedule::Fire { name }).await
+        send(&schedule()?, schedule::OwnerFire { name }).await
     }
 
     async fn enable_schedule(

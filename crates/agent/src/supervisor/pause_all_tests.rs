@@ -5723,12 +5723,32 @@ fn round5_f3_coalesce_preserves_kind_files_and_id() {
                 .unwrap();
         }
 
+        // (c) Round 6 / Non-blocking 3: Two `Routed` items with identical text `"FILE_TEXT"`
+        // and `id: None` but DISTINCT `files` -> NEITHER may collapse into the other.
+        let file_a = rt.data_dir.join("f3-a.txt");
+        let file_b = rt.data_dir.join("f3-b.txt");
+        std::fs::write(&file_a, "alpha").unwrap();
+        std::fs::write(&file_b, "beta").unwrap();
+        for f in [file_a, file_b] {
+            agents
+                .ask(SendInput {
+                    session: Some(sid),
+                    text: "FILE_TEXT".into(),
+                    files: vec![f],
+                    delivery: Delivery::NextTurn,
+                    id: None,
+                    channel: None,
+                })
+                .await
+                .unwrap();
+        }
+
         // Resume -> deliver all held items.
         let _ = agents.ask(PauseAllSet { paused: false }).await.unwrap();
 
         let mut quiet_delivered = 0usize;
         let mut turns_finished = 0usize;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
         while tokio::time::Instant::now() < deadline {
             match tokio::time::timeout(Duration::from_millis(250), rx.recv()).await {
                 Ok(Some(AgentEvent::MessageDelivered { session, from, .. }))
@@ -5741,7 +5761,7 @@ fn round5_f3_coalesce_preserves_kind_files_and_id() {
                 }
                 Ok(Some(_)) => {}
                 Ok(None) => break,
-                Err(_) if quiet_delivered >= 1 && turns_finished >= 2 => break,
+                Err(_) if quiet_delivered >= 1 && turns_finished >= 5 => break,
                 Err(_) => {}
             }
         }
@@ -5763,6 +5783,19 @@ fn round5_f3_coalesce_preserves_kind_files_and_id() {
         assert_eq!(
             id_text_count, 2,
             "F3: two Routed items with distinct InputIds must both be delivered, got {id_text_count}"
+        );
+        let file_text_count = msgs
+            .iter()
+            .filter(|(_, m)| {
+                m.role == genai::chat::ChatRole::User
+                    && m.content
+                        .joined_texts()
+                        .is_some_and(|t| t.contains("FILE_TEXT"))
+            })
+            .count();
+        assert_eq!(
+            file_text_count, 2,
+            "F3: two Routed items with distinct files must both be delivered, got {file_text_count}"
         );
     });
 }
@@ -6065,4 +6098,341 @@ fn round5_f5_deliver_pause_all_resume_trees_respects_durability_resume_ask_and_o
             rt.shutdown.cancel();
         });
     }
+}
+
+/// Round 6 / Blocking 1a: an owner-driven ACP child resumes and ACTUALLY sends
+/// `session/prompt` to the stub harness on `ResumeChild` while `pause_all` is ON
+/// (`AcpChild::synthetic` / `queue_respawn` must pass `allow_paused: rt.is_owner_driven(id)`).
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn round6_owner_acp_child_resumes_on_resume_child_while_paused() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("round6-owner-acp-resume-child");
+        let dir = scratch.path().to_path_buf();
+        let acp_log = super::tests::install_py_fake_harness(&dir);
+
+        let rt = Runtime::new(figment::Figment::new(), dir);
+        tools::registry::start(&rt).await.unwrap();
+        let a = bare_agents(rt.clone(), Some("eng-1"), true).await;
+        let store = a.store.clone();
+        let mut rx = tap(&rt).await;
+        let agents = Agents::spawn(a);
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        let owner_root = SessionId::new();
+        let acp_sid = agents
+            .ask(crate::CreateSession {
+                options: crate::CreateSessionOptions {
+                    harness: Some("pyfake".into()),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+        store
+            .set_acp_session(acp_sid, "fake-sid-r6-resume")
+            .await
+            .unwrap();
+        store
+            .append(
+                acp_sid,
+                &genai::chat::ChatMessage::user("interrupted owner acp work"),
+            )
+            .await
+            .unwrap();
+        assert!(
+            store.midprompt(acp_sid).await.unwrap(),
+            "ACP child must look mid-prompt so ResumeChild sends Respawn"
+        );
+
+        let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
+        assert!(st.paused);
+        rt.pause_all_gate().mark_owner_driven(acp_sid, owner_root);
+        assert!(rt.is_owner_driven(acp_sid));
+
+        let resumed = agents
+            .ask(super::ResumeChild { session: acp_sid })
+            .await
+            .expect("owner-driven ACP child must be allowed to ResumeChild while paused");
+        assert_eq!(resumed, super::ChildResumed::Prompted);
+
+        let mut finished = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(AgentEvent::TurnFinished { session, .. })) =
+                tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
+                && session == acp_sid
+            {
+                finished = true;
+                break;
+            }
+        }
+        assert!(rt.is_paused_all(), "pause_all must still be ON");
+        assert!(
+            finished,
+            "owner-driven ACP child must complete its respawn prompt while paused (not stall in AcpChild::next)"
+        );
+        assert!(
+            count_acp_prompts(&acp_log) >= 1,
+            "stub ACP harness must receive session/prompt for owner ResumeChild while paused"
+        );
+
+        agents.kill();
+        agents.wait_for_shutdown().await;
+        rt.shutdown.cancel();
+    });
+}
+
+/// Round 6 / Blocking 1b: on a paused boot, a persisted owner-driven ACP child
+/// relaunches via `ActivityRegistered` -> `respawn_acp_children` -> `relaunch_acp_child`
+/// -> `Respawn` and ACTUALLY sends `session/prompt` to the stub harness while STILL paused,
+/// while a non-owner ACP child with an open turn stays held with 0 prompts.
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn round6_owner_acp_tree_relaunches_on_paused_boot() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("round6-owner-acp-paused-boot");
+        let dir = scratch.path().to_path_buf();
+        let acp_log = super::tests::install_py_fake_harness(&dir);
+        let owner_root = SessionId::new();
+
+        // Boot 1: create an owner-driven ACP child and a non-owner ACP child, both with
+        // stored harness session ids and open journal turns; engage pause_all and persist
+        // the owner tree before shutting down.
+        let (owner_acp, non_owner_acp) = {
+            let rt1 = Runtime::new(figment::Figment::new(), dir.clone());
+            let a1 = bare_agents(rt1.clone(), Some("eng-1"), true).await;
+            let store1 = a1.store.clone();
+            let agents1 = Agents::spawn(a1);
+            rt1.subscribe::<Agents, AgentEvent>(&agents1).await;
+
+            let owner_acp = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions {
+                        harness: Some("pyfake".into()),
+                        ..Default::default()
+                    },
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            let non_owner_acp = agents1
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions {
+                        harness: Some("pyfake".into()),
+                        ..Default::default()
+                    },
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+
+            for (sid, hs, text) in [
+                (owner_acp, "fake-sid-r6-owner", "owner acp boot work"),
+                (
+                    non_owner_acp,
+                    "fake-sid-r6-non-owner",
+                    "non-owner acp boot work",
+                ),
+            ] {
+                store1.set_acp_session(sid, hs).await.unwrap();
+                store1
+                    .append(sid, &genai::chat::ChatMessage::user(text))
+                    .await
+                    .unwrap();
+                store1
+                    .step(
+                        sid,
+                        TurnId::new(),
+                        StepKind::InputAccepted,
+                        None,
+                        &serde_json::json!({ "source": "input", "text": text }),
+                    )
+                    .await
+                    .unwrap();
+            }
+
+            let st = agents1.ask(PauseAllSet { paused: true }).await.unwrap();
+            assert!(st.paused);
+            rt1.pause_all_gate()
+                .mark_owner_driven(owner_acp, owner_root);
+            assert!(
+                dir.join(runtime::pause_all::PAUSE_ALL_OWNER_TREES_FILE)
+                    .exists(),
+                "pause_all_owner_trees.json must persist owner_acp across reboot"
+            );
+
+            agents1.kill();
+            agents1.wait_for_shutdown().await;
+            store1.close().await;
+            (owner_acp, non_owner_acp)
+        };
+
+        // Boot 2: boots paused; ActivityRegistered relaunches ONLY owner_acp and delivers
+        // its respawn prompt to the stub harness while still paused.
+        let rt2 = Runtime::new(figment::Figment::new(), dir.clone());
+        assert!(rt2.is_paused_all(), "Boot 2 must start paused");
+        assert!(
+            rt2.is_owner_driven(owner_acp),
+            "Boot 2 must reload owner_acp from pause_all_owner_trees.json"
+        );
+        assert!(!rt2.is_owner_driven(non_owner_acp));
+
+        tools::registry::start(&rt2).await.unwrap();
+        let a2 = bare_agents(rt2.clone(), Some("eng-1"), true).await;
+        let mut rx = tap(&rt2).await;
+        let agents2 = Agents::spawn(a2);
+        rt2.subscribe::<Agents, AgentEvent>(&agents2).await;
+        agents2.tell(super::ActivityRegistered).await.unwrap();
+
+        let mut owner_finished = false;
+        let mut non_owner_finished = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) => {
+                    if session == owner_acp {
+                        owner_finished = true;
+                        break;
+                    }
+                    if session == non_owner_acp {
+                        non_owner_finished = true;
+                    }
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) => {}
+            }
+        }
+        assert!(rt2.is_paused_all(), "pause_all must still be ON");
+        assert!(
+            owner_finished,
+            "persisted owner-driven ACP child must relaunch and complete its respawn prompt on paused boot"
+        );
+        assert!(
+            !non_owner_finished,
+            "non-owner ACP child must NOT relaunch on paused boot"
+        );
+        assert_eq!(
+            count_acp_prompts(&acp_log),
+            1,
+            "only the owner-driven ACP child may send session/prompt on paused boot"
+        );
+
+        agents2.kill();
+        agents2.wait_for_shutdown().await;
+        rt2.shutdown.cancel();
+    });
+}
+
+/// Round 6 / Blocking 1c: a non-owner ACP child stays held while `pause_all` is ON
+/// (both `ResumeChild` refused with `PAUSED_ERROR` and a direct `Respawn` held in
+/// `AcpChild::next` until global resume). Must stay green both with and without the fix.
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn round6_non_owner_acp_child_stays_held_while_paused() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("round6-non-owner-acp-held");
+        let dir = scratch.path().to_path_buf();
+        let acp_log = super::tests::install_py_fake_harness(&dir);
+
+        let rt = Runtime::new(figment::Figment::new(), dir);
+        tools::registry::start(&rt).await.unwrap();
+        let a = bare_agents(rt.clone(), Some("eng-1"), true).await;
+        let store = a.store.clone();
+        let mut rx = tap(&rt).await;
+        let agents = Agents::spawn(a);
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+
+        let acp_sid = agents
+            .ask(crate::CreateSession {
+                options: crate::CreateSessionOptions {
+                    harness: Some("pyfake".into()),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+        store
+            .set_acp_session(acp_sid, "fake-sid-r6-non-owner-held")
+            .await
+            .unwrap();
+        store
+            .append(
+                acp_sid,
+                &genai::chat::ChatMessage::user("non-owner interrupted work"),
+            )
+            .await
+            .unwrap();
+
+        // Wait for pyfake harness to connect before pausing.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let acp_actor = agents
+            .ask(With(move |a: &mut Agents| match a.live(acp_sid) {
+                Some(LiveActor::Acp(actor)) => Some(actor.clone()),
+                _ => None,
+            }))
+            .await
+            .unwrap()
+            .expect("live ACP actor");
+
+        let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
+        assert!(st.paused);
+        assert!(!rt.is_owner_driven(acp_sid));
+
+        // 1. ResumeChild on non-owner ACP child is refused with PAUSED_ERROR.
+        let err = agents
+            .ask(super::ResumeChild { session: acp_sid })
+            .await
+            .expect_err("ResumeChild on non-owner ACP child must be refused while paused");
+        assert!(
+            runtime::is_paused_error(&err.to_string()),
+            "expected PAUSED_ERROR, got: {err}"
+        );
+
+        // 2. Even a direct `Respawn` on the live non-owner AcpChild stays held while paused.
+        acp_actor
+            .tell(crate::acp_child::Respawn(4000))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(
+            count_acp_prompts(&acp_log),
+            0,
+            "non-owner ACP child Respawn must send 0 prompts to stub harness while paused"
+        );
+
+        // 3. Global resume drains the held respawn prompt exactly once.
+        let _ = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+        let mut finished = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(AgentEvent::TurnFinished { session, .. })) =
+                tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
+                && session == acp_sid
+            {
+                finished = true;
+                break;
+            }
+        }
+        assert!(
+            finished,
+            "held non-owner ACP child Respawn must drain after global resume"
+        );
+        assert_eq!(
+            count_acp_prompts(&acp_log),
+            1,
+            "non-owner ACP child must send exactly 1 prompt after global resume"
+        );
+
+        agents.kill();
+        agents.wait_for_shutdown().await;
+        rt.shutdown.cancel();
+    });
 }

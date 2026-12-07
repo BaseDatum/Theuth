@@ -1734,7 +1734,7 @@ impl AcpChild {
     /// An input theuth itself puts to the harness (109 §7.3): no caller id,
     /// no admission ticket, no peer exchange; persisted and reported like
     /// any other.
-    fn synthetic(text: &str) -> Queued {
+    fn synthetic(text: &str, allow_paused: bool) -> Queued {
         Queued {
             id: None,
             ticket: None,
@@ -1746,7 +1746,7 @@ impl AcpChild {
             defer: false,
             synthetic: true,
             admitted: Instant::now(),
-            allow_paused: false,
+            allow_paused,
         }
     }
 
@@ -1755,7 +1755,7 @@ impl AcpChild {
     /// `session/load` brought the harness context back, else the delta
     /// handoff under `tokens`. The two `git` reads in it run here, on the
     /// mailbox, 5 s capped each (boot only).
-    async fn queue_respawn(&mut self, tokens: usize) {
+    async fn queue_respawn(&mut self, tokens: usize, allow_paused: bool) {
         let restored = self.harness.as_ref().is_some_and(Harness::resumed);
         let text = if restored {
             handoff::restored_note(&self.store, self.id, chrono::Utc::now()).await
@@ -1763,7 +1763,7 @@ impl AcpChild {
             handoff::compose_handoff(&self.store, self.id, tokens).await
         };
         tracing::info!(session = %self.id, restored, "109: ACP child respawned; prompting");
-        self.queue.push_front(Self::synthetic(&text));
+        self.queue.push_front(Self::synthetic(&text, allow_paused));
     }
 
     /// The connection is gone. A child process that exited is known
@@ -2310,7 +2310,8 @@ impl Message<Connected> for AcpChild {
                 let me = ctx.actor_ref().clone();
                 self.observed_seed(&me).await;
                 if let Some(tokens) = self.respawn.take() {
-                    self.queue_respawn(tokens).await;
+                    let allow_paused = self.rt.is_owner_driven(self.id);
+                    self.queue_respawn(tokens, allow_paused).await;
                 }
                 let me = ctx.actor_ref().clone();
                 self.next(&me).await;
@@ -2319,7 +2320,9 @@ impl Message<Connected> for AcpChild {
                 // 109 §7.3: a boot respawn that cannot connect still answers
                 // the waiting parent — with the connect error as its result.
                 if self.respawn.take().is_some() {
-                    self.queue.push_front(Self::synthetic(RESPAWN_FAILED_INPUT));
+                    let allow_paused = self.rt.is_owner_driven(self.id);
+                    self.queue
+                        .push_front(Self::synthetic(RESPAWN_FAILED_INPUT, allow_paused));
                 }
                 if self.queue.is_empty() {
                     if let Err(err) = self.store.record_error(self.id, &e).await {
@@ -2922,8 +2925,10 @@ impl Message<Respawn> for AcpChild {
     type Reply = ();
 
     async fn handle(&mut self, Respawn(tokens): Respawn, ctx: &mut Context<Self, Self::Reply>) {
+        let allow_paused = self.rt.is_owner_driven(self.id);
         if let Some(why) = self.dead.clone() {
-            self.fail(Self::synthetic(RESPAWN_FAILED_INPUT), &why).await;
+            self.fail(Self::synthetic(RESPAWN_FAILED_INPUT, allow_paused), &why)
+                .await;
             ctx.stop();
             return;
         }
@@ -2931,7 +2936,7 @@ impl Message<Respawn> for AcpChild {
             self.respawn = Some(tokens);
             return;
         }
-        self.queue_respawn(tokens).await;
+        self.queue_respawn(tokens, allow_paused).await;
         let me = ctx.actor_ref().clone();
         self.next(&me).await;
     }

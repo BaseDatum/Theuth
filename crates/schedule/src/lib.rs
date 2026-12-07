@@ -125,8 +125,9 @@ pub struct ScheduleConfig {
     pub enabled: bool,
     /// A run still going after this many seconds is cancelled and reported as `timeout`.
     pub run_timeout_secs: u64,
-    /// Round 5: whether an owner's manual "Run now" (`Fire` / `FireWith` -> `fire_now`)
-    /// is allowed while `pause_all` is ON. Default `false` (held while paused).
+    /// Round 5 / Round 6: whether an owner's manual "Run now" (`OwnerFire` / `OwnerFireWith`,
+    /// owner RPC ingress only) is allowed while `pause_all` is ON. Default `false` (held while
+    /// paused). Internal `Fire` / `FireWith` never take this carve-out.
     pub pause_all_allow_manual_fire: bool,
 }
 
@@ -189,15 +190,31 @@ pub struct SensorInfo {
     pub error: Option<String>,
 }
 
-/// `ask` → `Result<SessionId, String>`: fire now (`/schedules run`), ignoring `next`.
+/// `ask` → `Result<SessionId, String>`: internal fire now, ignoring `next`.
 /// `Err("no such schedule" | "busy" | "disabled" | "<parse error>")`.
+///
+/// Refused with [`runtime::PAUSED_ERROR`] while `pause_all` is ON even when
+/// `schedule.pause_all_allow_manual_fire` is `true`, and never marks the fired
+/// session owner-driven (prevents agent-reachable paths such as autoresearch
+/// `ControlOp::RunOnce` from minting an owner-driven tree while paused).
+/// Owner RPC ingress (`fire_schedule`) uses [`OwnerFire`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Fire {
     /// File stem.
     pub name: String,
 }
 
-/// Per-run overrides of [`FireWith`] (136 §2.3); each `None` = the file's value.
+/// `ask` → `Result<SessionId, String>`: owner-RPC-only manual fire now
+/// (`fire_schedule`), ignoring `next`. Only this owner-ingress message may
+/// take the `schedule.pause_all_allow_manual_fire` carve-out and mark the
+/// fired session owner-driven while `pause_all` is ON.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OwnerFire {
+    /// File stem.
+    pub name: String,
+}
+
+/// Per-run overrides of [`FireWith`] / [`OwnerFireWith`] (136 §2.3); each `None` = the file's value.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FireOverrides {
     /// Money cap for this run, in nanos of the file's currency (USD when the
@@ -213,10 +230,23 @@ pub struct FireOverrides {
     pub payload: Option<String>,
 }
 
-/// `ask` → `Result<SessionId, String>` (136 §2.3): [`Fire`] with `overrides`
-/// applied to that run only (`dreaming.run_now`). Same errors as [`Fire`].
+/// `ask` → `Result<SessionId, String>` (136 §2.3): internal [`Fire`] with `overrides`
+/// applied to that run only. Refused while `pause_all` is ON and never marks
+/// owner-driven. Owner RPC ingress (`dreaming.run_now`) uses [`OwnerFireWith`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FireWith {
+    /// File stem.
+    pub name: String,
+    /// What differs from the file for this run.
+    pub overrides: FireOverrides,
+}
+
+/// `ask` → `Result<SessionId, String>` (136 §2.3): owner-RPC-only manual fire
+/// with `overrides` (`dreaming.run_now`). Only this owner-ingress message may
+/// take the `schedule.pause_all_allow_manual_fire` carve-out and mark the
+/// fired session owner-driven while `pause_all` is ON.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OwnerFireWith {
     /// File stem.
     pub name: String,
     /// What differs from the file for this run.
@@ -1566,8 +1596,17 @@ impl Schedule {
         overrides: Option<&FireOverrides>,
         extra_block: Option<&str>,
     ) -> Result<Fired, String> {
-        self.fire_with_inner(name, now, forced, when, overrides, extra_block, false)
-            .await
+        self.fire_with_inner(
+            name,
+            now,
+            forced,
+            when,
+            overrides,
+            extra_block,
+            false,
+            false,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1580,6 +1619,7 @@ impl Schedule {
         overrides: Option<&FireOverrides>,
         extra_block: Option<&str>,
         preflighted: bool,
+        owner_manual: bool,
     ) -> Result<Fired, String> {
         let entry = self.entries.get(name).ok_or("no such schedule")?;
         let spec = entry.spec.as_ref().map_err(Clone::clone)?;
@@ -1827,7 +1867,7 @@ impl Schedule {
             .ok_or("agent is not running")?;
 
         let owner_manual_paused =
-            forced && self.rt.is_paused_all() && self.pause_all_allow_manual_fire;
+            owner_manual && forced && self.rt.is_paused_all() && self.pause_all_allow_manual_fire;
         let session = match session {
             Some(s) => {
                 if owner_manual_paused {
@@ -3522,14 +3562,20 @@ impl Message<ListSchedules> for Schedule {
 }
 
 impl Schedule {
-    /// The forced fire behind [`Fire`] and [`FireWith`]: enabled check, the
-    /// sensor's payload (verdict ignored), then [`Self::fire_with`].
+    /// The forced fire behind [`Fire`], [`OwnerFire`], [`FireWith`], and
+    /// [`OwnerFireWith`]: enabled check, the sensor's payload (verdict
+    /// ignored), then [`Self::fire_with_inner`].
+    ///
+    /// Only `owner_manual = true` (owner RPC ingress [`OwnerFire`] /
+    /// [`OwnerFireWith`]) may take the `pause_all_allow_manual_fire` carve-out
+    /// and mark the fired session owner-driven while `pause_all` is ON.
     async fn fire_now(
         &mut self,
         name: &str,
         overrides: Option<&FireOverrides>,
+        owner_manual: bool,
     ) -> Result<SessionId, String> {
-        if self.rt.is_paused_all() && !self.pause_all_allow_manual_fire {
+        if self.rt.is_paused_all() && !(owner_manual && self.pause_all_allow_manual_fire) {
             return Err(runtime::PAUSED_ERROR.to_owned());
         }
         let e = self.entries.get(name).ok_or("no such schedule")?;
@@ -3557,7 +3603,16 @@ impl Schedule {
         };
         // Not gated on the hub (67 §4.4): *run now* is the user's ask on this engine.
         match self
-            .fire_with_inner(name, Local::now(), true, when, overrides, None, preflighted)
+            .fire_with_inner(
+                name,
+                Local::now(),
+                true,
+                when,
+                overrides,
+                None,
+                preflighted,
+                owner_manual,
+            )
             .await?
         {
             Fired::Session(s) => Ok(s),
@@ -4189,7 +4244,15 @@ impl Message<Fire> for Schedule {
     type Reply = Result<SessionId, String>;
 
     async fn handle(&mut self, m: Fire, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.fire_now(&m.name, None).await
+        self.fire_now(&m.name, None, false).await
+    }
+}
+
+impl Message<OwnerFire> for Schedule {
+    type Reply = Result<SessionId, String>;
+
+    async fn handle(&mut self, m: OwnerFire, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.fire_now(&m.name, None, true).await
     }
 }
 
@@ -4197,7 +4260,19 @@ impl Message<FireWith> for Schedule {
     type Reply = Result<SessionId, String>;
 
     async fn handle(&mut self, m: FireWith, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.fire_now(&m.name, Some(&m.overrides)).await
+        self.fire_now(&m.name, Some(&m.overrides), false).await
+    }
+}
+
+impl Message<OwnerFireWith> for Schedule {
+    type Reply = Result<SessionId, String>;
+
+    async fn handle(
+        &mut self,
+        m: OwnerFireWith,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.fire_now(&m.name, Some(&m.overrides), true).await
     }
 }
 
@@ -4858,7 +4933,7 @@ mod fire_tests {
             .unwrap();
 
         let err_now = s
-            .fire_now("minute_job", None)
+            .fire_now("minute_job", None, true)
             .await
             .expect_err("fire_now must be refused while paused");
         assert!(
@@ -4867,7 +4942,7 @@ mod fire_tests {
         );
 
         let err_with = s
-            .fire_now("minute_job", Some(&FireOverrides::default()))
+            .fire_now("minute_job", Some(&FireOverrides::default()), true)
             .await
             .expect_err("fire_now with overrides must be refused while paused");
         assert!(
@@ -5052,9 +5127,11 @@ mod fire_tests {
         actor2.wait_for_shutdown().await;
     }
 
-    /// Round 5: Routine "Run now" (`fire_now` / `Fire` / `FireWith`) is gated behind
-    /// `schedule.pause_all_allow_manual_fire` (default `false` -> held while paused;
-    /// `true` -> fires while paused).
+    /// Round 5 / Round 6: Owner manual "Run now" (`OwnerFire` / `OwnerFireWith` ->
+    /// `fire_now(..., owner_manual = true)`) is gated behind `schedule.pause_all_allow_manual_fire`
+    /// (default `false` -> held while paused; `true` -> fires while paused). Internal `Fire` /
+    /// `FireWith` (`owner_manual = false`) is ALWAYS refused while paused, even when the flag is
+    /// `true`.
     #[tokio::test]
     async fn round5_schedule_manual_fire_now_respects_pause_all_allow_manual_fire_flag() {
         let dir = tempfile::tempdir().unwrap();
@@ -5069,20 +5146,31 @@ mod fire_tests {
             .set(runtime::PauseAll::active(1_000, "test-engine"))
             .unwrap();
 
-        // Flag = false (default): Fire / FireWith -> PAUSED_ERROR, zero calls.
+        // Flag = false (default): OwnerFire / OwnerFireWith -> PAUSED_ERROR, zero calls.
         let err = s
-            .fire_now("manual_ops", None)
+            .fire_now("manual_ops", None, true)
             .await
-            .expect_err("default flag=false must hold fire_now while paused");
+            .expect_err("default flag=false must hold owner fire_now while paused");
         assert!(
             runtime::is_paused_error(&err),
             "expected PAUSED_ERROR when flag=false, got: {err}"
         );
         assert_eq!(rec.calls.lock().unwrap().len(), 0);
 
-        // Flag = true: manual "Run now" fires even while pause_all is ON.
+        // Flag = true: internal (non-owner) Fire / FireWith STILL refused with PAUSED_ERROR.
         s.pause_all_allow_manual_fire = true;
-        let res = s.fire_now("manual_ops", None).await;
+        let err_internal = s
+            .fire_now("manual_ops", None, false)
+            .await
+            .expect_err("internal fire_now must stay refused while paused even with flag=true");
+        assert!(
+            runtime::is_paused_error(&err_internal),
+            "expected PAUSED_ERROR for internal fire_now, got: {err_internal}"
+        );
+        assert_eq!(rec.calls.lock().unwrap().len(), 0);
+
+        // Flag = true: owner manual "Run now" fires even while pause_all is ON.
+        let res = s.fire_now("manual_ops", None, true).await;
         // For an `agent:` routine, `fire_now` returns `Err("created task task-1")` on success.
         let msg = res.expect_err("agent routine fire_now reports created task id");
         assert!(
@@ -5092,7 +5180,165 @@ mod fire_tests {
         assert_eq!(
             rec.calls.lock().unwrap().len(),
             1,
-            "flag=true must allow manual fire_now while paused"
+            "flag=true must allow owner manual fire_now while paused"
+        );
+    }
+
+    /// Round 6 / Blocking 2: with `pause_all_allow_manual_fire = true` and `pause_all` ON,
+    /// internal `schedule::Fire` (and `schedule::FireWith`, as sent by agent-reachable paths
+    /// such as autoresearch `ControlOp::RunOnce`) is refused with `PAUSED_ERROR`, records no
+    /// run, and marks NO session owner-driven, while the owner RPC `RoutinesApiServer::fire_schedule`
+    /// (`OwnerFire`) and `OwnerFireWith` run and mark their sessions owner-driven.
+    #[tokio::test]
+    async fn round6_internal_fire_refused_while_owner_rpc_fire_schedule_runs_when_paused() {
+        use crate::rpc::RoutinesApiServer;
+
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("models.json"),
+            r#"{"testp":{"id":"testp","name":"T","models":{
+                "plain":{"id":"plain","name":"plain","limit":{"context":100000,"output":4096}}}}}"#,
+        )
+        .unwrap();
+
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        rt.pause_all_gate()
+            .set(runtime::PauseAll::active(1_000, "test-engine"))
+            .unwrap();
+
+        // Clean any stale actors before registering.
+        {
+            let mut reg = kameo::registry::ACTOR_REGISTRY
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            reg.remove(agent::AGENT_ACTOR);
+            reg.remove(SCHEDULE_ACTOR);
+        }
+
+        let agents = agent::spawn_engine_agents(rt.clone(), Default::default(), None).await;
+        agents.register(agent::AGENT_ACTOR).unwrap();
+
+        let sched_dir = dir.path().join(DIR);
+        std::fs::create_dir_all(&sched_dir).unwrap();
+        for (stem, body) in [
+            ("internal-study", "---\nevery: 1h\n---\ninternal run\n"),
+            ("owner-rpc-routine", "---\nevery: 1h\n---\nowner rpc run\n"),
+            (
+                "owner-dream-routine",
+                "---\nevery: 1h\n---\nowner dream run\n",
+            ),
+        ] {
+            std::fs::write(sched_dir.join(format!("{stem}.md")), body).unwrap();
+        }
+
+        let store = store::Store::open(&dir.path().join(DB)).await.unwrap();
+        let sensors = Arc::new(agent::sensor::SensorRunner::new(
+            dir.path().to_path_buf(),
+            None,
+            None,
+            agent::sensor::SensorProfile::default(),
+        ));
+        let mut sched = Schedule::load(
+            rt.clone(),
+            sched_dir,
+            store,
+            Duration::from_secs(60),
+            sensors,
+        )
+        .await;
+        sched.pause_all_allow_manual_fire = true;
+        let sched_ref = Schedule::spawn(sched);
+        sched_ref.register(SCHEDULE_ACTOR).unwrap();
+
+        struct Cleanup {
+            agents: ActorRef<agent::Agents>,
+            sched: ActorRef<Schedule>,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                self.sched.kill();
+                self.agents.kill();
+                let mut reg = kameo::registry::ACTOR_REGISTRY
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                reg.remove(SCHEDULE_ACTOR);
+                reg.remove(agent::AGENT_ACTOR);
+            }
+        }
+        let _cleanup = Cleanup {
+            agents: agents.clone(),
+            sched: sched_ref.clone(),
+        };
+
+        // 1. Internal `schedule::Fire` (agent-reachable path) must be refused with PAUSED_ERROR
+        //    and must NOT create a run or mark any session owner-driven.
+        let err_fire = sched_ref
+            .ask(Fire {
+                name: "internal-study".into(),
+            })
+            .await
+            .expect_err("internal schedule::Fire must be refused while paused even with allow_manual_fire=true");
+        assert!(
+            runtime::is_paused_error(&err_fire.to_string()),
+            "expected PAUSED_ERROR from internal Fire, got: {err_fire}"
+        );
+
+        let err_fire_with = sched_ref
+            .ask(FireWith {
+                name: "internal-study".into(),
+                overrides: FireOverrides::default(),
+            })
+            .await
+            .expect_err("internal schedule::FireWith must be refused while paused even with allow_manual_fire=true");
+        assert!(
+            runtime::is_paused_error(&err_fire_with.to_string()),
+            "expected PAUSED_ERROR from internal FireWith, got: {err_fire_with}"
+        );
+
+        let internal_history = sched_ref
+            .ask(History {
+                name: "internal-study".into(),
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert!(
+            internal_history.is_empty(),
+            "internal Fire/FireWith must record 0 runs while paused, got: {internal_history:?}"
+        );
+        assert!(
+            !dir.path()
+                .join(runtime::pause_all::PAUSE_ALL_OWNER_TREES_FILE)
+                .exists(),
+            "internal Fire must NOT mint any owner-driven tree while paused"
+        );
+
+        // 2. Owner RPC `fire_schedule` (`OwnerFire`) runs and marks its session owner-driven.
+        let rpc_server = rpc_core::Server::new(rt.clone());
+        let owner_sid = rpc_server
+            .fire_schedule("owner-rpc-routine".into())
+            .await
+            .expect("owner RPC fire_schedule must run while paused with allow_manual_fire=true");
+        assert!(
+            rt.is_owner_driven(owner_sid),
+            "owner RPC fire_schedule session must be marked owner-driven while paused"
+        );
+
+        // 3. Owner RPC `OwnerFireWith` (dreaming `RunNow` path) also runs and marks owner-driven.
+        let owner_with_sid = sched_ref
+            .ask(OwnerFireWith {
+                name: "owner-dream-routine".into(),
+                overrides: FireOverrides {
+                    payload: Some("mode: pass".into()),
+                    ..Default::default()
+                },
+            })
+            .await
+            .expect("OwnerFireWith must run while paused with allow_manual_fire=true");
+        assert!(
+            rt.is_owner_driven(owner_with_sid),
+            "OwnerFireWith session must be marked owner-driven while paused"
         );
     }
 
@@ -6374,12 +6620,12 @@ mod fire_tests {
         .await;
 
         // fire_now
-        let err = s.fire_now("plain-bad", None).await.unwrap_err();
+        let err = s.fire_now("plain-bad", None, true).await.unwrap_err();
         assert!(err.starts_with("preflight: cwd:"), "{err}");
         assert_eq!(s.entries["plain-bad"].last_preflight_ok, Some(false));
 
         // fire_now on a watcher skips before executing sensor check
-        let err = s.fire_now("watch-bad", None).await.unwrap_err();
+        let err = s.fire_now("watch-bad", None, true).await.unwrap_err();
         assert!(err.starts_with("preflight: cwd:"), "{err}");
         assert_eq!(s.entries["watch-bad"].last_preflight_ok, Some(false));
 
