@@ -143792,6 +143792,30 @@
             ],
             "description": "Current checkout, while `doing`."
           },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.output.TaskCost"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Rolled-up model-call cost over every session attributed to this task (computed on read)."
+          },
+          "cost_flag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.output.TaskCostFlag"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Outlier cost flag when total tokens exceed 5x the median of same-owner done peers (computed on read)."
+          },
           "created_by": {
             "description": "`agent:<name>` | `user` | `system`.",
             "type": "string"
@@ -143988,7 +144012,77 @@
           "attachments",
           "priority",
           "home",
+          "cost",
+          "cost_flag",
           "accent"
+        ],
+        "type": "object"
+      },
+      "method.roster.output.TaskCost": {
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "properties": {
+          "calls": {
+            "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "children": {
+            "description": "Distinct child sessions attributed to the task.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "description": "Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "description": "Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Distinct sessions attributed to the task in total.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "input_tokens",
+          "output_tokens",
+          "children",
+          "sessions"
+        ],
+        "type": "object"
+      },
+      "method.roster.output.TaskCostFlag": {
+        "description": "Outlier cost flag set when a task's token spend exceeds 5x the median of\nsame-owner done peers (at least 3 done peers with non-null cost required).",
+        "properties": {
+          "basis": {
+            "description": "Metric basis (`\"tokens\"` = `input_tokens + output_tokens`, excluding cache tokens).",
+            "type": "string"
+          },
+          "median": {
+            "description": "Median of the same metric across same-owner done peers.",
+            "format": "double",
+            "type": "number"
+          },
+          "ratio": {
+            "description": "`metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "ratio",
+          "median",
+          "basis"
         ],
         "type": "object"
       },
@@ -146249,6 +146343,30 @@
             ],
             "description": "Current checkout, while `doing`."
           },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.receiver.TaskCost"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Rolled-up model-call cost over every session attributed to this task (computed on read)."
+          },
+          "cost_flag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.receiver.TaskCostFlag"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Outlier cost flag when total tokens exceed 5x the median of same-owner done peers (computed on read)."
+          },
           "created_by": {
             "description": "`agent:<name>` | `user` | `system`.",
             "type": "string"
@@ -146430,6 +146548,74 @@
           "created_ms",
           "updated_ms",
           "no_progress_count"
+        ],
+        "type": "object"
+      },
+      "method.roster.receiver.TaskCost": {
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "properties": {
+          "calls": {
+            "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "children": {
+            "description": "Distinct child sessions attributed to the task.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "description": "Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "description": "Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Distinct sessions attributed to the task in total.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "input_tokens",
+          "output_tokens",
+          "children",
+          "sessions"
+        ],
+        "type": "object"
+      },
+      "method.roster.receiver.TaskCostFlag": {
+        "description": "Outlier cost flag set when a task's token spend exceeds 5x the median of\nsame-owner done peers (at least 3 done peers with non-null cost required).",
+        "properties": {
+          "basis": {
+            "description": "Metric basis (`\"tokens\"` = `input_tokens + output_tokens`, excluding cache tokens).",
+            "type": "string"
+          },
+          "median": {
+            "description": "Median of the same metric across same-owner done peers.",
+            "format": "double",
+            "type": "number"
+          },
+          "ratio": {
+            "description": "`metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "ratio",
+          "median",
+          "basis"
         ],
         "type": "object"
       },
@@ -168836,6 +169022,30 @@
             ],
             "description": "Current checkout, while `doing`."
           },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.TaskCost"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Rolled-up model-call cost over every session attributed to this task (computed on read)."
+          },
+          "cost_flag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.TaskCostFlag"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Outlier cost flag when total tokens exceed 5x the median of same-owner done peers (computed on read)."
+          },
           "created_by": {
             "description": "`agent:<name>` | `user` | `system`.",
             "type": "string"
@@ -169032,7 +169242,77 @@
           "attachments",
           "priority",
           "home",
+          "cost",
+          "cost_flag",
           "accent"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.TaskCost": {
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "properties": {
+          "calls": {
+            "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "children": {
+            "description": "Distinct child sessions attributed to the task.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "description": "Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "description": "Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Distinct sessions attributed to the task in total.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "input_tokens",
+          "output_tokens",
+          "children",
+          "sessions"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.TaskCostFlag": {
+        "description": "Outlier cost flag set when a task's token spend exceeds 5x the median of\nsame-owner done peers (at least 3 done peers with non-null cost required).",
+        "properties": {
+          "basis": {
+            "description": "Metric basis (`\"tokens\"` = `input_tokens + output_tokens`, excluding cache tokens).",
+            "type": "string"
+          },
+          "median": {
+            "description": "Median of the same metric across same-owner done peers.",
+            "format": "double",
+            "type": "number"
+          },
+          "ratio": {
+            "description": "`metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "ratio",
+          "median",
+          "basis"
         ],
         "type": "object"
       },
@@ -169391,6 +169671,30 @@
             ],
             "description": "Current checkout, while `doing`."
           },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.TaskCost"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Rolled-up model-call cost over every session attributed to this task (computed on read)."
+          },
+          "cost_flag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.TaskCostFlag"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Outlier cost flag when total tokens exceed 5x the median of same-owner done peers (computed on read)."
+          },
           "created_by": {
             "description": "`agent:<name>` | `user` | `system`.",
             "type": "string"
@@ -169572,6 +169876,74 @@
           "created_ms",
           "updated_ms",
           "no_progress_count"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.TaskCost": {
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "properties": {
+          "calls": {
+            "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "children": {
+            "description": "Distinct child sessions attributed to the task.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_tokens": {
+            "description": "Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "description": "Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Distinct sessions attributed to the task in total.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "input_tokens",
+          "output_tokens",
+          "children",
+          "sessions"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.TaskCostFlag": {
+        "description": "Outlier cost flag set when a task's token spend exceeds 5x the median of\nsame-owner done peers (at least 3 done peers with non-null cost required).",
+        "properties": {
+          "basis": {
+            "description": "Metric basis (`\"tokens\"` = `input_tokens + output_tokens`, excluding cache tokens).",
+            "type": "string"
+          },
+          "median": {
+            "description": "Median of the same metric across same-owner done peers.",
+            "format": "double",
+            "type": "number"
+          },
+          "ratio": {
+            "description": "`metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "ratio",
+          "median",
+          "basis"
         ],
         "type": "object"
       },

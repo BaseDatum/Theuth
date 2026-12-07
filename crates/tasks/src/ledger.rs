@@ -459,6 +459,10 @@ pub struct Ledger {
     /// 214 D3: every committed change goes here as a [`TaskChanged`]; the
     /// plugin publishes it on the bus. `None` = nobody listens.
     pub changed: Option<tokio::sync::mpsc::UnboundedSender<TaskChanged>>,
+    /// Per-task model-call cost rollup provider (`None` = skip cost rollup).
+    pub cost: Option<Arc<dyn crate::cost::CostProvider>>,
+    /// Per-owner done-peer token cache (N1) and error-log rate limiter (N5).
+    pub(crate) cost_cache: std::sync::Mutex<crate::cost::CostCache>,
 }
 
 type R<T> = Result<T, String>;
@@ -707,6 +711,8 @@ impl Ledger {
             reported_busy: HashMap::new(),
             misplaced: HashSet::new(),
             changed: None,
+            cost: None,
+            cost_cache: std::sync::Mutex::new(crate::cost::CostCache::default()),
         }
     }
 
@@ -997,9 +1003,51 @@ impl Ledger {
         self.record(t, &e, &line).await;
     }
 
-    /// Fill `blocks` (the inverse of `blockers`, computed).
+    /// Invalidate cached done-peer cost totals for `owner`.
+    pub(crate) fn invalidate_cost_owner(&self, owner: &Owner) {
+        self.cost_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .invalidate_owner(owner);
+    }
+
+    /// Clear all cached done-peer cost totals (e.g. when the cost provider changes).
+    pub(crate) fn clear_cost_cache(&self) {
+        self.cost_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_peers();
+    }
+
+    /// Fill `cost` and `cost_flag` on `tasks` using batched store/provider queries.
+    async fn enrich_costs(&self, tasks: &mut [Task]) {
+        let Some(provider) = &self.cost else {
+            return;
+        };
+        let now_ms = self.now();
+        if let Err(e) = crate::cost::enrich_tasks_cached(
+            &self.store,
+            provider.as_ref(),
+            &self.cost_cache,
+            now_ms,
+            tasks,
+        )
+        .await
+        {
+            let mut seen = HashSet::new();
+            let mut cache = self.cost_cache.lock().unwrap_or_else(|p| p.into_inner());
+            for t in tasks.iter() {
+                if seen.insert(t.owner.clone()) && cache.should_log_error(&t.owner, now_ms) {
+                    tracing::warn!(owner = %t.owner, "tasks: cost rollup failed: {e:#}");
+                }
+            }
+        }
+    }
+
+    /// Fill `blocks` (the inverse of `blockers`, computed) and cost rollup fields.
     async fn with_blocks(&self, mut t: Task) -> R<Task> {
         t.blocks = self.blocks_of(&t.id).await?;
+        self.enrich_costs(std::slice::from_mut(&mut t)).await;
         Ok(t)
     }
 
@@ -1042,6 +1090,9 @@ impl Ledger {
             self.store.put_reopen(t).await.map_err(db)?;
         } else {
             self.store.put(t).await.map_err(db)?;
+        }
+        if t.state == TaskState::Done || reopen {
+            self.invalidate_cost_owner(&t.owner);
         }
         match self.store.drop_stale_wakes(&t.id, t.state).await {
             Ok(0) => {}
@@ -1388,7 +1439,9 @@ impl Ledger {
 
     /// Direct children of `id` (its `parent` names it), any state, oldest first.
     pub async fn children(&self, id: &TaskId) -> R<Vec<Task>> {
-        self.store.children(id).await.map_err(db)
+        let mut v = self.store.children(id).await.map_err(db)?;
+        self.enrich_costs(&mut v).await;
+        Ok(v)
     }
 
     /// Tasks by filter, project then oldest first; `here` keeps the ones this engine works.
@@ -1397,6 +1450,7 @@ impl Ledger {
         if f.here {
             v.retain(|t| self.works(t));
         }
+        self.enrich_costs(&mut v).await;
         Ok(v)
     }
 
@@ -1576,6 +1630,8 @@ impl Ledger {
             // 182 D2: before the mesh named us, `set_engine` stamps it.
             home,
             accent,
+            cost: None,
+            cost_flag: None,
             id,
         };
         t.thread = self
@@ -2301,6 +2357,12 @@ impl Ledger {
         } else {
             self.save(&t).await?;
         }
+        if before.state == TaskState::Done || t.state == TaskState::Done {
+            self.invalidate_cost_owner(&before.owner);
+            if t.owner != before.owner {
+                self.invalidate_cost_owner(&t.owner);
+            }
+        }
         for (field, b, a) in changes {
             self.event(&t, actor, session, field, b, a).await;
         }
@@ -2520,6 +2582,10 @@ impl Ledger {
             self.complete_wake(&mut t, agent, false).await;
         }
         self.save(&t).await?;
+        if before.state == TaskState::Done || t.state == TaskState::Done {
+            self.invalidate_cost_owner(&before.owner);
+            self.invalidate_cost_owner(&t.owner);
+        }
         self.event(
             &t,
             actor,
@@ -4769,6 +4835,7 @@ impl Ledger {
         let total = tasks.len();
         let truncated = total > query.limit;
         tasks.truncate(query.limit);
+        self.enrich_costs(&mut tasks).await;
         Ok(TaskListPage {
             tasks,
             total,

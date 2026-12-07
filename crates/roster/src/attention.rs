@@ -3697,6 +3697,8 @@ mod tests {
             no_progress_count: 0,
             resolved_blockers: vec![],
             next_wake_after_ms: None,
+            cost: None,
+            cost_flag: None,
         }
     }
 
