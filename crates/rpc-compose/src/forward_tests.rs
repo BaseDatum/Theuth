@@ -814,6 +814,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_move_refuses_archived_project_before_forwarding_to_owner() {
+        static ARCHIVE_GATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        struct ClearArchivedGuard;
+        impl Drop for ClearArchivedGuard {
+            fn drop(&mut self) {
+                tools::project_gate::set_archived_projects(Vec::<String>::new());
+            }
+        }
+
+        let _lock = ARCHIVE_GATE_LOCK.lock().await;
+        let _clear = ClearArchivedGuard;
+        tools::project_gate::set_archived_projects(["FrozenProj".to_owned()]);
+
+        let root_id = SessionId::new();
+        let mut fx = SpaceForwardFixture::new(move |seeded| async move {
+            seeded
+                .create_session(root_id, "m", None, None, Some("OldProj"))
+                .await
+                .unwrap();
+            seeded.set_title(root_id, "Remote Root").await.unwrap();
+        })
+        .await;
+        fx.store_b
+            .create_session(root_id, "m", None, None, Some("OldProj"))
+            .await
+            .unwrap();
+        fx.store_b.set_title(root_id, "Remote Root").await.unwrap();
+
+        let res = agent::space_tools::move_sessions_via(
+            &fx.agents_a,
+            &fx.store_a,
+            Some(fx.a_transport.clone()),
+            agent::space_tools::SessionMoveArgs {
+                sessions: vec![root_id.to_string()],
+                space: None,
+                project: Some("FrozenProj".into()),
+                unfile: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(res.moved.is_empty(), "{:?}", res.moved);
+        assert!(res.unchanged.is_empty(), "{:?}", res.unchanged);
+        assert_eq!(res.refused.len(), 1, "{:?}", res.refused);
+        assert_eq!(res.refused[0].id, root_id.to_string());
+        assert!(
+            res.refused[0]
+                .reason
+                .contains(tools::project_gate::PROJECT_ARCHIVED),
+            "{}",
+            res.refused[0].reason
+        );
+
+        assert!(
+            fx.forwarded.try_recv().is_err(),
+            "refused archived project must never forward to owner"
+        );
+        assert_eq!(
+            fx.store_b
+                .session(root_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .project
+                .as_deref(),
+            Some("OldProj"),
+            "owner's project must remain unchanged"
+        );
+        fx.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn session_move_partial_replica_child_without_parent_forwards_child_id_to_owner() {
         let root_id = SessionId::new();
         let child_id = SessionId::new();
@@ -873,6 +946,7 @@ mod tests {
         assert_eq!(res.moved.len(), 1);
         assert_eq!(res.moved[0].id, child_id.to_string());
         assert_eq!(res.moved[0].requested, None);
+        assert_eq!(res.moved[0].old_project, None);
         assert_eq!(
             res.moved[0].note.as_deref(),
             Some(agent::space_tools::UNRESOLVED_ROOT_NOTE)
