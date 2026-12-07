@@ -126,10 +126,15 @@ public sealed class CompanionSettings : IEquatable<CompanionSettings>
 {
     public string RailSide { get; set; } = "right";
 
-    /// <summary>The side the rail is placed on. Only "left" is left; every other stored value is the default "right" — including
-    /// "top", which the macOS companion (rail Top dock) writes to the shared <c>railSide</c> key and this build has no top rail for.
-    /// The stored string is kept as is (never rewritten on load); the rail windows place themselves with this.</summary>
-    public static string EffectiveRailSide(string? stored) => stored == "left" ? "left" : "right";
+    /// <summary>The side the rail is placed on: "left", "right" or "top" (the macOS companion's Top dock writes the same <c>railSide</c> key).
+    /// Every other stored value is the default "right", and so is "top" when <paramref name="separatePills"/> is off (the one-strip escape hatch
+    /// is vertical only). The stored string is kept as is (never rewritten on load); the rail windows place themselves with this.</summary>
+    public static string EffectiveRailSide(string? stored, bool separatePills = true) =>
+        RailGeometry.EffectiveDock(RailDockText.FromRaw(stored), separatePills).Raw();
+
+    /// <summary>Settings › Rail › Collapsed shape (<c>railCollapsedShape</c>): a sliver (default) or a dot, used by both collapsing presences.
+    /// Dot needs Separate pills (<see cref="RailGeometry.EffectiveShape"/>).</summary>
+    public RailCollapsedShape CollapsedShape { get; set; } = RailCollapsedShape.Sliver;
 
     /// <summary>The display the rail sits on (its device name); empty = the primary display (Swift: <c>NSScreen.localizedName</c>).</summary>
     public string RailDisplay { get; set; } = "";
@@ -163,6 +168,9 @@ public sealed class CompanionSettings : IEquatable<CompanionSettings>
         public const string RailSide = "railSide", RailDisplay = "railDisplay", RailCollapse = "railCollapse";
         public const string RailPresence = "railPresence", DoubleTapAlt = "doubleTapAlt", UndoDelay = "undoDelay";
 
+        /// <summary>Shared with the Mac companion: "sliver" | "dot"; absent or unknown = sliver.</summary>
+        public const string RailCollapsedShape = "railCollapsedShape";
+
         /// <summary>Windows (149 §3.8, recheck N4): <see cref="CompanionSettings.RailPills"/>; absent = pills.</summary>
         public const string RailPills = "railPills";
         public const string NotifyBlocking = "notifyBlocking", NotifyDeferrable = "notifyDeferrable";
@@ -173,7 +181,7 @@ public sealed class CompanionSettings : IEquatable<CompanionSettings>
 
         public static readonly IReadOnlyList<string> All = new[]
         {
-            RailSide, RailDisplay, RailCollapse, RailPresence, RailPills, DoubleTapAlt, UndoDelay,
+            RailSide, RailDisplay, RailCollapse, RailPresence, RailCollapsedShape, RailPills, DoubleTapAlt, UndoDelay,
             NotifyBlocking, NotifyDeferrable, LaunchAtLogin, KeyOverrides, AskSpeak,
         };
     }
@@ -187,6 +195,7 @@ public sealed class CompanionSettings : IEquatable<CompanionSettings>
         if (RailPresenceText.FromRaw(d.String(Key.RailPresence)) is { } p) s.RailPresence = p;
         else if (d.Object(Key.RailCollapse) is not null && !d.Bool(Key.RailCollapse)) s.RailPresence = RailPresence.Expanded;
         if (d.Object(Key.RailPills) is not null) s.RailPills = d.Bool(Key.RailPills);
+        s.CollapsedShape = RailShapeText.FromRaw(d.String(Key.RailCollapsedShape));
         s.DoubleTapAlt = d.Bool(Key.DoubleTapAlt);
         if (d.Object(Key.UndoDelay) is double v) s.UndoDelay = Math.Min(5, Math.Max(0, v));
         var n = s.Notify;
@@ -205,6 +214,7 @@ public sealed class CompanionSettings : IEquatable<CompanionSettings>
         d.Set(Key.RailSide, RailSide);
         d.Set(Key.RailDisplay, RailDisplay);
         d.Set(Key.RailPresence, RailPresence.RawValue());
+        d.Set(Key.RailCollapsedShape, CollapsedShape.Raw());
         d.Set(Key.RailPills, RailPills);
         d.Set(Key.DoubleTapAlt, DoubleTapAlt);
         d.Set(Key.UndoDelay, Math.Min(5, Math.Max(0, UndoDelay)));
@@ -228,14 +238,14 @@ public sealed class CompanionSettings : IEquatable<CompanionSettings>
 
     public bool Equals(CompanionSettings? o) =>
         o is not null
-        && RailSide == o.RailSide && RailDisplay == o.RailDisplay && RailPresence == o.RailPresence && RailPills == o.RailPills
+        && RailSide == o.RailSide && RailDisplay == o.RailDisplay && RailPresence == o.RailPresence && CollapsedShape == o.CollapsedShape && RailPills == o.RailPills
         && DoubleTapAlt == o.DoubleTapAlt && UndoDelay.Equals(o.UndoDelay) && Notify == o.Notify
         && LaunchAtLogin == o.LaunchAtLogin && AskSpeak == o.AskSpeak && Keys == o.Keys;
 
     public override bool Equals(object? obj) => obj is CompanionSettings s && Equals(s);
 
     public override int GetHashCode() =>
-        HashCode.Combine(RailSide, RailDisplay, RailPresence, RailPills, DoubleTapAlt, UndoDelay, Notify, HashCode.Combine(LaunchAtLogin, AskSpeak, Keys));
+        HashCode.Combine(RailSide, RailDisplay, RailPresence, RailPills, DoubleTapAlt, UndoDelay, Notify, HashCode.Combine(LaunchAtLogin, AskSpeak, Keys, CollapsedShape));
 }
 
 /// <summary>
