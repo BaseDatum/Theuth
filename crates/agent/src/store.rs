@@ -2659,6 +2659,7 @@ impl Store {
 
     /// Positive check for whether `id` is an owner's own interactive root chat:
     /// `scope = 'owner'`, root (`parent IS NULL`), not a desk (`desk IS NULL`),
+    /// never a desk (`knowledge_identity IS NULL`),
     /// not a parallel desk stream (`stream_of IS NULL`), attended (`NOT unattended`),
     /// not a contact inbox (`contact_inbox IS NULL`), not a remote-parent proxy
     /// (`remote_parent_session IS NULL`), and interactive kind (`chat` or `ask`).
@@ -2668,6 +2669,7 @@ impl Store {
             "SELECT scope = 'owner' \
              AND parent IS NULL \
              AND desk IS NULL \
+             AND knowledge_identity IS NULL \
              AND stream_of IS NULL \
              AND NOT unattended \
              AND contact_inbox IS NULL \
@@ -2688,6 +2690,7 @@ impl Store {
         let row = sqlx::query_as::<_, (bool,)>(
             "SELECT parent IS NULL \
              AND desk IS NULL \
+             AND knowledge_identity IS NULL \
              AND stream_of IS NULL \
              AND NOT unattended \
              AND contact_inbox IS NULL \
@@ -10213,6 +10216,101 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
         assert!(
             !store.is_owner_chat(SessionId::new()).await.unwrap(),
             "unknown session"
+        );
+    }
+
+    #[tokio::test]
+    async fn is_owner_chat_rejects_session_with_knowledge_identity() {
+        use crate::communication::PeerScope;
+        let store = Store::open_memory().await.unwrap();
+
+        let owner_chat = SessionId::new();
+        store
+            .create_session(owner_chat, "m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .set_root_scope(owner_chat, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        assert!(store.is_owner_chat(owner_chat).await.unwrap(), "owner chat");
+
+        // Retired or removed desk: scope='owner', desk NULL, knowledge_identity set.
+        let retired = SessionId::new();
+        store
+            .create_session(retired, "m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .set_root_scope(retired, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        store
+            .set_memory_identity(retired, "ops", false)
+            .await
+            .unwrap();
+        store.set_desk(retired, Some("ops")).await.unwrap();
+        store.set_desk(retired, None).await.unwrap();
+        assert!(
+            store
+                .session(retired)
+                .await
+                .unwrap()
+                .unwrap()
+                .desk
+                .is_none(),
+            "desk mark should be cleared"
+        );
+        assert!(
+            !store.is_owner_chat(retired).await.unwrap(),
+            "session with knowledge_identity must not pass is_owner_chat"
+        );
+    }
+
+    #[tokio::test]
+    async fn is_private_owner_chat_rejects_session_with_knowledge_identity() {
+        use crate::communication::PeerScope;
+        let store = Store::open_memory().await.unwrap();
+
+        let private_owner = SessionId::new();
+        store
+            .create_session(private_owner, "m", None, None, None)
+            .await
+            .unwrap();
+        assert!(
+            store.is_private_owner_chat(private_owner).await.unwrap(),
+            "private owner chat"
+        );
+
+        // Retired or removed desk: scope='owner', desk NULL, knowledge_identity set.
+        let retired = SessionId::new();
+        store
+            .create_session(retired, "m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .set_root_scope(retired, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        store
+            .set_memory_identity(retired, "ops", false)
+            .await
+            .unwrap();
+        store.set_desk(retired, Some("ops")).await.unwrap();
+        store.set_desk(retired, None).await.unwrap();
+        assert!(
+            store
+                .session(retired)
+                .await
+                .unwrap()
+                .unwrap()
+                .desk
+                .is_none(),
+            "desk mark should be cleared"
+        );
+        assert!(
+            !store.is_private_owner_chat(retired).await.unwrap(),
+            "session with knowledge_identity must not pass is_private_owner_chat"
         );
     }
 

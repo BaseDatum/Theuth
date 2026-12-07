@@ -87,6 +87,20 @@ impl Harness {
         rpc_core::Server::new(self.rt.clone())
     }
 
+    /// Respawn the roster actor on the same data directory with a fresh `Shared`,
+    /// mirroring a process restart where in-memory desk maps are rebuilt from disk.
+    async fn restart_roster(&mut self) {
+        self.actor.kill();
+        self.actor.wait_for_shutdown().await;
+        unregister(&[ROSTER_ACTOR]);
+        let r = roster_on(self.rt.clone(), &self.data).await;
+        self.shared = r.shared.clone();
+        self.store = r.store.clone();
+        let actor = Roster::spawn(r);
+        actor.register(ROSTER_ACTOR).unwrap();
+        self.actor = actor;
+    }
+
     /// Register the root `theuth` desk s0 plus a forked stream and inherited subagent.
     fn theuth_callers(&self) -> (runtime::SessionId, [(&'static str, runtime::SessionId); 3]) {
         let desk = runtime::SessionId::new();
@@ -2066,6 +2080,183 @@ fn agent_put_refuses_when_is_owner_chat_lookup_fails() {
         assert_eq!(
             std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap(),
             ops_before
+        );
+    });
+}
+
+#[test]
+fn agent_put_refuses_context_closed_desk() {
+    with_engine_lock(async {
+        let mut h = Harness::start(
+            "agent-put-refuses-context-closed-desk",
+            &[("ops", "---\ntitle: Ops\n---\nYou run production.\n")],
+        )
+        .await;
+        let agents = h.ensure_agents().await;
+        let retired_desk = h
+            .actor
+            .ask(OpenDesk("ops".into()))
+            .await
+            .expect("open ops desk");
+        assert_eq!(h.shared.agent_of(retired_desk).as_deref(), Some("ops"));
+
+        // Retire the desk via the production `close_desk(..., "context")` path:
+        // `put_away` clears `sessions.desk` and forgets the session from `Shared`,
+        // leaving `scope = 'owner'` and `knowledge_identity` intact.
+        h.actor
+            .ask(EpisodeClose {
+                agent: "ops".into(),
+                reason: "context".into(),
+            })
+            .await
+            .expect("close ops desk for context");
+        assert!(
+            h.shared.agent_of(retired_desk).is_none(),
+            "context-closed desk must be forgotten from Shared"
+        );
+
+        let ops_before = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+        let tool = AgentPutTool(h.shared.clone());
+
+        let hire = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("scout", "Scout", Some("theuth"), "Retired desk hire."),
+                    paused: Some(false),
+                },
+                h.cx(retired_desk),
+            )
+            .await
+            .unwrap();
+        assert!(
+            hire.is_error,
+            "context-closed desk must not hire via agent_put: {}",
+            hire.content
+        );
+        assert!(
+            hire.content
+                .contains("agent_put needs the owner's own chat; this session is not one")
+                && hire.content.contains("agent_propose"),
+            "unexpected refusal: {}",
+            hire.content
+        );
+
+        let replace = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("ops", "Hijacked", Some("theuth"), "Hijacked charter."),
+                    paused: None,
+                },
+                h.cx(retired_desk),
+            )
+            .await
+            .unwrap();
+        assert!(
+            replace.is_error,
+            "context-closed desk must not replace via agent_put: {}",
+            replace.content
+        );
+
+        assert!(
+            !agents.ask(agent::IsOwnerChat(retired_desk)).await.unwrap(),
+            "context-closed desk must not pass IsOwnerChat"
+        );
+        assert!(h.actor.ask(GetAgent("scout".into())).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap(),
+            ops_before
+        );
+    });
+}
+
+#[test]
+fn agent_put_refuses_removed_agent_desk() {
+    with_engine_lock(async {
+        let mut h = Harness::start(
+            "agent-put-refuses-removed-agent-desk",
+            &[
+                ("ops", "---\ntitle: Ops\n---\nYou run production.\n"),
+                ("lead", "---\ntitle: Lead\n---\nYou lead engineering.\n"),
+            ],
+        )
+        .await;
+        let agents = h.ensure_agents().await;
+        let removed_desk = h
+            .actor
+            .ask(OpenDesk("ops".into()))
+            .await
+            .expect("open ops desk");
+        assert_eq!(h.shared.agent_of(removed_desk).as_deref(), Some("ops"));
+
+        // Remove the agent via the production `RemoveAgent` path:
+        // `retire_memory_context` clears `sessions.desk` while leaving
+        // `scope = 'owner'` and `knowledge_identity` intact.
+        h.actor
+            .ask(RemoveAgent {
+                name: "ops".into(),
+                note: None,
+            })
+            .await
+            .expect("remove ops agent");
+
+        // Mirror restart so `Shared` no longer holds the stale in-memory mapping
+        // and `agent_put` falls through to `IsOwnerChat`.
+        h.restart_roster().await;
+        assert!(
+            h.shared.agent_of(removed_desk).is_none(),
+            "restarted roster must not map removed agent's desk"
+        );
+
+        let lead_before = std::fs::read_to_string(h.data.join("agents/lead.md")).unwrap();
+        let tool = AgentPutTool(h.shared.clone());
+
+        let hire = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("scout", "Scout", Some("theuth"), "Removed desk hire."),
+                    paused: Some(false),
+                },
+                h.cx(removed_desk),
+            )
+            .await
+            .unwrap();
+        assert!(
+            hire.is_error,
+            "removed agent desk must not hire via agent_put: {}",
+            hire.content
+        );
+        assert!(
+            hire.content
+                .contains("agent_put needs the owner's own chat; this session is not one")
+                && hire.content.contains("agent_propose"),
+            "unexpected refusal: {}",
+            hire.content
+        );
+
+        let replace = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("lead", "Hijacked", Some("theuth"), "Hijacked charter."),
+                    paused: None,
+                },
+                h.cx(removed_desk),
+            )
+            .await
+            .unwrap();
+        assert!(
+            replace.is_error,
+            "removed agent desk must not replace via agent_put: {}",
+            replace.content
+        );
+
+        assert!(
+            !agents.ask(agent::IsOwnerChat(removed_desk)).await.unwrap(),
+            "removed agent desk must not pass IsOwnerChat"
+        );
+        assert!(h.actor.ask(GetAgent("scout".into())).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(h.data.join("agents/lead.md")).unwrap(),
+            lead_before
         );
     });
 }
