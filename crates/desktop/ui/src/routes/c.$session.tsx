@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { messagingSearch, type MessagingSearch, useMessagingSheet, withoutMessaging } from '@/components/chat/messaging-sheet'
 import { paneIcons, paneKinds, renderPaneLeaf } from '@/components/chat/pane-leaf'
 import { Panes } from '@/components/chat/Panes'
@@ -111,9 +111,15 @@ function SessionRoute() {
     rpcProject: lookup.status === 'success' ? (lookup.data.project ?? null) : null,
   })
   const crossSpaceProject = resolution.kind === 'cross-space' ? resolution.project : undefined
+  // a068: the Space this route landed in. A chat route is "followed into another Space" only if it lands there with
+  // the wrong Space active; when the active Space changes under a route that already landed, the user picked that
+  // Space (popover, ⌘N, swipe) and the route is merely stale until its caller navigates: never switch back.
+  const landed = useRef({ session, lens: activeLens.id })
+  if (landed.current.session !== session) landed.current = { session, lens: activeLens.id }
+  const spaceChosen = landed.current.lens !== activeLens.id
 
   useEffect(() => {
-    if (resolution.kind !== 'cross-space') return
+    if (resolution.kind !== 'cross-space' || spaceChosen) return
     const decision = openAcrossLenses(
       {
         kind: 'session',
@@ -130,7 +136,7 @@ function SessionRoute() {
           : { to: '/workspace' as const }
       void navigate({ ...back, replace: true })
     }
-  }, [resolution.kind, crossSpaceProject, session, navigate, focused])
+  }, [resolution.kind, crossSpaceProject, session, navigate, focused, spaceChosen])
 
   useEffect(() => (cell === undefined ? undefined : scrollToCell(cell)), [session, cell])
   // 188: open the chat's Messaging… sheet once, then drop the params so a reload does not reopen it.
