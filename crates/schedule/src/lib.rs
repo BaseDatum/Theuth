@@ -4719,6 +4719,7 @@ mod fire_tests {
 
     #[tokio::test]
     async fn fire_trigger_preserves_limits_returns_task_and_escapes_untrusted_payload() {
+        let _secrets = ::tools::secrets::test_secrets_read();
         let dir = tempfile::tempdir().unwrap();
         struct TestSecrets;
         impl ::tools::secrets::Secrets for TestSecrets {
@@ -4863,6 +4864,7 @@ mod fire_tests {
 
     #[test]
     fn trigger_event_render_block_caps_oversized_payload_as_valid_json() {
+        let _secrets = ::tools::secrets::test_secrets_read();
         let ev = TriggerEventPayload {
             source: "deck".into(),
             source_id: "d1".into(),
@@ -4884,6 +4886,7 @@ mod fire_tests {
     /// then `SendInput` on the same `Agents` ask path.)
     #[tokio::test]
     async fn confined_schedule_refuses_or_ends_without_its_toolset() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, _) = actor(
             dir.path(),
@@ -4933,6 +4936,7 @@ mod fire_tests {
 
     #[tokio::test]
     async fn max_runs_stops_new_tasks_and_until_closes_them() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, rec) = actor(
             dir.path(),
@@ -4964,6 +4968,7 @@ mod fire_tests {
 
     #[tokio::test]
     async fn plain_schedule_path_is_untouched() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, rec) = actor(dir.path(), &[("plain", "---\nevery: 1h\n---\ngo\n")]).await;
         // No agent actor in a unit test: the session path is the one taken, and it says so.
@@ -5531,6 +5536,7 @@ mod fire_tests {
     #[tokio::test]
     async fn preflight_missing_secret_skips_with_notice_and_no_session() {
         let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let _secrets = ::tools::secrets::test_secrets_read();
         let dir = tempfile::tempdir().unwrap();
         let (live, sink, mut rx) = setup_live_actors(dir.path()).await;
         let (mut s, _) = actor(
@@ -5720,6 +5726,7 @@ mod fire_tests {
 
     #[tokio::test]
     async fn preflight_gates_fire_now_trigger_event_when_and_debounced() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("sensors")).unwrap();
         std::fs::write(
@@ -5836,6 +5843,7 @@ mod fire_tests {
 
     #[tokio::test]
     async fn preflight_last_ok_persists_across_restart() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, _) = actor(
             dir.path(),
@@ -5895,6 +5903,7 @@ mod fire_tests {
 
     #[tokio::test]
     async fn preflight_last_ok_resets_on_rescan_file_fix() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, _) = actor(
             dir.path(),
@@ -7674,6 +7683,7 @@ mod watch_tests {
 
     #[tokio::test]
     async fn three_strikes_disable_and_resume_rearms() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         // Passes its load dry run (40 §1.12), then times out every tick.
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -7904,6 +7914,7 @@ mod watch_tests {
 
     #[tokio::test]
     async fn a_failed_run_is_a_strike_and_a_good_one_commits() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut sched, _) =
             watcher(dir.path(), "when: fs_exists.py path=/x\n", fs_exists_true()).await;
@@ -8004,6 +8015,7 @@ mod watch_tests {
 
     #[tokio::test]
     async fn expires_ends_the_file_and_still_running_is_a_row() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let created = (Local::now() - s(120)).to_rfc3339();
         let front = format!("when: fs_exists.py path=/x\nexpires: 1m\ncreated: \"{created}\"\n");
@@ -8079,6 +8091,7 @@ mod watch_tests {
 
     #[tokio::test]
     async fn watcher_missing_cwd_skips_preflight_without_running_sensor_or_disabling() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let calls_cb = calls.clone();

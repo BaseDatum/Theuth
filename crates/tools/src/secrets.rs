@@ -443,7 +443,7 @@ impl TestLock {
 /// Shared reader guard for a [`TestLock`]; allows concurrent readers while
 /// excluding any writer override until dropped.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) struct TestReadGuard(&'static TestLock);
+pub struct TestReadGuard(&'static TestLock);
 
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for TestReadGuard {
@@ -484,15 +484,15 @@ static TEST_OVERRIDE: std::sync::RwLock<Option<Arc<dyn Secrets>>> = std::sync::R
 
 /// Hold shared read access to [`TEST_OVERRIDE_LOCK`] so no concurrent test can
 /// install a [`test_override`] while this test reads `secrets::*` hooks.
-#[cfg(test)]
-pub(crate) fn test_secrets_read() -> TestReadGuard {
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_secrets_read() -> TestReadGuard {
     TEST_OVERRIDE_LOCK.read()
 }
 
 /// Non-blocking shared read access to [`TEST_OVERRIDE_LOCK`]; returns `None`
 /// when a writer holds or is waiting on the lock.
-#[cfg(test)]
-pub(crate) fn test_secrets_try_read() -> Option<TestReadGuard> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_secrets_try_read() -> Option<TestReadGuard> {
     TEST_OVERRIDE_LOCK.try_read()
 }
 
