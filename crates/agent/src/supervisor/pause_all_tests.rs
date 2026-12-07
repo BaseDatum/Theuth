@@ -1795,10 +1795,14 @@ fn pause_all_local_stop_does_not_wait_on_stalled_mesh() {
         let mesh_store = mesh::store::Store::open(&mesh_db, mesh::EngineId("eng-b7".into()))
             .await
             .unwrap();
-        let test_mesh =
-            mesh::start_pause_all_test_mesh(rt.clone(), mesh_store.clone(), None, "eng-b7")
-                .await
-                .unwrap();
+        let test_mesh = mesh::start_pause_all_test_mesh(
+            rt.clone(),
+            mesh_store.clone(),
+            None,
+            platform::process::hostname(),
+        )
+        .await
+        .unwrap();
         test_mesh.actor.register(mesh::MESH_ACTOR).unwrap();
 
         // Start a real agent PTY job (`sleep 60`) via `Jobs` and capture its PID.
