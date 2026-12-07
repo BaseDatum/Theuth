@@ -74,4 +74,12 @@ public static class RailDpi
 
     /// <summary>True when the rail has to lay out again: the scale actually changed.</summary>
     public static bool NeedsRelayout(double oldScale, double newScale) => Math.Abs(oldScale - newScale) > 0.001;
+
+    /// <summary>01a250a3-e715: the answer to a live DPI change for a window whose XAML bakes in a scale-dependent size (the pill <c>bleed</c> is <c>RailSurface.BleedAt(Scale)</c>, read in Render):
+    /// build the content again at the new scale, THEN lay the window out (Layout measures what Render built). Layout alone left the bleed stale until the next Render.</summary>
+    public static void Relayout(Action render, Action layout)
+    {
+        render();
+        layout();
+    }
 }

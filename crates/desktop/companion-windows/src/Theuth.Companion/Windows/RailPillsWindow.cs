@@ -875,7 +875,7 @@ internal sealed partial class RailPillsWindow : ToolWindow
     protected override void OnCloseRequested() { }
 
     /// <summary>01a24f80-0578: a scale change moves the window rect and the region with it (epx × the new scale).</summary>
-    protected override void OnDpiChanged() => Layout();
+    protected override void OnDpiChanged() => RailDpi.Relayout(Render, Layout); // 01a250a3-e715: Render too, or the XAML bleed (BleedAt(Scale)) stays at the old scale
 
     protected override void OnClosingForGood()
     {
