@@ -48,9 +48,9 @@ test('the bus event opens the note before the body import replies, and lists it 
   expect(qc.getQueryData<DocSummary[]>(queryKeys.notes)!.map((n) => n.id)).toEqual(['fresh', 'old'])
   // The reply failing afterwards (the helper) reports the import but leaves the note open. `createNote`'s
   // catch was attached first, so it has run once ours does.
-  reply.reject(new Error('documents helper not found'))
+  reply.reject(new Error('import failed'))
   await reply.promise.catch(() => undefined)
-  expect(toast.error).toHaveBeenCalledWith('documents helper not found')
+  expect(toast.error).toHaveBeenCalledWith('import failed')
   expect(navigate).toHaveBeenCalledTimes(1)
   expect(api.doc_set_project).not.toHaveBeenCalled()
 })
@@ -82,7 +82,7 @@ test('a note created in a project asks doc_create for it, lists it there at once
   dispatch([{key: 'document.changed@1', event: changed('inproj')}])
   await p
   expect(qc.getQueryData<DocSummary[]>(queryKeys.notes)!.find((n) => n.id === 'inproj')?.project).toBe('alpha')
-  reply.reject(new Error('documents helper not found'))
+  reply.reject(new Error('import failed'))
   await reply.promise.catch(() => undefined)
   expect(api.doc_set_project).toHaveBeenCalledWith('inproj', 'alpha')
 })

@@ -740,3 +740,12 @@ describe("lossless blocks → markdown → blocks round trip", () => {
     expect(lines[7]).toMatch(/^[0-9a-f-]{36} Centered \{styled\}$/);
   });
 });
+
+describe("a body with no text", () => {
+  test("an image-only body imports as an image block and no text anywhere (the UI must not read that as a failed import)", async () => {
+    const o = await doc(`---\n${HEADER}---\n![](attachments/0123456789abcdef.png)\n`);
+    const bs = blocks(o);
+    expect(bs.map((b) => b.type)).toEqual(["frontmatter", "image"]);
+    expect(o.fragment.toString().replace(/<[^>]*>/g, "").trim()).toBe("");
+  });
+});
