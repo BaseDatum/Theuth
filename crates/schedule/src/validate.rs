@@ -73,13 +73,25 @@ impl Runner for SensorRunner {
 /// the slower), `flaps` when the two payloads hash differently, then `probe`
 /// when the sensor has one (`probe: <reason>` refuses). `last_hash` is the
 /// last fired payload's hash (`None` at creation): `would_fire` is `fire`
-/// unless `fire: on_change` and the hash is unchanged.
+/// unless `fire: on_change` and the hash is unchanged. For a non-watcher,
+/// returns the pre-flight checklist with defaulted sensor fields.
 pub async fn dry_run(
     spec: &Spec,
     sensors: &SensorRunner,
     last_hash: Option<&str>,
 ) -> Result<Verdict, String> {
-    run(spec, sensors, last_hash).await.map(|(v, _)| v)
+    dry_run_with_ctx(spec, sensors, last_hash, &PreflightCtx::live()).await
+}
+
+/// [`dry_run`] using an explicit [`PreflightCtx`] (the actor path passes its
+/// [`crate::Schedule::preflight_ctx`]).
+pub(crate) async fn dry_run_with_ctx(
+    spec: &Spec,
+    sensors: &SensorRunner,
+    last_hash: Option<&str>,
+    ctx: &PreflightCtx,
+) -> Result<Verdict, String> {
+    run(spec, sensors, last_hash, ctx).await.map(|(v, _)| v)
 }
 
 /// [`dry_run`] plus the first payload's `subject=` envelope value: the title
@@ -88,29 +100,48 @@ pub async fn dry_run_with_subject(
     spec: &Spec,
     sensors: &SensorRunner,
 ) -> Result<(Verdict, Option<String>), String> {
-    run(spec, sensors, None).await
+    run(spec, sensors, None, &PreflightCtx::live()).await
 }
 
 /// 108 §9.4: the verdict on an unsaved file — `render` + `parse` as `Put`
 /// does, then [`dry_run`] with no last hash. Nothing is written, bound or
-/// reconciled. `Err` with the parse error or `not a watcher`.
+/// reconciled. `Err` with the name rule, parse error, or watcher dry-run error.
 pub async fn test_file(
     file: &crate::file::ScheduleFile,
     sensors: &SensorRunner,
+) -> Result<Verdict, String> {
+    test_file_with_ctx(file, sensors, &PreflightCtx::live()).await
+}
+
+/// [`test_file`] using an explicit [`PreflightCtx`].
+pub(crate) async fn test_file_with_ctx(
+    file: &crate::file::ScheduleFile,
+    sensors: &SensorRunner,
+    ctx: &PreflightCtx,
 ) -> Result<Verdict, String> {
     if !crate::file::valid_name(&file.name) {
         return Err("name: [a-z0-9][a-z0-9-]*, at most 40 chars".into());
     }
     let spec = crate::file::parse(&file.name, &crate::file::render(&file.args()))?;
-    dry_run(&spec, sensors, None).await
+    dry_run_with_ctx(&spec, sensors, None, ctx).await
 }
 
 async fn run<R: Runner>(
     spec: &Spec,
     sensors: &R,
     last_hash: Option<&str>,
+    ctx: &PreflightCtx,
 ) -> Result<(Verdict, Option<String>), String> {
-    let sensor = spec.sensor.as_ref().ok_or("not a watcher")?;
+    let Some(sensor) = spec.sensor.as_ref() else {
+        let checks = preflight(spec, ctx).await;
+        return Ok((
+            Verdict {
+                checks,
+                ..Verdict::default()
+            },
+            None,
+        ));
+    };
     let meta = sensors.resolve(&sensor.file).map_err(|e| e.to_string())?;
     let first = check_once(sensors, &meta, spec)
         .await
@@ -135,6 +166,7 @@ async fn run<R: Runner>(
     let would_fire =
         first.fire && (spec.fire != Fire::OnChange || last_hash != Some(hash.as_str()));
     let subject = agent::sensor::parse_envelope(&first.payload).remove("subject");
+    let checks = preflight(spec, ctx).await;
     let verdict = Verdict {
         sensor: meta.name,
         elapsed_ms: u64::try_from(first.elapsed.max(second.elapsed).as_millis())
@@ -146,6 +178,7 @@ async fn run<R: Runner>(
         would_fire,
         needs_approvals_off: spec.approvals && body_mutates(spec),
         error: None,
+        checks,
     };
     Ok((verdict, subject))
 }
@@ -184,6 +217,15 @@ pub fn body_mutates(spec: &Spec) -> bool {
 /// probe ok · needs approvals: false (body mutates) · payload flaps — …`;
 /// `sensor x.py · check broken: <error>` when `error` is set.
 pub fn render(v: &Verdict) -> String {
+    if v.sensor.is_empty() {
+        if let Some(e) = &v.error {
+            return format!("check broken: {e}");
+        }
+        return match format_failures(&v.checks) {
+            Some(summary) => format!("preflight failed — {summary}"),
+            None => "preflight: ok".to_owned(),
+        };
+    }
     if let Some(e) = &v.error {
         return format!("sensor {} · check broken: {e}", v.sensor);
     }
@@ -657,6 +699,24 @@ pub fn skip_reason(checks: &[Check]) -> Option<String> {
     })
 }
 
+/// Format every failing check as `"<item>: <reason>; ..."`, or `None` when every
+/// check passed.
+pub fn format_failures(checks: &[Check]) -> Option<String> {
+    let failed: Vec<String> = checks
+        .iter()
+        .filter(|c| !c.ok)
+        .map(|c| {
+            let reason = c.reason.as_deref().unwrap_or("failed");
+            format!("{}: {reason}", c.item)
+        })
+        .collect();
+    if failed.is_empty() {
+        None
+    } else {
+        Some(failed.join("; "))
+    }
+}
+
 /// Verify that every unescaped `{{secret:…}}` placeholder in `spec.prompt` or
 /// `spec.sensor.args` resolves to an existing local secret or configured external connection.
 fn check_secrets(spec: &Spec, ctx: &PreflightCtx) -> Result<(), String> {
@@ -948,6 +1008,7 @@ mod tests {
             &spec("say hi"),
             &fake(false, [ok(true, "p=1", 700), ok(true, "p=1", 1200)]),
             None,
+            &PreflightCtx::all_ok(),
         )
         .await
         .unwrap()
@@ -957,6 +1018,8 @@ mod tests {
         assert!(v.fire && v.would_fire && !v.flaps && !v.needs_approvals_off);
         assert_eq!(v.hash, payload_hash("p=1"));
         assert_eq!(v.probe, None);
+        assert_eq!(v.checks.len(), 9);
+        assert!(v.checks.iter().all(|c| c.ok));
     }
 
     #[tokio::test]
@@ -965,6 +1028,7 @@ mod tests {
             &spec("say hi"),
             &fake(false, [ok(true, "p=1", 1), ok(true, "p=2", 1)]),
             None,
+            &PreflightCtx::all_ok(),
         )
         .await
         .unwrap()
@@ -975,6 +1039,7 @@ mod tests {
             &spec("say hi"),
             &fake(false, [ok(true, "p=1", 1), ok(true, "p=1", 1)]),
             Some(&h),
+            &PreflightCtx::all_ok(),
         )
         .await
         .unwrap()
@@ -990,19 +1055,26 @@ mod tests {
         let mut f = fake(true, [ok(false, "p", 1), ok(false, "p", 1)]);
         f.probe = Ok(Some("token invalid".into()));
         assert_eq!(
-            run(&spec("say hi"), &f, None).await.unwrap_err(),
+            run(&spec("say hi"), &f, None, &PreflightCtx::all_ok())
+                .await
+                .unwrap_err(),
             "probe: token invalid"
         );
 
         let f = fake(true, [ok(false, "p", 1), ok(false, "p", 1)]);
-        let v = run(&spec("say hi"), &f, None).await.unwrap().0;
+        let v = run(&spec("say hi"), &f, None, &PreflightCtx::all_ok())
+            .await
+            .unwrap()
+            .0;
         assert_eq!(v.probe.as_deref(), Some("ok"));
         assert!(!v.would_fire);
 
         let mut f = fake(false, [ok(false, "p", 1), ok(false, "p", 1)]);
         f.meta = Err(SensorError::NeedsCpython);
         assert_eq!(
-            run(&spec("say hi"), &f, None).await.unwrap_err(),
+            run(&spec("say hi"), &f, None, &PreflightCtx::all_ok())
+                .await
+                .unwrap_err(),
             "when: needs cpython, none found"
         );
 
@@ -1014,7 +1086,9 @@ mod tests {
             ],
         );
         assert_eq!(
-            run(&spec("say hi"), &f, None).await.unwrap_err(),
+            run(&spec("say hi"), &f, None, &PreflightCtx::all_ok())
+                .await
+                .unwrap_err(),
             "dry run: timeout after 20s"
         );
     }
@@ -1072,7 +1146,14 @@ mod tests {
             }
         };
         assert_eq!(err("nope").await, "no such schedule");
-        assert_eq!(err("clock").await, "not a watcher");
+        let clock = actor
+            .ask(crate::TestSchedule {
+                name: "clock".into(),
+            })
+            .await
+            .expect("plain routine returns preflight checklist");
+        assert_eq!(clock.checks.len(), 9);
+        assert!(clock.sensor.is_empty());
         assert_eq!(err("gone").await, "when: no such sensor: nope.py");
         assert_eq!(err("w").await, "dry run: sensor runtime: no worker pool");
     }
@@ -1089,6 +1170,7 @@ mod tests {
             would_fire: false,
             needs_approvals_off: true,
             error: None,
+            checks: Vec::new(),
         };
         assert_eq!(
             render(&v),
@@ -1440,5 +1522,187 @@ mod tests {
         // Routine without environments does not invoke the hook.
         let no_env = plain_spec("", "hello");
         assert!(item(&preflight(&no_env, &fail_ctx).await, "environments").ok);
+    }
+
+    #[tokio::test]
+    async fn test_schedule_plain_cron_returns_nine_checks() {
+        use kameo::actor::Spawn as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = crate::fire_tests::actor(
+            dir.path(),
+            &[(
+                "cron-job",
+                "---\ncron: \"0 9 * * 1-5\"\n---\nmorning brief\n",
+            )],
+        )
+        .await;
+        let actor = crate::Schedule::spawn(s);
+        let verdict = actor
+            .ask(crate::TestSchedule {
+                name: "cron-job".into(),
+            })
+            .await
+            .expect("plain cron routine must return Ok Verdict, not `not a watcher`");
+        assert!(verdict.sensor.is_empty());
+        assert_eq!(verdict.checks.len(), 9);
+        let names: Vec<&str> = verdict.checks.iter().map(|c| c.item.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "model",
+                "effort",
+                "cwd",
+                "agent",
+                "engine",
+                "sensor",
+                "until",
+                "secrets",
+                "environments",
+            ]
+        );
+        assert!(verdict.checks.iter().all(|c| c.ok && c.reason.is_none()));
+        assert_eq!(render(&verdict), "preflight: ok");
+    }
+
+    #[tokio::test]
+    async fn test_schedule_file_plain_with_bad_model_reports_model_check_failed() {
+        use kameo::actor::Spawn as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = crate::fire_tests::actor(dir.path(), &[]).await;
+        s.fake_preflight =
+            Some(PreflightCtx::all_ok().with_model(|m| Err(format!("unknown model `{m}`"))));
+        let actor = crate::Schedule::spawn(s);
+        let file = crate::file::ScheduleFile {
+            name: "bad-model".into(),
+            cron: Some("0 9 * * 1-5".into()),
+            model: Some("nope/none".into()),
+            prompt: "morning brief".into(),
+            enabled: true,
+            approvals: true,
+            ..Default::default()
+        };
+        let verdict = actor
+            .ask(crate::TestFile(file))
+            .await
+            .expect("plain routine with bad model returns Verdict with checks");
+        assert!(verdict.sensor.is_empty());
+        assert_eq!(verdict.checks.len(), 9);
+        let model = item(&verdict.checks, "model");
+        assert!(!model.ok);
+        assert_eq!(model.reason.as_deref(), Some("unknown model `nope/none`"));
+        assert!(
+            verdict
+                .checks
+                .iter()
+                .filter(|c| c.item != "model")
+                .all(|c| c.ok)
+        );
+        assert_eq!(
+            render(&verdict),
+            "preflight failed — model: unknown model `nope/none`"
+        );
+
+        // Real parse errors still return Err.
+        let broken = crate::file::ScheduleFile {
+            name: "bad name!".into(),
+            cron: Some("0 9 * * 1-5".into()),
+            prompt: "hi".into(),
+            ..Default::default()
+        };
+        assert!(actor.ask(crate::TestFile(broken)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn preflight_schedule_returns_checks_and_errors_on_unknown() {
+        use kameo::actor::Spawn as _;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(agent::sensor::DIR)).unwrap();
+        std::fs::write(
+            dir.path().join(agent::sensor::DIR).join("fs_exists.py"),
+            "# theuth-sensor: fs_exists 1\nasync def check(state, args):\n    return {}\n",
+        )
+        .unwrap();
+        let (mut s, _) = crate::fire_tests::actor(
+            dir.path(),
+            &[
+                ("plain", "---\ncron: \"0 9 * * 1-5\"\n---\nhi\n"),
+                (
+                    "watcher",
+                    "---\nevery: 60s\nwhen: fs_exists.py path=/tmp/x\nmax_runs: 3\nmodel: nope/none\n---\nwatch\n",
+                ),
+            ],
+        )
+        .await;
+        s.fake_preflight =
+            Some(PreflightCtx::all_ok().with_model(|m| Err(format!("unknown model `{m}`"))));
+        let actor = crate::Schedule::spawn(s);
+
+        let plain = actor
+            .ask(crate::PreflightSchedule {
+                name: "plain".into(),
+            })
+            .await
+            .expect("saved plain routine preflights cleanly");
+        assert_eq!(plain.checks.len(), 9);
+        assert!(plain.checks.iter().all(|c| c.ok));
+
+        // Watcher succeeds even without a Monty worker pool because preflight_schedule skips dry-run.
+        let watcher = actor
+            .ask(crate::PreflightSchedule {
+                name: "watcher".into(),
+            })
+            .await
+            .expect("preflight_schedule skips sensor dry-run");
+        assert_eq!(watcher.checks.len(), 9);
+        assert!(!item(&watcher.checks, "model").ok);
+
+        // Unknown name returns the same error as test_schedule.
+        let err = actor
+            .ask(crate::PreflightSchedule {
+                name: "missing".into(),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "no such schedule");
+    }
+
+    #[tokio::test]
+    async fn watcher_verdict_keeps_sensor_fields_and_gains_checks() {
+        let s = file::parse(
+            "w",
+            "---\nevery: 60s\nwhen: fs_exists.py path=/tmp/x\nmax_runs: 3\nmodel: nope/none\n---\npush the fix\n",
+        )
+        .unwrap();
+        let ctx = PreflightCtx::all_ok().with_model(|m| Err(format!("unknown model `{m}`")));
+        let (v, subject) = run(
+            &s,
+            &fake(
+                true,
+                [
+                    ok(true, "subject=PR#1\np=1", 400),
+                    ok(true, "subject=PR#1\np=1", 900),
+                ],
+            ),
+            None,
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(subject.as_deref(), Some("PR#1"));
+        assert_eq!(v.sensor, "fs_exists.py");
+        assert_eq!(v.elapsed_ms, 900);
+        assert!(v.fire);
+        assert!(v.would_fire);
+        assert!(!v.flaps);
+        assert_eq!(v.probe.as_deref(), Some("ok"));
+        assert!(v.needs_approvals_off);
+        assert_eq!(v.error, None);
+        assert_eq!(v.checks.len(), 9);
+        assert!(!item(&v.checks, "model").ok);
+        assert_eq!(
+            item(&v.checks, "model").reason.as_deref(),
+            Some("unknown model `nope/none`")
+        );
     }
 }

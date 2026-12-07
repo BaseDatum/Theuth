@@ -155769,6 +155769,32 @@
         ],
         "description": "String or list of strings (`on.type` in 231 §3)."
       },
+      "method.schedule.output.Check": {
+        "description": "One item of a routine's preflight checklist.",
+        "properties": {
+          "item": {
+            "description": "Item name: `model`, `effort`, `cwd`, `agent`, `engine`, `sensor`, `until`, `secrets`, or `environments`.",
+            "type": "string"
+          },
+          "ok": {
+            "description": "`true` when the requirement is satisfied or does not apply to this routine.",
+            "type": "boolean"
+          },
+          "reason": {
+            "description": "Failure reason when `ok` is `false`; `None` when `ok` is `true`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "item",
+          "ok",
+          "reason"
+        ],
+        "type": "object"
+      },
       "method.schedule.output.LastCheck": {
         "description": "The last sensor check of a watcher (40 §3.1, §6): `ScheduleInfo.last_check`.",
         "properties": {
@@ -155861,6 +155887,22 @@
         },
         "required": [
           "event"
+        ],
+        "type": "object"
+      },
+      "method.schedule.output.PreflightResult": {
+        "description": "Result of [`PreflightSchedule`] (`preflight_schedule` RPC).",
+        "properties": {
+          "checks": {
+            "description": "Pre-flight checklist items in fixed order.",
+            "items": {
+              "$ref": "#/components/schemas/method.schedule.output.Check"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "checks"
         ],
         "type": "object"
       },
@@ -156645,6 +156687,14 @@
       "method.schedule.output.Verdict": {
         "description": "The 40 §1.12 verdict: what `schedule` replies with for a `when:` file,\n`/schedules test` shows, and the desktop's Test button expands.",
         "properties": {
+          "checks": {
+            "default": [],
+            "description": "Pre-flight checklist items in fixed order.",
+            "items": {
+              "$ref": "#/components/schemas/method.schedule.output.Check"
+            },
+            "type": "array"
+          },
           "elapsed_ms": {
             "description": "Wall clock of the (first) dry run.",
             "format": "uint64",
@@ -156699,7 +156749,33 @@
           "probe",
           "would_fire",
           "needs_approvals_off",
-          "error"
+          "error",
+          "checks"
+        ],
+        "type": "object"
+      },
+      "method.schedule.receiver.Check": {
+        "description": "One item of a routine's preflight checklist.",
+        "properties": {
+          "item": {
+            "description": "Item name: `model`, `effort`, `cwd`, `agent`, `engine`, `sensor`, `until`, `secrets`, or `environments`.",
+            "type": "string"
+          },
+          "ok": {
+            "description": "`true` when the requirement is satisfied or does not apply to this routine.",
+            "type": "boolean"
+          },
+          "reason": {
+            "description": "Failure reason when `ok` is `false`; `None` when `ok` is `true`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "item",
+          "ok"
         ],
         "type": "object"
       },
@@ -156792,6 +156868,22 @@
             "description": "Event type string or list (optional if `match` is given)."
           }
         },
+        "type": "object"
+      },
+      "method.schedule.receiver.PreflightResult": {
+        "description": "Result of [`PreflightSchedule`] (`preflight_schedule` RPC).",
+        "properties": {
+          "checks": {
+            "description": "Pre-flight checklist items in fixed order.",
+            "items": {
+              "$ref": "#/components/schemas/method.schedule.receiver.Check"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "checks"
+        ],
         "type": "object"
       },
       "method.schedule.receiver.RunInfo": {
@@ -157512,6 +157604,14 @@
       "method.schedule.receiver.Verdict": {
         "description": "The 40 §1.12 verdict: what `schedule` replies with for a `when:` file,\n`/schedules test` shows, and the desktop's Test button expands.",
         "properties": {
+          "checks": {
+            "default": [],
+            "description": "Pre-flight checklist items in fixed order.",
+            "items": {
+              "$ref": "#/components/schemas/method.schedule.receiver.Check"
+            },
+            "type": "array"
+          },
           "elapsed_ms": {
             "description": "Wall clock of the (first) dry run.",
             "format": "uint64",
@@ -192973,6 +193073,32 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "preflight_schedule",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.schedule.output.PreflightResult"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.schedule.receiver.PreflightResult"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "schedule"
     },
     {
       "name": "probe_secret_connection",

@@ -144,9 +144,9 @@ pub struct ListSchedules;
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct ListSensors;
 
-/// `ask` → `Result<Verdict, String>`: the 40 §1.12 dry run on an unsaved file
-/// (108 §9.4) — nothing written, bound or reconciled. `Err` with the parse
-/// error or `not a watcher`.
+/// `ask` → `Result<Verdict, String>`: pre-flight checklist (and 40 §1.12 sensor
+/// dry run for a watcher) on an unsaved file (108 §9.4) — nothing written, bound
+/// or reconciled. `Err` with the name rule, parse error, or sensor dry-run error.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TestFile(pub file::ScheduleFile);
 
@@ -371,14 +371,37 @@ pub struct Done {
     pub why: String,
 }
 
-/// `ask` → `Result<Verdict, String>`: the 40 §1.12 verdict on demand
-/// (`/schedules test <name>`, `schedule_status <name>`): dry-run the sensor
-/// twice, run `probe`, report. `Err("no such schedule" | "not a watcher" | …)`.
+/// `ask` → `Result<Verdict, String>`: pre-flight checklist on demand
+/// (`/schedules test <name>`, `test_schedule`); for a watcher, also dry-runs the
+/// sensor twice and runs `probe`. `Err("no such schedule" | <parse error> | …)`.
 /// Runs through `validate.rs`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TestSchedule {
     /// File stem.
     pub name: String,
+}
+
+/// `ask` → `Result<PreflightResult, String>`: cheap pre-flight checklist for a
+/// saved routine without running any sensor dry-run.
+/// `Err("no such schedule" | <parse error>)`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PreflightSchedule {
+    /// File stem.
+    pub name: String,
+}
+
+/// `ask` → `Vec<validate::Check>`: run preflight on an in-memory spec using the
+/// actor's [`validate::PreflightCtx`].
+pub(crate) struct PreflightSpec(pub file::Spec);
+
+/// Result of [`PreflightSchedule`] (`preflight_schedule` RPC).
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct PreflightResult {
+    /// Pre-flight checklist items in fixed order.
+    pub checks: Vec<validate::Check>,
 }
 
 /// `ask` → `Result<SessionId, String>`: create the watcher's session now, before
@@ -492,6 +515,9 @@ pub struct Verdict {
     pub needs_approvals_off: bool,
     /// The dry run failed; the reason (`SensorError` display). Other fields are then defaults.
     pub error: Option<String>,
+    /// Pre-flight checklist items in fixed order.
+    #[serde(default)]
+    pub checks: Vec<validate::Check>,
 }
 
 /// How a fire with `agent:` becomes a task (67 §7.4): the tasks plugin
@@ -3452,7 +3478,8 @@ impl Message<TestFile> for Schedule {
     type Reply = Result<Verdict, String>;
 
     async fn handle(&mut self, m: TestFile, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        validate::test_file(&m.0, &self.sensors).await
+        let ctx = self.preflight_ctx();
+        validate::test_file_with_ctx(&m.0, &self.sensors, &ctx).await
     }
 }
 
@@ -4170,9 +4197,14 @@ impl Message<TestSchedule> for Schedule {
 
     async fn handle(&mut self, m: TestSchedule, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let e = self.entries.get(&m.name).ok_or("no such schedule")?;
-        let spec = e.spec.as_ref().map_err(Clone::clone)?;
+        let spec = e.spec.as_ref().map_err(Clone::clone)?.clone();
+        let ctx = self.preflight_ctx();
         if spec.sensor.is_none() {
-            return Err("not a watcher".into());
+            let checks = validate::preflight(&spec, &ctx).await;
+            return Ok(Verdict {
+                checks,
+                ..Verdict::default()
+            });
         }
         // 40 §1.12, §6: the verdict on demand. `would_fire` compares against the
         // last fired hash, as the gate would.
@@ -4183,7 +4215,8 @@ impl Message<TestSchedule> for Schedule {
                 None
             }
         };
-        let verdict = validate::dry_run(spec, &self.sensors, last_hash.as_deref()).await?;
+        let verdict =
+            validate::dry_run_with_ctx(&spec, &self.sensors, last_hash.as_deref(), &ctx).await?;
         let outcome = format!(
             "test: {}",
             if verdict.would_fire {
@@ -4200,6 +4233,35 @@ impl Message<TestSchedule> for Schedule {
             tracing::error!(name = %m.name, "test not recorded: {e:#}");
         }
         Ok(verdict)
+    }
+}
+
+impl Message<PreflightSchedule> for Schedule {
+    type Reply = Result<PreflightResult, String>;
+
+    async fn handle(
+        &mut self,
+        m: PreflightSchedule,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let e = self.entries.get(&m.name).ok_or("no such schedule")?;
+        let spec = e.spec.as_ref().map_err(Clone::clone)?;
+        let ctx = self.preflight_ctx();
+        let checks = validate::preflight(spec, &ctx).await;
+        Ok(PreflightResult { checks })
+    }
+}
+
+impl Message<PreflightSpec> for Schedule {
+    type Reply = Vec<validate::Check>;
+
+    async fn handle(
+        &mut self,
+        m: PreflightSpec,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let ctx = self.preflight_ctx();
+        validate::preflight(&m.0, &ctx).await
     }
 }
 
