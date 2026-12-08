@@ -254,6 +254,7 @@ tools.mcp-progress#McpProgress public
 tools.reminders#ReminderCancelled public
 tools.reminders#ReminderFired public
 tools.reminders#ReminderSet public
+update.progress#UpdateProgress public
 update.ready#UpdateReady public
 voice.events#DictationDevice public
 voice.events#DictationFinished public

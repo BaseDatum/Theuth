@@ -117,13 +117,21 @@ impl InstallProbe for SystemInstallProbe {
 /// Pure in-memory [`InstallProbe`] for deterministic unit and integration tests.
 #[derive(Clone, Debug)]
 pub struct MockInstallProbe {
+    /// Simulated OS name (`"macos"`, `"linux"`, `"windows"`).
     pub os: String,
+    /// Simulated CPU architecture (`"aarch64"`, `"x86_64"`).
     pub arch: String,
+    /// Simulated running executable path.
     pub exe: Option<PathBuf>,
+    /// Simulated environment variables.
     pub env: HashMap<String, String>,
+    /// Virtual paths reported as existing.
     pub paths: HashSet<PathBuf>,
+    /// Virtual UTF-8 file contents (e.g. `/proc/1/cgroup`).
     pub files: HashMap<PathBuf, String>,
+    /// Virtual directories reported as writable without elevation.
     pub writable_dirs: HashSet<PathBuf>,
+    /// Whether the process runs under a service manager (launchd/systemd).
     pub managed: bool,
 }
 

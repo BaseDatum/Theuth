@@ -513,6 +513,7 @@ pub(crate) fn install_macos_bundle(archive_path: &Path, bundle_dest: &Path) -> a
 /// Installer that always refuses with a diagnostic reason (e.g. containers).
 #[derive(Clone, Debug)]
 pub struct RefusingInstaller {
+    /// Human-readable refusal reason returned by [`Installer::install_release`].
     pub reason: String,
 }
 

@@ -421,14 +421,23 @@ struct NotifyHandle(Arc<tokio::sync::Notify>);
 
 /// Injectable options for spawning an isolated [`UpdateActor`] in tests.
 pub struct UpdateActorOptions {
+    /// Update configuration (`enabled`, `channel`, `url`, `interval_secs`).
     pub cfg: UpdateConfig,
+    /// Whether to behave as a debug build (refuses `update_apply`).
     pub debug_build: bool,
+    /// Injectable environment probe for install-kind and writability checks.
     pub probe: Arc<dyn InstallProbe>,
+    /// Optional installer override; `None` selects the production installer for the detected kind.
     pub installer: Option<Arc<dyn installer::Installer>>,
+    /// Detached process restarter invoked after an update is staged and committed.
     pub restarter: Arc<dyn installer::Restarter>,
+    /// Optional current-version override for isolated tests; `None` uses `platform::version::get()`.
     pub current_override: Option<Version>,
+    /// Optional minisign public key override; `None` uses [`PUBKEY`].
     pub pubkey_b64: Option<String>,
+    /// Optional ML-DSA-65 release public key override; `None` uses [`PUBKEY_PQ`].
     pub pubkey_pq: Option<String>,
+    /// Optional callback reporting external stream attachment count.
     pub attached: Option<Arc<dyn Fn() -> usize + Send + Sync>>,
 }
 

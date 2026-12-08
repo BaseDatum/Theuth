@@ -47,11 +47,17 @@ pub const MAX_READERS: usize = 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Stage {
+    /// Downloading the release archive.
     Downloading,
+    /// Staging and atomically swapping the new binary or bundle.
     Installing,
+    /// Draining and restarting into the newly installed release.
     Restarting,
+    /// Early startup before mesh, sessions, or RPC/UI server init.
     Starting,
+    /// RPC listener is bound and serving requests.
     Ready,
+    /// Update failed; `error` carries the diagnostic reason.
     Failed,
 }
 
@@ -75,21 +81,32 @@ impl Stage {
 /// JSON signing is unambiguous across implementations.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StageRec {
+    /// Current lifecycle stage.
     pub stage: Stage,
+    /// Running engine product version.
     pub version: String,
+    /// Target release version when updating, else `None`.
     pub target_version: Option<String>,
+    /// Error message (populated iff `stage == Stage::Failed`).
     pub error: Option<String>,
+    /// Unix timestamp in milliseconds when the record was created.
     pub at_ms: u64,
 }
 
 /// Signed request body for `POST /stage/v1/{stage_id}` (STAGE CONTRACT v2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagePostBody {
+    /// Envelope schema version (always `1`).
     pub v: u8,
+    /// Strictly monotonic per-engine sequence number.
     pub seq: u64,
+    /// Stage record payload.
     pub rec: StageRec,
+    /// Owner device reader key hashes (`base64url_nopad(sha256(device_mldsa_pub))`, max 32).
     pub readers: Vec<String>,
+    /// Engine's ML-DSA-65 public key (`base64url_nopad`, 1,952 bytes).
     pub pubkey: String,
+    /// ML-DSA-65 signature over the STAGE CONTRACT v2 signing input (`base64url_nopad`).
     pub sig: String,
 }
 
@@ -308,6 +325,7 @@ pub struct HttpStageSink {
 }
 
 impl HttpStageSink {
+    /// Create a new HTTP stage sink targeting `relay_base` (`https://...` or `http://...`).
     pub fn new(relay_base: String) -> anyhow::Result<Self> {
         let client = reqwest::Client::builder()
             .connect_timeout(STAGE_POST_TIMEOUT)
@@ -335,6 +353,7 @@ impl StageSink for HttpStageSink {
 /// Source of owner reader key hashes (read from sqlite in prod, injectable in tests).
 #[async_trait::async_trait]
 pub trait ReaderSource: Send + Sync {
+    /// Return up to [`MAX_READERS`] `base64url_nopad(sha256(device_mldsa_pub))` hashes.
     async fn readers(&self) -> Vec<String>;
 }
 
