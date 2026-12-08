@@ -1,10 +1,12 @@
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery } from '@tanstack/react-query'
+import { useEffect, useRef } from 'react'
 import { Copy } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { notify as toast } from '@/lib/notify'
 import { AllowList, ChannelStatusRow, useChannelEvents } from '@/components/settings/Channels'
 import { Dot, Row, Section, useAction } from '@/components/settings/shared'
+import { useLinkWatch } from '@/components/settings/useLinkWatch'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -20,10 +22,10 @@ import { Button } from '@/components/ui/button'
 import { queryKeys, useApi } from '@/lib/rpc'
 import type { SignalStatus } from "@/rpc/bindings/method.signal.output"
 
-/** Live link: Linked/Connected are linked; LinkUrl/Unlinked are not (even if an old engine says registered). Anything else (no state, Disconnected, DaemonOnly) follows `registered`. */
+/** Live link: Linked/Connected are linked; LinkUrl/Unlinked/NotLinked/LinkExpired are not (even if an old engine says registered). Anything else (no state, Disconnected, DaemonOnly) follows `registered`. */
 export function signalLinked(s: SignalStatus): boolean {
   const t = s.state?.type
-  if (t === 'LinkUrl' || t === 'Unlinked') return false
+  if (t === 'LinkUrl' || t === 'Unlinked' || t === 'NotLinked' || t === 'LinkExpired') return false
   if (t === 'Linked' || t === 'Connected') return true
   return s.registered
 }
@@ -44,6 +46,10 @@ export function signalState(s: SignalStatus): string {
       return 'unlinked'
     case 'DaemonOnly':
       return 'daemon only'
+    case 'NotLinked':
+      return 'Not linked — press Link'
+    case 'LinkExpired':
+      return 'Code expired — press Link for a new one'
   }
 }
 
@@ -54,13 +60,24 @@ export function Signal() {
   useChannelEvents('signal.events@1', queryKeys.signal)
   const status = useQuery({ enabled: canQuery1, queryKey: queryKeys.signal, queryFn: () => api.signal_status() })
   const keys = [queryKeys.signal]
-  const link = useAction((_: void) => api.signal_link())
+  const link = useAction((_: void) => api.signal_link(), { keys })
   const unlink = useAction((_: void) => api.signal_unlink(), { keys, onSuccess: () => link.reset() })
   const allow = useAction((n: string) => api.signal_allow(n), { keys })
   const remove = useAction((n: string) => api.signal_remove_allowed(n), { keys })
   const s = status.data
-  const linkUrl = link.data ?? (s?.state?.type === 'LinkUrl' ? s.state.url : null)
+  // The QR is the live status, never the Link call's own answer: a renewal replaces it and any other state drops it.
+  const linkUrl = s?.state?.type === 'LinkUrl' ? s.state.url : null
   const linked = s ? signalLinked(s) : false
+  const inLinkUrl = linkUrl !== null
+  const wasLinkUrl = useRef(false)
+  useEffect(() => {
+    if (wasLinkUrl.current && !inLinkUrl) link.reset()
+    wasLinkUrl.current = inLinkUrl
+  }, [inLinkUrl, link.reset])
+  // Lease rule: hold it while a QR is on screen (state LinkUrl), or the Link call is pending, or it has answered and
+  // the status refetch that will show its QR is in flight; never when Linked/Connected, nor idle in
+  // NotLinked/LinkExpired. Opening the page never pairs: only the Link button does.
+  useLinkWatch((watching) => api.signal_link_watch(watching), !linked && (inLinkUrl || link.isPending || (link.isSuccess && status.isFetching)))
 
   return (
     <Section title="Signal">

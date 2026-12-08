@@ -51,6 +51,8 @@ test('signalState: one phrase per variant and fallback when state is null', () =
     [{ type: 'Disconnected', retry_in_secs: 15 }, 'disconnected, retrying in 15s'],
     [{ type: 'Unlinked' }, 'unlinked'],
     [{ type: 'DaemonOnly' }, 'daemon only'],
+    [{ type: 'NotLinked' }, 'Not linked — press Link'],
+    [{ type: 'LinkExpired' }, 'Code expired — press Link for a new one'],
   ]
   for (const [state, phrase] of cases) expect(signalState(base(state))).toBe(phrase)
   expect(signalState(base(null, false))).toBe('not linked')
@@ -123,12 +125,14 @@ test('card: Unlinked with registered:true (stale engine) shows Link, not Unlink'
   expect(html).not.toContain('Unlink')
 })
 
-test('signalLinked: LinkUrl/Unlinked override registered; Linked/Connected are linked; the rest follow registered', () => {
+test('signalLinked: LinkUrl/Unlinked/NotLinked/LinkExpired override registered; Linked/Connected are linked; the rest follow registered', () => {
   const fixed: [SignalEvent, boolean][] = [
     [{ type: 'LinkUrl', url: qrUrl, expires_at_ms: 0 }, false],
     [{ type: 'Linked', number: '+15551234567' }, true],
     [{ type: 'Connected' }, true],
     [{ type: 'Unlinked' }, false],
+    [{ type: 'NotLinked' }, false],
+    [{ type: 'LinkExpired' }, false],
   ]
   for (const [state, linked] of fixed) {
     expect(signalLinked(base(state, true))).toBe(linked)
@@ -139,4 +143,21 @@ test('signalLinked: LinkUrl/Unlinked override registered; Linked/Connected are l
     expect(signalLinked(base(state, true))).toBe(true)
     expect(signalLinked(base(state, false))).toBe(false)
   }
+})
+
+test('card: NotLinked and LinkExpired show their phrase and the Link button, no Unlink, no QR', async () => {
+  const cases: [SignalEvent, string][] = [
+    [{ type: 'NotLinked' }, 'Not linked — press Link'],
+    [{ type: 'LinkExpired' }, 'Code expired — press Link for a new one'],
+  ]
+  for (const [state, phrase] of cases)
+    for (const registered of [false, true]) {
+      signal = base(state, registered, null)
+      const html = await render()
+      expect(html).toContain(phrase)
+      expect(html).toMatch(/<button[^>]*>Link</)
+      expect(html).not.toContain('Unlink')
+      expect(html).not.toContain('Link this device')
+      expect(html).not.toContain('<svg')
+    }
 })
