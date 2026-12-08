@@ -841,21 +841,60 @@ pub fn is_part_pinned(
     })
 }
 
+/// Reason to trim the whole message `(seq, msg)` for `Trim` marks matching `match_applied`
+/// (`false` = pending, `true` = already applied), and `None` if pinned!
+fn trim_reason_for_message<'a>(
+    seq: i64,
+    msg: &ChatMessage,
+    marks: &'a [ContextMark],
+    match_applied: bool,
+) -> Option<&'a str> {
+    if is_message_pinned(seq, msg, marks) {
+        return None;
+    }
+    marks.iter().rev().find_map(|m| {
+        if m.kind != MarkKind::Trim || m.applied != match_applied {
+            return None;
+        }
+        match &m.target {
+            MarkTarget::SeqRange { from, to } if seq >= *from && seq <= *to => Some(m.why.as_str()),
+            _ => None,
+        }
+    })
+}
+
 /// Reason to trim the whole message `(seq, msg)` (only for pending `Trim` marks, and `None` if pinned!).
 fn pending_trim_reason_for_message<'a>(
     seq: i64,
     msg: &ChatMessage,
     marks: &'a [ContextMark],
 ) -> Option<&'a str> {
-    if is_message_pinned(seq, msg, marks) {
+    trim_reason_for_message(seq, msg, marks, false)
+}
+
+/// Reason to trim a specific part (`ToolResponse` by `CallId` or `Binary`/attachment by `Attachment`)
+/// for `Trim` marks matching `match_applied`. Pin ALWAYS overrides trim.
+fn trim_reason_for_part<'a>(
+    seq: i64,
+    part_idx: usize,
+    part: &ContentPart,
+    marks: &'a [ContextMark],
+    match_applied: bool,
+) -> Option<(&'a MarkTarget, &'a str)> {
+    if is_part_pinned(seq, part_idx, part, marks) {
         return None;
     }
     marks.iter().rev().find_map(|m| {
-        if m.kind != MarkKind::Trim || m.applied {
+        if m.kind != MarkKind::Trim || m.applied != match_applied {
             return None;
         }
-        match &m.target {
-            MarkTarget::SeqRange { from, to } if seq >= *from && seq <= *to => Some(m.why.as_str()),
+        match (&m.target, part) {
+            (MarkTarget::CallId(id), ContentPart::ToolResponse(r)) if r.call_id == *id => {
+                Some((&m.target, m.why.as_str()))
+            }
+            (MarkTarget::Attachment(att), p) if matches_attachment(seq, part_idx, p, att) => {
+                Some((&m.target, m.why.as_str()))
+            }
             _ => None,
         }
     })
@@ -869,23 +908,7 @@ fn pending_trim_reason_for_part<'a>(
     part: &ContentPart,
     marks: &'a [ContextMark],
 ) -> Option<(&'a MarkTarget, &'a str)> {
-    if is_part_pinned(seq, part_idx, part, marks) {
-        return None;
-    }
-    marks.iter().rev().find_map(|m| {
-        if m.kind != MarkKind::Trim || m.applied {
-            return None;
-        }
-        match (&m.target, part) {
-            (MarkTarget::CallId(id), ContentPart::ToolResponse(r)) if r.call_id == *id => {
-                Some((&m.target, m.why.as_str()))
-            }
-            (MarkTarget::Attachment(att), p) if matches_attachment(seq, part_idx, p, att) => {
-                Some((&m.target, m.why.as_str()))
-            }
-            _ => None,
-        }
-    })
+    trim_reason_for_part(seq, part_idx, part, marks, false)
 }
 
 fn msg_has_pending_part_trim(seq: i64, msg: &ChatMessage, marks: &[ContextMark]) -> bool {
@@ -970,6 +993,23 @@ pub fn apply_pending_marks(
     marks: &[ContextMark],
     mode: TrimMode,
 ) -> ApplyResult {
+    apply_marks_filtered(history, marks, mode, false)
+}
+
+/// Re-derive in-memory stubs on reload for `Trim` marks already persisted with `applied = 1`
+/// (e.g., after a mid-epoch restart when `Store::frame` reloads raw untouched `messages` rows).
+/// Leaves pending (`applied = 0`) marks untouched so prompt cache stability is preserved, and
+/// still honors all `Pin` marks and tool-call/result pairing.
+pub fn reapply_applied_marks(history: &[(i64, ChatMessage)], marks: &[ContextMark]) -> ApplyResult {
+    apply_marks_filtered(history, marks, TrimMode::None, true)
+}
+
+fn apply_marks_filtered(
+    history: &[(i64, ChatMessage)],
+    marks: &[ContextMark],
+    mode: TrimMode,
+    match_applied: bool,
+) -> ApplyResult {
     let before_tokens: u32 = history
         .iter()
         .map(|(_, m)| compact::est(m))
@@ -992,7 +1032,7 @@ pub fn apply_pending_marks(
         if pinned_seqs.contains(seq) {
             continue;
         }
-        if let Some(why) = pending_trim_reason_for_message(*seq, msg, marks) {
+        if let Some(why) = trim_reason_for_message(*seq, msg, marks, match_applied) {
             whole_trim.insert(*seq);
             whole_why.insert(*seq, why.to_owned());
         }
@@ -1070,7 +1110,9 @@ pub fn apply_pending_marks(
         let mut part_why_logged: Option<String> = None;
 
         for (p_idx, part) in msg.content.iter().enumerate() {
-            if let Some((target, why)) = pending_trim_reason_for_part(*seq, p_idx, part, marks) {
+            if let Some((target, why)) =
+                trim_reason_for_part(*seq, p_idx, part, marks, match_applied)
+            {
                 modified = true;
                 part_why_logged = Some(why.to_owned());
                 match (target, part) {
@@ -1148,11 +1190,15 @@ pub fn apply_pending_marks(
         .map(|(_, m)| compact::est(m))
         .fold(0u32, u32::saturating_add);
     let saved_tokens = before_tokens.saturating_sub(after_tokens);
-    let applied_mark_ids: Vec<i64> = marks
-        .iter()
-        .filter(|m| m.kind == MarkKind::Trim && !m.applied)
-        .map(|m| m.id)
-        .collect();
+    let applied_mark_ids: Vec<i64> = if match_applied {
+        Vec::new()
+    } else {
+        marks
+            .iter()
+            .filter(|m| m.kind == MarkKind::Trim && !m.applied)
+            .map(|m| m.id)
+            .collect()
+    };
 
     ApplyResult {
         history: out,
