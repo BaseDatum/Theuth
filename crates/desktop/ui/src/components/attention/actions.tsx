@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { FIRST_ANSWERS, contactFirstOf, useFirstWaiting } from '@/lib/contacts'
+import { actionCall, isGuardrailItem, isLimitItem } from '@/lib/attention-actions'
 import { canPopout, openPopout } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
@@ -185,6 +186,11 @@ export function KindActions({ item, size = 'xs', onResolved }: { item: Attention
   const first = item.kind === 'contact_first' ? contactFirstOf(item.id) : null
   // `useInboxActions` puts the failure on the item (no toast); the swallowed rejection only keeps the screen where it is.
   const then = (p: Promise<unknown>) => void p.then(() => onResolved?.(), () => undefined)
+  // Only the actions this app can run get a button; an unknown method (a newer engine) is left out.
+  const own = (item.actions ?? []).flatMap((a) => {
+    const call = actionCall(a)
+    return call ? [[a, call] as const] : []
+  })
   return (
     // In the pane the row fills the bar, so Snooze · Dismiss (`ml-auto`) sit at its right end.
     <div className={cn('flex shrink-0 flex-wrap items-center gap-1.5', size !== 'xs' && 'min-w-0 flex-1')}>
@@ -270,7 +276,13 @@ export function KindActions({ item, size = 'xs', onResolved }: { item: Attention
         </Button>
       )}
       {item.kind === 'home' && <HomeActions item={item} size={size} busy={busy} act={act} then={then} />}
-      {item.kind === 'budget' && item.agent && (
+      {own.map(([a, call]) => (
+        // The item's own one-press action (a rate-limit breach's Lift): its label, its method, its params.
+        <Button key={a.id} size={size} disabled={busy} onClick={() => then(act.act.mutateAsync({ id: item.id, call }))}>
+          {a.label}
+        </Button>
+      ))}
+      {item.kind === 'budget' && item.agent && !isGuardrailItem(item) && !(isLimitItem(item) && own.length > 0) && (
         <Button size={size} variant="outline" className={paneClass(size, TONE_NEUTRAL)} disabled={busy} onClick={() => then(act.unpause.mutateAsync(item.agent as string))}>
           Un-pause
         </Button>

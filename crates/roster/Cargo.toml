@@ -15,6 +15,7 @@ wire = { workspace = true }
 tools = { workspace = true }
 artifact = { workspace = true }  # the attention inbox records `ArtifactShown` (104 A1)
 tasks = { workspace = true }
+schedule = { workspace = true }  # unpinned-routine AttentionSink adapter
 agent = { workspace = true }
 knowledge = { workspace = true }
 document = { workspace = true }
@@ -40,6 +41,7 @@ ts-rs = { workspace = true, optional = true }
 [dev-dependencies]
 figment = { workspace = true }
 agent = { workspace = true, features = ["test-support"] }
+schedule = { workspace = true }
 tempfile = "3"
 
 [features]

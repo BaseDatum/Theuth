@@ -606,6 +606,8 @@ fn compactor_chain_and_meeting_filter() {
         text: text.into(),
         size: 0,
         at: None,
+        call_id: None,
+        attachments: Vec::new(),
     };
     let f = UnitFilter::Meeting;
     assert!(f.keeps(&unit(Kind::User, "[meeting batch 3] ...")));

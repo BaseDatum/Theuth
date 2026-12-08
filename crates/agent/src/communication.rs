@@ -61,6 +61,18 @@ pub struct PeerIntakeFailed {
     pub reason: String,
 }
 
+/// Compact summary of one tool invocation within a completed turn, used by
+/// flag-only behavioral guardrails (such as pacer detection).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnToolCall {
+    /// Tool name (e.g. `"python"`, `"read_file"`, `"shell"`, `"remind_me_in"`).
+    pub name: String,
+    /// For `"python"` cells, the Python source executed by the cell.
+    pub code: Option<String>,
+    /// For `"python"` cells, the names of any inner theuth tools awaited by the cell.
+    pub inner_calls: Vec<String>,
+}
+
 /// `tell` (runner → `Agents`): the final result of a turn that consumed at
 /// least one peer exchange, extracted by that turn's own rows (§7), sent
 /// after persistence and before `AgentEvent::TurnFinished`.
@@ -76,6 +88,8 @@ pub struct PeerTurnFinished {
     pub text: String,
     /// The turn's stop reason.
     pub stop_reason: String,
+    /// Tool invocations performed during this turn (for flag-only pacer detection).
+    pub tools: Vec<TurnToolCall>,
 }
 
 /// Max UTF-8 bytes of one peer message body before wrapping (§8). Oversized

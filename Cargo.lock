@@ -18368,10 +18368,12 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "self-replace",
+ "serde",
  "serde_json",
  "sha2 0.11.1",
  "shlex 2.0.1",
  "sqlx",
+ "tempfile",
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
@@ -20372,6 +20374,7 @@ dependencies = [
  "rpc-core-macros",
  "runtime",
  "sandbox",
+ "schedule",
  "schemars 1.2.3",
  "secrets",
  "serde",
@@ -21573,6 +21576,7 @@ dependencies = [
  "rpc-core-macros",
  "runtime",
  "schemars 1.2.3",
+ "secrets",
  "serde",
  "serde_json",
  "sqlx",
@@ -21582,6 +21586,7 @@ dependencies = [
  "tracing",
  "ts-rs",
  "wire",
+ "zeroize",
 ]
 
 [[package]]

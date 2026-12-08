@@ -1,4 +1,4 @@
-import { useQuerySupport } from '@/rpc/capabilities'
+import { useQuerySupport, useSupported } from '@/rpc/capabilities'
 import { useQuery } from '@tanstack/react-query'
 import { ModelCombobox } from '@/components/chat/ModelCombobox'
 import { SAME_AS_NEW } from '@/components/settings/ModelDefaults'
@@ -31,6 +31,7 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { byRank, isStream, rankSummary, rootOf, streamColor, streamTaskLabel } from '@/lib/session-tree'
 import { cn } from '@/lib/utils'
 import { AgentMemory } from './AgentMemory'
+import { LimitsForm } from './AgentLimits'
 import { CharterDoc } from './CharterDoc'
 import { CharterEditor } from './CharterEditor'
 import { AccessFields, BudgetField, Field, RuntimeFields, agentPutPayload, budgetError, rootRefusal } from './RuntimeAccessFields'
@@ -198,6 +199,8 @@ function Overview({ file: f, summary: s, agents }: { file: AgentFile; summary: A
   const reports = agents.filter((a) => a.file.reports_to === f.name && a.file.name !== f.name)
   const open = useTasks({ owner: `agent:${f.name}`, state: ['todo', 'doing', 'blocked', 'review'], engine: null, project: null })
   const root = f.name === THEUTH
+  // Limits are the owner's: `agent_put` is the owner-only write (the engine keeps it from subagents and the desk), so a connection without it reads them.
+  const canPut = useSupported({ methods: ['agent_put'] })
   return (
     <div className="grid gap-3 p-4 md:grid-cols-2">
       <Card title="Identity">
@@ -280,6 +283,14 @@ function Overview({ file: f, summary: s, agents }: { file: AgentFile; summary: A
         </ul>
       </Card>
       {s && <BudgetCard file={f} summary={s} />}
+      {(f.limits !== undefined || s?.effective_limits != null) && (
+        <div className="md:col-span-2">
+          <Card title="Limits" action={<Badge variant="outline" className="font-normal normal-case">owner only</Badge>}>
+            {/* The draft restarts from the file whenever its limits change underneath it (a save, an edit elsewhere). */}
+            <LimitsForm key={JSON.stringify(f.limits ?? null)} file={f} summary={s} editable={canPut} />
+          </Card>
+        </div>
+      )}
     </div>
   )
 }

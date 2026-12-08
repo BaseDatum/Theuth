@@ -352,44 +352,64 @@ impl Agents {
             Ok(s) => s,
             Err(e) => return tracing::error!("109: spared child results unreadable: {e:#}"),
         };
-        if spared.is_empty() {
-            return;
-        }
-        // A parent whose open turn waits on this child takes the result as
-        // that wait's answer ([`ResumeWait`]), not as a new input.
-        // 139 §5.1 item 11: the "awaited" subtraction over sessions here.
-        let mut awaited: Vec<(SessionId, String)> = Vec::new();
-        for (session, turn, _) in open {
-            let waits = self
-                .store
-                .waits_of(*session, *turn)
-                .await
-                .unwrap_or_default();
-            awaited.extend(
-                waits
-                    .into_iter()
-                    .filter(|w| w.kind == WaitKind::ChildResult)
-                    .map(|w| (*session, w.target)),
-            );
-        }
-        let n = spared.len();
-        for record in spared {
-            let child = PeerAddress::local(&record.from).map(|c| c.to_string());
-            let parent = PeerAddress::local(&record.receipt.to);
-            if let (Some(c), Some(p)) = (child, parent)
-                && awaited.contains(&(p, c))
-            {
-                continue;
+        if !spared.is_empty() {
+            // A parent whose open turn waits on this child takes the result as
+            // that wait's answer ([`ResumeWait`]), not as a new input.
+            // 139 §5.1 item 11: the "awaited" subtraction over sessions here.
+            let mut awaited: Vec<(SessionId, String)> = Vec::new();
+            for (session, turn, _) in open {
+                let waits = self
+                    .store
+                    .waits_of(*session, *turn)
+                    .await
+                    .unwrap_or_default();
+                awaited.extend(
+                    waits
+                        .into_iter()
+                        .filter(|w| w.kind == WaitKind::ChildResult)
+                        .map(|w| (*session, w.target)),
+                );
             }
-            // 179 D6: a paused agent's result stays `accepted` for its un-pause.
-            if let Some(p) = parent
-                && self.paused_root(p).await.is_some()
-            {
-                continue;
+            let n = spared.len();
+            for record in spared {
+                let child = PeerAddress::local(&record.from).map(|c| c.to_string());
+                let parent = PeerAddress::local(&record.receipt.to);
+                if let (Some(c), Some(p)) = (child, parent)
+                    && awaited.contains(&(p, c))
+                {
+                    continue;
+                }
+                // 179 D6: a paused agent's result stays `accepted` for its un-pause.
+                if let Some(p) = parent
+                    && self.paused_root(p).await.is_some()
+                {
+                    continue;
+                }
+                self.deliver_spared(record, true).await;
             }
-            self.deliver_spared(record, true).await;
+            tracing::info!(n, "109: spared child results delivered");
         }
-        tracing::info!(n, "109: spared child results delivered");
+        // Reload topology for any durably parked archived-stream child results
+        // without delivering them to the archived stream; they stay parked in
+        // `peer_exchanges` until `ReparentChild` or `DeliverParkedChildResult`.
+        match self.store.parked_exchanges().await {
+            Ok(parked) if !parked.is_empty() => {
+                for record in &parked {
+                    if let Some(c) = PeerAddress::local(&record.from) {
+                        self.mirror(c).await;
+                    }
+                    if let Some(p) = PeerAddress::local(&record.receipt.to) {
+                        self.mirror(p).await;
+                    }
+                }
+                tracing::info!(
+                    n = parked.len(),
+                    "parked child results retained across restart"
+                );
+            }
+            Ok(_) => {}
+            Err(e) => tracing::error!("parked child results unreadable at boot: {e:#}"),
+        }
     }
 
     /// [`ResumeQuestion`]'s body.

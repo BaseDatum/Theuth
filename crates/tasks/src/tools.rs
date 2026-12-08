@@ -10,6 +10,7 @@ use agent::attach::AttachRef;
 use kameo::actor::ActorRef;
 use kameo::error::SendError;
 use kameo::message::{Context, Message};
+use kameo::reply::DelegatedReply;
 use platform::time::now_ms;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -30,18 +31,80 @@ use crate::{
     Tasks, UpdateTask, WriteBudgetOf, escalate,
 };
 
+/// Distinct non-owner identity used when a session cannot be positively
+/// resolved (or when the `Tasks` actor mailbox fails). Never satisfies
+/// `== "user"` / `user@*` / `Owner::User`.
+pub(crate) fn unknown_caller(session: &str) -> String {
+    format!("unknown:{session}")
+}
+
+/// Resolve a `CallerOf` reply, failing closed to [`unknown_caller`] on any
+/// mailbox/transport error instead of defaulting to `"user"`.
+fn resolve_caller_reply<E>(res: Result<String, E>, session: &str) -> String {
+    res.unwrap_or_else(|_| unknown_caller(session))
+}
+
+/// Resolve a session that is not a roster agent desk/stream/subagent:
+/// 1. Explicit schedule-run session (`schedule:<name>`) via router or live `schedule::Schedule`.
+/// 2. Positive owner-chat check (`"user"`) via router or live `agent::Agents` (`agent::IsOwnerChat`).
+/// 3. Anything else fails closed to `unknown:<session>`.
+pub async fn resolve_non_agent_caller(
+    router: Option<&dyn crate::DeskRouter>,
+    session: &str,
+) -> String {
+    if let Some(r) = router
+        && let Some(name) = r.schedule_for(session).await
+    {
+        return format!("schedule:{name}");
+    }
+    if let Ok(sid) = session.parse::<runtime::SessionId>()
+        && let Ok(Some(sched)) = ActorRef::<schedule::Schedule>::lookup(schedule::SCHEDULE_ACTOR)
+        && let Ok(Some(name)) = sched.ask(schedule::ScheduleFor(sid)).await
+    {
+        return format!("schedule:{name}");
+    }
+    let owner_hint = match router {
+        Some(r) => r.is_owner_chat(session).await,
+        None => None,
+    };
+    match owner_hint {
+        Some(true) => return "user".to_owned(),
+        Some(false) => return unknown_caller(session),
+        None => {}
+    }
+    if let Ok(sid) = session.parse::<runtime::SessionId>()
+        && let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+        && agents.ask(agent::IsOwnerChat(sid)).await.unwrap_or(false)
+    {
+        return "user".to_owned();
+    }
+    unknown_caller(session)
+}
+
 /// `ask` → `String`: the actor text of `session`'s caller — `agent:<name>`
-/// when the roster knows the session, else `user`.
+/// when the roster knows the session, `schedule:<name>` for a schedule run
+/// without `agent:`, `user` only on a positive owner-chat check, else
+/// `unknown:<session>` (fail closed).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CallerOf(pub String);
 
 impl Message<CallerOf> for Tasks {
-    type Reply = String;
+    type Reply = DelegatedReply<String>;
 
-    async fn handle(&mut self, m: CallerOf, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.ledger
-            .agent_for(&m.0)
-            .map_or_else(|| "user".to_owned(), |a| format!("agent:{a}"))
+    async fn handle(&mut self, m: CallerOf, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        let session = m.0;
+        if let Some(agent) = self.ledger.agent_for(&session) {
+            tx.send(format!("agent:{agent}"));
+            return reply;
+        }
+        let router = self.ledger.router.clone();
+        tokio::spawn(async move {
+            let who = resolve_non_agent_caller(router.as_deref(), &session).await;
+            tx.send(who);
+        });
+        reply
     }
 }
 
@@ -98,9 +161,8 @@ fn flat<T, M>(r: Result<T, SendError<M, String>>) -> Result<T, String> {
 }
 
 async fn caller(a: &ActorRef<Tasks>, cx: &ToolCx) -> String {
-    a.ask(CallerOf(cx.session.to_string()))
-        .await
-        .unwrap_or_else(|_| "user".to_owned())
+    let session = cx.session.to_string();
+    resolve_caller_reply(a.ask(CallerOf(session.clone())).await, &session)
 }
 
 /// The calling session's project label, from the agent's session list.
@@ -383,7 +445,14 @@ impl Tool for TaskCreateTool {
         let me = caller(&actor, &cx).await;
         let owner = match parse_owner(a.owner.as_deref())? {
             Some(o) => o,
-            None => me.parse().unwrap_or(Owner::User),
+            None => match me.parse() {
+                Ok(o) => o,
+                Err(_) => {
+                    return Ok(ToolOutput::err(format!(
+                        "caller `{me}` is not a task owner; pass `owner` explicitly (`agent:<name>` or `user`)"
+                    )));
+                }
+            },
         };
         let project = match a.project {
             Some(p) if p.trim().is_empty() => None,
@@ -3320,6 +3389,13 @@ mod task_list_events_tests {
             .await
             .unwrap();
 
+        let user_session = runtime::SessionId::new();
+        r.router
+            .owner_sessions
+            .lock()
+            .unwrap()
+            .insert(user_session.to_string());
+
         let _guard = UnregisterGuard;
         let tasks_actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
@@ -3335,8 +3411,6 @@ mod task_list_events_tests {
             .find(|s| s.name == "task_list")
             .expect("task_list must be registered in ToolRegistry");
         assert_eq!(spec.risk, Risk::ReadOnly);
-
-        let user_session = runtime::SessionId::new();
 
         // Filter by project + state list: must return child, blocker, epic (updated desc), not backlog or beta.
         let out = invoke(
@@ -3616,6 +3690,13 @@ mod task_list_events_tests {
             .await
             .unwrap();
 
+        let user_session = runtime::SessionId::new();
+        r.router
+            .owner_sessions
+            .lock()
+            .unwrap()
+            .insert(user_session.to_string());
+
         let _guard = UnregisterGuard;
         let tasks_actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
@@ -3631,8 +3712,6 @@ mod task_list_events_tests {
             .find(|s| s.name == "task_events")
             .expect("task_events must be registered in ToolRegistry");
         assert_eq!(spec.risk, Risk::ReadOnly);
-
-        let user_session = runtime::SessionId::new();
 
         // Single task with since_ms: early comment excluded, full 300+ char multi-byte comment returned whole.
         let out_task = invoke(
@@ -3762,6 +3841,11 @@ mod task_list_events_tests {
 
         // Hierarchy: bob -> alice -> eng_mgr -> user; charlie -> sales_mgr -> user.
         let mut router = MemRouter::default();
+        router
+            .owner_sessions
+            .lock()
+            .unwrap()
+            .insert(sess_user.to_string());
         router.managers.insert("bob".into(), "alice".into());
         router.managers.insert("alice".into(), "eng_mgr".into());
         router.managers.insert("charlie".into(), "sales_mgr".into());
@@ -3945,6 +4029,517 @@ mod task_list_events_tests {
             !ev_mgr.is_error,
             "eng_mgr must read transitive report bob's task events: {}",
             ev_mgr.content
+        );
+
+        tasks_actor.kill();
+        reg.kill();
+    }
+
+    /// An unknown / unlinked session (not in roster, not an owner chat) must
+    /// fail closed to `unknown:<session>` and be refused every owner-only
+    /// action through the real `ToolRegistry` + `CallerOf` boundary.
+    #[tokio::test]
+    async fn unknown_session_cannot_act_as_owner_through_tools() {
+        let _lock = crate::tests::GLOBAL_ACTOR_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = figment::Figment::new()
+            .merge(("tools.approvals", false))
+            .merge(("tools.login_path", false));
+        let rt = runtime::Runtime::new(cfg, dir.path().to_path_buf());
+        let mut r = rig().await;
+        r.ledger.cfg.cross_task_write_cap = 1;
+
+        let backlog = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Backlog,
+                    title: "Backlog item".into(),
+                    brief: "b".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: Some(Owner::User),
+                    parent: None,
+                    project: None,
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let second = r.task("agent:lead").await;
+        // File a review packet waiting on user so `task_waiting_on_user` has a real item.
+        let waiting = r.task("agent:lead").await;
+        r.ledger
+            .checkout(&waiting.id, "s-lead", "agent:lead")
+            .await
+            .unwrap();
+        crate::ledger::tests::board(&r.thread, "rb", &packet::REVIEW_SECTIONS);
+        r.ledger
+            .move_to(
+                &waiting.id,
+                TaskState::Review,
+                None,
+                None,
+                None,
+                "agent:lead",
+                Some("s-lead"),
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .review_packet(ReviewPacket {
+                id: waiting.id.clone(),
+                summary: "ready".into(),
+                board: Some("rb".into()),
+                pointers: vec![],
+                checks: vec![],
+                options: vec![],
+                recommended: None,
+                if_wrong: None,
+                actor: "agent:lead".into(),
+            })
+            .await
+            .unwrap();
+
+        let _guard = UnregisterGuard;
+        let tasks_actor = Tasks::spawn(Tasks {
+            ledger: r.ledger,
+            escalations: Default::default(),
+        });
+        tasks_actor.register(crate::TASKS_ACTOR).unwrap();
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        crate::tools::register(&reg).await;
+
+        let unknown = runtime::SessionId::new();
+        let resolved = tasks_actor
+            .ask(CallerOf(unknown.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(resolved, format!("unknown:{unknown}"));
+        assert_ne!(resolved, "user");
+
+        // 1. Owner-only priority on create is refused.
+        let create_prio = invoke(
+            &reg,
+            "u_create_prio",
+            "task_create",
+            serde_json::json!({
+                "title": "urgent hijack",
+                "brief": "b",
+                "owner": "agent:ops",
+                "priority": "urgent"
+            }),
+            unknown,
+        )
+        .await;
+        assert!(
+            create_prio.is_error,
+            "unknown must not set priority on create"
+        );
+        assert!(
+            create_prio
+                .content
+                .contains("only the user or a desk may set priority"),
+            "{}",
+            create_prio.content
+        );
+
+        // 2. Owner-only priority on update is refused.
+        let upd_prio = invoke(
+            &reg,
+            "u_upd_prio",
+            "task_update",
+            serde_json::json!({
+                "id": backlog.id,
+                "priority": "high"
+            }),
+            unknown,
+        )
+        .await;
+        assert!(upd_prio.is_error, "unknown must not set priority on update");
+        assert!(
+            upd_prio
+                .content
+                .contains("only the user or a desk may set priority"),
+            "{}",
+            upd_prio.content
+        );
+
+        // 3. User-only transition shortcut (backlog -> done) is refused.
+        let move_shortcut = invoke(
+            &reg,
+            "u_move_done",
+            "task_move",
+            serde_json::json!({
+                "task": backlog.id,
+                "state": "done"
+            }),
+            unknown,
+        )
+        .await;
+        assert!(
+            move_shortcut.is_error,
+            "unknown must not bypass backlog -> done guard: {}",
+            move_shortcut.content
+        );
+
+        // 4. Default owner in task_create must NOT fall back to Owner::User.
+        let create_no_owner = invoke(
+            &reg,
+            "u_no_owner",
+            "task_create",
+            serde_json::json!({
+                "title": "implicit owner",
+                "brief": "b"
+            }),
+            unknown,
+        )
+        .await;
+        assert!(
+            create_no_owner.is_error,
+            "unknown without explicit owner must not default to user: {}",
+            create_no_owner.content
+        );
+
+        // 5. task_list returns 0 tasks (not all tasks).
+        let listed = invoke(&reg, "u_list", "task_list", serde_json::json!({}), unknown).await;
+        assert!(!listed.is_error, "{}", listed.content);
+        assert_eq!(
+            listed.structured.unwrap()["tasks"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0,
+            "unknown session must see no tasks"
+        );
+
+        // 6. task_waiting_on_user returns empty (must not leak user's waiting items).
+        let wait_out = invoke(
+            &reg,
+            "u_wait",
+            "task_waiting_on_user",
+            serde_json::json!({}),
+            unknown,
+        )
+        .await;
+        assert!(!wait_out.is_error, "{}", wait_out.content);
+        assert!(
+            wait_out.content.contains("nothing of yours"),
+            "unknown session must not see user's waiting items: {}",
+            wait_out.content
+        );
+
+        // 7. Cross-task write cap applies to unknown sessions (cap = 1).
+        let first_edit = invoke(
+            &reg,
+            "u_cap1",
+            "task_update",
+            serde_json::json!({ "id": backlog.id, "title": "first edit" }),
+            unknown,
+        )
+        .await;
+        assert!(!first_edit.is_error, "{}", first_edit.content);
+        let second_edit = invoke(
+            &reg,
+            "u_cap2",
+            "task_update",
+            serde_json::json!({ "id": second.id, "title": "second edit" }),
+            unknown,
+        )
+        .await;
+        assert!(
+            second_edit.is_error && second_edit.content.contains("cross_task_write_cap"),
+            "unknown session must be subject to cross_task_write_cap: {}",
+            second_edit.content
+        );
+
+        tasks_actor.kill();
+        reg.kill();
+    }
+
+    /// A mailbox error in `caller()` must fail closed to `unknown:<session>`,
+    /// never `"user"`. Tests both the factored helper and a real killed actor.
+    #[tokio::test]
+    async fn caller_mailbox_error_fails_closed_to_unknown() {
+        let sid = runtime::SessionId::new();
+        let sid_str = sid.to_string();
+
+        // Factored helper directly.
+        let fallback = resolve_caller_reply::<&str>(Err("actor stopped"), &sid_str);
+        assert_eq!(fallback, format!("unknown:{sid_str}"));
+        assert_ne!(fallback, "user");
+        assert_eq!(
+            resolve_caller_reply::<&str>(Ok("agent:ops".into()), &sid_str),
+            "agent:ops"
+        );
+
+        // Real killed Tasks actor -> mailbox send error.
+        let r = rig().await;
+        let dead = Tasks::spawn(Tasks {
+            ledger: r.ledger,
+            escalations: Default::default(),
+        });
+        dead.kill();
+        dead.wait_for_shutdown().await;
+        let dir = tempfile::tempdir().unwrap();
+        let cx = ToolCx {
+            session: sid,
+            call_id: "c".into(),
+            quiet: false,
+            resources: ::tools::SessionResources::durable_arc(dir.path()),
+            cancel: ::tools::CancellationToken::new(),
+            promote_after: None,
+        };
+        let resolved = caller(&dead, &cx).await;
+        assert_eq!(resolved, format!("unknown:{sid_str}"));
+        assert_ne!(resolved, "user");
+    }
+
+    /// Owner's own chat session (positively marked) and direct Inbox/RPC owner
+    /// calls still resolve as `user` and pass owner-only checks.
+    #[tokio::test]
+    async fn owner_chat_and_inbox_rpc_still_resolve_as_user() {
+        let _lock = crate::tests::GLOBAL_ACTOR_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = figment::Figment::new()
+            .merge(("tools.approvals", false))
+            .merge(("tools.login_path", false));
+        let rt = runtime::Runtime::new(cfg, dir.path().to_path_buf());
+        let r = rig().await;
+
+        let owner_session = runtime::SessionId::new();
+        r.router
+            .owner_sessions
+            .lock()
+            .unwrap()
+            .insert(owner_session.to_string());
+
+        let _guard = UnregisterGuard;
+        let tasks_actor = Tasks::spawn(Tasks {
+            ledger: r.ledger,
+            escalations: Default::default(),
+        });
+        tasks_actor.register(crate::TASKS_ACTOR).unwrap();
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        crate::tools::register(&reg).await;
+
+        // Owner chat resolves to "user".
+        assert_eq!(
+            tasks_actor
+                .ask(CallerOf(owner_session.to_string()))
+                .await
+                .unwrap(),
+            "user"
+        );
+
+        // Owner chat can create a task with owner-only priority and default Owner::User.
+        let created = invoke(
+            &reg,
+            "o_create",
+            "task_create",
+            serde_json::json!({
+                "title": "Owner urgent task",
+                "brief": "do it",
+                "priority": "urgent"
+            }),
+            owner_session,
+        )
+        .await;
+        assert!(
+            !created.is_error,
+            "owner chat task_create failed: {}",
+            created.content
+        );
+        assert!(
+            created.content.contains("owner user"),
+            "{}",
+            created.content
+        );
+
+        // Owner chat can list all tasks.
+        let listed = invoke(
+            &reg,
+            "o_list",
+            "task_list",
+            serde_json::json!({}),
+            owner_session,
+        )
+        .await;
+        assert!(!listed.is_error, "{}", listed.content);
+        let rows = listed.structured.unwrap()["tasks"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(rows.len(), 1);
+        let tid = TaskId(rows[0]["id"].as_str().unwrap().to_owned());
+
+        // Owner chat can use user-only backlog -> done shortcut.
+        let moved = invoke(
+            &reg,
+            "o_move",
+            "task_move",
+            serde_json::json!({ "task": tid, "state": "done" }),
+            owner_session,
+        )
+        .await;
+        assert!(
+            !moved.is_error,
+            "owner chat task_move failed: {}",
+            moved.content
+        );
+
+        // Direct Inbox/RPC/CLI actor messages with "user" / "user@desktop" keep owner privileges.
+        let reopened = flat(
+            tasks_actor
+                .ask(MoveTask {
+                    id: tid,
+                    state: TaskState::Todo,
+                    note: None,
+                    done_because: None,
+                    next: None,
+                    actor: "user@desktop".into(),
+                    session: None,
+                })
+                .await,
+        )
+        .unwrap();
+        assert_eq!(reopened.state, TaskState::Todo);
+
+        tasks_actor.kill();
+        reg.kill();
+    }
+
+    /// A schedule-run session without `agent:` resolves positively to explicit
+    /// `schedule:<name>`, never `"user"` and never `"unknown:<session>"`. It
+    /// can create tasks with an explicit owner and write notes under its own
+    /// identity, while being refused owner-only actions.
+    #[tokio::test]
+    async fn schedule_session_resolves_to_explicit_schedule_identity() {
+        let _lock = crate::tests::GLOBAL_ACTOR_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = figment::Figment::new()
+            .merge(("tools.approvals", false))
+            .merge(("tools.login_path", false));
+        let rt = runtime::Runtime::new(cfg, dir.path().to_path_buf());
+        let r = rig().await;
+
+        let sched_session = runtime::SessionId::new();
+        r.router
+            .schedule_sessions
+            .lock()
+            .unwrap()
+            .insert(sched_session.to_string(), "nightly-triage".into());
+
+        let store = r.ledger.store.clone();
+        let _guard = UnregisterGuard;
+        let tasks_actor = Tasks::spawn(Tasks {
+            ledger: r.ledger,
+            escalations: Default::default(),
+        });
+        tasks_actor.register(crate::TASKS_ACTOR).unwrap();
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        crate::tools::register(&reg).await;
+
+        assert_eq!(
+            tasks_actor
+                .ask(CallerOf(sched_session.to_string()))
+                .await
+                .unwrap(),
+            "schedule:nightly-triage"
+        );
+
+        // Schedule session cannot set owner-only priority.
+        let prio_err = invoke(
+            &reg,
+            "s_prio",
+            "task_create",
+            serde_json::json!({
+                "title": "scheduled urgent",
+                "brief": "b",
+                "owner": "agent:ops",
+                "priority": "urgent"
+            }),
+            sched_session,
+        )
+        .await;
+        assert!(prio_err.is_error, "schedule session must not set priority");
+        assert!(
+            prio_err
+                .content
+                .contains("only the user or a desk may set priority"),
+            "{}",
+            prio_err.content
+        );
+
+        // Schedule session CAN create a task with explicit owner (and no priority);
+        // `created_by` records `schedule:nightly-triage`.
+        let ok_create = invoke(
+            &reg,
+            "s_create",
+            "task_create",
+            serde_json::json!({
+                "title": "nightly check",
+                "brief": "check logs",
+                "owner": "agent:ops"
+            }),
+            sched_session,
+        )
+        .await;
+        assert!(
+            !ok_create.is_error,
+            "schedule task_create failed: {}",
+            ok_create.content
+        );
+        let all = store.list(&TaskFilter::default()).await.unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].created_by, "schedule:nightly-triage");
+        let tid = all[0].id.clone();
+
+        // Schedule session cannot use user-only backlog -> done shortcut.
+        let move_err = invoke(
+            &reg,
+            "s_move",
+            "task_move",
+            serde_json::json!({ "task": tid, "state": "done" }),
+            sched_session,
+        )
+        .await;
+        assert!(
+            move_err.is_error,
+            "schedule session must not bypass backlog -> done guard: {}",
+            move_err.content
+        );
+
+        // Schedule session CAN comment via task_note, attributed to `schedule:nightly-triage`.
+        let noted = invoke(
+            &reg,
+            "s_note",
+            "task_note",
+            serde_json::json!({ "id": tid, "text": "triage run complete" }),
+            sched_session,
+        )
+        .await;
+        assert!(
+            !noted.is_error,
+            "schedule task_note failed: {}",
+            noted.content
+        );
+        let events = store.events(&tid).await.unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.field == "comment" && e.actor == "schedule:nightly-triage"),
+            "expected comment event attributed to schedule:nightly-triage: {events:?}"
         );
 
         tasks_actor.kill();

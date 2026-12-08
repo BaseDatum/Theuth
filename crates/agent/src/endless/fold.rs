@@ -631,6 +631,8 @@ mod tests {
                     text: "x".repeat(900),
                     size: 906,
                     at: None,
+                    call_id: None,
+                    attachments: Vec::new(),
                 }
             })
             .collect();
@@ -682,6 +684,8 @@ mod tests {
                     text: "x".repeat(400),
                     size: 406,
                     at: None,
+                    call_id: None,
+                    attachments: Vec::new(),
                 }
             })
             .collect();
@@ -726,6 +730,8 @@ mod tests {
                     size: (6 + text.len()) as u32,
                     text,
                     at: None,
+                    call_id: None,
+                    attachments: Vec::new(),
                 }
             })
             .collect();
@@ -806,6 +812,8 @@ mod tests {
                     size: (kind.as_str().len() + 2 + text.len()) as u32,
                     text,
                     at: None,
+                    call_id: None,
+                    attachments: Vec::new(),
                 }
             })
             .collect();
@@ -953,6 +961,8 @@ mod tests {
             size: (6 + text.len()) as u32,
             text: text.to_owned(),
             at: None,
+            call_id: None,
+            attachments: Vec::new(),
         };
         let units = vec![unit(0, "short"), unit(1, &"x".repeat(3000))];
         let tree = Tree::default();

@@ -5678,7 +5678,8 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<ActorRef<ToolRegistry>> {
     let mut builtins: Vec<DynTool> = Vec::with_capacity(20);
     #[cfg(not(target_os = "ios"))]
     let shells = {
-        let shell = shell::ShellTool::new(jobs.clone(), cfg.login_path);
+        let shell =
+            shell::ShellTool::new(jobs.clone(), cfg.login_path).with_data_dir(rt.data_dir.clone());
         let shells = shell.shells();
         builtins.extend([
             Arc::new(shell) as DynTool,

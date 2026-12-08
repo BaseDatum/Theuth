@@ -35,6 +35,7 @@ use agent::sensor::{SensorError, SensorRun};
 use chrono::{DateTime, Local};
 use kameo::actor::{ActorRef, Spawn};
 use kameo::message::{Context, Message};
+use kameo::reply::DelegatedReply;
 use notify::Watcher;
 use runtime::{Runtime, SessionId};
 use serde::{Deserialize, Serialize};
@@ -390,6 +391,156 @@ pub struct PreflightSchedule {
     pub name: String,
 }
 
+/// `ask` → `Result<ScheduleInfo, String>`: write `engine:` into `<dir>/<name>.md`.
+/// With `engine: None`, pins to the engine serving the call. An unknown engine is `Err`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PinSchedule {
+    /// File stem.
+    pub name: String,
+    /// Target engine id (or `None` to pin to the engine serving the call).
+    #[serde(default)]
+    pub engine: Option<String>,
+}
+
+/// One engine known to this mesh, used for machine-selection refusals and `pin_schedule`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownEngine {
+    /// Mesh engine id (`mesh::EngineId`).
+    pub id: String,
+    /// Display name (`mesh.name`, hostname, or paired peer name).
+    pub name: String,
+    /// `true` for the engine serving the call.
+    pub is_self: bool,
+}
+
+/// Injectable source of known mesh engines (live mesh actor in production, stub in tests).
+pub type EngineLister =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Vec<KnownEngine>> + Send>> + Send + Sync>;
+
+/// Query the live mesh for this engine and every paired peer (same source as `mesh_peers`),
+/// falling back to `mesh::self_id()` / `fallback_self_id` when the mesh actor is not running.
+pub async fn live_known_engines(fallback_self_id: Option<&str>) -> Vec<KnownEngine> {
+    if let Some(m) = mesh::actor()
+        && let Ok(Ok(mp)) = tokio::time::timeout(Duration::from_secs(2), m.ask(mesh::Peers)).await
+    {
+        let mut out = Vec::with_capacity(1 + mp.peers.len());
+        out.push(KnownEngine {
+            id: mp.self_id.0,
+            name: mp.self_name,
+            is_self: true,
+        });
+        for p in mp.peers {
+            out.push(KnownEngine {
+                id: p.id.0,
+                name: p.name,
+                is_self: false,
+            });
+        }
+        return out;
+    }
+    match mesh::self_id().or_else(|| fallback_self_id.map(str::to_owned)) {
+        Some(id) => vec![KnownEngine {
+            id,
+            name: mesh::self_name(),
+            is_self: true,
+        }],
+        None => Vec::new(),
+    }
+}
+
+/// Format one engine choice: `333 (this Mac, <id>)` for self, `P50 (<id>)` for a peer.
+pub fn format_engine_choice(e: &KnownEngine) -> String {
+    let name = e.name.trim();
+    let here = if cfg!(target_os = "macos") {
+        "this Mac"
+    } else {
+        "this machine"
+    };
+    match (e.is_self, name.is_empty()) {
+        (true, false) => format!("{name} ({here}, {})", e.id),
+        (true, true) => format!("{here} ({})", e.id),
+        (false, false) => format!("{name} ({})", e.id),
+        (false, true) => e.id.clone(),
+    }
+}
+
+/// Refusal text when an agent creates or drafts a routine without `engine:`.
+pub fn engine_required_error(engines: &[KnownEngine]) -> String {
+    if engines.is_empty() {
+        return "engine: required — no machines known (check mesh_peers)".to_owned();
+    }
+    let list: Vec<String> = engines.iter().map(format_engine_choice).collect();
+    format!("engine: required — pick one of: {}", list.join(", "))
+}
+
+/// Refusal text when `pin_schedule` names an engine not known to this mesh.
+pub fn unknown_engine_error(requested: &str, engines: &[KnownEngine]) -> String {
+    if engines.is_empty() {
+        return format!("engine: unknown engine `{requested}`");
+    }
+    let list: Vec<String> = engines.iter().map(format_engine_choice).collect();
+    format!(
+        "engine: unknown engine `{requested}` — pick one of: {}",
+        list.join(", ")
+    )
+}
+
+/// Resolve `requested` (engine id, or unique display name) against `engines`.
+pub fn resolve_known_engine(requested: &str, engines: &[KnownEngine]) -> Option<String> {
+    let req = requested.trim();
+    if req.is_empty() {
+        return None;
+    }
+    if let Some(e) = engines.iter().find(|e| e.id == req) {
+        return Some(e.id.clone());
+    }
+    let mut by_name = engines
+        .iter()
+        .filter(|e| !e.name.trim().is_empty() && e.name.trim().eq_ignore_ascii_case(req));
+    let first = by_name.next()?;
+    if by_name.next().is_none() {
+        Some(first.id.clone())
+    } else {
+        None
+    }
+}
+
+/// One Attention item raised for an unpinned routine file (`engine:` absent).
+/// Deduplicated by file (`name`); targeted to `creator` when known, else the owner (`None`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnpinnedAttention {
+    /// Stable dedup id: `routine_unpinned:<name>`.
+    pub id: String,
+    /// Routine file stem.
+    pub name: String,
+    /// Target recipient: the routine's creator/agent when known, or `None` for the owner.
+    pub creator: Option<String>,
+    /// One-line title.
+    pub title: String,
+    /// Human-readable detail.
+    pub detail: String,
+    /// Unix ms when this file was first observed unpinned.
+    pub at_ms: u64,
+}
+
+/// Injectable sink for unpinned-routine Attention items (`schedule` sits below `tasks`/`roster`
+/// in the crate graph, so `roster` or tests register an implementation via [`RegisterAttentionSink`]).
+#[async_trait::async_trait]
+pub trait AttentionSink: Send + Sync {
+    /// Raise (once per unpinned file) an Attention item for an unpinned routine.
+    async fn raise_unpinned(&self, item: UnpinnedAttention);
+    /// Clear the Attention item when the routine is pinned or removed.
+    async fn clear_unpinned(&self, name: &str);
+}
+
+/// `ask` → `()`: register an [`AttentionSink`], replacing any earlier one and replaying
+/// currently unpinned routines once.
+pub struct RegisterAttentionSink(pub Arc<dyn AttentionSink>);
+
+/// `ask` → `Vec<UnpinnedAttention>`: snapshot of currently active unpinned-routine Attention items.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct ListUnpinnedAttention;
+
 /// `ask` → `Vec<validate::Check>`: run preflight on an in-memory spec using the
 /// actor's [`validate::PreflightCtx`].
 pub(crate) struct PreflightSpec(pub file::Spec);
@@ -563,6 +714,11 @@ pub trait TaskCreator: Send + Sync {
 /// `ask` → `()`: the tasks plugin hands over its [`TaskCreator`]. Replaces any earlier one.
 pub struct RegisterTaskCreator(pub Arc<dyn TaskCreator>);
 
+/// `ask` → `Option<String>`: the schedule name whose run owns `session` (live run,
+/// child of a live run, bound watcher session, or stored run history); `None` if unknown.
+#[derive(Clone, Copy, Debug)]
+pub struct ScheduleFor(pub SessionId);
+
 /// One schedule as `/schedules` and Settings › Schedules show it.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -649,6 +805,10 @@ pub struct ScheduleInfo {
     #[serde(default, rename = "lastPreflightOk")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub last_preflight_ok: Option<bool>,
+    /// `true` when the file has no `engine:` pinned in front matter.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub unpinned: bool,
 }
 
 /// What a history row is (108 §9.3), computed from the row on read.
@@ -1295,8 +1455,13 @@ pub struct Schedule {
     /// engine first saw them so (reset when it gains the hub): the hub
     /// claims one itself [`CLAIM_GRACE`] after that.
     unclaimed: HashMap<String, DateTime<Local>>,
-    /// XTICK: `(what, name)` already logged — one line per file, not per tick.
+    /// Deduplicated per-routine log/notice keys: XTICK `(what, name)` and
+    /// preflight `("preflight", "{name}\0{reason}")` (cleared on pass or file edit).
     told: HashSet<(&'static str, String)>,
+    /// Active Attention items for unpinned routine files, deduplicated by file stem.
+    unpinned_attention: BTreeMap<String, UnpinnedAttention>,
+    /// Optional sink notified once per unpinned routine file.
+    attention_sink: Option<Arc<dyn AttentionSink>>,
     /// Stands in for `sensors.check` in tests: `(args, state) -> result`.
     #[cfg(test)]
     fake_sensor: Option<FakeSensor>,
@@ -1306,6 +1471,12 @@ pub struct Schedule {
     /// Overrides the preflight lookup context in tests.
     #[cfg(test)]
     fake_preflight: Option<validate::PreflightCtx>,
+    /// Overrides the local engine id in tests (isolated from process-global `mesh::self_id`).
+    #[cfg(test)]
+    fake_self: Option<String>,
+    /// Overrides the known mesh engines list in tests.
+    #[cfg(test)]
+    fake_engines: Option<EngineLister>,
 }
 
 impl Message<RegisterTaskCreator> for Schedule {
@@ -1318,6 +1489,65 @@ impl Message<RegisterTaskCreator> for Schedule {
     ) -> Self::Reply {
         validate::register_live_task_creator(m.0.clone());
         self.task_creator = Some(m.0);
+    }
+}
+
+impl Message<ScheduleFor> for Schedule {
+    type Reply = DelegatedReply<Option<String>>;
+
+    async fn handle(
+        &mut self,
+        m: ScheduleFor,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        if let Some(run) = self.running.get(&m.0) {
+            tx.send(Some(run.name.clone()));
+            return reply;
+        }
+        if let Some(run) = self.running.values().find(|r| r.children.contains(&m.0)) {
+            tx.send(Some(run.name.clone()));
+            return reply;
+        }
+        if let Some((name, _)) = self.entries.iter().find(|(_, e)| e.session == Some(m.0)) {
+            tx.send(Some(name.clone()));
+            return reply;
+        }
+        let store = self.store.clone();
+        let session = m.0;
+        tokio::spawn(async move {
+            let name = store.schedule_for_session(session).await.ok().flatten();
+            tx.send(name);
+        });
+        reply
+    }
+}
+
+impl Message<RegisterAttentionSink> for Schedule {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: RegisterAttentionSink,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.attention_sink = Some(m.0.clone());
+        for item in self.unpinned_attention.values().cloned() {
+            m.0.raise_unpinned(item).await;
+        }
+    }
+}
+
+impl Message<ListUnpinnedAttention> for Schedule {
+    type Reply = Vec<UnpinnedAttention>;
+
+    async fn handle(
+        &mut self,
+        _: ListUnpinnedAttention,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.unpinned_attention.values().cloned().collect()
     }
 }
 
@@ -1354,6 +1584,7 @@ impl Schedule {
                 e.session = l.session;
                 e.last = l.last;
                 e.last_result = l.last_result;
+                e.last_preflight_ok = l.last_preflight_ok;
                 e.ran_here = true;
                 e.arm(now, here);
             }
@@ -1366,7 +1597,7 @@ impl Schedule {
             }
             entries.insert(name, e);
         }
-        Self {
+        let mut s = Self {
             rt,
             dir,
             store,
@@ -1388,12 +1619,81 @@ impl Schedule {
             me,
             unclaimed: HashMap::new(),
             told: HashSet::new(),
+            unpinned_attention: BTreeMap::new(),
+            attention_sink: None,
             #[cfg(test)]
             fake_sensor: None,
             #[cfg(test)]
             fake_paired: None,
             #[cfg(test)]
             fake_preflight: None,
+            #[cfg(test)]
+            fake_self: None,
+            #[cfg(test)]
+            fake_engines: None,
+        };
+        s.sync_unpinned_attention().await;
+        s
+    }
+
+    /// The engine id serving this actor (`mesh::self_id()`, falling back to `self.me`).
+    fn current_engine(&self) -> Option<String> {
+        #[cfg(test)]
+        if let Some(id) = &self.fake_self {
+            return Some(id.clone());
+        }
+        mesh::self_id().or_else(|| self.me.clone())
+    }
+
+    /// Engines known to this mesh (this engine + paired peers); injectable for tests.
+    async fn known_engines(&self) -> Vec<KnownEngine> {
+        #[cfg(test)]
+        if let Some(f) = &self.fake_engines {
+            return f().await;
+        }
+        let fallback = self.current_engine();
+        live_known_engines(fallback.as_deref()).await
+    }
+
+    /// Reconcile unpinned-routine Attention items: raise once per unpinned file,
+    /// clear once pinned or removed.
+    async fn sync_unpinned_attention(&mut self) {
+        let mut current: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for (name, e) in &self.entries {
+            if let Ok(spec) = &e.spec
+                && spec.engine.is_none()
+            {
+                current.insert(name.clone(), spec.agent.clone());
+            }
+        }
+        let cleared: Vec<String> = self
+            .unpinned_attention
+            .keys()
+            .filter(|name| !current.contains_key(*name))
+            .cloned()
+            .collect();
+        for name in cleared {
+            self.unpinned_attention.remove(&name);
+            if let Some(sink) = self.attention_sink.clone() {
+                sink.clear_unpinned(&name).await;
+            }
+        }
+        for (name, creator) in current {
+            if self.unpinned_attention.contains_key(&name) {
+                continue;
+            }
+            let item = UnpinnedAttention {
+                id: format!("routine_unpinned:{name}"),
+                name: name.clone(),
+                creator,
+                title: format!("Routine `{name}` has no machine pinned"),
+                detail: "error: no machine pinned — pin a machine in Routines or press 'Run on this machine'".to_owned(),
+                at_ms: platform::time::now_ms(),
+            };
+            self.unpinned_attention.insert(name, item.clone());
+            if let Some(sink) = self.attention_sink.clone() {
+                sink.raise_unpinned(item).await;
+            }
         }
     }
 
@@ -1517,8 +1817,18 @@ impl Schedule {
             }))
     }
 
+    /// Forget previously delivered preflight skip notices for `name` (after a pass
+    /// or a file edit/removal).
+    fn clear_preflight_told(&mut self, name: &str) {
+        let prefix = format!("{name}\0");
+        self.told
+            .retain(|(kind, key)| !(*kind == "preflight" && key.starts_with(&prefix)));
+    }
+
     /// Run preflight for `name`, record `last_preflight_ok`, and on failure
-    /// deliver a notice and write a `skipped: preflight: <item>: <reason>` row.
+    /// deliver a deduplicated notice (once per distinct reason until a pass or
+    /// file change, regardless of `quiet` like `finished` error/timeout, `end`,
+    /// and `strike`) and write a `skipped: preflight: <item>: <reason>` row.
     async fn gate_preflight(
         &mut self,
         name: &str,
@@ -1532,10 +1842,13 @@ impl Schedule {
             if let Some(e) = self.entries.get_mut(name) {
                 e.last_preflight_ok = Some(false);
             }
-            let notice = format!("Routine `{name}` aborted before run: {reason}");
-            deliver(session, name.to_owned(), notice);
+            if self.told.insert(("preflight", format!("{name}\0{reason}"))) {
+                let notice = format!("Routine `{name}` aborted before run: {reason}");
+                deliver(session, name.to_owned(), notice);
+            }
             return Err(self.skip(name, session, now, &reason).await);
         }
+        self.clear_preflight_told(name);
         if let Some(e) = self.entries.get_mut(name) {
             e.last_preflight_ok = Some(true);
         }
@@ -2074,9 +2387,11 @@ impl Schedule {
                     e.next = next_of(&spec, now, e.last);
                     e.spec = spec;
                     e.raw = raw;
+                    e.last_preflight_ok = None;
                     if claimed || !here {
                         e.hold_first(now);
                     }
+                    self.clear_preflight_told(&name);
                     if on_changed {
                         self.pending_events.remove(&name);
                         self.clear_debounce_for(&name);
@@ -2114,6 +2429,7 @@ impl Schedule {
             self.pending_events.remove(&name);
             self.event_fires.remove(&name);
             self.clear_debounce_for(&name);
+            self.clear_preflight_told(&name);
             self.unvalidated.remove(&name);
             if let Err(err) = self.store.watch_delete(&name).await {
                 tracing::error!(%name, "watch state not forgotten: {err:#}");
@@ -2133,6 +2449,7 @@ impl Schedule {
                 tracing::error!(%name, "removal not recorded: {err:#}");
             }
         }
+        self.sync_unpinned_attention().await;
         self.rt.publish(ScheduleEvent::Changed).await;
     }
 
@@ -2317,6 +2634,7 @@ impl Schedule {
                         e.hold_first(now);
                     }
                     self.unclaimed.remove(&name);
+                    self.sync_unpinned_attention().await;
                 }
                 Err(err) => {
                     if self.told.insert(("unwritten", name.clone())) {
@@ -2808,7 +3126,9 @@ impl Schedule {
     /// (§1.9); else the check starts and is returned for the caller to await.
     /// `None` when nothing is left to await.
     async fn tick_when(&mut self, name: &str, now: DateTime<Local>) -> Option<Check> {
-        let spec = self.entries.get(name)?.spec.as_ref().ok()?.clone();
+        let entry = self.entries.get(name)?;
+        let spec = entry.spec.as_ref().ok()?.clone();
+        let session = entry.session;
         let sensor = spec.sensor.as_ref()?;
         let every = every_of(&spec);
         if let (Some(ttl), Some(created)) = (spec.expires, self.created_of(&spec))
@@ -2820,6 +3140,12 @@ impl Schedule {
         if self.checking.contains(name) {
             self.row(name, now, "skipped: check still running").await;
             self.set_next(name, plus(now, every));
+            return None;
+        }
+        // Gate preflight before executing the sensor (matching `fire_now`), so a broken
+        // routine (e.g. missing `cwd`) skips cleanly instead of striking out as `check broken`.
+        if let Err(e) = self.gate_preflight(name, &spec, session, now).await {
+            tracing::warn!(%name, "watcher preflight skipped: {e}");
             return None;
         }
         let state = self.state_of(name).await;
@@ -3376,6 +3702,7 @@ impl Schedule {
             agent: spec.and_then(|s| s.agent.clone()),
             project: spec.and_then(|s| s.project.clone()),
             engine: spec.and_then(|s| s.engine.clone()),
+            unpinned: spec.is_some_and(|s| s.engine.is_none()),
             waiting: self.waiting(name, e, now),
             renamed_from: file::renamed_from(
                 name,
@@ -4035,15 +4362,16 @@ impl Message<Get> for Schedule {
     }
 }
 
-impl Message<Put> for Schedule {
-    type Reply = Result<ScheduleInfo, String>;
-
-    async fn handle(&mut self, m: Put, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        let mut f = m.0;
+impl Schedule {
+    async fn put_file(&mut self, mut f: file::ScheduleFile) -> Result<ScheduleInfo, String> {
         let name = f.name.clone();
         if !file::valid_name(&name) {
             return Err("name: [a-z0-9][a-z0-9-]*, at most 40 chars".into());
         }
+        f.engine = f
+            .engine
+            .map(|e| e.trim().to_owned())
+            .filter(|e| !e.is_empty());
         // 185 C8: a create (no `engine:` — an edit sends the stamp it read) over
         // another engine's routine is refused; a legacy file can be either, so it stands.
         if f.engine.is_none()
@@ -4051,9 +4379,14 @@ impl Message<Put> for Schedule {
         {
             return Err(why);
         }
-        // 182 D6: a schedule the editor creates fires on this engine; an edit keeps the stamp.
-        if f.engine.is_none() && !self.entries.contains_key(&name) {
-            f.engine = mesh::self_id();
+        // User create/save without a picked machine defaults to the existing stamp or this engine.
+        if f.engine.is_none() {
+            f.engine = self
+                .entries
+                .get(&name)
+                .and_then(stamp_of)
+                .map(str::to_owned)
+                .or_else(|| self.current_engine());
         }
         // 194 D4b–d: `effort:` against the model it goes with; an edit that changes the model
         // drops one the new model does not take, no model clears it.
@@ -4066,9 +4399,80 @@ impl Message<Put> for Schedule {
         let text = file::render(&f.args());
         file::parse(&name, &text)?;
         file::write_atomic(&self.dir, &name, &text).map_err(|e| e.to_string())?;
-        self.reconcile(ctx.actor_ref()).await;
+        self.rescan(Local::now()).await;
         let e = self.entries.get(&name).ok_or("no such schedule")?;
         Ok(self.info(&name, e).await)
+    }
+
+    async fn pin_schedule(
+        &mut self,
+        name: &str,
+        engine: Option<String>,
+    ) -> Result<ScheduleInfo, String> {
+        if !self.entries.contains_key(name) {
+            return Err("no such schedule".into());
+        }
+        let target = engine.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let resolved = match target {
+            None => self
+                .current_engine()
+                .ok_or_else(|| "engine: no current engine id available".to_owned())?,
+            Some(req) => {
+                let engines = self.known_engines().await;
+                if let Some(id) = resolve_known_engine(req, &engines) {
+                    id
+                } else if self.current_engine().as_deref() == Some(req)
+                    || self.is_paired(req) == Some(true)
+                {
+                    req.to_owned()
+                } else {
+                    return Err(unknown_engine_error(req, &engines));
+                }
+            }
+        };
+        let raw = {
+            let e = self.entries.get(name).ok_or("no such schedule")?;
+            file::set_engine(&e.raw, &resolved)
+        };
+        file::write_atomic(&self.dir, name, &raw).map_err(|err| err.to_string())?;
+        let now = Local::now();
+        if let Some(e) = self.entries.get_mut(name) {
+            e.spec = file::parse(name, &raw);
+            e.raw = raw;
+            e.next = next_of(&e.spec, now, e.last);
+            e.last_preflight_ok = None;
+        }
+        self.clear_preflight_told(name);
+        self.unclaimed.remove(name);
+        self.sync_unpinned_attention().await;
+        let e = self.entries.get(name).ok_or("no such schedule")?;
+        let info = self.info(name, e).await;
+        self.rt.publish(ScheduleEvent::Changed).await;
+        Ok(info)
+    }
+}
+
+impl Message<Put> for Schedule {
+    type Reply = Result<ScheduleInfo, String>;
+
+    async fn handle(&mut self, m: Put, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let info = self.put_file(m.0).await?;
+        let _ = ctx.actor_ref().tell(Tick).await;
+        Ok(info)
+    }
+}
+
+impl Message<PinSchedule> for Schedule {
+    type Reply = Result<ScheduleInfo, String>;
+
+    async fn handle(
+        &mut self,
+        m: PinSchedule,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let info = self.pin_schedule(&m.name, m.engine).await?;
+        let _ = ctx.actor_ref().tell(Tick).await;
+        Ok(info)
     }
 }
 
@@ -4693,6 +5097,7 @@ mod fire_tests {
 
     #[tokio::test]
     async fn fire_trigger_preserves_limits_returns_task_and_escapes_untrusted_payload() {
+        let _secrets = ::tools::secrets::test_secrets_read();
         let dir = tempfile::tempdir().unwrap();
         struct TestSecrets;
         impl ::tools::secrets::Secrets for TestSecrets {
@@ -4837,6 +5242,7 @@ mod fire_tests {
 
     #[test]
     fn trigger_event_render_block_caps_oversized_payload_as_valid_json() {
+        let _secrets = ::tools::secrets::test_secrets_read();
         let ev = TriggerEventPayload {
             source: "deck".into(),
             source_id: "d1".into(),
@@ -4858,6 +5264,7 @@ mod fire_tests {
     /// then `SendInput` on the same `Agents` ask path.)
     #[tokio::test]
     async fn confined_schedule_refuses_or_ends_without_its_toolset() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, _) = actor(
             dir.path(),
@@ -4907,6 +5314,7 @@ mod fire_tests {
 
     #[tokio::test]
     async fn max_runs_stops_new_tasks_and_until_closes_them() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, rec) = actor(
             dir.path(),
@@ -4938,6 +5346,7 @@ mod fire_tests {
 
     #[tokio::test]
     async fn plain_schedule_path_is_untouched() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, rec) = actor(dir.path(), &[("plain", "---\nevery: 1h\n---\ngo\n")]).await;
         // No agent actor in a unit test: the session path is the one taken, and it says so.
@@ -5505,6 +5914,7 @@ mod fire_tests {
     #[tokio::test]
     async fn preflight_missing_secret_skips_with_notice_and_no_session() {
         let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let _secrets = ::tools::secrets::test_secrets_read();
         let dir = tempfile::tempdir().unwrap();
         let (live, sink, mut rx) = setup_live_actors(dir.path()).await;
         let (mut s, _) = actor(
@@ -5694,6 +6104,7 @@ mod fire_tests {
 
     #[tokio::test]
     async fn preflight_gates_fire_now_trigger_event_when_and_debounced() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("sensors")).unwrap();
         std::fs::write(
@@ -5806,6 +6217,411 @@ mod fire_tests {
             rec.calls.lock().unwrap().is_empty(),
             "no entry point may create a task when preflight fails"
         );
+    }
+
+    #[tokio::test]
+    async fn preflight_last_ok_persists_across_restart() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(
+            dir.path(),
+            &[
+                (
+                    "bad-cwd",
+                    "---\nevery: 1h\nagent: ops\ncwd: /does/not/exist\n---\ncheck\n",
+                ),
+                ("ok-run", "---\nevery: 1h\nagent: ops\n---\nping\n"),
+            ],
+        )
+        .await;
+
+        let err = s
+            .fire("bad-cwd", Local::now(), true, None)
+            .await
+            .expect_err("missing cwd must fail preflight");
+        assert!(err.starts_with("preflight: cwd:"), "{err}");
+        assert_eq!(
+            s.info("bad-cwd", &s.entries["bad-cwd"])
+                .await
+                .last_preflight_ok,
+            Some(false)
+        );
+
+        s.fire("ok-run", Local::now(), true, None)
+            .await
+            .expect("ok-run must pass preflight and fire");
+        assert_eq!(
+            s.info("ok-run", &s.entries["ok-run"])
+                .await
+                .last_preflight_ok,
+            Some(true)
+        );
+
+        drop(s);
+
+        // Simulate engine restart against the same schedules dir and sqlite store.
+        let (reloaded, _) = actor(dir.path(), &[]).await;
+        assert_eq!(
+            reloaded
+                .info("bad-cwd", &reloaded.entries["bad-cwd"])
+                .await
+                .last_preflight_ok,
+            Some(false),
+            "just-failed routine must keep lastPreflightOk=false across restart"
+        );
+        assert_eq!(
+            reloaded
+                .info("ok-run", &reloaded.entries["ok-run"])
+                .await
+                .last_preflight_ok,
+            Some(true),
+            "just-ran routine must keep lastPreflightOk=true across restart"
+        );
+    }
+
+    #[tokio::test]
+    async fn preflight_last_ok_resets_on_rescan_file_fix() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(
+            dir.path(),
+            &[(
+                "bad-cwd",
+                "---\nevery: 1h\nagent: ops\ncwd: /does/not/exist\n---\ncheck\n",
+            )],
+        )
+        .await;
+
+        let err = s
+            .fire("bad-cwd", Local::now(), true, None)
+            .await
+            .expect_err("missing cwd must fail preflight");
+        assert!(err.starts_with("preflight: cwd:"), "{err}");
+        assert_eq!(
+            s.info("bad-cwd", &s.entries["bad-cwd"])
+                .await
+                .last_preflight_ok,
+            Some(false)
+        );
+
+        // Fix cwd on disk and rescan: stale false must clear to None until next fire.
+        let fixed = format!(
+            "---\nevery: 1h\nagent: ops\ncwd: {}\n---\ncheck\n",
+            dir.path().display()
+        );
+        std::fs::write(dir.path().join("schedules/bad-cwd.md"), fixed).unwrap();
+        s.rescan(Local::now()).await;
+        assert_eq!(
+            s.info("bad-cwd", &s.entries["bad-cwd"])
+                .await
+                .last_preflight_ok,
+            None,
+            "rescan must clear stale lastPreflightOk when the file changes"
+        );
+
+        // Firing after the fix passes and records Some(true).
+        s.fire("bad-cwd", Local::now(), true, None)
+            .await
+            .expect("fixed routine must fire");
+        assert_eq!(
+            s.info("bad-cwd", &s.entries["bad-cwd"])
+                .await
+                .last_preflight_ok,
+            Some(true)
+        );
+    }
+
+    #[tokio::test]
+    async fn preflight_skip_notice_dedupes_per_reason_until_pass() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (_live, sink, mut rx) = setup_live_actors(dir.path()).await;
+        let (mut s, _) = actor(
+            dir.path(),
+            &[
+                (
+                    "noisy",
+                    "---\nevery: 1m\nmodel: p/m\nagent: ops\n---\nping\n",
+                ),
+                (
+                    "quiet-noisy",
+                    "---\nevery: 1m\nquiet: true\nmodel: p/m\nagent: ops\n---\nping\n",
+                ),
+            ],
+        )
+        .await;
+
+        let state: Arc<Mutex<Result<(), String>>> =
+            Arc::new(Mutex::new(Err("provider down".to_owned())));
+        let state_cb = state.clone();
+        s.fake_preflight = Some(
+            validate::PreflightCtx::all_ok().with_model(move |_| state_cb.lock().unwrap().clone()),
+        );
+
+        // 3 consecutive fires with the same failure reason -> exactly 1 notice.
+        for _ in 0..3 {
+            let err = s
+                .fire("noisy", Local::now(), false, None)
+                .await
+                .expect_err("must skip on model error");
+            assert_eq!(err, "preflight: model: provider down");
+        }
+        let first = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("first failure must notify")
+            .expect("channel open");
+        assert_eq!(first.origin, "schedule noisy");
+        assert!(first.text.contains("provider down"), "{}", first.text);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(
+            sink.sent.lock().unwrap().len(),
+            1,
+            "3 identical failures on every-1m routine must deliver only 1 notice"
+        );
+
+        // Changed reason -> 2nd notice; repeated -> still 2.
+        *state.lock().unwrap() = Err("key revoked".to_owned());
+        let err = s
+            .fire("noisy", Local::now(), false, None)
+            .await
+            .expect_err("must skip on changed reason");
+        assert_eq!(err, "preflight: model: key revoked");
+        let second = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("changed failure reason must notify")
+            .expect("channel open");
+        assert!(second.text.contains("key revoked"), "{}", second.text);
+
+        let _ = s
+            .fire("noisy", Local::now(), false, None)
+            .await
+            .unwrap_err();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(
+            sink.sent.lock().unwrap().len(),
+            2,
+            "repeated changed reason must stay deduped"
+        );
+
+        // Pass clears dedupe state -> next occurrence of the original reason notifies again.
+        *state.lock().unwrap() = Ok(());
+        s.fire("noisy", Local::now(), false, None)
+            .await
+            .expect("passing preflight must fire");
+        *state.lock().unwrap() = Err("provider down".to_owned());
+        let _ = s
+            .fire("noisy", Local::now(), false, None)
+            .await
+            .unwrap_err();
+        let third = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("same failure after a pass must notify again")
+            .expect("channel open");
+        assert!(third.text.contains("provider down"), "{}", third.text);
+        assert_eq!(sink.sent.lock().unwrap().len(), 3);
+
+        // Quiet routine follows the same error-notice rule as finished/end/strike: notifies once
+        // per distinct failure reason (not silently lost, and not every minute).
+        for _ in 0..3 {
+            let _ = s
+                .fire("quiet-noisy", Local::now(), false, None)
+                .await
+                .unwrap_err();
+        }
+        let quiet_first = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("quiet routine failure must notify once")
+            .expect("channel open");
+        assert_eq!(quiet_first.origin, "schedule quiet-noisy");
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(sink.sent.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn preflight_real_vault_missing_secret_skips_and_existing_secret_fires() {
+        use secrets::external::{
+            ConnStatus, DeleteMode, DeleteOutcome, ExtEntry, ExtError, ExtRef, ExtVersion,
+            ExternalBackend, Externals, Hook, ListPage, ListQuery, Location, Value,
+        };
+
+        struct StubConn(&'static str, &'static str);
+        #[async_trait::async_trait]
+        impl ExternalBackend for StubConn {
+            fn backend(&self) -> &'static str {
+                self.0
+            }
+            fn conn(&self) -> &str {
+                self.1
+            }
+            fn status(&self) -> ConnStatus {
+                ConnStatus::Ready
+            }
+            async fn probe(&self) -> Result<ConnStatus, ExtError> {
+                Ok(ConnStatus::Ready)
+            }
+            async fn list(&self, _: ListQuery) -> Result<ListPage, ExtError> {
+                Ok(ListPage::default())
+            }
+            async fn describe(&self, _: &ExtRef) -> Result<ExtEntry, ExtError> {
+                Err(ExtError::Unsupported("describe".into()))
+            }
+            async fn get(
+                &self,
+                _: &ExtRef,
+            ) -> Result<(zeroize::Zeroizing<String>, ExtVersion), ExtError> {
+                Err(ExtError::NotFound)
+            }
+            async fn create(
+                &self,
+                _: &Location,
+                _: Value<'_>,
+            ) -> Result<(ExtRef, ExtVersion), ExtError> {
+                Err(ExtError::Unsupported("create".into()))
+            }
+            async fn update(
+                &self,
+                _: &ExtRef,
+                _: Value<'_>,
+                _: Option<&ExtVersion>,
+            ) -> Result<ExtVersion, ExtError> {
+                Err(ExtError::Unsupported("update".into()))
+            }
+            async fn delete(
+                &self,
+                _: &ExtRef,
+                _: DeleteMode,
+                _: Option<&ExtVersion>,
+            ) -> Result<DeleteOutcome, ExtError> {
+                Err(ExtError::Unsupported("delete".into()))
+            }
+            async fn restore(&self, _: &ExtRef) -> Result<ExtVersion, ExtError> {
+                Err(ExtError::Unsupported("restore".into()))
+            }
+            async fn lock(&self) {}
+        }
+
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let vault_dir = dir.path().join("vault");
+        std::fs::create_dir_all(&vault_dir).unwrap();
+        let vault = Arc::new(
+            secrets::Vault::open(&vault_dir, secrets::KeyStore::File)
+                .await
+                .unwrap(),
+        );
+        let externals = Arc::new(Externals::default());
+        externals.insert(Arc::new(StubConn("aws", "prod"))).unwrap();
+        let hook: Arc<dyn ::tools::secrets::Secrets> =
+            Arc::new(Hook::new(vault.clone(), externals, Duration::from_secs(5)));
+        let _secrets_guard = ::tools::secrets::test_override(hook);
+
+        let (live, _sink, mut rx) = setup_live_actors(dir.path()).await;
+        let (mut s, _) = actor(
+            dir.path(),
+            &[
+                (
+                    "uses-local",
+                    "---\nevery: 1h\n---\nuse {{secret:DEPLOY_KEY}}\n",
+                ),
+                (
+                    "uses-prev",
+                    "---\nevery: 1h\n---\nuse {{secret:DEPLOY_KEY:-1}}\n",
+                ),
+                (
+                    "uses-ext-missing",
+                    "---\nevery: 1h\n---\nuse {{secret:aws/staging/token}}\n",
+                ),
+                (
+                    "uses-ext-ok",
+                    "---\nevery: 1h\n---\nuse {{secret:aws/prod/token}}\n",
+                ),
+            ],
+        )
+        .await;
+
+        // 1. Missing local secret skips via real Vault::contains -> tools::secrets::has_secret.
+        assert_eq!(::tools::secrets::has_secret("DEPLOY_KEY", 0), Some(false));
+        let err = s
+            .fire("uses-local", Local::now(), true, None)
+            .await
+            .expect_err("missing secret in real vault must skip");
+        assert!(err.starts_with("preflight: secrets:"), "{err}");
+        assert_eq!(
+            s.info("uses-local", &s.entries["uses-local"])
+                .await
+                .last_preflight_ok,
+            Some(false)
+        );
+        assert!(
+            live.agents
+                .ask(agent::ListSessions)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let notice = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("missing secret notice")
+            .expect("channel open");
+        assert!(notice.text.contains("DEPLOY_KEY"), "{}", notice.text);
+
+        // 2. Write v1 to real vault -> uses-local passes and runs; uses-prev (:-1) still skips.
+        vault
+            .set("DEPLOY_KEY", "live-secret-value-1", None, "test")
+            .await
+            .unwrap();
+        assert_eq!(::tools::secrets::has_secret("DEPLOY_KEY", 0), Some(true));
+        assert_eq!(::tools::secrets::has_secret("DEPLOY_KEY", 1), Some(false));
+
+        let fired = s
+            .fire("uses-local", Local::now(), true, None)
+            .await
+            .expect("existing secret in real vault must pass preflight and fire");
+        assert!(matches!(fired, Fired::Session(_)));
+        assert_eq!(
+            s.info("uses-local", &s.entries["uses-local"])
+                .await
+                .last_preflight_ok,
+            Some(true)
+        );
+        assert_eq!(live.agents.ask(agent::ListSessions).await.unwrap().len(), 1);
+
+        let err_prev = s
+            .fire("uses-prev", Local::now(), true, None)
+            .await
+            .expect_err("missing :-1 version must skip");
+        assert!(err_prev.starts_with("preflight: secrets:"), "{err_prev}");
+
+        // 3. Write v2 -> uses-prev (:-1) now passes and runs.
+        vault
+            .set("DEPLOY_KEY", "live-secret-value-2", None, "test")
+            .await
+            .unwrap();
+        assert_eq!(::tools::secrets::has_secret("DEPLOY_KEY", 1), Some(true));
+        let fired_prev = s
+            .fire("uses-prev", Local::now(), true, None)
+            .await
+            .expect("existing :-1 version must pass preflight and fire");
+        assert!(matches!(fired_prev, Fired::Session(_)));
+
+        // 4. External connection: missing skips, registered passes and runs.
+        assert_eq!(
+            ::tools::secrets::has_connection("aws", "staging"),
+            Some(false)
+        );
+        assert_eq!(::tools::secrets::has_connection("aws", "prod"), Some(true));
+
+        let err_ext = s
+            .fire("uses-ext-missing", Local::now(), true, None)
+            .await
+            .expect_err("unconfigured external connection must skip");
+        assert!(err_ext.starts_with("preflight: secrets:"), "{err_ext}");
+
+        let fired_ext = s
+            .fire("uses-ext-ok", Local::now(), true, None)
+            .await
+            .expect("configured external connection must pass preflight and fire");
+        assert!(matches!(fired_ext, Fired::Session(_)));
     }
 }
 
@@ -7245,6 +8061,7 @@ mod watch_tests {
 
     #[tokio::test]
     async fn three_strikes_disable_and_resume_rearms() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         // Passes its load dry run (40 §1.12), then times out every tick.
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -7393,18 +8210,25 @@ mod watch_tests {
     #[tokio::test]
     async fn failed_load_dry_run_lists_check_broken_until_the_file_changes() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut sched, rec) = watcher(dir.path(), "when: nope.py path=/x\n", fs_exists()).await;
+        let fake: FakeSensor = Arc::new(|args, state| {
+            if args.get("path").map(String::as_str) == Some("/bad") {
+                Err(SensorError::Failed("bad path".into()))
+            } else {
+                fs_exists()(args, state)
+            }
+        });
+        let (mut sched, rec) = watcher(dir.path(), "when: fs_exists.py path=/bad\n", fake).await;
         let t0 = Local::now();
-        // `resolve` fails inside `tick_when`: the gate runs inline, no check is returned.
-        assert_eq!(step(&mut sched, t0).await, None);
+        // Sensor resolves through preflight, then fails its first check (dry run).
         assert_eq!(
-            results(&sched, 1).await,
-            ["check broken: when: no such sensor: nope.py"]
+            step(&mut sched, t0).await,
+            Some(CheckOutcome::Broken("bad path".into()))
         );
+        assert_eq!(results(&sched, 1).await, ["check broken: bad path"]);
         let e = &sched.entries["w"];
         assert_eq!(
             (e.spec.as_ref().err().map(String::as_str), e.next),
-            (Some("check broken: when: no such sensor: nope.py"), None)
+            (Some("check broken: bad path"), None)
         );
         assert_eq!(
             sched.store.watch_get("w").await.unwrap().unwrap().strikes,
@@ -7416,13 +8240,13 @@ mod watch_tests {
         let info = sched.info("w", &sched.entries["w"]).await;
         assert_eq!(
             (info.error.as_deref(), info.next),
-            (Some("check broken: when: no such sensor: nope.py"), None)
+            (Some("check broken: bad path"), None)
         );
 
         // The file changes → re-parsed, dry-run again, this time it holds.
         let text = std::fs::read_to_string(dir.path().join("schedules/w.md"))
             .unwrap()
-            .replace("nope.py", "fs_exists.py");
+            .replace("path=/bad", "path=/x");
         std::fs::write(dir.path().join("schedules/w.md"), text).unwrap();
         sched.rescan(t0 + s(3600)).await;
         assert!(
@@ -7468,6 +8292,7 @@ mod watch_tests {
 
     #[tokio::test]
     async fn a_failed_run_is_a_strike_and_a_good_one_commits() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut sched, _) =
             watcher(dir.path(), "when: fs_exists.py path=/x\n", fs_exists_true()).await;
@@ -7568,6 +8393,7 @@ mod watch_tests {
 
     #[tokio::test]
     async fn expires_ends_the_file_and_still_running_is_a_row() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let created = (Local::now() - s(120)).to_rfc3339();
         let front = format!("when: fs_exists.py path=/x\nexpires: 1m\ncreated: \"{created}\"\n");
@@ -7639,6 +8465,64 @@ mod watch_tests {
             plain.bind_session("p", None).await.unwrap_err(),
             "not a watcher"
         );
+    }
+
+    #[tokio::test]
+    async fn watcher_missing_cwd_skips_preflight_without_running_sensor_or_disabling() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_cb = calls.clone();
+        let fake: FakeSensor = Arc::new(move |_, _| {
+            calls_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            panic!("sensor must never run when preflight fails");
+        });
+        let (mut sched, rec) = watcher(
+            dir.path(),
+            "when: fs_exists.py path=/x\ncwd: /does/not/exist\n",
+            fake,
+        )
+        .await;
+        let t0 = Local::now();
+
+        // Tick more than MAX_STRIKES times: must skip preflight every time, never run the sensor,
+        // never strike, and never disable or mark check broken.
+        for i in 0..4 {
+            let now = t0 + s(i * 30);
+            let checks = sched.tick(now).await;
+            assert!(
+                checks.is_empty(),
+                "tick {i}: failing preflight must not spawn a sensor check"
+            );
+        }
+
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "sensor must not be called"
+        );
+        assert!(rec.calls.lock().unwrap().is_empty());
+        let hist = results(&sched, 10).await;
+        assert_eq!(hist.len(), 4, "expected 4 preflight skip rows: {hist:?}");
+        assert!(
+            hist.iter()
+                .all(|r| r.starts_with("skipped: preflight: cwd:")),
+            "expected skipped: preflight: cwd: rows, got {hist:?}"
+        );
+        let entry = &sched.entries["w"];
+        assert!(
+            entry.spec.as_ref().is_ok_and(|sp| sp.enabled),
+            "watcher must remain enabled and not marked check broken: {:?}",
+            entry.spec
+        );
+        assert_eq!(entry.last_preflight_ok, Some(false));
+        let strikes = sched
+            .store
+            .watch_get("w")
+            .await
+            .unwrap()
+            .map_or(0, |w| w.strikes);
+        assert_eq!(strikes, 0, "preflight skips must not count as strikes");
     }
 }
 
@@ -8644,5 +9528,445 @@ mod event_dispatch_tests {
             .await
             .expect("plain routine without environments must succeed unchanged");
         assert!(store.session_environments(no_env).await.unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod routine_machine_tests {
+    use std::sync::Mutex;
+
+    use super::fire_tests::actor;
+    use super::*;
+    use ::tools::{Tool, ToolCx};
+
+    fn test_cx(root: &Path) -> ToolCx {
+        ToolCx {
+            session: SessionId::new(),
+            call_id: String::new(),
+            quiet: false,
+            resources: Arc::new(::tools::SessionResources {
+                root: root.to_path_buf(),
+                retention: ::tools::Retention::Durable,
+                generation: 1,
+            }),
+            cancel: ::tools::CancellationToken::new(),
+            promote_after: None,
+        }
+    }
+
+    fn sample_engines() -> Vec<KnownEngine> {
+        vec![
+            KnownEngine {
+                id: "eng-333".into(),
+                name: "333".into(),
+                is_self: true,
+            },
+            KnownEngine {
+                id: "eng-p50".into(),
+                name: "P50".into(),
+                is_self: false,
+            },
+        ]
+    }
+
+    fn lister(engines: Vec<KnownEngine>) -> EngineLister {
+        Arc::new(move || {
+            let e = engines.clone();
+            Box::pin(async move { e })
+        })
+    }
+
+    #[derive(Default)]
+    struct RecordingAttentionSink {
+        raised: Mutex<Vec<UnpinnedAttention>>,
+        cleared: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AttentionSink for RecordingAttentionSink {
+        async fn raise_unpinned(&self, item: UnpinnedAttention) {
+            self.raised.lock().unwrap().push(item);
+        }
+        async fn clear_unpinned(&self, name: &str) {
+            self.cleared.lock().unwrap().push(name.to_owned());
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_schedule_without_engine_is_refused_with_machine_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = Arc::new(agent::sensor::SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        ));
+        let dir = tmp.path().join("schedules");
+        let tool = tools::ScheduleTool {
+            dir: dir.clone(),
+            sensors,
+            preflight_ctx: Some(validate::PreflightCtx::all_ok()),
+            known_engines: Some(lister(sample_engines())),
+        };
+        let args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "agent-watchdog",
+            "every": "5m",
+            "prompt": "check agents"
+        }))
+        .unwrap();
+        let out = tool.call(args, test_cx(tmp.path())).await.unwrap();
+        assert!(
+            out.is_error,
+            "agent schedule() without engine must be refused; got ok: {}",
+            out.content
+        );
+        let here = if cfg!(target_os = "macos") {
+            "this Mac"
+        } else {
+            "this machine"
+        };
+        let expected =
+            format!("engine: required — pick one of: 333 ({here}, eng-333), P50 (eng-p50)");
+        assert_eq!(out.content, expected);
+        assert!(!dir.join("agent-watchdog.md").exists());
+    }
+
+    #[tokio::test]
+    async fn agent_schedule_with_engine_creates_lists_and_names_engine() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = Arc::new(agent::sensor::SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        ));
+        let dir = tmp.path().join("schedules");
+        let tool = tools::ScheduleTool {
+            dir: dir.clone(),
+            sensors,
+            preflight_ctx: Some(validate::PreflightCtx::all_ok()),
+            known_engines: Some(lister(sample_engines())),
+        };
+        let args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "agent-watchdog",
+            "every": "5m",
+            "engine": "eng-333",
+            "prompt": "check agents"
+        }))
+        .unwrap();
+        let out = tool.call(args, test_cx(tmp.path())).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains("eng-333") && out.content.contains("333"),
+            "schedule() result must name the pinned engine: {}",
+            out.content
+        );
+        assert_eq!(
+            out.structured
+                .as_ref()
+                .and_then(|v| v.get("engine"))
+                .and_then(serde_json::Value::as_str),
+            Some("eng-333")
+        );
+        let text = std::fs::read_to_string(dir.join("agent-watchdog.md")).unwrap();
+        assert!(
+            text.contains("engine: eng-333\n"),
+            "written file must stamp engine: eng-333:\n{text}"
+        );
+        // Reconciling into the Schedule actor lists it pinned (unpinned: false).
+        let (s, _) = actor(tmp.path(), &[]).await;
+        let info = s.info("agent-watchdog", &s.entries["agent-watchdog"]).await;
+        assert_eq!(info.engine.as_deref(), Some("eng-333"));
+        assert!(!info.unpinned);
+    }
+
+    #[tokio::test]
+    async fn routine_draft_without_engine_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = agent::sensor::SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        );
+        let engines = sample_engines();
+        let missing: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "draft-job",
+            "every": "10m",
+            "prompt": "check status"
+        }))
+        .unwrap();
+        let err = tools::validate_draft_args_with(&missing, &sensors, &engines).unwrap_err();
+        let here = if cfg!(target_os = "macos") {
+            "this Mac"
+        } else {
+            "this machine"
+        };
+        assert_eq!(
+            err,
+            format!("engine: required — pick one of: 333 ({here}, eng-333), P50 (eng-p50)")
+        );
+
+        let pinned: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "draft-job",
+            "every": "10m",
+            "engine": "eng-p50",
+            "prompt": "check status"
+        }))
+        .unwrap();
+        let spec = tools::validate_draft_args_with(&pinned, &sensors, &engines).unwrap();
+        assert_eq!(spec.engine.as_deref(), Some("eng-p50"));
+    }
+
+    #[tokio::test]
+    async fn user_put_schedule_without_engine_stamps_current_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(dir.path(), &[]).await;
+        s.fake_self = Some("eng-local".into());
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+
+        // Creating with engine: None stamps the current engine.
+        let file = file::ScheduleFile {
+            name: "editor-job".into(),
+            every: Some("10m".into()),
+            enabled: true,
+            approvals: true,
+            engine: None,
+            prompt: "hello".into(),
+            ..Default::default()
+        };
+        let info = sched_ref.ask(Put(file)).await.unwrap();
+        assert_eq!(
+            info.engine.as_deref(),
+            Some("eng-local"),
+            "user put_schedule without engine must stamp current engine"
+        );
+        assert!(!info.unpinned);
+        let on_disk = std::fs::read_to_string(dir.path().join(DIR).join("editor-job.md")).unwrap();
+        assert!(on_disk.contains("engine: eng-local\n"), "{on_disk}");
+
+        // Blank whitespace engine also defaults to the current engine.
+        let file2 = file::ScheduleFile {
+            name: "editor-job-2".into(),
+            every: Some("10m".into()),
+            enabled: true,
+            approvals: true,
+            engine: Some("   ".into()),
+            prompt: "hello".into(),
+            ..Default::default()
+        };
+        let info2 = sched_ref.ask(Put(file2)).await.unwrap();
+        assert_eq!(info2.engine.as_deref(), Some("eng-local"));
+        assert!(!info2.unpinned);
+    }
+
+    #[tokio::test]
+    async fn unpinned_file_appears_in_list_and_status_with_error_no_machine_pinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = actor(
+            dir.path(),
+            &[
+                ("unpinned-job", "---\nevery: 5m\n---\ncheck\n"),
+                (
+                    "pinned-job",
+                    "---\nevery: 5m\nengine: eng-333\n---\ncheck\n",
+                ),
+            ],
+        )
+        .await;
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+        let list = sched_ref.ask(ListSchedules).await.unwrap();
+        let unpinned = list
+            .iter()
+            .find(|i| i.name == "unpinned-job")
+            .expect("unpinned file must be listed");
+        assert!(unpinned.unpinned);
+        assert_eq!(unpinned.engine, None);
+        let json = serde_json::to_value(unpinned).unwrap();
+        assert_eq!(json.get("unpinned"), Some(&serde_json::Value::Bool(true)));
+
+        let pinned = list.iter().find(|i| i.name == "pinned-job").unwrap();
+        assert!(!pinned.unpinned);
+        assert_eq!(pinned.engine.as_deref(), Some("eng-333"));
+
+        let line = tools::status_line(unpinned, Local::now());
+        assert!(
+            line.contains("error: no machine pinned"),
+            "status line must report error: no machine pinned; got: {line}"
+        );
+        assert!(!line.contains("no such schedule"), "{line}");
+
+        let pinned_line = tools::status_line(pinned, Local::now());
+        assert!(
+            !pinned_line.contains("error: no machine pinned"),
+            "pinned routine must not report unpinned error: {pinned_line}"
+        );
+
+        // `schedule_status(name)` and `schedule_status()` both surface the unpinned error.
+        let one = tools::status_for(
+            &sched_ref,
+            tools::ScheduleStatusArgs {
+                name: Some("unpinned-job".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!one.is_error, "{}", one.content);
+        assert!(
+            one.content.contains("error: no machine pinned"),
+            "{}",
+            one.content
+        );
+        assert!(!one.content.contains("no such schedule"), "{}", one.content);
+
+        // Even a newly dropped unpinned file on disk is reconciled rather than "no such schedule".
+        std::fs::write(
+            dir.path().join(DIR).join("late-unpinned.md"),
+            "---\nevery: 5m\n---\nlate\n",
+        )
+        .unwrap();
+        let late = tools::status_for(
+            &sched_ref,
+            tools::ScheduleStatusArgs {
+                name: Some("late-unpinned".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!late.is_error, "{}", late.content);
+        assert!(
+            late.content.contains("error: no machine pinned"),
+            "{}",
+            late.content
+        );
+    }
+
+    #[tokio::test]
+    async fn pin_schedule_pins_current_or_errors_on_unknown() {
+        let has_rpc = rpc::rpc_descriptors()
+            .methods
+            .iter()
+            .any(|d| d.name == "pin_schedule");
+        assert!(has_rpc, "pin_schedule RPC must be registered");
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(
+            dir.path(),
+            &[("unpinned-job", "---\nevery: 5m\n---\ncheck\n")],
+        )
+        .await;
+        s.fake_self = Some("eng-333".into());
+        s.fake_engines = Some(lister(sample_engines()));
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+
+        // Unknown engine is an error and leaves the file unpinned.
+        let err = sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-job".into(),
+                engine: Some("eng-ghost".into()),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("unknown engine `eng-ghost`"),
+            "unexpected unknown-engine error: {err}"
+        );
+        let before = sched_ref.ask(ListSchedules).await.unwrap();
+        assert!(before[0].unpinned);
+
+        // No engine pins to the current engine serving the call.
+        let info = sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-job".into(),
+                engine: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(info.engine.as_deref(), Some("eng-333"));
+        assert!(!info.unpinned);
+        let text = std::fs::read_to_string(dir.path().join(DIR).join("unpinned-job.md")).unwrap();
+        assert!(text.contains("engine: eng-333\n"), "{text}");
+
+        // Explicit known peer engine re-pins to that peer.
+        let repinned = sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-job".into(),
+                engine: Some("eng-p50".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(repinned.engine.as_deref(), Some("eng-p50"));
+        assert!(!repinned.unpinned);
+    }
+
+    #[tokio::test]
+    async fn attention_emits_exactly_one_item_per_unpinned_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(
+            dir.path(),
+            &[
+                (
+                    "unpinned-agent",
+                    "---\nevery: 5m\nagent: desk\n---\ncheck\n",
+                ),
+                ("unpinned-owner", "---\nevery: 5m\n---\ncheck\n"),
+                ("pinned-ok", "---\nevery: 5m\nengine: eng-333\n---\ncheck\n"),
+            ],
+        )
+        .await;
+        s.fake_self = Some("eng-333".into());
+        s.fake_engines = Some(lister(sample_engines()));
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+
+        let sink = Arc::new(RecordingAttentionSink::default());
+        sched_ref
+            .ask(RegisterAttentionSink(sink.clone()))
+            .await
+            .unwrap();
+
+        // Repeated reconciles must NOT emit duplicate Attention items.
+        sched_ref.ask(Reconcile).await.unwrap();
+        sched_ref.ask(Reconcile).await.unwrap();
+
+        let raised = sink.raised.lock().unwrap().clone();
+        assert_eq!(
+            raised.len(),
+            2,
+            "expected exactly one Attention item per unpinned file: {raised:?}"
+        );
+        let by_name: HashMap<String, UnpinnedAttention> =
+            raised.into_iter().map(|i| (i.name.clone(), i)).collect();
+        assert_eq!(by_name["unpinned-agent"].creator.as_deref(), Some("desk"));
+        assert_eq!(by_name["unpinned-owner"].creator, None);
+        assert_eq!(
+            by_name["unpinned-agent"].id,
+            "routine_unpinned:unpinned-agent"
+        );
+        assert_eq!(
+            by_name["unpinned-owner"].id,
+            "routine_unpinned:unpinned-owner"
+        );
+        assert!(!by_name.contains_key("pinned-ok"));
+
+        // Snapshot matches.
+        let active = sched_ref.ask(ListUnpinnedAttention).await.unwrap();
+        assert_eq!(active.len(), 2);
+
+        // Pinning one clears its Attention item and leaves the other.
+        sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-owner".into(),
+                engine: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            sink.cleared.lock().unwrap().as_slice(),
+            &["unpinned-owner".to_owned()]
+        );
+        let active_after = sched_ref.ask(ListUnpinnedAttention).await.unwrap();
+        assert_eq!(active_after.len(), 1);
+        assert_eq!(active_after[0].name, "unpinned-agent");
     }
 }

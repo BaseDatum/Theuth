@@ -331,6 +331,14 @@ pub struct Agents {
     /// `TurnFinished` lands as `"cancelled"`, `hand_off` suppresses the
     /// redundant `<subagent_result>` wake to the parent.
     stopped_by_parent: HashSet<SessionId>,
+    /// Quiet-children state per child session: `progress` flag (default `true`;
+    /// `false` opts into quiet mode), suppressed interim turn-end digest,
+    /// pending suppressed final, and last delivered text for byte-identical
+    /// dedup within a task.
+    child_delivery: HashMap<SessionId, ChildDelivery>,
+    /// Idle backstop before flushing a suppressed child turn-end when no
+    /// further turn runs (default: [`SUPPRESSED_IDLE_FLUSH_AFTER`]).
+    suppressed_idle_flush_after: Duration,
     /// 178 F2: arms handed out so far ([`ChildTurn::arm`]).
     arms: u64,
     /// 178 W6: the last `AgentEvent::Error` of a child turn, for the
@@ -725,17 +733,176 @@ struct ReleaseParked {
     epoch: u64,
 }
 
+/// Maximum byte length of the suppressed-interim digest appended to a child's
+/// final report (UTF-8 safe, never slicing mid-char).
+const INTERIM_DIGEST_MAX_BYTES: usize = 2048;
+
+/// Idle backstop before flushing a suppressed child turn-end when no further
+/// turn runs (10 minutes).
+const SUPPRESSED_IDLE_FLUSH_AFTER: Duration = Duration::from_secs(10 * 60);
+
+/// State of a child's most recent suppressed interim turn-end, held so that if
+/// all pending work settles without another child turn (or the idle backstop
+/// elapses while idle), the supervisor delivers it as the final once.
+struct SuppressedCandidate {
+    turn: TurnId,
+    parent: SessionId,
+    /// Capped, redacted text of the suppressed turn (also used for `last_delivered` dedup).
+    text: String,
+    /// When the turn was suppressed (monotonic clock).
+    suppressed_at: tokio::time::Instant,
+    /// One-shot backstop timer armed when the supervisor actor is registered.
+    timer: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for SuppressedCandidate {
+    fn drop(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            timer.abort();
+        }
+    }
+}
+
+/// Internal timer wakeup for [`SUPPRESSED_IDLE_FLUSH_AFTER`].
+struct FlushSuppressedIdle;
+
+/// Quiet-children delivery state per child session.
+struct ChildDelivery {
+    /// From `spawn_subagent(progress: …)` (default `true`): deliver every turn end.
+    /// `false` opts into quiet mode (suppress interim turn-ends while pending work remains).
+    progress: bool,
+    /// Number of interim turn-ends suppressed since the last delivery to the parent.
+    suppressed_count: usize,
+    /// Last up to 2 non-empty trimmed lines from suppressed interim turn-ends
+    /// (redacted; bounded at render time by [`INTERIM_DIGEST_MAX_BYTES`]).
+    suppressed_tail: Vec<String>,
+    /// Most recent suppressed interim turn-end awaiting settle or idle backstop.
+    pending_final: Option<SuppressedCandidate>,
+    /// Exact last non-error text delivered to the parent (after prefix/cap/redaction,
+    /// before any interim digest), for byte-identical deduplication within a task.
+    last_delivered: Option<String>,
+    /// Ticket ids of external / non-subtree inputs enqueued for this child whose
+    /// consumption starts a new task (clearing prior suppressed state only once
+    /// a real turn actually consumes the input, not on enqueue).
+    new_task_tickets: HashSet<u64>,
+}
+
+impl Default for ChildDelivery {
+    fn default() -> Self {
+        Self {
+            progress: true,
+            suppressed_count: 0,
+            suppressed_tail: Vec::new(),
+            pending_final: None,
+            last_delivered: None,
+            new_task_tickets: HashSet::new(),
+        }
+    }
+}
+
+/// UTF-8 safe byte-prefix truncation: never slices inside a multi-byte char.
+fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+impl ChildDelivery {
+    fn record_suppressed(&mut self, redacted_text: &str) {
+        self.suppressed_count += 1;
+        for line in redacted_text.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let clipped = truncate_utf8(line, INTERIM_DIGEST_MAX_BYTES).to_owned();
+            if self.suppressed_tail.len() == 2 {
+                self.suppressed_tail.remove(0);
+            }
+            self.suppressed_tail.push(clipped);
+        }
+    }
+
+    fn set_pending_final(&mut self, candidate: SuppressedCandidate) {
+        self.pending_final = Some(candidate);
+    }
+
+    fn format_digest_header(&self) -> String {
+        if self.suppressed_count == 0 {
+            return String::new();
+        }
+        if self.suppressed_count == 1 {
+            "(1 interim update suppressed)".to_owned()
+        } else {
+            format!("({} interim updates suppressed)", self.suppressed_count)
+        }
+    }
+
+    fn format_digest(&self) -> String {
+        let header = self.format_digest_header();
+        if header.is_empty() || self.suppressed_tail.is_empty() {
+            return header;
+        }
+        let full = format!("{header}\n{}", self.suppressed_tail.join("\n"));
+        if full.len() <= INTERIM_DIGEST_MAX_BYTES {
+            return full;
+        }
+        let ellipsis = "…";
+        let cap = INTERIM_DIGEST_MAX_BYTES.saturating_sub(ellipsis.len());
+        format!("{}{ellipsis}", truncate_utf8(&full, cap))
+    }
+
+    fn clear_suppressed(&mut self) {
+        self.suppressed_count = 0;
+        self.suppressed_tail.clear();
+        self.pending_final = None;
+    }
+
+    /// On enqueue of external / non-subtree input, clear only `last_delivered`
+    /// dedup and defer clearing `pending_final` + digest until the ticket is
+    /// actually consumed into a real turn (`on_input_consumed`). If intake
+    /// fails or the input is withdrawn/dropped before a turn starts, the
+    /// suppressed final survives.
+    fn reset_for_new_input(&mut self, ticket_id: u64) {
+        self.last_delivered = None;
+        self.new_task_tickets.insert(ticket_id);
+    }
+
+    fn clear_new_task_ticket(&mut self, ticket_id: u64) {
+        self.new_task_tickets.remove(&ticket_id);
+    }
+
+    /// Clear prior task's suppressed state once a deferred external /
+    /// non-subtree input is actually consumed into a turn.
+    fn on_input_consumed(&mut self, ticket_id: u64) {
+        if self.new_task_tickets.remove(&ticket_id) {
+            self.clear_suppressed();
+        }
+    }
+
+    /// Full reset on explicit stop or transcript rewind (`stop_child`,
+    /// `Regenerate`, `EditTurn`). Preserves the spawn-time `progress` mode.
+    fn reset_all(&mut self) {
+        self.last_delivered = None;
+        self.new_task_tickets.clear();
+        self.clear_suppressed();
+    }
+}
+
 /// A child's result its parent could not take yet (R2.7).
 struct Undelivered {
     child: SessionId,
     turn: TurnId,
-    /// Already capped and redacted, as `hand_off` prepared it.
+    /// Already capped, redacted, and carrying any interim digest, as `hand_off` prepared it.
     text: String,
+    /// Pre-digest text for `last_delivered` dedup once the retry succeeds (`None` on error).
+    raw_text: Option<String>,
     scope: Option<Uuid>,
-    /// True when parked because the parent was an archived parallel stream
-    /// (awaiting `ReparentChild` to a resume holder or `DeliverParkedChildResult`
-    /// fallback if unclaimed), so no `peer_exchanges` row was accepted yet.
-    archived_stream: bool,
 }
 
 /// The request scope a spawned child works for; `cancelled` once
@@ -776,6 +943,10 @@ pub struct SpawnChild {
     /// 139 §7.4: the `spawn_subagent` call's id — the `waits(child_result)`
     /// row's key; empty when no tool call spawned it (tests, internal).
     pub call_id: String,
+    /// From `spawn_subagent(progress: …)` (default `true`): deliver every child
+    /// turn end to the parent; `false` enables quiet mode (suppress interim
+    /// turn-ends until the final result).
+    pub progress: bool,
 }
 
 /// `ask` → `Result<Delivered, String>`: route a peer message (50 §5.2). The
@@ -923,6 +1094,21 @@ pub trait AgentLimitGate: Send + Sync {
 
     /// Record the newly allocated child session id after a spawn is allowed, for breach evidence.
     fn record_spawned_child(&self, _lineage: &[SessionId], _child: SessionId) {}
+
+    /// Record the child's spawn brief for flag-only spawn-loop detection (never refuses or pauses).
+    fn record_spawn_brief(&self, _parent: SessionId, _lineage: &[SessionId], _brief: &str) {}
+
+    /// Record a completed turn's tool summary and final reply for flag-only pacer detection
+    /// (never refuses, pauses, or stops).
+    fn record_completed_turn(
+        &self,
+        _session: SessionId,
+        _lineage: &[SessionId],
+        _is_subagent: bool,
+        _tools: &[crate::TurnToolCall],
+        _reply: &str,
+    ) {
+    }
 
     /// Check before a turn issues a provider model call for `session` (`lineage[0] == session`).
     async fn check_model_call(&self, session: SessionId, lineage: &[SessionId]) -> LimitDecision;
@@ -1814,18 +2000,14 @@ impl Agents {
                             .into_owned()
                     })
                     .unwrap_or_default();
-                entry_cfg
-                    .env
-                    .insert("THEUTH_SESSION_ID".to_owned(), id.to_string());
-                entry_cfg.env.insert(
-                    "THEUTH_DATA_DIR".to_owned(),
-                    abs_data_dir.to_string_lossy().into_owned(),
+                crate::acp_child::apply_acp_child_env(
+                    &mut entry_cfg.env,
+                    id,
+                    &abs_data_dir,
+                    &theuth_bin,
+                    engine,
+                    &parent_env,
                 );
-                entry_cfg.env.insert("THEUTH_BIN".to_owned(), theuth_bin);
-                entry_cfg
-                    .env
-                    .insert("THEUTH_HARNESS".to_owned(), engine.to_owned());
-                entry_cfg.env.insert("THEUTH_PARENT".to_owned(), parent_env);
                 (
                     PendingTransport::Process(Box::new(entry_cfg)),
                     entry.model.clone(),
@@ -2055,6 +2237,10 @@ impl Agents {
                         for (k, v) in overlay_env {
                             entry_cfg.env.insert(k, v);
                         }
+                        platform::build_slots::prepend_shim_to_env_map(
+                            &mut entry_cfg.env,
+                            &self.rt.data_dir,
+                        );
                         if ov.guarded {
                             let Some(wrap) = tools::spawn_wrap::spawn_wrap() else {
                                 anyhow::bail!(
@@ -2102,6 +2288,10 @@ impl Agents {
                             entry_cfg.command = wrapped.program.to_string_lossy().into_owned();
                             entry_cfg.args = wrapped.args;
                             entry_cfg.env = wrapped.env;
+                            platform::build_slots::prepend_shim_to_env_map(
+                                &mut entry_cfg.env,
+                                &self.rt.data_dir,
+                            );
                         }
                     }
                     acp::Transport::Process(entry_cfg.config())
@@ -2367,6 +2557,12 @@ impl Agents {
                 input_origin,
             )
             .await;
+        if origin == InputOrigin::External
+            && r.is_ok()
+            && let Some(d) = self.child_delivery.get_mut(&sid)
+        {
+            d.reset_for_new_input(ticket.id);
+        }
         self.replay(sid, held).await;
         if origin == InputOrigin::External {
             self.release_parked(sid).await;
@@ -2441,6 +2637,7 @@ impl Agents {
         if let Some(reason) = self.draining_sessions.get(&sid).copied() {
             self.ledger.release(sid, ticket);
             self.network_input_dropped(ticket).await;
+            self.recheck_suppressed_for(sid).await;
             return Err(transfer::draining_error(reason));
         }
         let routed = match check_files(&files).await {
@@ -2480,6 +2677,7 @@ impl Agents {
             Err(e) => {
                 self.ledger.release(sid, ticket);
                 self.network_input_dropped(ticket).await;
+                self.recheck_suppressed_for(sid).await;
                 tracing::error!(session = %sid, "session: {e:#}");
                 let message = format!("{e:#}");
                 self.error(sid, message.clone()).await;
@@ -3385,6 +3583,16 @@ impl Agents {
             self.ledger.release(to, ticket);
             return Err("canceled: the request scope is closed".into());
         }
+        // Quiet children (B2): when a child accepts input it did not produce
+        // itself (parent follow-up, peer message, owner answer — not a message
+        // from itself or its own descendant subtree), reset dedup now and defer
+        // clearing suppressed state until the ticket is actually consumed into
+        // a real turn (so failed intake / withdrawn input cannot drop a
+        // suppressed final).
+        let from_own_subtree = sender.is_some_and(|s| self.is_in_subtree(to, s));
+        if !from_own_subtree && let Some(d) = self.child_delivery.get_mut(&to) {
+            d.reset_for_new_input(ticket.id);
+        }
         let input = PeerInput {
             record,
             generation,
@@ -3521,6 +3729,7 @@ impl Agents {
             self.ledger.release(child, ticket);
             self.network_settle_work(scope, &format!("child:{child}"))
                 .await;
+            self.recheck_suppressed_for(child).await;
             return Err(());
         }
         Ok(Some(scope))
@@ -3552,6 +3761,7 @@ impl Agents {
             }
         }
         self.expire_waits(REASON, |w| !w.generation.live());
+        self.expire_blocking_waits(REASON, |w| !w.generation.live());
         self.network_revoked(subtree, REASON).await;
     }
 
@@ -3573,12 +3783,417 @@ impl Agents {
     /// child stays counted in the ledger until this ran
     /// (`Ledger::handed_off`), and the parent's ticket is admitted inside
     /// `enqueue_peer` before the child is released (47 §3.2).
+    /// Whether `child` still has pending work that will wake it when a turn finishes:
+    /// - ledger activity under `child`'s subtree (`child_pending_activity`):
+    ///   live queued inputs (`pending`), busy descendants, or running non-PTY
+    ///   operations owned by `child`'s subtree (pipe `shell()` jobs, commands,
+    ///   tool invocations, pending `remind_me_in` reminders). Excludes long-lived
+    ///   interactive PTY jobs (`Kind::Pty`), unknown sessions/ops, and ops with
+    ///   unknown owners;
+    /// - any descendant in `self.running` or any registered `wait_peer` wait held
+    ///   by `child`'s subtree;
+    /// - any persisted reminder row for `child`'s subtree.
+    ///
+    /// When `false`, the turn end is **final** (no pending work remains).
+    async fn child_has_pending_work(&self, child: SessionId) -> bool {
+        if self.ledger.child_pending_activity(child).is_some() {
+            return true;
+        }
+        let subtree = self.ledger.subtree(child);
+        if subtree.iter().any(|d| {
+            (*d != child && self.running.contains(d))
+                || self.activity.waits.keys().any(|(caller, _)| caller == d)
+        }) {
+            return true;
+        }
+        self.store_for(child)
+            .reminders()
+            .await
+            .is_ok_and(|rows| rows.iter().any(|r| subtree.contains(&r.session)))
+    }
+
+    fn has_suppressed_candidates(&self) -> bool {
+        self.child_delivery
+            .values()
+            .any(|d| d.pending_final.is_some())
+    }
+
+    /// Whether `candidate` is `root` or a descendant of `root`.
+    fn is_in_subtree(&self, root: SessionId, candidate: SessionId) -> bool {
+        if candidate == root {
+            return true;
+        }
+        if self.ledger.subtree(root).contains(&candidate) {
+            return true;
+        }
+        let mut cur = candidate;
+        for _ in 0..64 {
+            let Some((p, _)) = self.sessions.get(&cur).and_then(|l| l.parent.as_ref()) else {
+                break;
+            };
+            if *p == root {
+                return true;
+            }
+            cur = *p;
+        }
+        false
+    }
+
+    /// Collect `session` and every ancestor (bottom-up), consulting both the
+    /// ledger and live session parent links so forgotten or not-yet-registered
+    /// nodes still reach their ancestors.
+    fn ancestor_chain(&self, mut cur: SessionId) -> Vec<SessionId> {
+        let mut out = vec![cur];
+        for _ in 0..64 {
+            let next = self.ledger.parent_of(cur).or_else(|| {
+                self.sessions
+                    .get(&cur)
+                    .and_then(|l| l.parent.as_ref().map(|(p, _)| *p))
+            });
+            let Some(p) = next else {
+                break;
+            };
+            if out.contains(&p) {
+                break;
+            }
+            out.push(p);
+            cur = p;
+        }
+        out
+    }
+
+    /// Arm a one-shot timer for [`SUPPRESSED_IDLE_FLUSH_AFTER`] when the
+    /// supervisor actor is registered; returns `None` in unit fixtures without
+    /// a registered actor.
+    fn arm_suppressed_flush_timer(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let me = ActorRef::<Agents>::lookup(AGENT_ACTOR).ok().flatten()?;
+        Some(tokio::spawn(async move {
+            tokio::time::sleep_until(deadline).await;
+            let _ = me.tell(FlushSuppressedIdle).await;
+        }))
+    }
+
+    /// Deliver `child`'s recorded suppressed final-candidate (plus digest) once,
+    /// consuming its open `child_result` wait and settling any A2A work.
+    async fn deliver_suppressed_candidate(&mut self, child: SessionId) {
+        let Some(entry) = self.child_delivery.get_mut(&child) else {
+            return;
+        };
+        let Some(mut candidate) = entry.pending_final.take() else {
+            return;
+        };
+        let digest = entry.format_digest();
+        entry.clear_suppressed();
+
+        let parent = candidate.parent;
+        let turn = candidate.turn;
+        let text = std::mem::take(&mut candidate.text);
+        drop(candidate);
+
+        child_waits::child_result_delivered(self, parent, child).await;
+
+        let owned = self.owned_children.remove(&child);
+        let scope = owned.as_ref().map(|o| o.scope);
+        let cancelled = owned.as_ref().is_some_and(|o| o.cancelled);
+
+        let is_dup = !cancelled
+            && self
+                .child_delivery
+                .get(&child)
+                .and_then(|d| d.last_delivered.as_deref())
+                == Some(text.as_str());
+
+        if !is_dup {
+            let delivery_text = if digest.is_empty() {
+                text.clone()
+            } else if text.is_empty() {
+                digest
+            } else {
+                format!("{text}\n\n{digest}")
+            };
+            match self
+                .deliver_result(
+                    child,
+                    turn,
+                    parent,
+                    &delivery_text,
+                    Some(text.as_str()),
+                    scope,
+                    cancelled,
+                    false,
+                    false,
+                )
+                .await
+            {
+                Ok(true) => {
+                    self.child_delivery.entry(child).or_default().last_delivered = Some(text);
+                }
+                Ok(false) => {}
+                Err(reason) => {
+                    self.result_refused(
+                        parent,
+                        &reason,
+                        true,
+                        Undelivered {
+                            child,
+                            turn,
+                            text: delivery_text,
+                            raw_text: Some(text),
+                            scope,
+                        },
+                    )
+                    .await;
+                }
+            }
+        } else {
+            tracing::debug!(
+                session = %child,
+                %turn,
+                %parent,
+                "dropping duplicate suppressed child final text on settle"
+            );
+        }
+
+        if let Some(o) = owned {
+            self.network_settle_work(o.scope, &format!("child:{child}"))
+                .await;
+        }
+        // 155 §5.3: `child_result` wait is now cleared -> `wait_peer(until=["done"])` can fire.
+        self.check_peer_waits(child).await;
+    }
+
+    /// Re-check `candidates` (bottom-up): if a candidate is idle with a
+    /// suppressed final-candidate and has no remaining pending work, deliver it.
+    async fn recheck_suppressed_candidates(&mut self, candidates: &[SessionId]) {
+        if !self.has_suppressed_candidates() {
+            return;
+        }
+        for &child in candidates {
+            if !self
+                .child_delivery
+                .get(&child)
+                .is_some_and(|d| d.pending_final.is_some())
+            {
+                continue;
+            }
+            if !self.ledger.is_idle(child) || self.running.contains(&child) {
+                continue;
+            }
+            if !self.child_has_pending_work(child).await {
+                Box::pin(self.deliver_suppressed_candidate(child)).await;
+            }
+        }
+    }
+
+    /// Re-check `session` and all of its ancestors (bottom-up) after pending
+    /// work in `session` settles.
+    pub(super) async fn recheck_suppressed_for(&mut self, session: SessionId) {
+        if !self.has_suppressed_candidates() {
+            return;
+        }
+        let chain = self.ancestor_chain(session);
+        self.recheck_suppressed_candidates(&chain).await;
+    }
+
+    /// Re-check strict ancestors of `session` (parent and above, bottom-up),
+    /// used after `session`'s own turn finishes without redundantly re-checking
+    /// `session` itself.
+    async fn recheck_suppressed_strict_ancestors(&mut self, session: SessionId) {
+        if !self.has_suppressed_candidates() {
+            return;
+        }
+        let chain = self.ancestor_chain(session);
+        if chain.len() > 1 {
+            self.recheck_suppressed_candidates(&chain[1..]).await;
+        }
+    }
+
+    /// Backstop: flush any idle child that has held a suppressed turn-end for
+    /// at least `self.suppressed_idle_flush_after` with no turn running since.
+    async fn flush_suppressed_idle_at(&mut self, now: tokio::time::Instant) {
+        let due: Vec<SessionId> = self
+            .child_delivery
+            .iter()
+            .filter_map(|(&child, d)| {
+                let cand = d.pending_final.as_ref()?;
+                let elapsed = now.saturating_duration_since(cand.suppressed_at);
+                (elapsed >= self.suppressed_idle_flush_after
+                    && self.ledger.is_idle(child)
+                    && !self.running.contains(&child))
+                .then_some(child)
+            })
+            .collect();
+        for child in due {
+            if self.ledger.is_idle(child) && !self.running.contains(&child) {
+                self.deliver_suppressed_candidate(child).await;
+            }
+        }
+    }
+
+    /// Boot reconciliation for quiet children: an idle child whose suppressed
+    /// interim turn-end was held only in memory before restart keeps an open
+    /// `waits(child_result)` row on its parent. Once reminders, reaped jobs,
+    /// native resumes, ACP respawns, and spared results have run, reconcile any
+    /// remaining idle `child_result` wait whose child has `last_stop` set and
+    /// no open turn, re-armed reminder, reaped job, or live actor in its
+    /// subtree by delivering its last final from the transcript once (keyed by
+    /// `result:<last_finished_turn>`) and clearing the wait.
+    async fn reconcile_suppressed_child_waits(
+        &mut self,
+        open: &[crate::store::durability::OpenTurnRow],
+        reaped_sessions: &HashSet<SessionId>,
+    ) {
+        let waits = match self.store.child_waits(crate::store::Scope::Here).await {
+            Ok(w) if !w.is_empty() => w,
+            Ok(_) => return,
+            Err(e) => {
+                tracing::error!("quiet children boot reconcile: child_waits: {e:#}");
+                return;
+            }
+        };
+        let open_sessions: HashSet<SessionId> = open.iter().map(|(s, _, _)| *s).collect();
+        let reminder_sessions: HashSet<SessionId> = self
+            .store
+            .reminders()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.session)
+            .collect();
+
+        let mut seen = HashSet::new();
+        let mut entries: Vec<(SessionId, SessionId, Vec<SessionId>)> = Vec::new();
+        for w in waits {
+            let Ok(child) = w.target.parse::<SessionId>() else {
+                continue;
+            };
+            if !seen.insert((w.session, child)) {
+                continue;
+            }
+            let mut subtree = vec![child];
+            if let Ok(desc) = self.store.descendants(child).await {
+                subtree.extend(desc.into_iter().map(|(_, s)| s.id));
+            }
+            entries.push((w.session, child, subtree));
+        }
+        // Reconcile leaves before ancestors so a reconciled grandchild wakes
+        // its parent before the parent is evaluated.
+        entries.sort_by_key(|(_, _, subtree)| subtree.len());
+
+        for (parent, child, subtree) in entries {
+            let Ok(Some(child_row)) = self.store.session(child).await else {
+                continue;
+            };
+            if !child_row.here || child_row.kind == SessionKind::Stream {
+                continue;
+            }
+            let Ok(Some((stop_reason, _))) = self.store.last_stop(child).await else {
+                continue;
+            };
+            if self.paused_root(parent).await.is_some() || self.paused_root(child).await.is_some() {
+                continue;
+            }
+            let has_pending = subtree.iter().any(|s| {
+                open_sessions.contains(s)
+                    || reminder_sessions.contains(s)
+                    || reaped_sessions.contains(s)
+                    || self.running.contains(s)
+                    || self.sessions.get(s).is_some_and(|l| l.actor.is_alive())
+            }) || self.ledger.child_pending_activity(child).is_some();
+            if has_pending {
+                continue;
+            }
+            match self.store.session(parent).await {
+                Ok(Some(p)) if !p.archived => {}
+                Ok(_) => {
+                    child_waits::child_result_delivered(self, parent, child).await;
+                    continue;
+                }
+                Err(_) => continue,
+            }
+
+            let mut text = self.store.last_turn_text(child).await.unwrap_or_default();
+            let is_error = matches!(stop_reason.as_str(), "error" | "cancelled" | "timed_out");
+            if let Some(prefix) = failure_prefix(&stop_reason, None, &text) {
+                text = format!("{prefix}\n{text}");
+            }
+            let text = spill::cap(
+                parent,
+                &child.to_string(),
+                &text,
+                self.cfg.max_tool_output_chars,
+                &self.rt.data_dir.join("spill"),
+            );
+            let text = self.redact(&text).into_owned();
+            let turn = self
+                .store
+                .last_finished_turn(child)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(TurnId::new);
+
+            child_waits::child_result_delivered(self, parent, child).await;
+            self.mirror(child).await;
+            match self
+                .deliver_result(
+                    child,
+                    turn,
+                    parent,
+                    &text,
+                    (!is_error).then_some(text.as_str()),
+                    None,
+                    false,
+                    false,
+                    false,
+                )
+                .await
+            {
+                Ok(true) => {
+                    if !is_error {
+                        self.child_delivery.entry(child).or_default().last_delivered = Some(text);
+                    }
+                }
+                Ok(false) => {}
+                Err(reason) => {
+                    self.result_refused(
+                        parent,
+                        &reason,
+                        true,
+                        Undelivered {
+                            child,
+                            turn,
+                            text: text.clone(),
+                            raw_text: (!is_error).then_some(text),
+                            scope: None,
+                        },
+                    )
+                    .await;
+                }
+            }
+            self.check_peer_waits(child).await;
+            tracing::info!(
+                session = %child,
+                %parent,
+                %turn,
+                "reconciled idle suppressed child result on boot"
+            );
+        }
+    }
+
     async fn child_finished(&mut self, child: SessionId, turn: TurnId, stop_reason: &str) {
         // 06 §3.5 (2026-09-24): harness work after its prompt returned;
-        // no result exists and nothing is owed to the parent.
+        // no result exists and nothing is owed to the parent. Keep any
+        // `pending_final` from the preceding suppressed turn intact and
+        // re-check `child` as well as its ancestors now that the continuation
+        // turn has left the ledger.
         #[cfg(not(target_os = "ios"))]
         if stop_reason == crate::acp_child::HARNESS_CONTINUED {
             self.ledger.handed_off(child, turn);
+            self.recheck_suppressed_for(child).await;
             return;
         }
         let owned = self.owned_children.remove(&child);
@@ -3591,25 +4206,35 @@ impl Agents {
         {
             self.turn_text.remove(&(child, turn));
             self.ledger.handed_off(child, turn);
+            self.recheck_suppressed_strict_ancestors(child).await;
             return;
         }
-        match self.sessions.get(&child).and_then(|l| l.parent.clone()) {
+        let settled = match self.sessions.get(&child).and_then(|l| l.parent.clone()) {
             Some((parent, _)) => {
                 self.hand_off(child, turn, parent, stop_reason, owned.as_ref())
-                    .await;
+                    .await
             }
             None => {
                 self.turn_text.remove(&(child, turn));
+                true
             }
-        }
+        };
         self.ledger.handed_off(child, turn);
         if let Some(o) = owned {
-            self.network_settle_work(o.scope, &format!("child:{child}"))
-                .await;
+            if settled {
+                self.network_settle_work(o.scope, &format!("child:{child}"))
+                    .await;
+            } else {
+                self.owned_children.insert(child, o);
+            }
         }
+        self.recheck_suppressed_strict_ancestors(child).await;
     }
 
-    /// The delivery half of [`Self::child_finished`].
+    /// The delivery half of [`Self::child_finished`]. Returns `true` when the
+    /// turn settled (delivered, answered, stopped, cancelled, errored, or
+    /// deduplicated), and `false` when an interim turn-end was suppressed
+    /// pending the child's final turn.
     async fn hand_off(
         &mut self,
         child: SessionId,
@@ -3617,9 +4242,7 @@ impl Agents {
         parent: SessionId,
         stop_reason: &str,
         owned: Option<&OwnedChild>,
-    ) {
-        // 139 §7.4 (W3): the parent's `child_result` wait is consumed here.
-        child_waits::child_result_delivered(self, parent, child).await;
+    ) -> bool {
         let request = self.bound.remove(&(child, turn));
         let answered = self.delivered.remove(&(child, turn));
         let timed_out = self.timed_out.remove(&child);
@@ -3627,19 +4250,51 @@ impl Agents {
         let error = self.child_errors.remove(&(child, turn));
         let text = self.turn_text.remove(&(child, turn));
         if stopped_by_parent && stop_reason == "cancelled" {
-            return;
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::NotRunning,
+                "child was stopped by parent",
+            );
+            child_waits::child_result_delivered(self, parent, child).await;
+            if let Some(d) = self.child_delivery.get_mut(&child) {
+                d.clear_suppressed();
+            }
+            return true;
         }
         let Some(mut text) = text else {
+            child_waits::child_result_delivered(self, parent, child).await;
+            let digest = self
+                .child_delivery
+                .get_mut(&child)
+                .map(|d| {
+                    let digest = d.format_digest();
+                    d.clear_suppressed();
+                    digest
+                })
+                .unwrap_or_default();
             tracing::error!(session = %child, %turn, "child turn finished without its PeerTurnFinished result");
-            self.error(
+            self.fail_final_waits(
                 parent,
+                child,
+                crate::activity::PeerStateWord::Idle,
+                "child turn finished without a final result",
+            );
+            let msg = if digest.is_empty() {
                 format!(
                     "result of subagent session:{child} (turn {turn}) is missing; inspect its transcript"
-                ),
-            )
-            .await;
-            return;
+                )
+            } else {
+                format!(
+                    "result of subagent session:{child} (turn {turn}) is missing; inspect its transcript\n\n{digest}"
+                )
+            };
+            self.error(parent, msg).await;
+            return true;
         };
+        let is_error = timed_out
+            || error.is_some()
+            || matches!(stop_reason, "error" | "cancelled" | "timed_out");
         let prefix = if timed_out {
             Some(format!(
                 "[timed out after {}s, stop={}]",
@@ -3671,12 +4326,107 @@ impl Agents {
         }
         let scope = owned.map(|o| o.scope);
         let cancelled = owned.is_some_and(|o| o.cancelled);
-        if let Err(reason) = self
+
+        // Quiet children: by default (`progress: true`), deliver every interim
+        // turn-end; when opted into quiet mode (`progress: false`), suppress
+        // interim turn-ends while the child still has pending work (errors/stops,
+        // cancelled scopes, and already-answered parent waits always proceed).
+        let progress = self.child_delivery.get(&child).is_none_or(|d| d.progress);
+        let has_pending_work = self.child_has_pending_work(child).await;
+        if !progress && !is_error && !cancelled && !parent_answered && has_pending_work {
+            let now = tokio::time::Instant::now();
+            let timer = self.arm_suppressed_flush_timer(now + self.suppressed_idle_flush_after);
+            let entry = self.child_delivery.entry(child).or_default();
+            entry.record_suppressed(&text);
+            entry.set_pending_final(SuppressedCandidate {
+                turn,
+                parent,
+                text,
+                suppressed_at: now,
+                timer,
+            });
+            tracing::debug!(
+                session = %child,
+                %turn,
+                %parent,
+                "suppressing interim child turn-end (pending work remains)"
+            );
+            return false;
+        }
+
+        // 139 §7.4 (W3): the parent's `child_result` wait is consumed here.
+        child_waits::child_result_delivered(self, parent, child).await;
+
+        // Dedup: drop a final (non-error) text that is byte-identical to the
+        // last text delivered to this parent from this child.
+        let is_final = !has_pending_work;
+        if is_final
+            && !is_error
+            && !cancelled
+            && !parent_answered
+            && self
+                .child_delivery
+                .get(&child)
+                .and_then(|d| d.last_delivered.as_deref())
+                == Some(text.as_str())
+        {
+            if let Some(d) = self.child_delivery.get_mut(&child) {
+                d.clear_suppressed();
+            }
+            tracing::debug!(
+                session = %child,
+                %turn,
+                %parent,
+                "dropping duplicate child final text"
+            );
+            return true;
+        }
+
+        // On error after a suppressed turn (R3), carry the suppressed final's
+        // full text rather than only the 2-line digest tail so earlier findings
+        // are not lost.
+        let suffix = self
+            .child_delivery
+            .get_mut(&child)
+            .map(|d| {
+                let prior = is_error
+                    .then(|| {
+                        d.pending_final
+                            .take()
+                            .map(|mut c| std::mem::take(&mut c.text))
+                    })
+                    .flatten()
+                    .filter(|s| !s.is_empty());
+                let suffix = match prior {
+                    Some(full) => {
+                        let header = d.format_digest_header();
+                        if header.is_empty() {
+                            full
+                        } else {
+                            format!("{header}\n{full}")
+                        }
+                    }
+                    None => d.format_digest(),
+                };
+                d.clear_suppressed();
+                suffix
+            })
+            .unwrap_or_default();
+        let delivery_text = if suffix.is_empty() {
+            text.clone()
+        } else if text.is_empty() {
+            suffix
+        } else {
+            format!("{text}\n\n{suffix}")
+        };
+
+        match self
             .deliver_result(
                 child,
                 turn,
                 parent,
-                &text,
+                &delivery_text,
+                (!is_error).then_some(text.as_str()),
                 scope,
                 cancelled,
                 parent_answered,
@@ -3684,30 +4434,40 @@ impl Agents {
             )
             .await
         {
-            // R2.7: the parent hears about it, and the result is offered once
-            // more when the parent's current turn ends (it may free the quota).
-            self.result_refused(
-                parent,
-                &reason,
-                true,
-                Undelivered {
-                    child,
-                    turn,
-                    text,
-                    scope,
-                    archived_stream: false,
-                },
-            )
-            .await;
+            Ok(delivered_to_parent) => {
+                if delivered_to_parent && !is_error {
+                    self.child_delivery.entry(child).or_default().last_delivered = Some(text);
+                }
+            }
+            Err(reason) => {
+                // R2.7: the parent hears about it, and the result is offered once
+                // more when the parent's current turn ends (it may free the quota).
+                self.result_refused(
+                    parent,
+                    &reason,
+                    true,
+                    Undelivered {
+                        child,
+                        turn,
+                        text: delivery_text,
+                        raw_text: (!is_error).then_some(text),
+                        scope,
+                    },
+                )
+                .await;
+            }
         }
+        true
     }
 
     /// Hand `text` — `child`'s result for `turn` — to `parent` through the
     /// durable intake (50 §7): one `result:<turn>` exchange (`:retry` on the
     /// second offer), consumed directly when the parent already took it as
-    /// a reply, failed when the owning scope was cancelled. `Err(reason)`
-    /// when the intake refused it (quota, chain, no runner); an off route or
-    /// a duplicate is `Ok` — nothing is owed.
+    /// a reply, failed when the owning scope was cancelled. Returns `Ok(true)`
+    /// when a delivery was enqueued/forwarded to `parent`, `Ok(false)` when
+    /// communication is off, the parent is an archived parallel stream (parked),
+    /// the row was a duplicate, or nothing was owed, and `Err(reason)` when the
+    /// intake refused it (quota, chain, no runner).
     #[allow(clippy::too_many_arguments)]
     async fn deliver_result(
         &mut self,
@@ -3715,49 +4475,35 @@ impl Agents {
         turn: TurnId,
         parent: SessionId,
         text: &str,
+        _raw_text: Option<&str>,
         scope: Option<Uuid>,
         cancelled: bool,
         parent_answered: bool,
         retry: bool,
-    ) -> Result<(), String> {
-        self.deliver_result_inner(
-            child,
-            turn,
-            parent,
-            text,
-            scope,
-            cancelled,
-            parent_answered,
-            retry,
-            false,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn deliver_result_inner(
-        &mut self,
-        child: SessionId,
-        turn: TurnId,
-        parent: SessionId,
-        text: &str,
-        scope: Option<Uuid>,
-        cancelled: bool,
-        parent_answered: bool,
-        retry: bool,
-        allow_archived_stream: bool,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let generation = self.communication.0.write().route(child, parent);
         let Ok(generation) = generation else {
             tracing::info!(session = %child, %parent, "child result not delivered: communication off");
-            return Ok(());
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::Idle,
+                "communication is off",
+            );
+            return Ok(false);
         };
-        // Closed/archived parallel stream: park the result before accepting an
-        // exchange on the dead stream so `ReparentChild` can carry and deliver
-        // it to the resume holder (or `DeliverParkedChildResult` can flush it
-        // with the old delivery behaviour when no task claims the child).
-        if !allow_archived_stream
-            && !cancelled
+        let (from_key, to_key) = (format!("session:{child}"), format!("session:{parent}"));
+        let request_id = if retry {
+            format!("result:{turn}:retry")
+        } else {
+            format!("result:{turn}")
+        };
+        // Closed/archived parallel stream: durably record the exchange row in
+        // parked state (`parked = 1`) without enqueueing it, so it survives
+        // restart without waking the archived stream and can be atomically
+        // re-addressed and enqueued once by `ReparentChild` (to a resume
+        // holder) or `DeliverParkedChildResult` (to the owner desk).
+        if !cancelled
             && !parent_answered
             && self
                 .store
@@ -3767,30 +4513,31 @@ impl Agents {
                 .flatten()
                 .is_some_and(|r| r.kind == SessionKind::Stream && r.archived)
         {
-            let list = self.undelivered.entry(parent).or_default();
-            if !list.iter().any(|u| u.child == child && u.turn == turn) {
-                list.push(Undelivered {
-                    child,
-                    turn,
-                    text: text.to_owned(),
-                    scope,
-                    archived_stream: true,
-                });
-            }
+            let (receipt, dedup) = self
+                .store
+                .park_exchange(&AcceptExchange {
+                    sender: &from_key,
+                    recipient: &to_key,
+                    sender_session: Some(child),
+                    recipient_session: Some(parent),
+                    request_id: Some(&request_id),
+                    reply_to: None,
+                    request_scope: scope,
+                    generation: generation.revision() as i64,
+                    body: text,
+                })
+                .await
+                .map_err(comm_err)?;
             tracing::info!(
                 session = %child,
                 %parent,
                 %turn,
-                "child result parked for archived stream parent"
+                id = %receipt.id,
+                dedup,
+                "child result durably parked for archived stream parent"
             );
-            return Ok(());
+            return Ok(false);
         }
-        let (from_key, to_key) = (format!("session:{child}"), format!("session:{parent}"));
-        let request_id = if retry {
-            format!("result:{turn}:retry")
-        } else {
-            format!("result:{turn}")
-        };
         let receipt = self
             .store
             .accept_exchange(&AcceptExchange {
@@ -3808,23 +4555,32 @@ impl Agents {
             .map_err(comm_err)?;
         if receipt.state != PeerMessageState::Accepted || !self.enqueued.insert(receipt.id) {
             // Durable dedup: this turn's result was already accounted for.
-            return Ok(());
+            return Ok(false);
         }
         self.peer_changed(&receipt).await;
         if cancelled {
             // The scope was cancelled while the child ran: its result is
             // recorded, never a continuation of the cancelled request.
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::NotRunning,
+                "child turn was cancelled",
+            );
             self.enqueued.remove(&receipt.id);
             match self.store.fail_exchange(receipt.id, "cancelled").await {
                 Ok(r) => self.peer_changed(&r).await,
                 Err(e) => tracing::error!(id = %receipt.id, "fail_exchange: {e:#}"),
             }
-            return Ok(());
+            return Ok(false);
         }
         if parent_answered {
             // The parent already holds this result as the reply to its own
             // request (50 §7): the durable record exists, consumed without a
-            // second turn.
+            // second turn. Pass `take_ownership = false` so a concurrent
+            // `wait_peer` that gets cancelled never flips this exchange back
+            // to `accepted`.
+            self.settle_final_waits(parent, child, receipt.id, text, false);
             let revision = generation.revision() as i64;
             if let Ok(Some(r)) = self
                 .store
@@ -3834,7 +4590,34 @@ impl Agents {
                 self.peer_changed(&r).await;
             }
             self.enqueued.remove(&receipt.id);
-            return Ok(());
+            return Ok(false);
+        }
+        // A parent blocked in `wait_peer(child, until=["final"])` takes the
+        // turn-final result directly, matching `send_message{await_reply}`:
+        // mark the exchange `consumed` and skip `enqueue_peer` so no duplicate
+        // `<message>` wakes the parent a second time.
+        //
+        // Crash window (after `consume_exchange_direct`, before `call_finished`):
+        // the `tool_calls` row stays `started`; for a direct `wait_peer` call
+        // (`WaitPeerTool::RISK == Risk::ReadOnly`), `Turn::resume_started`
+        // replans and replays `wait_peer` at boot, where Step 2
+        // (`latest_child_result(..., false)`) returns the `consumed` final once
+        // the child is idle. For a Python-hosted `wait_peer` call,
+        // `resume_python` marks the cell interrupted instead of replaying. If
+        // the parent turn is superseded or the child starts a new turn first,
+        // `deliver_spared_results` does not sweep `consumed` rows; the final
+        // stays readable via `peer_message` or a later idle `wait_peer`.
+        if self.settle_final_waits(parent, child, receipt.id, text, true) {
+            let revision = generation.revision() as i64;
+            if let Ok(Some(r)) = self
+                .store
+                .consume_exchange_direct(receipt.id, parent, revision)
+                .await
+            {
+                self.peer_changed(&r).await;
+            }
+            self.enqueued.remove(&receipt.id);
+            return Ok(false);
         }
         // 139 §8 "Children" (69 P): the parent moved to another engine — its
         // owner runs the intake. `enqueue_peer` would spawn a local actor for
@@ -3851,17 +4634,17 @@ impl Agents {
             };
             self.forward_peer(owner, parent, &m, text.to_owned(), receipt, generation)
                 .await?;
-            return Ok(());
+            return Ok(true);
         }
         let record = match self.store.peer_record(parent, receipt.id).await {
             Ok(Some(record)) => record,
             Ok(None) => {
                 tracing::error!(id = %receipt.id, "accepted child result has no record");
-                return Ok(());
+                return Ok(false);
             }
             Err(e) => {
                 tracing::error!(id = %receipt.id, "peer_record: {e:#}");
-                return Ok(());
+                return Ok(false);
             }
         };
         if let Err(reason) = self.enqueue_peer(record, generation, false, false).await {
@@ -3872,7 +4655,7 @@ impl Agents {
             }
             return Err(reason);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// A child's result the parent's intake refused (R2.7): an error on the
@@ -3932,13 +4715,32 @@ impl Agents {
         self.search.invalidate();
         self.child_finished(session, turn, stop_reason).await;
         for u in self.undelivered.remove(&session).unwrap_or_default() {
-            if let Err(reason) = self
+            match self
                 .deliver_result(
-                    u.child, u.turn, session, &u.text, u.scope, false, false, true,
+                    u.child,
+                    u.turn,
+                    session,
+                    &u.text,
+                    u.raw_text.as_deref(),
+                    u.scope,
+                    false,
+                    false,
+                    true,
                 )
                 .await
             {
-                self.result_refused(session, &reason, false, u).await;
+                Ok(true) => {
+                    if let Some(raw) = u.raw_text {
+                        self.child_delivery
+                            .entry(u.child)
+                            .or_default()
+                            .last_delivered = Some(raw);
+                    }
+                }
+                Ok(false) => {}
+                Err(reason) => {
+                    self.result_refused(session, &reason, false, u).await;
+                }
             }
         }
         self.idle_check(session).await;
@@ -4002,6 +4804,24 @@ impl Agents {
         };
         let revision = generation.revision() as i64;
         if self.settle_wait(&original) {
+            // `send_message{await_reply}` already owns this bound reply; wake
+            // any co-waiting `wait_peer(replied:<request>)` with
+            // `take_ownership = false` so a cancel cannot flip it back.
+            self.settle_reply_waits(requester, child, request, receipt.id, text, false);
+            if let Ok(Some(r)) = self
+                .store
+                .consume_exchange_direct(receipt.id, requester, revision)
+                .await
+            {
+                self.peer_changed(&r).await;
+            }
+            self.enqueued.remove(&receipt.id);
+            self.peer_changed(&original).await;
+            return Some(requester);
+        }
+        // If no `await_reply` waited (or it timed out), a live blocking
+        // `wait_peer(replied:<request>)` claims the bound reply directly.
+        if self.settle_reply_waits(requester, child, request, receipt.id, text, true) {
             if let Ok(Some(r)) = self
                 .store
                 .consume_exchange_direct(receipt.id, requester, revision)
@@ -4630,7 +5450,8 @@ impl Message<ActivityRegistered> for Agents {
         // 179 D8: paused agents' trees were held at construction (from the
         // agent files), before the reminders above re-armed.
         // 109 §4.6 step 10, in this order: no `ResumeTurn` before the reaper.
-        let reaped = crate::durability::jobs::reap_jobs_in(&self.store, &open).await;
+        let (reaped, reaped_sessions) =
+            crate::durability::jobs::reap_jobs_in_boot(&self.store, &open).await;
         if reaped != crate::durability::jobs::ReapReport::default() {
             tracing::info!("109: reaper: {reaped:?}");
         }
@@ -4656,6 +5477,10 @@ impl Message<ActivityRegistered> for Agents {
         self.mark_observed_lost().await;
         // 109 §7.2: the spared child results, after the open turns are queued.
         self.deliver_spared_results(&open).await;
+        // Quiet children: reconcile idle children whose suppressed final was
+        // lost across restart, leaving an open `child_result` wait.
+        self.reconcile_suppressed_child_waits(&open, &reaped_sessions)
+            .await;
     }
 }
 
@@ -4782,13 +5607,12 @@ mod harness_deliver_tests {
     }
 }
 
-/// Store mirror of the jobs actor's reminder state (14 as-built): rows are
-/// inserted when set and deleted when cancelled; a fired one is deleted by
-/// its `Settle::Reminder`.
-impl Message<ReminderEvent> for Agents {
-    type Reply = ();
-
-    async fn handle(&mut self, m: ReminderEvent, _: &mut Context<Self, Self::Reply>) {
+impl Agents {
+    async fn handle_reminder_event(&mut self, m: ReminderEvent) {
+        let cancelled_session = match &m {
+            ReminderEvent::Cancelled { session, .. } => Some(*session),
+            _ => None,
+        };
         let r = match m {
             ReminderEvent::Set {
                 session,
@@ -4818,6 +5642,20 @@ impl Message<ReminderEvent> for Agents {
         if let Err(e) = r {
             tracing::warn!("reminder row not written: {e:#}");
         }
+        if let Some(session) = cancelled_session {
+            self.recheck_suppressed_for(session).await;
+        }
+    }
+}
+
+/// Store mirror of the jobs actor's reminder state (14 as-built): rows are
+/// inserted when set and deleted when cancelled; a fired one is deleted by
+/// its `Settle::Reminder`.
+impl Message<ReminderEvent> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: ReminderEvent, _: &mut Context<Self, Self::Reply>) {
+        self.handle_reminder_event(m).await;
     }
 }
 
@@ -5040,10 +5878,8 @@ impl Agents {
     }
 }
 
-impl Message<Settle> for Agents {
-    type Reply = ();
-
-    async fn handle(&mut self, m: Settle, _: &mut Context<Self, Self::Reply>) {
+impl Agents {
+    async fn handle_settle(&mut self, m: Settle) {
         let (op, owner, unknown) = match &m {
             Settle::Finished { op }
             | Settle::FinishedWithResult { op, .. }
@@ -5055,7 +5891,25 @@ impl Message<Settle> for Agents {
         self.network_operation_settled(op, unknown.as_deref()).await;
         if let Some(s) = owner {
             self.idle_check(s).await;
+            self.recheck_suppressed_for(s).await;
         }
+    }
+}
+
+impl Message<Settle> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: Settle, _: &mut Context<Self, Self::Reply>) {
+        self.handle_settle(m).await;
+    }
+}
+
+impl Message<FlushSuppressedIdle> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, _: FlushSuppressedIdle, _: &mut Context<Self, Self::Reply>) {
+        self.flush_suppressed_idle_at(tokio::time::Instant::now())
+            .await;
     }
 }
 
@@ -5242,6 +6096,12 @@ impl Message<TurnEntered> for Agents {
     type Reply = ();
 
     async fn handle(&mut self, m: TurnEntered, _: &mut Context<Self, Self::Reply>) {
+        // Do not clear `pending_final` here: ACP continuation turns
+        // (`HARNESS_CONTINUED`) emit `TurnEntered(Some)` then return early
+        // without delivering. While a turn is running `ledger.is_idle` is
+        // false, so settle/backstop cannot fire; `pending_final` is cleared
+        // only when a new-task input is consumed (`InputConsumed`) or when a
+        // turn delivers/re-suppresses in `hand_off`.
         self.ledger.entered(m);
     }
 }
@@ -5250,6 +6110,9 @@ impl Message<InputConsumed> for Agents {
     type Reply = ();
 
     async fn handle(&mut self, m: InputConsumed, _: &mut Context<Self, Self::Reply>) {
+        if let Some(d) = self.child_delivery.get_mut(&m.session) {
+            d.on_input_consumed(m.id);
+        }
         self.ledger.consumed(m);
         // A scope's input opened / joined this turn: the turn is the scope's (50 §6.3).
         self.network_input_consumed(&m).await;
@@ -5260,9 +6123,13 @@ impl Message<InputDropped> for Agents {
     type Reply = ();
 
     async fn handle(&mut self, m: InputDropped, _: &mut Context<Self, Self::Reply>) {
+        if let Some(d) = self.child_delivery.get_mut(&m.session) {
+            d.clear_new_task_ticket(m.ticket.id);
+        }
         self.ledger.release(m.session, m.ticket);
         self.network_input_dropped(m.ticket).await;
         self.idle_check(m.session).await;
+        self.recheck_suppressed_for(m.session).await;
     }
 }
 
@@ -5273,6 +6140,7 @@ impl Message<TurnReturned> for Agents {
         let session = m.session;
         self.ledger.returned(m);
         self.idle_check(session).await;
+        self.recheck_suppressed_for(session).await;
     }
 }
 
@@ -5634,6 +6502,7 @@ impl Message<Withdraw> for Agents {
         if r.is_ok() {
             // The queued input left the loop with its ticket: nothing is owed.
             self.ledger.withdrawn(m.session, m.id);
+            self.recheck_suppressed_for(m.session).await;
         }
         r
     }
@@ -5770,6 +6639,9 @@ impl Message<Regenerate> for Agents {
             .map_err(|e| e.to_string());
         if r.is_err() {
             self.ledger.release(m.session, ticket);
+            self.recheck_suppressed_for(m.session).await;
+        } else if let Some(d) = self.child_delivery.get_mut(&m.session) {
+            d.reset_all();
         }
         r
     }
@@ -5796,6 +6668,9 @@ impl Message<EditTurn> for Agents {
             .map_err(|e| e.to_string());
         if r.is_err() {
             self.ledger.release(m.session, ticket);
+            self.recheck_suppressed_for(m.session).await;
+        } else if let Some(d) = self.child_delivery.get_mut(&m.session) {
+            d.reset_all();
         }
         r
     }
@@ -6162,8 +7037,11 @@ pub struct StopChild {
     pub kill_jobs: bool,
 }
 
-/// Outcome status of [`StopChild`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Outcome status of [`StopChild`] and [`OwnerStopSubagent`].
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum StopChildStatus {
     /// Active child (and any descendants) were cancelled or shut down.
@@ -6178,8 +7056,12 @@ pub enum StopChildStatus {
     ObservedUnsupported,
 }
 
-/// Structured receipt returned by [`StopChild`] and `stop_subagent`.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Structured receipt returned by [`StopChild`], [`OwnerStopSubagent`], `stop_subagent`,
+/// and `subagent_stop`.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct StopChildReceipt {
     /// Canonical `session:<uuid>` of the targeted child.
     pub child: String,
@@ -6205,6 +7087,31 @@ impl Message<StopChild> for Agents {
         _: &mut Context<Self, Self::Reply>,
     ) -> Result<StopChildReceipt, String> {
         self.stop_child(m).await
+    }
+}
+
+/// `ask` → `Result<StopChildReceipt, String>`: owner-authorized stop of any
+/// session (and its descendants / queued spawns) on this engine, backing the
+/// owner-only `subagent_stop` RPC (e.g. from the subagent board).
+#[derive(Clone, Debug)]
+pub struct OwnerStopSubagent {
+    /// Target session to stop (with its descendants).
+    pub session: SessionId,
+    /// Immediately terminate local ACP harness subprocesses when `true`.
+    pub force: bool,
+    /// Kill background shell jobs/PTYs and cancel pending reminders when `true`.
+    pub kill_jobs: bool,
+}
+
+impl Message<OwnerStopSubagent> for Agents {
+    type Reply = Result<StopChildReceipt, String>;
+
+    async fn handle(
+        &mut self,
+        m: OwnerStopSubagent,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Result<StopChildReceipt, String> {
+        self.owner_stop_subagent(m).await
     }
 }
 
@@ -6240,14 +7147,11 @@ impl Message<ReparentChild> for Agents {
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("unknown child session:{}", m.child))?;
-        if store
+        let new_parent_row = store
             .session(m.new_parent)
             .await
             .map_err(|e| e.to_string())?
-            .is_none()
-        {
-            return Err(format!("unknown new parent session:{}", m.new_parent));
-        }
+            .ok_or_else(|| format!("unknown new parent session:{}", m.new_parent))?;
         let current_parent = self
             .sessions
             .get(&m.child)
@@ -6259,6 +7163,9 @@ impl Message<ReparentChild> for Agents {
             return Ok(false);
         }
         if current_parent == Some(m.new_parent) {
+            if !(new_parent_row.kind == SessionKind::Stream && new_parent_row.archived) {
+                self.deliver_parked_to(m.child, m.new_parent).await;
+            }
             return Ok(true);
         }
         store
@@ -6307,29 +7214,37 @@ impl Message<ReparentChild> for Agents {
                 }
             }
             for u in moved {
-                let retry = !u.archived_stream;
-                if let Err(reason) = self
-                    .deliver_result_inner(
+                match self
+                    .deliver_result(
                         u.child,
                         u.turn,
                         m.new_parent,
                         &u.text,
+                        u.raw_text.as_deref(),
                         u.scope,
                         false,
                         false,
-                        retry,
-                        false,
+                        true,
                     )
                     .await
                 {
-                    let parked = Undelivered {
-                        archived_stream: false,
-                        ..u
-                    };
-                    self.result_refused(m.new_parent, &reason, true, parked)
-                        .await;
+                    Ok(true) => {
+                        if let Some(raw) = u.raw_text {
+                            self.child_delivery
+                                .entry(u.child)
+                                .or_default()
+                                .last_delivered = Some(raw);
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(reason) => {
+                        self.result_refused(m.new_parent, &reason, true, u).await;
+                    }
                 }
             }
+        }
+        if !(new_parent_row.kind == SessionKind::Stream && new_parent_row.archived) {
+            self.deliver_parked_to(m.child, m.new_parent).await;
         }
         tracing::info!(
             child = %m.child,
@@ -6341,81 +7256,356 @@ impl Message<ReparentChild> for Agents {
     }
 }
 
-/// `tell` / `ask`: deliver any child results parked because `child`'s parent
-/// was an archived parallel stream, when no task claimed `child` as a
-/// continuing child. Restores the pre-park delivery behaviour rather than
-/// dropping results for non-continuing children of archived streams.
+/// `tell` / `ask`: flush any durably parked child results for `child` to the
+/// archived stream's owner desk (never reopening the archived stream), when
+/// no task claims `child` or the claiming task left `Doing` without a new
+/// checkout.
 #[derive(Clone, Copy, Debug)]
 pub struct DeliverParkedChildResult {
     /// Child session whose parked archived-stream results should be delivered.
     pub child: SessionId,
+    /// Optional explicit owner desk session (e.g. from the tasks desk router).
+    /// When `None`, resolved from the archived stream's `stream_of` (falling
+    /// back to the agent's current live desk session if retired).
+    pub owner_desk: Option<SessionId>,
 }
 
 impl Message<DeliverParkedChildResult> for Agents {
     type Reply = ();
 
     async fn handle(&mut self, m: DeliverParkedChildResult, _: &mut Context<Self, Self::Reply>) {
-        let store = self.store_for(m.child);
-        let parent = match self
-            .sessions
-            .get(&m.child)
-            .and_then(|l| l.parent.as_ref().map(|(p, _)| *p))
-        {
-            Some(p) => Some(p),
-            None => store
-                .session(m.child)
+        let store = self.store_for(m.child).clone();
+        let parked = match store.parked_exchanges_for_child(m.child).await {
+            Ok(rows) if !rows.is_empty() => rows,
+            Ok(_) => return,
+            Err(e) => {
+                tracing::error!(child = %m.child, "parked_exchanges_for_child: {e:#}");
+                return;
+            }
+        };
+        let Some(parked_recipient) = PeerAddress::local(&parked[0].receipt.to) else {
+            return;
+        };
+        let Some(target) = self
+            .resolve_owner_desk(&store, parked_recipient, m.owner_desk)
+            .await
+        else {
+            match store
+                .fail_parked_exchanges(m.child, "archived stream has no active owner desk")
+                .await
+            {
+                Ok(receipts) => {
+                    for r in &receipts {
+                        self.peer_changed(r).await;
+                    }
+                }
+                Err(e) => tracing::error!(child = %m.child, "fail_parked_exchanges: {e:#}"),
+            }
+            tracing::warn!(
+                child = %m.child,
+                %parked_recipient,
+                "parked child result failed: archived stream has no active owner desk"
+            );
+            return;
+        };
+        // If `child` is still parented to the archived stream, reparent it to
+        // `target` (the owner desk) so policy routing succeeds even across a
+        // rotated desk and later turns never re-park on the archived stream.
+        if target != parked_recipient {
+            let child_row = store.session(m.child).await.ok().flatten();
+            let current_parent = self
+                .sessions
+                .get(&m.child)
+                .and_then(|l| l.parent.as_ref().map(|(p, _)| *p))
+                .or_else(|| child_row.as_ref().and_then(|r| r.parent));
+            if current_parent == Some(parked_recipient) {
+                if let Err(e) = store.reparent_session(m.child, target).await {
+                    tracing::warn!(child = %m.child, %target, "reparent_session to owner desk failed: {e:#}");
+                } else {
+                    if let Some(live) = self.sessions.get_mut(&m.child) {
+                        let name = live
+                            .parent
+                            .as_ref()
+                            .map(|(_, n)| n.clone())
+                            .or_else(|| child_row.and_then(|r| r.name))
+                            .unwrap_or_default();
+                        live.parent = Some((target, name));
+                    }
+                    self.mirror(target).await;
+                    self.mirror(m.child).await;
+                    if let Err(e) = self.communication.0.write().reparent_child(m.child, target) {
+                        tracing::warn!(
+                            child = %m.child,
+                            %target,
+                            "communication reparent_child to owner desk failed: {e}"
+                        );
+                    }
+                    child_waits::child_result_delivered(self, parked_recipient, m.child).await;
+                }
+            }
+        }
+        self.deliver_parked_to(m.child, target).await;
+    }
+}
+
+impl Agents {
+    /// Resolve the live target session for a parked child result whose original
+    /// recipient was `parked_recipient` (typically an archived `SessionKind::Stream`).
+    /// Never returns an archived stream: resolves the stream's owner desk via
+    /// `hint`, `stream_of`, or the agent's current live desk session.
+    async fn resolve_owner_desk(
+        &self,
+        store: &Store,
+        parked_recipient: SessionId,
+        hint: Option<SessionId>,
+    ) -> Option<SessionId> {
+        if let Some(d) = hint
+            && store
+                .session(d)
                 .await
                 .ok()
                 .flatten()
-                .and_then(|r| r.parent),
-        };
-        let Some(parent) = parent else {
-            return;
-        };
-        let mut flushed = Vec::new();
-        if let Some(list) = self.undelivered.get_mut(&parent) {
-            let mut kept = Vec::new();
-            for u in list.drain(..) {
-                if u.child == m.child && u.archived_stream {
-                    flushed.push(u);
-                } else {
-                    kept.push(u);
-                }
+                .is_some_and(|r| !r.archived && r.kind != SessionKind::Stream)
+        {
+            return Some(d);
+        }
+        let rec_row = store.session(parked_recipient).await.ok().flatten()?;
+        if rec_row.kind == SessionKind::Stream && rec_row.archived {
+            let desk_id = rec_row.stream_of.or(rec_row.parent)?;
+            let desk_row = store.session(desk_id).await.ok().flatten()?;
+            if !desk_row.archived {
+                return Some(desk_id);
             }
-            if kept.is_empty() {
-                self.undelivered.remove(&parent);
-            } else {
-                *list = kept;
+            if let Some(agent_name) = desk_row.desk.as_deref()
+                && let Some(live_id) = store.desk_session(agent_name).await.ok().flatten()
+                && store
+                    .session(live_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|r| !r.archived)
+            {
+                return Some(live_id);
+            }
+            return None;
+        }
+        (!rec_row.archived).then_some(parked_recipient)
+    }
+
+    /// Atomically claim every durably parked child result for `child`,
+    /// re-address it to `target`, and enqueue it once into `target`.
+    async fn deliver_parked_to(&mut self, child: SessionId, target: SessionId) {
+        let store = self.store_for(child).clone();
+        match store.parked_exchanges_for_child(child).await {
+            Ok(rows) if rows.is_empty() => return,
+            Ok(_) => {}
+            Err(e) => {
+                tracing::error!(%child, %target, "parked_exchanges_for_child: {e:#}");
+                return;
             }
         }
-        for u in flushed {
+        self.mirror(target).await;
+        self.mirror(child).await;
+        let generation = match self.communication.0.write().route(child, target) {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::info!(%child, %target, "parked child result not delivered: {e}");
+                return;
+            }
+        };
+        let claimed = match store
+            .claim_parked_exchanges(child, target, generation.revision() as i64)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::error!(%child, %target, "claim_parked_exchanges: {e:#}");
+                return;
+            }
+        };
+        for record in claimed {
+            let id = record.receipt.id;
+            if !self.enqueued.insert(id) {
+                continue;
+            }
+            self.peer_changed(&record.receipt).await;
+            if let Some(owner) = self.remote_owner(target).await {
+                let m = Deliver {
+                    from: child,
+                    to: record.receipt.to.clone(),
+                    text: record.text.clone(),
+                    await_reply: false,
+                    reply_to: record.receipt.reply_to,
+                    request_id: None,
+                    admitted: CancellationToken::new(),
+                };
+                if let Err(e) = self
+                    .forward_peer(
+                        owner,
+                        target,
+                        &m,
+                        record.text,
+                        record.receipt,
+                        generation.clone(),
+                    )
+                    .await
+                {
+                    tracing::warn!(%child, %target, "parked child result not forwarded: {e}");
+                }
+                continue;
+            }
             if let Err(reason) = self
-                .deliver_result_inner(
-                    u.child, u.turn, parent, &u.text, u.scope, false, false, false, true,
-                )
+                .enqueue_peer(record, generation.clone(), false, false)
                 .await
             {
-                let parked = Undelivered {
-                    archived_stream: false,
-                    ..u
-                };
-                self.result_refused(parent, &reason, true, parked).await;
+                self.enqueued.remove(&id);
+                match store.fail_exchange(id, &reason).await {
+                    Ok(r) => self.peer_changed(&r).await,
+                    Err(e) => tracing::error!(%id, "fail_exchange: {e:#}"),
+                }
+                self.error(
+                    target,
+                    format!("subagent result from session:{child} not delivered: {reason}"),
+                )
+                .await;
             }
         }
     }
 }
 
 impl Agents {
+    /// Whether `root` has `PeerScope::Owner` (in memory or persisted in its store).
+    async fn is_owner_root_scope(&self, root: SessionId) -> bool {
+        if self
+            .communication
+            .0
+            .read()
+            .state(Some(root))
+            .is_ok_and(|st| st.scope == PeerScope::Owner)
+        {
+            return true;
+        }
+        self.store_for(root)
+            .root_scope(root)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|(scope, _)| scope == PeerScope::Owner)
+    }
+
+    /// Resolve `to` for [`StopChild`]:
+    /// - Every caller may stop its own direct children (existing rule).
+    /// - The ROOT `theuth` desk (`parent == None`, `desk == Some("theuth")`) may stop any
+    ///   descendant in its tree (by name or `session:<uuid>`) and any durable session on this
+    ///   engine other than itself by `session:<uuid>`.
+    /// - An owner chat (`parent == None`, `desk == None`, `PeerScope::Owner`) may stop any
+    ///   descendant in its own tree (by name or `session:<uuid>`).
+    /// - Every other caller (non-root desks such as `ops`, desk streams, subagents, non-owner
+    ///   chats) keeps the direct-parent rule and gets the exact same error as before.
+    async fn resolve_stop_target(
+        &self,
+        caller: SessionId,
+        to: &str,
+    ) -> Result<(SessionId, String), String> {
+        if let Ok(direct) = self.resolve_child(caller, to).await {
+            return Ok(direct);
+        }
+        let not_child = || format!("{to} is not one of your children");
+        let store = self.store_for(caller);
+        let caller_row = store.session(caller).await.ok().flatten();
+        let is_root_theuth = caller_row
+            .as_ref()
+            .is_some_and(|r| r.parent.is_none() && r.desk.as_deref() == Some("theuth"));
+        let is_owner_chat = caller_row
+            .as_ref()
+            .is_some_and(|r| r.parent.is_none() && r.desk.is_none())
+            && self.is_owner_root_scope(caller).await;
+        if !is_root_theuth && !is_owner_chat {
+            return Err(not_child());
+        }
+
+        let descendants = store.descendants(caller).await.unwrap_or_default();
+        if let Some(id) = to.strip_prefix("session:") {
+            let target: SessionId = id.parse().map_err(|_| not_child())?;
+            if target == caller {
+                return Err(not_child());
+            }
+            if let Some((_, row)) = descendants.iter().find(|(_, r)| r.id == target) {
+                return Ok((
+                    target,
+                    row.name.clone().unwrap_or_else(|| target.to_string()),
+                ));
+            }
+            if is_root_theuth && let Some(row) = self.store.session(target).await.ok().flatten() {
+                return Ok((target, row.name.unwrap_or_else(|| target.to_string())));
+            }
+            return Err(not_child());
+        }
+
+        let mut matches = descendants
+            .iter()
+            .filter(|(_, r)| r.name.as_deref() == Some(to));
+        match (matches.next(), matches.next()) {
+            (Some((_, row)), None) => Ok((row.id, to.to_owned())),
+            (Some(_), Some(_)) => Err(format!(
+                "multiple descendants are named `{to}`; pass canonical `session:<uuid>`"
+            )),
+            (None, _) => Err(not_child()),
+        }
+    }
+
     /// [`StopChild`].
     pub(crate) async fn stop_child(&mut self, m: StopChild) -> Result<StopChildReceipt, String> {
-        let (child, _resolved_name) = self.resolve_child(m.caller, &m.to).await?;
-        let store = self.store_for(m.caller);
+        let (child, _resolved_name) = self.resolve_stop_target(m.caller, &m.to).await?;
+        let store_hint = if self.private_member.contains_key(&m.caller) {
+            m.caller
+        } else {
+            child
+        };
+        self.stop_session_subtree(
+            child,
+            store_hint,
+            Some(m.caller),
+            m.force,
+            m.kill_jobs,
+            true,
+        )
+        .await
+        .map_err(|_| format!("{} is not one of your children", m.to))
+    }
+
+    /// [`OwnerStopSubagent`]: owner-authorized stop of any session (and its descendants).
+    pub(crate) async fn owner_stop_subagent(
+        &mut self,
+        m: OwnerStopSubagent,
+    ) -> Result<StopChildReceipt, String> {
+        self.stop_session_subtree(m.session, m.session, None, m.force, m.kill_jobs, true)
+            .await
+    }
+
+    /// Core subtree stop shared by [`Self::stop_child`], [`Self::owner_stop_subagent`],
+    /// and [`Self::reap_idle_children`].
+    ///
+    /// When `unload_idle` is `true`, targets in the subtree that are already idle (not
+    /// running and not queued) are also unloaded from `self.sessions` after cleanup so
+    /// stopped idle subagents leave the live subagent board. Active targets with
+    /// `force == false` remain loaded so their cancelled `TurnFinished` lands cleanly.
+    async fn stop_session_subtree(
+        &mut self,
+        child: SessionId,
+        store_hint: SessionId,
+        caller_for_quiet: Option<SessionId>,
+        force: bool,
+        kill_jobs: bool,
+        unload_idle: bool,
+    ) -> Result<StopChildReceipt, String> {
+        let store = self.store_for(store_hint);
         let child_row = store
             .session(child)
             .await
             .ok()
             .flatten()
-            .ok_or_else(|| format!("{} is not one of your children", m.to))?;
+            .ok_or_else(|| format!("session:{child} not found"))?;
         let child_addr = format!("session:{child}");
 
         // Watch-only observed child whose harness does not support per-child cancel.
@@ -6426,7 +7616,7 @@ impl Agents {
                 child: child_addr,
                 name: child_row.name,
                 status: StopChildStatus::ObservedUnsupported,
-                force: m.force,
+                force,
                 descendants_stopped: 0,
                 jobs_killed: false,
             });
@@ -6452,10 +7642,13 @@ impl Agents {
         let child_is_remote_acp = false;
 
         let mut quiet = targets.clone();
-        quiet.push(m.caller);
+        if let Some(caller) = caller_for_quiet {
+            quiet.push(caller);
+        }
 
         let mut child_stopped = false;
         let mut descendants_stopped = 0usize;
+        let mut idle_to_unload: Vec<SessionId> = Vec::new();
 
         for &id in &targets {
             self.ledger.bump(id);
@@ -6485,9 +7678,7 @@ impl Agents {
                 };
 
                 #[cfg(not(target_os = "ios"))]
-                if m.force
-                    && let Some(a) = local_acp
-                {
+                if force && let Some(a) = local_acp {
                     if active {
                         self.stopped_by_parent.insert(id);
                     }
@@ -6508,6 +7699,8 @@ impl Agents {
                     } else {
                         descendants_stopped += 1;
                     }
+                } else if unload_idle {
+                    idle_to_unload.push(id);
                 }
                 actor.tell_cancel_drain(None).await;
             }
@@ -6527,10 +7720,22 @@ impl Agents {
             targets.contains(&w.session) || target_addrs.iter().any(|a| a == &w.to)
         });
         self.bound.retain(|(s, _), _| !targets.contains(s));
+        // Quiet children (N2): clear per-child delivery state (suppressed
+        // count/tail, pending candidate, last_delivered) on stop while keeping
+        // any spawn-time `progress: false` quiet-mode opt-in if the parent
+        // revives it later.
+        for &id in &targets {
+            if let Some(d) = self.child_delivery.get_mut(&id) {
+                d.reset_all();
+                if d.progress {
+                    self.child_delivery.remove(&id);
+                }
+            }
+        }
         child_waits::child_gone(self, &targets, "was stopped", &quiet).await;
         self.clear_peer_waits_for(&targets).await;
 
-        if m.kill_jobs
+        if kill_jobs
             && let Ok(Some(jobs)) = ActorRef::<tools::jobs::Jobs>::lookup(tools::jobs::JOBS_ACTOR)
         {
             for &id in &targets {
@@ -6539,6 +7744,10 @@ impl Agents {
                 }
                 let _ = jobs.tell(tools::CancelReminders { session: id }).await;
             }
+        }
+
+        for id in idle_to_unload {
+            self.unload_session_only(id).await;
         }
 
         let status = if child_was_queued {
@@ -6555,10 +7764,124 @@ impl Agents {
             child: child_addr,
             name: child_row.name,
             status,
-            force: m.force,
+            force,
             descendants_stopped,
-            jobs_killed: m.kill_jobs,
+            jobs_killed: kill_jobs,
         })
+    }
+
+    /// Whether `id` is currently idle for reaping purposes:
+    /// no running turn, no queued spawn, no pending tool operation, no pending approval,
+    /// no live wait (`send_message` reply wait or `wait_peer`), and no active observed state.
+    async fn is_session_idle_for_reap(&self, id: SessionId, row: Option<&SessionSummary>) -> bool {
+        if self.running.contains(&id)
+            || self.child_turns.contains_key(&id)
+            || self.queued.contains_key(&id)
+            || self.approvals.contains_key(&id)
+            || !self.ledger.operations_of(id).is_empty()
+            || self.waits.values().any(|w| w.session == id)
+            || self.activity.waits.keys().any(|(caller, _)| *caller == id)
+        {
+            return false;
+        }
+        if let Some(obs) = row.and_then(|r| r.observed.as_ref())
+            && matches!(
+                obs.state,
+                crate::ObservedState::Running | crate::ObservedState::RequiresAction
+            )
+        {
+            return false;
+        }
+        if let Some(actor) = self.live(id).cloned()
+            && actor.is_running().await
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Reap every IDLE direct subagent child (and its descendants) of `parent` when `parent`
+    /// ends (stopped/unloaded or archived/closed).
+    ///
+    /// A direct child is reaped iff it AND every descendant in its subtree satisfies
+    /// [`Self::is_session_idle_for_reap`] (no running turn, no pending tool/approval, no live
+    /// wait). Reaped subtrees are stopped the same way `stop_child` stops them (with
+    /// `kill_jobs = true`) and unloaded from `self.sessions` so they leave the subagent board.
+    ///
+    /// **Busy-child policy**: a busy child (or a child with a busy descendant) is NOT reaped
+    /// and is left alone (it is not auto-reaped when it next goes idle). This preserves
+    /// continuing children of archived desk streams that park/reparent/flush results on
+    /// completion; any lingering child can still be stopped later by the owner (`subagent_stop`)
+    /// or the root `theuth` desk (`stop_subagent`).
+    pub(crate) async fn reap_idle_children(&mut self, parent: SessionId) -> Vec<SessionId> {
+        let store = self.store_for(parent).clone();
+        let all_desc = store.descendants(parent).await.unwrap_or_default();
+        let mut direct_children: Vec<(SessionId, Option<SessionSummary>)> = all_desc
+            .iter()
+            .filter(|(depth, row)| *depth == 1 && row.kind != SessionKind::Stream)
+            .map(|(_, row)| (row.id, Some(row.clone())))
+            .collect();
+        let mut seen: HashSet<SessionId> = direct_children.iter().map(|(id, _)| *id).collect();
+        for (&id, live) in &self.sessions {
+            if live.kind != SessionKind::Stream
+                && live.parent.as_ref().is_some_and(|(p, _)| *p == parent)
+                && seen.insert(id)
+            {
+                let row = store.session(id).await.ok().flatten();
+                direct_children.push((id, row));
+            }
+        }
+
+        let jobs_alive = ActorRef::<tools::jobs::Jobs>::lookup(tools::jobs::JOBS_ACTOR)
+            .ok()
+            .flatten()
+            .is_some();
+
+        let mut reaped = Vec::new();
+        for (child, child_row) in direct_children {
+            let sub_rows = store.descendants(child).await.unwrap_or_default();
+            let mut subtree: Vec<(SessionId, Option<SessionSummary>)> =
+                Vec::with_capacity(1 + sub_rows.len());
+            subtree.push((child, child_row));
+            for (_, row) in sub_rows {
+                subtree.push((row.id, Some(row)));
+            }
+
+            let has_reapable_state = jobs_alive
+                || subtree.iter().any(|(id, row)| {
+                    self.sessions.contains_key(id)
+                        || self.queued.contains_key(id)
+                        || self.waits.values().any(|w| w.session == *id)
+                        || self.activity.waits.keys().any(|(c, _)| c == id)
+                        || row
+                            .as_ref()
+                            .and_then(|r| r.observed.as_ref())
+                            .is_some_and(|o| o.can_cancel)
+                });
+            if !has_reapable_state {
+                continue;
+            }
+
+            let mut all_idle = true;
+            for (id, row) in &subtree {
+                if !self.is_session_idle_for_reap(*id, row.as_ref()).await {
+                    all_idle = false;
+                    break;
+                }
+            }
+            if !all_idle {
+                continue;
+            }
+
+            if self
+                .stop_session_subtree(child, parent, Some(parent), false, true, true)
+                .await
+                .is_ok()
+            {
+                reaped.push(child);
+            }
+        }
+        reaped
     }
 }
 
@@ -8233,6 +9556,7 @@ impl Message<SpawnChild> for Agents {
         .map_err(|e| format!("{e:#}"))?;
         if let (Some(gate), Some(lineage)) = (&limit_gate, &spawn_lineage) {
             gate.record_spawned_child(lineage, id);
+            gate.record_spawn_brief(m.parent, lineage, &m.task);
         }
         if agent_name.is_none() {
             let retention = if self.private_member.contains_key(&m.parent) {
@@ -8245,6 +9569,9 @@ impl Message<SpawnChild> for Agents {
         }
         if let (Some(_), Some(model)) = (&agent_name, &m.model) {
             self.requested_models.insert(id, model.clone());
+        }
+        if !m.progress {
+            self.child_delivery.entry(id).or_default().progress = false;
         }
         // 139 §7.4 (W3): the parent's `waits(child_result)` row.
         child_waits::child_spawned(self, m.parent, id, &m.call_id, agent_name.as_deref()).await;
@@ -8449,6 +9776,7 @@ impl Agents {
         if self.closing.contains(&child) {
             self.ledger.release(child, ticket);
             self.network_input_dropped(ticket).await;
+            self.recheck_suppressed_for(child).await;
             return;
         }
         let Ok(scope) = self.claim_child_turn(child, ticket).await else {
@@ -8716,6 +10044,7 @@ impl Agents {
             }
         }
         self.error(child, WHY.into()).await;
+        self.recheck_suppressed_for(child).await;
     }
 
     /// [`PeerIntakeFailed`]'s body: the runner (or the supervisor, for an
@@ -8723,6 +10052,9 @@ impl Agents {
     async fn peer_intake_failed(&mut self, m: PeerIntakeFailed) {
         tracing::info!(session = %m.session, id = %m.id, "peer intake failed: {}", m.reason);
         self.enqueued.remove(&m.id);
+        if let Some(d) = self.child_delivery.get_mut(&m.session) {
+            d.clear_new_task_ticket(m.ticket.id);
+        }
         self.ledger.release(m.session, m.ticket);
         self.network_input_dropped(m.ticket).await;
         self.full_intake_failed(m.id, &m.reason).await;
@@ -8739,6 +10071,7 @@ impl Agents {
             Err(e) => tracing::error!(id = %m.id, "exchange_receipt: {e:#}"),
         }
         self.idle_check(m.session).await;
+        self.recheck_suppressed_for(m.session).await;
     }
 }
 
@@ -9324,6 +10657,10 @@ impl Agents {
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "unknown message".to_string())?;
             if self.settle_wait(&original) {
+                // `send_message{await_reply}` already consumed this reply; pass
+                // `take_ownership = false` so a cancelled `wait_peer` cannot
+                // flip it back to `accepted`.
+                self.settle_reply_waits(to, m.from, request, receipt.id, &body, false);
                 let settled = self
                     .store
                     .consume_exchange_direct(receipt.id, to, generation.revision() as i64)
@@ -9343,12 +10680,62 @@ impl Agents {
                 }));
             }
         }
+        // A caller blocked in `wait_peer(to, until=["replied:<request>"])`
+        // takes the matching reply directly, matching `send_message{await_reply}`:
+        // mark the reply exchange `consumed` and skip `enqueue_peer` so no
+        // duplicate `<message>` wakes the caller a second time.
+        //
+        // Crash window (after `consume_exchange_direct`, before `call_finished`):
+        // `Turn::resume_started` replays the `Risk::ReadOnly` `wait_peer` call
+        // at boot, where Step 1 (`latest_reply_from`, `state IN ('accepted', 'consumed')`)
+        // returns this reply immediately; if the turn is superseded instead, the
+        // row remains readable via `peer_message` or a later `wait_peer`.
+        if let Some(request) = m.reply_to
+            && self.settle_reply_waits(to, m.from, request, receipt.id, &body, true)
+        {
+            if let Some(t) = self.ledger.turn_of(m.from)
+                && self.bound.get(&(m.from, t)) == Some(&request)
+            {
+                self.delivered.insert((m.from, t), to);
+            }
+            let settled = self
+                .store
+                .consume_exchange_direct(receipt.id, to, generation.revision() as i64)
+                .await
+                .map_err(comm_err)?
+                .unwrap_or_else(|| receipt.clone());
+            self.enqueued.remove(&receipt.id);
+            self.peer_changed(&settled).await;
+            if let Ok(Some(original)) = self.store.exchange_receipt(request).await {
+                self.peer_changed(&original).await;
+            }
+            let reply = m
+                .await_reply
+                .then(|| self.wait(m.from, to_key, settled.id, generation))
+                .transpose()?;
+            return Ok(Step::Done(Delivered {
+                receipt: settled,
+                reply,
+            }));
+        }
         // 69 P: the recipient lives on another engine — its owner runs the
         // intake; nothing here is woken.
+        let is_child_to_parent = self
+            .sessions
+            .get(&m.from)
+            .and_then(|l| l.parent.as_ref())
+            .is_some_and(|(p, _)| *p == to);
         if let Some(owner) = self.remote_owner(to).await {
+            let dedup_body = (is_child_to_parent && !m.await_reply).then(|| body.clone());
             let (d, job) = self
                 .forward_prepare(owner, to, &m, body, receipt, generation)
                 .await?;
+            if let Some(dedup_body) = dedup_body {
+                self.child_delivery
+                    .entry(m.from)
+                    .or_default()
+                    .last_delivered = Some(dedup_body);
+            }
             return Ok(Step::Forward(d, job));
         }
         let record = self
@@ -9369,6 +10756,12 @@ impl Agents {
                 .unwrap_or(receipt);
             self.peer_changed(&failed).await;
             return Err(reason);
+        }
+        if is_child_to_parent && !m.await_reply {
+            self.child_delivery
+                .entry(m.from)
+                .or_default()
+                .last_delivered = Some(body);
         }
         let reply = m
             .await_reply
@@ -9446,12 +10839,34 @@ impl Message<PeerTurnFinished> for Agents {
 
     async fn handle(&mut self, m: PeerTurnFinished, _: &mut Context<Self, Self::Reply>) {
         // Arrives before `TurnFinished`: `child_finished` takes the text by turn.
+        let is_subagent = match self.sessions.get(&m.session) {
+            Some(l) => l.parent.is_some() && l.kind != SessionKind::Stream,
+            None => self
+                .store_for(m.session)
+                .session(m.session)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|r| r.parent.is_some() && r.kind != SessionKind::Stream),
+        };
         if self
             .sessions
             .get(&m.session)
             .is_some_and(|l| l.parent.is_some())
         {
             self.turn_text.insert((m.session, m.turn), m.text.clone());
+        }
+        let completed = !matches!(
+            m.stop_reason.as_str(),
+            "cancelled" | "timed_out" | "interrupted" | "suspended"
+        );
+        let limit_gate = self.limit_gate.read().clone();
+        if completed
+            && is_subagent
+            && let Some(gate) = limit_gate
+        {
+            let lineage = self.lineage_of(m.session).await;
+            gate.record_completed_turn(m.session, &lineage, true, &m.tools, &m.text);
         }
         self.network_turn_finished(&m).await;
     }
@@ -10572,11 +11987,16 @@ impl Message<AnswerPeerRequest> for Agents {
         if request.from == me {
             // The blocked sender's own request: resolve its wait as the owner,
             // no peer identity forged, the recipient's copy untouched.
-            if !self
+            let awaiting_reply = self
                 .waits
                 .get(&m.reply_to)
                 .is_some_and(|w| w.session == m.session)
-            {
+                || self.activity.blocking_waits.values().any(|w| {
+                    w.caller == m.session
+                        && w.conditions
+                            .contains(&crate::activity::PeerMessageCondition::Replied(m.reply_to))
+                });
+            if !awaiting_reply {
                 return Err("this session is not awaiting a reply to that message".into());
             }
             let text = self.redact(&m.text).into_owned();
@@ -10597,6 +12017,18 @@ impl Message<AnswerPeerRequest> for Agents {
                 })
                 .await;
             self.settle_wait(&original);
+            if let Some(target) = PeerAddress::local(&request.receipt.to)
+                && let Some(reply_text) = original.reply.as_deref()
+            {
+                self.settle_reply_waits(
+                    m.session,
+                    target,
+                    m.reply_to,
+                    original.id,
+                    reply_text,
+                    false,
+                );
+            }
             self.peer_changed(&original).await;
             return Ok(original);
         }
@@ -10662,7 +12094,19 @@ impl Message<AnswerPeerRequest> for Agents {
                 contact: false,
             })
             .await;
-        if self.settle_wait(&original) {
+        let wait_settled = self.settle_wait(&original);
+        let mut taken = wait_settled;
+        if let Some(reply_text) = original.reply.as_deref() {
+            taken |= self.settle_reply_waits(
+                sender,
+                m.session,
+                m.reply_to,
+                reply.id,
+                reply_text,
+                !wait_settled,
+            );
+        }
+        if taken {
             let settled = self
                 .store
                 .consume_exchange_direct(reply.id, sender, generation.revision() as i64)
@@ -11502,16 +12946,15 @@ impl Message<TeardownEnvSession> for Agents {
 }
 
 impl Agents {
-    /// As `DeleteSession` stops an actor (68 §4.2): cancel the turn, stop
-    /// gracefully (139 D19: the cancel is processed, never dropped), forget
-    /// the live entry; rows and peer state stay. A demoted turn's
-    /// `finish_turn("cancelled")` is refused `NotOwner` by the fence, which
-    /// is correct — the new owner's rows stand.
-    pub(super) async fn unload_session(&mut self, session: SessionId) -> bool {
+    /// Unload `session`'s own actor without reaping its children (used internally
+    /// when [`Self::reap_idle_children`] or [`Self::stop_session_subtree`] tears down
+    /// an idle subtree).
+    pub(super) async fn unload_session_only(&mut self, session: SessionId) -> bool {
         self.drop_queued(session).await;
         let Some(live) = self.sessions.remove(&session) else {
             return false;
         };
+        let parent = live.parent.as_ref().map(|(p, _)| *p);
         live.actor.stop().await;
         self.running.remove(&session);
         self.running_turn_seq.remove(&session);
@@ -11522,7 +12965,21 @@ impl Agents {
         }
         crate::durability::run_clock::stop_session(session);
         self.endless.detach(session);
+        self.recheck_suppressed_for(session).await;
+        if let Some(p) = parent {
+            self.recheck_suppressed_for(p).await;
+        }
         true
+    }
+
+    /// As `DeleteSession` stops an actor (68 §4.2): cancel the turn, stop
+    /// gracefully (139 D19: the cancel is processed, never dropped), forget
+    /// the live entry; rows and peer state stay. Also reaps any idle children
+    /// (and their idle descendants) while leaving busy children alone.
+    pub(super) async fn unload_session(&mut self, session: SessionId) -> bool {
+        let removed = self.unload_session_only(session).await;
+        self.reap_idle_children(session).await;
+        removed
     }
 }
 
@@ -13359,9 +14816,11 @@ impl Agents {
             .set_archived(session, archived)
             .await
             .map_err(|e| e.to_string())?;
-        // An archived child's queued spawn turn never starts (01 §2.6).
+        // An archived child's queued spawn turn never starts (01 §2.6),
+        // and any idle children of an ended/archived session are reaped.
         if archived {
             self.drop_queued(session).await;
+            self.reap_idle_children(session).await;
         }
         // Session hits carry the flag (49 §7): the next search rebuilds.
         self.search.invalidate();
@@ -13406,8 +14865,25 @@ impl Message<DeleteSession> for Agents {
         self.expire_waits("session deleted", |w| {
             ids.contains(&w.session) || PeerAddress::local(&w.to).is_some_and(|t| ids.contains(&t))
         });
+        self.expire_blocking_waits("session deleted", |w| {
+            ids.contains(&w.caller) || ids.contains(&w.target)
+        });
+        self.activity
+            .consumed_by_call
+            .retain(|(caller, _), _| !ids.contains(caller));
+        for id in &ids {
+            crate::peers::clear_enclosing_calls_for_session(*id);
+        }
         // 178 W8: before the rows go — a parent outside the tree is told once.
         child_waits::child_gone(self, &ids, "was deleted", &ids).await;
+        let suppressed_ancestors: Vec<SessionId> = if self.has_suppressed_candidates() {
+            self.ancestor_chain(m.session)
+                .into_iter()
+                .filter(|s| !ids.contains(s))
+                .collect()
+        } else {
+            Vec::new()
+        };
         for id in &ids {
             self.drop_queued(*id).await;
             self.ledger.forget(*id);
@@ -13418,6 +14894,7 @@ impl Message<DeleteSession> for Agents {
             self.owned_children.remove(id);
             self.caps.remove(id);
             self.requested_models.remove(id);
+            self.child_delivery.remove(id);
             self.remote_parent.remove(id);
             self.desk_models.remove(id);
             self.desk_efforts.remove(id);
@@ -13434,6 +14911,10 @@ impl Message<DeleteSession> for Agents {
             crate::loop_::endless_tools::forget(&self.rt.data_dir.join("zoom"), *id);
             // 232 §17.4 L8: tear down session env dir, guard proxy, timers, and allow patterns.
             crate::env_hooks::notify_session_ended(*id).await;
+        }
+        if !suppressed_ancestors.is_empty() {
+            self.recheck_suppressed_candidates(&suppressed_ancestors)
+                .await;
         }
         if let Ok(Some(jobs)) = ActorRef::<tools::Jobs>::lookup(tools::JOBS_ACTOR)
             && jobs.is_alive()
@@ -16828,6 +18309,8 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             undelivered: HashMap::new(),
             timed_out: HashSet::new(),
             stopped_by_parent: HashSet::new(),
+            child_delivery: HashMap::new(),
+            suppressed_idle_flush_after: SUPPRESSED_IDLE_FLUSH_AFTER,
             arms: 0,
             child_errors: HashMap::new(),
             caps: HashMap::new(),
@@ -17458,6 +18941,14 @@ impl Agents {
         let members = p.members.clone();
         let store = p.store.clone();
         let scratch = p.scratch.take();
+        let suppressed_ancestors: Vec<SessionId> = if self.has_suppressed_candidates() {
+            self.ancestor_chain(root)
+                .into_iter()
+                .filter(|s| !members.contains(s))
+                .collect()
+        } else {
+            Vec::new()
+        };
         for &id in &members {
             self.closing.insert(id);
             self.private_member.remove(&id);
@@ -17473,6 +18964,7 @@ impl Agents {
             self.owned_children.remove(&id);
             self.caps.remove(&id);
             self.requested_models.remove(&id);
+            self.child_delivery.remove(&id);
             self.remote_parent.remove(&id);
             self.attached_terminals.remove(&id);
             self.bound.retain(|(s, _), _| *s != id);
@@ -17487,6 +18979,10 @@ impl Agents {
             }
             self.endless.detach(id);
             crate::env_hooks::notify_session_ended(id).await;
+        }
+        if !suppressed_ancestors.is_empty() {
+            self.recheck_suppressed_candidates(&suppressed_ancestors)
+                .await;
         }
         self.expire_waits("session closed", |w| members.contains(&w.session));
         self.rt
@@ -17859,6 +19355,34 @@ impl Message<CreateSession> for Agents {
     }
 }
 
+impl Message<crate::IsOwnerChat> for Agents {
+    type Reply = bool;
+
+    async fn handle(
+        &mut self,
+        m: crate::IsOwnerChat,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let id = m.0;
+        if self.closing.contains(&id) || self.network.is_inbox(id) {
+            return false;
+        }
+        if let Some(&root) = self.private_member.get(&id) {
+            if root != id {
+                return false;
+            }
+            let Some(p) = self.private.get(&root) else {
+                return false;
+            };
+            if p.closing {
+                return false;
+            }
+            return p.store.is_private_owner_chat(id).await.unwrap_or(false);
+        }
+        self.store.is_owner_chat(id).await.unwrap_or(false)
+    }
+}
+
 impl Message<Authorize> for Agents {
     type Reply = Result<Authorized, String>;
 
@@ -18182,6 +19706,8 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         undelivered: HashMap::new(),
         timed_out: HashSet::new(),
         stopped_by_parent: HashSet::new(),
+        child_delivery: HashMap::new(),
+        suppressed_idle_flush_after: SUPPRESSED_IDLE_FLUSH_AFTER,
         arms: 0,
         child_errors: HashMap::new(),
         caps: HashMap::new(),
@@ -28152,6 +29678,7 @@ pub(crate) mod tests {
             cap: None,
             skills: Vec::new(),
             call_id: String::new(),
+            progress: true,
         }
     }
 
@@ -33065,6 +34592,7 @@ for line in sys.stdin:
                 cap: None,
                 skills: Vec::new(),
                 call_id: String::new(),
+                progress: true,
             })
             .await;
         assert_eq!(
@@ -33084,6 +34612,7 @@ for line in sys.stdin:
                 cap: None,
                 skills: Vec::new(),
                 call_id: String::new(),
+                progress: true,
             })
             .await;
         assert!(
@@ -33896,6 +35425,1801 @@ for line in sys.stdin:
         assert_eq!(tools::registry::session_env_paused(opened.session), None);
     }
 
+    mod quiet_children_tests {
+        use super::*;
+        use crate::peers::{Nodes, SpawnSubagentArgs, SpawnSubagentTool};
+        use tools::Tool as _;
+
+        fn dummy_op(owner: SessionId, kind: tools::Kind) -> tools::Operation {
+            tools::Operation {
+                id: tools::Activity::untracked(owner, kind.clone()).id(),
+                owner,
+                kind,
+            }
+        }
+
+        async fn finish_turn(a: &mut Agents, child: SessionId, text: &str, stop_reason: &str) {
+            let ct = TurnId::new();
+            child_turn(a, child, ct, true);
+            a.turn_text.insert((child, ct), text.to_owned());
+            a.child_finished(child, ct, stop_reason).await;
+        }
+
+        async fn quiet_kid(a: &mut Agents, p: SessionId, name: &str) -> SessionId {
+            let child = kid(a, p, name).await;
+            a.child_delivery.entry(child).or_default().progress = false;
+            child
+        }
+
+        async fn parent_inputs(a: &Agents, p: SessionId) -> Vec<PeerRecord> {
+            let mut rows = a.store.peer_records(p, None, 20).await.unwrap();
+            rows.retain(|r| r.receipt.to == format!("session:{p}"));
+            rows.reverse();
+            rows
+        }
+
+        /// 1. Three interim turn-ends of a quiet (`progress: false`) child produce
+        ///    zero parent wakes/inputs.
+        #[tokio::test]
+        async fn interim_turn_ends_produce_zero_parent_wakes() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "worker").await;
+            child_waits::child_spawned(&mut a, p, child, "call-1", None).await;
+
+            // Interim 1: child has a running background job.
+            let job = dummy_op(child, tools::Kind::Command("cargo test"));
+            a.ledger.admit_op(&job);
+            finish_turn(&mut a, child, "started build…", "end_turn").await;
+            assert!(parent_inputs(&a, p).await.is_empty());
+            assert!(a.ledger.pending_for_test(p).is_empty());
+            assert!(a.ledger.is_idle(child), "child turn still handed off");
+
+            // Interim 2: job done, child spawned a running grandchild.
+            a.ledger.retire_op(job.id);
+            let grand = kid(&mut a, child, "r2").await;
+            let gt = TurnId::new();
+            child_turn(&mut a, grand, gt, false);
+            finish_turn(&mut a, child, "waiting for R2…", "end_turn").await;
+            assert!(parent_inputs(&a, p).await.is_empty());
+            assert!(a.ledger.pending_for_test(p).is_empty());
+
+            // Interim 3: grandchild done, child has a pending reminder + queued input.
+            a.ledger.returned(TurnReturned {
+                session: grand,
+                turn: Some(gt),
+            });
+            a.ledger.handed_off(grand, gt);
+            let reminder = dummy_op(child, tools::Kind::Reminder("r1".into()));
+            a.ledger.admit_op(&reminder);
+            let queued = a.ledger.admit(child, InputOrigin::Automatic, None);
+            finish_turn(&mut a, child, "reminder armed, continuing soon", "end_turn").await;
+
+            assert!(
+                parent_inputs(&a, p).await.is_empty(),
+                "three interim turn-ends must produce zero parent inputs"
+            );
+            assert!(
+                a.ledger.pending_for_test(p).is_empty(),
+                "three interim turn-ends must produce zero parent wakes"
+            );
+            let waits = a
+                .store
+                .child_waits(crate::store::Scope::Here)
+                .await
+                .unwrap();
+            assert_eq!(
+                waits.len(),
+                1,
+                "child_result wait stays open until final delivery"
+            );
+
+            // Clean up pending handles.
+            a.ledger.retire_op(reminder.id);
+            a.ledger.release(child, queued);
+        }
+
+        /// 2. The final message produces exactly one parent input carrying the
+        ///    suppressed-interim digest/count, and the digest stays <= 2 KB & UTF-8 safe.
+        #[tokio::test]
+        async fn final_turn_produces_one_parent_input_with_interim_digest() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "worker").await;
+            child_waits::child_spawned(&mut a, p, child, "call-2", None).await;
+
+            let job = dummy_op(child, tools::Kind::Command("cargo build"));
+            a.ledger.admit_op(&job);
+            finish_turn(&mut a, child, "step 1: compiling", "end_turn").await;
+            finish_turn(&mut a, child, "step 2: waiting for R2…", "end_turn").await;
+            finish_turn(&mut a, child, "step 3: running final checks", "end_turn").await;
+            assert!(parent_inputs(&a, p).await.is_empty());
+
+            // Pending work settles -> next turn end is final.
+            a.ledger.retire_op(job.id);
+            finish_turn(&mut a, child, "All checks green.", "end_turn").await;
+
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(rows.len(), 1, "expected exactly one parent input: {rows:?}");
+            assert_eq!(a.ledger.pending_for_test(p).len(), 1);
+            let body = &rows[0].text;
+            assert!(body.starts_with("All checks green."), "{body}");
+            assert!(body.contains("(3 interim updates suppressed)"), "{body}");
+            assert!(body.contains("step 2: waiting for R2…"), "{body}");
+            assert!(body.contains("step 3: running final checks"), "{body}");
+            assert!(
+                a.store
+                    .child_waits(crate::store::Scope::Here)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "child_result wait cleared on final delivery"
+            );
+
+            // Multi-byte UTF-8 digest cap check (never panics or exceeds 2 KiB).
+            let mut d = ChildDelivery::default();
+            let huge = "𐍈日本語—…".repeat(300);
+            assert!(huge.len() > INTERIM_DIGEST_MAX_BYTES);
+            d.record_suppressed(&huge);
+            let digest = d.format_digest();
+            assert!(
+                digest.len() <= INTERIM_DIGEST_MAX_BYTES,
+                "len={}",
+                digest.len()
+            );
+            assert!(digest.starts_with("(1 interim update suppressed)\n"));
+            assert!(digest.ends_with('…'));
+        }
+
+        /// 3. An explicit reply-expected `send_message` from child to parent wakes the parent
+        ///    even while the child still has pending work and `progress` is false.
+        #[tokio::test]
+        async fn reply_expected_send_message_from_child_wakes_parent() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "worker").await;
+
+            // Pending work active on child, quiet mode (`progress: false`).
+            let job = dummy_op(child, tools::Kind::Command("long job"));
+            a.ledger.admit_op(&job);
+
+            let step = a
+                .deliver_step(
+                    Deliver {
+                        from: child,
+                        to: "parent".into(),
+                        text: "Need a decision before continuing?".into(),
+                        await_reply: true,
+                        reply_to: None,
+                        request_id: None,
+                        admitted: CancellationToken::new(),
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+            let Step::Done(delivered) = step else {
+                panic!("expected local delivery");
+            };
+            assert!(delivered.reply.is_some(), "reply waiter registered");
+
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(
+                rows.len(),
+                1,
+                "reply-expected send_message must wake parent"
+            );
+            assert_eq!(rows[0].text, "Need a decision before continuing?");
+            assert_eq!(a.ledger.pending_for_test(p).len(), 1);
+        }
+
+        /// 4. A child ending in error (or unexpected cancel) wakes the parent even
+        ///    when pending work remains, and carries any suppressed-interim digest.
+        #[tokio::test]
+        async fn child_ending_in_error_wakes_parent() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "worker").await;
+
+            let job = dummy_op(child, tools::Kind::Command("long job"));
+            a.ledger.admit_op(&job);
+
+            // First turn is interim -> suppressed.
+            finish_turn(&mut a, child, "compiling crate…", "end_turn").await;
+            assert!(parent_inputs(&a, p).await.is_empty());
+
+            // Second turn ends in error while job is still running -> wakes parent.
+            let err_turn = TurnId::new();
+            child_turn(&mut a, child, err_turn, true);
+            a.child_errors
+                .insert((child, err_turn), "linker failed".into());
+            a.turn_text
+                .insert((child, err_turn), "partial output".into());
+            a.child_finished(child, err_turn, "error").await;
+
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(rows.len(), 1, "error turn must wake parent");
+            assert_eq!(a.ledger.pending_for_test(p).len(), 1);
+            assert!(
+                rows[0]
+                    .text
+                    .contains("[child turn ended: error — linker failed]")
+            );
+            assert!(rows[0].text.contains("(1 interim update suppressed)"));
+
+            // Unexpected stop ("cancelled", not stopped_by_parent) also wakes parent.
+            finish_turn(&mut a, child, "aborted", "cancelled").await;
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(rows.len(), 2, "unexpected cancel must wake parent");
+            assert!(rows[1].text.contains("[child turn cancelled]"));
+        }
+
+        /// 5. `progress: true` (the default) delivers one parent input per child
+        ///    turn end, `progress: false` opts into quiet mode, and
+        ///    `SpawnSubagentArgs` / tool description document both.
+        #[tokio::test]
+        async fn progress_true_restores_per_turn_delivery() {
+            // Schema & tool description checks.
+            let schema = serde_json::to_value(schemars::schema_for!(SpawnSubagentArgs)).unwrap();
+            let prop = &schema["properties"]["progress"];
+            assert_eq!(prop["type"], "boolean", "{schema}");
+            assert_eq!(prop["default"], true, "{schema}");
+            let scratch_desc = crate::test_dir("quiet-desc");
+            let desc = SpawnSubagentTool {
+                data_dir: scratch_desc.path().to_path_buf(),
+                nodes: Nodes::default(),
+            }
+            .description();
+            assert!(desc.contains("progress: true"), "{desc}");
+            assert!(desc.contains("progress: false"), "{desc}");
+            assert!(desc.contains("interim turn ends"), "{desc}");
+
+            // `progress: true` delivers every turn end.
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = kid(&mut a, p, "verbose").await;
+            a.child_delivery.entry(child).or_default().progress = true;
+
+            let job = dummy_op(child, tools::Kind::Command("long job"));
+            a.ledger.admit_op(&job);
+            finish_turn(&mut a, child, "step 1", "end_turn").await;
+            finish_turn(&mut a, child, "step 2", "end_turn").await;
+            finish_turn(&mut a, child, "step 3", "end_turn").await;
+            a.ledger.retire_op(job.id);
+            finish_turn(&mut a, child, "final", "end_turn").await;
+
+            let rows = parent_inputs(&a, p).await;
+            let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
+            assert_eq!(texts, vec!["step 1", "step 2", "step 3", "final"]);
+            assert_eq!(a.ledger.pending_for_test(p).len(), 4);
+
+            // Also verify `SpawnChild { progress: true | false, .. }` wires the flag on the actor.
+            let (_scratch2, a2) = agents_with(true).await;
+            let (agents, p2) = rooted(a2).await;
+            let (_, c_prog, _) = agents
+                .ask(SpawnChild {
+                    progress: true,
+                    ..spawn(p2, "prog", "go")
+                })
+                .await
+                .unwrap();
+            let (_, c_quiet, _) = agents
+                .ask(SpawnChild {
+                    progress: false,
+                    ..spawn(p2, "quiet", "go")
+                })
+                .await
+                .unwrap();
+            let (flag_prog, flag_quiet) = agents
+                .ask(With(move |a: &mut Agents| {
+                    (
+                        a.child_delivery.get(&c_prog).is_none_or(|d| d.progress),
+                        a.child_delivery.get(&c_quiet).is_none_or(|d| d.progress),
+                    )
+                }))
+                .await
+                .unwrap();
+            assert!(flag_prog);
+            assert!(!flag_quiet);
+        }
+
+        /// 6. A duplicate final text (byte-identical to the last text delivered to
+        ///    that parent from that child) is delivered once and dropped on repeat.
+        #[tokio::test]
+        async fn duplicate_final_text_is_delivered_once() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = kid(&mut a, p, "worker").await;
+
+            // First final delivery succeeds.
+            finish_turn(&mut a, child, "All done.", "end_turn").await;
+            assert_eq!(parent_inputs(&a, p).await.len(), 1);
+            assert_eq!(a.ledger.pending_for_test(p).len(), 1);
+
+            // Second final turn with byte-identical text is dropped.
+            finish_turn(&mut a, child, "All done.", "end_turn").await;
+            assert_eq!(
+                parent_inputs(&a, p).await.len(),
+                1,
+                "byte-identical final text must be delivered once"
+            );
+            assert_eq!(a.ledger.pending_for_test(p).len(), 1);
+
+            // Distinct final text IS delivered.
+            finish_turn(&mut a, child, "All done (v2).", "end_turn").await;
+            assert_eq!(parent_inputs(&a, p).await.len(), 2);
+
+            // Explicit non-await_reply send_message followed by identical final turn-end
+            // is also delivered once.
+            let _ = a
+                .deliver_step(
+                    Deliver {
+                        from: child,
+                        to: "parent".into(),
+                        text: "Final summary".into(),
+                        await_reply: false,
+                        reply_to: None,
+                        request_id: None,
+                        admitted: CancellationToken::new(),
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(parent_inputs(&a, p).await.len(), 3);
+            finish_turn(&mut a, child, "Final summary", "end_turn").await;
+            assert_eq!(
+                parent_inputs(&a, p).await.len(),
+                3,
+                "final turn repeating the last send_message text must be dropped"
+            );
+        }
+
+        /// B1(a): a running PTY job (`start()`), unknown session, unknown op, or
+        /// op with an unknown owner must NOT suppress a child's turn end; a pipe
+        /// `shell()` job (`Kind::Job`) still counts as pending and suppresses.
+        #[tokio::test]
+        async fn pty_and_unknown_do_not_suppress_child_turn_end() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "worker").await;
+            child_waits::child_spawned(&mut a, p, child, "call-pty", None).await;
+
+            // Long-lived interactive PTY (`start("npm run dev")`) does not block final delivery.
+            let pty = dummy_op(child, tools::Kind::Pty(tools::JobId("j-pty".into())));
+            a.ledger.admit_op(&pty);
+            finish_turn(&mut a, child, "server up on :3000, done", "end_turn").await;
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(
+                rows.len(),
+                1,
+                "idle child with a running PTY must wake parent at turn end"
+            );
+            assert_eq!(rows[0].text, "server up on :3000, done");
+            assert!(
+                a.store
+                    .child_waits(crate::store::Scope::Here)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "child_result wait cleared when PTY child finishes"
+            );
+
+            // Pipe `shell()` job (`Kind::Job`) STILL counts as pending -> suppressed.
+            let pipe_job = dummy_op(child, tools::Kind::Job(tools::JobId("j-pipe".into())));
+            a.ledger.admit_op(&pipe_job);
+            finish_turn(&mut a, child, "running cargo test…", "end_turn").await;
+            assert_eq!(
+                parent_inputs(&a, p).await.len(),
+                1,
+                "pipe shell() job must still suppress interim turn end"
+            );
+            a.ledger.retire_op(pipe_job.id);
+            a.child_delivery
+                .entry(child)
+                .or_default()
+                .clear_suppressed();
+
+            // Unknown session, unknown op, and op with an unregistered owner do NOT suppress.
+            let unknown_op = dummy_op(child, tools::Kind::Command("lost"));
+            a.ledger.unknown_op(unknown_op.id, child, "detached".into());
+            let orphan_owner = SessionId::new();
+            let orphan_op = dummy_op(orphan_owner, tools::Kind::Command("unrelated"));
+            a.ledger.admit_op(&orphan_op);
+            a.ledger.session_unknown(SessionUnknown {
+                session: child,
+                failure: "connection dropped".into(),
+            });
+            finish_turn(&mut a, child, "finished despite unknowns", "end_turn").await;
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(
+                rows.len(),
+                2,
+                "unknown session/op/owner must not suppress child turn end"
+            );
+            assert_eq!(rows[1].text, "finished despite unknowns");
+        }
+
+        /// B1(b): when pending work settles with no further child turn, the
+        /// supervisor delivers the suppressed tail plus digest as the final once.
+        #[tokio::test]
+        async fn pending_work_settle_flushes_suppressed_final_with_digest_once() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "worker").await;
+            child_waits::child_spawned(&mut a, p, child, "call-settle", None).await;
+
+            let job = dummy_op(child, tools::Kind::Command("cargo test"));
+            a.ledger.admit_op(&job);
+            finish_turn(&mut a, child, "step 1: building", "end_turn").await;
+            finish_turn(&mut a, child, "step 2: waiting on checks", "end_turn").await;
+            assert!(parent_inputs(&a, p).await.is_empty());
+            assert_eq!(
+                a.store
+                    .child_waits(crate::store::Scope::Here)
+                    .await
+                    .unwrap()
+                    .len(),
+                1
+            );
+
+            // Op settles with NO further child turn -> parent woken exactly once with digest.
+            a.handle_settle(Settle::Finished { op: job.id }).await;
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(
+                rows.len(),
+                1,
+                "settling pending work must flush suppressed final once: {rows:?}"
+            );
+            assert_eq!(a.ledger.pending_for_test(p).len(), 1);
+            assert!(
+                rows[0].text.starts_with("step 2: waiting on checks"),
+                "{}",
+                rows[0].text
+            );
+            assert!(
+                rows[0].text.contains("(2 interim updates suppressed)"),
+                "{}",
+                rows[0].text
+            );
+            assert!(
+                rows[0].text.contains("step 1: building"),
+                "{}",
+                rows[0].text
+            );
+            assert!(
+                a.store
+                    .child_waits(crate::store::Scope::Here)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "child_result wait cleared on settle flush"
+            );
+            assert!(
+                a.child_delivery
+                    .get(&child)
+                    .is_some_and(|d| d.pending_final.is_none()),
+                "deliver_suppressed_candidate must consume pending_final on settle"
+            );
+
+            // Re-checking or duplicate settle never delivers a second time.
+            a.handle_settle(Settle::Finished { op: job.id }).await;
+            a.recheck_suppressed_for(child).await;
+            assert_eq!(parent_inputs(&a, p).await.len(), 1);
+        }
+
+        /// B1(b): a descendant finishing without waking its parent, or being
+        /// deleted/forgotten, flushes a suppressed ancestor once.
+        #[tokio::test]
+        async fn descendant_settle_and_forget_flush_suppressed_child() {
+            // Case 1: grandchild finishes silently (stopped_by_parent + cancelled).
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "mid").await;
+            let grand = kid(&mut a, child, "leaf").await;
+            let gt = TurnId::new();
+            child_turn(&mut a, grand, gt, true);
+
+            finish_turn(&mut a, child, "waiting on leaf", "end_turn").await;
+            assert!(parent_inputs(&a, p).await.is_empty());
+
+            a.stopped_by_parent.insert(grand);
+            a.turn_text.insert((grand, gt), "cancelled".into());
+            a.child_finished(grand, gt, "cancelled").await;
+
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(
+                rows.len(),
+                1,
+                "descendant handoff clearing pending work must flush suppressed child"
+            );
+            assert!(rows[0].text.contains("waiting on leaf"), "{}", rows[0].text);
+            assert!(
+                rows[0].text.contains("(1 interim update suppressed)"),
+                "{}",
+                rows[0].text
+            );
+
+            // Case 2: descendant holding an op is deleted/forgotten via DeleteSession -> ancestor flushes.
+            let (_scratch2, mut a2) = agents_with(true).await;
+            let (p2, _) = in_turn(&mut a2).await;
+            let mid2 = quiet_kid(&mut a2, p2, "mid2").await;
+            let leaf2 = kid(&mut a2, mid2, "leaf2").await;
+            let leaf_op = dummy_op(leaf2, tools::Kind::Command("leaf work"));
+            a2.ledger.admit_op(&leaf_op);
+            finish_turn(&mut a2, mid2, "waiting on leaf2", "end_turn").await;
+            assert!(parent_inputs(&a2, p2).await.is_empty());
+
+            let store2 = a2.store.clone();
+            let agents2 = Agents::spawn(a2);
+            agents2.ask(DeleteSession { session: leaf2 }).await.unwrap();
+
+            let mut rows2 = store2.peer_records(p2, None, 20).await.unwrap();
+            rows2.retain(|r| r.receipt.to == format!("session:{p2}"));
+            assert_eq!(
+                rows2.len(),
+                1,
+                "deleting/forgetting pending descendant must flush suppressed child: {rows2:?}"
+            );
+            assert!(
+                rows2[0].text.contains("waiting on leaf2"),
+                "{}",
+                rows2[0].text
+            );
+            assert!(rows2[0].text.contains("(1 interim update suppressed)"));
+        }
+
+        /// B1(c): idle backstop flushes a suppressed turn end once after 10 minutes
+        /// if no turn ran since (using explicit test time, no real sleeping).
+        #[tokio::test]
+        async fn idle_backstop_flushes_suppressed_turn_once() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "worker").await;
+            child_waits::child_spawned(&mut a, p, child, "call-backstop", None).await;
+
+            // Pending op stays stuck forever.
+            let stuck = dummy_op(child, tools::Kind::Command("stuck job"));
+            a.ledger.admit_op(&stuck);
+            finish_turn(&mut a, child, "waiting on stuck job", "end_turn").await;
+            assert!(parent_inputs(&a, p).await.is_empty());
+
+            let t0 = a
+                .child_delivery
+                .get(&child)
+                .and_then(|d| d.pending_final.as_ref())
+                .expect("suppressed candidate recorded")
+                .suppressed_at;
+
+            // Before 10 minutes: does not flush.
+            a.flush_suppressed_idle_at(t0 + Duration::from_secs(599))
+                .await;
+            assert!(parent_inputs(&a, p).await.is_empty());
+
+            // At 10 minutes: flushes once with digest and clears child_result wait.
+            a.flush_suppressed_idle_at(t0 + SUPPRESSED_IDLE_FLUSH_AFTER)
+                .await;
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(
+                rows.len(),
+                1,
+                "idle backstop must flush suppressed final at 10m"
+            );
+            assert!(
+                rows[0].text.starts_with("waiting on stuck job"),
+                "{}",
+                rows[0].text
+            );
+            assert!(
+                rows[0].text.contains("(1 interim update suppressed)"),
+                "{}",
+                rows[0].text
+            );
+            assert!(
+                a.store
+                    .child_waits(crate::store::Scope::Here)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                a.child_delivery
+                    .get(&child)
+                    .is_some_and(|d| d.pending_final.is_none()),
+                "deliver_suppressed_candidate must consume pending_final on idle backstop"
+            );
+
+            // Later ticks do NOT flush a second time.
+            a.flush_suppressed_idle_at(t0 + SUPPRESSED_IDLE_FLUSH_AFTER * 2)
+                .await;
+            assert_eq!(parent_inputs(&a, p).await.len(), 1);
+
+            // While a new turn is running, the backstop must NOT flush the old
+            // candidate; when the new turn completes and delivers, `pending_final`
+            // is cleared.
+            finish_turn(&mut a, child, "second waiting turn", "end_turn").await;
+            let t1 = a
+                .child_delivery
+                .get(&child)
+                .and_then(|d| d.pending_final.as_ref())
+                .expect("second suppressed candidate recorded")
+                .suppressed_at;
+            let next_turn = TurnId::new();
+            a.ledger.entered(TurnEntered {
+                session: child,
+                turn: Some(next_turn),
+            });
+            a.flush_suppressed_idle_at(t1 + SUPPRESSED_IDLE_FLUSH_AFTER)
+                .await;
+            assert_eq!(
+                parent_inputs(&a, p).await.len(),
+                1,
+                "backstop must not fire while a new turn is running"
+            );
+            a.ledger.retire_op(stuck.id);
+            a.ledger.returned(TurnReturned {
+                session: child,
+                turn: Some(next_turn),
+            });
+            a.turn_text
+                .insert((child, next_turn), "second turn delivered".into());
+            a.child_finished(child, next_turn, "end_turn").await;
+            assert!(
+                a.child_delivery
+                    .get(&child)
+                    .is_some_and(|d| d.pending_final.is_none()),
+                "delivering the next turn clears pending_final"
+            );
+            assert_eq!(parent_inputs(&a, p).await.len(), 2);
+        }
+
+        /// B2: a follow-up task sent to the same child (parent follow-up, owner
+        /// message, or sibling peer message) resets dedup and digest so an
+        /// identical final text ("Done.") is delivered; a grandchild result to
+        /// the child does NOT clear the child's suppressed digest.
+        #[tokio::test]
+        async fn followup_task_with_identical_final_text_is_delivered() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "worker").await;
+            let sibling = kid(&mut a, p, "sibling").await;
+
+            // Task 1 ends with "Done." -> delivered.
+            finish_turn(&mut a, child, "Done.", "end_turn").await;
+            assert_eq!(parent_inputs(&a, p).await.len(), 1);
+
+            // Parent sends a follow-up task via send_message -> resets dedup.
+            let _ = a
+                .deliver_step(
+                    Deliver {
+                        from: p,
+                        to: format!("session:{child}"),
+                        text: "Now fix the second file.".into(),
+                        await_reply: false,
+                        reply_to: None,
+                        request_id: None,
+                        admitted: CancellationToken::new(),
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+            // Simulate child consuming the parent follow-up before finishing Task 2.
+            for (id, _) in a.ledger.pending_for_test(child) {
+                a.ledger.consumed(InputConsumed {
+                    session: child,
+                    id,
+                    turn: TurnId::new(),
+                });
+            }
+            finish_turn(&mut a, child, "Done.", "end_turn").await;
+            assert_eq!(
+                parent_inputs(&a, p).await.len(),
+                2,
+                "follow-up task ending with identical 'Done.' must be delivered"
+            );
+
+            // Sibling peer message -> also resets dedup.
+            let _ = a
+                .deliver_step(
+                    Deliver {
+                        from: sibling,
+                        to: format!("session:{child}"),
+                        text: "Check lint too.".into(),
+                        await_reply: false,
+                        reply_to: None,
+                        request_id: None,
+                        admitted: CancellationToken::new(),
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+            for (id, _) in a.ledger.pending_for_test(child) {
+                a.ledger.consumed(InputConsumed {
+                    session: child,
+                    id,
+                    turn: TurnId::new(),
+                });
+            }
+            finish_turn(&mut a, child, "Done.", "end_turn").await;
+            assert_eq!(
+                parent_inputs(&a, p).await.len(),
+                3,
+                "sibling peer follow-up ending with 'Done.' must be delivered"
+            );
+
+            // Owner message (InputOrigin::External) -> also resets dedup.
+            a.input(
+                child,
+                None,
+                "Run one more check.".into(),
+                Vec::new(),
+                None,
+                InputOrigin::External,
+                Delivery::Steer,
+                None,
+            )
+            .await
+            .unwrap();
+            for (id, _) in a.ledger.pending_for_test(child) {
+                a.ledger.consumed(InputConsumed {
+                    session: child,
+                    id,
+                    turn: TurnId::new(),
+                });
+            }
+            finish_turn(&mut a, child, "Done.", "end_turn").await;
+            assert_eq!(
+                parent_inputs(&a, p).await.len(),
+                4,
+                "owner message follow-up ending with 'Done.' must be delivered"
+            );
+
+            // Contrast: a grandchild's result arriving at `child` is work `child`
+            // produced itself and must NOT wipe `child`'s suppressed digest.
+            let grand = kid(&mut a, child, "leaf").await;
+            let gt = TurnId::new();
+            child_turn(&mut a, grand, gt, true);
+            finish_turn(&mut a, child, "waiting on leaf", "end_turn").await;
+            assert_eq!(parent_inputs(&a, p).await.len(), 4);
+
+            // Grandchild finishes and delivers its result to `child`.
+            a.turn_text.insert((grand, gt), "leaf result".into());
+            a.child_finished(grand, gt, "end_turn").await;
+            for (id, _) in a.ledger.pending_for_test(child) {
+                a.ledger.consumed(InputConsumed {
+                    session: child,
+                    id,
+                    turn: TurnId::new(),
+                });
+            }
+            finish_turn(&mut a, child, "Synthesized final.", "end_turn").await;
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(rows.len(), 5);
+            assert!(
+                rows[4].text.contains("(1 interim update suppressed)"),
+                "grandchild result must preserve child's interim digest: {}",
+                rows[4].text
+            );
+        }
+
+        /// N1: an idle ACP child whose last turn already ended (suppressed while
+        /// keeping its `child_result` wait row open) is NOT treated as mid-turn
+        /// on boot respawn; a genuinely mid-turn ACP child still is.
+        #[cfg(not(target_os = "ios"))]
+        #[tokio::test]
+        async fn idle_suppressed_acp_child_not_respawned_on_boot() {
+            let scratch = crate::test_dir("quiet-n1-boot");
+            let dir = scratch.path().to_path_buf();
+            let mut b = agents_on(dir.clone(), Some("b"), true).await;
+            let store = b.store.clone();
+            acp::save(
+                &b.rt.data_dir,
+                &serde_yaml::from_str("omp:\n  command: /nonexistent/theuth-test-harness\n")
+                    .unwrap(),
+            )
+            .unwrap();
+            let parent = SessionId::new();
+            store
+                .create_session(parent, "m", None, None, None)
+                .await
+                .unwrap();
+
+            // Child 1: ACP child whose Turn 1 finished ("end_turn", journal closed,
+            // `last_stop` set), but `child_result` wait row stayed open (suppressed).
+            let suppressed_idle = SessionId::new();
+            store
+                .create_session(
+                    suppressed_idle,
+                    "omp",
+                    Some(parent),
+                    Some("suppressed-idle"),
+                    None,
+                )
+                .await
+                .unwrap();
+            store
+                .set_acp(suppressed_idle, "omp", Some(&dir), &[])
+                .await
+                .unwrap();
+            store
+                .acp_turn_open(suppressed_idle, &serde_json::json!({"source": "input"}))
+                .await
+                .unwrap();
+            store
+                .append(
+                    suppressed_idle,
+                    &genai::chat::ChatMessage::assistant("interim"),
+                )
+                .await
+                .unwrap();
+            assert!(
+                store
+                    .acp_turn_close(suppressed_idle, "end_turn")
+                    .await
+                    .unwrap()
+            );
+            child_waits::child_spawned(&mut b, parent, suppressed_idle, "call-sup", Some("omp"))
+                .await;
+
+            // Child 2: ACP child genuinely mid-turn (open journal turn + wait row).
+            let mid_turn = SessionId::new();
+            store
+                .create_session(mid_turn, "omp", Some(parent), Some("mid-turn"), None)
+                .await
+                .unwrap();
+            store
+                .set_acp(mid_turn, "omp", Some(&dir), &[])
+                .await
+                .unwrap();
+            store
+                .acp_turn_open(mid_turn, &serde_json::json!({"source": "input"}))
+                .await
+                .unwrap();
+            child_waits::child_spawned(&mut b, parent, mid_turn, "call-mid", Some("omp")).await;
+
+            let open = b.open_here().await;
+            let (acp_open, _) = b.split_acp_turns(&open).await;
+            assert_eq!(acp_open, vec![(Some(parent), mid_turn)]);
+
+            std::sync::Arc::make_mut(&mut b.cfg).durability.resume =
+                crate::durability::ResumeMode::Auto;
+            b.respawn_acp_children(0, acp_open).await;
+
+            assert!(
+                !b.sessions.contains_key(&suppressed_idle),
+                "idle suppressed ACP child must not be respawned as mid-turn"
+            );
+            assert!(
+                b.last_boot
+                    .as_ref()
+                    .is_some_and(|p| p.lost.iter().all(|(id, _)| *id != suppressed_idle)),
+                "idle suppressed ACP child must not be marked child_lost"
+            );
+            assert!(
+                b.sessions.contains_key(&mid_turn),
+                "genuinely mid-turn ACP child must still be respawned"
+            );
+        }
+
+        /// N2: `stop_subagent` clears per-child delivery state (suppressed
+        /// count/tail, pending candidate, `last_delivered`), so reviving the
+        /// child later neither appends a stale digest nor drops a fresh final.
+        #[tokio::test]
+        async fn stop_subagent_clears_child_delivery_state() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "worker").await;
+
+            // Deliver once ("Done."), then suppress an interim turn.
+            finish_turn(&mut a, child, "Done.", "end_turn").await;
+            assert_eq!(parent_inputs(&a, p).await.len(), 1);
+            let job = dummy_op(child, tools::Kind::Command("long job"));
+            a.ledger.admit_op(&job);
+            finish_turn(&mut a, child, "stale interim line", "end_turn").await;
+            assert!(
+                a.child_delivery
+                    .get(&child)
+                    .is_some_and(|d| d.suppressed_count == 1
+                        && d.pending_final.is_some()
+                        && d.last_delivered.as_deref() == Some("Done."))
+            );
+
+            // Parent stops the child.
+            a.stop_child(StopChild {
+                caller: p,
+                to: format!("session:{child}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+            assert!(
+                a.child_delivery.get(&child).is_some_and(|d| !d.progress
+                    && d.suppressed_count == 0
+                    && d.suppressed_tail.is_empty()
+                    && d.pending_final.is_none()
+                    && d.last_delivered.is_none()
+                    && d.new_task_tickets.is_empty()),
+                "stop_child must clear quiet child's delivery state while preserving progress: false"
+            );
+
+            // Reviving the child later with "Done." delivers cleanly with no stale digest.
+            a.ledger.retire_op(job.id);
+            finish_turn(&mut a, child, "Done.", "end_turn").await;
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[1].text, "Done.");
+
+            // Stopping a default (`progress: true`) child removes its delivery entry completely.
+            let verbose = kid(&mut a, p, "verbose").await;
+            finish_turn(&mut a, verbose, "Verbose done.", "end_turn").await;
+            assert!(a.child_delivery.contains_key(&verbose));
+            a.stop_child(StopChild {
+                caller: p,
+                to: format!("session:{verbose}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+            assert!(
+                !a.child_delivery.contains_key(&verbose),
+                "stop_child must drop default-progress child's delivery entry"
+            );
+        }
+
+        /// N4: reminder-only pending branch (both ledger `Kind::Reminder` op alone
+        /// and persisted store reminder row alone) suppresses interim turn ends
+        /// and flushes once when the reminder is cancelled/settled.
+        #[tokio::test]
+        async fn reminder_only_pending_branch_suppresses_and_flushes_on_cancel() {
+            // Subcase A: ledger `Kind::Reminder` op alone.
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "worker").await;
+            let rem_op = dummy_op(child, tools::Kind::Reminder("r1".into()));
+            a.ledger.admit_op(&rem_op);
+
+            finish_turn(&mut a, child, "armed r1", "end_turn").await;
+            assert!(
+                parent_inputs(&a, p).await.is_empty(),
+                "ledger reminder op alone must suppress interim turn end"
+            );
+            a.handle_settle(Settle::Finished { op: rem_op.id }).await;
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].text.contains("armed r1"), "{}", rows[0].text);
+            assert!(rows[0].text.contains("(1 interim update suppressed)"));
+
+            // Subcase B: persisted store reminder row alone (no ledger op).
+            let (_scratch2, mut a2) = agents_with(true).await;
+            let (p2, _) = in_turn(&mut a2).await;
+            let child2 = quiet_kid(&mut a2, p2, "worker2").await;
+            a2.store
+                .insert_reminder(&store::ReminderRow {
+                    id: "r2".into(),
+                    session: child2,
+                    message: "check back".into(),
+                    set_at: 1_700_000_000,
+                    fires_at: 1_700_000_060,
+                    seconds: 60,
+                })
+                .await
+                .unwrap();
+
+            finish_turn(&mut a2, child2, "waiting on persisted r2", "end_turn").await;
+            assert!(
+                parent_inputs(&a2, p2).await.is_empty(),
+                "persisted reminder row alone must suppress interim turn end"
+            );
+
+            a2.handle_reminder_event(ReminderEvent::Cancelled {
+                session: child2,
+                id: "r2".into(),
+            })
+            .await;
+            let rows2 = parent_inputs(&a2, p2).await;
+            assert_eq!(
+                rows2.len(),
+                1,
+                "cancelling persisted reminder must flush suppressed child once"
+            );
+            assert!(
+                rows2[0].text.contains("waiting on persisted r2"),
+                "{}",
+                rows2[0].text
+            );
+            assert!(rows2[0].text.contains("(1 interim update suppressed)"));
+        }
+
+        /// N4 + B1(b): queued-input-only pending branch suppresses interim turn
+        /// ends, and withdrawing/dropping the queued input with no further turn
+        /// flushes the suppressed final once.
+        #[tokio::test]
+        async fn queued_input_only_pending_branch_suppresses_and_flushes_on_withdraw() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "worker").await;
+
+            let input_id = InputId::new();
+            let ticket = a
+                .ledger
+                .admit(child, InputOrigin::Automatic, Some(input_id));
+            finish_turn(&mut a, child, "turn done, queued input pending", "end_turn").await;
+            assert!(
+                parent_inputs(&a, p).await.is_empty(),
+                "queued input alone must suppress interim turn end"
+            );
+
+            // Withdraw the queued input -> no further turn -> suppressed final flushes once.
+            a.ledger.withdrawn(child, input_id);
+            a.recheck_suppressed_for(child).await;
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(
+                rows.len(),
+                1,
+                "withdrawing queued input must flush suppressed child once"
+            );
+            assert!(
+                rows[0].text.contains("turn done, queued input pending"),
+                "{}",
+                rows[0].text
+            );
+            assert!(rows[0].text.contains("(1 interim update suppressed)"));
+
+            // Dropping a second queued ticket via release + recheck also flushes once.
+            let _ = ticket;
+            let ticket2 = a.ledger.admit(child, InputOrigin::Automatic, None);
+            finish_turn(&mut a, child, "turn 2 with dropped input", "end_turn").await;
+            assert_eq!(parent_inputs(&a, p).await.len(), 1);
+            a.ledger.release(child, ticket2);
+            a.recheck_suppressed_for(child).await;
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(rows.len(), 2);
+            assert!(rows[1].text.contains("turn 2 with dropped input"));
+        }
+
+        /// Round 3 Blocker #1: enqueueing a follow-up peer/external input must
+        /// NOT wipe `pending_final` before a real turn actually consumes it.
+        /// If intake fails (`peer_intake_failed`) or the external input is
+        /// withdrawn/dropped, the suppressed final must survive and flush once
+        /// pending work settles; if a real turn DOES consume the follow-up
+        /// input, prior suppressed state is cleared.
+        #[tokio::test]
+        async fn peer_intake_failed_and_withdraw_preserve_suppressed_final() {
+            // Subcase A: peer follow-up fails intake (`peer_intake_failed`).
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "worker").await;
+            child_waits::child_spawned(&mut a, p, child, "call-r3-b1a", None).await;
+
+            let job = dummy_op(child, tools::Kind::Command("cargo build"));
+            a.ledger.admit_op(&job);
+            finish_turn(&mut a, child, "important suppressed report", "end_turn").await;
+            assert!(parent_inputs(&a, p).await.is_empty());
+
+            let step = a
+                .deliver_step(
+                    Deliver {
+                        from: p,
+                        to: format!("session:{child}"),
+                        text: "follow-up that fails intake".into(),
+                        await_reply: false,
+                        reply_to: None,
+                        request_id: None,
+                        admitted: CancellationToken::new(),
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+            let Step::Done(delivered) = step else {
+                panic!("expected local delivery");
+            };
+            let ticket_id = a.ledger.pending_for_test(child)[0].0;
+            a.peer_intake_failed(PeerIntakeFailed {
+                session: child,
+                id: delivered.receipt.id,
+                ticket: InputTicket {
+                    id: ticket_id,
+                    epoch: 0,
+                },
+                reason: "runner mailbox closed".into(),
+            })
+            .await;
+
+            a.handle_settle(Settle::Finished { op: job.id }).await;
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(
+                rows.len(),
+                1,
+                "suppressed final must survive failed peer intake and flush on settle: {rows:?}"
+            );
+            assert!(rows[0].text.contains("important suppressed report"));
+
+            // Subcase B: external input is dropped/withdrawn before entering a turn.
+            let (_scratch2, mut a2) = agents_with(true).await;
+            let (p2, _) = in_turn(&mut a2).await;
+            let child2 = quiet_kid(&mut a2, p2, "worker2").await;
+            let job2 = dummy_op(child2, tools::Kind::Command("cargo test"));
+            a2.ledger.admit_op(&job2);
+            finish_turn(
+                &mut a2,
+                child2,
+                "suppressed before external withdraw",
+                "end_turn",
+            )
+            .await;
+            assert!(parent_inputs(&a2, p2).await.is_empty());
+
+            let ext_id = InputId::new();
+            a2.input(
+                child2,
+                Some(ext_id),
+                "external follow-up later withdrawn".into(),
+                Vec::new(),
+                None,
+                InputOrigin::External,
+                Delivery::NextTurn,
+                None,
+            )
+            .await
+            .unwrap();
+            let ext_ticket = a2.ledger.pending_for_test(child2)[0].0;
+            let store2 = a2.store.clone();
+            let agents2 = Agents::spawn(a2);
+            agents2
+                .ask(InputDropped {
+                    session: child2,
+                    ticket: InputTicket {
+                        id: ext_ticket,
+                        epoch: 0,
+                    },
+                })
+                .await
+                .unwrap();
+            agents2.ask(Settle::Finished { op: job2.id }).await.unwrap();
+            let mut rows2 = store2.peer_records(p2, None, 20).await.unwrap();
+            rows2.retain(|r| r.receipt.to == format!("session:{p2}"));
+            assert_eq!(
+                rows2.len(),
+                1,
+                "suppressed final must survive dropped external input and flush on settle: {rows2:?}"
+            );
+            assert!(
+                rows2[0]
+                    .text
+                    .contains("suppressed before external withdraw")
+            );
+
+            // Subcase C: when a follow-up peer input IS consumed into a real
+            // turn (`InputConsumed`), prior suppressed digest is cleared.
+            let (_scratch3, mut a3) = agents_with(true).await;
+            let (p3, _) = in_turn(&mut a3).await;
+            let child3 = quiet_kid(&mut a3, p3, "worker3").await;
+            let job3 = dummy_op(child3, tools::Kind::Command("cargo clippy"));
+            a3.ledger.admit_op(&job3);
+            finish_turn(&mut a3, child3, "old task interim", "end_turn").await;
+            assert!(parent_inputs(&a3, p3).await.is_empty());
+
+            let _ = a3
+                .deliver_step(
+                    Deliver {
+                        from: p3,
+                        to: format!("session:{child3}"),
+                        text: "start a brand new task".into(),
+                        await_reply: false,
+                        reply_to: None,
+                        request_id: None,
+                        admitted: CancellationToken::new(),
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+            let follow_ticket = a3.ledger.pending_for_test(child3)[0].0;
+            a3.ledger.retire_op(job3.id);
+            let store3 = a3.store.clone();
+            let agents3 = Agents::spawn(a3);
+            let t_new = TurnId::new();
+            agents3
+                .ask(TurnEntered {
+                    session: child3,
+                    turn: Some(t_new),
+                })
+                .await
+                .unwrap();
+            agents3
+                .ask(InputConsumed {
+                    session: child3,
+                    id: follow_ticket,
+                    turn: t_new,
+                })
+                .await
+                .unwrap();
+            agents3
+                .ask(PeerTurnFinished {
+                    session: child3,
+                    turn: t_new,
+                    scope: None,
+                    text: "new task final".into(),
+                    stop_reason: "end_turn".into(),
+                    tools: Vec::new(),
+                })
+                .await
+                .unwrap();
+            agents3
+                .ask(TurnReturned {
+                    session: child3,
+                    turn: Some(t_new),
+                })
+                .await
+                .unwrap();
+            agents3
+                .ask(AgentEvent::TurnFinished {
+                    session: child3,
+                    turn: t_new,
+                    stop_reason: "end_turn".into(),
+                    usage: crate::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            let mut rows3 = store3.peer_records(p3, None, 20).await.unwrap();
+            rows3.retain(|r| r.receipt.to == format!("session:{p3}"));
+            assert_eq!(rows3.len(), 1);
+            assert_eq!(
+                rows3[0].text, "new task final",
+                "consuming a new-task follow-up must clear prior task's suppressed digest"
+            );
+        }
+
+        /// Round 3 Blocker #2: ACP `continue_turn` emits real `TurnEntered(Some)` +
+        /// `TurnStarted` (`turn_began`) and finishes with `HARNESS_CONTINUED`
+        /// (which returns early in `child_finished` without delivering).
+        /// `pending_final` must survive and flush when pending work settles.
+        #[cfg(not(target_os = "ios"))]
+        #[tokio::test]
+        async fn acp_harness_continued_preserves_suppressed_final() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "worker").await;
+            child_waits::child_spawned(&mut a, p, child, "call-r3-b2", None).await;
+
+            let job = dummy_op(child, tools::Kind::Command("cargo build"));
+            a.ledger.admit_op(&job);
+            finish_turn(&mut a, child, "suppressed before continuation", "end_turn").await;
+            assert!(parent_inputs(&a, p).await.is_empty());
+
+            let store = a.store.clone();
+            let agents = Agents::spawn(a);
+            let cont_turn = TurnId::new();
+            agents
+                .ask(TurnEntered {
+                    session: child,
+                    turn: Some(cont_turn),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(AgentEvent::TurnStarted {
+                    session: child,
+                    turn: cont_turn,
+                    text: "<runtime>harness still working after its turn ended</runtime>".into(),
+                    model: "omp".into(),
+                    turn_seq: 0,
+                    channel: None,
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(AgentEvent::TurnFinished {
+                    session: child,
+                    turn: cont_turn,
+                    stop_reason: crate::acp_child::HARNESS_CONTINUED.into(),
+                    usage: crate::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(TurnReturned {
+                    session: child,
+                    turn: Some(cont_turn),
+                })
+                .await
+                .unwrap();
+
+            // Pending job settles -> parent MUST receive the suppressed final once.
+            agents.ask(Settle::Finished { op: job.id }).await.unwrap();
+            let mut rows = store.peer_records(p, None, 20).await.unwrap();
+            rows.retain(|r| r.receipt.to == format!("session:{p}"));
+            assert_eq!(
+                rows.len(),
+                1,
+                "HARNESS_CONTINUED must not wipe pending_final without delivering: {rows:?}"
+            );
+            assert!(
+                rows[0].text.contains("suppressed before continuation"),
+                "{}",
+                rows[0].text
+            );
+        }
+
+        /// Round 3 Blocker #3: engine restart while a `SuppressedCandidate` is
+        /// held reconciles the idle child's open `child_result` wait by
+        /// delivering its last final from the transcript exactly once, closes
+        /// the `child_result` wait, settles any untimed `peer_state` wait via
+        /// N1's `last_stop` filter in `rebuild_peer_waits`, and leaves idle
+        /// children with a persisted reminder alone.
+        #[cfg(not(target_os = "ios"))]
+        #[tokio::test]
+        async fn restart_reconciles_suppressed_child_and_closes_wait() {
+            let scratch = crate::test_dir("quiet-r3-b3-restart");
+            let dir = scratch.path().to_path_buf();
+            let mut a1 = agents_on(dir.clone(), Some("b"), true).await;
+            let (p, _) = in_turn(&mut a1).await;
+            let child = quiet_kid(&mut a1, p, "worker").await;
+            child_waits::child_spawned(&mut a1, p, child, "call-r3-b3", None).await;
+
+            // Also add an untimed `peer_state` wait on `child` so we verify
+            // `rebuild_peer_waits` mirrors N1's `last_stop` filter and does
+            // not strand it across restart.
+            a1.store
+                .wait_put(&tools::WaitRow {
+                    session: p,
+                    tool_call_id: "wait-peer-r3-b3".into(),
+                    kind: tools::WaitKind::PeerState,
+                    target: child.to_string(),
+                    deadline: None,
+                    payload: serde_json::json!({
+                        "until": ["done"],
+                        "name": "worker",
+                        "since_ms": Utc::now().timestamp_millis(),
+                    }),
+                })
+                .await
+                .unwrap();
+
+            // Child suppresses Turn 1 on an in-memory Command op (not in `jobs` table),
+            // persisting its final assistant message + `turn_finished` + `last_stop`.
+            let op = dummy_op(child, tools::Kind::Command("in-memory wait"));
+            a1.ledger.admit_op(&op);
+            let t1 = TurnId::new();
+            a1.store
+                .append_final(
+                    child,
+                    t1,
+                    &genai::chat::ChatMessage::assistant("final findings before restart"),
+                    None,
+                    "end_turn",
+                )
+                .await
+                .unwrap();
+            child_turn(&mut a1, child, t1, true);
+            a1.turn_text
+                .insert((child, t1), "final findings before restart".into());
+            a1.child_finished(child, t1, "end_turn").await;
+            assert!(parent_inputs(&a1, p).await.is_empty());
+            assert_eq!(
+                a1.store
+                    .child_waits(crate::store::Scope::Here)
+                    .await
+                    .unwrap()
+                    .len(),
+                1
+            );
+
+            // Second idle child with a persisted reminder row -> must NOT be
+            // prematurely delivered on boot; its reminder will wake it.
+            let rem_child = kid(&mut a1, p, "rem-worker").await;
+            child_waits::child_spawned(&mut a1, p, rem_child, "call-r3-b3-rem", None).await;
+            let tr = TurnId::new();
+            a1.store
+                .append_final(
+                    rem_child,
+                    tr,
+                    &genai::chat::ChatMessage::assistant("waiting on persisted reminder"),
+                    None,
+                    "end_turn",
+                )
+                .await
+                .unwrap();
+            a1.store
+                .insert_reminder(&store::ReminderRow {
+                    id: "r-boot".into(),
+                    session: rem_child,
+                    message: "resume work".into(),
+                    set_at: 1_700_000_000,
+                    fires_at: 1_700_000_060,
+                    seconds: 60,
+                })
+                .await
+                .unwrap();
+            drop(a1);
+
+            // Simulate engine restart #1 on the same data_dir / SQLite store.
+            let a2 = agents_on(dir.clone(), Some("b"), true).await;
+            let store2 = a2.store.clone();
+            let agents2 = Agents::spawn(a2);
+            agents2.ask(ActivityRegistered).await.unwrap();
+
+            let mut rows = store2.peer_records(p, None, 20).await.unwrap();
+            rows.retain(|r| r.receipt.to == format!("session:{p}"));
+            let waits = store2.child_waits(crate::store::Scope::Here).await.unwrap();
+            assert_eq!(
+                rows.len(),
+                1,
+                "after restart, idle suppressed child must deliver once to parent; rows={rows:?}, waits={waits:?}"
+            );
+            assert!(
+                rows[0].text.contains("final findings before restart"),
+                "{}",
+                rows[0].text
+            );
+            assert!(
+                waits.iter().all(|w| w.target != child.to_string()),
+                "reconciled child's child_result wait must be closed: {waits:?}"
+            );
+            assert!(
+                waits.iter().any(|w| w.target == rem_child.to_string()),
+                "child with persisted reminder must keep its child_result wait: {waits:?}"
+            );
+            let peer_waits = store2
+                .peer_state_waits(crate::store::Scope::Here)
+                .await
+                .unwrap();
+            assert!(
+                peer_waits.is_empty(),
+                "untimed peer_state wait on idle suppressed child must be settled by rebuild_peer_waits: {peer_waits:?}"
+            );
+            drop(agents2);
+
+            // Simulate engine restart #2 on the same store -> still delivered
+            // exactly once (idempotent).
+            let a3 = agents_on(dir.clone(), Some("b"), true).await;
+            let store3 = a3.store.clone();
+            let agents3 = Agents::spawn(a3);
+            agents3.ask(ActivityRegistered).await.unwrap();
+
+            let mut rows3 = store3.peer_records(p, None, 20).await.unwrap();
+            rows3.retain(|r| r.receipt.to == format!("session:{p}"));
+            assert_eq!(
+                rows3.len(),
+                1,
+                "second restart must not deliver a duplicate: {rows3:?}"
+            );
+        }
+
+        /// R2: racing idle backstop flush with Settle recheck (both orders)
+        /// delivers the suppressed final at most once.
+        #[tokio::test]
+        async fn idle_flush_and_settle_race_delivers_once() {
+            // Order A: idle flush first, then Settle.
+            let (_scratch1, mut a1) = agents_with(true).await;
+            let (p1, _) = in_turn(&mut a1).await;
+            let c1 = quiet_kid(&mut a1, p1, "w1").await;
+            let job1 = dummy_op(c1, tools::Kind::Command("job1"));
+            a1.ledger.admit_op(&job1);
+            finish_turn(&mut a1, c1, "race report A", "end_turn").await;
+            let t0 = a1.child_delivery[&c1]
+                .pending_final
+                .as_ref()
+                .unwrap()
+                .suppressed_at;
+            a1.flush_suppressed_idle_at(t0 + SUPPRESSED_IDLE_FLUSH_AFTER)
+                .await;
+            a1.handle_settle(Settle::Finished { op: job1.id }).await;
+            assert_eq!(parent_inputs(&a1, p1).await.len(), 1);
+
+            // Order B: Settle first, then idle flush.
+            let (_scratch2, mut a2) = agents_with(true).await;
+            let (p2, _) = in_turn(&mut a2).await;
+            let c2 = quiet_kid(&mut a2, p2, "w2").await;
+            let job2 = dummy_op(c2, tools::Kind::Command("job2"));
+            a2.ledger.admit_op(&job2);
+            finish_turn(&mut a2, c2, "race report B", "end_turn").await;
+            let t1 = a2.child_delivery[&c2]
+                .pending_final
+                .as_ref()
+                .unwrap()
+                .suppressed_at;
+            a2.handle_settle(Settle::Finished { op: job2.id }).await;
+            a2.flush_suppressed_idle_at(t1 + SUPPRESSED_IDLE_FLUSH_AFTER)
+                .await;
+            assert_eq!(parent_inputs(&a2, p2).await.len(), 1);
+        }
+
+        /// R3: when Turn 1 is suppressed with multi-line findings and Turn 2
+        /// starts (via reminder / non-external wake) and errors with empty text,
+        /// the parent receives the error PLUS the full suppressed Turn 1 text
+        /// (not just the 2-line digest tail).
+        #[tokio::test]
+        async fn new_turn_error_carries_earlier_suppressed_full_text() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "worker").await;
+
+            let rem = dummy_op(child, tools::Kind::Reminder("r1".into()));
+            a.ledger.admit_op(&rem);
+            finish_turn(
+                &mut a,
+                child,
+                "LINE1: critical root cause\nLINE2: detailed fix\nLINE3: waiting on reminder",
+                "end_turn",
+            )
+            .await;
+            assert!(parent_inputs(&a, p).await.is_empty());
+
+            // Reminder settles -> Turn 2 enters via real TurnEntered -> errors with empty text.
+            a.ledger.retire_op(rem.id);
+            let store = a.store.clone();
+            let agents = Agents::spawn(a);
+            let t2 = TurnId::new();
+            agents
+                .ask(TurnEntered {
+                    session: child,
+                    turn: Some(t2),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(AgentEvent::Error {
+                    session: child,
+                    turn: Some(t2),
+                    message: "provider 503".into(),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(PeerTurnFinished {
+                    session: child,
+                    turn: t2,
+                    scope: None,
+                    text: String::new(),
+                    stop_reason: "error".into(),
+                    tools: Vec::new(),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(TurnReturned {
+                    session: child,
+                    turn: Some(t2),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(AgentEvent::TurnFinished {
+                    session: child,
+                    turn: t2,
+                    stop_reason: "error".into(),
+                    usage: crate::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+
+            let mut rows = store.peer_records(p, None, 20).await.unwrap();
+            rows.retain(|r| r.receipt.to == format!("session:{p}"));
+            assert_eq!(rows.len(), 1, "parent must be woken on Turn 2 error");
+            assert!(
+                rows[0].text.contains("provider 503"),
+                "error reason missing: {}",
+                rows[0].text
+            );
+            assert!(
+                rows[0].text.contains("LINE1: critical root cause"),
+                "earlier suppressed full text must be carried on Turn 2 error; delivered:\n{}",
+                rows[0].text
+            );
+            assert!(
+                rows[0].text.contains("LINE3: waiting on reminder"),
+                "{}",
+                rows[0].text
+            );
+        }
+
+        /// Item 6: empty `hand_off` text with a suppressed digest emits no
+        /// leading `"\n\n"`, and missing `turn_text` clears suppressed state.
+        #[tokio::test]
+        async fn hand_off_empty_text_no_leading_blank_and_missing_text_clears_suppressed() {
+            // Empty text with suppressed digest -> no leading "\n\n".
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "worker").await;
+            let job = dummy_op(child, tools::Kind::Command("build"));
+            a.ledger.admit_op(&job);
+            finish_turn(&mut a, child, "interim line", "end_turn").await;
+            assert!(parent_inputs(&a, p).await.is_empty());
+
+            a.ledger.retire_op(job.id);
+            finish_turn(&mut a, child, "", "end_turn").await;
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(rows.len(), 1);
+            assert!(
+                !rows[0].text.starts_with("\n\n"),
+                "empty hand_off text must not prepend blank lines: {:?}",
+                rows[0].text
+            );
+            assert!(
+                rows[0].text.contains("[child turn ended with no reply]"),
+                "{:?}",
+                rows[0].text
+            );
+            assert!(
+                rows[0].text.contains("(1 interim update suppressed)"),
+                "{:?}",
+                rows[0].text
+            );
+
+            // Missing `turn_text` -> clears suppressed state and pending_final.
+            let job2 = dummy_op(child, tools::Kind::Command("build2"));
+            a.ledger.admit_op(&job2);
+            finish_turn(&mut a, child, "interim before missing", "end_turn").await;
+            assert!(
+                a.child_delivery
+                    .get(&child)
+                    .is_some_and(|d| d.suppressed_count == 1 && d.pending_final.is_some())
+            );
+            let t_missing = TurnId::new();
+            child_turn(&mut a, child, t_missing, true);
+            a.child_finished(child, t_missing, "end_turn").await;
+            assert!(
+                a.child_delivery
+                    .get(&child)
+                    .is_some_and(|d| d.suppressed_count == 0 && d.pending_final.is_none()),
+                "missing turn_text must clear suppressed state"
+            );
+        }
+
+        /// Default spawn with NO `progress` argument (deserialised from JSON
+        /// without the key, through the real `SpawnChild` path) delivers
+        /// interim turn-ends to the parent while pending work remains.
+        #[tokio::test]
+        async fn quiet_children_default_spawn_delivers_interim_turn_ends() {
+            let args: SpawnSubagentArgs = serde_json::from_value(serde_json::json!({
+                "task": "run checks",
+                "name": "worker",
+            }))
+            .unwrap();
+
+            let (_scratch, a) = agents_with(true).await;
+            let store = a.store.clone();
+            let (agents, p) = rooted(a).await;
+            let (_, child, _) = agents
+                .ask(SpawnChild {
+                    parent: p,
+                    name: args.name,
+                    task: args.task,
+                    agent: args.agent,
+                    cwd: args.cwd,
+                    model: args.model,
+                    effort: args.effort,
+                    cap: None,
+                    skills: args.skills,
+                    call_id: "call-default-progress".into(),
+                    progress: args.progress,
+                })
+                .await
+                .unwrap();
+
+            // Admit a pending background op on `child` so `has_pending_work` is true.
+            let job = dummy_op(child, tools::Kind::Command("cargo test"));
+            let job_id = job.id;
+            agents
+                .ask(With(move |a: &mut Agents| {
+                    a.ledger.admit_op(&job);
+                }))
+                .await
+                .unwrap();
+
+            // Complete two interim turns while the background job is still running.
+            for text in ["interim 1: compiling", "interim 2: running tests"] {
+                let t = TurnId::new();
+                agents
+                    .ask(TurnEntered {
+                        session: child,
+                        turn: Some(t),
+                    })
+                    .await
+                    .unwrap();
+                agents
+                    .ask(PeerTurnFinished {
+                        session: child,
+                        turn: t,
+                        scope: None,
+                        text: text.into(),
+                        stop_reason: "end_turn".into(),
+                        tools: Vec::new(),
+                    })
+                    .await
+                    .unwrap();
+                agents
+                    .ask(TurnReturned {
+                        session: child,
+                        turn: Some(t),
+                    })
+                    .await
+                    .unwrap();
+                agents
+                    .ask(AgentEvent::TurnFinished {
+                        session: child,
+                        turn: t,
+                        stop_reason: "end_turn".into(),
+                        usage: crate::Usage::default(),
+                        context: 0,
+                    })
+                    .await
+                    .unwrap();
+            }
+
+            let mut rows = store.peer_records(p, None, 20).await.unwrap();
+            rows.retain(|r| r.receipt.to == format!("session:{p}"));
+            rows.reverse();
+            let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
+            assert_eq!(
+                texts,
+                vec!["interim 1: compiling", "interim 2: running tests"],
+                "default spawn without progress key must deliver interim turn-ends"
+            );
+
+            // Settle the background job and deliver the final turn as well.
+            agents.ask(Settle::Finished { op: job_id }).await.unwrap();
+            let t_final = TurnId::new();
+            agents
+                .ask(TurnEntered {
+                    session: child,
+                    turn: Some(t_final),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(PeerTurnFinished {
+                    session: child,
+                    turn: t_final,
+                    scope: None,
+                    text: "all green".into(),
+                    stop_reason: "end_turn".into(),
+                    tools: Vec::new(),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(TurnReturned {
+                    session: child,
+                    turn: Some(t_final),
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(AgentEvent::TurnFinished {
+                    session: child,
+                    turn: t_final,
+                    stop_reason: "end_turn".into(),
+                    usage: crate::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+
+            let mut rows = store.peer_records(p, None, 20).await.unwrap();
+            rows.retain(|r| r.receipt.to == format!("session:{p}"));
+            rows.reverse();
+            let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
+            assert_eq!(
+                texts,
+                vec![
+                    "interim 1: compiling",
+                    "interim 2: running tests",
+                    "all green"
+                ]
+            );
+        }
+    }
+
     #[tokio::test]
     async fn limit_gate_enforces_spawn_child_and_tracks_live_children() {
         struct CapTwoGate {
@@ -33963,6 +37287,7 @@ for line in sys.stdin:
             cap: None,
             skills: Vec::new(),
             call_id: call_id.into(),
+            progress: true,
         };
 
         let (_, c1, _) = agents.ask(spawn_req("c1", "call-1")).await.unwrap();
@@ -34054,6 +37379,7 @@ for line in sys.stdin:
             cap: None,
             skills: Vec::new(),
             call_id: call_id.into(),
+            progress: true,
         };
 
         let (_, c1, _) = agents.ask(spawn_req("c1", "call-1")).await.unwrap();
@@ -34073,6 +37399,7 @@ for line in sys.stdin:
                 scope: None,
                 text: "done".into(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();
@@ -34262,6 +37589,7 @@ for line in sys.stdin:
                 cap: None,
                 skills: Vec::new(),
                 call_id: "call-fresh".into(),
+                progress: true,
             })
             .await
             .expect("spawn must succeed when only a stale resume=Off wait row exists");
@@ -34337,6 +37665,7 @@ for line in sys.stdin:
                 cap: None,
                 skills: Vec::new(),
                 call_id: "call-fresh".into(),
+                progress: true,
             })
             .await
             .expect("spawn must succeed when only a skipped queued wait row exists");
@@ -34423,6 +37752,7 @@ for line in sys.stdin:
                 cap: None,
                 skills: Vec::new(),
                 call_id: "call-fresh".into(),
+                progress: true,
             })
             .await
             .expect("spawn must succeed after spared child result delivery");
@@ -34474,6 +37804,7 @@ for line in sys.stdin:
                 cap: None,
                 skills: Vec::new(),
                 call_id: String::new(),
+                progress: true,
             })
             .await
             .unwrap();
@@ -34571,6 +37902,7 @@ for line in sys.stdin:
                 cap: None,
                 skills: Vec::new(),
                 call_id: String::new(),
+                progress: true,
             })
             .await
             .unwrap();
@@ -34598,6 +37930,7 @@ for line in sys.stdin:
                 scope: None,
                 text: report_body.into(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();
@@ -34689,9 +38022,9 @@ for line in sys.stdin:
         agents.kill();
     }
 
-    /// B2 (unclaimed fallback): when no task claims a child of an archived
-    /// stream, `DeliverParkedChildResult` flushes its parked result using the
-    /// pre-park delivery behaviour rather than silently dropping it.
+    /// N3 (unclaimed fallback): when no task claims a child of an archived
+    /// stream, `DeliverParkedChildResult` flushes its durably parked result
+    /// once to the stream's owner desk (`desk`), NEVER reopening archived `s1`.
     #[tokio::test]
     async fn archived_stream_unclaimed_child_result_delivers_on_flush() {
         let (_scratch, mut a) = agents_with(true).await;
@@ -34730,6 +38063,7 @@ for line in sys.stdin:
                 cap: None,
                 skills: Vec::new(),
                 call_id: String::new(),
+                progress: true,
             })
             .await
             .unwrap();
@@ -34750,6 +38084,7 @@ for line in sys.stdin:
                 scope: None,
                 text: report_body.into(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();
@@ -34764,21 +38099,233 @@ for line in sys.stdin:
             .await
             .unwrap();
         let _ = agents.ask(ListActivity).await.unwrap();
+        assert_eq!(
+            store.parked_exchanges().await.unwrap().len(),
+            1,
+            "child result must be durably parked before flush"
+        );
+        while rx.try_recv().is_ok() {}
 
-        // Flush because no task claimed `child`.
+        // Flush because no task claimed `child`: must wake `desk`, never archived `s1`.
         agents
-            .ask(DeliverParkedChildResult { child })
+            .ask(DeliverParkedChildResult {
+                child,
+                owner_desk: None,
+            })
             .await
             .unwrap();
 
-        let delivered = tokio::time::timeout(Duration::from_secs(3), async {
-            while let Some(ev) = rx.recv().await {
+        let mut delivered_to_desk = false;
+        let mut s1_reopened = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(
+                    AgentEvent::TurnStarted { session, text, .. }
+                    | AgentEvent::MessageDelivered { session, text, .. },
+                )) if text.contains(report_body) => {
+                    if session == desk {
+                        delivered_to_desk = true;
+                        break;
+                    }
+                    if session == s1 {
+                        s1_reopened = true;
+                    }
+                }
+                Ok(Some(_)) => {}
+                _ => break,
+            }
+        }
+        assert!(
+            !s1_reopened,
+            "DeliverParkedChildResult must never reopen archived stream s1"
+        );
+        assert!(
+            delivered_to_desk,
+            "unclaimed child result on archived stream must flush to owner desk"
+        );
+        assert!(
+            store.parked_exchanges().await.unwrap().is_empty(),
+            "parked row must be claimed on flush"
+        );
+
+        // Calling DeliverParkedChildResult again must not deliver a duplicate or wake s1.
+        agents
+            .ask(DeliverParkedChildResult {
+                child,
+                owner_desk: None,
+            })
+            .await
+            .unwrap();
+        let _ = agents.ask(ListActivity).await.unwrap();
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::TurnStarted {
+                session, ref text, ..
+            }
+            | AgentEvent::MessageDelivered {
+                session, ref text, ..
+            } = ev
+                && text.contains(report_body)
+            {
+                assert_ne!(session, s1, "archived stream s1 must never receive a turn");
+                if matches!(ev, AgentEvent::MessageDelivered { .. }) {
+                    panic!("duplicate delivery on second DeliverParkedChildResult");
+                }
+            }
+        }
+
+        agents.kill();
+    }
+
+    /// N1 (restart durability): a parked child result for an archived parallel
+    /// stream is stored durably in `peer_exchanges` (`parked = 1`), survives
+    /// engine restart + `fail_interrupted` + `deliver_spared_results` without
+    /// waking archived `s1`, and is delivered exactly once to `s2` when a new
+    /// `Agents` on the same store handles `ReparentChild`.
+    #[tokio::test]
+    async fn archived_stream_parked_child_result_survives_restart_and_delivers_on_reparent() {
+        let (scratch, mut a1) = agents_with(true).await;
+        let dir = scratch.path().to_path_buf();
+        let store1 = a1.store.clone();
+        let (desk, _) = a1.session(None, None, None, (None, None)).await.unwrap();
+        store1.set_desk(desk, Some("ops")).await.unwrap();
+        store1
+            .set_session_memory(desk, MemoryMode::Log)
+            .await
+            .unwrap();
+        let agents1 = Agents::spawn(a1);
+        agents1
+            .ask(SetCommunication {
+                session: None,
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        let s1 = agents1
+            .ask(ForkStream {
+                desk,
+                label: "s1".into(),
+            })
+            .await
+            .unwrap();
+        let s2 = agents1
+            .ask(ForkStream {
+                desk,
+                label: "s2".into(),
+            })
+            .await
+            .unwrap();
+        let (_, child, _) = agents1
+            .ask(SpawnChild {
+                parent: s1,
+                name: Some("worker".into()),
+                task: "run".into(),
+                agent: None,
+                cwd: None,
+                model: None,
+                effort: None,
+                cap: None,
+                skills: Vec::new(),
+                call_id: String::new(),
+                progress: true,
+            })
+            .await
+            .unwrap();
+        agents1
+            .ask(ArchiveSession {
+                session: s1,
+                archived: true,
+            })
+            .await
+            .unwrap();
+
+        let report_body = "N1 durable parked report payload surviving engine restart";
+        let ct = TurnId::new();
+        agents1
+            .ask(PeerTurnFinished {
+                session: child,
+                turn: ct,
+                scope: None,
+                text: report_body.into(),
+                stop_reason: "end_turn".into(),
+                tools: Vec::new(),
+            })
+            .await
+            .unwrap();
+        agents1
+            .tell(AgentEvent::TurnFinished {
+                session: child,
+                turn: ct,
+                stop_reason: "end_turn".into(),
+                usage: crate::Usage::default(),
+                context: 0,
+            })
+            .await
+            .unwrap();
+        let _ = agents1.ask(ListActivity).await.unwrap();
+
+        // Probe A4: durable `peer_exchanges` row exists after park.
+        let parked_before = store1.parked_exchanges().await.unwrap();
+        assert_eq!(
+            parked_before.len(),
+            1,
+            "parked child result must be durably recorded in peer_exchanges"
+        );
+        assert_eq!(parked_before[0].text, report_body);
+
+        // Simulate engine restart: stop first Agents and build a fresh Agents on the same store.
+        agents1.kill();
+        drop(store1);
+
+        let mut a2 = agents_on(dir, None, true).await;
+        let store2 = a2.store.clone();
+        let mut rx2 = tap(&a2.rt).await;
+        // Run restart accounting and boot spared-result pass on the fresh Agents.
+        store2
+            .fail_interrupted("interrupted_by_restart")
+            .await
+            .unwrap();
+        a2.deliver_spared_results(&[]).await;
+        assert_eq!(
+            store2.parked_exchanges().await.unwrap().len(),
+            1,
+            "parked row must survive fail_interrupted and deliver_spared_results on boot"
+        );
+        while let Ok(ev) = rx2.try_recv() {
+            if let AgentEvent::TurnStarted { session, text, .. }
+            | AgentEvent::MessageDelivered { session, text, .. } = ev
+                && session == s1
+                && text.contains(report_body)
+            {
+                panic!("boot must not deliver parked result to archived stream s1");
+            }
+        }
+
+        let agents2 = Agents::spawn(a2);
+        let moved = agents2
+            .ask(ReparentChild {
+                child,
+                old_parent: Some(s1),
+                new_parent: s2,
+            })
+            .await
+            .unwrap();
+        assert!(moved);
+
+        let delivered_to_s2 = tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(ev) = rx2.recv().await {
                 match ev {
+                    AgentEvent::TurnStarted { session, text, .. }
+                    | AgentEvent::MessageDelivered { session, text, .. }
+                        if session == s2 && text.contains(report_body) =>
+                    {
+                        return true;
+                    }
                     AgentEvent::TurnStarted { session, text, .. }
                     | AgentEvent::MessageDelivered { session, text, .. }
                         if session == s1 && text.contains(report_body) =>
                     {
-                        return true;
+                        panic!("archived stream s1 must never receive parked result");
                     }
                     _ => {}
                 }
@@ -34788,10 +38335,725 @@ for line in sys.stdin:
         .await
         .unwrap_or(false);
         assert!(
-            delivered,
-            "unclaimed child result on archived stream must be delivered rather than dropped"
+            delivered_to_s2,
+            "parked child result must survive restart and arrive at resumed holder s2"
+        );
+        assert!(
+            store2.parked_exchanges().await.unwrap().is_empty(),
+            "parked row must be cleared once delivered to s2"
         );
 
+        // Repeat reparent and fallback flush must deliver nothing extra.
+        let _ = agents2
+            .ask(ReparentChild {
+                child,
+                old_parent: Some(s2),
+                new_parent: s2,
+            })
+            .await;
+        agents2
+            .ask(DeliverParkedChildResult {
+                child,
+                owner_desk: None,
+            })
+            .await
+            .unwrap();
+        let _ = agents2.ask(ListActivity).await.unwrap();
+        while let Ok(ev) = rx2.try_recv() {
+            if let AgentEvent::MessageDelivered { session, text, .. } = ev
+                && text.contains(report_body)
+            {
+                panic!("parked child result delivered more than once after restart (to {session})");
+            }
+        }
+
+        agents2.kill();
+    }
+
+    /// Part 1(a): ending a parent (archive or unload) reaps its IDLE children
+    /// (and their idle descendants) while sparing busy children (running turn,
+    /// pending approval, or live wait). Documented policy: busy children are
+    /// left alone even when they later go idle.
+    #[tokio::test]
+    async fn ended_parent_reaps_idle_children_and_spares_busy_child() {
+        let (_scratch, mut a) = agents_with(true).await;
+        Arc::make_mut(&mut a.cfg).subagents.max_depth = 3;
+        let rt = a.rt.clone();
+        let (agents, parent) = rooted(a).await;
+
+        // Create an idle child with an idle grandchild, plus three busy children
+        // (running turn, pending approval, live wait).
+        let (idle_child, idle_gc, busy_child, approval_child, waiting_child) = (
+            SessionId::new(),
+            SessionId::new(),
+            SessionId::new(),
+            SessionId::new(),
+            SessionId::new(),
+        );
+
+        // Enable communication so we can obtain a real `Generation` for the live wait.
+        agents
+            .ask(SetCommunication {
+                session: None,
+                enabled: true,
+            })
+            .await
+            .unwrap();
+
+        // Populate live sessions directly on the isolated supervisor so their
+        // initial state is deterministic (no provider calls needed).
+        for (id, p, name) in [
+            (idle_child, parent, "idle-child"),
+            (idle_gc, idle_child, "idle-gc"),
+            (busy_child, parent, "busy-child"),
+            (approval_child, parent, "approval-child"),
+            (waiting_child, parent, "waiting-child"),
+        ] {
+            let store = agents
+                .ask(With(move |a: &mut Agents| a.store.clone()))
+                .await
+                .unwrap();
+            store
+                .create_session(id, "m", Some(p), Some(name), None)
+                .await
+                .unwrap();
+        }
+        // Load all 5 children as live actors in `self.sessions` first.
+        for id in [
+            idle_child,
+            idle_gc,
+            busy_child,
+            approval_child,
+            waiting_child,
+        ] {
+            agents
+                .ask(PinTitle {
+                    session: id,
+                    pinned: false,
+                })
+                .await
+                .unwrap();
+        }
+        // Mark the three busy states (running turn, pending approval, live wait).
+        let (idle_epoch_before, busy_epoch_before) = agents
+            .ask(With(move |a: &mut Agents| {
+                a.running.insert(busy_child);
+                a.approvals.insert(
+                    approval_child,
+                    (ApprovalId(Uuid::new_v4()), "shell".into(), 0),
+                );
+                let wait_id = Uuid::new_v4();
+                let (tx, _rx) = oneshot::channel();
+                {
+                    let mut policy = a.communication.0.write();
+                    let _ = policy.record_root(parent, PeerScope::Owner);
+                    let _ = policy.record_child(waiting_child, parent);
+                }
+                let generation = a
+                    .communication
+                    .0
+                    .write()
+                    .route(waiting_child, parent)
+                    .unwrap();
+                a.waits.insert(
+                    wait_id,
+                    Wait {
+                        session: waiting_child,
+                        to: format!("session:{parent}"),
+                        tx,
+                        generation,
+                        since_ms: Utc::now().timestamp_millis().max(0) as u64,
+                    },
+                );
+                (a.ledger.epoch(idle_child), a.ledger.epoch(busy_child))
+            }))
+            .await
+            .unwrap();
+        let all_loaded = agents
+            .ask(With(move |a: &mut Agents| {
+                [
+                    idle_child,
+                    idle_gc,
+                    busy_child,
+                    approval_child,
+                    waiting_child,
+                ]
+                .into_iter()
+                .all(|id| a.sessions.contains_key(&id))
+            }))
+            .await
+            .unwrap();
+        assert!(
+            all_loaded,
+            "all 5 children must start loaded in self.sessions"
+        );
+
+        // End the parent via ArchiveSession { archived: true }.
+        agents
+            .ask(ArchiveSession {
+                session: parent,
+                archived: true,
+            })
+            .await
+            .unwrap();
+
+        let (
+            idle_loaded,
+            idle_gc_loaded,
+            busy_loaded,
+            approval_loaded,
+            waiting_loaded,
+            idle_epoch_after,
+            busy_epoch_after,
+        ) = agents
+            .ask(With(move |a: &mut Agents| {
+                (
+                    a.sessions.contains_key(&idle_child),
+                    a.sessions.contains_key(&idle_gc),
+                    a.sessions.contains_key(&busy_child),
+                    a.sessions.contains_key(&approval_child),
+                    a.sessions.contains_key(&waiting_child),
+                    a.ledger.epoch(idle_child),
+                    a.ledger.epoch(busy_child),
+                )
+            }))
+            .await
+            .unwrap();
+        assert!(
+            !idle_loaded && !idle_gc_loaded,
+            "ended parent must reap idle child and its idle grandchild"
+        );
+        assert!(
+            idle_epoch_after > idle_epoch_before,
+            "reaping must stop the idle child via stop_child semantics (bumping ledger)"
+        );
+        assert!(
+            busy_loaded,
+            "busy child with running turn must NOT be reaped"
+        );
+        assert_eq!(
+            busy_epoch_after, busy_epoch_before,
+            "busy child's ledger must be untouched"
+        );
+        assert!(
+            approval_loaded,
+            "child with pending approval must NOT be reaped"
+        );
+        assert!(waiting_loaded, "child with live wait must NOT be reaped");
+
+        // Documented busy-child policy: when `busy_child` later finishes its turn
+        // and goes idle, it is left alone (not auto-reaped).
+        let bt = TurnId::new();
+        agents
+            .ask(PeerTurnFinished {
+                session: busy_child,
+                turn: bt,
+                scope: None,
+                text: "finished later".into(),
+                stop_reason: "end_turn".into(),
+                tools: Vec::new(),
+            })
+            .await
+            .unwrap();
+        agents
+            .ask(AgentEvent::TurnFinished {
+                session: busy_child,
+                turn: bt,
+                stop_reason: "end_turn".into(),
+                usage: crate::Usage::default(),
+                context: 0,
+            })
+            .await
+            .unwrap();
+        let busy_still_loaded = agents
+            .ask(With(move |a: &mut Agents| {
+                a.sessions.contains_key(&busy_child)
+            }))
+            .await
+            .unwrap();
+        assert!(
+            busy_still_loaded,
+            "busy child left alone when parent ended must remain unloaded-untouched when it later goes idle"
+        );
+
+        // Also verify UnloadSession reaps an idle child when a session is torn down.
+        let p2 = new_root(&agents).await;
+        let idle2 = SessionId::new();
+        let store = agents
+            .ask(With(move |a: &mut Agents| a.store.clone()))
+            .await
+            .unwrap();
+        store
+            .create_session(idle2, "m", Some(p2), Some("idle2"), None)
+            .await
+            .unwrap();
+        agents
+            .ask(PinTitle {
+                session: idle2,
+                pinned: false,
+            })
+            .await
+            .unwrap();
+        assert!(agents.ask(HasSession(idle2)).await.unwrap());
+        assert!(agents.ask(UnloadSession { session: p2 }).await.unwrap());
+        assert!(
+            !agents.ask(HasSession(idle2)).await.unwrap(),
+            "UnloadSession must reap idle children of the unloaded parent"
+        );
+
+        drop(rt);
+        agents.kill();
+    }
+
+    /// Part 1(b): the ROOT `theuth` desk stops a GRANDCHILD (and durable sessions
+    /// across the engine), and an owner chat stops its own GRANDCHILD while still
+    /// refusing sessions in an unrelated root's tree.
+    #[tokio::test]
+    async fn root_theuth_desk_stops_grandchild_and_owner_chat_stops_own_grandchild() {
+        let (_scratch, mut a) = agents_with(true).await;
+        Arc::make_mut(&mut a.cfg).subagents.max_depth = 3;
+        let store = a.store.clone();
+        let (theuth_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(theuth_desk, Some("theuth")).await.unwrap();
+        let agents = Agents::spawn(a);
+
+        // Build `theuth_desk -> child -> grandchild` (running) plus an unrelated durable tree.
+        let (_, child, _) = agents.ask(spawn(theuth_desk, "c1", "work")).await.unwrap();
+        let gc = SessionId::new();
+        store
+            .create_session(gc, "m", Some(child), Some("gc1"), None)
+            .await
+            .unwrap();
+        agents
+            .ask(PinTitle {
+                session: gc,
+                pinned: false,
+            })
+            .await
+            .unwrap();
+        agents
+            .ask(With(move |a: &mut Agents| {
+                a.running.insert(gc);
+            }))
+            .await
+            .unwrap();
+
+        let other_root = new_root(&agents).await;
+        let other_child = SessionId::new();
+        store
+            .create_session(other_child, "m", Some(other_root), Some("orphan"), None)
+            .await
+            .unwrap();
+        agents
+            .ask(PinTitle {
+                session: other_child,
+                pinned: false,
+            })
+            .await
+            .unwrap();
+
+        // Root `theuth` desk stops its own GRANDCHILD by `session:<uuid>`.
+        let r_gc = agents
+            .ask(StopChild {
+                caller: theuth_desk,
+                to: format!("session:{gc}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_gc.child, format!("session:{gc}"));
+        assert_eq!(r_gc.name.as_deref(), Some("gc1"));
+        assert_eq!(r_gc.status, StopChildStatus::Stopped);
+
+        // Root `theuth` desk stops an idle durable session in another tree and unloads it.
+        let r_other = agents
+            .ask(StopChild {
+                caller: theuth_desk,
+                to: format!("session:{other_child}"),
+                force: false,
+                kill_jobs: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_other.child, format!("session:{other_child}"));
+        assert_eq!(r_other.status, StopChildStatus::AlreadyIdle);
+        assert!(
+            !agents.ask(HasSession(other_child)).await.unwrap(),
+            "stopping an idle session must unload it from self.sessions"
+        );
+
+        // Owner chat stops its own GRANDCHILD, but is still refused for another root's tree.
+        let owner_chat = new_root(&agents).await;
+        let oc = SessionId::new();
+        let ogc = SessionId::new();
+        store
+            .create_session(oc, "m", Some(owner_chat), Some("oc"), None)
+            .await
+            .unwrap();
+        store
+            .create_session(ogc, "m", Some(oc), Some("ogc"), None)
+            .await
+            .unwrap();
+        agents
+            .ask(PinTitle {
+                session: ogc,
+                pinned: false,
+            })
+            .await
+            .unwrap();
+        let r_owner_gc = agents
+            .ask(StopChild {
+                caller: owner_chat,
+                to: format!("session:{ogc}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_owner_gc.child, format!("session:{ogc}"));
+        assert_eq!(r_owner_gc.status, StopChildStatus::AlreadyIdle);
+        assert!(!agents.ask(HasSession(ogc)).await.unwrap());
+
+        let err = agents
+            .ask(StopChild {
+                caller: owner_chat,
+                to: format!("session:{child}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, format!("session:{child} is not one of your children"));
+
+        agents.kill();
+    }
+
+    /// Part 1(b): a desk that is NOT root `theuth` (e.g. `ops`) keeps the
+    /// direct-parent rule and is refused for a grandchild with the exact same
+    /// error as before; a subagent / stream under `theuth` is also refused.
+    #[tokio::test]
+    async fn non_root_desk_is_refused_for_grandchild() {
+        let (_scratch, mut a) = agents_with(true).await;
+        Arc::make_mut(&mut a.cfg).subagents.max_depth = 3;
+        let store = a.store.clone();
+        let (ops_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(ops_desk, Some("ops")).await.unwrap();
+        let (theuth_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(theuth_desk, Some("theuth")).await.unwrap();
+        let agents = Agents::spawn(a);
+
+        // `ops_desk -> ops_child -> ops_gc`
+        let ops_child = SessionId::new();
+        let ops_gc = SessionId::new();
+        store
+            .create_session(ops_child, "m", Some(ops_desk), Some("ops-c"), None)
+            .await
+            .unwrap();
+        store
+            .create_session(ops_gc, "m", Some(ops_child), Some("ops-gc"), None)
+            .await
+            .unwrap();
+
+        let err_id = agents
+            .ask(StopChild {
+                caller: ops_desk,
+                to: format!("session:{ops_gc}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err_id,
+            format!("session:{ops_gc} is not one of your children")
+        );
+
+        let err_name = agents
+            .ask(StopChild {
+                caller: ops_desk,
+                to: "ops-gc".into(),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err_name, "ops-gc is not one of your children");
+
+        // Direct child of `ops_desk` still succeeds.
+        let r_direct = agents
+            .ask(StopChild {
+                caller: ops_desk,
+                to: "ops-c".into(),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_direct.child, format!("session:{ops_child}"));
+
+        // A child under `theuth` desk is NOT the root `theuth` desk and is refused for its grandchild.
+        let th_child = SessionId::new();
+        let th_gc = SessionId::new();
+        let th_ggc = SessionId::new();
+        store
+            .create_session(th_child, "m", Some(theuth_desk), Some("th-c"), None)
+            .await
+            .unwrap();
+        store
+            .create_session(th_gc, "m", Some(th_child), Some("th-gc"), None)
+            .await
+            .unwrap();
+        store
+            .create_session(th_ggc, "m", Some(th_gc), Some("th-ggc"), None)
+            .await
+            .unwrap();
+        let err_sub = agents
+            .ask(StopChild {
+                caller: th_child,
+                to: format!("session:{th_ggc}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err_sub,
+            format!("session:{th_ggc} is not one of your children")
+        );
+
+        agents.kill();
+    }
+
+    /// Part 1(b): the owner-only `subagent_stop` RPC stops ANY session (including
+    /// a grandchild of a non-root desk and an idle orphan pacer under an ended
+    /// session), cascades to descendants, and rejects guest peers.
+    #[test]
+    fn owner_subagent_stop_rpc_stops_any_session_and_rejects_guest() {
+        use crate::rpc_sessions::AgentSessionsApiServer as _;
+        crate::with_test_registry(async {
+            let (_scratch, mut a) = agents_with(true).await;
+            let rt = a.rt.clone();
+            let store = a.store.clone();
+            let (ops_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+            store.set_desk(ops_desk, Some("ops")).await.unwrap();
+            let agents = Agents::spawn(a);
+            // Evict any dead stale AGENT_ACTOR before registering our isolated test actor.
+            kameo::registry::ACTOR_REGISTRY
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(crate::AGENT_ACTOR);
+            agents.register(crate::AGENT_ACTOR).unwrap();
+
+            let child = SessionId::new();
+            let gc = SessionId::new();
+            let gc_child = SessionId::new();
+            store
+                .create_session(child, "m", Some(ops_desk), Some("child"), None)
+                .await
+                .unwrap();
+            store
+                .create_session(gc, "m", Some(child), Some("pacer-gc"), None)
+                .await
+                .unwrap();
+            store
+                .create_session(gc_child, "m", Some(gc), Some("gc-child"), None)
+                .await
+                .unwrap();
+            for id in [gc, gc_child] {
+                agents
+                    .ask(PinTitle {
+                        session: id,
+                        pinned: false,
+                    })
+                    .await
+                    .unwrap();
+            }
+
+            let server = rpc_core::Server::new(rt);
+            let (guest_peer, _guest_guard) = rpc_core::RpcPeer::open_guest([1; 32], [2; 32]);
+            let mut guest_ext = jsonrpsee::Extensions::new();
+            guest_ext.insert(guest_peer);
+            let guest_err = server
+                .subagent_stop(&guest_ext, gc, None, None)
+                .await
+                .expect_err("guest must be refused on owner-only subagent_stop RPC");
+            assert!(
+                guest_err.message().contains("owner only"),
+                "unexpected guest error: {guest_err:?}"
+            );
+
+            let (owner_peer, _owner_guard) = rpc_core::RpcPeer::open();
+            let mut owner_ext = jsonrpsee::Extensions::new();
+            owner_ext.insert(owner_peer);
+
+            // Owner RPC stops an idle grandchild under a non-root desk and unloads both
+            // the grandchild and its idle descendant.
+            let receipt = server
+                .subagent_stop(&owner_ext, gc, None, None)
+                .await
+                .unwrap();
+            assert_eq!(receipt.child, format!("session:{gc}"));
+            assert_eq!(receipt.name.as_deref(), Some("pacer-gc"));
+            assert_eq!(receipt.status, StopChildStatus::AlreadyIdle);
+            assert!(receipt.jobs_killed);
+            assert!(
+                !agents.ask(HasSession(gc)).await.unwrap(),
+                "stopped idle grandchild must be unloaded from self.sessions"
+            );
+            assert!(
+                !agents.ask(HasSession(gc_child)).await.unwrap(),
+                "stopped idle descendant must also be unloaded from self.sessions"
+            );
+
+            // Owner RPC also stops a running session and its running descendant.
+            let active = SessionId::new();
+            let active_kid = SessionId::new();
+            store
+                .create_session(active, "m", Some(ops_desk), Some("active"), None)
+                .await
+                .unwrap();
+            store
+                .create_session(active_kid, "m", Some(active), Some("active-kid"), None)
+                .await
+                .unwrap();
+            for id in [active, active_kid] {
+                agents
+                    .ask(PinTitle {
+                        session: id,
+                        pinned: false,
+                    })
+                    .await
+                    .unwrap();
+            }
+            agents
+                .ask(With(move |a: &mut Agents| {
+                    a.running.insert(active);
+                    a.running.insert(active_kid);
+                }))
+                .await
+                .unwrap();
+            let r_active = server
+                .subagent_stop(&owner_ext, active, Some(false), Some(true))
+                .await
+                .unwrap();
+            assert_eq!(r_active.status, StopChildStatus::Stopped);
+            assert_eq!(r_active.descendants_stopped, 1);
+
+            kameo::registry::ACTOR_REGISTRY
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(crate::AGENT_ACTOR);
+            agents.kill();
+        });
+    }
+
+    /// Part 2 wiring: `Agents` forwards `SpawnChild.task` to `AgentLimitGate::record_spawn_brief`
+    /// and completed subagent `PeerTurnFinished` (with tools + reply) to
+    /// `AgentLimitGate::record_completed_turn`, while ignoring cancelled turns and root turns.
+    #[tokio::test]
+    async fn guardrail_hooks_receive_spawn_brief_and_completed_subagent_turn() {
+        struct RecordingGate {
+            briefs: parking_lot::Mutex<Vec<(SessionId, String)>>,
+            turns: parking_lot::Mutex<Vec<(SessionId, bool, usize, String)>>,
+        }
+        #[async_trait::async_trait]
+        impl AgentLimitGate for RecordingGate {
+            async fn check_spawn(
+                &self,
+                _parent: SessionId,
+                _lineage: &[SessionId],
+                _live_children: &[LiveChildInfo],
+            ) -> LimitDecision {
+                LimitDecision::Allow
+            }
+            async fn check_model_call(
+                &self,
+                _session: SessionId,
+                _lineage: &[SessionId],
+            ) -> LimitDecision {
+                LimitDecision::Allow
+            }
+            fn record_spawn_brief(&self, parent: SessionId, _lineage: &[SessionId], brief: &str) {
+                self.briefs.lock().push((parent, brief.to_owned()));
+            }
+            fn record_completed_turn(
+                &self,
+                session: SessionId,
+                _lineage: &[SessionId],
+                is_subagent: bool,
+                tools: &[crate::TurnToolCall],
+                reply: &str,
+            ) {
+                self.turns
+                    .lock()
+                    .push((session, is_subagent, tools.len(), reply.to_owned()));
+            }
+        }
+
+        let (_scratch, a) = agents_with(true).await;
+        let (agents, parent) = rooted(a).await;
+        let gate = Arc::new(RecordingGate {
+            briefs: parking_lot::Mutex::new(Vec::new()),
+            turns: parking_lot::Mutex::new(Vec::new()),
+        });
+        agents.ask(InstallLimitGate(gate.clone())).await.unwrap();
+
+        let (_, child, _) = agents
+            .ask(spawn(parent, "pacer", "sleep 30s and reply ok"))
+            .await
+            .unwrap();
+        assert_eq!(
+            *gate.briefs.lock(),
+            vec![(parent, "sleep 30s and reply ok".to_owned())]
+        );
+
+        // Completed subagent turn is forwarded with its tool summary and reply.
+        let tool = crate::TurnToolCall {
+            name: "python".into(),
+            code: Some("await asyncio.sleep(30)".into()),
+            inner_calls: Vec::new(),
+        };
+        agents
+            .ask(PeerTurnFinished {
+                session: child,
+                turn: TurnId::new(),
+                scope: None,
+                text: "ok".into(),
+                stop_reason: "end_turn".into(),
+                tools: vec![tool.clone()],
+            })
+            .await
+            .unwrap();
+        // Cancelled subagent turn and root turn must NOT be forwarded to pacer detector.
+        agents
+            .ask(PeerTurnFinished {
+                session: child,
+                turn: TurnId::new(),
+                scope: None,
+                text: "ok".into(),
+                stop_reason: "cancelled".into(),
+                tools: vec![tool],
+            })
+            .await
+            .unwrap();
+        agents
+            .ask(PeerTurnFinished {
+                session: parent,
+                turn: TurnId::new(),
+                scope: None,
+                text: "ok".into(),
+                stop_reason: "end_turn".into(),
+                tools: Vec::new(),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(*gate.turns.lock(), vec![(child, true, 1, "ok".to_owned())]);
         agents.kill();
     }
 }
