@@ -55,7 +55,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tools::{
-    HiddenEpoch, Invoke, ListPrompts, ListTools, REGISTRY_ACTOR, Risk, SessionResources,
+    HiddenEpoch, HiddenGroups, Invoke, ListPrompts, ListTools, REGISTRY_ACTOR, Risk,
+    SessionResources,
     ToolOutput, ToolRegistry, ToolSpec,
 };
 use uuid::Uuid;
@@ -4922,6 +4923,7 @@ pub(crate) fn direct_specs(
     subagents: bool,
     toolset: Option<&Toolset>,
     status_tool: bool,
+    context_marks: bool,
 ) -> Vec<ToolSpec> {
     let runtime = runtime && toolset.is_none_or(|t| t.runtime);
     let floor = runtime && runtime_only && toolset.is_none();
@@ -4937,10 +4939,12 @@ pub(crate) fn direct_specs(
     if listed(todo::NAME) {
         specs.push(todo::spec());
     }
-    // TODO(01a2505a-7ac1): move trim/pin into their tool profile group
-    for s in crate::context_marks::specs() {
-        if listed(&s.name) {
-            specs.push(s);
+    // 244: `trim` / `pin` belong to the `context` group (`cat:context`).
+    if context_marks {
+        for s in crate::context_marks::specs() {
+            if listed(&s.name) {
+                specs.push(s);
+            }
         }
     }
     // 212 §15: `agent.status_tool` off offers no `set_status` (nor its nudge or sentence).
@@ -4975,18 +4979,21 @@ pub(crate) fn awaitable_locals() -> impl Iterator<Item = ToolSpec> {
 }
 
 /// The plugins' prompt blocks for [`frame::baseline`]; a `toolset` keeps only
-/// its `prompts` plugins (`meetings/06-live-toolset.md` §1.4). An unattended
-/// session (a subagent or a scheduled run: nobody reads it directly) gets
-/// [`frame::UNATTENDED_LINE`] in place of the `surface` block and no `app`
-/// block; every other block stays.
+/// its `prompts` plugins (`meetings/06-live-toolset.md` §1.4), and `hidden_groups`
+/// drops any `plugin.*` block whose mapped tool groups are all off for the session
+/// (design 244). An unattended session (a subagent or a scheduled run: nobody reads
+/// it directly) gets [`frame::UNATTENDED_LINE`] in place of the `surface` block and
+/// no `app` block; every other block stays.
 pub(crate) fn prompt_blocks(
     blocks: Vec<(&'static str, String)>,
     toolset: Option<&Toolset>,
     attended: bool,
+    hidden_groups: &HashSet<String>,
 ) -> String {
     blocks
         .into_iter()
         .filter(|(plugin, _)| toolset.is_none_or(|t| t.prompts.iter().any(|p| p == plugin)))
+        .filter(|(plugin, _)| crate::prompt_sections::plugin_prompt_visible(plugin, hidden_groups))
         .filter_map(|(plugin, block)| match plugin {
             _ if attended => Some(block),
             "surface" => Some(frame::UNATTENDED_LINE.to_owned()),
@@ -7916,6 +7923,11 @@ impl Turn {
             self.shared.store.effective_notebook(prompt_subject).await,
             Ok(Some(_))
         );
+        let hidden_groups = registry
+            .ask(HiddenGroups(Some(self.shared.id)))
+            .await
+            .unwrap_or_default();
+        let context_marks_on = !hidden_groups.contains("context");
         let mut prompts = registry.ask(ListPrompts).await.unwrap_or_default();
         if !self.shared.cfg.knowledge_peek {
             without_peek(&mut specs, &mut prompts);
@@ -7924,6 +7936,7 @@ impl Turn {
         self.cells_on = attended
             && self.shared.kind != SessionKind::Advisor
             && prompts.iter().any(|(plugin, _)| *plugin == "cells")
+            && crate::prompt_sections::plugin_prompt_visible("cells", &hidden_groups)
             && toolset
                 .as_ref()
                 .is_none_or(|t| t.prompts.iter().any(|p| p == "cells"));
@@ -7938,7 +7951,7 @@ impl Turn {
                 .map(String::as_str)
         };
         let blocks = crate::notebooks::prompt_blocks_with(
-            prompt_blocks(prompts, toolset.as_ref(), attended),
+            prompt_blocks(prompts, toolset.as_ref(), attended, &hidden_groups),
             bound,
             notebooks_override,
         );
@@ -8105,7 +8118,8 @@ impl Turn {
         }
         // Model-directed context trimming/pinning guidance under the context-mode section
         // (placed before LOG_DOC/VIEW_DOC so those continue to close the system prompt).
-        if !advisor
+        if context_marks_on
+            && !advisor
             && !contact
             && toolset.as_ref().is_none_or(|t| {
                 t.tools
@@ -8155,6 +8169,7 @@ impl Turn {
             effective_depth < self.shared.cfg.subagents.max_depth,
             toolset.as_ref(),
             self.shared.cfg.status_tool,
+            context_marks_on,
         );
         // 125 §4.1: the advisor gets `advise` and no `todo`; R1.3: an advised
         // Chat session (or a subagent under one) gets `consult`.
@@ -14193,6 +14208,7 @@ mod tests {
                 true,
                 true,
                 Some(&live),
+                true,
                 true
             )),
             ["brief_search", "meeting_topic"]
@@ -14212,6 +14228,7 @@ mod tests {
                 true,
                 true,
                 Some(&with_locals),
+                true,
                 true
             )),
             ["ask_user", "python", "todo"]
@@ -14224,6 +14241,7 @@ mod tests {
                 true,
                 true,
                 Some(&with_locals),
+                true,
                 true
             )),
             ["ask_user", "todo"]
@@ -14243,13 +14261,14 @@ mod tests {
                 true,
                 false,
                 Some(&spawn),
+                true,
                 true
             ))
             .is_empty()
         );
         // `None`: the floor with the runtime on, everything plus `todo`, `trim`/`pin`, and `set_status` without.
         assert_eq!(
-            names(direct_specs(registry(), true, true, true, None, true)),
+            names(direct_specs(registry(), true, true, true, None, true, true)),
             [
                 "ask_user",
                 "meeting_topic",
@@ -14262,7 +14281,15 @@ mod tests {
             ]
         );
         assert_eq!(
-            names(direct_specs(registry(), false, true, true, None, true)),
+            names(direct_specs(
+                registry(),
+                false,
+                true,
+                true,
+                None,
+                true,
+                true
+            )),
             [
                 "ask_user",
                 "brief_search",
@@ -14277,7 +14304,15 @@ mod tests {
         );
         // 212 §15: `agent.status_tool` off — no `set_status`, listed or not.
         assert_eq!(
-            names(direct_specs(registry(), true, true, true, None, false)),
+            names(direct_specs(
+                registry(),
+                true,
+                true,
+                true,
+                None,
+                false,
+                true
+            )),
             [
                 "ask_user",
                 "meeting_topic",
@@ -14286,6 +14321,26 @@ mod tests {
                 "spawn_subagent",
                 "todo",
                 "trim"
+            ]
+        );
+        // 244: `cat:context` off — no `trim` or `pin`.
+        assert_eq!(
+            names(direct_specs(
+                registry(),
+                true,
+                true,
+                true,
+                None,
+                true,
+                false
+            )),
+            [
+                "ask_user",
+                "meeting_topic",
+                "python",
+                "set_status",
+                "spawn_subagent",
+                "todo"
             ]
         );
         let with_status = Toolset {
@@ -14299,11 +14354,13 @@ mod tests {
                 true,
                 true,
                 Some(&with_status),
-                false
+                false,
+                true
             )),
             ["python"]
         );
 
+        let no_hidden = HashSet::new();
         let blocks = || {
             vec![
                 ("agent", "A".to_owned()),
@@ -14313,14 +14370,17 @@ mod tests {
                 ("web", "W".to_owned()),
             ]
         };
-        assert_eq!(prompt_blocks(blocks(), Some(&live), true), "M\n\nW");
         assert_eq!(
-            prompt_blocks(blocks(), None, true),
+            prompt_blocks(blocks(), Some(&live), true, &no_hidden),
+            "M\n\nW"
+        );
+        assert_eq!(
+            prompt_blocks(blocks(), None, true, &no_hidden),
             "A\n\nM\n\n## Show first, then tell\nS\n\n## Interactive screens: `app`\nP\n\nW"
         );
         // Unattended: the surface block becomes the plain-text line, in place; the app block goes.
         assert_eq!(
-            prompt_blocks(blocks(), None, false),
+            prompt_blocks(blocks(), None, false, &no_hidden),
             format!("A\n\nM\n\n{}\n\nW", frame::UNATTENDED_LINE)
         );
     }
@@ -14363,15 +14423,16 @@ mod tests {
     #[test]
     fn user_cells_block_only_where_someone_can_press_run() {
         const CELLS: &str = "## User cells\nA user cell is a fenced block the user runs.";
+        let no_hidden = HashSet::new();
         let blocks = || vec![("agent", "A".to_owned()), ("cells", CELLS.to_owned())];
-        let attended = prompt_blocks(blocks(), None, true);
+        let attended = prompt_blocks(blocks(), None, true, &no_hidden);
         assert_eq!(attended.matches("## User cells").count(), 1);
         assert_eq!(
             attended,
-            prompt_blocks(blocks(), None, true),
+            prompt_blocks(blocks(), None, true, &no_hidden),
             "same bytes every turn"
         );
-        assert!(!prompt_blocks(blocks(), None, false).contains("## User cells"));
+        assert!(!prompt_blocks(blocks(), None, false, &no_hidden).contains("## User cells"));
         let live = Toolset {
             tools: vec![],
             prompts: vec!["agent".into()],
@@ -14379,7 +14440,153 @@ mod tests {
             hint_limit: None,
             status_every: None,
         };
-        assert_eq!(prompt_blocks(blocks(), Some(&live), true), "A");
+        assert_eq!(prompt_blocks(blocks(), Some(&live), true, &no_hidden), "A");
+    }
+
+    /// 244: every `plugin.*` prompt block family follows its mapped tool group(s): present in the
+    /// built `Frame::request` system prompt when its group(s) are on, absent when ALL of its
+    /// group(s) are hidden for the session, and kept for always-on / unmapped blocks.
+    #[test]
+    fn prompt_blocks_filter_every_block_family_in_built_request() {
+        crate::with_test_registry(async {
+            let dir = crate::test_dir("prompt-blocks-groups");
+            let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            tools::registry::start(&rt).await.unwrap();
+            let reg = ActorRef::<ToolRegistry>::lookup(REGISTRY_ACTOR)
+                .unwrap()
+                .unwrap();
+
+            let build_system = |blocks: Vec<(&'static str, String)>,
+                                hidden_groups: &HashSet<String>,
+                                sid: SessionId|
+             -> String {
+                let joined = prompt_blocks(blocks, None, true, hidden_groups);
+                let baseline = frame::baseline_dated(
+                    dir.path(),
+                    None,
+                    "",
+                    &joined,
+                    None,
+                    None,
+                    true,
+                    false,
+                    false,
+                    false,
+                    dir.path(),
+                );
+                let history = [ChatMessage::user("hi")];
+                let (req, _) = Frame {
+                    tools: &[],
+                    system: &baseline,
+                    head: None,
+                    history: &history,
+                    trailer: None,
+                    vision: false,
+                    strip_reasoning: false,
+                    max_tokens: None,
+                }
+                .request(Transport::Anthropic, sid, None);
+                req.messages
+                    .iter()
+                    .filter(|m| m.role == ChatRole::System)
+                    .map(|m| text_of(&m.content))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+
+            for (plugin, groups) in crate::prompt_sections::PLUGIN_PROMPT_GROUPS {
+                let marker = format!("MARKER_FOR_PLUGIN_{plugin}");
+                let sid_on = SessionId::new();
+                let on_hidden = reg.ask(HiddenGroups(Some(sid_on))).await.unwrap();
+                let sys_on = build_system(vec![(*plugin, marker.clone())], &on_hidden, sid_on);
+                assert!(
+                    sys_on.contains(&marker),
+                    "plugin.{plugin} must be present when groups {groups:?} are on"
+                );
+
+                let sid_off = SessionId::new();
+                if groups.is_empty() {
+                    // Always-on block stays present even when all groups are hidden.
+                    let all_keys: Vec<String> = tools::builtins::CATEGORIES
+                        .iter()
+                        .map(|c| tools::category_key(c.id))
+                        .collect();
+                    reg.ask(tools::SetHidden {
+                        session: sid_off,
+                        tools: all_keys,
+                        hidden: true,
+                    })
+                    .await
+                    .unwrap();
+                    let off_hidden = reg.ask(HiddenGroups(Some(sid_off))).await.unwrap();
+                    let sys_off =
+                        build_system(vec![(*plugin, marker.clone())], &off_hidden, sid_off);
+                    assert!(
+                        sys_off.contains(&marker),
+                        "always-on plugin.{plugin} must remain present"
+                    );
+                } else {
+                    // Multi-group block stays present when only one group is hidden.
+                    if groups.len() > 1 {
+                        let sid_partial = SessionId::new();
+                        reg.ask(tools::SetHidden {
+                            session: sid_partial,
+                            tools: vec![tools::category_key(groups[0])],
+                            hidden: true,
+                        })
+                        .await
+                        .unwrap();
+                        let partial_hidden =
+                            reg.ask(HiddenGroups(Some(sid_partial))).await.unwrap();
+                        let sys_partial = build_system(
+                            vec![(*plugin, marker.clone())],
+                            &partial_hidden,
+                            sid_partial,
+                        );
+                        assert!(
+                            sys_partial.contains(&marker),
+                            "multi-group plugin.{plugin} must remain present when only {} is hidden",
+                            groups[0]
+                        );
+                    }
+                    // Hide ALL mapped groups -> block text must be absent from built request.
+                    reg.ask(tools::SetHidden {
+                        session: sid_off,
+                        tools: groups.iter().map(|g| tools::category_key(g)).collect(),
+                        hidden: true,
+                    })
+                    .await
+                    .unwrap();
+                    let off_hidden = reg.ask(HiddenGroups(Some(sid_off))).await.unwrap();
+                    let sys_off =
+                        build_system(vec![(*plugin, marker.clone())], &off_hidden, sid_off);
+                    assert!(
+                        !sys_off.contains(&marker),
+                        "plugin.{plugin} must be absent when all groups {groups:?} are hidden"
+                    );
+                }
+            }
+
+            // Unmapped plugin stays on by default even with all groups hidden.
+            let sid_unmapped = SessionId::new();
+            reg.ask(tools::SetHidden {
+                session: sid_unmapped,
+                tools: tools::builtins::CATEGORIES
+                    .iter()
+                    .map(|c| tools::category_key(c.id))
+                    .collect(),
+                hidden: true,
+            })
+            .await
+            .unwrap();
+            let all_hidden = reg.ask(HiddenGroups(Some(sid_unmapped))).await.unwrap();
+            let sys_unmapped = build_system(
+                vec![("future_unmapped", "MARKER_UNMAPPED".to_owned())],
+                &all_hidden,
+                sid_unmapped,
+            );
+            assert!(sys_unmapped.contains("MARKER_UNMAPPED"));
+        });
     }
 
     fn cells_of(reply: &str) -> Vec<surface::cell::Cell> {

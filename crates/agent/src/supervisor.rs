@@ -29,7 +29,8 @@ use tokio::task::AbortHandle;
 use tokio_util::sync::CancellationToken;
 use tools::{
     ActivitySink, Admission, Admit, ApprovalId, ApprovalRequested, ApprovalResolved,
-    DefaultHiddenCategories, InstallCommunicationAccess, JOBS_ACTOR, JobEvent, JobExit, JobId,
+    DefaultHiddenCategories, HiddenGroups, InstallCommunicationAccess, JOBS_ACTOR, JobEvent,
+    JobExit, JobId,
     JobKind, Jobs, ListPrompts, ListTools, Notice, REGISTRY_ACTOR, RearmReminder, RegisterActivity,
     RegisterPrompt, RegisterTool, ReminderEvent, RestoreAlwaysAsk, RestoreApprovals, RestoreHidden,
     Risk, SetCap, SetParent, SetPromoteAfter, Settle, ToolRegistry,
@@ -11264,8 +11265,12 @@ impl Message<ShowPrompt> for Agents {
         if let Some(reg) = &registry
             && let Ok(mut b) = reg.ask(ListPrompts).await
         {
+            let hidden_groups = reg
+                .ask(HiddenGroups(m.session))
+                .await
+                .unwrap_or_default();
             crate::prompt_sections::apply_plugin_state(&mut b, &prompt_state);
-            blocks = prompt_blocks(b, toolset.as_ref(), attended);
+            blocks = prompt_blocks(b, toolset.as_ref(), attended, &hidden_groups);
         }
         let subagent_model = self.subagent_model_id();
         let subagent_effort = self.subagent_effort();
