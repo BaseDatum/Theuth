@@ -22954,7 +22954,7 @@
           },
           {
             "const": "acquiring",
-            "description": "Taking the venue and the build slot.",
+            "description": "Taking the venue.",
             "type": "string"
           },
           {
@@ -23088,7 +23088,7 @@
           },
           {
             "const": "acquiring",
-            "description": "Taking the venue and the build slot.",
+            "description": "Taking the venue.",
             "type": "string"
           },
           {
@@ -88550,7 +88550,7 @@
           },
           "slot_holders": {
             "default": [],
-            "description": "Owners of the machine's build slots at start (`pid label epoch argv` lines; §5.5).",
+            "description": "Legacy: lock holders recorded by older versions; no longer written.",
             "items": {
               "type": "string"
             },
@@ -94077,7 +94077,7 @@
           },
           "slot_holders": {
             "default": [],
-            "description": "Owners of the machine's build slots at start (`pid label epoch argv` lines; §5.5).",
+            "description": "Legacy: lock holders recorded by older versions; no longer written.",
             "items": {
               "type": "string"
             },
@@ -117726,7 +117726,7 @@
           },
           "local": {
             "default": false,
-            "description": "Allow Tier B on this machine (inside the window, on AC, idle, holding a build slot,\naborting within one step on keyboard / mouse activity). Off: a mesh GPU node or nothing.",
+            "description": "Allow Tier B on this machine (inside the window, on AC, idle,\naborting within one step on keyboard / mouse activity). Off: a mesh GPU node or nothing.",
             "type": "boolean"
           },
           "lr": {
@@ -119691,7 +119691,7 @@
           },
           {
             "const": "acquiring",
-            "description": "Taking the venue and the build slot.",
+            "description": "Taking the venue.",
             "type": "string"
           },
           {
@@ -119794,7 +119794,7 @@
           },
           "local": {
             "default": false,
-            "description": "Allow Tier B on this machine (inside the window, on AC, idle, holding a build slot,\naborting within one step on keyboard / mouse activity). Off: a mesh GPU node or nothing.",
+            "description": "Allow Tier B on this machine (inside the window, on AC, idle,\naborting within one step on keyboard / mouse activity). Off: a mesh GPU node or nothing.",
             "type": "boolean"
           },
           "lr": {
@@ -121777,7 +121777,7 @@
           },
           {
             "const": "acquiring",
-            "description": "Taking the venue and the build slot.",
+            "description": "Taking the venue.",
             "type": "string"
           },
           {
@@ -121877,7 +121877,7 @@
           },
           "local": {
             "default": false,
-            "description": "Allow Tier B on this machine (inside the window, on AC, idle, holding a build slot,\naborting within one step on keyboard / mouse activity). Off: a mesh GPU node or nothing.",
+            "description": "Allow Tier B on this machine (inside the window, on AC, idle,\naborting within one step on keyboard / mouse activity). Off: a mesh GPU node or nothing.",
             "type": "boolean"
           },
           "lr": {

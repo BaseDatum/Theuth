@@ -56,7 +56,7 @@ pub enum RunState {
     Eligible,
     /// Preconditions failed; re-checked every 60 s.
     Waiting,
-    /// Taking the venue and the build slot.
+    /// Taking the venue.
     Acquiring,
     /// Training steps are executing.
     Running,

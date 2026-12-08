@@ -144,7 +144,7 @@ pub async fn sample(
         // whole-second stamp here would put a sub-second bench's neighbours on the cut
         // (140-P2 live: `02:26:16Z` on every finished sample, the pending row had ms).
         at: crate::store::now(),
-        slot_holders: slot::build_slot_holders(),
+        slot_holders: Vec::new(),
         failure,
         case_values: scanned.case_values,
         spend_nanos: scanned.spend_nanos,
@@ -294,8 +294,7 @@ async fn run(
         .env("AUTORESEARCH_EVALUATOR", req.evaluator)
         .env("GIT_TERMINAL_PROMPT", "0");
     if wrapper.is_some() {
-        cmd.env("BUILD_SLOTS", "1")
-            .env("BUILD_LABEL", format!("bench:{}", req.slug));
+        cmd.env("BUILD_LABEL", format!("bench:{}", req.slug));
     }
     for (k, v) in extra_env {
         cmd.env(k, v);

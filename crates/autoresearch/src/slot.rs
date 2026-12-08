@@ -1,9 +1,9 @@
 //! W1 MEASURE — the machine bench slot and the load precondition (design doc
 //! 140 §5.5): `bench.lock = builtin` is a mkdir slot under
-//! `/tmp/theuth-bench-slots/0` with an owner file `pid label epoch argv` (the
-//! build-lock layout); any other value is a wrapper command the sample runs
-//! through. Load = 1-minute average ÷ cores, waited for up to `bench.wait`,
-//! then the sample runs flagged `noisy`.
+//! `/tmp/theuth-bench-slots/0` with an owner file `pid label epoch argv`;
+//! any other value is a wrapper command the sample runs under. Load = 1-minute
+//! average ÷ cores, waited for up to `bench.wait`, then the sample runs
+//! flagged `noisy`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -15,8 +15,6 @@ use crate::error::{Error, Result};
 
 /// The builtin slot directory (one slot: a benchmark is exclusive).
 pub const SLOT_DIR: &str = "/tmp/theuth-bench-slots";
-/// `~/.theuth/bin/build-lock`'s slots, read for the sample row.
-pub const BUILD_SLOT_DIR: &str = "/tmp/theuth-build-slots";
 /// `bench.lock` value selecting the mkdir slot.
 pub const BUILTIN: &str = "builtin";
 /// Load poll spacing (140 §5.5).
@@ -46,8 +44,8 @@ impl Drop for Slot {
 }
 
 /// Take the builtin slot for `label`, waiting until it is free or `cancel`
-/// fires; `argv` is the command the owner file names (build-lock's
-/// `pid label epoch argv` layout, 140 §5.5).
+/// fires; `argv` is the command the owner file names (`pid label epoch argv`,
+/// 140 §5.5).
 pub async fn acquire(
     cfg: &crate::config::Bench,
     label: &str,
@@ -99,11 +97,11 @@ async fn acquire_at(
         if owner_pid(dir)
             .is_some_and(|pid| pid != std::process::id() && !platform::process::pid_alive(pid))
         {
-            // Dead owner: reclaim (build-lock's rule; a dir without an owner file is a taker mid-write).
+            // Dead owner: reclaim (a dir without an owner file is a taker mid-write).
             let _ = std::fs::remove_dir_all(dir);
             continue;
         }
-        // Polite 5–10 s poll, like build-lock.
+        // Polite 5–10 s poll.
         let nap = Duration::from_secs(5 + attempt % 6);
         attempt += 1;
         tokio::select! {
@@ -181,11 +179,7 @@ pub fn charge_wait(slug: &str, n: u32, spent: Duration) {
 // ponytail: process-wide (slug, n, waited) list; a field on the experiment when W3 has one.
 static WAITED: Mutex<Vec<(String, u32, Duration)>> = Mutex::new(Vec::new());
 
-/// Who holds the build slots right now (`/tmp/theuth-build-slots/*/owner`), for the sample row.
-pub fn build_slot_holders() -> Vec<String> {
-    holders_in(Path::new(BUILD_SLOT_DIR))
-}
-
+#[cfg(test)]
 fn holders_in(dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();

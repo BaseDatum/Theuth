@@ -1574,7 +1574,7 @@ agent:
 #   effort: { executor: high, review: low, advisor: high }   # reserved: not applied yet (side calls and schedule files carry no effort)
 #   brief: { max_bytes: 12288, recent: 8, dead_ends: 30, ideas: 12, playbook_bytes: 4096, code_map_tokens: 1200 }
 #   novelty: { threshold: 0.6 }
-#   bench: { lock: builtin, max_load: 0.5, wait: 20m }   # lock: builtin | \"<wrapper command>\" (e.g. ~/.theuth/bin/build-lock)
+#   bench: { lock: builtin, max_load: 0.5, wait: 20m }   # lock: builtin | \"<wrapper command>\"
 #   max_parallel: 4
 #   confirm_budget_usd: 50   # draft cards above this need the user to type the amount
 #   keep_finished_days: 14   # finished worktrees are removed after this
@@ -2264,6 +2264,9 @@ async fn run() -> anyhow::Result<()> {
     js_runtime::init_platform();
 
     let rt = Runtime::new(config, data_dir);
+    if attached.is_none() {
+        cleanup_legacy_cargo_shims(&rt.data_dir);
+    }
     // 187: MCP servers start only on their home engine, so the tools plugin needs this
     // engine's mesh id before the mesh plugin (later in the list, absent under `--acp`) runs.
     if let Some(id) = mesh::stored_self_id(&rt.data_dir) {
@@ -3055,6 +3058,62 @@ async fn cells_before_update(data_dir: &Path, stop_cells: bool) -> anyhow::Resul
     }
 }
 
+/// Legacy v2.43.0 shim subcommand token (split so no live CLI symbol remains).
+const LEGACY_SHIM_SUBCMD: &str = concat!("__", "cargo-shim");
+
+/// Best-effort one-time removal of leftover v2.43.0 `cargo`/`rustc` shims under
+/// `<data_dir>/run/bin/`. Leaves every other file or non-theuth binary untouched.
+fn cleanup_legacy_cargo_shims(data_dir: &Path) {
+    let bin_dir = data_dir.join("run").join("bin");
+    let current_exe = std::env::current_exe()
+        .ok()
+        .map(|p| std::fs::canonicalize(&p).unwrap_or(p));
+    let names: &[&str] = if cfg!(windows) {
+        &["cargo", "rustc", "cargo.cmd", "rustc.cmd"]
+    } else {
+        &["cargo", "rustc"]
+    };
+    for name in names {
+        let path = bin_dir.join(name);
+        if is_legacy_theuth_shim(&path, current_exe.as_deref()) {
+            match std::fs::remove_file(&path) {
+                Ok(()) => tracing::debug!("removed legacy cargo shim {}", path.display()),
+                Err(e) => {
+                    tracing::debug!(
+                        "legacy cargo shim removal skipped ({}): {e}",
+                        path.display()
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn is_legacy_theuth_shim(path: &Path, current_exe: Option<&Path>) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        let Ok(target) = std::fs::read_link(path) else {
+            return false;
+        };
+        if target.to_string_lossy().contains(LEGACY_SHIM_SUBCMD) {
+            return true;
+        }
+        if let Some(exe) = current_exe {
+            let resolved = std::fs::canonicalize(path).unwrap_or(target);
+            if resolved == exe {
+                return true;
+            }
+        }
+        return false;
+    }
+    if !meta.file_type().is_file() || meta.len() > 4096 {
+        return false;
+    }
+    std::fs::read_to_string(path).is_ok_and(|text| text.contains(LEGACY_SHIM_SUBCMD))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3391,5 +3450,181 @@ mod tests {
             Cli::try_parse_from(["t", "--owner", "+15551234567"]).is_err(),
             "--owner requires --link-signal or --link-whatsapp"
         );
+    }
+
+    #[tokio::test]
+    async fn upgrade_compat_ignores_builds_config_cleans_shims_and_keeps_path_clean() {
+        use std::sync::atomic::AtomicU64;
+        use tools::Tool as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().to_path_buf();
+        let config_path = data_dir.join("config.yaml");
+        std::fs::write(
+            &config_path,
+            "builds:\n  max_concurrent: 3\n  min_free_memory_pct: 20\nagent:\n  model: openai/gpt-5\ndouble:\n  enabled: false\nautoresearch:\n  enabled: true\nmodels:\n  accelerator: auto\n",
+        )
+        .unwrap();
+
+        // 1. Config with legacy `builds:` section loads cleanly.
+        let config = Figment::new().merge(Yaml::file(&config_path));
+        let rt = Runtime::new(config, data_dir.clone());
+        let _: models::accelerator::ModelsConfig = rt.section("models").unwrap();
+        let _: double::DoubleConfig = rt.section("double").unwrap();
+        let _: autoresearch::AutoresearchConfig = rt.section("autoresearch").unwrap();
+        let _: agent::AgentConfig = rt.section("agent").unwrap();
+        let _: tools::ToolsConfig = rt.section("tools").unwrap_or_default();
+
+        // 2. Startup shim cleanup removes legacy cargo/rustc shims and leaves other files intact.
+        let run_bin = data_dir.join("run").join("bin");
+        std::fs::create_dir_all(&run_bin).unwrap();
+        let shim_body = format!(
+            "#!/bin/sh\nexec '/usr/local/bin/t' {LEGACY_SHIM_SUBCMD} --tool cargo -- \"$@\"\n"
+        );
+        std::fs::write(run_bin.join("cargo"), &shim_body).unwrap();
+        std::fs::write(run_bin.join("rustc"), &shim_body).unwrap();
+        std::fs::write(run_bin.join("keep-me"), "#!/bin/sh\necho hi\n").unwrap();
+        cleanup_legacy_cargo_shims(&data_dir);
+        assert!(!run_bin.join("cargo").exists(), "legacy cargo shim removed");
+        assert!(!run_bin.join("rustc").exists(), "legacy rustc shim removed");
+        assert!(run_bin.join("keep-me").exists(), "unrelated file kept");
+
+        // Non-shim cargo file must never be deleted.
+        std::fs::write(run_bin.join("cargo"), "#!/bin/sh\necho custom\n").unwrap();
+        cleanup_legacy_cargo_shims(&data_dir);
+        assert!(run_bin.join("cargo").exists(), "non-shim cargo preserved");
+
+        let run_bin_str = run_bin.to_string_lossy().into_owned();
+        let session = runtime::SessionId::new();
+        let cx = tools::ToolCx {
+            session,
+            call_id: String::new(),
+            quiet: false,
+            resources: tools::SessionResources::durable_arc(&data_dir),
+            cancel: rt.shutdown.child_token(),
+            promote_after: None,
+        };
+
+        // 3a. shell() PATH prepends no `<data_dir>/run/bin`.
+        let jobs = tools::jobs::start(
+            &rt,
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(30),
+        )
+        .unwrap();
+        let shell_tool = tools::shell::ShellTool::new(jobs.clone(), false);
+        let shell_out = shell_tool
+            .call(
+                tools::shell::ShellArgs {
+                    command: "printf '%s' \"$PATH\"".into(),
+                    cwd: Some(data_dir.clone()),
+                    timeout_secs: Some(10),
+                    env: None,
+                },
+                cx.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !shell_out.content.contains(&run_bin_str),
+            "shell() PATH must not include run/bin: {}",
+            shell_out.content
+        );
+
+        // 3b. start() PTY PATH prepends no `<data_dir>/run/bin`.
+        #[cfg(not(target_os = "ios"))]
+        {
+            let pty_out_file = data_dir.join("pty-path.txt");
+            let start_tool = tools::pty::StartTool::new(
+                jobs.clone(),
+                shell_tool.shells(),
+                std::time::Duration::from_secs(5),
+                std::sync::Arc::new(AtomicU64::new(0)),
+                Some(PathBuf::from("/bin/sh")),
+            );
+            let _ = start_tool
+                .call(
+                    tools::pty::StartArgs {
+                        command: format!("printf '%s' \"$PATH\" > '{}'", pty_out_file.display()),
+                        name: Some("path-probe".into()),
+                        cwd: Some(data_dir.clone()),
+                        env: None,
+                        ready: None,
+                        idle_secs: Some(0),
+                    },
+                    cx.clone(),
+                )
+                .await
+                .unwrap();
+            let mut pty_path = None;
+            for _ in 0..50 {
+                if let Ok(s) = std::fs::read_to_string(&pty_out_file)
+                    && !s.is_empty()
+                {
+                    pty_path = Some(s);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            let pty_path = pty_path.expect("start() PTY probe wrote PATH");
+            assert!(
+                !pty_path.contains(&run_bin_str),
+                "start() PTY PATH must not include run/bin: {pty_path}"
+            );
+        }
+
+        // 3c. ACP child PATH prepends no `<data_dir>/run/bin`.
+        #[cfg(not(target_os = "ios"))]
+        {
+            let acp_out_file = data_dir.join("acp-path.txt");
+            let acp_dir = data_dir.join("acp");
+            std::fs::create_dir_all(&acp_dir).unwrap();
+            let script = format!(
+                "printf '%s' \"$PATH\" > '{}'; exit 1",
+                acp_out_file.display()
+            );
+            std::fs::write(
+                acp_dir.join("agents.yaml"),
+                format!(
+                    "probe:\n  command: /bin/sh\n  args:\n    - -c\n    - {}\n  plugin: false\n  mcp: false\n  skills: false\n",
+                    serde_json::to_string(&script).unwrap()
+                ),
+            )
+            .unwrap();
+            agent::supervisor::start(&rt).await.unwrap();
+            let agents =
+                runtime::kameo::actor::ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+                    .unwrap()
+                    .expect("agent actor registered");
+            let opts = agent::lifecycle::CreateSessionOptions {
+                cwd: Some(data_dir.to_string_lossy().into_owned()),
+                harness: Some("probe".into()),
+                ..Default::default()
+            };
+            agents
+                .ask(agent::lifecycle::CreateSession {
+                    options: opts,
+                    peer: None,
+                })
+                .await
+                .expect("ACP probe session opened");
+            let mut acp_path = None;
+            for _ in 0..50 {
+                if let Ok(s) = std::fs::read_to_string(&acp_out_file)
+                    && !s.is_empty()
+                {
+                    acp_path = Some(s);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            let acp_path = acp_path.expect("ACP child probe wrote PATH");
+            assert!(
+                !acp_path.contains(&run_bin_str),
+                "ACP child PATH must not include run/bin: {acp_path}"
+            );
+        }
+
+        rt.shutdown.cancel();
     }
 }
