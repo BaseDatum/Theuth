@@ -255,9 +255,10 @@ const CHIP = 'inline-flex shrink-0 items-center gap-1 rounded-[4px] bg-sidebar-a
  * `prefix`: the chat header's `on ` (181 D4). 183 §12.1: `state` adds `· live` with a green dot (follow stream up), or `· offline`; `connected` adds nothing. */
 export function EngineChip({ owner, epoch, home, className, prefix = '', state }: { owner: string; epoch: number; home?: string | null; className?: string; prefix?: string; state?: 'live' | 'connected' | 'offline' }) {
   const label = useEngineLabel(owner)
-  const homeLabel = useEngineLabel(home ?? '')
+  const mesh = useMesh().data
+  const homeLabel = home ? locationName({ engine: home }, mesh) : null
   return (
-    <span title={engineChipTitle(owner, epoch, home ? homeLabel : null)} className={cn(CHIP, className)}>
+    <span title={engineChipTitle(owner, epoch, homeLabel ?? null)} className={cn(CHIP, className)}>
       {state === 'live' && <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />}
       {prefix}
       {label}

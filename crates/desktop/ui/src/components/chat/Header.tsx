@@ -32,7 +32,7 @@ import { type HeaderId, type Mode, decideTier, headerOrder, layout } from '@/lib
 import { isMacDesktop } from '@/lib/hotkeys'
 import { canPopout, isPopout, openPopout, type PopoutTarget } from '@/lib/popout'
 import { ownerState, useEngineLabel, useOwnerOffline } from '@/lib/owner'
-import { sessionLocation } from '@/lib/session-location'
+import { locationName, sessionLocation } from '@/lib/session-location'
 import { useMesh } from '@/components/tasks/queries'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
@@ -108,9 +108,10 @@ export function ParentItem({ parent, mode, observed }: { parent: string | null |
 }
 
 /** `name · epoch N` for the compact menu's Owner line; 183 §12.1 (the phone): `name · live · epoch N`. */
-function OwnerDetail({ owner, epoch, home, state }: { owner: string; epoch: number; home: string | null; state?: 'live' | 'connected' | 'offline' }) {
+export function OwnerDetail({ owner, epoch, home, state }: { owner: string; epoch: number; home: string | null; state?: 'live' | 'connected' | 'offline' }) {
   const label = useEngineLabel(owner)
-  const homeLabel = useEngineLabel(home ?? '')
+  const mesh = useMesh().data
+  const homeLabel = home ? locationName({ engine: home }, mesh) : null
   return <span title={home ? `runs on ${owner} · record on ${homeLabel}` : `owned by ${owner}`}>{[label, state === 'connected' ? undefined : state, `epoch ${epoch}`].filter(Boolean).join(' · ')}</span>
 }
 

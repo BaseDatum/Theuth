@@ -164,3 +164,17 @@ test('a top-level chat row of a node-hosted session names the node too', async (
   )
   expect(host.querySelector('span[title^="runs on"]')?.textContent).toBe('sky-cloud')
 })
+
+/** The hover of the header's `on HOST` chip. */
+async function headerChipTitle(): Promise<string | null> {
+  await headerChip()
+  return [...host.querySelectorAll('span')].find((e) => /^on /.test(e.textContent ?? ''))?.getAttribute('title') ?? null
+}
+
+test.each([
+  ['this engine', { remote_engine: CLOUD }, 'record on 333'],
+  ['a peer', { remote_engine: CLOUD, here: false, owner: OTHER }, 'record on xeus'],
+])('the header chip hover names the engine holding the record by name when it is %s', async (_where, over, text) => {
+  rpc.rows = [desk, row(over)]
+  expect(await headerChipTitle()).toContain(text)
+})

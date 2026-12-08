@@ -14,7 +14,7 @@ import { useApprovals } from '@/store/approvals'
 import { empty } from '@/store/reduce'
 import { useSessions } from '@/store/sessions'
 import { LOCAL, useEngines } from '@/link/engines'
-import { SessionItem } from './SessionItem'
+import { EngineChip, SessionItem } from './SessionItem'
 
 const navigate = vi.fn()
 const select = vi.fn()
@@ -334,4 +334,17 @@ test('on phone (isMobile): tapping a chat row focuses it in panes and closes the
     host.remove()
     window.matchMedia = prevMatchMedia
   }
+})
+
+test.each([
+  ['this engine (self_id)', 'hub', 'record on 333'],
+  ['a peer', 'p50', 'record on P50'],
+])('the sidebar engine chip hover names the record engine by name when it is %s', async (_where, home, text) => {
+  mesh.current = { self_id: 'hub', self_name: '333', peers: [peer('p50', 'P50'), peer('xeus', 'xeus')], stats: [] }
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const qc = new QueryClient()
+  await act(async () => root.render(createElement(QueryClientProvider, { client: qc }, createElement(EngineChip, { owner: 'xeus', epoch: 2, home }))))
+  expect(host.querySelector('span')?.getAttribute('title')).toContain(text)
+  await act(async () => root.unmount())
 })
