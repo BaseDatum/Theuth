@@ -17,6 +17,7 @@ import { backgroundColors } from '@/lib/background-colors'
 import { foldMirrored, mirrorsOf, treeRowOf } from '@/lib/remote-roots'
 import { cn } from '@/lib/utils'
 import type { CostBucket } from "@/rpc/bindings/method.agent.output"
+import type { PlacedRow } from "@/lib/remote-model"
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import type { AgentInfo } from '@/store/ui-events'
 import type { AgentState } from "@/rpc/bindings/method.agent.output"
@@ -107,8 +108,8 @@ export const SubagentRow = memo(function SubagentRow({
   /** Tick mode (`Ticks`, the broadcast picker): a checkbox leads the row and a click ticks it instead of opening. */
   ticked?: boolean
   tick?(id: string): void
-  /** Sidebar-only: the session's engine for the machine badge (`MachineChip`); the Agents page passes none. */
-  machine?: { owner: string; epoch: number; here: boolean }
+  /** Sidebar-only: the session's `list_sessions` row, for the machine badge (`MachineChip`: where it runs); the Agents page passes none. */
+  machine?: PlacedRow & { epoch: number }
   /** 238: checked-out task title for a stream row, when known. */
   taskLabel?: string
   /** The session a click opens, when not the row's own: a remote child's proxy opens its remote root (`remote-roots`). */
@@ -216,7 +217,7 @@ export const SubagentRow = memo(function SubagentRow({
           {shortModel(row.model)}
         </span>
       )}
-      {machine && <MachineChip {...machine} />}
+      {machine && <MachineChip row={machine} agent={row.agent} />}
       <span className="shrink-0 tabular-nums text-fg-tertiary">{ago(agoFrom(row), now)}</span>
     </>
   )
@@ -344,7 +345,8 @@ export function AgentTree({ session, active, liveOnly = false, tick }: { session
   const { data: sessions = NO_SESSIONS } = useQuery({ enabled: canQuery1, queryKey: queryKeys.sessions, queryFn: () => api.list_sessions() })
   const { data: tasks } = useTasks()
   const tree = useMemo(() => descendantKey(sessions, session), [sessions, session])
-  // Each row's engine for its machine badge: its own `list_sessions` row, else the root's (a child runs where it was spawned).
+  // Each row's machine badge reads where it RUNS (`sessionLocation`) from its own `list_sessions` row (a node child's proxy
+  // carries `remote_engine`); a child with no row yet takes the root's, which a native child shares.
   const byId = useMemo(() => new Map(sessions.map((s) => [s.id, s])), [sessions])
   const mirrors = mirrorsOf(sessions)
   // The last fetch: a new session seeds at once, a changed subtree refetches after 300 ms of quiet.

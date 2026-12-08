@@ -32,7 +32,7 @@ import { type HeaderId, type Mode, decideTier, headerOrder, layout } from '@/lib
 import { isMacDesktop } from '@/lib/hotkeys'
 import { canPopout, isPopout, openPopout, type PopoutTarget } from '@/lib/popout'
 import { ownerState, useEngineLabel, useOwnerOffline } from '@/lib/owner'
-import { runsOn } from '@/lib/remote-model'
+import { sessionLocation } from '@/lib/session-location'
 import { useMesh } from '@/components/tasks/queries'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
@@ -108,9 +108,10 @@ export function ParentItem({ parent, mode, observed }: { parent: string | null |
 }
 
 /** `name · epoch N` for the compact menu's Owner line; 183 §12.1 (the phone): `name · live · epoch N`. */
-function OwnerDetail({ owner, epoch, state }: { owner: string; epoch: number; state?: 'live' | 'connected' | 'offline' }) {
+function OwnerDetail({ owner, epoch, home, state }: { owner: string; epoch: number; home: string | null; state?: 'live' | 'connected' | 'offline' }) {
   const label = useEngineLabel(owner)
-  return <span title={`owned by ${owner}`}>{[label, state === 'connected' ? undefined : state, `epoch ${epoch}`].filter(Boolean).join(' · ')}</span>
+  const homeLabel = useEngineLabel(home ?? '')
+  return <span title={home ? `runs on ${owner} · record on ${homeLabel}` : `owned by ${owner}`}>{[label, state === 'connected' ? undefined : state, `epoch ${epoch}`].filter(Boolean).join(' · ')}</span>
 }
 
 /**
@@ -208,8 +209,9 @@ export function Header({
   const mesh = useMesh()
   const parked = useOwnerOffline((s) => !!session && s.by[session] !== undefined)
   const followed = useSessionField(session ?? '', 'following') === true
-  // Where it runs when not here: the owner of a chat homed on another machine, or the node a helper was spawned on.
-  const machine = session ? runsOn(row, liveAgent, mesh.data) : undefined
+  // Where it runs when not here (`sessionLocation`): the owner of a chat homed on another machine, or the node a helper runs on.
+  const where = session ? sessionLocation(row, liveAgent, mesh.data) : undefined
+  const machine = where?.engine ? { engine: where.engine, home: where.home, owned: where.owned } : undefined
   const chip = machine ? ownerState(machine.engine, mesh.data?.peers, parked && machine.owned, followed && machine.owned) : undefined
   // 183 §12.10: a chat exported to contacts says who can message it.
   const shared = sharedLabel(useSharing(session))
@@ -283,9 +285,9 @@ export function Header({
     owner: (mode) =>
       machine && row ? (
         mode === 'row' ? (
-          <MenuRow icon={Network} label={machine.owned ? 'Owner' : 'Runs on'} detail={<OwnerDetail owner={machine.engine} epoch={row.epoch} state={chip} />} />
+          <MenuRow icon={Network} label={machine.owned && !machine.home ? 'Owner' : 'Runs on'} detail={<OwnerDetail owner={machine.engine} epoch={row.epoch} home={machine.home} state={chip} />} />
         ) : (
-          <EngineChip owner={machine.engine} epoch={row.epoch} prefix="on " state={chip} />
+          <EngineChip owner={machine.engine} epoch={row.epoch} home={machine.home} prefix="on " state={chip} />
         )
       ) : null,
     shared: (mode) =>
