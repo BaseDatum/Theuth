@@ -125,16 +125,26 @@ export type Model = {
   favorites: string[]
   /** Star / unstar `id` (127); the menu stays open, the list re-renders from the reply and the event. */
   toggleFavorite(id: string): Promise<void>
-  /** An ACP child's harness options (75 §8); `undefined` until loaded, `null` when the process is gone. */
+  /**
+   * An ACP child's harness options (75 §8); `undefined` until loaded. A refetch that fails (the process is parked or gone)
+   * keeps the last options, so the picker stays; `null` only when they never loaded and the process is gone.
+   */
   harness: ConfigOption[] | null | undefined
   /** Option id → value queued for the turn's end (`set_harness_option` answered `pending`). */
   pending: Record<string, string>
   setHarnessOption(configId: string, value: string): Promise<void>
-  /** `resume_child` (75 §10): set on an idle ACP child; restarts its harness in the stored session context. */
+  /** `resume_child` (75 §10): set only while an idle ACP child's harness process is not answering; restarts it in the stored session context. */
   resume: (() => Promise<void>) | null
   /** Closes whichever surface showed the picker: the picker's `onClose` (an effort chip, or a model without levels). */
   done(): void
 }
+
+/** Reads of `harness_options` after a successful `resume_child` (the harness process connects a moment later). */
+const RESUME_READ_RETRIES = 8
+const RESUME_READ_DELAY = 500
+
+/** The px the Resume button beside the picker takes from the label's room (icon, gap, text, padding). */
+const RESUME_ROOM = 84
 
 /** `done` closes whichever surface showed the picker; the picker calls it once the choice is complete. */
 function useModel({ session, targetEngine }: Props, done: () => void): Model {
@@ -166,13 +176,14 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
   const harnessLive = acp && !node && where.settled
   const draftAcp = !session && isHarnessSession(agent)
   const cachedHarness = useHarnessOptionsCache((s) => (draftAcp ? (s.by[agent.trim()] ?? null) : null))
+  const loadOptions = async () => {
+    const options = await api.harness_options(session ?? '')
+    if (agent) rememberHarnessOptions(agent, options)
+    return options
+  }
   const { data: liveHarness, isError } = useQuery({
     queryKey: harnessOptionsKey(session ?? ''),
-    queryFn: async () => {
-      const options = await api.harness_options(session ?? '')
-      if (agent) rememberHarnessOptions(agent, options)
-      return options
-    },
+    queryFn: loadOptions,
     enabled: canQuery2 && (harnessLive),
     retry: false,
   })
@@ -263,7 +274,12 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
     if (!session) return
     try {
       const r = await api.resume_child(session)
-      void qc.invalidateQueries({ queryKey: harnessOptionsKey(session) })
+      // The relaunched harness connects after `resume_child` answers: read the options until it does, so a press that
+      // succeeded never leaves the options unread (and the Resume button up).
+      const key = harnessOptionsKey(session)
+      await qc.cancelQueries({ queryKey: key })
+      // A read that never succeeds stays in the query's error state: the Resume button remains for another press.
+      void qc.fetchQuery({ queryKey: key, queryFn: loadOptions, staleTime: 0, retry: RESUME_READ_RETRIES, retryDelay: RESUME_READ_DELAY }).catch(() => {})
       // 146 D8: the engine says whether there was interrupted work to continue.
       toast(r === 'prompted' ? 'resuming the interrupted task' : 'reconnected; the harness was idle, nothing to continue')
     } catch (e) {
@@ -285,10 +301,11 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
     setModel,
     setEffort,
     name: current?.name ?? model ?? (where.machine ? '—' : 'Model'),
-    harness: draftAcp ? draftHarnessOptions : (isError ? null : liveHarness),
+    // A failed refetch keeps the query's last data: the picker stays on the options it had.
+    harness: draftAcp ? draftHarnessOptions : (liveHarness ?? (isError ? null : undefined)),
     pending,
     setHarnessOption,
-    resume: harnessLive && !running ? resume : null,
+    resume: harnessLive && !running && isError ? resume : null,
     done,
   }
 }
@@ -300,13 +317,13 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
  * one row for whatever it runs, so its chips still have a home. Every row carries the thought_level values as its levels,
  * so a pick keeps the picker open on the chips (a queued model counts as the picked one).
  */
-export function HarnessPicker({ m, className, listClassName }: { m: Model; className?: string; listClassName?: string }) {
+export function HarnessPicker({ m, className, listClassName, resumeRow }: { m: Model; className?: string; listClassName?: string; resumeRow?: boolean }) {
   const { model, effort } = harnessGroups(m.harness ?? [])
   const agent = m.agent ?? 'harness'
   const named = (option: ConfigOption, v: { name: string; value: string }) => (v.value === m.pending[option.id] ? `${v.name} · after this turn` : v.name)
   const levels = effort ? effort.options.map((v) => v.value) : []
   const models = (model ? model.options.map((v) => stubModel(v.value, named(model, v), v.value.includes('/') ? v.value.split('/')[0]! : agent)) : [stubModel(agent, m.harnessModel ?? agent, agent)]).map((r) => ({ ...r, efforts: levels }))
-  return (
+  const picker = (
     <ModelPicker
       models={models}
       model={model ? (m.pending[model.id] ?? model.current) : agent}
@@ -324,6 +341,17 @@ export function HarnessPicker({ m, className, listClassName }: { m: Model; class
       className={className}
       listClassName={listClassName}
     />
+  )
+  // The icon step has no room beside the trigger: Resume is the picker's own last row there.
+  if (!resumeRow || !m.resume) return picker
+  return (
+    <>
+      {picker}
+      <button type="button" className={`${LEAD_ROW} border-t border-border-subtle text-fg-tertiary`} title="restart the harness process in this session's stored context (session/load)" onClick={() => void m.resume?.()}>
+        <RotateCcw className="size-4 opacity-70" />
+        Resume
+      </button>
+    </>
   )
 }
 
@@ -517,7 +545,7 @@ function ModelCommand({ m, session, advisor, className, listClassName, footerCla
 }
 
 /** The picker in 127 §6's dialog (top of the band): `ComposerModel`'s on touch or mobile (194 D1). */
-function PickerDialogContent({ m, session, advisor }: { m: Model; session: string | null; advisor: boolean }) {
+function PickerDialogContent({ m, session, advisor, resumeRow }: { m: Model; session: string | null; advisor: boolean; resumeRow: boolean }) {
   const compactModal = useTouchLayout()
   const place = dialogPlacement(compactModal)
   const picker = cn('[&_[cmdk-input]]:h-12 **:data-[slot=command-input-wrapper]:h-12', place.picker)
@@ -527,7 +555,7 @@ function PickerDialogContent({ m, session, advisor }: { m: Model; session: strin
         <DialogTitle>{m.agent ? 'Harness' : 'Model'}</DialogTitle>
         <DialogDescription>{m.agent ? "Pick from the harness's options" : 'Pick the model and effort'}</DialogDescription>
       </DialogHeader>
-      {m.agent ? <HarnessPicker m={m} className={picker} listClassName={place.list} /> : <ModelCommand m={m} session={session} advisor={advisor} className={picker} listClassName={place.list} footerClassName={place.footer} />}
+      {m.agent ? <HarnessPicker m={m} className={picker} listClassName={place.list} resumeRow={resumeRow} /> : <ModelCommand m={m} session={session} advisor={advisor} className={picker} listClassName={place.list} footerClassName={place.footer} />}
     </DialogContent>
   )
 }
@@ -542,7 +570,7 @@ const QUIET = 'h-8 max-w-full min-w-0'
  * The model name with a cmdk-filtered list from `list_models`, the selected model's effort levels as chips under its
  * row, the Advisor and Knowledge harvester rows under the list. A fresh chat keeps its model and effort pick in the UI
  * until submit creates the session (148 R1: never the default). An ACP child (75 §8) gets the same picker over its
- * harness's own options (`HarnessPicker`); with the process gone it shows `omp · <model>` as plain text and `Resume`.
+ * harness's own options (`HarnessPicker`), which stay after a failed refetch; only a harness whose options never loaded shows `omp · <model>` as plain text, and `Resume` (beside the picker) appears while its process is not answering.
  * `/model`, `/effort` and the ⋯ menu's `Model: …` row open it (`useOpenOnSlash`); the advisor pill opens its Advisor
  * level. Hidden where the engine lacks the model methods, so hosts need no `Capability` of their own.
  */
@@ -576,7 +604,7 @@ function ComposerModelBody(props: Props) {
   const m = useModel(props, () => setOpen(false))
   useOpenOnSlash(props, () => setOpen(true))
   useOpenAdvisor(props.session, () => (setAdvisor(true), setOpen(true)))
-  const resume = m.resume && (
+  const resumeButton = m.resume && (
     <Button variant="ghost" size="sm" className="h-7 shrink-0 gap-1 px-2 text-xs text-fg-tertiary" title="restart the harness process in this session's stored context (session/load)" onClick={() => void m.resume?.()}>
       <RotateCcw className="size-3.5" /> Resume
     </Button>
@@ -586,7 +614,10 @@ function ComposerModelBody(props: Props) {
   // Every hook before the plain-text returns below.
   const local = !m.agent && !!m.current?.local
   const labels = modelLabels(m.agent ? harnessLabel(m) : m.name, effortLabel)
-  const step = useLabelStep(props.room, labels, local)
+  // Resume beside the picker takes its room off the label's; when only the icon fits, it moves into the picker.
+  const step = useLabelStep(props.room === undefined || !m.resume ? props.room : props.room - RESUME_ROOM, labels, local)
+  const resumeRow = !!m.resume && step === 3
+  const resume = resumeRow ? null : resumeButton
   if (m.watching) {
     return (
       <span className={cn(QUIET, 'flex items-center px-2 text-[13px] text-fg-tertiary')} title="the harness runs this subagent; its model is not yours to pick" aria-disabled>
@@ -611,7 +642,7 @@ function ComposerModelBody(props: Props) {
     return (
       <span className={cn(QUIET, 'flex items-center gap-1 px-2 text-[13px] text-fg-tertiary')} title={m.harness === null ? 'harness process not running' : 'External harness'}>
         <span className="min-w-0 truncate">{harnessLabel(m)}</span>
-        {resume}
+        {resumeButton}
       </span>
     )
   }
@@ -652,13 +683,13 @@ function ComposerModelBody(props: Props) {
       {compactModal ? (
         <Dialog open={open} onOpenChange={onOpenChange}>
           {shown(<DialogTrigger asChild>{trigger}</DialogTrigger>)}
-          <PickerDialogContent m={m} session={props.session} advisor={advisor} />
+          <PickerDialogContent m={m} session={props.session} advisor={advisor} resumeRow={resumeRow} />
         </Dialog>
       ) : (
         <Popover open={open} onOpenChange={onOpenChange}>
           {shown(<PopoverTrigger asChild>{trigger}</PopoverTrigger>)}
           <PopoverContent side="top" align="end" sideOffset={8} collisionPadding={8} className="w-80 max-w-[calc(100vw-1rem)] p-0">
-            {m.agent ? <HarnessPicker m={m} listClassName={list} /> : <ModelCommand m={m} session={props.session} advisor={advisor} listClassName={list} />}
+            {m.agent ? <HarnessPicker m={m} listClassName={list} resumeRow={resumeRow} /> : <ModelCommand m={m} session={props.session} advisor={advisor} listClassName={list} />}
           </PopoverContent>
         </Popover>
       )}
