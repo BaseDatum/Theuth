@@ -1,21 +1,25 @@
 //! `forma` modeling kernel adapter behind [`Kernel`] (contract §3, design §10).
 //!
-//! Upstream bugs avoided in this adapter (no fork / no `[patch]` needed):
+//! Upstream bugs avoided in this adapter:
 //! - forma #57 (`forma-cli` ignores `--out` extension): we never link `forma-cli`;
-//!   we call `Scene::export_scene_glb_bytes` / `export_mesh_bytes_with_unit` directly
-//!   and name artifacts ourselves.
+//!   we write GLB/OBJ/3MF directly from [`Model`] and call `forma_core::export`
+//!   directly for STL/STEP/SVG, naming artifacts ourselves.
 //! - forma #58 (`Scene::merged_mesh(None)` returns only the last modified part):
 //!   we NEVER call `Scene::merged_mesh(None)`. We extract every part via
 //!   `part_names()` + `get_part()`, and for CPU rendering / single-mesh exports we
 //!   build the union ourselves with `PolyMesh::new()` + `PolyMesh::append_mesh`.
 
+use std::collections::HashMap;
+
+use forma_core::Scene;
 use forma_core::math::Vec3;
 use forma_core::mesh::{Material as FormaMaterial, PolyMesh};
 use forma_core::units::Unit as FormaUnit;
-use forma_core::Scene;
 use forma_lang::Dialect as FormaDialect;
 
-use crate::backend::{CpuRenderOpts, CpuView, Dialect, EvalOpts, EvalOutput, Format, Kernel, KernelError};
+use crate::backend::{
+    CpuRenderOpts, CpuView, Dialect, EvalOpts, EvalOutput, Format, Kernel, KernelError,
+};
 use crate::limits::{HARD_MAX_PREVIEW_SIZE, MIN_PREVIEW_SIZE};
 use crate::scene::{BBox, Material, Model, Part, Unit};
 
@@ -77,7 +81,8 @@ impl Kernel for FormaKernel {
             let part = polymesh_to_part(name, mesh);
             let tri_count = part.indices.len() / 3;
             if opts.max_faces_per_part > 0
-                && (mesh.faces.len() > opts.max_faces_per_part || tri_count > opts.max_faces_per_part)
+                && (mesh.faces.len() > opts.max_faces_per_part
+                    || tri_count > opts.max_faces_per_part)
             {
                 let faces = mesh.faces.len().max(tri_count);
                 return Err(KernelError::Refused(format!(
@@ -114,27 +119,33 @@ impl Kernel for FormaKernel {
 
     fn export(&self, model: &Model, format: Format) -> Result<Vec<u8>, KernelError> {
         if model.parts.is_empty() {
-            return Err(KernelError::Failed("cannot export a model with no parts".into()));
+            return Err(KernelError::Failed(
+                "cannot export a model with no parts".into(),
+            ));
         }
         let unit = to_forma_unit(model.unit);
         match format {
-            Format::Glb => {
-                // Multi-node GLB preserving every part name as a separate glTF 2.0 node.
-                // Never calls forma-cli (avoids #57) and never calls Scene::merged_mesh (avoids #58).
-                let mut scene = Scene::new();
-                scene.allow_fs_import = false;
-                scene.max_faces_per_part = 0;
-                scene.unit = unit;
-                for part in &model.parts {
-                    scene
-                        .set_part(part.name.clone(), part_to_polymesh(part))
-                        .map_err(|e| KernelError::Failed(format!("prepare part '{}': {e}", part.name)))?;
+            Format::Glb => super::export::write_model_glb(model),
+            Format::Obj => super::export::write_model_obj(model),
+            Format::ThreeMf => super::export::write_model_3mf(model),
+            Format::Step => {
+                if model.parts.len() > 1 {
+                    let built: Vec<(String, PolyMesh)> = model
+                        .parts
+                        .iter()
+                        .map(|p| (p.name.clone(), part_to_polymesh(p)))
+                        .collect();
+                    let refs: Vec<(&str, &PolyMesh)> =
+                        built.iter().map(|(n, m)| (n.as_str(), m)).collect();
+                    forma_core::export::write_scene_step_bytes_with_unit(&refs, unit)
+                        .map_err(|e| KernelError::Failed(format!("step export failed: {e}")))
+                } else {
+                    let mesh = part_to_polymesh(&model.parts[0]);
+                    forma_core::export::write_step_bytes_with_unit(&mesh, unit)
+                        .map_err(|e| KernelError::Failed(format!("step export failed: {e}")))
                 }
-                scene
-                    .export_scene_glb_bytes(true)
-                    .map_err(|e| KernelError::Failed(format!("glb export failed: {e}")))
             }
-            Format::Stl | Format::ThreeMf | Format::Step | Format::Obj => {
+            Format::Stl => {
                 let merged = merge_model_mesh(model)?;
                 forma_core::export::export_mesh_bytes_with_unit(&merged, format.ext(), unit)
                     .map_err(|e| KernelError::Failed(format!("{format} export failed: {e}")))
@@ -160,11 +171,40 @@ impl Kernel for FormaKernel {
             CpuView::Quad => forma_core::render::render_quad_png_bytes(&merged, size)
                 .map_err(|e| KernelError::Failed(format!("cpu quad render failed: {e}"))),
             other => forma_core::render::render_view_png_bytes(&merged, size, other.as_str())
-                .map_err(|e| KernelError::Failed(format!("cpu {} render failed: {e}", other.as_str()))),
+                .map_err(|e| {
+                    KernelError::Failed(format!("cpu {} render failed: {e}", other.as_str()))
+                }),
         }
     }
 
     fn import(&self, bytes: &[u8], ext: &str) -> Result<Model, KernelError> {
+        if ext.eq_ignore_ascii_case("glb") {
+            let glb_parts = forma_core::import::read_glb_parts(bytes, None)
+                .map_err(|e| KernelError::Failed(format!("import .glb failed: {e}")))?;
+            if !glb_parts.is_empty() {
+                let mut parts = Vec::with_capacity(glb_parts.len());
+                let mut bbox = BBox::EMPTY;
+                for (name, mesh) in glb_parts {
+                    let part = polymesh_to_part(name, &mesh);
+                    for &v in &part.verts {
+                        bbox.include(v);
+                    }
+                    parts.push(part);
+                }
+                if bbox.is_empty() {
+                    bbox = BBox {
+                        min: [0.0; 3],
+                        max: [0.0; 3],
+                    };
+                }
+                return Ok(Model {
+                    parts,
+                    unit: Unit::Metre,
+                    bbox,
+                    source: None,
+                });
+            }
+        }
         let mesh = forma_core::import::import_mesh_bytes_with_opts(bytes, ext, None)
             .map_err(|e| KernelError::Failed(format!("import .{ext} failed: {e}")))?;
         let part = polymesh_to_part("model".to_owned(), &mesh);
@@ -233,59 +273,224 @@ fn from_forma_unit(u: FormaUnit) -> Unit {
     }
 }
 
-fn polymesh_to_part(name: String, mesh: &PolyMesh) -> Part {
-    let verts: Vec<[f32; 3]> = mesh
-        .verts
-        .iter()
-        .map(|v| [v.x as f32, v.y as f32, v.z as f32])
-        .collect();
-    let mut indices = Vec::with_capacity(mesh.faces.len() * 3);
-    for fi in 0..mesh.faces.len() {
-        for tri in mesh.triangulate_face(fi) {
-            indices.push(tri[0] as u32);
-            indices.push(tri[1] as u32);
-            indices.push(tri[2] as u32);
+fn from_forma_material(m: &FormaMaterial) -> Material {
+    Material {
+        name: m.name.clone(),
+        base_color: m.color,
+        metallic: m.metallic,
+        roughness: m.roughness,
+        emissive: m.emissive,
+        emissive_strength: m.emissive_strength,
+        transmission: m.transmission,
+        ior: m.ior,
+        double_sided: m.double_sided,
+    }
+}
+
+fn to_forma_material(m: &Material) -> FormaMaterial {
+    FormaMaterial {
+        name: m.name.clone(),
+        color: m.base_color,
+        metallic: m.metallic,
+        roughness: m.roughness,
+        emissive: m.emissive,
+        emissive_strength: m.emissive_strength,
+        transmission: m.transmission,
+        ior: m.ior,
+        double_sided: m.double_sided,
+    }
+}
+
+#[inline]
+fn f32_bits_canon(x: f32) -> u32 {
+    if !x.is_finite() || x == 0.0 {
+        0
+    } else {
+        x.to_bits()
+    }
+}
+
+#[inline]
+fn normalize_vec3_f32(v: Vec3, fallback: Vec3) -> [f32; 3] {
+    for cand in [v, fallback] {
+        let l2 = cand.len_sq();
+        if l2.is_finite() && l2 > 1e-18 {
+            let inv = 1.0 / l2.sqrt();
+            return [
+                (cand.x * inv) as f32,
+                (cand.y * inv) as f32,
+                (cand.z * inv) as f32,
+            ];
         }
     }
-    let material = mesh
-        .materials
-        .first()
-        .map(|m| Material {
-            name: m.name.clone(),
-            base_color: m.color,
-            metallic: m.metallic,
-            roughness: m.roughness,
-        })
-        .unwrap_or_default();
+    [0.0, 0.0, 1.0]
+}
+
+#[inline]
+fn triplanar_uv(p: Vec3, n: Vec3) -> [f32; 2] {
+    let ax = n.x.abs();
+    let ay = n.y.abs();
+    let az = n.z.abs();
+    if az >= ax && az >= ay {
+        [p.x as f32, p.y as f32]
+    } else if ax >= ay {
+        [p.y as f32, p.z as f32]
+    } else {
+        [p.x as f32, p.z as f32]
+    }
+}
+
+fn polymesh_to_part(name: String, mesh: &PolyMesh) -> Part {
+    let has_uvs = mesh
+        .faces
+        .iter()
+        .any(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len());
+    let corner_normals = mesh.compute_corner_normals();
+
+    let all_materials: Vec<Material> = mesh.materials.iter().map(from_forma_material).collect();
+    let primary_material = all_materials.first().cloned().unwrap_or_default();
+    let multi_material = all_materials.len() > 1;
+    let max_mat_id = all_materials.len().saturating_sub(1);
+
+    // Split vertices only at UV seams or sharp normal creases so smooth surfaces remain welded.
+    type CornerKey = (usize, [i32; 3], [u32; 2]);
+    let mut cache: HashMap<CornerKey, u32> = HashMap::with_capacity(mesh.verts.len());
+    let mut verts: Vec<[f32; 3]> = Vec::with_capacity(mesh.verts.len());
+    let mut normals: Vec<[f32; 3]> = Vec::with_capacity(mesh.verts.len());
+    let mut uvs: Vec<[f32; 2]> = if has_uvs {
+        Vec::with_capacity(mesh.verts.len())
+    } else {
+        Vec::new()
+    };
+    let mut indices: Vec<u32> = Vec::with_capacity(mesh.faces.len() * 3);
+    let mut face_materials: Vec<u16> = if multi_material {
+        Vec::with_capacity(mesh.faces.len())
+    } else {
+        Vec::new()
+    };
+
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let raw_n = mesh.face_normal(fi);
+        let cn = &corner_normals[fi];
+        let has_face_uvs = face.uvs.len() == face.verts.len();
+        let mat_id = (face.mat_id as usize).min(max_mat_id) as u16;
+
+        for [ca, cb, cc] in mesh.triangulate_face_corners(fi) {
+            let va = mesh.verts[face.verts[ca]];
+            let vb = mesh.verts[face.verts[cb]];
+            let vc = mesh.verts[face.verts[cc]];
+            let tri_n = (vb - va).cross(vc - va);
+            let fallback_n = if tri_n.len_sq() > 1e-18 { tri_n } else { raw_n };
+            let proj_n = if raw_n.len_sq() > 1e-18 {
+                raw_n
+            } else if tri_n.len_sq() > 1e-18 {
+                tri_n
+            } else {
+                cn[ca]
+            };
+
+            let mut out_tri = [0u32; 3];
+            for (slot, ci) in [ca, cb, cc].into_iter().enumerate() {
+                let vi = face.verts[ci];
+                let v = mesh.verts[vi];
+                let n = normalize_vec3_f32(cn[ci], fallback_n);
+                let uv_opt = if has_uvs {
+                    let uv = if has_face_uvs {
+                        let u = face.uvs[ci];
+                        [
+                            if u[0].is_finite() { u[0] } else { 0.0 },
+                            if u[1].is_finite() { u[1] } else { 0.0 },
+                        ]
+                    } else {
+                        triplanar_uv(v, proj_n)
+                    };
+                    Some(uv)
+                } else {
+                    None
+                };
+                let uv_key = match uv_opt {
+                    Some(uv) => [f32_bits_canon(uv[0]), f32_bits_canon(uv[1])],
+                    None => [0, 0],
+                };
+                let key: CornerKey = (
+                    vi,
+                    [
+                        (f64::from(n[0]) * 1e4).round() as i32,
+                        (f64::from(n[1]) * 1e4).round() as i32,
+                        (f64::from(n[2]) * 1e4).round() as i32,
+                    ],
+                    uv_key,
+                );
+                let out_idx = *cache.entry(key).or_insert_with(|| {
+                    let id = verts.len() as u32;
+                    verts.push([v.x as f32, v.y as f32, v.z as f32]);
+                    normals.push(n);
+                    if let Some(uv) = uv_opt {
+                        uvs.push(uv);
+                    }
+                    id
+                });
+                out_tri[slot] = out_idx;
+            }
+            if out_tri[0] != out_tri[1] && out_tri[1] != out_tri[2] && out_tri[2] != out_tri[0] {
+                indices.extend_from_slice(&out_tri);
+                if multi_material {
+                    face_materials.push(mat_id);
+                }
+            }
+        }
+    }
+
     Part {
         name,
         verts,
         indices,
-        material,
+        uvs: has_uvs.then_some(uvs),
+        normals: (!normals.is_empty()).then_some(normals),
+        material: primary_material,
+        materials: if multi_material {
+            all_materials
+        } else {
+            Vec::new()
+        },
+        face_materials: multi_material.then_some(face_materials),
     }
 }
 
 fn part_to_polymesh(part: &Part) -> PolyMesh {
     let mut mesh = PolyMesh::new();
+    // Weld identical vertex positions so seam/crease-split Parts rebuild watertight topology
+    // for STL, STEP, SVG blueprint, and CPU rendering while keeping per-face UVs and materials.
+    let mut pos_map: HashMap<[u32; 3], usize> = HashMap::with_capacity(part.verts.len());
+    let mut remap: Vec<usize> = Vec::with_capacity(part.verts.len());
     for &[x, y, z] in &part.verts {
-        mesh.add_vert(Vec3::new(f64::from(x), f64::from(y), f64::from(z)));
+        let key = [f32_bits_canon(x), f32_bits_canon(y), f32_bits_canon(z)];
+        let vi = *pos_map
+            .entry(key)
+            .or_insert_with(|| mesh.add_vert(Vec3::new(f64::from(x), f64::from(y), f64::from(z))));
+        remap.push(vi);
     }
-    for tri in part.indices.as_chunks::<3>().0 {
-        mesh.add_face(
-            vec![tri[0] as usize, tri[1] as usize, tri[2] as usize],
-            1,
-            None,
-        );
+
+    for mat in part.material_palette() {
+        mesh.materials.push(to_forma_material(mat));
     }
-    mesh.assign_material(
-        FormaMaterial {
-            name: part.material.name.clone(),
-            color: part.material.base_color,
-            metallic: part.material.metallic,
-            roughness: part.material.roughness,
-        },
-        None,
-    );
+
+    let uvs_slice = part.uvs.as_deref().filter(|u| u.len() == part.verts.len());
+    for (tri_idx, tri) in part.indices.as_chunks::<3>().0.iter().enumerate() {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if i0 >= remap.len() || i1 >= remap.len() || i2 >= remap.len() {
+            continue;
+        }
+        let (v0, v1, v2) = (remap[i0], remap[i1], remap[i2]);
+        if v0 == v1 || v1 == v2 || v2 == v0 {
+            continue;
+        }
+        let fi = mesh.add_face(vec![v0, v1, v2], 1, None);
+        mesh.faces[fi].mat_id = part.triangle_material_index(tri_idx) as u16;
+        if let Some(uvs) = uvs_slice {
+            mesh.faces[fi].uvs = vec![uvs[i0], uvs[i1], uvs[i2]];
+        }
+    }
     mesh
 }
 
