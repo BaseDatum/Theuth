@@ -268,8 +268,46 @@ pub struct Part {
     pub verts: Vec<[f32; 3]>,
     /// Triangle indices (`indices.len() % 3 == 0`).
     pub indices: Vec<u32>,
-    /// PBR material.
+    /// Optional per-vertex UV coordinates (`len == verts.len()`), e.g. from `unwrap()`.
+    pub uvs: Option<Vec<[f32; 2]>>,
+    /// Optional per-vertex normals (`len == verts.len()`).
+    pub normals: Option<Vec<[f32; 3]>>,
+    /// Primary PBR material (used for every face when [`Self::materials`] is empty).
     pub material: Material,
+    /// Per-part material palette when a part assigns multiple materials across faces.
+    /// When empty, every triangle uses [`Self::material`].
+    pub materials: Vec<Material>,
+    /// Optional per-triangle material index into [`Self::materials`] (`len == indices.len() / 3`).
+    pub face_materials: Option<Vec<u16>>,
+}
+
+impl Part {
+    /// Effective material palette for this part (never empty).
+    pub fn material_palette(&self) -> &[Material] {
+        if self.materials.is_empty() {
+            std::slice::from_ref(&self.material)
+        } else {
+            &self.materials
+        }
+    }
+
+    /// Material index inside [`Self::material_palette`] for triangle `tri_idx`.
+    pub fn triangle_material_index(&self, tri_idx: usize) -> usize {
+        let palette_len = self.material_palette().len();
+        if palette_len <= 1 {
+            return 0;
+        }
+        self.face_materials
+            .as_ref()
+            .and_then(|fm| fm.get(tri_idx).copied())
+            .map(|id| (id as usize).min(palette_len - 1))
+            .unwrap_or(0)
+    }
+
+    /// PBR material for triangle `tri_idx`.
+    pub fn triangle_material(&self, tri_idx: usize) -> &Material {
+        &self.material_palette()[self.triangle_material_index(tri_idx)]
+    }
 }
 
 /// Metallic-roughness PBR material (contract §2).
@@ -277,12 +315,22 @@ pub struct Part {
 pub struct Material {
     /// Material name.
     pub name: String,
-    /// Linear RGBA base colour.
+    /// Display sRGB base colour `[r, g, b]` plus linear `alpha` (`0.0..=1.0`).
     pub base_color: [f32; 4],
     /// Metallic factor (`0.0..=1.0`).
     pub metallic: f32,
     /// Roughness factor (`0.0..=1.0`).
     pub roughness: f32,
+    /// Display sRGB emissive colour `[r, g, b]` (`0.0..=1.0`; all zeros = non-emissive).
+    pub emissive: [f32; 3],
+    /// Emissive intensity multiplier (`>= 0.0`, default `1.0`).
+    pub emissive_strength: f32,
+    /// Optical transmission factor (`0.0..=1.0`, default `0.0`).
+    pub transmission: f32,
+    /// Index of refraction (`1.0..=3.0`, default `1.5`).
+    pub ior: f32,
+    /// Render both sides of faces (`doubleSided: true` in glTF).
+    pub double_sided: bool,
 }
 
 impl Default for Material {
@@ -292,6 +340,11 @@ impl Default for Material {
             base_color: [0.78, 0.80, 0.84, 1.0],
             metallic: 0.1,
             roughness: 0.55,
+            emissive: [0.0, 0.0, 0.0],
+            emissive_strength: 1.0,
+            transmission: 0.0,
+            ior: 1.5,
+            double_sided: false,
         }
     }
 }
