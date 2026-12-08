@@ -459,6 +459,42 @@ export function AutoresearchCard({ slug, event, text }: Extract<Entry, { kind: '
   )
 }
 
+const CHIP = 'rounded-full bg-layer-2 px-2 font-mono text-xs leading-5 text-fg-secondary'
+
+/** A desk stream's opening notice: a quiet dashed card (context, not an alert) saying which stream this is, who its
+ * live siblings are and the rules it runs under. Human words that followed the notice show under it as plain text. */
+export function StreamStartCard({ label, agent, siblings, message }: Extract<Entry, { kind: 'stream_start' }>) {
+  return (
+    <section aria-label={`Parallel stream ${label}`} className={cn(SHELL, 'border-dashed bg-transparent')}>
+      <div className={`${HEAD} text-xs text-fg-secondary`}>
+        <Radio className="size-3.5 shrink-0" aria-hidden="true" />
+        <span className="font-medium">Parallel stream</span>
+        <span className="rounded-full border border-border-subtle px-2 font-mono leading-5 text-foreground">{label}</span>
+        <span className="text-fg-tertiary">of {agent}'s desk</span>
+      </div>
+      <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
+        <dt className="text-fg-tertiary">Stream 0</dt>
+        <dd>
+          <span className={CHIP}>s0</span>
+        </dd>
+        <dt className="text-fg-tertiary">Live siblings</dt>
+        <dd className="flex min-w-0 flex-wrap gap-1">
+          {siblings.length === 0
+            ? 'none'
+            : siblings.map((s) => (
+                <span key={s} className={CHIP}>
+                  {s}
+                </span>
+              ))}
+        </dd>
+        <dt className="text-fg-tertiary">Rules</dt>
+        <dd className="text-fg-secondary">Shares the desk log, ledger and knowledge. Never writes the journal; finishes its request and stops.</dd>
+      </dl>
+      {message && <p className="mt-2 border-t border-border-subtle pt-2 whitespace-pre-wrap wrap-anywhere">{message}</p>}
+    </section>
+  )
+}
+
 /** `/home/sky/x` and `/Users/sky/x` as `~/x`: the card is read, not copied. */
 export const tilde = (path: string): string => path.replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, '~')
 
