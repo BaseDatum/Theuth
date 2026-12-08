@@ -6589,7 +6589,9 @@ fn pause_all_holds_parked_child_result_and_delivers_once_after_resume() {
             } = ev
                 && text.contains(report_body)
             {
-                panic!("parked child result must NOT deliver while pause_all is ON (got {session})");
+                panic!(
+                    "parked child result must NOT deliver while pause_all is ON (got {session})"
+                );
             }
         }
 
@@ -6732,5 +6734,335 @@ fn pause_all_holds_parked_child_result_and_delivers_once_after_resume() {
             "deliver_parked_to must not forward/fail remote parked exchange while paused"
         );
         rrt.shutdown.cancel();
+    });
+}
+
+/// Guard 1 (`supervisor.rs` `deliver_result`): while `pause_all` is ON and neither child nor
+/// remote-owned parent is owner-driven, a child's turn-final result for a parent owned by
+/// another engine is NOT forwarded (`deliver_result` returns `Ok(false)` and leaves the exchange
+/// `Accepted` with 0 `forward_peer` calls), and after resume it is forwarded exactly once.
+#[test]
+fn paused_result_for_remote_owned_parent_is_held_then_delivered_once_after_resume() {
+    crate::with_test_registry(async {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let scratch = crate::test_dir("pause-remote-deliver-result");
+        let dir = scratch.path().to_path_buf();
+
+        // In-process loopback mesh switch between local-engine and remote-engine so every
+        // `forward_peer` call is observed and counted without touching any live engine.
+        type ForwardedCall = (SessionId, SessionId, uuid::Uuid, String);
+        let net = super::peer_mesh::loopback::nodes(&["local-engine", "remote-engine"]);
+        let forwarded = Arc::new(AtomicUsize::new(0));
+        let captured: Arc<tokio::sync::Mutex<Vec<ForwardedCall>>> =
+            Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let remote_loop = net[1].clone();
+        let fwd_count = forwarded.clone();
+        let fwd_log = captured.clone();
+        let server_task = tokio::spawn(async move {
+            use replica::Transport;
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            while let Ok((_, stream)) = remote_loop.accept(replica::ALPN_RPC).await {
+                let fwd_count = fwd_count.clone();
+                let fwd_log = fwd_log.clone();
+                tokio::spawn(async move {
+                    let (read, mut write) = tokio::io::split(stream);
+                    let mut line = String::new();
+                    if BufReader::new(read).read_line(&mut line).await.is_ok() && !line.is_empty() {
+                        let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                        assert_eq!(req["method"], super::peer_mesh::METHOD);
+                        let session: SessionId =
+                            serde_json::from_value(req["params"][0].clone()).unwrap();
+                        let envelope: crate::PeerEnvelope =
+                            serde_json::from_value(req["params"][1].clone()).unwrap();
+                        let receipt = crate::PeerReceipt {
+                            id: envelope.id,
+                            to: format!("session:{session}"),
+                            state: crate::PeerMessageState::Accepted,
+                            reply_to: envelope.reply_to,
+                            reply: None,
+                            answered_by: None,
+                            error: None,
+                            task_id: None,
+                        };
+                        fwd_log.lock().await.push((
+                            session,
+                            envelope.from,
+                            envelope.id,
+                            envelope.text,
+                        ));
+                        fwd_count.fetch_add(1, Ordering::SeqCst);
+                        let rp = serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "result": receipt,
+                        });
+                        let _ = write.write_all(format!("{rp}\n").as_bytes()).await;
+                        let _ = write.flush().await;
+                    }
+                });
+            }
+        });
+
+        let parent = SessionId::new();
+        let child = SessionId::new();
+        let body = "child final result for remote parent";
+
+        // Phase 1: pause the engine, then deliver the local child's turn-final result to a
+        // parent owned by `remote-engine`. Guard 1 must hold it (`Ok(false)`, 0 forwards).
+        let receipt_id = {
+            let rt = Runtime::new(figment::Figment::new(), dir.clone());
+            let mut a = bare_agents(rt.clone(), Some("local-engine"), true).await;
+            a.transport = Some(net[0].clone());
+
+            a.store
+                .create_session(parent, "mockgw/fake-model", None, None, None)
+                .await
+                .unwrap();
+            a.store.owned_elsewhere(parent, "remote-engine").await;
+            a.store
+                .create_session(
+                    child,
+                    "mockgw/fake-model",
+                    Some(parent),
+                    Some("worker"),
+                    None,
+                )
+                .await
+                .unwrap();
+            a.mirror(parent).await;
+            a.mirror(child).await;
+            assert_eq!(
+                a.remote_owner(parent).await.as_deref(),
+                Some("remote-engine"),
+                "test setup: parent must be owned by remote-engine"
+            );
+            assert!(
+                a.remote_owner(child).await.is_none(),
+                "test setup: child must be owned locally"
+            );
+
+            let st = a
+                .apply_pause_all(PauseAll::active(1_000, "test-engine"), false)
+                .await
+                .unwrap();
+            assert!(st.paused);
+            assert!(!rt.is_owner_driven(child) && !rt.is_owner_driven(parent));
+
+            let turn = TurnId::new();
+            let delivered = a
+                .deliver_result(
+                    child,
+                    turn,
+                    parent,
+                    body,
+                    Some(body),
+                    None,
+                    false,
+                    false,
+                    false,
+                )
+                .await
+                .unwrap();
+            assert!(
+                !delivered,
+                "deliver_result must hold remote-parent result and return Ok(false) while paused"
+            );
+            assert_eq!(
+                forwarded.load(Ordering::SeqCst),
+                0,
+                "forward_peer must NOT be called while pause_all is ON"
+            );
+
+            let spared = a.store.spared_child_results().await.unwrap();
+            assert_eq!(
+                spared.len(),
+                1,
+                "held child result must remain a spared accepted exchange row"
+            );
+            let id = spared[0].receipt.id;
+            assert_eq!(
+                spared[0].receipt.state,
+                crate::PeerMessageState::Accepted,
+                "held exchange must remain Accepted while paused"
+            );
+            assert!(
+                !a.enqueued.contains(&id),
+                "paused guard must remove exchange id from enqueued"
+            );
+
+            a.store.close().await;
+            rt.shutdown.cancel();
+            id
+        };
+
+        // Phase 2: paused boot on the same data dir keeps the row held; resuming via
+        // `apply_pause_all(PauseAll::inactive(), false)` triggers `deliver_spared_results`
+        // (`pause_all.rs`) and forwards it to `remote-engine` exactly ONCE.
+        let rt2 = Runtime::new(figment::Figment::new(), dir);
+        assert!(
+            rt2.is_paused_all(),
+            "paused state must persist across paused restart"
+        );
+        let mut a2 = bare_agents(rt2.clone(), Some("local-engine"), true).await;
+        a2.transport = Some(net[0].clone());
+        a2.mirror(parent).await;
+        a2.mirror(child).await;
+        assert_eq!(
+            a2.remote_owner(parent).await.as_deref(),
+            Some("remote-engine"),
+            "parent must remain owned by remote-engine after reopen"
+        );
+
+        let open = a2.open_here().await;
+        a2.deliver_spared_results(&open).await;
+        assert_eq!(
+            forwarded.load(Ordering::SeqCst),
+            0,
+            "deliver_spared_results must still hold remote-parent result while paused"
+        );
+
+        let st_off = a2
+            .apply_pause_all(PauseAll::inactive(), false)
+            .await
+            .unwrap();
+        assert_eq!(st_off, PauseAll::inactive());
+        assert_eq!(
+            forwarded.load(Ordering::SeqCst),
+            1,
+            "held remote-parent result must be forwarded exactly once after resume"
+        );
+        {
+            let log = captured.lock().await;
+            assert_eq!(log.len(), 1);
+            assert_eq!(log[0].0, parent);
+            assert_eq!(log[0].1, child);
+            assert_eq!(log[0].2, receipt_id);
+            assert_eq!(log[0].3, body);
+        }
+
+        // Idempotent second resume must NOT duplicate the forward.
+        let _ = a2
+            .apply_pause_all(PauseAll::inactive(), false)
+            .await
+            .unwrap();
+        assert_eq!(
+            forwarded.load(Ordering::SeqCst),
+            1,
+            "idempotent resume must not duplicate remote forward"
+        );
+
+        a2.store.close().await;
+        rt2.shutdown.cancel();
+        server_task.abort();
+    });
+}
+
+/// Guard 2 (`supervisor.rs` `ReparentChild`): reparenting a non-owner-driven child under an
+/// owner-driven parent inherits owner-driven tree membership on both the store-reparent path
+/// and the already-current-parent path.
+#[test]
+fn reparented_child_of_owner_driven_parent_inherits_owner_driven() {
+    crate::with_test_registry(async {
+        let (_scratch, mut a) = agents_with(true).await;
+        let rt = a.rt.clone();
+        let store = a.store.clone();
+
+        let (old_parent, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        let (owner_parent, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        let agents = Agents::spawn(a);
+
+        // Engage pause_all, then mark `owner_parent` as owner-driven.
+        let st = agents.ask(PauseAllSet { paused: true }).await.unwrap();
+        assert!(st.paused);
+        rt.pause_all_gate()
+            .mark_owner_driven(owner_parent, owner_parent);
+        assert!(rt.is_owner_driven(owner_parent));
+        assert!(!rt.is_owner_driven(old_parent));
+
+        // Case 1: store-reparent path (`current_parent != Some(new_parent)`).
+        let child_moved = SessionId::new();
+        store
+            .create_session(
+                child_moved,
+                "mockgw/fake-model",
+                Some(old_parent),
+                Some("worker-moved"),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !rt.is_owner_driven(child_moved),
+            "child must start non-owner-driven before ReparentChild"
+        );
+
+        let moved = agents
+            .ask(super::ReparentChild {
+                child: child_moved,
+                old_parent: Some(old_parent),
+                new_parent: owner_parent,
+            })
+            .await
+            .unwrap();
+        assert!(moved, "ReparentChild must succeed for store-reparent path");
+        assert_eq!(
+            store.session(child_moved).await.unwrap().unwrap().parent,
+            Some(owner_parent)
+        );
+        assert!(
+            rt.is_owner_driven(child_moved),
+            "reparented child must inherit owner-driven from new_parent (store-reparent path)"
+        );
+        assert!(
+            rt.pause_all_gate()
+                .same_owner_driven_tree(owner_parent, child_moved),
+            "reparented child must belong to new_parent's owner-driven tree"
+        );
+
+        // Case 2: already-current-parent path (`current_parent == Some(new_parent)`).
+        let child_same = SessionId::new();
+        store
+            .create_session(
+                child_same,
+                "mockgw/fake-model",
+                Some(owner_parent),
+                Some("worker-same"),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !rt.is_owner_driven(child_same),
+            "second child must start non-owner-driven before idempotent ReparentChild"
+        );
+
+        let stayed = agents
+            .ask(super::ReparentChild {
+                child: child_same,
+                old_parent: None,
+                new_parent: owner_parent,
+            })
+            .await
+            .unwrap();
+        assert!(
+            stayed,
+            "ReparentChild must succeed for already-current-parent path"
+        );
+        assert!(
+            rt.is_owner_driven(child_same),
+            "child already under owner_parent must inherit owner-driven via ReparentChild"
+        );
+        assert!(
+            rt.pause_all_gate()
+                .same_owner_driven_tree(owner_parent, child_same),
+            "already-current-parent child must belong to owner_parent's owner-driven tree"
+        );
+
+        let _ = agents.ask(PauseAllSet { paused: false }).await.unwrap();
+        agents.kill();
+        agents.wait_for_shutdown().await;
+        rt.shutdown.cancel();
     });
 }
