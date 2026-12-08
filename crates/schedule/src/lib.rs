@@ -5280,6 +5280,7 @@ mod fire_tests {
         pub(super) paused: std::sync::atomic::AtomicBool,
         /// What `engines_with` answers for every agent.
         pub(super) engines: Mutex<Vec<String>>,
+        pub(super) notify: tokio::sync::Notify,
     }
 
     #[async_trait::async_trait]
@@ -5301,6 +5302,7 @@ mod fire_tests {
                 project.map(str::to_owned),
                 cwd.map(str::to_owned),
             ));
+            self.notify.notify_waiters();
             Ok("task-1".to_owned())
         }
         async fn close_for_schedule(&self, schedule: &str, _: &str) -> anyhow::Result<()> {
@@ -9784,6 +9786,8 @@ mod event_dispatch_tests {
             )],
         )
         .await;
+        // Pause after the store opened: sqlx's pool acquire timeout is wall-clock.
+        tokio::time::pause();
         let actor_ref = Schedule::spawn(s);
 
         // Two rapid events for PR #12 -> coalesced, latest wins.
@@ -9804,7 +9808,9 @@ mod event_dispatch_tests {
         assert_eq!(r1.len(), 1);
         assert_eq!(r1[0].outcome, "debounced");
 
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        // Let ev_1's spawned timer register its sleep(80ms) at paused t=0, then advance 30ms.
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(30)).await;
 
         let r2 = actor_ref
             .ask(DispatchEvent {
@@ -9836,11 +9842,38 @@ mod event_dispatch_tests {
             .unwrap();
         assert_eq!(r3[0].outcome, "debounced");
 
+        // Let ev_2 and ev_3's spawned timers register at paused t=30ms (due at t=110ms).
+        tokio::task::yield_now().await;
+
         // Nothing fired immediately.
         assert!(rec.calls.lock().unwrap().is_empty());
 
-        // Wait past the quiet period.
-        tokio::time::sleep(Duration::from_millis(180)).await;
+        // Advance to t=90ms (past ev_1's original 80ms deadline, before ev_2/ev_3's 110ms):
+        // ev_1's aborted timer must not fire.
+        tokio::time::advance(Duration::from_millis(60)).await;
+        assert!(rec.calls.lock().unwrap().is_empty());
+
+        // Advance past ev_2/ev_3's 110ms deadline, then resume real time so sqlx's run insert
+        // and the bounded wait run without paused-time auto-advance tripping pool timeouts.
+        tokio::time::advance(Duration::from_millis(25)).await;
+        tokio::time::resume();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let notified = rec.notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if rec.calls.lock().unwrap().len() >= 2 {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("timed out waiting for 2 debounced fires");
+
+        // Flush any remaining actor mailbox messages before checking for extra fires.
+        let _ = actor_ref.ask(NextWake).await;
 
         let calls = rec.calls.lock().unwrap().clone();
         assert_eq!(calls.len(), 2, "expected 1 fire per key: {calls:?}");
@@ -9857,6 +9890,9 @@ mod event_dispatch_tests {
             prompts.iter().any(|p| p.contains("\"title\":\"other-pr\"")),
             "independent key PR #99 must fire: {prompts:?}"
         );
+
+        actor_ref.kill();
+        actor_ref.wait_for_shutdown().await;
     }
 
     #[tokio::test]
