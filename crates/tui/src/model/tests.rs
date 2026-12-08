@@ -4174,6 +4174,7 @@
                 created: None,
                 last_check: None,
                 last_preflight_ok: None,
+                unpinned: false,
             };
         let rows = [
             info("plain", None, None, 0, true),
