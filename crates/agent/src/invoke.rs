@@ -401,13 +401,13 @@ fn build_retry_prompt(base_prompt: &str, raw_text: &str, validation_error: &str)
 /// (`InvokeSideCall` → `Session` → per-session semaphore → `Side::call_cancellable`);
 /// tests can plug in a direct `Session` actor or a deterministic fake.
 #[async_trait::async_trait]
-pub trait InvokeBackend: Send + Sync + 'static {
+pub(crate) trait InvokeBackend: Send + Sync + 'static {
     /// Execute one no-tools, cancellable model attempt (`CallKind::Invoke`).
     async fn call(&self, req: InvokeSideCall) -> Result<SideReply, String>;
 }
 
 /// Default production backend: forwards [`InvokeSideCall`] to the `Agents` supervisor.
-pub struct SupervisorInvokeBackend;
+pub(crate) struct SupervisorInvokeBackend;
 
 #[async_trait::async_trait]
 impl InvokeBackend for SupervisorInvokeBackend {
@@ -440,7 +440,7 @@ impl InvokeTool {
     }
 
     /// Construct with a custom [`InvokeBackend`] (used by unit/integration tests).
-    pub fn with_backend(backend: Arc<dyn InvokeBackend>) -> Self {
+    pub(crate) fn with_backend(backend: Arc<dyn InvokeBackend>) -> Self {
         Self { backend }
     }
 
@@ -774,5 +774,907 @@ impl Tool for InvokeTool {
 
     async fn call(&self, args: InvokeArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
         Ok(self.execute(args, cx).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+    use genai::Client;
+    use kameo::actor::ActorRef;
+    use models::Resolved;
+    use runtime::{Runtime, TurnId};
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::Semaphore;
+    use tokio_util::sync::CancellationToken;
+    use tools::{RegisterTool, SessionResources};
+
+    use super::*;
+    use crate::loop_::{Session, SessionState};
+    use crate::repl::{Repl, RunCx};
+    use crate::store::Store;
+    use crate::supervisor::Auth;
+    use crate::{AgentConfig, AgentEvent, AgentLimitGate, LimitDecision, LiveChildInfo};
+
+    fn http_response(status: u16, content_type: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status} OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn sse_text(text: &str, prompt_tokens: u32, completion_tokens: u32, cost_usd: f64) -> String {
+        let delta = json!({
+            "choices": [{"index": 0, "delta": {"content": text}}]
+        });
+        let end = json!({
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+                "cost": cost_usd
+            }
+        });
+        http_response(
+            200,
+            "text/event-stream",
+            &format!("data: {delta}\n\ndata: {end}\n\ndata: [DONE]\n\n"),
+        )
+    }
+
+    /// Concurrent-aware loopback OpenAI SSE server for invoke tests.
+    /// Tracks `hits`, `in_flight`, `max_in_flight`, and recorded request bodies.
+    struct FakeOpenAi {
+        base_url: String,
+        hits: Arc<AtomicUsize>,
+        max_in_flight: Arc<AtomicUsize>,
+        bodies: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl FakeOpenAi {
+        async fn start<F>(delay: Duration, responder: F) -> Self
+        where
+            F: Fn(usize, &str) -> String + Send + Sync + 'static,
+        {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
+            let hits = Arc::new(AtomicUsize::new(0));
+            let in_flight = Arc::new(AtomicUsize::new(0));
+            let max_in_flight = Arc::new(AtomicUsize::new(0));
+            let bodies = Arc::new(Mutex::new(Vec::new()));
+            let responder = Arc::new(responder);
+
+            let (hits_t, in_flight_t, max_t, bodies_t) = (
+                hits.clone(),
+                in_flight.clone(),
+                max_in_flight.clone(),
+                bodies.clone(),
+            );
+            tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    let hits_c = hits_t.clone();
+                    let in_flight_c = in_flight_t.clone();
+                    let max_c = max_t.clone();
+                    let bodies_c = bodies_t.clone();
+                    let responder_c = responder.clone();
+                    tokio::spawn(async move {
+                        let cur = in_flight_c.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_c.fetch_max(cur, Ordering::SeqCst);
+                        let mut buf = Vec::new();
+                        let mut chunk = [0u8; 4096];
+                        let mut want = usize::MAX;
+                        loop {
+                            if buf.len() >= want {
+                                break;
+                            }
+                            let Ok(n) = sock.read(&mut chunk).await else {
+                                break;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                            if want == usize::MAX
+                                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                let head =
+                                    String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                                let len = head
+                                    .lines()
+                                    .find_map(|l| l.strip_prefix("content-length:"))
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                                    .unwrap_or(0);
+                                want = pos + 4 + len;
+                            }
+                        }
+                        let body_at = buf
+                            .windows(4)
+                            .position(|w| w == b"\r\n\r\n")
+                            .map_or(buf.len(), |pos| pos + 4);
+                        let body = String::from_utf8_lossy(&buf[body_at..]).into_owned();
+                        let seq = hits_c.fetch_add(1, Ordering::SeqCst);
+                        bodies_c.lock().push(body.clone());
+                        if !delay.is_zero() {
+                            tokio::time::sleep(delay).await;
+                        }
+                        let resp = responder_c(seq, &body);
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        let _ = sock.shutdown().await;
+                        in_flight_c.fetch_sub(1, Ordering::SeqCst);
+                    });
+                }
+            });
+
+            Self {
+                base_url,
+                hits,
+                max_in_flight,
+                bodies,
+            }
+        }
+    }
+
+    /// Direct-to-`Session` actor backend for tests (exercises `Session::handle(InvokeSideCall)`,
+    /// per-session semaphore, `Shared::role_model`, `Side::call_cancellable`, `check_model_call`,
+    /// and SQLite `model_calls` rows without booting the full supervisor).
+    struct SessionBackend(ActorRef<Session>);
+
+    #[async_trait::async_trait]
+    impl InvokeBackend for SessionBackend {
+        async fn call(&self, req: InvokeSideCall) -> Result<SideReply, String> {
+            self.0.ask(req).await.map_err(|e| match e {
+                kameo::error::SendError::HandlerError(msg) => msg,
+                other => format!("session actor: {other}"),
+            })
+        }
+    }
+
+    struct EventSink(tokio::sync::mpsc::UnboundedSender<AgentEvent>);
+
+    impl kameo::Actor for EventSink {
+        type Args = tokio::sync::mpsc::UnboundedSender<AgentEvent>;
+        type Error = std::convert::Infallible;
+        async fn on_start(
+            args: Self::Args,
+            _: ActorRef<Self>,
+        ) -> Result<Self, Self::Error> {
+            Ok(Self(args))
+        }
+    }
+
+    impl kameo::message::Message<AgentEvent> for EventSink {
+        type Reply = ();
+        async fn handle(
+            &mut self,
+            ev: AgentEvent,
+            _: &mut kameo::message::Context<Self, ()>,
+        ) {
+            let _ = self.0.send(ev);
+        }
+    }
+
+    async fn test_session(
+        dir: &Path,
+        store: Store,
+        id: SessionId,
+        base_url: String,
+        cfg: AgentConfig,
+        subagent_model: Option<Resolved>,
+        gate: Option<Arc<dyn AgentLimitGate>>,
+    ) -> (
+        ActorRef<Session>,
+        Runtime,
+        tokio::sync::mpsc::UnboundedReceiver<AgentEvent>,
+    ) {
+        store
+            .create_session(id, "fake/main", None, None, None)
+            .await
+            .unwrap();
+        let auth = Auth::stub(dir);
+        auth.gateways
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                "fake".into(),
+                crate::providers::Gateway {
+                    base_url,
+                    key: "k".into(),
+                    runtime: None,
+                    protocol: None,
+                },
+            );
+        let main_model = Resolved {
+            id: "fake/main".into(),
+            genai: "fake::main".into(),
+            provider: Some("fake".into()),
+            model: None,
+        };
+        let rt = Runtime::new(figment::Figment::new(), dir.to_path_buf());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = <EventSink as kameo::actor::Spawn>::spawn(tx);
+        rt.subscribe::<EventSink, AgentEvent>(&sink).await;
+        let sub_slot = Arc::new(std::sync::RwLock::new(subagent_model));
+        let mut session = Session::new(
+            id,
+            0,
+            (main_model, None),
+            None,
+            SessionState::resume(0, None, vec![]),
+            Arc::new(cfg),
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+            sub_slot,
+            store,
+            Client::new().unwrap(),
+            auth,
+            rt.clone(),
+            Arc::new(models::Catalog::load(dir)),
+            None,
+            Arc::new(Semaphore::new(1)),
+            SessionResources::durable_arc(dir),
+        );
+        if let Some(g) = gate {
+            session = session.with_limit_gate(Arc::new(parking_lot::RwLock::new(Some(g))));
+        }
+        let actor = <Session as kameo::actor::Spawn>::spawn(session);
+        (actor, rt, rx)
+    }
+
+    async fn model_call_rows(store: &Store, owner: SessionId) -> Vec<(String, String, Option<String>)> {
+        sqlx::query_as(
+            "SELECT kind, status, requested_model FROM model_calls WHERE owner_id = ? ORDER BY rowid",
+        )
+        .bind(owner.to_string())
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+    }
+
+    fn extract_invoke_record(output: &str) -> Option<InvokeCallRecord> {
+        let (_, tail) = output.split_once(crate::diff_output::INVOKE_START)?;
+        let (json_str, _) = tail.split_once(crate::diff_output::INVOKE_END)?;
+        serde_json::from_str(json_str).ok()
+    }
+
+    fn tool_cx(dir: &Path, session: SessionId, call_id: &str) -> ToolCx {
+        ToolCx {
+            session,
+            call_id: call_id.to_owned(),
+            quiet: false,
+            resources: SessionResources::durable_arc(dir),
+            cancel: CancellationToken::new(),
+            promote_after: None,
+        }
+    }
+
+    /// Test 1: `invoke` is awaitable from a Monty cell, `asyncio.gather` of several
+    /// invokes returns all values in order, non-schema results stay `str`, and
+    /// `AgentEvent::ToolCallFinished` carries `InvokeCallRecord` for each inner call.
+    #[test]
+    fn invoke_monty_cell_await_and_gather_preserves_order() {
+        crate::with_test_registry(async {
+            let pool = crate::repl::test_pool(2)
+                .await
+                .expect("monty worker required for invoke tests");
+            let scratch = crate::test_dir("invoke-gather");
+            let dir = scratch.path();
+            let store = Store::open_memory().await.unwrap();
+            let id = SessionId::new();
+
+            // Respond based on the `<var name="idx">N</var>` tag in the prompt body.
+            let fake = FakeOpenAi::start(Duration::from_millis(15), |_seq, body| {
+                if body.contains("<var name=\\\"idx\\\">1</var>") {
+                    sse_text("alpha", 12, 4, 0.001)
+                } else if body.contains("<var name=\\\"idx\\\">2</var>") {
+                    sse_text("beta", 14, 5, 0.002)
+                } else if body.contains("<var name=\\\"idx\\\">3</var>") {
+                    sse_text("gamma", 16, 6, 0.003)
+                } else {
+                    // Return JSON-like string without schema: must still arrive in Python as `str`!
+                    sse_text(r#"{"raw_text":true}"#, 20, 8, 0.004)
+                }
+            })
+            .await;
+
+            let (actor, rt, mut events) = test_session(
+                dir,
+                store.clone(),
+                id,
+                fake.base_url.clone(),
+                AgentConfig::default(),
+                None,
+                None,
+            )
+            .await;
+            let registry = tools::registry::start(&rt).await.unwrap();
+            registry
+                .ask(RegisterTool(Arc::new(InvokeTool::with_backend(Arc::new(
+                    SessionBackend(actor),
+                )))))
+                .await
+                .unwrap();
+
+            let cx = RunCx {
+                session: id,
+                turn: TurnId::new(),
+                rt: rt.clone(),
+                registry,
+                spill_dir: dir.join("spill"),
+                cwd: dir.to_path_buf(),
+                permit: None,
+                local: Vec::new(),
+                endless: None,
+                subagents: true,
+            };
+            let mut repl = Repl::open(&pool, id, dir, cx).await;
+            let out = repl
+                .run(
+                    "cell1",
+                    r#"
+import asyncio
+plain = await invoke("echo json as text", doc="hello", meta={"k": [1, 2]})
+assert isinstance(plain, str), f"expected str, got {type(plain)}"
+gathered = await asyncio.gather(
+    invoke("task one", idx=1),
+    invoke("task two", idx=2),
+    invoke("task three", idx=3),
+)
+(plain, gathered)
+"#,
+                )
+                .await;
+            assert!(!out.is_error, "cell failed: {}", out.content);
+            assert!(
+                out.content.contains("['alpha', 'beta', 'gamma']"),
+                "gathered order mismatch: {}",
+                out.content
+            );
+            assert!(
+                out.content.contains(r#"{"raw_text":true}"#),
+                "plain output missing: {}",
+                out.content
+            );
+
+            // Verify dict/list kwargs were rendered as compact JSON in `<var name="meta">`.
+            let bodies = fake.bodies.lock();
+            assert!(
+                bodies
+                    .iter()
+                    .any(|b| b.contains(r#"<var name=\"meta\">{\"k\":[1,2]}</var>"#)),
+                "expected JSON-rendered dict var in prompt bodies: {bodies:#?}"
+            );
+
+            // Verify UI InvokeCallRecord attached to each inner `ToolCallFinished` event (`cell1.<n>`).
+            let mut records = Vec::new();
+            while let Ok(ev) = events.try_recv() {
+                if let AgentEvent::ToolCallFinished {
+                    call_id,
+                    output,
+                    is_error,
+                    ..
+                } = ev
+                    && call_id.starts_with("cell1.")
+                {
+                    assert!(!is_error, "{call_id}: {output}");
+                    let rec = extract_invoke_record(&output)
+                        .unwrap_or_else(|| panic!("missing InvokeCallRecord in {output:?}"));
+                    records.push((call_id, rec));
+                }
+            }
+            assert_eq!(records.len(), 4, "expected 4 invoke records: {records:#?}");
+            assert_eq!(records[0].1.var_names, vec!["doc", "meta"]);
+            assert_eq!(records[0].1.model, "fake/main");
+            assert_eq!(records[0].1.tokens_in, Some(20));
+            assert_eq!(records[0].1.tokens_out, Some(8));
+            assert_eq!(records[0].1.retries, 0);
+            assert!(records[0].1.error.is_none());
+            assert!(records[0].1.cost_usd.is_some());
+            repl.close().await;
+        });
+    }
+
+    /// Test 2: `schema` valid (with ```json fences) -> Python dict;
+    /// invalid then valid -> exactly one retry with error appended;
+    /// invalid twice -> `InvokeError` carrying the raw model text;
+    /// per-call `budget = {"calls": 1}` refuses the retry with `InvokeError`.
+    #[test]
+    fn invoke_schema_valid_retry_once_and_double_failure_raises_invoke_error() {
+        crate::with_test_registry(async {
+            let pool = crate::repl::test_pool(2)
+                .await
+                .expect("monty worker required for invoke tests");
+            let scratch = crate::test_dir("invoke-schema");
+            let dir = scratch.path();
+            let store = Store::open_memory().await.unwrap();
+            let id = SessionId::new();
+
+            // Scripted responses across all 4 sub-scenarios:
+            // 0: valid JSON wrapped in ```json fences
+            // 1: invalid (wrong type for score) -> triggers retry
+            // 2: valid on retry
+            // 3: invalid #1
+            // 4: invalid #2 -> raises InvokeError with raw text
+            // 5: invalid #1 under budget={"calls": 1} -> retry refused with InvokeError
+            let scripted = Arc::new(vec![
+                "```json\n{\"name\": \"alice\", \"score\": 42}\n```".to_owned(),
+                "{\"name\": \"bob\", \"score\": \"not-an-int\"}".to_owned(),
+                "{\"name\": \"bob\", \"score\": 99}".to_owned(),
+                "not even json".to_owned(),
+                "STILL_BROKEN_RAW_PAYLOAD_XYZ".to_owned(),
+                "BUDGET_BLOCKED_RAW_PAYLOAD".to_owned(),
+            ]);
+            let scripted_c = scripted.clone();
+            let fake = FakeOpenAi::start(Duration::ZERO, move |seq, _body| {
+                let text = scripted_c
+                    .get(seq)
+                    .map(String::as_str)
+                    .unwrap_or("UNEXPECTED_EXTRA_CALL");
+                sse_text(text, 10, 5, 0.001)
+            })
+            .await;
+
+            let (actor, rt, _events) = test_session(
+                dir,
+                store.clone(),
+                id,
+                fake.base_url.clone(),
+                AgentConfig::default(),
+                None,
+                None,
+            )
+            .await;
+            let registry = tools::registry::start(&rt).await.unwrap();
+            registry
+                .ask(RegisterTool(Arc::new(InvokeTool::with_backend(Arc::new(
+                    SessionBackend(actor),
+                )))))
+                .await
+                .unwrap();
+
+            let cx = RunCx {
+                session: id,
+                turn: TurnId::new(),
+                rt: rt.clone(),
+                registry,
+                spill_dir: dir.join("spill"),
+                cwd: dir.to_path_buf(),
+                permit: None,
+                local: Vec::new(),
+                endless: None,
+                subagents: true,
+            };
+            let mut repl = Repl::open(&pool, id, dir, cx).await;
+            let out = repl
+                .run(
+                    "schema_cell",
+                    r#"
+schema = {
+    "type": "object",
+    "required": ["name", "score"],
+    "properties": {
+        "name": {"type": "string"},
+        "score": {"type": "integer"},
+    },
+    "additionalProperties": False,
+}
+
+# 1) Valid on first attempt (with ```json fences) -> dict
+r1 = await invoke("extract user", schema=schema, doc="alice 42")
+assert isinstance(r1, dict), f"expected dict, got {type(r1)}"
+assert r1["name"] == "alice" and r1["score"] == 42
+
+# 2) Invalid then valid -> exactly one retry -> dict
+r2 = await invoke("extract bob", schema=schema, doc="bob 99")
+assert isinstance(r2, dict) and r2["name"] == "bob" and r2["score"] == 99
+
+# 3) Invalid twice -> InvokeError carrying the raw model text
+err_twice = ""
+try:
+    await invoke("extract broken", schema=schema, doc="broken")
+except RuntimeError as e:
+    err_twice = str(e)
+assert "InvokeError" in err_twice, err_twice
+assert "STILL_BROKEN_RAW_PAYLOAD_XYZ" in err_twice, err_twice
+
+# 4) Invalid once with budget={"calls": 1} -> retry refused with InvokeError carrying raw text
+err_budget = ""
+try:
+    await invoke("extract capped", schema=schema, budget={"calls": 1}, doc="capped")
+except RuntimeError as e:
+    err_budget = str(e)
+assert "InvokeError" in err_budget, err_budget
+assert "budget exhausted" in err_budget, err_budget
+assert "BUDGET_BLOCKED_RAW_PAYLOAD" in err_budget, err_budget
+
+(r1["name"], r2["score"], "ok")
+"#,
+                )
+                .await;
+            assert!(!out.is_error, "schema cell failed: {}", out.content);
+            assert!(out.content.contains("('alice', 99, 'ok')"), "{}", out.content);
+            // Total provider hits: 1 (valid) + 2 (retry) + 2 (double fail) + 1 (budget blocked) = 6.
+            assert_eq!(fake.hits.load(Ordering::SeqCst), 6);
+            // Verify retry prompt (request index 2) carried the validation error from attempt 1.
+            let bodies = fake.bodies.lock();
+            assert!(
+                bodies[2].contains("score") && bodies[2].contains("not-an-int"),
+                "retry prompt must include validation error and previous reply: {}",
+                bodies[2]
+            );
+            repl.close().await;
+        });
+    }
+
+    /// Test 3: each `invoke` call writes a `model_calls` row of kind `invoke`, and
+    /// defaults to `agent.subagents.model` when configured.
+    #[tokio::test]
+    async fn invoke_writes_model_calls_row_of_kind_invoke() {
+        let scratch = crate::test_dir("invoke-model-calls");
+        let dir = scratch.path();
+        let store = Store::open_memory().await.unwrap();
+        let id = SessionId::new();
+
+        let fake = FakeOpenAi::start(Duration::ZERO, |_seq, _body| {
+            sse_text("done", 25, 10, 0.005)
+        })
+        .await;
+
+        let subagent_default = Resolved {
+            id: "fake/sub-default".into(),
+            genai: "fake::sub-default".into(),
+            provider: Some("fake".into()),
+            model: None,
+        };
+        let (actor, _rt, _events) = test_session(
+            dir,
+            store.clone(),
+            id,
+            fake.base_url.clone(),
+            AgentConfig::default(),
+            Some(subagent_default),
+            None,
+        )
+        .await;
+
+        let tool = InvokeTool::with_backend(Arc::new(SessionBackend(actor)));
+        let out = tool
+            .call(
+                InvokeArgs {
+                    instruction: "classify this".into(),
+                    schema: None,
+                    model: None,
+                    effort: None,
+                    budget: None,
+                    timeout_secs: Some(10),
+                    vars: Map::new(),
+                },
+                tool_cx(dir, id, "call-row-1"),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(out.content, "done");
+
+        let rows = model_call_rows(&store, id).await;
+        assert_eq!(rows.len(), 1, "expected 1 model_calls row: {rows:#?}");
+        assert_eq!(rows[0].0, "invoke");
+        assert_eq!(rows[0].1, "settled");
+        assert_eq!(rows[0].2.as_deref(), Some("fake/sub-default"));
+    }
+
+    /// Test 4: the hourly `check_model_call` gate refuses an `invoke` over the limit
+    /// (and applies to side calls generally, preventing any provider request).
+    #[tokio::test]
+    async fn invoke_hourly_limit_gate_refuses_over_limit() {
+        struct CountingGate {
+            calls: AtomicU32,
+            limit: u32,
+        }
+
+        #[async_trait::async_trait]
+        impl AgentLimitGate for CountingGate {
+            async fn check_spawn(
+                &self,
+                _parent: SessionId,
+                _lineage: &[SessionId],
+                _live: &[LiveChildInfo],
+            ) -> LimitDecision {
+                LimitDecision::Allow
+            }
+
+            async fn check_model_call(
+                &self,
+                _session: SessionId,
+                lineage: &[SessionId],
+            ) -> LimitDecision {
+                assert!(!lineage.is_empty(), "lineage must include calling session");
+                let prev = self.calls.fetch_add(1, Ordering::SeqCst);
+                if prev >= self.limit {
+                    LimitDecision::Refuse(format!(
+                        "limit: max_model_calls_per_hour {} reached for agent `ops`",
+                        self.limit
+                    ))
+                } else {
+                    LimitDecision::Allow
+                }
+            }
+        }
+
+        let scratch = crate::test_dir("invoke-hourly-gate");
+        let dir = scratch.path();
+        let store = Store::open_memory().await.unwrap();
+        let id = SessionId::new();
+
+        let fake = FakeOpenAi::start(Duration::ZERO, |_seq, _body| {
+            sse_text("ok", 10, 5, 0.001)
+        })
+        .await;
+
+        let gate = Arc::new(CountingGate {
+            calls: AtomicU32::new(0),
+            limit: 1,
+        });
+        let (actor, _rt, _events) = test_session(
+            dir,
+            store.clone(),
+            id,
+            fake.base_url.clone(),
+            AgentConfig::default(),
+            None,
+            Some(gate.clone()),
+        )
+        .await;
+
+        let tool = InvokeTool::with_backend(Arc::new(SessionBackend(actor.clone())));
+        let args = || InvokeArgs {
+            instruction: "ping".into(),
+            schema: None,
+            model: None,
+            effort: None,
+            budget: None,
+            timeout_secs: Some(10),
+            vars: Map::new(),
+        };
+
+        // Call 1: under hourly limit -> succeeds.
+        let out1 = tool.call(args(), tool_cx(dir, id, "gate-1")).await.unwrap();
+        assert!(!out1.is_error, "first call should succeed: {}", out1.content);
+        assert_eq!(fake.hits.load(Ordering::SeqCst), 1);
+
+        // Call 2: over hourly limit -> refused before provider hit.
+        let out2 = tool.call(args(), tool_cx(dir, id, "gate-2")).await.unwrap();
+        assert!(out2.is_error, "second call must be refused by hourly gate");
+        assert!(
+            out2.content.contains("max_model_calls_per_hour 1 reached"),
+            "unexpected refusal: {}",
+            out2.content
+        );
+        assert_eq!(fake.hits.load(Ordering::SeqCst), 1, "provider must not be called");
+
+        // Regular SideCall (Escalate) is also covered by the hourly gate.
+        let side_err = actor
+            .ask(crate::SideCall {
+                session: id,
+                role: crate::ModelRole::Session,
+                system: "s".into(),
+                user: "u".into(),
+                budget: Duration::from_secs(5),
+                kind: crate::cost::CallKind::Escalate,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            side_err.to_string().contains("max_model_calls_per_hour 1 reached"),
+            "side call must also be gated: {side_err}"
+        );
+        assert_eq!(fake.hits.load(Ordering::SeqCst), 1);
+    }
+
+    /// Test 5: the var size cap errors with size, cap, and chunk/spawn hint — including
+    /// a non-ASCII multi-byte UTF-8 var right at and over the boundary with no panic;
+    /// invalid var names are refused; `instruction_head` is UTF-8 char-safe.
+    #[tokio::test]
+    async fn invoke_vars_size_cap_and_non_ascii_boundary() {
+        // Overhead for `<var name="doc">…</var>` is 22 bytes.
+        let tag_overhead = "<var name=\"doc\"></var>".len();
+        assert_eq!(tag_overhead, 22);
+
+        // Build a non-ASCII UTF-8 string ("🚀" = 4 bytes each) landing right at MAX_VARS_BYTES.
+        let remaining = MAX_VARS_BYTES - tag_overhead;
+        let rockets = remaining / 4;
+        let pad = remaining % 4;
+        let exact_body = format!("{}{}", "🚀".repeat(rockets), "a".repeat(pad));
+        assert_eq!(exact_body.len() + tag_overhead, MAX_VARS_BYTES);
+
+        let mut at_cap = Map::new();
+        at_cap.insert("doc".into(), Value::String(exact_body.clone()));
+        let (rendered, names) = render_vars(&at_cap).expect("exactly at cap must succeed");
+        assert_eq!(rendered.len(), MAX_VARS_BYTES);
+        assert_eq!(names, vec!["doc"]);
+
+        // Add one multi-byte non-ASCII char ("日" = 3 bytes) to cross the cap boundary.
+        let mut over_cap = Map::new();
+        over_cap.insert("doc".into(), Value::String(format!("{exact_body}日")));
+        let err = render_vars(&over_cap).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("InvokeError"), "{msg}");
+        assert!(
+            msg.contains(&(MAX_VARS_BYTES + 3).to_string()),
+            "error must name actual byte size: {msg}"
+        );
+        assert!(
+            msg.contains(&MAX_VARS_BYTES.to_string()),
+            "error must name cap: {msg}"
+        );
+        assert!(
+            msg.contains("chunk the input or use spawn_subagent"),
+            "error must include chunk/spawn hint: {msg}"
+        );
+
+        // Also verify invalid variable names that could break `<var name="...">` are refused.
+        for bad in ["", "123", "a\"b", "a>b", "bad-name", "has space"] {
+            let mut m = Map::new();
+            m.insert(bad.into(), Value::String("x".into()));
+            assert!(
+                render_vars(&m).is_err(),
+                "invalid var name {bad:?} must be refused"
+            );
+        }
+
+        // Verify `instruction_head` truncates multi-byte UTF-8 without panicking.
+        let non_ascii_instr = "日本語テスト🚀".repeat(40);
+        let head = instruction_head(&non_ascii_instr);
+        assert!(head.ends_with('…'));
+        assert_eq!(head.chars().count(), INSTRUCTION_HEAD_CHARS + 1);
+    }
+
+    /// Test 6: the per-session semaphore (`agent.invoke.max_in_flight`) bounds in-flight
+    /// calls: with `max_in_flight = 2` and an `asyncio.gather` of 5 calls, the fake
+    /// provider observes `<= 2` concurrent requests (and all 5 succeed in order).
+    #[test]
+    fn invoke_semaphore_bounds_in_flight_calls() {
+        crate::with_test_registry(async {
+            let pool = crate::repl::test_pool(2)
+                .await
+                .expect("monty worker required for invoke tests");
+            let scratch = crate::test_dir("invoke-semaphore");
+            let dir = scratch.path();
+            let store = Store::open_memory().await.unwrap();
+            let id = SessionId::new();
+
+            // Hold each request open for 120ms so concurrent arrivals overlap reliably.
+            let fake = FakeOpenAi::start(Duration::from_millis(120), |_seq, body| {
+                for idx in 1..=5 {
+                    let needle = format!("<var name=\\\"i\\\">{idx}</var>");
+                    if body.contains(&needle) {
+                        return sse_text(&format!("v{idx}"), 10, 2, 0.001);
+                    }
+                }
+                sse_text("unknown", 10, 2, 0.001)
+            })
+            .await;
+
+            let mut cfg = AgentConfig::default();
+            cfg.invoke.max_in_flight = 2;
+            let (actor, rt, _events) = test_session(
+                dir,
+                store.clone(),
+                id,
+                fake.base_url.clone(),
+                cfg,
+                None,
+                None,
+            )
+            .await;
+            let registry = tools::registry::start(&rt).await.unwrap();
+            registry
+                .ask(RegisterTool(Arc::new(InvokeTool::with_backend(Arc::new(
+                    SessionBackend(actor),
+                )))))
+                .await
+                .unwrap();
+
+            let cx = RunCx {
+                session: id,
+                turn: TurnId::new(),
+                rt: rt.clone(),
+                registry,
+                spill_dir: dir.join("spill"),
+                cwd: dir.to_path_buf(),
+                permit: None,
+                local: Vec::new(),
+                endless: None,
+                subagents: true,
+            };
+            let mut repl = Repl::open(&pool, id, dir, cx).await;
+            let out = repl
+                .run(
+                    "sem_cell",
+                    r#"
+import asyncio
+res = await asyncio.gather(
+    invoke("item", i=1),
+    invoke("item", i=2),
+    invoke("item", i=3),
+    invoke("item", i=4),
+    invoke("item", i=5),
+)
+res
+"#,
+                )
+                .await;
+            assert!(!out.is_error, "semaphore cell failed: {}", out.content);
+            assert!(
+                out.content.contains("['v1', 'v2', 'v3', 'v4', 'v5']"),
+                "unexpected result: {}",
+                out.content
+            );
+            assert_eq!(fake.hits.load(Ordering::SeqCst), 5);
+            let peak = fake.max_in_flight.load(Ordering::SeqCst);
+            assert!(
+                peak <= 2,
+                "semaphore failed to cap in-flight calls: observed peak {peak} > 2"
+            );
+            assert!(
+                peak >= 2,
+                "expected at least 2 concurrent calls to prove gather overlapped: observed peak {peak}"
+            );
+            repl.close().await;
+        });
+    }
+
+    /// B1 regression: when `RunCx::subagents` is false (`effective_depth >= max_depth`),
+    /// `spawn_subagent` is hidden inside a Monty cell while `invoke` remains visible.
+    #[test]
+    fn b1_repl_hides_spawn_subagent_when_subagents_disabled() {
+        crate::with_test_registry(async {
+            let pool = crate::repl::test_pool(2)
+                .await
+                .expect("monty worker required");
+            let scratch = crate::test_dir("invoke-b1");
+            let dir = scratch.path();
+            let rt = Runtime::new(figment::Figment::new(), dir.to_path_buf());
+            let registry = tools::registry::start(&rt).await.unwrap();
+            let session = SessionId::new();
+            registry
+                .ask(RegisterTool(Arc::new(crate::peers::SpawnSubagentTool {
+                    data_dir: dir.to_path_buf(),
+                    nodes: Default::default(),
+                })))
+                .await
+                .unwrap();
+            registry
+                .ask(RegisterTool(Arc::new(InvokeTool::new())))
+                .await
+                .unwrap();
+            let cx = RunCx {
+                session,
+                turn: TurnId::new(),
+                rt,
+                registry,
+                spill_dir: dir.join("spill"),
+                cwd: dir.to_path_buf(),
+                permit: None,
+                local: Vec::new(),
+                endless: None,
+                subagents: false,
+            };
+            let mut repl = Repl::open(&pool, session, dir, cx).await;
+            let out = repl.run("b1", "tools()").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert!(out.content.contains("invoke"), "invoke must remain visible: {}", out.content);
+            assert!(
+                !out.content.contains("spawn_subagent"),
+                "spawn_subagent must be hidden when subagents=false: {}",
+                out.content
+            );
+            repl.close().await;
+        });
     }
 }
