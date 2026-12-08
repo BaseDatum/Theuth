@@ -160,12 +160,19 @@ impl Agents {
             .filter(|(caller, child)| targets.contains(caller) || targets.contains(child))
             .copied()
             .collect();
+        let mut callers = Vec::new();
         for key in keys {
-            if let Some(w) = self.activity.waits.remove(&key)
-                && let Err(e) = self.store.wait_clear(w.caller, &w.call_id).await
-            {
-                tracing::warn!(session = %w.caller, "wait_clear(peer_state): {e:#}");
+            if let Some(w) = self.activity.waits.remove(&key) {
+                if let Err(e) = self.store.wait_clear(w.caller, &w.call_id).await {
+                    tracing::warn!(session = %w.caller, "wait_clear(peer_state): {e:#}");
+                }
+                if !targets.contains(&w.caller) && !callers.contains(&w.caller) {
+                    callers.push(w.caller);
+                }
             }
+        }
+        for caller in callers {
+            self.recheck_suppressed_for(caller).await;
         }
     }
 
@@ -406,12 +413,20 @@ impl Agents {
                 },
             );
             let row = self.store.session(child).await.ok().flatten();
+            // Quiet children (N1): an idle child with `last_stop` set and no
+            // open turn keeps its `child_result` wait across restart without
+            // being mid-turn — mirror `respawn_acp_children`'s `last_stop`
+            // filter so `rebuild_peer_waits` agrees with boot respawn.
+            let has_open_turn = self.store.open_turn(child).await.ok().flatten().is_some();
+            let has_child_wait = child_rows.iter().any(|c| c.target == w.target)
+                && !matches!(self.store.last_stop(child).await, Ok(Some(_)));
             let candidate = row.is_some()
                 && (self
                     .sessions
                     .get(&child)
                     .is_some_and(|l| l.actor.is_alive())
-                    || child_rows.iter().any(|c| c.target == w.target)
+                    || has_open_turn
+                    || has_child_wait
                     || self.store.midprompt(child).await.unwrap_or(false));
             if !candidate {
                 let why = if row.is_none() {

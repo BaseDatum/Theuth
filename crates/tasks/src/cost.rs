@@ -269,10 +269,15 @@ fn extract_checkout_session(event_session: Option<&str>, after: Option<&str>) ->
 
 /// Reconstruct every checkout interval for one task from its checkout-lifecycle events
 /// plus its current `checkout` field.
+///
+/// Fallback windows (an orphan event with no preceding open checkout, or a
+/// `current_checkout` with no matching lifecycle window) start at the earliest
+/// positive timestamp actually observed for that checkout (an event carrying
+/// that session or `Checkout::progress_at_ms`), never the task's `created_ms`.
+/// If no positive timestamp is visible, the fallback window is excluded.
 pub fn extract_checkout_windows(
     events: &[CheckoutLifecycleEvent],
     current_checkout: Option<&Checkout>,
-    created_ms: u64,
     updated_ms: u64,
 ) -> Vec<CheckoutWindow> {
     let mut windows = Vec::new();
@@ -294,10 +299,11 @@ pub fn extract_checkout_windows(
                         });
                     } else if let Some(session) =
                         extract_checkout_session(e.session.as_deref(), e.after.as_deref())
+                        && e.at_ms > 0
                     {
                         windows.push(CheckoutWindow {
                             session,
-                            start_ms: created_ms.min(e.at_ms),
+                            start_ms: e.at_ms,
                             end_ms: Some(e.at_ms),
                         });
                     }
@@ -358,15 +364,28 @@ pub fn extract_checkout_windows(
         && !c.session.trim().is_empty()
         && !windows.iter().any(|w| w.session == c.session)
     {
-        windows.push(CheckoutWindow {
-            session: c.session.clone(),
-            start_ms: created_ms,
-            end_ms: if c.orphaned {
-                Some(c.progress_at_ms.max(created_ms))
-            } else {
-                None
-            },
-        });
+        let earliest_event_ms = events
+            .iter()
+            .filter(|e| e.session.as_deref() == Some(c.session.as_str()) && e.at_ms > 0)
+            .map(|e| e.at_ms)
+            .min();
+        let checkout_ms = (c.progress_at_ms > 0).then_some(c.progress_at_ms);
+        let start_ms = match (earliest_event_ms, checkout_ms) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+        if let Some(start_ms) = start_ms {
+            windows.push(CheckoutWindow {
+                session: c.session.clone(),
+                start_ms,
+                end_ms: if c.orphaned {
+                    Some(c.progress_at_ms.max(start_ms))
+                } else {
+                    None
+                },
+            });
+        }
     }
 
     merge_checkout_windows(windows)
@@ -559,7 +578,6 @@ async fn enrich_tasks_inner(
 
     struct TaskMeta<'a> {
         checkout: Option<&'a Checkout>,
-        created_ms: u64,
         updated_ms: u64,
     }
     let mut meta_by_id: HashMap<&TaskId, TaskMeta<'_>> =
@@ -572,7 +590,6 @@ async fn enrich_tasks_inner(
                 &t.id,
                 TaskMeta {
                     checkout: t.checkout.as_ref(),
-                    created_ms: t.created_ms,
                     updated_ms: t.updated_ms,
                 },
             )
@@ -587,7 +604,6 @@ async fn enrich_tasks_inner(
                 &p.id,
                 TaskMeta {
                     checkout: p.checkout.as_ref(),
-                    created_ms: p.created_ms,
                     updated_ms: p.updated_ms,
                 },
             )
@@ -609,8 +625,7 @@ async fn enrich_tasks_inner(
             continue;
         };
         let events = events_by_task.get(id).map(Vec::as_slice).unwrap_or(&[]);
-        let windows =
-            extract_checkout_windows(events, meta.checkout, meta.created_ms, meta.updated_ms);
+        let windows = extract_checkout_windows(events, meta.checkout, meta.updated_ms);
         for w in &windows {
             if seen_windows.insert(w.clone()) {
                 all_windows.push(w.clone());
@@ -692,12 +707,14 @@ mod tests {
 
     use crate::cost::{
         AgentCostProvider, CheckoutWindow, ChildSession, CostCache, CostProvider,
-        SessionCostSnapshot, SessionUsage, compute_task_cost,
+        SessionCostSnapshot, SessionUsage, compute_task_cost, extract_checkout_windows,
     };
     use crate::ledger::TaskListQuery;
     use crate::ledger::tests::rig;
+    use crate::store::CheckoutLifecycleEvent;
     use crate::types::{
-        Owner, TaskCost, TaskCostFlag, TaskCreate, TaskFilter, TaskPatch, TaskState, WakeReason,
+        Checkout, Owner, TaskCost, TaskCostFlag, TaskCreate, TaskEvent, TaskFilter, TaskPatch,
+        TaskState, WakeReason,
     };
 
     #[derive(Default)]
@@ -1960,5 +1977,294 @@ mod tests {
         assert!(!cache.should_log_error(&ops, 10_000 + 59_999));
         assert!(cache.should_log_error(&lead, 10_000 + 30_000));
         assert!(cache.should_log_error(&ops, 10_000 + 60_000));
+    }
+
+    #[tokio::test]
+    async fn cost_overlapping_checkouts_double_count_pinned() {
+        let agent_store = agent::store::Store::open_memory().await.unwrap();
+        let desk_sid = runtime::SessionId::new();
+        agent_store
+            .create_session(desk_sid, "m", None, None, None)
+            .await
+            .unwrap();
+        let desk_str = desk_sid.to_string();
+
+        let mut r = rig().await;
+
+        r.clock.store(platform::time::now_ms(), Ordering::SeqCst);
+        let task_a = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&task_a.id, &desk_str, "agent:ops")
+            .await
+            .unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        r.clock.store(platform::time::now_ms(), Ordering::SeqCst);
+        let task_b = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&task_b.id, &desk_str, "agent:ops")
+            .await
+            .unwrap();
+
+        // One call while `desk_sid` holds both `doing` checkouts simultaneously.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        record_settled_call(&agent_store, desk_sid, "overlap-call", 120, 80).await;
+
+        r.ledger.cost = Some(Arc::new(AgentCostProvider::new(agent_store)));
+
+        let expected = Some(TaskCost {
+            calls: 1,
+            input_tokens: 120,
+            output_tokens: 80,
+            children: 0,
+            sessions: 1,
+        });
+
+        // Pinned contract: the call inside both overlapping windows lands on both tasks.
+        assert_eq!(r.ledger.get(&task_a.id).await.unwrap().cost, expected);
+        assert_eq!(r.ledger.get(&task_b.id).await.unwrap().cost, expected);
+
+        let listed = r.ledger.list(&TaskFilter::default()).await.unwrap();
+        assert_eq!(
+            listed.iter().find(|x| x.id == task_a.id).unwrap().cost,
+            expected
+        );
+        assert_eq!(
+            listed.iter().find(|x| x.id == task_b.id).unwrap().cost,
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn done_peer_cache_invalidates_on_close_for_schedule() {
+        let mut r = rig().await;
+        let mut provider = MemCostProvider::default();
+
+        // Start with 2 done peers (< 3, so cost_flag is None).
+        finish_task_with_tokens(&mut r, "agent:ops", "s-p1", 1, 60, 40, &mut provider).await;
+        finish_task_with_tokens(&mut r, "agent:ops", "s-p2", 1, 60, 40, &mut provider).await;
+
+        // Open schedule task checked out by s-sched (100 tokens); closing it via
+        // `close_for_schedule` brings done peers to 3 and relies solely on `save_inner`
+        // to invalidate the cost cache.
+        let sched = r
+            .ledger
+            .create_for_schedule("nightly", 1_000, "ops", "check", None)
+            .await
+            .unwrap();
+        r.tick(100);
+        r.ledger
+            .checkout(&sched.id, "s-sched", "agent:ops")
+            .await
+            .unwrap();
+        provider.usage.insert(
+            "s-sched".into(),
+            SessionUsage {
+                calls: 1,
+                input_tokens: 60,
+                output_tokens: 40,
+            },
+        );
+
+        let target = r.task("agent:ops").await;
+        r.tick(100);
+        r.ledger
+            .checkout(&target.id, "s-target", "agent:ops")
+            .await
+            .unwrap();
+        provider.usage.insert(
+            "s-target".into(),
+            SessionUsage {
+                calls: 5,
+                input_tokens: 400,
+                output_tokens: 200,
+            },
+        );
+
+        let provider = Arc::new(provider);
+        r.ledger.cost = Some(provider.clone());
+
+        // Populate cache: target + 2 done peers = 3 windows, flag still None.
+        let got1 = r.ledger.get(&target.id).await.unwrap();
+        assert_eq!(got1.cost_flag, None);
+        assert_eq!(provider.last_window_count.load(Ordering::SeqCst), 3);
+
+        // Second read within TTL hits cache: only target = 1 window.
+        let got2 = r.ledger.get(&target.id).await.unwrap();
+        assert_eq!(got2.cost_flag, None);
+        assert_eq!(provider.last_window_count.load(Ordering::SeqCst), 1);
+
+        // Close the schedule task via the schedule close path (still well within TTL).
+        r.tick(100);
+        r.ledger
+            .close_for_schedule("nightly", "until passed")
+            .await
+            .unwrap();
+
+        // Next read must miss the cache (target + 3 done peers = 4 windows) and flag target.
+        let got3 = r.ledger.get(&target.id).await.unwrap();
+        assert_eq!(provider.last_window_count.load(Ordering::SeqCst), 4);
+        assert_eq!(
+            got3.cost_flag,
+            Some(TaskCostFlag {
+                ratio: 6.0,
+                median: 100.0,
+                basis: "tokens".into(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn cost_fallback_window_excludes_calls_before_checkout() {
+        let agent_store = agent::store::Store::open_memory().await.unwrap();
+        let desk_sid = runtime::SessionId::new();
+        agent_store
+            .create_session(desk_sid, "m", None, None, None)
+            .await
+            .unwrap();
+        let desk_str = desk_sid.to_string();
+
+        let mut r = rig().await;
+        let created_ms = platform::time::now_ms();
+        r.clock.store(created_ms, Ordering::SeqCst);
+
+        // Task 1: checkout present on row, no `checkout` event in `task_events`.
+        let t_no_events = r.task("agent:ops").await;
+        // Task 2: lone orphan `checkout` event with no preceding open window.
+        let t_orphan = r.task("agent:ops").await;
+
+        // Desk call AFTER created_ms, BEFORE checkout / orphan event: must NOT count on either.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        record_settled_call(&agent_store, desk_sid, "pre-checkout", 900, 100).await;
+
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let checkout_ms = platform::time::now_ms();
+        r.clock.store(checkout_ms, Ordering::SeqCst);
+
+        let mut row = r.ledger.store.get(&t_no_events.id).await.unwrap().unwrap();
+        row.state = TaskState::Doing;
+        row.checkout = Some(Checkout {
+            session: desk_str.clone(),
+            engine: "e1".into(),
+            epoch: 1,
+            progress_at_ms: checkout_ms,
+            orphaned: false,
+            taken: false,
+        });
+        row.updated_ms = checkout_ms;
+        r.ledger.store.put(&row).await.unwrap();
+
+        r.ledger
+            .store
+            .add_event(
+                &t_orphan.id,
+                &TaskEvent {
+                    at_ms: checkout_ms,
+                    actor: "system".into(),
+                    session: None,
+                    field: "checkout".into(),
+                    before: None,
+                    after: Some(format!("{desk_str}@e1#1 (orphaned)")),
+                },
+            )
+            .await
+            .unwrap();
+
+        // Desk call AFTER checkout_ms: counted for `t_no_events` (still open), not `t_orphan` (ended at checkout_ms).
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        record_settled_call(&agent_store, desk_sid, "post-checkout", 120, 80).await;
+
+        r.ledger.cost = Some(Arc::new(AgentCostProvider::new(agent_store)));
+
+        let got_no_events = r.ledger.get(&t_no_events.id).await.unwrap();
+        assert_eq!(
+            got_no_events.cost,
+            Some(TaskCost {
+                calls: 1,
+                input_tokens: 120,
+                output_tokens: 80,
+                children: 0,
+                sessions: 1,
+            })
+        );
+
+        let got_orphan = r.ledger.get(&t_orphan.id).await.unwrap();
+        assert_eq!(
+            got_orphan.cost,
+            Some(TaskCost {
+                calls: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                children: 0,
+                sessions: 1,
+            })
+        );
+
+        // Direct unit checks on `extract_checkout_windows` fallback boundaries:
+        // 1. Orphan event with no open window starts at the orphan event's own `at_ms`.
+        let orphan_only = vec![CheckoutLifecycleEvent {
+            at_ms: 5_000,
+            session: None,
+            field: "checkout".into(),
+            before: None,
+            after: Some("s1@e1#1 (orphaned)".into()),
+        }];
+        assert_eq!(
+            extract_checkout_windows(&orphan_only, None, 6_000),
+            vec![CheckoutWindow {
+                session: "s1".into(),
+                start_ms: 5_000,
+                end_ms: Some(5_000),
+            }]
+        );
+
+        // 2. Checkout with no visible timestamp (progress_at_ms == 0, no events) is excluded.
+        let zero_checkout = Checkout {
+            session: "s1".into(),
+            engine: "e1".into(),
+            epoch: 1,
+            progress_at_ms: 0,
+            orphaned: false,
+            taken: false,
+        };
+        assert_eq!(
+            extract_checkout_windows(&[], Some(&zero_checkout), 6_000),
+            vec![]
+        );
+
+        // 3. Orphan event with at_ms == 0 is excluded.
+        let zero_orphan = vec![CheckoutLifecycleEvent {
+            at_ms: 0,
+            session: None,
+            field: "checkout".into(),
+            before: None,
+            after: Some("s1@e1#1 (orphaned)".into()),
+        }];
+        assert_eq!(extract_checkout_windows(&zero_orphan, None, 6_000), vec![]);
+
+        // 4. Fallback checkout uses the earliest visible event timestamp for that session if earlier than progress_at_ms.
+        let state_event = vec![CheckoutLifecycleEvent {
+            at_ms: 4_000,
+            session: Some("s1".into()),
+            field: "state".into(),
+            before: Some("todo".into()),
+            after: Some("doing".into()),
+        }];
+        let later_progress = Checkout {
+            session: "s1".into(),
+            engine: "e1".into(),
+            epoch: 1,
+            progress_at_ms: 6_000,
+            orphaned: false,
+            taken: false,
+        };
+        assert_eq!(
+            extract_checkout_windows(&state_event, Some(&later_progress), 7_000),
+            vec![CheckoutWindow {
+                session: "s1".into(),
+                start_ms: 4_000,
+                end_ms: None,
+            }]
+        );
     }
 }

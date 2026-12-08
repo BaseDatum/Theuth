@@ -264,9 +264,9 @@ pub enum Location {
     },
     /// Bitwarden Password Manager.
     Bw {
-        /// The organisation; `None` = the personal vault.
+        /// The organisation (name or UUID); `None` = the personal vault.
         org: Option<OrgId>,
-        /// Organisation collections (org items only).
+        /// Organisation collections (names or UUIDs; org items only).
         collections: Vec<CollectionId>,
         /// The folder; `None` = no folder.
         folder: Option<FolderId>,
@@ -283,12 +283,12 @@ pub enum Location {
     },
 }
 
-/// A Bitwarden organisation id (UUID text).
+/// A Bitwarden organisation name or id (UUID text; resolved to an id by the Bitwarden backend).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct OrgId(pub String);
 
-/// A Bitwarden collection id (UUID text).
+/// A Bitwarden collection name or id (UUID text; resolved to an id by the Bitwarden backend).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct CollectionId(pub String);
@@ -360,6 +360,12 @@ pub struct ExtEntry {
     /// works (AWS purge date / Bitwarden trash). `None` for a live entry.
     #[serde(default)]
     pub recoverable_until: Option<String>,
+    /// Bitwarden: the item's organisation id (UUID); `None` for personal items and other backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
+    /// Bitwarden: the item's collection ids (UUIDs); empty for personal items and other backends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collection_ids: Vec<String>,
 }
 
 /// [`ExternalBackend::list`]'s query.
@@ -1929,5 +1935,37 @@ pub(crate) mod tests {
             0
         );
         assert_eq!(sealed_args["a"], "é{{secret:MISSING}}→");
+    }
+
+    #[tokio::test]
+    async fn hook_has_secret_and_has_connection_reflect_vault_and_externals() {
+        let dir = tempfile::tempdir().unwrap();
+        let (h, vault) = hook(dir.path()).await;
+
+        assert_eq!(h.has_secret("TOKEN", 0), Some(false));
+        assert_eq!(h.has_secret("TOKEN", 1), Some(false));
+
+        vault
+            .set("TOKEN", "first-secret-value", None, "test")
+            .await
+            .unwrap();
+        assert_eq!(h.has_secret("TOKEN", 0), Some(true));
+        assert_eq!(h.has_secret("TOKEN", 1), Some(false));
+        assert_eq!(h.has_secret("ABSENT", 0), Some(false));
+
+        vault
+            .set("TOKEN", "second-secret-value", None, "test")
+            .await
+            .unwrap();
+        assert_eq!(h.has_secret("TOKEN", 0), Some(true));
+        assert_eq!(h.has_secret("TOKEN", 1), Some(true));
+        assert_eq!(h.has_secret("TOKEN", 2), Some(false));
+
+        vault.delete("TOKEN").await.unwrap();
+        assert_eq!(h.has_secret("TOKEN", 0), Some(false));
+
+        assert_eq!(h.has_connection("fake", "c"), Some(true));
+        assert_eq!(h.has_connection("fake", "missing"), Some(false));
+        assert_eq!(h.has_connection("aws", "c"), Some(false));
     }
 }

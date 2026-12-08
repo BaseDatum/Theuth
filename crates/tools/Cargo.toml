@@ -69,6 +69,7 @@ libc = { workspace = true }  # `O_NONBLOCK` open in `images.rs`
 
 [features]
 ts = ["dep:ts-rs", "runtime/ts"]
+test-support = []
 
 [lints]
 workspace = true

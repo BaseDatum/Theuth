@@ -77,9 +77,9 @@ pub const LEFT_ANSWER: &str = "left to you — the user chose not to decide. Pic
 
 /// How a wake reaches an agent: the roster owns desks, the tasks plugin owns
 /// wakes, so the roster registers one of these with [`RegisterDeskRouter`].
-/// The three defaulted methods are the roster's directory as tasks needs it;
-/// their defaults (no manager, no agent, no names) make every manager the
-/// user and every session the user's.
+/// The defaulted directory methods let tests and minimal hosts omit roster
+/// state; caller resolution fails closed (unknown sessions never default to
+/// `"user"`).
 #[async_trait::async_trait]
 pub trait DeskRouter: Send + Sync {
     /// The desk session of `agent` (name without `agent:`), if it has one open.
@@ -93,8 +93,24 @@ pub trait DeskRouter: Send + Sync {
         let _ = agent;
         None
     }
-    /// The agent whose desk or work session `session` is; `None` = the user's own.
+    /// The agent whose desk, stream, or work session `session` is; `None` when
+    /// `session` is not a roster agent session (does NOT imply `"user"`).
     fn agent_for(&self, session: &str) -> Option<String> {
+        let _ = session;
+        None
+    }
+    /// Positive check for whether `session` is an owner's own interactive root
+    /// chat. `Some(true)` = owner chat (`"user"`), `Some(false)` = definitely
+    /// not an owner chat, `None` = defer to the live `agent::Agents` actor
+    /// (`agent::IsOwnerChat`), which fails closed (`false`) if unavailable.
+    async fn is_owner_chat(&self, session: &str) -> Option<bool> {
+        let _ = session;
+        None
+    }
+    /// Explicit schedule identity for a schedule-run session without `agent:`.
+    /// `Some(name)` resolves as `schedule:<name>`; `None` defers to the live
+    /// `schedule::Schedule` actor (`schedule::ScheduleFor`).
+    async fn schedule_for(&self, session: &str) -> Option<String> {
         let _ = session;
         None
     }
