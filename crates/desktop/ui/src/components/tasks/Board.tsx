@@ -1,6 +1,6 @@
 import { Link, getRouteApi } from '@tanstack/react-router'
-import { Blocks, Circle, Columns3, CornerLeftUp, Hourglass, List, ListTree, Network, Play, Plus, Pyramid } from 'lucide-react'
-import { type MutableRefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Blocks, Circle, Columns3, CornerLeftUp, Hourglass, Layers, List, ListTree, Network, Play, Plus, Pyramid } from 'lucide-react'
+import { type HTMLAttributes, type MutableRefObject, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { SectionBand } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
 import { requirements as projectsRequirements } from '@/components/projects/requirements'
@@ -25,6 +25,7 @@ import { NewTaskSheet } from './NewTaskSheet'
 import { CostChip, CostFlag } from './TaskCost'
 import { type BoardView, applyBaseFilters, applyFilters, recallBoard, recallBoardScroll, rememberBoard, rememberBoardScroll, resolveView, takeOpenedTask } from './boardMemory'
 import { TaskList } from './TaskList'
+import { ItemsBoard } from './items/ItemsBoard'
 import { QueueBar, QueueList, useQueue, useQueueOpen } from './Queue'
 import { CardMenu } from './MoveHome'
 import { FilterRow, chipsRowOpen } from './FilterChips'
@@ -180,12 +181,12 @@ export function Board() {
     const kept = recallBoard(undefined, activeLens.id).view
     rememberBoard(search.view || !kept ? search : { ...search, view: kept }, undefined, activeLens.id)
   }, [search, activeLens.id])
-  // The URL's view, else the remembered one, else the list on a phone.
   const phone = useIsMobile()
   // 882: the phone's chips row is collapsible: open by default when a filter is on, closed when none; a tap on the chevron wins.
   const [chipsToggled, setChipsToggled] = useState<boolean | null>(null)
   const chipsOpen = chipsRowOpen(shownSearch, chipsToggled)
-  const view = useMemo(() => resolveView(search, recallBoard(undefined, activeLens.id), phone), [search, activeLens.id, phone])
+  // The URL's view, else the remembered one, else items (on a phone too).
+  const view = useMemo(() => resolveView(search, recallBoard(undefined, activeLens.id)), [search, activeLens.id])
   // Both views show the same tasks (`applyFilters`): the engine's rows through the bar's filters and the 242 ones.
   // `total` is the count before the 242 filters (the "M" of "N of M tasks").
   // "Open blocker" is judged against every task (`everyTask`; the rows above may not hold the blocker), until it loads the rows.
@@ -302,6 +303,9 @@ export function Board() {
           aria-label="Tasks view"
           className="ml-auto"
         >
+          <ToggleGroupItem value="items" aria-label="Items view">
+            <Layers /> Items
+          </ToggleGroupItem>
           <ToggleGroupItem value="board" aria-label="Board view">
             <Columns3 /> Board
           </ToggleGroupItem>
@@ -338,13 +342,29 @@ export function Board() {
             className={cn('min-h-full flex-1', view === 'board' && 'overflow-x-auto overflow-y-hidden')}
             onScroll={(e) => rememberBoardScroll(e.currentTarget.scrollLeft)}
           >
-            {tasks.isPending && (
+            {view !== 'items' && tasks.isPending && (
               <div className="flex gap-3 p-3">
                 <Skeleton className="h-40 w-64" />
                 <Skeleton className="h-40 w-64" />
               </div>
             )}
-            {tasks.isError && <p className="p-6 text-center text-sm text-fg-tertiary">{tasks.error.message}</p>}
+            {view !== 'items' && tasks.isError && <p className="p-6 text-center text-sm text-fg-tertiary">{tasks.error.message}</p>}
+            {view === 'items' && (
+              <ItemsBoard
+                search={shownSearch}
+                project={project}
+                byId={byId}
+                lens={activeLens}
+                renderTask={(t, extras) => (
+                  <TaskCard
+                    key={t.id}
+                    task={t}
+                    hierarchy={{ parentTitle: t.parent ? (hierarchy.titles.get(t.parent) ?? null) : null, children: hierarchy.kids.get(t.id) ?? null }}
+                    {...extras}
+                  />
+                )}
+              />
+            )}
             {visible && view === 'list' && (
               <TaskList
                 tasks={listed}
@@ -422,12 +442,18 @@ export function TaskCard({
   drag,
   returned,
   hierarchy,
+  liProps,
+  actions,
 }: {
   task: Task
   onStart?: () => void
   drag?: DragProps
   returned?: boolean
   hierarchy?: CardHierarchy
+  /** Extra attributes for the card's `<li>` (the items board's HTML5 drag handlers). */
+  liProps?: HTMLAttributes<HTMLLIElement>
+  /** Extra controls beside the card's ⋯ menu (the items board's "Move to item"). */
+  actions?: ReactNode
 }) {
   const first = t.blockers[0] ? parseBlocker(t.blockers[0]) : null
   const handlers = useCardDrag(t, drag)
@@ -441,6 +467,7 @@ export function TaskCard({
   return (
     <li
       {...handlers}
+      {...liProps}
       data-task-id={t.id}
       title={mutedTitle(t, mesh)}
       className={cn('relative', drag && 'cursor-grab select-none active:cursor-grabbing', muted && 'opacity-[.72] transition-opacity hover:opacity-100')}
@@ -534,6 +561,7 @@ export function TaskCard({
         )}
       </Link>
       <CardMenu task={t} />
+      {actions}
     </li>
   )
 }
