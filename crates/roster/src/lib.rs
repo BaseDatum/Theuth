@@ -6815,8 +6815,8 @@ pub(crate) mod tests {
     use super::*;
 
     mod agent_limits;
-    mod guardrails;
     mod desk_roster_edits;
+    mod guardrails;
     mod mcp_live;
     mod team_health;
 
