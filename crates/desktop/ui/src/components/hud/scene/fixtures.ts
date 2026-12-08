@@ -54,6 +54,7 @@ const task = (id: string, title: string, owner: string, state: Task['state'], up
   done_when: null,
   attachments: [],
   priority: 'medium',
+  item: null,
 })
 
 const session = (id: string, title: string, updated: number, extra: Partial<SessionSummary> = {}): SessionSummary => (receiveComponent("method.agent.output.SessionSummary", {
