@@ -194,6 +194,8 @@ pub struct RunCx {
     pub(crate) local: Vec<ToolSpec>,
     /// The endless service behind `zoom`/`recall`/`date` in `local`.
     pub(crate) endless: Option<Endless>,
+    /// B1 (245): whether `spawn_subagent` is offered to this session (`effective_depth < max_depth`).
+    pub(crate) subagents: bool,
 }
 
 #[cfg(feature = "test-support")]
@@ -214,6 +216,7 @@ impl RunCx {
             permit: None,
             local: Vec::new(),
             endless: None,
+            subagents: true,
         }
     }
 }
@@ -2986,13 +2989,25 @@ impl Repl {
                                 *log_ms += ms;
                             }
                             knowledge_read.extend(knowledge_read_ids(&call.name, &call.args, &out));
+                            let raw_display =
+                                crate::diff_output::native(&out.content, out.structured.as_ref());
+                            let with_record = if call.name == crate::invoke::NAME
+                                && let Some(rec) = crate::invoke::take_record(cx.session, &call.id)
+                            {
+                                std::borrow::Cow::Owned(crate::diff_output::attach_invoke(
+                                    &raw_display,
+                                    &rec,
+                                ))
+                            } else {
+                                raw_display
+                            };
                             cx.rt
                                 .publish(AgentEvent::ToolCallFinished {
                                     session: cx.session,
                                     turn: cx.turn,
                                     call_id: call.id,
                                     output: crate::diff_output::display(
-                                        &crate::diff_output::native(&out.content, out.structured.as_ref()),
+                                        &with_record,
                                         DISPLAY_CHARS,
                                     ),
                                     is_error: out.is_error,
@@ -3059,6 +3074,7 @@ impl Repl {
 impl Drop for Repl {
     fn drop(&mut self) {
         crate::peers::clear_enclosing_calls_for_session(self.cx.session);
+        crate::invoke::clear_records_for_session(self.cx.session);
     }
 }
 
@@ -3076,7 +3092,8 @@ async fn hold(permit: Option<&CellPermit>) -> Result<Option<CellRunning<'_>>, Po
 }
 
 /// Every tool a cell may await: the turn's loop-local ones, then the
-/// registry's tools `cx.session` sees (a registry tool a local one shadows is out).
+/// registry's tools `cx.session` sees (a registry tool a local one shadows is out;
+/// B1: `spawn_subagent` is also hidden when `cx.subagents` is false at `effective_depth >= max_depth`).
 async fn specs(cx: &RunCx) -> Vec<ToolSpec> {
     let registry = cx
         .registry
@@ -3084,11 +3101,10 @@ async fn specs(cx: &RunCx) -> Vec<ToolSpec> {
         .await
         .unwrap_or_default();
     let mut specs = cx.local.clone();
-    specs.extend(
-        registry
-            .into_iter()
-            .filter(|s| !cx.local.iter().any(|l| l.name == s.name)),
-    );
+    specs.extend(registry.into_iter().filter(|s| {
+        !cx.local.iter().any(|l| l.name == s.name)
+            && (cx.subagents || s.name != <crate::peers::SpawnSubagentTool as tools::Tool>::NAME)
+    }));
     specs
 }
 
@@ -3188,7 +3204,7 @@ pub fn tool_result(name: &str, out: ToolOutput) -> ResumeValue {
         } else {
             ExcType::RuntimeError
         };
-        let msg = if out.content.starts_with(name) {
+        let msg = if out.content.starts_with(name) || out.content.starts_with("InvokeError") {
             out.content
         } else {
             format!("{name}: {}", out.content)
@@ -3197,6 +3213,7 @@ pub fn tool_result(name: &str, out: ToolOutput) -> ResumeValue {
     }
     let value = match out.structured {
         Some(v) => to_monty(&v),
+        None if name == crate::invoke::NAME => MontyObject::string(out.content),
         None => match serde_json::from_str::<Value>(&out.content) {
             Ok(v @ (Value::Object(_) | Value::Array(_))) => to_monty(&v),
             _ => MontyObject::string(out.content),
@@ -3794,6 +3811,7 @@ arr[0] = 2
             permit: None,
             local: Vec::new(),
             endless: None,
+            subagents: true,
         }
     }
 

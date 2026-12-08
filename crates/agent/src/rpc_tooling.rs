@@ -261,6 +261,7 @@ async fn run_session_python(
         permit: None,
         local: Vec::new(),
         endless: None,
+        subagents: true,
     };
     let mut repl = agent::repl::Repl::open(&pool, session, &rt.data_dir, cx).await;
     let call_id = format!("mcp-py-{}", Uuid::now_v7());

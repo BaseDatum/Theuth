@@ -137,6 +137,7 @@ pub mod frame;
 pub mod graph;
 #[cfg(not(target_os = "ios"))]
 pub mod harness_plugins;
+pub mod invoke;
 pub mod limits;
 pub mod local;
 pub mod log_index;

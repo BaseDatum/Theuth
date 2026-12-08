@@ -5,6 +5,17 @@ const START: &str = "\n<theuth-diff-result>\n";
 const END: &str = "\n</theuth-diff-result>";
 pub(crate) const ACP_START: &str = "\n<theuth-acp-diff>\n";
 pub(crate) const ACP_END: &str = "\n</theuth-acp-diff>";
+pub(crate) const INVOKE_START: &str = "\n<theuth-invoke-record>\n";
+pub(crate) const INVOKE_END: &str = "\n</theuth-invoke-record>";
+
+/// Attach display-only `InvokeCallRecord` JSON to a finished `invoke` tool output
+/// so the UI can aggregate per-cell invoke cards without polluting Python return values.
+pub(crate) fn attach_invoke(text: &str, record: &crate::invoke::InvokeCallRecord) -> String {
+    match serde_json::to_string(record) {
+        Ok(json) => format!("{text}{INVOKE_START}{json}{INVOKE_END}"),
+        Err(_) => text.to_owned(),
+    }
+}
 
 /// Retain native structured diffs in the journal and Python child events, not just their receipts.
 pub(crate) fn native<'a>(text: &'a str, structured: Option<&serde_json::Value>) -> Cow<'a, str> {
@@ -38,6 +49,11 @@ fn carriers(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
                     "<theuth-acp-diff>",
                     "</theuth-acp-diff>",
                     "\n</theuth-acp-diff>",
+                ),
+                (
+                    "<theuth-invoke-record>",
+                    "</theuth-invoke-record>",
+                    "\n</theuth-invoke-record>",
                 ),
             ]
             .into_iter()
@@ -105,9 +121,13 @@ pub(crate) fn strip_message(message: &mut genai::chat::ChatMessage) {
     }
 }
 
-/// Do not cut a diff carrier in half; native patches are tool-bounded and the UI caps ACP rows.
+/// Do not cut a display carrier in half; native patches are tool-bounded and the UI caps ACP rows.
 pub(crate) fn display(text: &str, max: usize) -> String {
-    if let Some(i) = text.find(START).or_else(|| text.find(ACP_START)) {
+    if let Some(i) = [START, ACP_START, INVOKE_START]
+        .into_iter()
+        .filter_map(|m| text.find(m))
+        .min()
+    {
         format!("{}{}", crate::frame::truncate(&text[..i], max), &text[i..])
     } else {
         crate::frame::truncate(text, max)
