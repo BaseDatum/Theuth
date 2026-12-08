@@ -356,6 +356,7 @@ dependencies = [
  "humantime",
  "image",
  "jsonrpsee",
+ "jsonschema",
  "kameo",
  "knowledge",
  "libc",
