@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use runtime::SessionId;
 use serde_json::{Value, json};
 use theuth_3d::backend::{
-    CpuRenderOpts, CpuView, Dialect, EvalOpts, Format, FormaKernel, Kernel, KernelError,
+    CpuRenderOpts, CpuView, Dialect, EvalOpts, FormaKernel, Format, Kernel, KernelError,
 };
 use theuth_3d::eval::ThreeD;
 use theuth_3d::limits::{
@@ -21,7 +21,7 @@ use theuth_3d::limits::{
     MAX_POINTS, MAX_SEGMENTS, MAX_SPEC_BYTES, MAX_SURFACE, MAX_TRIANGLES, ThreeDConfig,
 };
 use theuth_3d::scene::{
-    Axes, AxisLabel, BarItem, BarsLayer, BBox, Camera, CameraMode, Color, GraphEdge, GraphLayer,
+    Axes, AxisLabel, BBox, BarItem, BarsLayer, Camera, CameraMode, Color, GraphEdge, GraphLayer,
     GraphNode, Grid, LabelItem, LabelsLayer, Layer, Legend, LegendItem, LinesLayer, Material,
     MeshLayer, Model, Part, PointsLayer, Ramp, SCENE_VERSION, Scene3d, SurfaceLayer, Unit,
     ValueField,
@@ -33,7 +33,11 @@ struct XorShift64(u64);
 
 impl XorShift64 {
     const fn new(seed: u64) -> Self {
-        Self(if seed == 0 { 0x9e37_79b9_7f4a_7c15 } else { seed })
+        Self(if seed == 0 {
+            0x9e37_79b9_7f4a_7c15
+        } else {
+            seed
+        })
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -568,7 +572,10 @@ fn fuzz_scene3d_json_2000_cases() {
                 assert_scene_within_caps(&parsed);
                 let png_res = spec::validate_for_png(&parsed);
                 if all_pos {
-                    assert!(png_res.is_ok(), "all_pos scene rejected for png: {png_res:?}");
+                    assert!(
+                        png_res.is_ok(),
+                        "all_pos scene rejected for png: {png_res:?}"
+                    );
                 }
                 ok_count += 1;
             }
@@ -698,11 +705,55 @@ fn gen_valid_forma_script(rng: &mut XorShift64) -> String {
 
 fn gen_mutated_forma_script(rng: &mut XorShift64) -> (Dialect, String) {
     const TOKENS: &[&str] = &[
-        "a", "b", "=", "|", "box(", "cyl(", "cone(", "sphere(", "pipe(", "torus(", "cut(",
-        "add(", "intersect(", "bevel(", "shell(", "move(", "rot(", "scale(", "on(", "align(",
-        "mat(", "section(", "clearance(", "units(", "del(", "load(", ")", ",", "[", "]", "(",
-        "vertical", "top_rim", "all", "z0=", "at=", "segs=", "0", "-1", "1.5", "1e9", "NaN",
-        "\"mm\"", "\"x.glb\"", "\n", ";", "#", "true", "false",
+        "a",
+        "b",
+        "=",
+        "|",
+        "box(",
+        "cyl(",
+        "cone(",
+        "sphere(",
+        "pipe(",
+        "torus(",
+        "cut(",
+        "add(",
+        "intersect(",
+        "bevel(",
+        "shell(",
+        "move(",
+        "rot(",
+        "scale(",
+        "on(",
+        "align(",
+        "mat(",
+        "section(",
+        "clearance(",
+        "units(",
+        "del(",
+        "load(",
+        ")",
+        ",",
+        "[",
+        "]",
+        "(",
+        "vertical",
+        "top_rim",
+        "all",
+        "z0=",
+        "at=",
+        "segs=",
+        "0",
+        "-1",
+        "1.5",
+        "1e9",
+        "NaN",
+        "\"mm\"",
+        "\"x.glb\"",
+        "\n",
+        ";",
+        "#",
+        "true",
+        "false",
     ];
 
     match rng.next_usize(6) {
@@ -799,7 +850,10 @@ fn gen_mutated_forma_script(rng: &mut XorShift64) -> (Dialect, String) {
 }
 
 fn assert_model_within_caps(model: &Model, max_faces_per_part: usize) {
-    assert!(!model.parts.is_empty(), "model must contain at least one part");
+    assert!(
+        !model.parts.is_empty(),
+        "model must contain at least one part"
+    );
     for part in &model.parts {
         assert!(
             part.indices.len().is_multiple_of(3),
@@ -920,7 +974,10 @@ async fn fuzz_forma_scripts_2000_cases() {
         }
     }
 
-    assert!(ok_count >= 300, "expected >= 300 valid evals, got {ok_count}");
+    assert!(
+        ok_count >= 300,
+        "expected >= 300 valid evals, got {ok_count}"
+    );
     assert!(
         err_count >= 1000,
         "expected >= 1000 rejected evals, got {err_count}"
@@ -972,7 +1029,12 @@ del("shank")"#;
         ("bolt", EX3_BOLT, 1usize),
     ] {
         let out = engine
-            .eval_script(SessionId::new(), script.to_owned(), Dialect::Pipe, opts.clone())
+            .eval_script(
+                SessionId::new(),
+                script.to_owned(),
+                Dialect::Pipe,
+                opts.clone(),
+            )
             .await
             .unwrap_or_else(|e| panic!("skill example '{name}' failed strict eval: {e}"));
         assert_eq!(
@@ -981,14 +1043,23 @@ del("shank")"#;
             "skill example '{name}' part count mismatch"
         );
         let obs = out.observation.as_deref().unwrap_or("");
-        assert!(obs.contains("WT=ok"), "skill example '{name}' not watertight: {obs}");
-        assert!(obs.contains("NM=0"), "skill example '{name}' non-manifold: {obs}");
+        assert!(
+            obs.contains("WT=ok"),
+            "skill example '{name}' not watertight: {obs}"
+        );
+        assert!(
+            obs.contains("NM=0"),
+            "skill example '{name}' non-manifold: {obs}"
+        );
 
         let glb = engine
             .export_model(out.model, Format::Glb)
             .await
             .unwrap_or_else(|e| panic!("skill example '{name}' GLB export failed: {e}"));
-        assert!(glb.starts_with(b"glTF"), "skill example '{name}' missing glTF magic");
+        assert!(
+            glb.starts_with(b"glTF"),
+            "skill example '{name}' missing glTF magic"
+        );
     }
 }
 
@@ -1014,7 +1085,11 @@ impl Kernel for StubKernel {
                 name: "p".to_owned(),
                 verts: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
                 indices: vec![0, 1, 2],
+                uvs: None,
+                normals: None,
                 material: Material::default(),
+                materials: Vec::new(),
+                face_materials: None,
             }],
             unit: Unit::Metre,
             bbox: BBox {
@@ -1075,7 +1150,12 @@ async fn all_config_and_spec_caps_produce_actionable_refusals() {
     });
     let many_stmts: String = (0..25).map(|i| format!("p{i} = box(1,1,1)\n")).collect();
     let err = stmt_engine
-        .eval_script(SessionId::new(), many_stmts, Dialect::Pipe, EvalOpts::default())
+        .eval_script(
+            SessionId::new(),
+            many_stmts,
+            Dialect::Pipe,
+            EvalOpts::default(),
+        )
         .await
         .expect_err("statement cap must refuse");
     assert!(
@@ -1109,11 +1189,21 @@ async fn all_config_and_spec_caps_produce_actionable_refusals() {
     });
     let s = SessionId::new();
     rate_engine
-        .eval_script(s, "a = box(1,1,1)".to_owned(), Dialect::Pipe, EvalOpts::default())
+        .eval_script(
+            s,
+            "a = box(1,1,1)".to_owned(),
+            Dialect::Pipe,
+            EvalOpts::default(),
+        )
         .await
         .expect("first eval within burst succeeds");
     let err = rate_engine
-        .eval_script(s, "a = box(1,1,1)".to_owned(), Dialect::Pipe, EvalOpts::default())
+        .eval_script(
+            s,
+            "a = box(1,1,1)".to_owned(),
+            Dialect::Pipe,
+            EvalOpts::default(),
+        )
         .await
         .expect_err("second immediate eval must trip rate limit");
     assert!(
@@ -1244,7 +1334,10 @@ async fn all_config_and_spec_caps_produce_actionable_refusals() {
             })
         })
         .collect();
-    assert_eq!(spec::validate(&wrap(too_many_layers)).unwrap_err().at, "/layers");
+    assert_eq!(
+        spec::validate(&wrap(too_many_layers)).unwrap_err().at,
+        "/layers"
+    );
 
     // MAX_POINTS
     let too_many_points = Layer::Points(PointsLayer {
@@ -1297,7 +1390,9 @@ async fn all_config_and_spec_caps_produce_actionable_refusals() {
         ramp: None,
     });
     assert_eq!(
-        spec::validate(&wrap(vec![too_wide_surface])).unwrap_err().at,
+        spec::validate(&wrap(vec![too_wide_surface]))
+            .unwrap_err()
+            .at,
         "/layers/0/grid/nx"
     );
 

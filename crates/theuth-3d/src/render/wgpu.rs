@@ -284,28 +284,26 @@ fn create_gpu_context() -> Result<GpuContext, String> {
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
 
-    let adapter = futures::executor::block_on(instance.request_adapter(
-        &wgpu::RequestAdapterOptions {
+    let adapter =
+        futures::executor::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::LowPower,
             force_fallback_adapter: false,
             compatible_surface: None,
             ..Default::default()
-        },
-    ))
-    .map_err(|e| format!("no GPU adapter: {e}"))?;
+        }))
+        .map_err(|e| format!("no GPU adapter: {e}"))?;
 
     let info = adapter.get_info();
     let adapter_name = format!("{} ({:?})", info.name, info.backend);
 
-    let (device, queue) = futures::executor::block_on(adapter.request_device(
-        &wgpu::DeviceDescriptor {
+    let (device, queue) =
+        futures::executor::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("theuth-3d-offscreen"),
             required_features: wgpu::Features::empty(),
             required_limits: wgpu::Limits::default(),
             ..Default::default()
-        },
-    ))
-    .map_err(|e| format!("GPU device creation failed: {e}"))?;
+        }))
+        .map_err(|e| format!("GPU device creation failed: {e}"))?;
 
     let lost = Arc::new(AtomicBool::new(false));
     let lost_cb = Arc::clone(&lost);
@@ -348,51 +346,52 @@ fn create_gpu_context() -> Result<GpuContext, String> {
         source: wgpu::ShaderSource::Wgsl(POINT_WGSL.into()),
     });
 
-    let make_mesh_pipeline = |label: &'static str, blend: Option<wgpu::BlendState>, depth_write: bool| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &mesh_shader,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(MeshVertex::LAYOUT)],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(depth_write),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: MSAA_SAMPLES,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &mesh_shader,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
-    };
+    let make_mesh_pipeline =
+        |label: &'static str, blend: Option<wgpu::BlendState>, depth_write: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &mesh_shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(MeshVertex::LAYOUT)],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    unclipped_depth: false,
+                    conservative: false,
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(depth_write),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: MSAA_SAMPLES,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &mesh_shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
 
     let opaque_mesh_pipeline = make_mesh_pipeline("theuth-3d-opaque-mesh", None, true);
     let alpha_mesh_pipeline = make_mesh_pipeline(
@@ -506,17 +505,25 @@ pub fn render_model_png(model: &Model, opts: RenderOpts) -> Result<Png, KernelEr
 
     let mut geom = SceneGeometry::default();
     for part in &model.parts {
-        let base = part.material.base_color;
-        let is_alpha = base[3] < 0.99;
-        for tri in part.indices.as_chunks::<3>().0 {
+        let nrms = part
+            .normals
+            .as_deref()
+            .filter(|n| n.len() == part.verts.len());
+        for (tri_idx, tri) in part.indices.as_chunks::<3>().0.iter().enumerate() {
             let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
             if i0 >= part.verts.len() || i1 >= part.verts.len() || i2 >= part.verts.len() {
                 continue;
             }
+            let base = part.triangle_material(tri_idx).base_color;
+            let is_alpha = base[3] < 0.99;
             let p0 = part.verts[i0];
             let p1 = part.verts[i1];
             let p2 = part.verts[i2];
-            let n = face_normal(p0, p1, p2);
+            let flat_n = face_normal(p0, p1, p2);
+            let (n0, n1, n2) = match nrms {
+                Some(ns) => (ns[i0], ns[i1], ns[i2]),
+                None => (flat_n, flat_n, flat_n),
+            };
             let target = if is_alpha {
                 &mut geom.alpha_verts
             } else {
@@ -524,19 +531,19 @@ pub fn render_model_png(model: &Model, opts: RenderOpts) -> Result<Png, KernelEr
             };
             target.push(MeshVertex {
                 pos: p0,
-                normal: n,
+                normal: n0,
                 color: base,
                 shaded: 1.0,
             });
             target.push(MeshVertex {
                 pos: p1,
-                normal: n,
+                normal: n1,
                 color: base,
                 shaded: 1.0,
             });
             target.push(MeshVertex {
                 pos: p2,
-                normal: n,
+                normal: n2,
                 color: base,
                 shaded: 1.0,
             });
@@ -570,7 +577,9 @@ pub fn render_model_png(model: &Model, opts: RenderOpts) -> Result<Png, KernelEr
                     ..opts
                 },
             )?;
-            fallback.notes.push("no GPU adapter: labels omitted".to_owned());
+            fallback
+                .notes
+                .push("no GPU adapter: labels omitted".to_owned());
             Ok(fallback)
         }
     }
@@ -592,15 +601,14 @@ fn render_scene_internal(
 
     let (resolved, _laid_out) = resolve_graph_layouts(scene);
     let size = opts.size.clamp(MIN_PREVIEW_SIZE, HARD_MAX_PREVIEW_SIZE);
-    let cam = opts.camera.clone().unwrap_or_else(|| resolved.camera.clone());
+    let cam = opts
+        .camera
+        .clone()
+        .unwrap_or_else(|| resolved.camera.clone());
 
     match mode {
         RenderBackendMode::NoAdapter => {
-            return render_scene_cpu_fallback(
-                &resolved,
-                opts,
-                "no GPU adapter: labels omitted",
-            );
+            return render_scene_cpu_fallback(&resolved, opts, "no GPU adapter: labels omitted");
         }
         RenderBackendMode::SimulatedDeviceLoss => {
             return render_scene_cpu_fallback(
@@ -635,13 +643,8 @@ fn render_scene_internal(
     match gpu_res {
         Ok(Ok(mut rgba)) => {
             let mut notes = Vec::new();
-            let svg = labels::build_overlay_svg_styled(
-                &resolved,
-                &cam,
-                size,
-                size,
-                opts.appearance,
-            );
+            let svg =
+                labels::build_overlay_svg_styled(&resolved, &cam, size, size, opts.appearance);
             if !svg.is_empty()
                 && let Err(err) = labels::composite_overlay(&mut rgba, size, size, &svg)
             {
@@ -713,31 +716,37 @@ fn render_geometry_gpu(
     let opaque_vb = if geom.opaque_verts.is_empty() {
         None
     } else {
-        Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("theuth-3d-opaque-vb"),
-            contents: bytemuck::cast_slice(&geom.opaque_verts),
-            usage: wgpu::BufferUsages::VERTEX,
-        }))
+        Some(
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("theuth-3d-opaque-vb"),
+                contents: bytemuck::cast_slice(&geom.opaque_verts),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+        )
     };
 
     let alpha_vb = if geom.alpha_verts.is_empty() {
         None
     } else {
-        Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("theuth-3d-alpha-vb"),
-            contents: bytemuck::cast_slice(&geom.alpha_verts),
-            usage: wgpu::BufferUsages::VERTEX,
-        }))
+        Some(
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("theuth-3d-alpha-vb"),
+                contents: bytemuck::cast_slice(&geom.alpha_verts),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+        )
     };
 
     let points_vb = if geom.point_instances.is_empty() {
         None
     } else {
-        Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("theuth-3d-points-vb"),
-            contents: bytemuck::cast_slice(&geom.point_instances),
-            usage: wgpu::BufferUsages::VERTEX,
-        }))
+        Some(
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("theuth-3d-points-vb"),
+                contents: bytemuck::cast_slice(&geom.point_instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+        )
     };
 
     let extent = wgpu::Extent3d {
@@ -1331,7 +1340,11 @@ fn build_bars_layer(g: &mut SceneGeometry, l: &crate::scene::BarsLayer, palette:
         let z = item.z as f32;
         let y0 = (item.height as f32).min(0.0);
         let y1 = (item.height as f32).max(0.0);
-        let y1 = if (y1 - y0).abs() < 1e-4 { y0 + 0.01 } else { y1 };
+        let y1 = if (y1 - y0).abs() < 1e-4 {
+            y0 + 0.01
+        } else {
+            y1
+        };
         let color = item
             .color
             .as_deref()
@@ -1432,12 +1445,30 @@ fn push_box(out: &mut Vec<MeshVertex>, min: [f32; 3], max: [f32; 3], color: [f32
     let [x0, y0, z0] = min;
     let [x1, y1, z1] = max;
     let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
-        ([0.0, 0.0, 1.0], [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]]),
-        ([0.0, 0.0, -1.0], [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]]),
-        ([1.0, 0.0, 0.0], [[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]]),
-        ([-1.0, 0.0, 0.0], [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]]),
-        ([0.0, 1.0, 0.0], [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]]),
-        ([0.0, -1.0, 0.0], [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]]),
+        (
+            [0.0, 0.0, 1.0],
+            [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+        ),
+        (
+            [0.0, 0.0, -1.0],
+            [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]],
+        ),
+        (
+            [1.0, 0.0, 0.0],
+            [[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]],
+        ),
+        (
+            [-1.0, 0.0, 0.0],
+            [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]],
+        ),
+        (
+            [0.0, 1.0, 0.0],
+            [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]],
+        ),
+        (
+            [0.0, -1.0, 0.0],
+            [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+        ),
     ];
     for (n, q) in faces {
         for pos in [q[0], q[1], q[2], q[0], q[2], q[3]] {
@@ -1523,14 +1554,7 @@ fn push_cylinder(
         let a1 = add3_f32(a, scale3_f32(n1, radius));
         let b0 = add3_f32(b, scale3_f32(n0, radius));
         let b1 = add3_f32(b, scale3_f32(n1, radius));
-        for (pos, normal) in [
-            (a0, n0),
-            (b0, n0),
-            (b1, n1),
-            (a0, n0),
-            (b1, n1),
-            (a1, n1),
-        ] {
+        for (pos, normal) in [(a0, n0), (b0, n0), (b1, n1), (a0, n0), (b1, n1), (a1, n1)] {
             out.push(MeshVertex {
                 pos,
                 normal,
@@ -1601,7 +1625,9 @@ fn scene_to_fallback_model(scene: &Scene3d) -> Model {
     let mut remaining = CPU_FALLBACK_MAX_PRIMITIVES;
     let bb = scene_bounds(scene);
     let sz = bb.size();
-    let diag = (sz[0] * sz[0] + sz[1] * sz[1] + sz[2] * sz[2]).sqrt().max(1.0);
+    let diag = (sz[0] * sz[0] + sz[1] * sz[1] + sz[2] * sz[2])
+        .sqrt()
+        .max(1.0);
 
     for (layer_idx, layer) in scene.layers.iter().enumerate() {
         if remaining == 0 {
@@ -1726,10 +1752,9 @@ fn scene_to_fallback_model(scene: &Scene3d) -> Model {
                     if remaining == 0 {
                         break;
                     }
-                    if let (Some(&a), Some(&b)) = (
-                        pos_map.get(e.from.as_str()),
-                        pos_map.get(e.to.as_str()),
-                    ) {
+                    if let (Some(&a), Some(&b)) =
+                        (pos_map.get(e.from.as_str()), pos_map.get(e.to.as_str()))
+                    {
                         append_thin_box(&mut verts, &mut indices, a, b, thick);
                         remaining = remaining.saturating_sub(1);
                     }
@@ -1770,12 +1795,17 @@ fn scene_to_fallback_model(scene: &Scene3d) -> Model {
                 name: format!("layer_{layer_idx}"),
                 verts,
                 indices,
+                uvs: None,
+                normals: None,
                 material: Material {
                     name: format!("layer_{layer_idx}_mat"),
                     base_color,
                     metallic: 0.05,
                     roughness: 0.7,
+                    ..Material::default()
                 },
+                materials: Vec::new(),
+                face_materials: None,
             });
         }
     }
@@ -1788,7 +1818,11 @@ fn scene_to_fallback_model(scene: &Scene3d) -> Model {
             name: "placeholder".to_owned(),
             verts,
             indices,
+            uvs: None,
+            normals: None,
             material: Material::default(),
+            materials: Vec::new(),
+            face_materials: None,
         });
     }
 

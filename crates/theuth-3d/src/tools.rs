@@ -238,7 +238,11 @@ impl Tool for ModelEvalTool {
             });
         }
 
-        let glb_bytes = match self.0.export_model(eval_out.model.clone(), Format::Glb).await {
+        let glb_bytes = match self
+            .0
+            .export_model(eval_out.model.clone(), Format::Glb)
+            .await
+        {
             Ok(b) => b,
             Err(e) => return Ok(ToolOutput::err(format_kernel_error(&e))),
         };
@@ -451,7 +455,9 @@ impl Tool for ModelRenderTool {
                 Ok(Ok(p)) => p,
                 Ok(Err(e)) => return Ok(ToolOutput::err(format_kernel_error(&e))),
                 Err(join_err) => {
-                    return Ok(ToolOutput::err(format!("model render panicked: {join_err}")));
+                    return Ok(ToolOutput::err(format!(
+                        "model render panicked: {join_err}"
+                    )));
                 }
             };
             if png.bytes.len() as u64 > png_cap {
@@ -616,7 +622,7 @@ impl Tool for ModelExportTool {
         let ms = t0.elapsed().as_millis() as u64;
         let mut notes = Vec::new();
         if format == Format::Step {
-            notes.push("STEP export is mesh-derived faceted geometry, not B-rep features".to_owned());
+            notes.push("STEP AP214 export lifted from scene geometry (analytic surfaces with planar-facet fallback)".to_owned());
         }
         let summary = format!(
             "model_export ok · {} · {} · {} · {:.1} ms",
@@ -648,10 +654,7 @@ impl Tool for ModelExportTool {
 
 /// Register the 3D runtime tools on the engine's [`ToolRegistry`] (contract §1).
 pub async fn register(rt: &Runtime, three_d: Arc<ThreeD>) {
-    if let Some(reg) = rt
-        .lookup_when::<ToolRegistry>(tools::REGISTRY_ACTOR)
-        .await
-    {
+    if let Some(reg) = rt.lookup_when::<ToolRegistry>(tools::REGISTRY_ACTOR).await {
         register_on(&reg, three_d).await;
     }
 }
@@ -662,10 +665,14 @@ pub async fn register_on(reg: &ActorRef<ToolRegistry>, three_d: Arc<ThreeD>) {
         .ask(RegisterTool(Arc::new(ModelEvalTool(Arc::clone(&three_d)))))
         .await;
     let _ = reg
-        .ask(RegisterTool(Arc::new(ModelRenderTool(Arc::clone(&three_d)))))
+        .ask(RegisterTool(Arc::new(ModelRenderTool(Arc::clone(
+            &three_d,
+        )))))
         .await;
     let _ = reg
-        .ask(RegisterTool(Arc::new(ModelExportTool(Arc::clone(&three_d)))))
+        .ask(RegisterTool(Arc::new(ModelExportTool(Arc::clone(
+            &three_d,
+        )))))
         .await;
     crate::tools_scene::register_scene(reg, three_d).await;
 }
@@ -748,10 +755,7 @@ async fn load_model_from_artifact(
             strict_manifold: false,
             base_glb: None,
         };
-        if let Ok(out) = three_d
-            .eval_script(session, src, Dialect::Pipe, opts)
-            .await
-        {
+        if let Ok(out) = three_d.eval_script(session, src, Dialect::Pipe, opts).await {
             return Ok((out.model, stem));
         }
     }
@@ -897,7 +901,11 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(!out.is_error, "non-strict eval should succeed: {}", out.content);
+        assert!(
+            !out.is_error,
+            "non-strict eval should succeed: {}",
+            out.content
+        );
         let receipt: Receipt = serde_json::from_value(out.structured.unwrap()).unwrap();
         assert!(receipt.ok);
         assert!(
@@ -949,10 +957,16 @@ mod tests {
             out.is_error,
             "strict=true must fail when primitive resolution is clamped"
         );
-        assert!(out.files.is_empty(), "failed strict eval must attach no files");
+        assert!(
+            out.files.is_empty(),
+            "failed strict eval must attach no files"
+        );
 
         let receipt: Receipt = serde_json::from_value(out.structured.unwrap()).unwrap();
-        assert!(!receipt.ok, "receipt.ok must be false on strict clamp failure");
+        assert!(
+            !receipt.ok,
+            "receipt.ok must be false on strict clamp failure"
+        );
         assert!(receipt.artifact.is_none());
         assert!(receipt.preview.is_none());
 
