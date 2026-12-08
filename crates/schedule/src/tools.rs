@@ -1304,9 +1304,9 @@ mod tests {
 
     #[tokio::test]
     async fn schedule_done_risk_is_destructive_in_registry() {
-        let _lock = crate::tests::REGISTRY_TEST_LOCK.lock().await;
+        let _lock = crate::fire_tests::REGISTRY_TEST_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
-        let rt = runtime::Runtime::new(figment::Figment::new(), tmp.path().to_path_buf());
+        let rt = runtime::Runtime::new(Default::default(), tmp.path().to_path_buf());
         let reg = tools::registry::start(&rt).await.unwrap();
         reg.ask(RegisterTool(Arc::new(ScheduleDoneTool)))
             .await
