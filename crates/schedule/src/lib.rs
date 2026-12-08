@@ -1503,6 +1503,8 @@ pub struct Schedule {
     pause_all_allow_manual_fire: bool,
     /// Active Attention items for unpinned routine files, deduplicated by file stem.
     unpinned_attention: BTreeMap<String, UnpinnedAttention>,
+    /// Last pushed pending schedule wakes per session (for `agent::SetSessionSchedules` dedup).
+    pushed_session_schedules: HashMap<SessionId, Vec<agent::WaitingItem>>,
     /// Optional sink notified once per unpinned routine file.
     attention_sink: Option<Arc<dyn AttentionSink>>,
     /// Stands in for `sensors.check` in tests: `(args, state) -> result`.
@@ -1675,6 +1677,7 @@ impl Schedule {
             told: HashSet::new(),
             pause_all_allow_manual_fire: false,
             unpinned_attention: BTreeMap::new(),
+            pushed_session_schedules: HashMap::new(),
             attention_sink: None,
             #[cfg(test)]
             fake_sensor: None,
@@ -1692,7 +1695,67 @@ impl Schedule {
             fake_engines: None,
         };
         s.sync_unpinned_attention().await;
+        s.sync_session_schedules().await;
         s
+    }
+
+    /// Push pending schedule wakes for sessions bound to enabled schedules into [`agent::Agents`]
+    /// so their display activity (`waiting_on` kind `"schedule"`) stays current.
+    async fn sync_session_schedules(&mut self) {
+        let mut desired: HashMap<SessionId, Vec<agent::WaitingItem>> = HashMap::new();
+        for (name, e) in &self.entries {
+            let Some(session) = e.session else {
+                continue;
+            };
+            let Ok(spec) = &e.spec else {
+                continue;
+            };
+            if !spec.enabled {
+                continue;
+            }
+            let due_ms = e
+                .next
+                .and_then(|t| u64::try_from(t.timestamp_millis()).ok());
+            // Only schedules with an upcoming fire (or enabled event/sensor watchers) are pending.
+            if due_ms.is_none() && !matches!(spec.when, file::When::On(_)) && spec.sensor.is_none()
+            {
+                continue;
+            }
+            desired
+                .entry(session)
+                .or_default()
+                .push(agent::WaitingItem {
+                    kind: agent::WaitingKind::Schedule,
+                    id: name.clone(),
+                    label: name.clone(),
+                    due_ms,
+                });
+        }
+        for list in desired.values_mut() {
+            list.sort_by(|a, b| a.id.cmp(&b.id));
+        }
+        let mut changed: Vec<(SessionId, Vec<agent::WaitingItem>)> = Vec::new();
+        for (&session, prev) in &self.pushed_session_schedules {
+            if !desired.contains_key(&session) && !prev.is_empty() {
+                changed.push((session, Vec::new()));
+            }
+        }
+        for (session, list) in &desired {
+            if self.pushed_session_schedules.get(session) != Some(list) {
+                changed.push((*session, list.clone()));
+            }
+        }
+        if changed.is_empty() {
+            return;
+        }
+        self.pushed_session_schedules = desired;
+        if let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) {
+            for (session, schedules) in changed {
+                let _ = agents
+                    .tell(agent::SetSessionSchedules { session, schedules })
+                    .await;
+            }
+        }
     }
 
     /// The engine id serving this actor (`mesh::self_id()`, falling back to `self.me`).
@@ -2404,6 +2467,7 @@ impl Schedule {
                 next_of(&e.spec, now, Some(now))
             };
         }
+        self.sync_session_schedules().await;
         Ok(Fired::Session(session))
     }
 
@@ -2536,6 +2600,7 @@ impl Schedule {
             }
         }
         self.sync_unpinned_attention().await;
+        self.sync_session_schedules().await;
         self.rt.publish(ScheduleEvent::Changed).await;
     }
 
@@ -4816,6 +4881,7 @@ impl Schedule {
         self.clear_preflight_told(name);
         self.unclaimed.remove(name);
         self.sync_unpinned_attention().await;
+        self.sync_session_schedules().await;
         let e = self.entries.get(name).ok_or("no such schedule")?;
         let info = self.info(name, e).await;
         self.rt.publish(ScheduleEvent::Changed).await;

@@ -474,6 +474,9 @@ pub struct Agents {
     /// 155 §4.2 / §5.2: open stall episodes of ACP children and registered
     /// `wait_peer`s.
     pub(crate) activity: crate::activity::Monitor,
+    /// Display-only activity tracker (`running` | `waiting` | `idle` and `waiting_on`).
+    /// Never alters continuation, wake, or quiet-children delivery logic.
+    pub(super) display_activity: view::DisplayActivityTracker,
 }
 
 /// One pending `send_message{await_reply}` (50 §5.3).
@@ -1806,6 +1809,10 @@ impl Agents {
         let actor = LiveActor::Native(actor);
         self.ledger
             .register(id, parent.as_ref().map(|p| p.0), resumed);
+        if let Some((p, ref n)) = parent {
+            self.display_activity.record_parent(id, p, n.clone());
+        }
+        self.display_activity.clear_stopped(id);
         self.sessions.insert(
             id,
             Live {
@@ -2439,6 +2446,10 @@ impl Agents {
         }
         self.ledger
             .register(id, parent.as_ref().map(|p| p.0), resumed);
+        if let Some((p, ref n)) = parent {
+            self.display_activity.record_parent(id, p, n.clone());
+        }
+        self.display_activity.clear_stopped(id);
         self.sessions.insert(
             id,
             Live {
@@ -3618,6 +3629,19 @@ impl Agents {
         Ok(rx)
     }
 
+    /// [`Self::wait`] plus emitting [`AgentEvent::SessionActivityChanged`] on registration.
+    async fn wait_and_emit(
+        &mut self,
+        session: SessionId,
+        to: String,
+        id: Uuid,
+        generation: Generation,
+    ) -> Result<oneshot::Receiver<PeerReceipt>, String> {
+        let rx = self.wait(session, to, id, generation)?;
+        self.emit_activity_changed(session).await;
+        Ok(rx)
+    }
+
     /// Hand the answer to the waiter of `original.id` (the awaited message,
     /// already `replied` in the store with the text). `false` when no live
     /// waiter exists: deliver the reply as ordinary input instead.
@@ -3629,17 +3653,32 @@ impl Agents {
         w.tx.send(original.clone()).is_ok()
     }
 
+    /// [`Self::settle_wait`] plus emitting [`AgentEvent::SessionActivityChanged`] for the waiter.
+    async fn settle_wait_and_emit(&mut self, original: &PeerReceipt) -> bool {
+        let Some(w) = self.waits.remove(&original.id) else {
+            return false;
+        };
+        let session = w.session;
+        self.bound.retain(|_, id| *id != original.id);
+        let ok = w.tx.send(original.clone()).is_ok();
+        self.emit_activity_changed(session).await;
+        ok
+    }
+
     /// Expire every wait `pred` selects with a terminal receipt naming
-    /// `reason` (never a fake reply or a normal timeout).
-    fn expire_waits(&mut self, reason: &str, pred: impl Fn(&Wait) -> bool) {
+    /// `reason` (never a fake reply or a normal timeout). Returns the sessions
+    /// whose waits were expired so async callers can emit activity updates.
+    fn expire_waits(&mut self, reason: &str, pred: impl Fn(&Wait) -> bool) -> Vec<SessionId> {
         let gone: Vec<Uuid> = self
             .waits
             .iter()
             .filter(|(_, w)| pred(w))
             .map(|(id, _)| *id)
             .collect();
+        let mut sessions = Vec::with_capacity(gone.len());
         for id in gone {
             let w = self.waits.remove(&id).expect("just listed");
+            sessions.push(w.session);
             self.bound.retain(|_, b| *b != id);
             let _ = w.tx.send(PeerReceipt {
                 id,
@@ -3652,6 +3691,7 @@ impl Agents {
                 answered_by: None,
             });
         }
+        sessions
     }
 
     /// Publish [`PeerMessageChanged`] to each local participant of `receipt`, with the exchange's ends and whether
@@ -4027,7 +4067,8 @@ impl Agents {
                 let _ = a.tell(SuppressPeerInputs).await;
             }
         }
-        self.expire_waits(REASON, |w| !w.generation.live());
+        let expired = self.expire_waits(REASON, |w| !w.generation.live());
+        self.emit_activity_changed_many(expired).await;
         self.expire_blocking_waits(REASON, |w| !w.generation.live());
         self.network_revoked(subtree, REASON).await;
     }
@@ -5091,6 +5132,7 @@ impl Agents {
         self.idle_check(session).await;
         // 155 §5.3: idle/done (and running's end) are state-relevant.
         self.check_peer_waits(session).await;
+        self.emit_activity_changed(session).await;
     }
 
     /// Answer the live waiter of `request` with `text` as `child`'s reply
@@ -5148,7 +5190,7 @@ impl Agents {
             _ => return Some(requester),
         };
         let revision = generation.revision() as i64;
-        if self.settle_wait(&original) {
+        if self.settle_wait_and_emit(&original).await {
             // `send_message{await_reply}` already owns this bound reply; wake
             // any co-waiting `wait_peer(replied:<request>)` with
             // `take_ownership = false` so a cancel cannot flip it back.
@@ -5323,6 +5365,7 @@ impl Message<AgentEvent> for Agents {
             tracing::info!(%session, "179: turn cut by the pause; resumes on un-pause");
             self.running.remove(session);
             self.running_turn_seq.remove(session);
+            self.emit_activity_changed(*session).await;
             return;
         }
         // The re-prompted child's start: any cancel of the stopped actor came
@@ -5424,6 +5467,17 @@ impl Message<AgentEvent> for Agents {
                 .is_some_and(|l| l.parent.is_some()) =>
             {
                 self.child_errors.insert((session, turn), message);
+            }
+            AgentEvent::ObservedChildChanged {
+                parent,
+                child,
+                name,
+                observed,
+                ..
+            } => {
+                self.display_activity
+                    .observed_changed(parent, child, name, observed.state);
+                self.emit_activity_changed(child).await;
             }
             // `SessionDeleted` is only ever published by `DeleteSession`,
             // which bumps before replying; `TitleChanged` also comes from the
@@ -5583,6 +5637,7 @@ impl Message<ApprovalRequested> for Agents {
         self.pending_approval_reqs.insert(ev.id, ev.clone());
         self.network_approval(session, true).await;
         self.check_peer_waits(session).await; // 155 §5.3: `blocked`
+        self.emit_activity_changed(session).await;
 
         // Read live approval_ux settings off the mailbox so ApprovalRequested never blocks.
         let me = ctx.actor_ref().clone();
@@ -5689,6 +5744,7 @@ impl Message<ApprovalResolved> for Agents {
         for s in sessions {
             self.network_approval(s, false).await;
             self.check_peer_waits(s).await; // 155 §5.3: `blocked` ended
+            self.emit_activity_changed(s).await;
         }
     }
 }
@@ -5943,6 +5999,13 @@ impl Agents {
             if self.paused_root(r.session).await.is_some() {
                 continue;
             }
+            self.display_activity.set_reminder(
+                r.session,
+                r.id.clone(),
+                &r.message,
+                r.fires_at,
+            );
+            let rearmed_session = r.session;
             let _ = jobs
                 .tell(RearmReminder {
                     session: r.session,
@@ -5953,6 +6016,7 @@ impl Agents {
                     seconds: r.seconds,
                 })
                 .await;
+            self.emit_activity_changed(rearmed_session).await;
         }
     }
 }
@@ -6030,10 +6094,128 @@ mod harness_deliver_tests {
 }
 
 impl Agents {
+    /// Collect `start` and its ancestors up the parent chain (capped at 64 hops).
+    fn display_ancestor_chain(&self, start: SessionId) -> Vec<SessionId> {
+        let mut chain = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cur = start;
+        for _ in 0..64 {
+            if !seen.insert(cur) {
+                break;
+            }
+            chain.push(cur);
+            let next = self
+                .sessions
+                .get(&cur)
+                .and_then(|l| l.parent.as_ref().map(|(p, _)| *p))
+                .or_else(|| {
+                    self.display_activity
+                        .known_parents
+                        .get(&cur)
+                        .map(|(p, _)| *p)
+                })
+                .or_else(|| {
+                    self.display_activity
+                        .observed_active
+                        .get(&cur)
+                        .map(|(p, _, _)| *p)
+                });
+            match next {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+        chain
+    }
+
+    /// Recompute display activity (`running` | `waiting` | `idle` and `waiting_on`) for `start`
+    /// and its ancestors, publishing [`AgentEvent::SessionActivityChanged`] for each session whose
+    /// display state changed. Display-only: never modifies wake or quiet-children state.
+    pub(crate) async fn emit_activity_changed(&mut self, start: SessionId) {
+        self.emit_activity_changed_many([start]).await;
+    }
+
+    /// Batch form of [`Self::emit_activity_changed`] for multiple sessions (deduplicates ancestors).
+    pub(crate) async fn emit_activity_changed_many(
+        &mut self,
+        starts: impl IntoIterator<Item = SessionId>,
+    ) {
+        let mut start_set: HashSet<SessionId> = HashSet::new();
+        let mut ordered: Vec<SessionId> = Vec::new();
+        let mut seen: HashSet<SessionId> = HashSet::new();
+        for s in starts {
+            start_set.insert(s);
+            for id in self.display_ancestor_chain(s) {
+                if seen.insert(id) {
+                    ordered.push(id);
+                }
+            }
+        }
+        if ordered.is_empty() {
+            return;
+        }
+        let empty_details = HashMap::new();
+        let empty_rows = HashMap::new();
+        let empty_names = HashMap::new();
+        let mut computed = self.view().compute_display_activity(
+            &ordered,
+            &empty_details,
+            &empty_rows,
+            &empty_names,
+        );
+        for sid in ordered {
+            let (activity, waiting_on) = computed
+                .remove(&sid)
+                .unwrap_or((crate::SessionActivityState::Idle, Vec::new()));
+            let next = (activity, waiting_on);
+            if let Some(prev) = self.display_activity.last_emitted.get(&sid)
+                && *prev == next
+            {
+                continue;
+            }
+            let first_time = !self.display_activity.last_emitted.contains_key(&sid);
+            self.display_activity
+                .last_emitted
+                .insert(sid, next.clone());
+            // Avoid emitting idle->idle noise for an untouched ancestor on first observation.
+            if first_time
+                && !start_set.contains(&sid)
+                && next.0 == crate::SessionActivityState::Idle
+                && next.1.is_empty()
+            {
+                continue;
+            }
+            self.rt
+                .publish(AgentEvent::SessionActivityChanged {
+                    session: sid,
+                    activity: next.0,
+                    waiting_on: next.1,
+                })
+                .await;
+        }
+    }
+
     async fn handle_reminder_event(&mut self, m: ReminderEvent) {
         let cancelled_session = match &m {
             ReminderEvent::Cancelled { session, .. } => Some(*session),
             _ => None,
+        };
+        let display_session = match &m {
+            ReminderEvent::Set {
+                session,
+                id,
+                message,
+                fires_at,
+                ..
+            } => {
+                self.display_activity
+                    .set_reminder(*session, id.clone(), message, *fires_at);
+                Some(*session)
+            }
+            ReminderEvent::Cancelled { session, id } | ReminderEvent::Fired { session, id } => {
+                self.display_activity.remove_reminder(*session, id);
+                Some(*session)
+            }
         };
         let r = match m {
             ReminderEvent::Set {
@@ -6066,6 +6248,9 @@ impl Agents {
         }
         if let Some(session) = cancelled_session {
             self.recheck_suppressed_for(session).await;
+        }
+        if let Some(session) = display_session {
+            self.emit_activity_changed(session).await;
         }
     }
 }
@@ -6113,6 +6298,9 @@ impl Message<Admit> for Agents {
         self.ledger.admit_op(&op);
         // Bind the work to the owner's active request scope before it runs (50 §6.3).
         self.network_operation_admitted(&op).await;
+        if self.display_activity.admit_op(&op) {
+            self.emit_activity_changed(op.owner).await;
+        }
         Admission::Admitted
     }
 }
@@ -6167,16 +6355,105 @@ impl CellJobs {
     }
 }
 
+/// Edge-only job/PTY transition forwarded from [`CellJobWatch`] to [`Agents`], keeping the
+/// supervisor off the high-frequency `JobEvent::Output`/`Screen` stream.
+enum JobActivityEdge {
+    Started {
+        session: SessionId,
+        id: String,
+        label: String,
+        on_pty: bool,
+    },
+    Finished {
+        session: SessionId,
+        id: String,
+    },
+}
+
+impl Message<JobActivityEdge> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, ev: JobActivityEdge, _: &mut Context<Self, Self::Reply>) {
+        match ev {
+            JobActivityEdge::Started {
+                session,
+                id,
+                label,
+                on_pty,
+            } => {
+                self.display_activity
+                    .job_started(session, id, &label, on_pty);
+                self.emit_activity_changed(session).await;
+            }
+            JobActivityEdge::Finished { session, id } => {
+                self.display_activity.job_finished(session, &id);
+                self.emit_activity_changed(session).await;
+            }
+        }
+    }
+}
+
+impl Message<crate::SetSessionSchedules> for Agents {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: crate::SetSessionSchedules,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        self.display_activity.set_schedules(m.session, m.schedules);
+        self.emit_activity_changed(m.session).await;
+    }
+}
+
 /// The bus subscriber that feeds [`CellJobs`], so the supervisor itself stays off the
-/// busy `JobEvent` stream (finished jobs reach it through `Settle`).
+/// busy `JobEvent` stream (finished jobs reach it through `Settle`), while forwarding
+/// low-frequency non-cell `Started`/`Finished` edges for display activity updates.
 #[derive(kameo::Actor)]
-struct CellJobWatch(Arc<CellJobs>);
+struct CellJobWatch {
+    cell_jobs: Arc<CellJobs>,
+    agents: kameo::actor::WeakActorRef<Agents>,
+}
 
 impl Message<JobEvent> for CellJobWatch {
     type Reply = ();
 
     async fn handle(&mut self, ev: JobEvent, _: &mut Context<Self, Self::Reply>) {
-        self.0.observe(&ev);
+        self.cell_jobs.observe(&ev);
+        let edge = match &ev {
+            JobEvent::Started {
+                session,
+                id,
+                command,
+                name,
+                pty,
+                ..
+            } if !name.as_deref().is_some_and(|n| n.starts_with(CELL_JOB_PREFIX)) => {
+                let label = name
+                    .as_deref()
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or(command)
+                    .to_owned();
+                Some(JobActivityEdge::Started {
+                    session: *session,
+                    id: id.0.clone(),
+                    label,
+                    on_pty: *pty,
+                })
+            }
+            JobEvent::Finished { session, id, .. } if !self.cell_jobs.is_cell(*session, id) => {
+                Some(JobActivityEdge::Finished {
+                    session: *session,
+                    id: id.0.clone(),
+                })
+            }
+            _ => None,
+        };
+        if let Some(edge) = edge
+            && let Some(agents) = self.agents.upgrade()
+        {
+            let _ = agents.tell(edge).await;
+        }
     }
 }
 
@@ -6270,6 +6547,7 @@ impl Agents {
                 // The owner is the ledger's, as `notice`: a reminder for a
                 // retired op (its session closed) is owed to nobody.
                 if let Some(session) = self.ledger.op_owner(op) {
+                    self.display_activity.remove_reminder(session, &id);
                     let wrapped = reminder(
                         &id,
                         seconds,
@@ -6311,9 +6589,13 @@ impl Agents {
         let owner = owner.or_else(|| self.ledger.op_owner(op));
         self.settle(m).await;
         self.network_operation_settled(op, unknown.as_deref()).await;
+        let display_owner = self.display_activity.retire_op(op).or(owner);
         if let Some(s) = owner {
             self.idle_check(s).await;
             self.recheck_suppressed_for(s).await;
+        }
+        if let Some(s) = display_owner {
+            self.emit_activity_changed(s).await;
         }
     }
 }
@@ -7524,8 +7806,9 @@ impl Agents {
         }
         // The cancelled turns' awaiting tool calls are gone: their waits
         // expire explicitly (50 §5.3), never left for a late reply.
-        self.expire_waits("cancelled", |w| ids.contains(&w.session));
+        let expired = self.expire_waits("cancelled", |w| ids.contains(&w.session));
         self.bound.retain(|(s, _), _| !ids.contains(s));
+        self.emit_activity_changed_many(expired).await;
     }
 }
 
@@ -8297,6 +8580,13 @@ impl Agents {
         for id in idle_to_unload {
             self.unload_session_only(id).await;
         }
+
+        for &id in &targets {
+            self.display_activity.mark_stopped(id, kill_jobs);
+        }
+        // Emit leaves-first so descendants and child report `idle` and propagate up to the parent.
+        self.emit_activity_changed_many(targets.iter().rev().copied())
+            .await;
 
         let status = if child_was_queued {
             StopChildStatus::QueuedDropped
@@ -10425,6 +10715,7 @@ impl Agents {
         me: ActorRef<Agents>,
     ) {
         self.running.insert(session);
+        self.display_activity.clear_stopped(session);
         let live = self.sessions.get(&session);
         let child = live.is_some_and(|l| l.parent.is_some());
         // 178 F1: an ACP prompt's run clock lives here (its journal turn is
@@ -10459,6 +10750,7 @@ impl Agents {
         }
         // 155 §5.3: a turn starting ends `idle`/`done`.
         self.check_peer_waits(session).await;
+        self.emit_activity_changed(session).await;
     }
 
     /// 178 F1: start the run clock of the ACP session's open journal turn
@@ -11135,10 +11427,13 @@ impl Agents {
         };
         let reply = match refused {
             Some(why) => Err(why),
-            None => m
-                .await_reply
-                .then(|| self.wait(m.from, receipt.to.clone(), receipt.id, generation))
-                .transpose(),
+            None => if m.await_reply {
+                self.wait_and_emit(m.from, receipt.to.clone(), receipt.id, generation)
+                    .await
+                    .map(Some)
+            } else {
+                Ok(None)
+            },
         };
         let reply = match reply {
             Ok(r) => r,
@@ -11174,8 +11469,9 @@ impl Agents {
             Ok(()) => d,
             Err(_) if d.reply.is_some() && !self.waits.contains_key(&id) => d,
             Err(error) => {
-                if self.waits.remove(&id).is_some() {
+                if let Some(w) = self.waits.remove(&id) {
                     self.bound.retain(|_, b| *b != id);
+                    self.emit_activity_changed(w.session).await;
                 }
                 let failed = self
                     .store
@@ -11253,9 +11549,10 @@ impl Agents {
                     )
                     .await?;
                 let reply = match (m.await_reply, receipt.state) {
-                    (true, PeerMessageState::Accepted) => {
-                        Some(self.wait(m.from, receipt.to.clone(), receipt.id, generation)?)
-                    }
+                    (true, PeerMessageState::Accepted) => Some(
+                        self.wait_and_emit(m.from, receipt.to.clone(), receipt.id, generation)
+                            .await?,
+                    ),
                     _ => None,
                 };
                 return Ok(Step::Done(Delivered { receipt, reply }));
@@ -11336,7 +11633,7 @@ impl Agents {
                 .await
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "unknown message".to_string())?;
-            if self.settle_wait(&original) {
+            if self.settle_wait_and_emit(&original).await {
                 // `send_message{await_reply}` already consumed this reply; pass
                 // `take_ownership = false` so a cancelled `wait_peer` cannot
                 // flip it back to `accepted`.
@@ -11350,10 +11647,14 @@ impl Agents {
                 self.enqueued.remove(&receipt.id);
                 self.peer_changed(&settled).await;
                 self.peer_changed(&original).await;
-                let reply = m
-                    .await_reply
-                    .then(|| self.wait(m.from, to_key, settled.id, generation))
-                    .transpose()?;
+                let reply = if m.await_reply {
+                    Some(
+                        self.wait_and_emit(m.from, to_key, settled.id, generation)
+                            .await?,
+                    )
+                } else {
+                    None
+                };
                 return Ok(Step::Done(Delivered {
                     receipt: settled,
                     reply,
@@ -11389,10 +11690,14 @@ impl Agents {
             if let Ok(Some(original)) = self.store.exchange_receipt(request).await {
                 self.peer_changed(&original).await;
             }
-            let reply = m
-                .await_reply
-                .then(|| self.wait(m.from, to_key, settled.id, generation))
-                .transpose()?;
+            let reply = if m.await_reply {
+                Some(
+                    self.wait_and_emit(m.from, to_key, settled.id, generation)
+                        .await?,
+                )
+            } else {
+                None
+            };
             return Ok(Step::Done(Delivered {
                 receipt: settled,
                 reply,
@@ -11443,10 +11748,14 @@ impl Agents {
                 .or_default()
                 .last_delivered = Some(body);
         }
-        let reply = m
-            .await_reply
-            .then(|| self.wait(m.from, to_key, receipt.id, generation))
-            .transpose()?;
+        let reply = if m.await_reply {
+            Some(
+                self.wait_and_emit(m.from, to_key, receipt.id, generation)
+                    .await?,
+            )
+        } else {
+            None
+        };
         Ok(Step::Done(Delivered { receipt, reply }))
     }
 }
@@ -11455,8 +11764,12 @@ impl Message<DropWait> for Agents {
     type Reply = ();
 
     async fn handle(&mut self, DropWait(id): DropWait, _: &mut Context<Self, Self::Reply>) {
-        self.waits.remove(&id);
-        self.bound.retain(|_, b| *b != id);
+        if let Some(w) = self.waits.remove(&id) {
+            self.bound.retain(|_, b| *b != id);
+            self.emit_activity_changed(w.session).await;
+        } else {
+            self.bound.retain(|_, b| *b != id);
+        }
     }
 }
 
@@ -12046,6 +12359,7 @@ struct PeerRead {
     lineages: Vec<(SessionId, anyhow::Result<store::communication::Lineage>)>,
     engines: (String, HashMap<String, String>),
     counts: HashMap<SessionId, (u16, u16)>,
+    details: HashMap<SessionId, tools::SessionWaitingDetails>,
 }
 
 impl PeerRead {
@@ -12064,9 +12378,12 @@ impl PeerRead {
             }
         }
         let ids: Vec<SessionId> = rows.iter().map(|r| r.id).collect();
+        let details = view::job_waiting_details(&ids).await;
+        let counts = view::counts_from_details(&details);
         Ok(Self {
             engines: peer_mesh::engine_names().await,
-            counts: view::job_counts(&ids).await,
+            counts,
+            details,
             rows,
             lineages,
         })
@@ -12097,6 +12414,7 @@ impl Agents {
             lineages,
             engines,
             counts,
+            details,
         } = read;
         for (id, lineage) in lineages {
             self.apply_lineage(id, lineage);
@@ -12204,9 +12522,10 @@ impl Agents {
         }
         same.extend(other);
         // Remote rows have no activity here: their owner's engine would know.
-        let mut activity = self.view().activity_of_rows(
+        let mut activity = self.view().activity_of_rows_with_details(
             rows.iter().filter(|r| r.here || r.owner.is_empty()),
             &counts,
+            &details,
         );
         let now = Instant::now();
         let mut out: Vec<PeerInfo> = same
@@ -12317,6 +12636,7 @@ struct FullAccessRead {
     rows: Vec<SessionSummary>,
     lineages: Vec<(SessionId, anyhow::Result<store::communication::Lineage>)>,
     counts: HashMap<SessionId, (u16, u16)>,
+    details: HashMap<SessionId, tools::SessionWaitingDetails>,
 }
 
 impl FullAccessRead {
@@ -12338,8 +12658,11 @@ impl FullAccessRead {
             }
         }
         let ids: Vec<SessionId> = rows.iter().map(|r| r.id).collect();
+        let details = view::job_waiting_details(&ids).await;
+        let counts = view::counts_from_details(&details);
         Ok(Self {
-            counts: view::job_counts(&ids).await,
+            counts,
+            details,
             rows,
             lineages,
         })
@@ -12365,11 +12688,14 @@ impl Message<FullAccessListed> for Agents {
             rows,
             lineages,
             counts,
+            details,
         } = read;
         for (id, lineage) in lineages {
             self.apply_lineage(id, lineage);
         }
-        let mut activity = self.view().activity_of_rows(rows.iter(), &counts);
+        let mut activity =
+            self.view()
+                .activity_of_rows_with_details(rows.iter(), &counts, &details);
         let now = Instant::now();
         let listed = rows
             .iter()
@@ -12453,6 +12779,8 @@ fn peer_activity(a: SessionActivity, stalled_secs: Option<u64>) -> PeerActivity 
         children: a.children,
         working_children: a.working_children,
         stalled_secs,
+        activity: a.activity,
+        waiting_on: a.waiting_on,
     }
 }
 
@@ -12704,7 +13032,7 @@ impl Message<AnswerPeerRequest> for Agents {
                     contact: false,
                 })
                 .await;
-            self.settle_wait(&original);
+            self.settle_wait_and_emit(&original).await;
             if let Some(target) = PeerAddress::local(&request.receipt.to)
                 && let Some(reply_text) = original.reply.as_deref()
             {
@@ -12782,7 +13110,7 @@ impl Message<AnswerPeerRequest> for Agents {
                 contact: false,
             })
             .await;
-        let wait_settled = self.settle_wait(&original);
+        let wait_settled = self.settle_wait_and_emit(&original).await;
         let mut taken = wait_settled;
         if let Some(reply_text) = original.reply.as_deref() {
             taken |= self.settle_reply_waits(
@@ -15650,9 +15978,20 @@ impl Message<DeleteSession> for Agents {
         } else {
             Vec::new()
         };
+        let deleted_parent = self
+            .sessions
+            .get(&m.session)
+            .and_then(|l| l.parent.as_ref().map(|(p, _)| *p))
+            .or_else(|| {
+                self.display_activity
+                    .known_parents
+                    .get(&m.session)
+                    .map(|(p, _)| *p)
+            });
         for id in &ids {
             self.drop_queued(*id).await;
             self.ledger.forget(*id);
+            self.display_activity.forget_session(*id);
             self.bound.retain(|(s, _), _| s != id);
             self.delivered.retain(|(s, _), _| s != id);
             self.turn_text.retain(|(s, _), _| s != id);
@@ -15700,6 +16039,11 @@ impl Message<DeleteSession> for Agents {
             self.rt
                 .publish(AgentEvent::SessionDeleted { session })
                 .await;
+        }
+        if let Some(parent) = deleted_parent
+            && !ids.contains(&parent)
+        {
+            self.emit_activity_changed(parent).await;
         }
         Ok(())
     }
@@ -19092,6 +19436,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             undelivered: HashMap::new(),
             timed_out: HashSet::new(),
             stopped_by_parent: HashSet::new(),
+            display_activity: view::DisplayActivityTracker::default(),
             child_delivery: HashMap::new(),
             suppressed_idle_flush_after: SUPPRESSED_IDLE_FLUSH_AFTER,
             arms: 0,
@@ -19199,8 +19544,13 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
     rt.subscribe::<Agents, AgentEvent>(&agents).await;
     // 183 §6.1: the absent-`agent.communication` default follows the paired set.
     rt.subscribe::<Agents, mesh::MeshEvent>(&agents).await;
-    let watch =
-        CellJobWatch::spawn_with_mailbox(CellJobWatch(cell_jobs), runtime::subscriber_mailbox());
+    let watch = CellJobWatch::spawn_with_mailbox(
+        CellJobWatch {
+            cell_jobs,
+            agents: agents.downgrade(),
+        },
+        runtime::subscriber_mailbox(),
+    );
     rt.subscribe::<CellJobWatch, JobEvent>(&watch).await;
     // Finished jobs reach the model through `Settle::FinishedWithResult`
     // (47 §4.1), never a second time through the public `JobEvent`.
@@ -19739,6 +20089,7 @@ impl Agents {
             self.ledger.bump(id);
             self.drop_queued(id).await;
             self.ledger.forget(id);
+            self.display_activity.forget_session(id);
             self.running.remove(&id);
             self.running_turn_seq.remove(&id);
             self.approvals.remove(&id);
@@ -20520,6 +20871,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         undelivered: HashMap::new(),
         timed_out: HashSet::new(),
         stopped_by_parent: HashSet::new(),
+        display_activity: view::DisplayActivityTracker::default(),
         child_delivery: HashMap::new(),
         suppressed_idle_flush_after: SUPPRESSED_IDLE_FLUSH_AFTER,
         arms: 0,
@@ -24458,6 +24810,8 @@ pub(crate) mod tests {
             children: 0,
             working_children: 0,
             stalled_secs: None,
+            activity: crate::SessionActivityState::default(),
+            waiting_on: Vec::new(),
         };
         let mut rows = vec![
             row("peer:lab", None),
@@ -40591,5 +40945,467 @@ for line in sys.stdin:
 
         assert_eq!(*gate.turns.lock(), vec![(child, true, 1, "ok".to_owned())]);
         agents.kill();
+    }
+
+    mod subagent_waiting_activity_tests {
+        use super::*;
+        use crate::{SessionActivityState, WaitingItem, WaitingKind};
+
+        #[derive(kameo::Actor)]
+        struct ActivityTap(tokio::sync::mpsc::UnboundedSender<AgentEvent>);
+
+        impl Message<AgentEvent> for ActivityTap {
+            type Reply = ();
+
+            async fn handle(&mut self, e: AgentEvent, _: &mut Context<Self, ()>) {
+                let _ = self.0.send(e);
+            }
+        }
+
+        async fn drain_activity_events(
+            rx: &mut tokio::sync::mpsc::UnboundedReceiver<AgentEvent>,
+        ) -> Vec<(SessionId, SessionActivityState, Vec<WaitingItem>)> {
+            tokio::task::yield_now().await;
+            let mut out = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                if let AgentEvent::SessionActivityChanged {
+                    session,
+                    activity,
+                    waiting_on,
+                } = ev
+                {
+                    out.push((session, activity, waiting_on));
+                }
+            }
+            out
+        }
+
+        async fn act_of(a: &Agents, id: SessionId) -> SessionActivity {
+            a.view()
+                .activity_for(&[id])
+                .await
+                .remove(&id)
+                .unwrap_or_default()
+        }
+
+        /// t1: a child ending its turn with a pending reminder, background job, or live PTY stays
+        /// `waiting` with `waiting_on` naming the item, and returns to `idle` once it fires,
+        /// cancels, or finishes. Also verifies `schedule`, `reply`, and `PeerActivity`.
+        #[tokio::test]
+        async fn t1_child_waiting_on_reminder_job_and_pty_goes_idle_when_settled() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (parent, _) = in_turn(&mut a).await;
+            let child = kid(&mut a, parent, "worker").await;
+
+            // --- Reminder: set -> turn ends -> waiting -> cancelled -> idle ---
+            let t1 = TurnId::new();
+            a.running.insert(child);
+            a.handle_reminder_event(ReminderEvent::Set {
+                session: child,
+                id: "r1".into(),
+                message: "check deploy status".into(),
+                set_at: 1_700_000_000,
+                fires_at: 1_700_000_300,
+                seconds: 300,
+            })
+            .await;
+            a.turn_finished(child, t1, "end_turn").await;
+
+            let act = act_of(&a, child).await;
+            assert_eq!(act.activity, SessionActivityState::Waiting);
+            assert_eq!(
+                act.waiting_on,
+                vec![WaitingItem {
+                    kind: WaitingKind::Reminder,
+                    id: "r1".into(),
+                    label: "check deploy status".into(),
+                    due_ms: Some(1_700_000_300_000),
+                }]
+            );
+            // PeerActivity (directory / discover_peers) carries the same additive fields.
+            let dir = a.directory(parent).await.unwrap();
+            let row = dir
+                .iter()
+                .find(|p| p.address == format!("session:{child}"))
+                .expect("child row in directory");
+            let pa = row.activity.as_ref().expect("peer activity");
+            assert_eq!(pa.activity, SessionActivityState::Waiting);
+            assert_eq!(pa.waiting_on, act.waiting_on);
+
+            // Cancel reminder -> idle.
+            a.handle_reminder_event(ReminderEvent::Cancelled {
+                session: child,
+                id: "r1".into(),
+            })
+            .await;
+            let act = act_of(&a, child).await;
+            assert_eq!(act.activity, SessionActivityState::Idle);
+            assert!(act.waiting_on.is_empty());
+
+            // Reminder fired via Settle::Reminder -> idle.
+            let rem_op = tools::Operation {
+                id: tools::Activity::untracked(child, tools::Kind::Reminder("r2".into())).id(),
+                owner: child,
+                kind: tools::Kind::Reminder("r2".into()),
+            };
+            a.ledger.admit_op(&rem_op);
+            a.display_activity.admit_op(&rem_op);
+            a.handle_reminder_event(ReminderEvent::Set {
+                session: child,
+                id: "r2".into(),
+                message: "wake me".into(),
+                set_at: 1_700_000_000,
+                fires_at: 1_700_000_060,
+                seconds: 60,
+            })
+            .await;
+            assert_eq!(act_of(&a, child).await.activity, SessionActivityState::Waiting);
+            a.handle_settle(Settle::Reminder {
+                op: rem_op.id,
+                id: "r2".into(),
+                message: "wake me".into(),
+                set_at: 1_700_000_000,
+                seconds: 60,
+                late: false,
+            })
+            .await;
+            let act = act_of(&a, child).await;
+            assert_eq!(act.activity, SessionActivityState::Idle);
+            assert!(act.waiting_on.is_empty());
+
+            // --- Background shell job: start -> turn ends -> waiting -> finished -> idle ---
+            let t2 = TurnId::new();
+            a.running.insert(child);
+            a.display_activity
+                .job_started(child, "j1".into(), "cargo test", false);
+            a.turn_finished(child, t2, "end_turn").await;
+            let act = act_of(&a, child).await;
+            assert_eq!(act.activity, SessionActivityState::Waiting);
+            assert_eq!(
+                act.waiting_on,
+                vec![WaitingItem {
+                    kind: WaitingKind::Job,
+                    id: "j1".into(),
+                    label: "cargo test".into(),
+                    due_ms: None,
+                }]
+            );
+            a.display_activity.job_finished(child, "j1");
+            a.emit_activity_changed(child).await;
+            let act = act_of(&a, child).await;
+            assert_eq!(act.activity, SessionActivityState::Idle);
+            assert!(act.waiting_on.is_empty());
+
+            // --- Live PTY: open -> turn ends -> waiting -> closed -> idle ---
+            let t3 = TurnId::new();
+            a.running.insert(child);
+            a.display_activity
+                .job_started(child, "j2".into(), "dev-server", true);
+            a.turn_finished(child, t3, "end_turn").await;
+            let act = act_of(&a, child).await;
+            assert_eq!(act.activity, SessionActivityState::Waiting);
+            assert_eq!(
+                act.waiting_on,
+                vec![WaitingItem {
+                    kind: WaitingKind::Terminal,
+                    id: "j2".into(),
+                    label: "dev-server".into(),
+                    due_ms: None,
+                }]
+            );
+            a.display_activity.job_finished(child, "j2");
+            a.emit_activity_changed(child).await;
+            let act = act_of(&a, child).await;
+            assert_eq!(act.activity, SessionActivityState::Idle);
+            assert!(act.waiting_on.is_empty());
+
+            // --- Schedule fire: set -> waiting -> cleared -> idle ---
+            a.display_activity.set_schedules(
+                child,
+                vec![WaitingItem {
+                    kind: WaitingKind::Schedule,
+                    id: "nightly".into(),
+                    label: "nightly".into(),
+                    due_ms: Some(1_700_010_000_000),
+                }],
+            );
+            let act = act_of(&a, child).await;
+            assert_eq!(act.activity, SessionActivityState::Waiting);
+            assert_eq!(act.waiting_on[0].kind, WaitingKind::Schedule);
+            assert_eq!(act.waiting_on[0].id, "nightly");
+            a.display_activity.set_schedules(child, Vec::new());
+            assert_eq!(act_of(&a, child).await.activity, SessionActivityState::Idle);
+
+            // --- Awaited send_message reply: waiting (kind reply) -> settled -> running/idle ---
+            let (msg_id, _rx) = awaited(&mut a, child, parent).await;
+            let act = act_of(&a, child).await;
+            assert_eq!(act.activity, SessionActivityState::Waiting);
+            assert_eq!(
+                act.waiting_on,
+                vec![WaitingItem {
+                    kind: WaitingKind::Reply,
+                    id: msg_id.to_string(),
+                    label: "parent".into(),
+                    due_ms: None,
+                }]
+            );
+            a.expire_waits("done", |w| w.session == child);
+            let act = act_of(&a, child).await;
+            assert_eq!(act.activity, SessionActivityState::Idle);
+            assert!(act.waiting_on.is_empty());
+        }
+
+        /// t2: stopping a child while it owns a pending reminder or background job makes it
+        /// `idle` at once (even if items linger until cleanup, e.g. `kill_jobs: false`).
+        #[tokio::test]
+        async fn t2_stopped_child_owning_reminder_or_job_becomes_idle_at_once() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let tap = ActivityTap::spawn(ActivityTap(tx));
+            a.rt.subscribe::<ActivityTap, AgentEvent>(&tap).await;
+
+            let (parent, _) = in_turn(&mut a).await;
+            let child = kid(&mut a, parent, "worker").await;
+            a.handle_reminder_event(ReminderEvent::Set {
+                session: child,
+                id: "r1".into(),
+                message: "still pending".into(),
+                set_at: 1_700_000_000,
+                fires_at: 1_700_000_600,
+                seconds: 600,
+            })
+            .await;
+            a.display_activity
+                .job_started(child, "j1".into(), "sleep 999", false);
+            a.emit_activity_changed(child).await;
+            let _ = drain_activity_events(&mut rx).await;
+
+            let before = act_of(&a, child).await;
+            assert_eq!(before.activity, SessionActivityState::Waiting);
+            assert_eq!(before.waiting_on.len(), 2);
+
+            // Stop with `kill_jobs: false` so pending reminder/job entries linger in trackers.
+            let receipt = a
+                .stop_child(StopChild {
+                    caller: parent,
+                    to: "worker".into(),
+                    force: false,
+                    kill_jobs: false,
+                })
+                .await
+                .unwrap();
+            assert_eq!(receipt.child, format!("session:{child}"));
+
+            let after = act_of(&a, child).await;
+            assert_eq!(
+                after.activity,
+                SessionActivityState::Idle,
+                "stopped child must become idle immediately even while items linger"
+            );
+            assert!(after.waiting_on.is_empty(), "{after:?}");
+
+            // Parent no longer sees the stopped child in `waiting_on`.
+            let parent_act = act_of(&a, parent).await;
+            assert!(
+                !parent_act
+                    .waiting_on
+                    .iter()
+                    .any(|w| w.kind == WaitingKind::Child && w.id == child.to_string()),
+                "{parent_act:?}"
+            );
+
+            // An immediate `SessionActivityChanged(..., Idle, [])` was published for the child.
+            let events = drain_activity_events(&mut rx).await;
+            assert!(
+                events.iter().any(|(s, act, w)| *s == child
+                    && *act == SessionActivityState::Idle
+                    && w.is_empty()),
+                "expected Idle SessionActivityChanged on stop: {events:?}"
+            );
+            tap.kill();
+        }
+
+        /// t3: a child whose own grandchild is running stays `waiting` (kind `child`) while its
+        /// own turn is over, and goes `idle` when the grandchild finishes.
+        #[tokio::test]
+        async fn t3_child_with_running_grandchild_stays_waiting_until_grandchild_finishes() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let parent = SessionId::new();
+            a.session(Some(parent), None, None, (None, None))
+                .await
+                .unwrap();
+            let child = kid(&mut a, parent, "mid").await;
+            let grand = kid(&mut a, child, "grand").await;
+
+            // Both child and grandchild start; child's turn finishes while grandchild keeps running.
+            let ct = TurnId::new();
+            let gt = TurnId::new();
+            a.running.insert(child);
+            a.running.insert(grand);
+            a.emit_activity_changed(grand).await;
+            a.turn_finished(child, ct, "end_turn").await;
+
+            let child_act = act_of(&a, child).await;
+            assert_eq!(child_act.activity, SessionActivityState::Waiting);
+            assert_eq!(
+                child_act.waiting_on,
+                vec![WaitingItem {
+                    kind: WaitingKind::Child,
+                    id: grand.to_string(),
+                    label: "grand".into(),
+                    due_ms: None,
+                }]
+            );
+            // Recursive propagation: root parent also sees `mid` as active.
+            let parent_act = act_of(&a, parent).await;
+            assert_eq!(parent_act.activity, SessionActivityState::Waiting);
+            assert_eq!(
+                parent_act.waiting_on,
+                vec![WaitingItem {
+                    kind: WaitingKind::Child,
+                    id: child.to_string(),
+                    label: "mid".into(),
+                    due_ms: None,
+                }]
+            );
+
+            // Grandchild finishes -> grandchild, child, and parent all become idle.
+            a.turn_finished(grand, gt, "end_turn").await;
+            assert_eq!(act_of(&a, grand).await.activity, SessionActivityState::Idle);
+            let child_after = act_of(&a, child).await;
+            assert_eq!(child_after.activity, SessionActivityState::Idle);
+            assert!(child_after.waiting_on.is_empty());
+            let parent_after = act_of(&a, parent).await;
+            assert_eq!(parent_after.activity, SessionActivityState::Idle);
+            assert!(parent_after.waiting_on.is_empty());
+        }
+
+        /// t4: an update event (`AgentEvent::SessionActivityChanged`) is emitted when a reminder
+        /// is added AFTER the child's turn has ended (not only at turn edges), and propagates to
+        /// the parent's view.
+        #[tokio::test]
+        async fn t4_update_event_emitted_when_reminder_added_after_turn_ended() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let tap = ActivityTap::spawn(ActivityTap(tx));
+            a.rt.subscribe::<ActivityTap, AgentEvent>(&tap).await;
+
+            let parent = SessionId::new();
+            a.session(Some(parent), None, None, (None, None))
+                .await
+                .unwrap();
+            let child = kid(&mut a, parent, "worker").await;
+
+            // Child runs and finishes its turn -> becomes idle.
+            let t1 = TurnId::new();
+            a.running.insert(child);
+            a.emit_activity_changed(child).await;
+            a.turn_finished(child, t1, "end_turn").await;
+            let _ = drain_activity_events(&mut rx).await;
+            assert_eq!(act_of(&a, child).await.activity, SessionActivityState::Idle);
+
+            // Add a reminder AFTER the turn has already ended (no turn running).
+            a.handle_reminder_event(ReminderEvent::Set {
+                session: child,
+                id: "r7".into(),
+                message: "follow up later".into(),
+                set_at: 1_700_000_000,
+                fires_at: 1_700_000_120,
+                seconds: 120,
+            })
+            .await;
+
+            let events = drain_activity_events(&mut rx).await;
+            assert!(
+                events.iter().any(|(s, act, w)| *s == child
+                    && *act == SessionActivityState::Waiting
+                    && w.len() == 1
+                    && w[0].kind == WaitingKind::Reminder
+                    && w[0].id == "r7"
+                    && w[0].due_ms == Some(1_700_000_120_000)),
+                "expected SessionActivityChanged(Waiting, r7) for child: {events:?}"
+            );
+            assert!(
+                events.iter().any(|(s, act, w)| *s == parent
+                    && *act == SessionActivityState::Waiting
+                    && w.len() == 1
+                    && w[0].kind == WaitingKind::Child
+                    && w[0].id == child.to_string()),
+                "expected propagated SessionActivityChanged(Waiting, child) for parent: {events:?}"
+            );
+
+            // Cancel reminder -> Idle emitted for both child and parent.
+            a.handle_reminder_event(ReminderEvent::Cancelled {
+                session: child,
+                id: "r7".into(),
+            })
+            .await;
+            let events = drain_activity_events(&mut rx).await;
+            assert!(
+                events.iter().any(|(s, act, w)| *s == child
+                    && *act == SessionActivityState::Idle
+                    && w.is_empty()),
+                "expected Idle for child on cancel: {events:?}"
+            );
+            assert!(
+                events.iter().any(|(s, act, w)| *s == parent
+                    && *act == SessionActivityState::Idle
+                    && w.is_empty()),
+                "expected Idle for parent on cancel: {events:?}"
+            );
+            tap.kill();
+        }
+
+        /// Wire compatibility: old payloads lacking `activity` / `waiting_on` deserialize via
+        /// `#[serde(default)]`, and new payloads serialize the exact expected JSON wire shape.
+        #[test]
+        fn wire_activity_and_waiting_on_serde_round_trip() {
+            let legacy = serde_json::json!({
+                "state": { "state": "idle" },
+                "last_active": null,
+                "turn_started_at": null,
+                "jobs": 0,
+                "ptys": 0,
+                "children": 0,
+                "asks": null,
+                "live": false
+            });
+            let decoded: SessionActivity = serde_json::from_value(legacy).unwrap();
+            assert_eq!(decoded.activity, SessionActivityState::Idle);
+            assert!(decoded.waiting_on.is_empty());
+
+            let item = WaitingItem {
+                kind: WaitingKind::Reminder,
+                id: "r1".into(),
+                label: "check build".into(),
+                due_ms: Some(1_700_000_300_000),
+            };
+            let v = serde_json::to_value(&item).unwrap();
+            assert_eq!(
+                v,
+                serde_json::json!({
+                    "kind": "reminder",
+                    "id": "r1",
+                    "label": "check build",
+                    "due_ms": 1_700_000_300_000u64
+                })
+            );
+            let job_item = WaitingItem {
+                kind: WaitingKind::Job,
+                id: "j1".into(),
+                label: "cargo test".into(),
+                due_ms: None,
+            };
+            let jv = serde_json::to_value(&job_item).unwrap();
+            assert_eq!(
+                jv,
+                serde_json::json!({
+                    "kind": "job",
+                    "id": "j1",
+                    "label": "cargo test"
+                })
+            );
+            assert!(jv.get("due_ms").is_none(), "due_ms omitted when None");
+        }
     }
 }
