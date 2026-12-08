@@ -8409,9 +8409,10 @@ mod tests {
         let a = limited_node("A", &switch, 16 * 1024, 16 * 1024, 8 << 20).await;
         let b = limited_node("B", &switch, 16 * 1024, 16 * 1024, 8 << 20).await;
 
-        // Tight 2 s stall timeout on sender, while receiver's apply takes
-        // 2.5 s per batch — guaranteed to stall a synchronous read-then-apply
-        // loop, while a decoupled reader keeps draining the link smoothly.
+        // Tight 2 s stall timeout on sender (trips after ~3 s idle given 1 s
+        // SEND_TICK), while receiver's apply takes 4 s per batch — guaranteed
+        // to stall a synchronous read-then-apply loop, while a decoupled reader
+        // keeps draining the link smoothly.
         a.shipper.node().set_send_stall(Duration::from_secs(2));
         b.shipper.node().set_send_stall(Duration::from_secs(2));
 
@@ -8433,7 +8434,7 @@ mod tests {
         // Engage slow apply on B AFTER the initial seed so we stay on the one stream.
         b.shipper
             .node()
-            .set_apply_delay(Duration::from_millis(2_500));
+            .set_apply_delay(Duration::from_millis(4_000));
 
         // Ship several multi-MB rows (3 × 2.5 MiB + small rows) on the live stream.
         for n in 0..3 {
@@ -8574,18 +8575,33 @@ mod tests {
         })
         .await;
 
-        // Both sides incur slow apply (> send_stall) while shipping big rows
-        // simultaneously across a tiny 16 KiB buffer.
+        // Both sides incur slow apply (4 s > ~3 s effective send_stall) while
+        // shipping multiple multi-MB rows simultaneously across a tiny 16 KiB
+        // buffer (two 2.5 MiB rows each way exceed legacy BATCH_BYTES = 4 MiB).
         a.shipper
             .node()
-            .set_apply_delay(Duration::from_millis(2_500));
+            .set_apply_delay(Duration::from_millis(4_000));
         b.shipper
             .node()
-            .set_apply_delay(Duration::from_millis(2_500));
+            .set_apply_delay(Duration::from_millis(4_000));
 
-        a.store.append(sa, &user(&big(3 << 20, 10))).await.unwrap();
+        a.store
+            .append(sa, &user(&big(2_500 * 1024, 10)))
+            .await
+            .unwrap();
+        a.store
+            .append(sa, &user(&big(2_500 * 1024, 11)))
+            .await
+            .unwrap();
         a.store.append(sa, &asst("a-tail")).await.unwrap();
-        b.store.append(sb, &user(&big(3 << 20, 20))).await.unwrap();
+        b.store
+            .append(sb, &user(&big(2_500 * 1024, 20)))
+            .await
+            .unwrap();
+        b.store
+            .append(sb, &user(&big(2_500 * 1024, 21)))
+            .await
+            .unwrap();
         b.store.append(sb, &asst("b-tail")).await.unwrap();
         let head_a = a.store.log_head();
         let head_b = b.store.log_head();
