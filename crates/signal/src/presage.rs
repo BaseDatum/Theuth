@@ -371,38 +371,49 @@ async fn open_store(store_dir: &Path) -> Result<SqliteStore> {
 /// Actor entry point: owns the store and the registered manager, processes
 /// [`Command`]s until every transport handle is dropped.
 async fn run_actor(store_dir: PathBuf, mut commands: mpsc::UnboundedReceiver<Command>) {
-    let store = match open_store(&store_dir).await {
-        Ok(store) => store,
-        Err(err) => {
-            tracing::error!(%err, "presage store unavailable; signal transport degraded");
-            while let Some(cmd) = commands.recv().await {
-                fail_command(cmd, &err.to_string());
+    let db_path = store_dir.join("presage.db");
+    let (store, manager) = if db_path.is_file() {
+        let store = match open_store(&store_dir).await {
+            Ok(store) => store,
+            Err(err) => {
+                tracing::error!(%err, "presage store unavailable; signal transport degraded");
+                while let Some(cmd) = commands.recv().await {
+                    fail_command(cmd, &err.to_string());
+                }
+                return;
             }
-            return;
-        }
-    };
+        };
 
-    let manager = match Manager::load_registered(store.clone()).await {
-        Ok(manager) => {
-            tracing::info!("signal account loaded from presage store");
-            // An empty contact store can't resolve any sender numbers
-            // (allowlisting then drops everything): ask the primary
-            // device for a sync. Best-effort; contacts arrive through
-            // the receive stream once it is up.
-            tokio::task::spawn_local(request_contact_sync(store.clone(), manager.clone(), false));
-            Some(manager)
-        }
-        Err(err) => {
-            tracing::info!(%err, "signal account not linked yet; idle until Link");
-            None
-        }
+        let manager = match Manager::load_registered(store.clone()).await {
+            Ok(manager) => {
+                tracing::info!("signal account loaded from presage store");
+                // An empty contact store can't resolve any sender numbers
+                // (allowlisting then drops everything): ask the primary
+                // device for a sync. Best-effort; contacts arrive through
+                // the receive stream once it is up.
+                tokio::task::spawn_local(request_contact_sync(
+                    store.clone(),
+                    manager.clone(),
+                    false,
+                ));
+                Some(manager)
+            }
+            Err(err) => {
+                tracing::info!(%err, "signal account not linked yet; idle until Link");
+                None
+            }
+        };
+        (Some(store), manager)
+    } else {
+        tracing::info!("no presage store yet; signal account not linked, idle until Link");
+        (None, None)
     };
 
     let (registered_tx, mut registered_rx) = mpsc::unbounded_channel();
     let (deregistered_tx, mut deregistered_rx) = mpsc::unbounded_channel();
     let mut actor = Actor {
         store_dir,
-        store: Some(store),
+        store,
         manager,
         session_gen: 0,
         registered_tx,
@@ -1251,7 +1262,11 @@ mod tests {
 
     #[tokio::test]
     async fn fresh_store_is_unregistered() {
-        let (_dir, transport) = transport();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store_dir = dir.path().join("signal");
+        let store = open_store(&store_dir).await.expect("open_store");
+        store.close().await;
+        let transport = PresageTransport::new(dir.path());
         assert_eq!(transport.store_dir().file_name().unwrap(), "signal");
         assert!(!transport.is_registered().await.expect("is_registered"));
         assert!(transport.store_dir().join("presage.db").exists());
@@ -1384,8 +1399,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unlink_wipes_store_and_clears_registration() {
+    async fn unlinked_startup_leaves_no_presage_db() {
         let (_dir, transport) = transport();
+        assert!(!transport.is_registered().await.expect("is_registered"));
+        assert!(
+            !transport.store_dir().join("presage.db").exists(),
+            "unlinked startup must not create an empty presage.db"
+        );
+    }
+
+    #[tokio::test]
+    async fn unlink_wipes_store_and_clears_registration() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store_dir = dir.path().join("signal");
+        let store = open_store(&store_dir).await.expect("open_store");
+        store.close().await;
+        let transport = PresageTransport::new(dir.path());
         assert!(!transport.is_registered().await.expect("is_registered"));
         let db = transport.store_dir().join("presage.db");
         assert!(db.exists());

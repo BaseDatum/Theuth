@@ -244,6 +244,20 @@ impl WhatsmeowTransport {
 
 #[async_trait]
 impl WhatsAppTransport for WhatsmeowTransport {
+    /// Conservative saved-session check for the `whatsmeow` backend.
+    ///
+    /// Returns `Ok(true)` whenever `store_path` already exists as a file,
+    /// without opening a network connection, creating files, or invoking Go:
+    /// `backend-whatsmeow` has no Rust SQLite dependency, and inspecting
+    /// `whatsmeow`'s `sqlstore` device table would require a Go-side FFI call
+    /// or opening the store through [`ffi::wa_open`]. Returning `Ok(true)` when
+    /// the store file exists ensures a linked account reconnects at startup; if
+    /// the file has no usable credentials, the channel's startup guard
+    /// disconnects on [`LinkState::Pairing`] and returns to idle.
+    async fn has_saved_session(&self, store_path: &Path) -> Result<bool> {
+        Ok(store_path.is_file())
+    }
+
     async fn connect(&self, _store_path: &Path) -> Result<()> {
         unimplemented!("whatsmeow C ABI backend is a documented stub in this spike")
     }
@@ -316,5 +330,27 @@ impl WhatsAppTransport for WhatsmeowTransport {
 
     async fn unlink(&self) -> Result<()> {
         unimplemented!("whatsmeow C ABI backend is a documented stub in this spike")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn has_saved_session_checks_store_file_without_creating_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("whatsapp/wa.db");
+        let transport = WhatsmeowTransport::new();
+
+        assert!(!transport.has_saved_session(&db).await.unwrap());
+        assert!(
+            !db.exists(),
+            "has_saved_session must not create a missing store file"
+        );
+
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        std::fs::write(&db, b"sqlite-placeholder").unwrap();
+        assert!(transport.has_saved_session(&db).await.unwrap());
     }
 }
