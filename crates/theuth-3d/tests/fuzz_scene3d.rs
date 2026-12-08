@@ -892,7 +892,7 @@ async fn fuzz_forma_scripts_2000_cases() {
         max_faces_per_part: 4_000,
         unit: Unit::Metre,
         strict_manifold: false,
-        base_glb: None,
+        ..EvalOpts::default()
     };
 
     let t0 = Instant::now();
@@ -1090,6 +1090,7 @@ impl Kernel for StubKernel {
                 material: Material::default(),
                 materials: Vec::new(),
                 face_materials: None,
+                brep: None,
             }],
             unit: Unit::Metre,
             bbox: BBox {

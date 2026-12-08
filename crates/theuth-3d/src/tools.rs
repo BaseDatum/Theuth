@@ -86,7 +86,8 @@ pub struct Receipt {
 /// Arguments for [`ModelEvalTool`] (contract §4).
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct ModelEvalArgs {
-    /// Parametric forma script source.
+    /// Parametric forma script source (may be empty when importing a `.step`/`.stp` via `base`).
+    #[serde(default)]
     pub script: String,
     /// Script dialect: `"pipe"` (default) or `"compact"`.
     #[serde(default)]
@@ -97,7 +98,9 @@ pub struct ModelEvalArgs {
     /// Coordinate unit (`"m"`, `"cm"`, `"mm"`, `"um"`, `"in"`, `"ft"`).
     #[serde(default)]
     pub unit: Option<String>,
-    /// Optional previous model artifact id/name/call_id loaded into `load("base.glb")`.
+    /// Optional previous session artifact id/name/call_id accepting either a `.glb` or a
+    /// `.step`/`.stp` artifact: `.glb` is exposed as `load("base.glb")` and `.step`/`.stp` is
+    /// imported via `forma-cad` into the initial scene.
     #[serde(default)]
     pub base: Option<String>,
     /// Human-readable model title / filename stem (defaults to `"model"`).
@@ -163,9 +166,9 @@ impl Tool for ModelEvalTool {
 
     fn description(&self) -> String {
         "Evaluate a parametric forma 3D modeling script into a GLB artifact (with optional \
-         contact-sheet preview PNG and .source.forma sidecar). Pass `base` (an artifact id) \
-         to expose an existing model as `load(\"base.glb\")` inside the sandbox, or `render=false` \
-         in loops."
+         contact-sheet preview PNG and .source.forma sidecar). Pass `base` (a session artifact id) \
+         to expose an existing `.glb` as `load(\"base.glb\")` or import a `.step`/`.stp` file \
+         into the sandboxed scene, or `render=false` in loops."
             .to_owned()
     }
 
@@ -178,6 +181,7 @@ impl Tool for ModelEvalTool {
             },
             None => Dialect::Pipe,
         };
+        let unit_explicit = a.unit.is_some();
         let unit = match a.unit.as_deref() {
             Some(u) => match Unit::parse(u) {
                 Ok(u) => u,
@@ -186,12 +190,19 @@ impl Tool for ModelEvalTool {
             None => Unit::Metre,
         };
 
-        let base_glb = match a.base.as_deref() {
+        let (base_glb, base_step) = match a.base.as_deref() {
             Some(ref_str) => match load_artifact_bytes(&self.0, cx.session, ref_str).await {
-                Ok((bytes, _art)) => Some(bytes),
+                Ok((bytes, art)) => {
+                    let ext = artifact::kind::ext(&art.name).unwrap_or_default();
+                    if ext == "step" || ext == "stp" {
+                        (None, Some(bytes))
+                    } else {
+                        (Some(bytes), None)
+                    }
+                }
                 Err(e) => return Ok(ToolOutput::err(format!("base artifact '{ref_str}': {e}"))),
             },
-            None => None,
+            None => (None, None),
         };
 
         let strict = a.strict.unwrap_or(false);
@@ -199,8 +210,10 @@ impl Tool for ModelEvalTool {
             max_statements: self.0.limits().max_statements,
             max_faces_per_part: self.0.limits().max_faces_per_part,
             unit,
+            unit_explicit,
             strict_manifold: strict,
             base_glb,
+            base_step,
         };
 
         let eval_out = match self
@@ -325,6 +338,8 @@ impl Tool for ModelEvalTool {
             Err(e) => return Ok(ToolOutput::err(e)),
         };
 
+        let source_sidecar = (!a.script.trim().is_empty())
+            .then(|| ("source.forma".to_owned(), a.script.into_bytes()));
         let stored = match actor
             .ask(CommitWithSidecars {
                 session: cx.session,
@@ -333,7 +348,7 @@ impl Tool for ModelEvalTool {
                 title,
                 kind: Kind::Model,
                 bytes: glb_bytes,
-                source: Some(("source.forma".to_owned(), a.script.into_bytes())),
+                source: source_sidecar,
                 preview: preview_bytes,
             })
             .await
@@ -442,7 +457,7 @@ impl Tool for ModelRenderTool {
                     max_faces_per_part: self.0.limits().max_faces_per_part,
                     unit: Unit::Metre,
                     strict_manifold: false,
-                    base_glb: None,
+                    ..EvalOpts::default()
                 };
                 match self
                     .0
@@ -628,6 +643,7 @@ impl Tool for ModelExportTool {
 
         let part_count = model.parts.len();
         let face_count = model.total_faces();
+        let used_brep = model.has_brep();
         let bytes = match self.0.export_model(model, format).await {
             Ok(b) => b,
             Err(e) => return Ok(ToolOutput::err(format_kernel_error(&e))),
@@ -696,10 +712,11 @@ impl Tool for ModelExportTool {
 
         let ms = t0.elapsed().as_millis() as u64;
         if format == Format::Step {
-            notes.push(
-                "STEP AP214 export lifted from scene geometry (analytic surfaces with planar-facet fallback)"
-                    .to_owned(),
-            );
+            if used_brep {
+                notes.push("step: brep".to_owned());
+            } else {
+                notes.push("step: faceted (no B-rep)".to_owned());
+            }
         }
         let summary = format!(
             "model_export ok · {} · {} · {} · {:.1} ms",
@@ -831,7 +848,7 @@ async fn load_model_from_artifact(
             max_faces_per_part: crate::limits::HARD_MAX_FACES_PER_PART,
             unit: Unit::Metre,
             strict_manifold: false,
-            base_glb: None,
+            ..EvalOpts::default()
         };
         if let Ok(out) = three_d.eval_script(session, src, Dialect::Pipe, opts).await {
             return Ok((out.model, stem));

@@ -9,9 +9,13 @@
 //!   `part_names()` + `get_part()`, and for CPU rendering / single-mesh exports we
 //!   build the union ourselves with `PolyMesh::new()` + `PolyMesh::append_mesh`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use forma_core::Scene;
+use forma_core::analytic::{
+    AnalyticSurface as FormaAnalyticSurface, SurfaceRef as FormaSurfaceRef,
+};
 use forma_core::math::Vec3;
 use forma_core::mesh::{Material as FormaMaterial, PolyMesh};
 use forma_core::units::Unit as FormaUnit;
@@ -21,7 +25,9 @@ use crate::backend::{
     CpuRenderOpts, CpuView, Dialect, EvalOpts, EvalOutput, Format, Kernel, KernelError,
 };
 use crate::limits::{HARD_MAX_PREVIEW_SIZE, MIN_PREVIEW_SIZE};
-use crate::scene::{BBox, Material, Model, Part, Unit};
+use crate::scene::{
+    AnalyticSurface, BBox, BrepFace, Material, Model, Part, PartBrep, SurfaceRef, Unit,
+};
 
 /// Pure-Rust `forma` CSG/export/CPU-render kernel.
 #[derive(Clone, Copy, Debug, Default)]
@@ -49,20 +55,40 @@ impl Kernel for FormaKernel {
         dialect: Dialect,
         opts: &EvalOpts,
     ) -> Result<EvalOutput, KernelError> {
-        let mut scene = Scene::new();
+        let (mut scene, step_summary) = if let Some(step_bytes) = &opts.base_step {
+            let imported = import_step_guarded(step_bytes)?;
+            (imported.scene, Some(imported.summary))
+        } else {
+            (Scene::new(), None)
+        };
         // Security boundary (design §3.3, §9.2): forma defaults `allow_fs_import = true`.
         scene.allow_fs_import = false;
         scene.max_statements = opts.max_statements;
         scene.max_faces_per_part = opts.max_faces_per_part;
         scene.strict_manifold = opts.strict_manifold;
-        scene.unit = to_forma_unit(opts.unit);
+        if step_summary.is_none() || opts.unit_explicit {
+            scene.unit = to_forma_unit(opts.unit);
+        }
 
         if let Some(base) = &opts.base_glb {
             scene.insert_asset("base.glb", base.clone());
         }
 
-        let obs = forma_lang::eval_script(&mut scene, to_forma_dialect(dialect), src)
-            .map_err(|err| classify_eval_error(&err, opts))?;
+        let (observation, warnings) = if let Some(summary) = step_summary.as_ref()
+            && src.trim().is_empty()
+        {
+            let obs_text = format!(
+                "OK STEP import · schema={} · unit={} · parts={}",
+                summary.schema,
+                summary.unit,
+                scene.part_names().len()
+            );
+            (Some(obs_text), Vec::new())
+        } else {
+            let obs = forma_lang::eval_script(&mut scene, to_forma_dialect(dialect), src)
+                .map_err(|err| classify_eval_error(&err, opts))?;
+            (Some(obs.text), obs.warnings)
+        };
 
         let names = scene.part_names();
         if names.is_empty() {
@@ -107,13 +133,13 @@ impl Kernel for FormaKernel {
             parts,
             unit: from_forma_unit(scene.unit),
             bbox,
-            source: Some(src.to_owned()),
+            source: (!src.trim().is_empty()).then(|| src.to_owned()),
         };
 
         Ok(EvalOutput {
             model,
-            observation: Some(obs.text),
-            warnings: obs.warnings,
+            observation,
+            warnings,
         })
     }
 
@@ -129,21 +155,21 @@ impl Kernel for FormaKernel {
             Format::Obj => super::export::write_model_obj(model),
             Format::ThreeMf => super::export::write_model_3mf(model),
             Format::Step => {
-                if model.parts.len() > 1 {
-                    let built: Vec<(String, PolyMesh)> = model
-                        .parts
-                        .iter()
-                        .map(|p| (p.name.clone(), part_to_polymesh(p)))
-                        .collect();
-                    let refs: Vec<(&str, &PolyMesh)> =
-                        built.iter().map(|(n, m)| (n.as_str(), m)).collect();
-                    forma_core::export::write_scene_step_bytes_with_unit(&refs, unit)
-                        .map_err(|e| KernelError::Failed(format!("step export failed: {e}")))
-                } else {
-                    let mesh = part_to_polymesh(&model.parts[0]);
-                    forma_core::export::write_step_bytes_with_unit(&mesh, unit)
-                        .map_err(|e| KernelError::Failed(format!("step export failed: {e}")))
-                }
+                let built: Vec<(String, PolyMesh)> = model
+                    .parts
+                    .iter()
+                    .map(|p| {
+                        let mesh = match &p.brep {
+                            Some(brep) => part_to_brep_polymesh(p, brep),
+                            None => part_to_polymesh(p),
+                        };
+                        (p.name.clone(), mesh)
+                    })
+                    .collect();
+                let refs: Vec<(&str, &PolyMesh)> =
+                    built.iter().map(|(n, m)| (n.as_str(), m)).collect();
+                forma_core::export::write_scene_step_bytes_with_unit(&refs, unit)
+                    .map_err(|e| KernelError::Failed(format!("step export failed: {e}")))
             }
             Format::Stl => {
                 let merged = merge_model_mesh(model)?;
@@ -178,6 +204,39 @@ impl Kernel for FormaKernel {
     }
 
     fn import(&self, bytes: &[u8], ext: &str) -> Result<Model, KernelError> {
+        if ext.eq_ignore_ascii_case("step") || ext.eq_ignore_ascii_case("stp") {
+            let imported = import_step_guarded(bytes)?;
+            let names = imported.scene.part_names();
+            if names.is_empty() {
+                return Err(KernelError::Failed(
+                    "import .step failed: STEP file contained no importable parts".into(),
+                ));
+            }
+            let mut parts = Vec::with_capacity(names.len());
+            let mut bbox = BBox::EMPTY;
+            for name in names {
+                let mesh = imported.scene.get_part(&name).map_err(|e| {
+                    KernelError::Failed(format!("read imported STEP part '{name}': {e}"))
+                })?;
+                let part = polymesh_to_part(name, mesh);
+                for &v in &part.verts {
+                    bbox.include(v);
+                }
+                parts.push(part);
+            }
+            if bbox.is_empty() {
+                bbox = BBox {
+                    min: [0.0; 3],
+                    max: [0.0; 3],
+                };
+            }
+            return Ok(Model {
+                parts,
+                unit: from_forma_unit(imported.scene.unit),
+                bbox,
+                source: None,
+            });
+        }
         if ext.eq_ignore_ascii_case("glb") {
             let glb_parts = forma_core::import::read_glb_parts(bytes, None)
                 .map_err(|e| KernelError::Failed(format!("import .glb failed: {e}")))?;
@@ -454,7 +513,250 @@ fn polymesh_to_part(name: String, mesh: &PolyMesh) -> Part {
             Vec::new()
         },
         face_materials: multi_material.then_some(face_materials),
+        brep: extract_part_brep(mesh),
     }
+}
+
+fn import_step_guarded(bytes: &[u8]) -> Result<forma_cad::StepImportedScene, KernelError> {
+    match catch_unwind(AssertUnwindSafe(|| forma_cad::import_step_bytes(bytes))) {
+        Ok(Ok(imported)) => Ok(imported),
+        Ok(Err(err)) => Err(KernelError::Failed(format!("import .step failed: {err}"))),
+        Err(payload) => {
+            let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                (*s).to_owned()
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "unknown panic payload".to_owned()
+            };
+            Err(KernelError::Panic(format!("import .step panicked: {msg}")))
+        }
+    }
+}
+
+fn from_forma_analytic_surface(s: FormaAnalyticSurface) -> AnalyticSurface {
+    match s {
+        FormaAnalyticSurface::Plane {
+            origin,
+            normal,
+            ref_dir,
+        } => AnalyticSurface::Plane {
+            origin: [origin.x, origin.y, origin.z],
+            normal: [normal.x, normal.y, normal.z],
+            ref_dir: [ref_dir.x, ref_dir.y, ref_dir.z],
+        },
+        FormaAnalyticSurface::Cylinder {
+            origin,
+            axis,
+            ref_dir,
+            radius,
+        } => AnalyticSurface::Cylinder {
+            origin: [origin.x, origin.y, origin.z],
+            axis: [axis.x, axis.y, axis.z],
+            ref_dir: [ref_dir.x, ref_dir.y, ref_dir.z],
+            radius,
+        },
+        FormaAnalyticSurface::Cone {
+            origin,
+            axis,
+            ref_dir,
+            base_radius,
+            semi_angle,
+        } => AnalyticSurface::Cone {
+            origin: [origin.x, origin.y, origin.z],
+            axis: [axis.x, axis.y, axis.z],
+            ref_dir: [ref_dir.x, ref_dir.y, ref_dir.z],
+            base_radius,
+            semi_angle,
+        },
+        FormaAnalyticSurface::Sphere {
+            center,
+            axis,
+            ref_dir,
+            radius,
+        } => AnalyticSurface::Sphere {
+            center: [center.x, center.y, center.z],
+            axis: [axis.x, axis.y, axis.z],
+            ref_dir: [ref_dir.x, ref_dir.y, ref_dir.z],
+            radius,
+        },
+        FormaAnalyticSurface::Torus {
+            center,
+            axis,
+            ref_dir,
+            major_radius,
+            minor_radius,
+        } => AnalyticSurface::Torus {
+            center: [center.x, center.y, center.z],
+            axis: [axis.x, axis.y, axis.z],
+            ref_dir: [ref_dir.x, ref_dir.y, ref_dir.z],
+            major_radius,
+            minor_radius,
+        },
+    }
+}
+
+fn to_forma_analytic_surface(s: AnalyticSurface) -> FormaAnalyticSurface {
+    match s {
+        AnalyticSurface::Plane {
+            origin,
+            normal,
+            ref_dir,
+        } => FormaAnalyticSurface::Plane {
+            origin: Vec3::new(origin[0], origin[1], origin[2]),
+            normal: Vec3::new(normal[0], normal[1], normal[2]),
+            ref_dir: Vec3::new(ref_dir[0], ref_dir[1], ref_dir[2]),
+        },
+        AnalyticSurface::Cylinder {
+            origin,
+            axis,
+            ref_dir,
+            radius,
+        } => FormaAnalyticSurface::Cylinder {
+            origin: Vec3::new(origin[0], origin[1], origin[2]),
+            axis: Vec3::new(axis[0], axis[1], axis[2]),
+            ref_dir: Vec3::new(ref_dir[0], ref_dir[1], ref_dir[2]),
+            radius,
+        },
+        AnalyticSurface::Cone {
+            origin,
+            axis,
+            ref_dir,
+            base_radius,
+            semi_angle,
+        } => FormaAnalyticSurface::Cone {
+            origin: Vec3::new(origin[0], origin[1], origin[2]),
+            axis: Vec3::new(axis[0], axis[1], axis[2]),
+            ref_dir: Vec3::new(ref_dir[0], ref_dir[1], ref_dir[2]),
+            base_radius,
+            semi_angle,
+        },
+        AnalyticSurface::Sphere {
+            center,
+            axis,
+            ref_dir,
+            radius,
+        } => FormaAnalyticSurface::Sphere {
+            center: Vec3::new(center[0], center[1], center[2]),
+            axis: Vec3::new(axis[0], axis[1], axis[2]),
+            ref_dir: Vec3::new(ref_dir[0], ref_dir[1], ref_dir[2]),
+            radius,
+        },
+        AnalyticSurface::Torus {
+            center,
+            axis,
+            ref_dir,
+            major_radius,
+            minor_radius,
+        } => FormaAnalyticSurface::Torus {
+            center: Vec3::new(center[0], center[1], center[2]),
+            axis: Vec3::new(axis[0], axis[1], axis[2]),
+            ref_dir: Vec3::new(ref_dir[0], ref_dir[1], ref_dir[2]),
+            major_radius,
+            minor_radius,
+        },
+    }
+}
+
+/// Extract exact double-precision B-Rep witness metadata when `mesh` is a closed,
+/// positive-volume manifold solid carrying at least one valid analytic surface
+/// (matching the preconditions of `forma_core::step_brep::append_analytic_step_solid`).
+fn extract_part_brep(mesh: &PolyMesh) -> Option<PartBrep> {
+    if mesh.verts.is_empty() || mesh.faces.is_empty() || mesh.surfaces.is_empty() {
+        return None;
+    }
+    let has_valid_surface = mesh.faces.iter().any(|f| {
+        f.surface.is_some_and(|sr| {
+            mesh.surfaces
+                .get(sr.id as usize)
+                .is_some_and(FormaAnalyticSurface::is_valid)
+        })
+    });
+    if !has_valid_surface {
+        return None;
+    }
+
+    let mut half_edges: HashSet<(usize, usize)> = HashSet::with_capacity(mesh.faces.len() * 6);
+    let mut tri_count = 0usize;
+    let mut signed_vol6 = 0.0_f64;
+    for fi in 0..mesh.faces.len() {
+        for [a, b, c] in mesh.triangulate_face(fi) {
+            if a == b || b == c || c == a {
+                continue;
+            }
+            let pa = mesh.verts[a];
+            let pb = mesh.verts[b];
+            let pc = mesh.verts[c];
+            if (pb - pa).cross(pc - pa).len_sq() <= 1e-24 {
+                continue;
+            }
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                if !half_edges.insert((u, v)) {
+                    return None;
+                }
+            }
+            signed_vol6 += pa.dot(pb.cross(pc));
+            tri_count += 1;
+        }
+    }
+    if tri_count < 4 || signed_vol6 <= 0.0 {
+        return None;
+    }
+    if half_edges
+        .iter()
+        .any(|&(u, v)| !half_edges.contains(&(v, u)))
+    {
+        return None;
+    }
+
+    let verts = mesh.verts.iter().map(|v| [v.x, v.y, v.z]).collect();
+    let surfaces = mesh
+        .surfaces
+        .iter()
+        .copied()
+        .map(from_forma_analytic_surface)
+        .collect();
+    let faces = mesh
+        .faces
+        .iter()
+        .map(|f| BrepFace {
+            verts: f.verts.to_vec(),
+            mat_id: f.mat_id,
+            surface: f.surface.map(|sr| SurfaceRef {
+                id: sr.id,
+                same_sense: sr.same_sense,
+            }),
+        })
+        .collect();
+    Some(PartBrep {
+        verts,
+        faces,
+        surfaces,
+    })
+}
+
+fn part_to_brep_polymesh(part: &Part, brep: &PartBrep) -> PolyMesh {
+    let mut mesh = PolyMesh::new();
+    for &[x, y, z] in &brep.verts {
+        mesh.add_vert(Vec3::new(x, y, z));
+    }
+    for mat in part.material_palette() {
+        mesh.materials.push(to_forma_material(mat));
+    }
+    for &surf in &brep.surfaces {
+        mesh.add_surface(to_forma_analytic_surface(surf));
+    }
+    for face in &brep.faces {
+        if face.verts.len() < 3 {
+            continue;
+        }
+        let fi = mesh.add_face(face.verts.clone(), 1, None);
+        mesh.faces[fi].mat_id = face.mat_id;
+        mesh.faces[fi].surface = face
+            .surface
+            .map(|sr| FormaSurfaceRef::new(sr.id, sr.same_sense));
+    }
+    mesh
 }
 
 fn part_to_polymesh(part: &Part) -> PolyMesh {

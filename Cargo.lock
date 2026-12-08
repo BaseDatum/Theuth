@@ -2704,7 +2704,7 @@ dependencies = [
  "serde",
  "serde_bytes",
  "serde_repr",
- "thiserror 2.0.21",
+ "thiserror 1.0.69",
  "tokio",
  "tracing",
  "uuid",
@@ -2723,7 +2723,7 @@ dependencies = [
  "bitwarden-uuid",
  "serde",
  "serde_repr",
- "thiserror 2.0.21",
+ "thiserror 1.0.69",
  "uuid",
 ]
 
@@ -2760,7 +2760,7 @@ dependencies = [
  "serde_json",
  "serde_qs",
  "serde_repr",
- "thiserror 2.0.21",
+ "thiserror 1.0.69",
  "tracing",
  "url",
  "uuid",
@@ -2816,7 +2816,7 @@ dependencies = [
  "sha1 0.11.0",
  "sha2 0.11.1",
  "subtle",
- "thiserror 2.0.21",
+ "thiserror 1.0.69",
  "tokio",
  "tracing",
  "typenum",
@@ -2835,7 +2835,7 @@ dependencies = [
  "data-encoding",
  "data-encoding-macro",
  "serde",
- "thiserror 2.0.21",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -2908,7 +2908,7 @@ dependencies = [
  "bitwarden-ffi",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -2944,7 +2944,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_repr",
- "thiserror 2.0.21",
+ "thiserror 1.0.69",
  "tracing",
  "uuid",
 ]
@@ -2957,7 +2957,7 @@ dependencies = [
  "bitwarden-error",
  "bitwarden-ffi",
  "rand 0.10.3",
- "thiserror 2.0.21",
+ "thiserror 1.0.69",
  "uuid",
 ]
 
@@ -2986,7 +2986,7 @@ dependencies = [
  "serde_json",
  "serde_repr",
  "sha2 0.11.1",
- "thiserror 2.0.21",
+ "thiserror 1.0.69",
  "tracing",
  "uuid",
  "zeroize",
@@ -3022,7 +3022,7 @@ dependencies = [
  "serde",
  "ssh-cipher",
  "ssh-key",
- "thiserror 2.0.21",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -3039,7 +3039,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
+ "thiserror 1.0.69",
  "tokio",
  "tracing",
  "tsify",
@@ -3066,7 +3066,7 @@ dependencies = [
  "bitwarden-state",
  "chrono",
  "serde",
- "thiserror 2.0.21",
+ "thiserror 1.0.69",
  "tokio",
  "tracing",
 ]
@@ -3079,7 +3079,7 @@ dependencies = [
  "bitwarden-error",
  "bitwarden-ffi",
  "serde",
- "thiserror 2.0.21",
+ "thiserror 1.0.69",
  "tokio",
  "tokio-util",
  "tracing",
@@ -3134,7 +3134,7 @@ dependencies = [
  "sha1 0.11.0",
  "sha2 0.11.1",
  "subtle",
- "thiserror 2.0.21",
+ "thiserror 1.0.69",
  "tokio",
  "tokio-util",
  "tracing",
@@ -5318,7 +5318,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.9",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -5606,7 +5606,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 3.0.9",
+ "syn 1.0.109",
 ]
 
 [[package]]
@@ -7820,6 +7820,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "forma-cad"
+version = "0.1.0"
+source = "git+https://github.com/BaseDatum/forma?rev=3e52b67fb604d74bd4ea6c296be1233a2a15940d#3e52b67fb604d74bd4ea6c296be1233a2a15940d"
+dependencies = [
+ "forma-core",
+ "forma-lang",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "forma-core"
 version = "0.4.6"
 source = "git+https://github.com/BaseDatum/forma?rev=3e52b67fb604d74bd4ea6c296be1233a2a15940d#3e52b67fb604d74bd4ea6c296be1233a2a15940d"
@@ -8935,7 +8948,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7518b930f6aeb75e871d32ce873c2ae46e35cef19b5a0b039d4337f651d897cd"
 dependencies = [
  "bstr 1.13.1",
- "hashbrown 0.17.1",
+ "hashbrown 0.15.5",
 ]
 
 [[package]]
@@ -25719,6 +25732,7 @@ dependencies = [
  "async-trait",
  "bytemuck",
  "figment",
+ "forma-cad",
  "forma-core",
  "forma-lang",
  "futures",
