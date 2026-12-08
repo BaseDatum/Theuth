@@ -2311,6 +2311,7 @@ pub async fn apply_now(actor: &ActorRef<UpdateActor>) -> Result<UpdateApplyResul
     };
 
     let outcome = ctx.installer.install_release(&install_ctx).await;
+    drop(install_ctx);
 
     let kind = ctx.kind;
     let restarter = Arc::clone(&ctx.restarter);
