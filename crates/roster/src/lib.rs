@@ -37,6 +37,7 @@ pub mod desk;
 pub mod file;
 pub mod guardrail;
 pub mod handoff;
+pub mod health;
 pub mod lease;
 pub mod limits;
 pub mod pin;
@@ -61,8 +62,9 @@ use runtime::Runtime;
 use serde::{Deserialize, Serialize};
 
 pub use attention::{AttentionAction, LIMIT_LIFT_ACTION_ID};
-pub use config::{RosterConfig, TheuthOverrides};
+pub use config::{RosterConfig, TeamHealthConfig, TheuthOverrides};
 pub use desk::Shared;
+pub use health::{AgentHealth, AnomalyRule, HealthAnomaly, TeamHealthReport};
 pub use limits::{LimitBreach, LimitKind};
 pub use types::{
     AgentFile, AgentLimits, AgentName, AgentStatus, AgentSummary, Budget,
@@ -144,6 +146,32 @@ pub struct ListLimitBreaches;
 /// (pacer / spawn loop) for the Attention inbox.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ListGuardrailAlerts;
+
+/// `ask` → `Result<TeamHealthReport, String>`: engine-built per-agent trailing-hour health
+/// counters and active anomalies (filtered by `manager` when set, else every agent with `reports_to`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TeamHealthQuery {
+    /// Optional manager agent name to filter direct reports.
+    pub manager: Option<String>,
+}
+
+/// Crate-internal `tell`: evaluate team health rules now and raise any newly-breached
+/// `anomaly` wakes on manager desks.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CheckTeamHealth;
+
+/// Test-only `ask` → `()` evaluating team health at an explicit `now_ms`.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CheckTeamHealthAt(pub u64);
+
+/// Test-only `ask` → `Result<TeamHealthReport, String>` querying team health at an explicit `now_ms`.
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct TeamHealthQueryAt {
+    pub manager: Option<String>,
+    pub now_ms: u64,
+}
 
 /// Crate-internal `ask` → `Result<(), String>`: pause a non-exempt agent on a
 /// rolling-hour rate-limit breach, recording the reason in the activity log and
@@ -372,6 +400,8 @@ pub struct Roster {
     shared: Arc<Shared>,
     /// Engine-enforced per-agent rolling-hour limits and active breach episodes.
     limits: Arc<limits::LimitTracker>,
+    /// Engine-built per-agent team health counters and anomaly dedupe state.
+    health: Arc<health::TeamHealth>,
     /// Agents whose most recent pause in this process came from [`PauseForLimit`].
     limit_paused: HashSet<String>,
     /// Agent → its live desk.
@@ -598,6 +628,7 @@ impl Roster {
             store,
             shared,
             limits: Arc::new(limits::LimitTracker::default()),
+            health: Arc::new(health::TeamHealth::default()),
             limit_paused: HashSet::new(),
             desks: HashMap::new(),
             closing: HashMap::new(),
@@ -1158,6 +1189,7 @@ impl Roster {
                 count: 1,
                 claimed_by: Some(session.to_string()),
                 created_ms: 0,
+                body: None,
             },
             state: task.map(|t| t.state),
             owner: task.map(|t| t.owner.clone()),
@@ -4120,6 +4152,8 @@ impl Message<Tick> for Roster {
         for name in pending {
             self.apply_pending_memory(&name).await;
         }
+        // Engine-built team health anomaly check: raises one `anomaly` wake per newly-breached (agent, rule).
+        self.check_team_health_at(now).await;
     }
 }
 
@@ -5420,6 +5454,136 @@ impl Message<ListGuardrailAlerts> for Roster {
 }
 
 impl Roster {
+    async fn live_children_snapshot() -> Vec<agent::LiveChildInfo> {
+        match ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) {
+            Ok(Some(agents)) => agents
+                .ask(agent::ListLiveChildren)
+                .await
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    async fn stale_doing_snapshot(
+        now_ms: u64,
+        stale_secs: u64,
+    ) -> HashMap<String, Vec<tasks::StaleDoingTask>> {
+        match tasks::actor() {
+            Some(tasks) => tasks
+                .ask(tasks::StaleDoing {
+                    now_ms,
+                    stale_ms: stale_secs.saturating_mul(1000),
+                })
+                .await
+                .unwrap_or_default(),
+            None => HashMap::new(),
+        }
+    }
+
+    async fn team_health_at(&self, manager: Option<String>, now_ms: u64) -> TeamHealthReport {
+        let filter = manager
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.strip_prefix("agent:").unwrap_or(s));
+        let live = Self::live_children_snapshot().await;
+        let stale = Self::stale_doing_snapshot(now_ms, self.cfg.team_health.stale_doing_secs).await;
+        self.health.snapshot_at(
+            &self.shared,
+            &self.cfg.team_health,
+            filter,
+            &live,
+            &stale,
+            now_ms,
+        )
+    }
+
+    async fn check_team_health_at(&self, now_ms: u64) {
+        let Some(tasks) = tasks::actor() else {
+            return;
+        };
+        let live = Self::live_children_snapshot().await;
+        let stale = Self::stale_doing_snapshot(now_ms, self.cfg.team_health.stale_doing_secs).await;
+        let wakes =
+            self.health
+                .evaluate_at(&self.shared, &self.cfg.team_health, &live, &stale, now_ms);
+        for w in wakes {
+            let req = tasks::RaiseWake {
+                agent: w.manager.clone(),
+                task: None,
+                reason: tasks::WakeReason::Anomaly,
+                key: Some(w.wake_key()),
+                body: Some(w.wake_body()),
+                now_ms: Some(now_ms),
+            };
+            match tasks.ask(req).await {
+                Ok(_) => {
+                    tracing::info!(
+                        manager = %w.manager,
+                        agent = %w.agent,
+                        rule = w.anomaly.rule.as_str(),
+                        value = w.anomaly.value,
+                        threshold = w.anomaly.threshold,
+                        "team health anomaly wake raised"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        manager = %w.manager,
+                        agent = %w.agent,
+                        rule = w.anomaly.rule.as_str(),
+                        "team health anomaly wake failed: {e}"
+                    );
+                    self.health.rollback_episode(&w.agent, w.anomaly.rule);
+                }
+            }
+        }
+    }
+}
+
+impl Message<TeamHealthQuery> for Roster {
+    type Reply = Result<TeamHealthReport, String>;
+
+    async fn handle(
+        &mut self,
+        m: TeamHealthQuery,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        Ok(self.team_health_at(m.manager, now_ms()).await)
+    }
+}
+
+impl Message<CheckTeamHealth> for Roster {
+    type Reply = ();
+
+    async fn handle(&mut self, _: CheckTeamHealth, _: &mut Context<Self, Self::Reply>) {
+        self.check_team_health_at(now_ms()).await;
+    }
+}
+
+#[cfg(test)]
+impl Message<CheckTeamHealthAt> for Roster {
+    type Reply = ();
+
+    async fn handle(&mut self, m: CheckTeamHealthAt, _: &mut Context<Self, Self::Reply>) {
+        self.check_team_health_at(m.0).await;
+    }
+}
+
+#[cfg(test)]
+impl Message<TeamHealthQueryAt> for Roster {
+    type Reply = Result<TeamHealthReport, String>;
+
+    async fn handle(
+        &mut self,
+        m: TeamHealthQueryAt,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        Ok(self.team_health_at(m.manager, m.now_ms).await)
+    }
+}
+
+impl Roster {
     /// Whether `name`'s last pause came from an engine rate limit (in-memory or via activity log).
     async fn last_pause_was_limit(&self, name: &str) -> bool {
         if self.limit_paused.contains(name) {
@@ -6628,8 +6792,10 @@ impl runtime::Plugin for RosterPlugin {
         let shared = Arc::new(Shared::default());
         let _ = shared.store.set(store.clone());
         let max_rounds = cfg.max_rounds;
+        let health_cfg = cfg.team_health.clone();
         let roster_loaded = Roster::load(rt.clone(), cfg, dir.clone(), store, shared.clone()).await;
         let limits_tracker = roster_loaded.limits.clone();
+        let health_tracker = roster_loaded.health.clone();
         let actor = Roster::spawn_with_mailbox(roster_loaded, runtime::subscriber_mailbox());
         actor.register(ROSTER_ACTOR)?;
         match attention::Attention::start(rt, &attention_store).await {
@@ -6755,7 +6921,8 @@ impl runtime::Plugin for RosterPlugin {
             data_dir: rt.data_dir.clone(),
             max_rounds,
         };
-        let limit_gate = limits::RosterLimitGate::new(shared.clone(), limits_tracker);
+        let limit_gate = limits::RosterLimitGate::new(shared.clone(), limits_tracker)
+            .with_health(health_tracker, health_cfg);
         tokio::spawn(async move {
             if let Some(a) = rt2.lookup_when::<agent::Agents>(agent::AGENT_ACTOR).await {
                 let _ = a
@@ -6816,9 +6983,10 @@ pub(crate) mod tests {
     use super::*;
 
     mod agent_limits;
-    mod guardrails;
     mod desk_roster_edits;
+    mod guardrails;
     mod mcp_live;
+    mod team_health;
 
     #[test]
     fn isolated_memory_refuses_legacy_parks_resumes_and_removes_without_main_fallback() {
@@ -7865,6 +8033,7 @@ pub(crate) mod tests {
                 count: 1,
                 claimed_by: None,
                 created_ms: 0,
+                body: None,
             };
             let actor = Roster::spawn(r);
             let ask = |home: Option<&'static str>| {
@@ -8226,6 +8395,7 @@ pub(crate) mod tests {
                 count: 1,
                 claimed_by: Some("d".into()),
                 created_ms: 0,
+                body: None,
             },
             state: None,
             owner: None,
@@ -9454,6 +9624,7 @@ pub(crate) mod tests {
                 count: 1,
                 claimed_by: None,
                 created_ms: 0,
+                body: None,
             };
 
             // First wake on log-mode `ops` goes to stream 0 (`s0`).
@@ -9595,6 +9766,7 @@ pub(crate) mod tests {
                 count: 1,
                 claimed_by: None,
                 created_ms: 0,
+                body: None,
             };
             let target = actor
                 .ask(DeliverWake {
@@ -9898,6 +10070,7 @@ pub(crate) mod tests {
                     count: 1,
                     claimed_by: Some(s1.to_string()),
                     created_ms: 0,
+                    body: None,
                 },
                 state: Some(tasks::TaskState::Todo),
                 owner: Some(tasks::Owner::Agent("ops".into())),
@@ -10111,6 +10284,7 @@ pub(crate) mod tests {
                     count: 1,
                     claimed_by: Some(s1.to_string()),
                     created_ms: 0,
+                    body: None,
                 },
                 state: Some(tasks::TaskState::Todo),
                 owner: Some(tasks::Owner::Agent("ops".into())),
@@ -10293,6 +10467,7 @@ pub(crate) mod tests {
                     count: 1,
                     claimed_by: Some(s1.to_string()),
                     created_ms: 0,
+                    body: None,
                 },
                 state: Some(tasks::TaskState::Todo),
                 owner: Some(tasks::Owner::Agent("ops".into())),
@@ -10548,6 +10723,7 @@ pub(crate) mod tests {
                 count: 1,
                 claimed_by: Some("dispatching".into()),
                 created_ms: 0,
+                body: None,
             };
             let target = router
                 .ask(DeliverWake {
@@ -11362,6 +11538,7 @@ pub(crate) mod tests {
                         count: 1,
                         claimed_by: None,
                         created_ms: now_ms(),
+                        body: None,
                     },
                     task: None,
                     comments: vec![],
@@ -11394,6 +11571,7 @@ pub(crate) mod tests {
                         count: 1,
                         claimed_by: None,
                         created_ms: now_ms(),
+                        body: None,
                     },
                     task: None,
                     comments: vec![],
@@ -12572,6 +12750,7 @@ pub(crate) mod tests {
                 count: 1,
                 claimed_by: Some(s0.to_string()),
                 created_ms: 0,
+                body: None,
             };
             roster_actor
                 .ask(DeliverWake {
@@ -12683,6 +12862,7 @@ pub(crate) mod tests {
                 count: 1,
                 claimed_by: Some(s0.to_string()),
                 created_ms: 0,
+                body: None,
             };
             roster_actor
                 .ask(DeliverWake {
@@ -13191,6 +13371,7 @@ pub(crate) mod tests {
                 count: 1,
                 claimed_by: Some(s1.to_string()),
                 created_ms: 0,
+                body: None,
             };
             roster_actor
                 .ask(Peek(move |r: &mut Roster| {
@@ -13305,6 +13486,7 @@ pub(crate) mod tests {
                 count: 1,
                 claimed_by: Some(s2.to_string()),
                 created_ms: 0,
+                body: None,
             };
             roster_actor
                 .ask(Peek(move |r: &mut Roster| {

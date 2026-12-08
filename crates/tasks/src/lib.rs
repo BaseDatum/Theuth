@@ -54,9 +54,9 @@ use serde::{Deserialize, Serialize};
 
 pub use config::TasksConfig;
 pub use types::{
-    ACCENTS, Checkout, Disposition, DoneBecause, Owner, Priority, Task, TaskChangeKind,
-    TaskChanged, TaskCost, TaskCostFlag, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch,
-    TaskState, Wake, WakeComment, WakeReason, parse_accent,
+    ACCENTS, Checkout, Disposition, DoneBecause, Owner, Priority, StaleDoingTask, Task,
+    TaskChangeKind, TaskChanged, TaskCost, TaskCostFlag, TaskCreate, TaskEvent, TaskFilter, TaskId,
+    TaskPatch, TaskState, Wake, WakeComment, WakeReason, parse_accent,
 };
 
 /// Registry name of the [`Tasks`] actor.
@@ -559,6 +559,39 @@ pub struct EpisodeClosing {
     pub agent: String,
     /// Desk session id.
     pub session: String,
+}
+
+/// `ask` → `Result<Wake, String>`: raise an engine-generated wake (for example
+/// `WakeReason::Anomaly` on a manager's desk) and trigger an immediate dispatch pass.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RaiseWake {
+    /// Bare agent name to wake.
+    pub agent: String,
+    /// Optional task the wake refers to (`None` for team-health anomaly wakes).
+    pub task: Option<TaskId>,
+    /// Wake reason.
+    pub reason: WakeReason,
+    /// Optional explicit coalescing key; defaults to [`Wake::key_of`].
+    pub key: Option<String>,
+    /// Optional body payload carried on the wake.
+    pub body: Option<String>,
+    /// Optional timestamp override (ms since epoch); defaults to current wall clock.
+    pub now_ms: Option<u64>,
+}
+
+/// `ask` → `Result<Vec<Wake>, String>`: all currently queued/claimed wakes, oldest first.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct ListWakes;
+
+/// `ask` → `Result<std::collections::HashMap<String, Vec<StaleDoingTask>>, String>`:
+/// `doing` tasks owned by an agent whose last progress note or event is at least
+/// `stale_ms` old at `now_ms`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct StaleDoing {
+    /// Reference time (ms since epoch).
+    pub now_ms: u64,
+    /// Staleness threshold (ms).
+    pub stale_ms: u64,
 }
 
 /// `tell`: the desk turn that took this wake is over — the roster judged it
@@ -1862,6 +1895,53 @@ impl Message<ContinuingReminderFired> for Tasks {
                 );
             }
         }
+    }
+}
+
+impl Message<RaiseWake> for Tasks {
+    type Reply = Result<Wake, String>;
+
+    async fn handle(&mut self, m: RaiseWake, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let now = m.now_ms.unwrap_or_else(platform::time::now_ms);
+        let wake = self
+            .ledger
+            .store
+            .raise_with_body(
+                &m.agent,
+                m.task.as_ref(),
+                m.reason,
+                m.key.as_deref(),
+                m.body.as_deref(),
+                now,
+            )
+            .await
+            .map_err(|e| format!("db: {e}"))?;
+        self.dispatch_now(ctx.actor_ref()).await;
+        Ok(wake)
+    }
+}
+
+impl Message<ListWakes> for Tasks {
+    type Reply = Result<Vec<Wake>, String>;
+
+    async fn handle(&mut self, _: ListWakes, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.ledger
+            .store
+            .wakes()
+            .await
+            .map_err(|e| format!("db: {e}"))
+    }
+}
+
+impl Message<StaleDoing> for Tasks {
+    type Reply = Result<std::collections::HashMap<String, Vec<StaleDoingTask>>, String>;
+
+    async fn handle(&mut self, m: StaleDoing, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.ledger
+            .store
+            .stale_doing(m.now_ms, m.stale_ms)
+            .await
+            .map_err(|e| format!("db: {e}"))
     }
 }
 
