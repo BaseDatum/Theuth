@@ -590,8 +590,41 @@ impl Drop for WaiterCleanup {
     }
 }
 
+/// Error returned by [`acquire`] and [`acquire_with`].
+#[derive(Debug)]
+pub enum AcquireError {
+    /// Slot-store filesystem or lock I/O error (e.g. unwritable dir, disk full).
+    StoreIo(io::Error),
+    /// Timed out waiting for a free build slot or memory recovery (`AcquireOptions::timeout`).
+    TimedOut(String),
+}
+
+impl std::fmt::Display for AcquireError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::StoreIo(e) => write!(f, "{e}"),
+            Self::TimedOut(msg) => write!(f, "timed out: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for AcquireError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::StoreIo(e) => Some(e),
+            Self::TimedOut(_) => None,
+        }
+    }
+}
+
+impl From<io::Error> for AcquireError {
+    fn from(err: io::Error) -> Self {
+        Self::StoreIo(err)
+    }
+}
+
 /// Acquire a build slot using the live OS probe and writing status lines to stderr.
-pub fn acquire(opts: AcquireOptions) -> io::Result<SlotGuard> {
+pub fn acquire(opts: AcquireOptions) -> Result<SlotGuard, AcquireError> {
     let mut stderr = io::stderr();
     acquire_with(opts, &OsProbe, &mut stderr)
 }
@@ -601,7 +634,7 @@ pub fn acquire_with(
     opts: AcquireOptions,
     probe: &dyn Probe,
     status_out: &mut dyn Write,
-) -> io::Result<SlotGuard> {
+) -> Result<SlotGuard, AcquireError> {
     std::fs::create_dir_all(&opts.slots_dir)?;
     let max_slots = opts.config.max_concurrent.max(1);
     let pid = std::process::id();
@@ -687,7 +720,7 @@ pub fn acquire_with(
         if let Some(limit) = opts.timeout
             && started.elapsed() >= limit
         {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, wait_msg));
+            return Err(AcquireError::TimedOut(wait_msg));
         }
 
         std::thread::sleep(opts.poll_interval);
@@ -877,8 +910,16 @@ pub fn run_shim_with(
     };
     let mut guard = match acquire_with(acquire_opts, probe, status_out) {
         Ok(g) => g,
-        Err(e) => {
-            let _ = writeln!(status_out, "theuth build-slot shim: {e}");
+        Err(AcquireError::StoreIo(e)) => {
+            let _ = writeln!(
+                status_out,
+                "theuth build-slots: slot store unavailable ({e}); running without a slot"
+            );
+            let _ = status_out.flush();
+            return run_passthrough(&real_bin, args, &opts.path_env, opts.allow_exec, status_out);
+        }
+        Err(AcquireError::TimedOut(msg)) => {
+            let _ = writeln!(status_out, "theuth build-slot shim: timed out: {msg}");
             return 1;
         }
     };
@@ -1944,5 +1985,123 @@ SwapFree:              0 kB
         assert!(pct.is_some_and(|p| p <= 100), "got {pct:?}");
         let start = OsProbe.process_start_time(std::process::id());
         assert!(start.is_some_and(|t| t > 0), "got {start:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slot_store_io_error_fails_open_with_warning_and_passes_exit_code() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let real_bin_dir = tmp.path().join("real-bin");
+        let shim_bin_dir = tmp.path().join("shim-bin");
+        std::fs::create_dir_all(&real_bin_dir).unwrap();
+        std::fs::create_dir_all(&shim_bin_dir).unwrap();
+
+        let ran_file = tmp.path().join("ran.log");
+        write_executable(
+            &real_bin_dir,
+            "cargo",
+            &format!(
+                "echo \"$*\" >> '{}'\nexit \"${{2:-0}}\"",
+                ran_file.display()
+            ),
+        );
+
+        let base_path = format!("{}:/usr/bin:/bin", real_bin_dir.display());
+        let path_env = OsString::from(prepend_shim_dir(Some(&base_path), &shim_bin_dir));
+        let (probe, _) = MockProbe::new(80);
+
+        // Case 1: unwritable slots dir (chmod 0500) still runs fake heavy cargo with rc 0.
+        let readonly_slots = tmp.path().join("readonly-slots");
+        std::fs::create_dir_all(&readonly_slots).unwrap();
+        std::fs::set_permissions(&readonly_slots, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let mut out = Vec::new();
+        let code = run_shim_with(
+            "cargo",
+            &[OsString::from("build")],
+            ShimRunOptions {
+                slots_dir: readonly_slots.clone(),
+                shim_dir: Some(shim_bin_dir.clone()),
+                path_env: path_env.clone(),
+                existing_slot_marker: None,
+                config: BuildsConfig::default(),
+                label: "fail-open-chmod".to_owned(),
+                poll_interval: Duration::from_millis(20),
+                status_interval: Duration::from_secs(30),
+                timeout: Some(Duration::from_secs(2)),
+                allow_exec: false,
+            },
+            &probe,
+            &mut out,
+        );
+        // Restore permissions before assertions so tempdir cleanup always succeeds.
+        let _ = std::fs::set_permissions(&readonly_slots, std::fs::Permissions::from_mode(0o700));
+
+        let stderr = String::from_utf8(out).unwrap();
+        assert_eq!(
+            code, 0,
+            "expected rc 0 on unwritable slots dir; stderr: {stderr}"
+        );
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "expected exactly one warning line, got: {lines:?}"
+        );
+        assert!(
+            lines[0].starts_with("theuth build-slots: slot store unavailable (")
+                && lines[0].ends_with("); running without a slot"),
+            "unexpected warning format: {:?}",
+            lines[0]
+        );
+        assert!(
+            std::fs::read_to_string(&ran_file)
+                .unwrap()
+                .contains("build"),
+            "fake cargo should have executed"
+        );
+
+        // Case 2: file where slots dir should be fails open and passes child exit code through.
+        let file_slots = tmp.path().join("slots-is-a-file");
+        std::fs::write(&file_slots, b"not a directory").unwrap();
+
+        let mut out2 = Vec::new();
+        let code2 = run_shim_with(
+            "cargo",
+            &[OsString::from("build"), OsString::from("42")],
+            ShimRunOptions {
+                slots_dir: file_slots,
+                shim_dir: Some(shim_bin_dir),
+                path_env,
+                existing_slot_marker: None,
+                config: BuildsConfig::default(),
+                label: "fail-open-file".to_owned(),
+                poll_interval: Duration::from_millis(20),
+                status_interval: Duration::from_secs(30),
+                timeout: Some(Duration::from_secs(2)),
+                allow_exec: false,
+            },
+            &probe,
+            &mut out2,
+        );
+        let stderr2 = String::from_utf8(out2).unwrap();
+        assert_eq!(
+            code2, 42,
+            "expected child exit code 42 passthrough; stderr: {stderr2}"
+        );
+        let lines2: Vec<&str> = stderr2.lines().collect();
+        assert_eq!(
+            lines2.len(),
+            1,
+            "expected exactly one warning line, got: {lines2:?}"
+        );
+        assert!(
+            lines2[0].starts_with("theuth build-slots: slot store unavailable (")
+                && lines2[0].ends_with("); running without a slot"),
+            "unexpected warning format: {:?}",
+            lines2[0]
+        );
     }
 }
