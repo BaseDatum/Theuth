@@ -496,6 +496,7 @@ forma-core = { git = "https://github.com/BaseDatum/forma", rev = "cad5b459703e0e
 forma-lang = { git = "https://github.com/BaseDatum/forma", rev = "cad5b459703e0ec1f4cabefa11ee1439cffc0a85" }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "wgsl"] }
 bytemuck = { version = "1.25", features = ["derive"] }
+gltf = { version = "1.4", default-features = false }
 # SVG & image toolkit (in-process vector/raster creation, verification, export, tracing, animation).
 svg-toolkit = { path = "crates/svg-toolkit" }
 kurbo = "0.13"

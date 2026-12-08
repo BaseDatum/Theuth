@@ -19,6 +19,7 @@ use crate::eval::ThreeD;
 use crate::limits::{HARD_MAX_PREVIEW_SIZE, MIN_PREVIEW_SIZE, Renderer};
 use crate::render::RenderOpts;
 use crate::scene::{Camera, Unit};
+use crate::validate_gltf::{GltfValidationReport, validate_glb};
 
 /// Maximum image edge length returned in `ToolOutput::files` for VLM inspection (contract §4).
 const VLM_MAX_PREVIEW_PX: u32 = 1024;
@@ -77,6 +78,9 @@ pub struct Receipt {
     pub ms: u64,
     /// Non-fatal warnings or fallback notes.
     pub notes: Vec<String>,
+    /// Structured glTF 2.0 validation findings when a GLB was validated and had findings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gltf_validation: Option<GltfValidationReport>,
 }
 
 /// Arguments for [`ModelEvalTool`] (contract §4).
@@ -229,6 +233,7 @@ impl Tool for ModelEvalTool {
                 layers: None,
                 ms,
                 notes: eval_out.warnings,
+                gltf_validation: None,
             };
             return Ok(ToolOutput {
                 content: err_msg,
@@ -238,9 +243,45 @@ impl Tool for ModelEvalTool {
             });
         }
 
-        let glb_bytes = match self.0.export_model(eval_out.model.clone(), Format::Glb).await {
+        let glb_bytes = match self
+            .0
+            .export_model(eval_out.model.clone(), Format::Glb)
+            .await
+        {
             Ok(b) => b,
             Err(e) => return Ok(ToolOutput::err(format_kernel_error(&e))),
+        };
+
+        let mut notes = eval_out.warnings;
+        let gltf_report = validate_glb(&glb_bytes);
+        if !gltf_report.is_ok() {
+            let ms = t0.elapsed().as_millis() as u64;
+            let err_msg = gltf_report.format_error_summary();
+            notes.push(gltf_report.summary_line());
+            let receipt = Receipt {
+                ok: false,
+                artifact: None,
+                preview: None,
+                observation,
+                parts: Some(part_count),
+                faces: Some(face_count),
+                layers: None,
+                ms,
+                notes,
+                gltf_validation: Some(gltf_report),
+            };
+            return Ok(ToolOutput {
+                content: err_msg,
+                is_error: true,
+                structured: serde_json::to_value(&receipt).ok(),
+                files: Vec::new(),
+            });
+        }
+        let gltf_validation = if gltf_report.is_empty() {
+            None
+        } else {
+            notes.push(gltf_report.summary_line());
+            Some(gltf_report)
         };
 
         let do_render = a.render.unwrap_or(true);
@@ -333,7 +374,8 @@ impl Tool for ModelEvalTool {
             faces: Some(face_count),
             layers: None,
             ms,
-            notes: eval_out.warnings,
+            notes,
+            gltf_validation,
         };
 
         Ok(ToolOutput {
@@ -451,7 +493,9 @@ impl Tool for ModelRenderTool {
                 Ok(Ok(p)) => p,
                 Ok(Err(e)) => return Ok(ToolOutput::err(format_kernel_error(&e))),
                 Err(join_err) => {
-                    return Ok(ToolOutput::err(format!("model render panicked: {join_err}")));
+                    return Ok(ToolOutput::err(format!(
+                        "model render panicked: {join_err}"
+                    )));
                 }
             };
             if png.bytes.len() as u64 > png_cap {
@@ -524,6 +568,7 @@ impl Tool for ModelRenderTool {
             layers: None,
             ms,
             notes,
+            gltf_validation: None,
         };
         let files = if size <= VLM_MAX_PREVIEW_PX {
             vec![stored.path.clone()]
@@ -588,6 +633,42 @@ impl Tool for ModelExportTool {
             Err(e) => return Ok(ToolOutput::err(format_kernel_error(&e))),
         };
 
+        let mut notes = Vec::new();
+        let gltf_validation = if format == Format::Glb {
+            let gltf_report = validate_glb(&bytes);
+            if !gltf_report.is_ok() {
+                let ms = t0.elapsed().as_millis() as u64;
+                let err_msg = gltf_report.format_error_summary();
+                notes.push(gltf_report.summary_line());
+                let receipt = Receipt {
+                    ok: false,
+                    artifact: None,
+                    preview: None,
+                    observation: None,
+                    parts: Some(part_count),
+                    faces: Some(face_count),
+                    layers: None,
+                    ms,
+                    notes,
+                    gltf_validation: Some(gltf_report),
+                };
+                return Ok(ToolOutput {
+                    content: err_msg,
+                    is_error: true,
+                    structured: serde_json::to_value(&receipt).ok(),
+                    files: Vec::new(),
+                });
+            }
+            if gltf_report.is_empty() {
+                None
+            } else {
+                notes.push(gltf_report.summary_line());
+                Some(gltf_report)
+            }
+        } else {
+            None
+        };
+
         let actor = match resolve_artifact_actor(&self.0) {
             Ok(a) => a,
             Err(e) => return Ok(ToolOutput::err(e)),
@@ -614,9 +695,10 @@ impl Tool for ModelExportTool {
         };
 
         let ms = t0.elapsed().as_millis() as u64;
-        let mut notes = Vec::new();
         if format == Format::Step {
-            notes.push("STEP export is mesh-derived faceted geometry, not B-rep features".to_owned());
+            notes.push(
+                "STEP export is mesh-derived faceted geometry, not B-rep features".to_owned(),
+            );
         }
         let summary = format!(
             "model_export ok · {} · {} · {} · {:.1} ms",
@@ -635,6 +717,7 @@ impl Tool for ModelExportTool {
             layers: None,
             ms,
             notes,
+            gltf_validation,
         };
 
         Ok(ToolOutput {
@@ -648,10 +731,7 @@ impl Tool for ModelExportTool {
 
 /// Register the 3D runtime tools on the engine's [`ToolRegistry`] (contract §1).
 pub async fn register(rt: &Runtime, three_d: Arc<ThreeD>) {
-    if let Some(reg) = rt
-        .lookup_when::<ToolRegistry>(tools::REGISTRY_ACTOR)
-        .await
-    {
+    if let Some(reg) = rt.lookup_when::<ToolRegistry>(tools::REGISTRY_ACTOR).await {
         register_on(&reg, three_d).await;
     }
 }
@@ -662,10 +742,14 @@ pub async fn register_on(reg: &ActorRef<ToolRegistry>, three_d: Arc<ThreeD>) {
         .ask(RegisterTool(Arc::new(ModelEvalTool(Arc::clone(&three_d)))))
         .await;
     let _ = reg
-        .ask(RegisterTool(Arc::new(ModelRenderTool(Arc::clone(&three_d)))))
+        .ask(RegisterTool(Arc::new(ModelRenderTool(Arc::clone(
+            &three_d,
+        )))))
         .await;
     let _ = reg
-        .ask(RegisterTool(Arc::new(ModelExportTool(Arc::clone(&three_d)))))
+        .ask(RegisterTool(Arc::new(ModelExportTool(Arc::clone(
+            &three_d,
+        )))))
         .await;
     crate::tools_scene::register_scene(reg, three_d).await;
 }
@@ -748,10 +832,7 @@ async fn load_model_from_artifact(
             strict_manifold: false,
             base_glb: None,
         };
-        if let Ok(out) = three_d
-            .eval_script(session, src, Dialect::Pipe, opts)
-            .await
-        {
+        if let Ok(out) = three_d.eval_script(session, src, Dialect::Pipe, opts).await {
             return Ok((out.model, stem));
         }
     }
@@ -826,6 +907,7 @@ fn prepend_clamp_warnings(observation: Option<String>, clamps: &[&str]) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::Kernel;
     use crate::limits::ThreeDConfig;
     use artifact::{State, Stores};
     use kameo::actor::Spawn as _;
@@ -897,7 +979,11 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(!out.is_error, "non-strict eval should succeed: {}", out.content);
+        assert!(
+            !out.is_error,
+            "non-strict eval should succeed: {}",
+            out.content
+        );
         let receipt: Receipt = serde_json::from_value(out.structured.unwrap()).unwrap();
         assert!(receipt.ok);
         assert!(
@@ -949,10 +1035,16 @@ mod tests {
             out.is_error,
             "strict=true must fail when primitive resolution is clamped"
         );
-        assert!(out.files.is_empty(), "failed strict eval must attach no files");
+        assert!(
+            out.files.is_empty(),
+            "failed strict eval must attach no files"
+        );
 
         let receipt: Receipt = serde_json::from_value(out.structured.unwrap()).unwrap();
-        assert!(!receipt.ok, "receipt.ok must be false on strict clamp failure");
+        assert!(
+            !receipt.ok,
+            "receipt.ok must be false on strict clamp failure"
+        );
         assert!(receipt.artifact.is_none());
         assert!(receipt.preview.is_none());
 
@@ -1093,5 +1185,381 @@ mod tests {
             "expected positive face counts for tol=0.0001, got F={tol_faces}, receipt.faces={:?}",
             r_tol.faces
         );
+    }
+
+    struct MutatingGlbKernel {
+        inner: crate::backend::FormaKernel,
+        mutate: Box<dyn Fn(Vec<u8>) -> Vec<u8> + Send + Sync>,
+    }
+
+    impl crate::backend::Kernel for MutatingGlbKernel {
+        fn name(&self) -> &'static str {
+            "mutating-forma"
+        }
+
+        fn eval(
+            &self,
+            src: &str,
+            dialect: Dialect,
+            opts: &EvalOpts,
+        ) -> Result<crate::scene::Model, KernelError> {
+            self.inner.eval(src, dialect, opts)
+        }
+
+        fn eval_observed(
+            &self,
+            src: &str,
+            dialect: Dialect,
+            opts: &EvalOpts,
+        ) -> Result<crate::backend::EvalOutput, KernelError> {
+            self.inner.eval_observed(src, dialect, opts)
+        }
+
+        fn export(
+            &self,
+            model: &crate::scene::Model,
+            format: Format,
+        ) -> Result<Vec<u8>, KernelError> {
+            let bytes = self.inner.export(model, format)?;
+            if format == Format::Glb {
+                Ok((self.mutate)(bytes))
+            } else {
+                Ok(bytes)
+            }
+        }
+
+        fn render_cpu(
+            &self,
+            model: &crate::scene::Model,
+            opts: &CpuRenderOpts,
+        ) -> Result<Vec<u8>, KernelError> {
+            self.inner.render_cpu(model, opts)
+        }
+
+        fn import(&self, bytes: &[u8], ext: &str) -> Result<crate::scene::Model, KernelError> {
+            self.inner.import(bytes, ext)
+        }
+    }
+
+    async fn test_engine_with_mutator(
+        mutate: impl Fn(Vec<u8>) -> Vec<u8> + Send + Sync + 'static,
+    ) -> (Arc<ThreeD>, TempDir) {
+        let dir = TempDir::new().unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let state = Arc::new(State::open(dir.path(), rt, Vec::new()).await.unwrap());
+        let stores = Arc::new(Stores::new(state));
+        let actor = ArtifactActor::spawn(ArtifactActor::new(stores));
+        let kernel = Arc::new(MutatingGlbKernel {
+            inner: crate::backend::FormaKernel::new(),
+            mutate: Box::new(mutate),
+        });
+        let limits = crate::limits::Limits::from_config(&ThreeDConfig::default());
+        let engine = Arc::new(ThreeD::with_kernel(kernel, limits).with_artifact_actor(actor));
+        (engine, dir)
+    }
+
+    #[tokio::test]
+    async fn model_eval_and_export_valid_glb_pass_byte_identical() {
+        let (eval_tool, dir) = test_eval_tool().await;
+        let export_tool = ModelExportTool(Arc::clone(&eval_tool.0));
+        let session = SessionId::new();
+        let script = "body = box(2, 1, 1) | cut(cyl(0.3, 2))";
+
+        // Reference bytes directly from FormaKernel without tools layer.
+        let direct_kernel = crate::backend::FormaKernel::new();
+        let direct_model = direct_kernel
+            .eval(script, Dialect::Pipe, &EvalOpts::default())
+            .unwrap();
+        let expected_bytes = direct_kernel.export(&direct_model, Format::Glb).unwrap();
+
+        let eval_out = eval_tool
+            .call(
+                ModelEvalArgs {
+                    script: script.to_owned(),
+                    dialect: None,
+                    strict: Some(false),
+                    unit: None,
+                    base: None,
+                    title: Some("ValidPart".into()),
+                    render: Some(false),
+                    size: None,
+                },
+                test_cx(session, "call-valid-eval", dir.path()),
+            )
+            .await
+            .unwrap();
+        assert!(!eval_out.is_error, "{}", eval_out.content);
+        let eval_json = eval_out.structured.clone().unwrap();
+        assert!(
+            eval_json.get("gltf_validation").is_none(),
+            "clean valid export must omit gltf_validation field: {eval_json}"
+        );
+        let eval_receipt: Receipt = serde_json::from_value(eval_json).unwrap();
+        assert!(eval_receipt.ok);
+        let eval_art = eval_receipt.artifact.as_ref().unwrap();
+        let eval_disk_bytes = std::fs::read(&eval_art.path).unwrap();
+        assert_eq!(
+            eval_disk_bytes, expected_bytes,
+            "model_eval valid GLB bytes must be byte-identical"
+        );
+
+        let exp_out = export_tool
+            .call(
+                ModelExportArgs {
+                    artifact: eval_art.id.clone(),
+                    format: "glb".to_owned(),
+                    unit: None,
+                },
+                test_cx(session, "call-valid-export", dir.path()),
+            )
+            .await
+            .unwrap();
+        assert!(!exp_out.is_error, "{}", exp_out.content);
+        let exp_json = exp_out.structured.clone().unwrap();
+        assert!(
+            exp_json.get("gltf_validation").is_none(),
+            "clean valid GLB export must omit gltf_validation field: {exp_json}"
+        );
+        let exp_receipt: Receipt = serde_json::from_value(exp_json).unwrap();
+        assert!(exp_receipt.ok);
+        let exp_disk_bytes = std::fs::read(&exp_receipt.artifact.as_ref().unwrap().path).unwrap();
+        assert_eq!(
+            exp_disk_bytes, expected_bytes,
+            "model_export valid GLB bytes must be byte-identical"
+        );
+    }
+
+    #[tokio::test]
+    async fn model_eval_rejects_malformed_glb_with_structured_findings() {
+        let (engine, dir) = test_engine_with_mutator(|glb| {
+            crate::validate_gltf::test_support::make_accessor_overflow_glb(&glb)
+        })
+        .await;
+        let eval_tool = ModelEvalTool(engine);
+        let session = SessionId::new();
+
+        let out = eval_tool
+            .call(
+                ModelEvalArgs {
+                    script: "b = box(1, 1, 1)".to_owned(),
+                    dialect: None,
+                    strict: Some(false),
+                    unit: None,
+                    base: None,
+                    title: Some("BrokenEval".into()),
+                    render: Some(false),
+                    size: None,
+                },
+                test_cx(session, "call-bad-eval", dir.path()),
+            )
+            .await
+            .unwrap();
+
+        assert!(out.is_error, "malformed GLB must fail model_eval");
+        assert!(
+            out.content.contains("ACCESSOR_OUT_OF_BOUNDS"),
+            "error text must include code, got: {}",
+            out.content
+        );
+        let receipt: Receipt = serde_json::from_value(out.structured.unwrap()).unwrap();
+        assert!(!receipt.ok);
+        assert!(receipt.artifact.is_none());
+        assert!(
+            receipt
+                .notes
+                .iter()
+                .any(|n| n.starts_with("gltf: ") && n.contains("errors")),
+            "expected gltf summary line in notes, got: {:?}",
+            receipt.notes
+        );
+        let val = receipt
+            .gltf_validation
+            .as_ref()
+            .expect("structured gltf_validation present");
+        assert!(
+            val.errors
+                .iter()
+                .any(|f| f.code == "ACCESSOR_OUT_OF_BOUNDS" && f.pointer == "/accessors/0"),
+            "expected ACCESSOR_OUT_OF_BOUNDS finding, got: {:?}",
+            val.errors
+        );
+    }
+
+    #[tokio::test]
+    async fn model_export_rejects_malformed_glb_with_structured_findings() {
+        let dir = TempDir::new().unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let state = Arc::new(State::open(dir.path(), rt, Vec::new()).await.unwrap());
+        let stores = Arc::new(Stores::new(state));
+        let actor = ArtifactActor::spawn(ArtifactActor::new(stores));
+        let session = SessionId::new();
+
+        // First commit a valid model artifact via a clean engine sharing the same ArtifactActor.
+        let clean_engine =
+            Arc::new(ThreeD::new(&ThreeDConfig::default()).with_artifact_actor(actor.clone()));
+        let eval_out = ModelEvalTool(clean_engine)
+            .call(
+                ModelEvalArgs {
+                    script: "b = box(1, 1, 1)".to_owned(),
+                    dialect: None,
+                    strict: Some(false),
+                    unit: None,
+                    base: None,
+                    title: Some("SeedBox".into()),
+                    render: Some(false),
+                    size: None,
+                },
+                test_cx(session, "call-seed", dir.path()),
+            )
+            .await
+            .unwrap();
+        assert!(!eval_out.is_error, "{}", eval_out.content);
+        let seed_receipt: Receipt = serde_json::from_value(eval_out.structured.unwrap()).unwrap();
+        let art_id = seed_receipt.artifact.unwrap().id;
+
+        // Now run model_export with a kernel that emits a malformed GLB (accessor overflow).
+        let bad_kernel = Arc::new(MutatingGlbKernel {
+            inner: crate::backend::FormaKernel::new(),
+            mutate: Box::new(|glb| {
+                crate::validate_gltf::test_support::make_accessor_overflow_glb(&glb)
+            }),
+        });
+        let bad_engine = Arc::new(
+            ThreeD::with_kernel(
+                bad_kernel,
+                crate::limits::Limits::from_config(&ThreeDConfig::default()),
+            )
+            .with_artifact_actor(actor),
+        );
+
+        let exp_out = ModelExportTool(bad_engine)
+            .call(
+                ModelExportArgs {
+                    artifact: art_id,
+                    format: "glb".to_owned(),
+                    unit: None,
+                },
+                test_cx(session, "call-bad-export", dir.path()),
+            )
+            .await
+            .unwrap();
+
+        assert!(exp_out.is_error, "malformed GLB must fail model_export");
+        assert!(
+            exp_out.content.contains("ACCESSOR_OUT_OF_BOUNDS"),
+            "error text must include code, got: {}",
+            exp_out.content
+        );
+        let receipt: Receipt = serde_json::from_value(exp_out.structured.unwrap()).unwrap();
+        assert!(!receipt.ok);
+        assert!(receipt.artifact.is_none());
+        assert!(
+            receipt
+                .notes
+                .iter()
+                .any(|n| n.starts_with("gltf: ") && n.contains("errors")),
+            "expected gltf summary line in notes, got: {:?}",
+            receipt.notes
+        );
+        let val = receipt
+            .gltf_validation
+            .as_ref()
+            .expect("structured gltf_validation present");
+        assert!(
+            val.errors
+                .iter()
+                .any(|f| f.code == "ACCESSOR_OUT_OF_BOUNDS" && f.pointer == "/accessors/0"),
+            "expected ACCESSOR_OUT_OF_BOUNDS finding, got: {:?}",
+            val.errors
+        );
+    }
+
+    #[tokio::test]
+    async fn model_eval_and_export_pass_warning_only_glb_with_findings() {
+        let (engine, dir) = test_engine_with_mutator(|glb| {
+            crate::validate_gltf::test_support::make_warning_only_glb(&glb)
+        })
+        .await;
+        let eval_tool = ModelEvalTool(Arc::clone(&engine));
+        let export_tool = ModelExportTool(engine);
+        let session = SessionId::new();
+
+        let eval_out = eval_tool
+            .call(
+                ModelEvalArgs {
+                    script: "b = box(1, 1, 1)".to_owned(),
+                    dialect: None,
+                    strict: Some(false),
+                    unit: None,
+                    base: None,
+                    title: Some("WarnBox".into()),
+                    render: Some(false),
+                    size: None,
+                },
+                test_cx(session, "call-warn-eval", dir.path()),
+            )
+            .await
+            .unwrap();
+
+        assert!(
+            !eval_out.is_error,
+            "warning-only GLB must not fail model_eval: {}",
+            eval_out.content
+        );
+        let eval_receipt: Receipt = serde_json::from_value(eval_out.structured.unwrap()).unwrap();
+        assert!(eval_receipt.ok);
+        assert!(eval_receipt.artifact.is_some());
+        assert!(
+            eval_receipt
+                .notes
+                .iter()
+                .any(|n| n == "gltf: 0 errors, 1 warnings"),
+            "expected gltf summary note, got: {:?}",
+            eval_receipt.notes
+        );
+        let eval_val = eval_receipt
+            .gltf_validation
+            .as_ref()
+            .expect("structured gltf_validation present for warning-only GLB");
+        assert!(eval_val.errors.is_empty());
+        assert_eq!(eval_val.warnings.len(), 1);
+        assert_eq!(eval_val.warnings[0].code, "UNUSED_OBJECT");
+
+        let art_id = eval_receipt.artifact.unwrap().id;
+        let exp_out = export_tool
+            .call(
+                ModelExportArgs {
+                    artifact: art_id,
+                    format: "glb".to_owned(),
+                    unit: None,
+                },
+                test_cx(session, "call-warn-export", dir.path()),
+            )
+            .await
+            .unwrap();
+
+        assert!(
+            !exp_out.is_error,
+            "warning-only GLB must not fail model_export: {}",
+            exp_out.content
+        );
+        let exp_receipt: Receipt = serde_json::from_value(exp_out.structured.unwrap()).unwrap();
+        assert!(exp_receipt.ok);
+        assert!(exp_receipt.artifact.is_some());
+        assert!(
+            exp_receipt
+                .notes
+                .iter()
+                .any(|n| n == "gltf: 0 errors, 1 warnings"),
+            "expected gltf summary note, got: {:?}",
+            exp_receipt.notes
+        );
+        let exp_val = exp_receipt
+            .gltf_validation
+            .as_ref()
+            .expect("structured gltf_validation present for warning-only GLB export");
+        assert!(exp_val.errors.is_empty());
+        assert_eq!(exp_val.warnings.len(), 1);
+        assert_eq!(exp_val.warnings[0].code, "UNUSED_OBJECT");
     }
 }

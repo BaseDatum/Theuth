@@ -13,6 +13,7 @@ pub mod scene;
 pub mod spec;
 pub mod tools;
 pub mod tools_scene;
+pub mod validate_gltf;
 
 use std::sync::Arc;
 
@@ -37,10 +38,7 @@ impl runtime::Plugin for ThreeDPlugin {
     }
 
     async fn start(self: Box<Self>, rt: &Runtime) -> anyhow::Result<()> {
-        let cfg: ThreeDConfig = rt
-            .config
-            .extract_inner("agent.three_d")
-            .unwrap_or_default();
+        let cfg: ThreeDConfig = rt.config.extract_inner("agent.three_d").unwrap_or_default();
         if !cfg.enabled {
             tracing::info!(target: "theuth_3d", "agent.three_d disabled by config");
             return Ok(());
@@ -49,8 +47,7 @@ impl runtime::Plugin for ThreeDPlugin {
         let limits = Limits::from_config(&cfg);
         let preview_size = limits.preview_size;
         artifact::install_model_preview(Arc::new(move |bytes, ext| {
-            render::cpu::render_model_bytes_png(bytes, ext, preview_size)
-                .map_err(|e| e.to_string())
+            render::cpu::render_model_bytes_png(bytes, ext, preview_size).map_err(|e| e.to_string())
         }));
 
         let fence_renderer = limits.renderer;

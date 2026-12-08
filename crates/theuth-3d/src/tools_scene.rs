@@ -174,7 +174,9 @@ impl Tool for Scene3dBuildTool {
                 Ok(Ok(p)) => p,
                 Ok(Err(e)) => return Ok(ToolOutput::err(format_kernel_error(&e))),
                 Err(join_err) => {
-                    return Ok(ToolOutput::err(format!("scene render panicked: {join_err}")));
+                    return Ok(ToolOutput::err(format!(
+                        "scene render panicked: {join_err}"
+                    )));
                 }
             };
 
@@ -282,6 +284,7 @@ impl Tool for Scene3dBuildTool {
             layers: Some(layer_summaries),
             ms,
             notes,
+            gltf_validation: None,
         };
 
         Ok(ToolOutput {
@@ -323,9 +326,7 @@ fn format_kernel_error(err: &KernelError) -> String {
         KernelError::Refused(msg) => msg.clone(),
         KernelError::Failed(msg) => msg.clone(),
         KernelError::Panic(msg) => msg.clone(),
-        KernelError::Abandoned => {
-            "scene render abandoned after wall-clock deadline".to_owned()
-        }
+        KernelError::Abandoned => "scene render abandoned after wall-clock deadline".to_owned(),
     }
 }
 
