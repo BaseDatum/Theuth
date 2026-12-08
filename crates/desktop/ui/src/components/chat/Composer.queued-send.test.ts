@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, type Mock, test, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { EMPTY, NO_PICK, useDraftTarget, useDrafts } from '@/lib/drafts'
 import { notify } from '@/lib/notify'
+import { usePendingNotes } from '@/lib/voice-pending'
 import { useOutbox } from '@/lib/outbox'
 import type * as Rpc from '@/lib/rpc'
 import type { Info } from '@/rpc/bindings/method.rpc_2dcompose.output'
@@ -19,7 +20,7 @@ import { FRESH } from './slash'
 import { modelRequirements } from './requirements'
 
 const h0 = vi.hoisted(() => {
-  const calls = { send_input: vi.fn(), steer: vi.fn(), new_session: vi.fn(), create_session: vi.fn(), list_models: vi.fn() }
+  const calls = { send_input: vi.fn(), steer: vi.fn(), new_session: vi.fn(), create_session: vi.fn(), list_models: vi.fn(), put_attachment: vi.fn(), transcribe: vi.fn() }
   const rest = new Map<string, Mock>()
   const api = new Proxy(calls as Record<string, Mock>, {
     get: (t, k: string) => {
@@ -141,6 +142,26 @@ test('Discard drops a queued send: its row goes and nothing is ever sent', async
   expect(api.send_input).not.toHaveBeenCalled()
   expect(notify.error).not.toHaveBeenCalled()
   expect(useOutbox.getState().held).toEqual([])
+})
+
+test('a voice note held while reconnecting whose flush fails keeps its words as an unsent draft with the Retry banner', async () => {
+  await mount(SESSION)
+  api.put_attachment.mockResolvedValue('att/1')
+  api.transcribe.mockResolvedValue({ text: 'call the plumber', duration_ms: 2000 })
+  api.send_input.mockRejectedValue(new Error('engine said no'))
+  // The recording lands while the socket is down: its transcript is sent from the note's effect and waits in the outbox.
+  await act(async () => void usePendingNotes.getState().start(SESSION, { blob: new Blob(['x']), ms: 2000, session: SESSION }))
+  await vi.waitFor(() => expect(useOutbox.getState().held).toHaveLength(1))
+  expect(useDrafts.getState().by[SESSION]?.text ?? '').toBe('')
+
+  await connection('open')
+  await vi.waitFor(() => expect(api.send_input).toHaveBeenCalledTimes(1))
+  await vi.waitFor(() => expect(notify.error).toHaveBeenCalledWith('engine said no'))
+  // The words are back in the box, flagged for the banner: nothing was lost.
+  expect(useDrafts.getState().by[SESSION]).toMatchObject({ text: '[voice note, 2 s] call the plumber', unsent: expect.any(String) })
+  expect(host.textContent).toContain('Not sent')
+  expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'Retry')).toBe(true)
+  expect(rows()).toEqual([])
 })
 
 test('a send while the connection is up goes at once, as before', async () => {

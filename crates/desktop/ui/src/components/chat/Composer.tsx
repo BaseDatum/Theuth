@@ -1278,6 +1278,8 @@ export function Composer({
         useSessions
           .getState()
           .loadHistory(session, await api.load_session(session, null, 60), 'replace')
+    /** What leaves the box with this send, and what a failure puts back: a voice note parks its words there. */
+    const sentText = spoken ?? text
     },
   }
 
@@ -1381,7 +1383,7 @@ export function Composer({
           mode(session)
           shown = true
         }
-        if (!pick) useDrafts.getState().acked(draftKey, spoken ?? text)
+        if (!pick) useDrafts.getState().acked(draftKey, sentText)
         setBusy(false)
         await queued.ready
       }
@@ -1478,7 +1480,7 @@ export function Composer({
               : {}),
         })
       }
-      if (!pick && !waited) useDrafts.getState().acked(draftKey, spoken ?? text)
+      if (!pick && !waited) useDrafts.getState().acked(draftKey, sentText)
       // #3: a "this message" suffix is spent; an "every message" one follows a new chat onto its session.
       useSuffixes.getState().sent(suffixChat)
       if (target && !session && !resolveSession) useSuffixes.getState().carry(suffixChat, target)
@@ -1510,7 +1512,7 @@ export function Composer({
         const drafts = useDrafts.getState()
         const cur = drafts.by[draftKey] ?? EMPTY
         drafts.set(draftKey, {
-          text: cur.text ? `${text}\n\n${cur.text}` : text,
+          text: cur.text ? `${sentText}\n\n${cur.text}` : sentText,
           pastes: new Map([...pastes, ...cur.pastes]),
           unsent: clientId,
         })
