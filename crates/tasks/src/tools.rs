@@ -20,14 +20,14 @@ use crate::place;
 #[cfg(test)]
 use crate::types::parse_accent;
 use crate::types::{
-    Disposition, DoneBecause, Owner, Priority, Task, TaskCreate, TaskFilter, TaskId, TaskPatch,
-    TaskState,
+    Disposition, DoneBecause, ItemCreate, ItemFilter, ItemId, ItemPatch, ItemStatus, Owner,
+    Priority, Task, TaskCreate, TaskFilter, TaskId, TaskPatch, TaskState,
 };
 use crate::{
-    AnswerDecision, AwaitDecision, CheckBoard, CheckoutTask, CommentTask, CreateTask,
-    EffectiveReviewer, Escalate, GetTask, ListTasks, MoveTask, NoteDisposition, PlaceTask,
-    QueryTaskEvents, QueryTaskList, ReadTaskThread, ReassignTask, ReviewPacket, TaskChildren,
-    Tasks, UpdateTask, WriteBudgetOf, escalate,
+    AnswerDecision, AwaitDecision, CheckBoard, CheckoutTask, CommentTask, CreateItem, CreateTask,
+    EffectiveReviewer, Escalate, GetItem, GetTask, ListItems, ListTasks, MoveTask, NoteDisposition,
+    PlaceTask, QueryTaskEvents, QueryTaskList, ReadTaskThread, ReassignTask, ReviewPacket,
+    TaskChildren, Tasks, UpdateItem, UpdateTask, WriteBudgetOf, escalate,
 };
 
 /// `ask` → `String`: the actor text of `session`'s caller — `agent:<name>`
@@ -82,6 +82,10 @@ pub async fn register(reg: &ActorRef<ToolRegistry>) {
     let _ = reg.ask(RegisterTool(Arc::new(TaskPlaceTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(EscalateTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(DecideTool))).await;
+    let _ = reg.ask(RegisterTool(Arc::new(ItemCreateTool))).await;
+    let _ = reg.ask(RegisterTool(Arc::new(ItemUpdateTool))).await;
+    let _ = reg.ask(RegisterTool(Arc::new(ItemListTool))).await;
+    let _ = reg.ask(RegisterTool(Arc::new(ItemGetTool))).await;
     crate::project_tools::register(reg).await;
 }
 
@@ -351,6 +355,10 @@ pub struct TaskCreateArgs {
     /// Optional short reason for setting `priority` (recorded in the task thread).
     #[serde(default)]
     pub why: Option<String>,
+    /// Item id (or `"Upkeep"` to auto-create/use the project's built-in Upkeep item; `""` / `"none"`
+    /// explicitly detaches even when `parent` belongs to an item). Omitted: inherits `parent`'s item.
+    #[serde(default)]
+    pub item: Option<String>,
 }
 
 /// `task_create`: a new task record; owner and reviewer default per the line.
@@ -414,6 +422,7 @@ impl Tool for TaskCreateTool {
             blockers: a.blockers,
             accent: a.accent,
             why: a.why,
+            item: a.item,
         };
         let r = flat(
             actor
@@ -486,6 +495,7 @@ impl Tool for TaskInboxTool {
             ),
             engine: None,
             project: a.project,
+            item: None,
             // 182 D3: a desk sees the tasks homed on its own engine.
             here: true,
         };
@@ -732,6 +742,7 @@ const TASK_LIST_DEFAULT_FIELDS: &[&str] = &[
     "reviewer",
     "project",
     "parent",
+    "item",
     "blockers",
     "priority",
     "created_ms",
@@ -807,6 +818,10 @@ fn task_list_field_value(t: &Task, field: &str) -> Result<serde_json::Value, Str
         },
         "parent" => match &t.parent {
             Some(p) => serde_json::Value::String(p.0.clone()),
+            None => serde_json::Value::Null,
+        },
+        "item" => match &t.item {
+            Some(i) => serde_json::Value::String(i.0.clone()),
             None => serde_json::Value::Null,
         },
         "blockers" => serde_json::Value::Array(
@@ -901,6 +916,9 @@ pub struct TaskListArgs {
     /// Filter by parent task id (full id; returns direct children of that task).
     #[serde(default)]
     pub parent: Option<String>,
+    /// Filter by item id (full item id).
+    #[serde(default)]
+    pub item: Option<String>,
     /// Filter by reviewer (`agent:<name>`, `user`, or bare agent name).
     #[serde(default)]
     pub reviewer: Option<String>,
@@ -959,6 +977,11 @@ impl Tool for TaskListTool {
             .map(|p| p.trim().to_owned())
             .filter(|p| !p.is_empty())
             .map(TaskId);
+        let item = a
+            .item
+            .map(|i| i.trim().to_owned())
+            .filter(|i| !i.is_empty())
+            .map(ItemId);
         let limit = a
             .limit
             .unwrap_or(TASK_LIST_DEFAULT_LIMIT)
@@ -969,6 +992,7 @@ impl Tool for TaskListTool {
             owner,
             reviewer,
             parent,
+            item,
             limit,
         };
         let page = match flat(actor.ask(QueryTaskList { query, actor: me }).await) {
@@ -1261,6 +1285,11 @@ pub struct TaskUpdateArgs {
     /// Optional short reason for changing `priority` (recorded in the task thread).
     #[serde(default)]
     pub why: Option<String>,
+    /// Move task to this item id (or `"Upkeep"` for the project's built-in Upkeep item; `""` /
+    /// `"none"` detaches). Records a move event on both items and closes the source item as done
+    /// when its last open task leaves (Upkeep never closes).
+    #[serde(default)]
+    pub item: Option<String>,
     /// With `disposition: review`: the review packet's one-paragraph summary (≤ 16 KiB). Required when the
     /// reviewer is the user.
     #[serde(default)]
@@ -1362,6 +1391,7 @@ impl Tool for TaskUpdateTool {
             parent: a.parent,
             accent: a.accent,
             why: a.why,
+            item: a.item,
             ..Default::default()
         };
         match a.state {
@@ -2369,6 +2399,303 @@ impl Tool for DecideTool {
     }
 }
 
+/// Arguments for [`ItemCreateTool`].
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ItemCreateArgs {
+    /// Short name of the item (passing `"Upkeep"` returns or auto-creates the project's built-in Upkeep item).
+    pub name: String,
+    /// One-sentence outcome describing what done looks like for this item.
+    #[serde(default)]
+    pub outcome: String,
+    /// Project label (a name from `project_list`; defaults to the calling session's project).
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Owner (`agent:<name>` or `user`; defaults to the calling actor).
+    #[serde(default)]
+    pub owner: Option<String>,
+}
+
+/// `item_create`: create an item above tasks.
+pub struct ItemCreateTool;
+
+#[async_trait::async_trait]
+impl Tool for ItemCreateTool {
+    const NAME: &'static str = "item_create";
+    const RISK: Risk = Risk::Mutating;
+    const RETURNS: &'static str = "dict";
+    const CONSUMES_SECRETS: bool = false;
+    type Args = ItemCreateArgs;
+
+    fn description(&self) -> String {
+        "Create an item (the level above tasks) with a name, one-sentence outcome, owner, and project. \
+         Computed status is derived automatically from its tasks (an empty item is Ready). Naming an item \
+         \"Upkeep\" returns or auto-creates the project's built-in Upkeep item (which never closes)."
+            .into()
+    }
+
+    async fn call(&self, a: ItemCreateArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let actor = actor()?;
+        let me = caller(&actor, &cx).await;
+        let owner = match parse_flexible_owner(a.owner.as_deref()) {
+            Ok(Some(o)) => o,
+            Ok(None) => me.parse().unwrap_or(Owner::User),
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let project = match a.project {
+            Some(p) if p.trim().is_empty() => None,
+            Some(p) => Some(p),
+            None => session_project(&cx).await,
+        };
+        let input = ItemCreate {
+            name: a.name,
+            outcome: a.outcome,
+            project,
+            owner,
+        };
+        let item = match flat(actor.ask(CreateItem { input, actor: me }).await) {
+            Ok(it) => it,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let text = format!(
+            "created item {} — {} ({}), owner {}, project {}, status {}",
+            item.id,
+            item.name,
+            item.outcome,
+            item.owner,
+            item.project.as_deref().unwrap_or("none"),
+            item.status.as_str()
+        );
+        Ok(ToolOutput {
+            structured: Some(serde_json::to_value(&item)?),
+            ..ToolOutput::ok(text)
+        })
+    }
+}
+
+/// Arguments for [`ItemUpdateTool`].
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ItemUpdateArgs {
+    /// Item id.
+    pub id: ItemId,
+    /// New name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// New one-sentence outcome.
+    #[serde(default)]
+    pub outcome: Option<String>,
+    /// New owner (`agent:<name>` or `user`).
+    #[serde(default)]
+    pub owner: Option<String>,
+    /// New project label (`""` clears it).
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Explicit ordering of task ids within this item.
+    #[serde(default)]
+    pub task_order: Option<Vec<TaskId>>,
+}
+
+/// `item_update`: update an item's editable fields (status is computed and never set by hand).
+pub struct ItemUpdateTool;
+
+#[async_trait::async_trait]
+impl Tool for ItemUpdateTool {
+    const NAME: &'static str = "item_update";
+    const RISK: Risk = Risk::Mutating;
+    const RETURNS: &'static str = "dict";
+    const CONSUMES_SECRETS: bool = false;
+    type Args = ItemUpdateArgs;
+
+    fn description(&self) -> String {
+        "Update an item's editable fields (`name`, `outcome`, `owner`, `project`, `task_order`). \
+         Item status is always computed from its tasks and cannot be set by hand."
+            .into()
+    }
+
+    async fn call(&self, a: ItemUpdateArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let actor = actor()?;
+        let me = caller(&actor, &cx).await;
+        let owner = match parse_flexible_owner(a.owner.as_deref()) {
+            Ok(o) => o,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let patch = ItemPatch {
+            name: a.name,
+            outcome: a.outcome,
+            owner,
+            project: a.project,
+            task_order: a.task_order,
+        };
+        let item = match flat(
+            actor
+                .ask(UpdateItem {
+                    id: a.id,
+                    patch,
+                    actor: me,
+                })
+                .await,
+        ) {
+            Ok(it) => it,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let text = format!(
+            "updated item {} — {} · status {}",
+            item.id,
+            item.name,
+            item.status.as_str()
+        );
+        Ok(ToolOutput {
+            structured: Some(serde_json::to_value(&item)?),
+            ..ToolOutput::ok(text)
+        })
+    }
+}
+
+/// Single item status or list of item statuses for `item_list(status=...)`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ItemStatusFilterArg {
+    /// One status (`"moving"`, `"in_review"`, `"waiting"`, `"ready"`, `"done"`).
+    One(ItemStatus),
+    /// Multiple statuses.
+    Many(Vec<ItemStatus>),
+}
+
+impl ItemStatusFilterArg {
+    fn into_vec(self) -> Vec<ItemStatus> {
+        match self {
+            Self::One(s) => vec![s],
+            Self::Many(v) => v,
+        }
+    }
+}
+
+/// Arguments for [`ItemListTool`].
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ItemListArgs {
+    /// Filter by project label.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Filter by owner (`agent:<name>`, `user`, or bare agent name).
+    #[serde(default)]
+    pub owner: Option<String>,
+    /// Filter by computed status (`moving` | `in_review` | `waiting` | `ready` | `done`).
+    #[serde(default)]
+    pub status: Option<ItemStatusFilterArg>,
+    /// Pass `false` to hide closed (`done`) items.
+    #[serde(default)]
+    pub include_closed: Option<bool>,
+}
+
+/// `item_list`: list hydrated items with computed status, counts, waiting_on_you, cross_item_edges, and tasks.
+pub struct ItemListTool;
+
+#[async_trait::async_trait]
+impl Tool for ItemListTool {
+    const NAME: &'static str = "item_list";
+    const RISK: Risk = Risk::ReadOnly;
+    const RETURNS: &'static str = "dict";
+    const CONSUMES_SECRETS: bool = false;
+    type Args = ItemListArgs;
+
+    fn description(&self) -> String {
+        "List items (read-only) with computed status, task counts by state, `waiting_on_you` reviews and \
+         decisions addressed to the user, `cross_item_edges` between items, and each item's ordered tasks. \
+         Filter by `project`, `owner`, `status`, or `include_closed`."
+            .into()
+    }
+
+    async fn call(&self, a: ItemListArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let actor = actor()?;
+        let owner = match parse_flexible_owner(a.owner.as_deref()) {
+            Ok(o) => o.map(|o| o.to_string()),
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let filter = ItemFilter {
+            project: a
+                .project
+                .map(|p| p.trim().to_owned())
+                .filter(|p| !p.is_empty()),
+            owner,
+            status: a.status.map(ItemStatusFilterArg::into_vec),
+            include_closed: a.include_closed,
+        };
+        let items = match flat(actor.ask(ListItems(filter)).await) {
+            Ok(v) => v,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let text = if items.is_empty() {
+            "no matching items".to_owned()
+        } else {
+            items
+                .iter()
+                .map(|it| {
+                    let you = if it.waiting_on_you.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {} waiting on you", it.waiting_on_you.len())
+                    };
+                    format!(
+                        "- {} [{}] {} ({} tasks{you}) — {}",
+                        it.id,
+                        it.status.as_str(),
+                        it.name,
+                        it.tasks.len(),
+                        it.outcome
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let structured = serde_json::json!({
+            "items": items,
+            "count": items.len(),
+        });
+        Ok(ToolOutput {
+            structured: Some(structured),
+            ..ToolOutput::ok(text)
+        })
+    }
+}
+
+/// Arguments for [`ItemGetTool`].
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ItemGetArgs {
+    /// Item id.
+    pub id: ItemId,
+}
+
+/// `item_get`: read one hydrated item with ordered tasks, counts, waiting_on_you, cross_item_edges, and events.
+pub struct ItemGetTool;
+
+#[async_trait::async_trait]
+impl Tool for ItemGetTool {
+    const NAME: &'static str = "item_get";
+    const RISK: Risk = Risk::ReadOnly;
+    const RETURNS: &'static str = "dict";
+    const CONSUMES_SECRETS: bool = false;
+    type Args = ItemGetArgs;
+
+    fn description(&self) -> String {
+        "Read one item by id (read-only): returns its metadata, computed status, counts by state, \
+         `waiting_on_you` reviews/decisions, `cross_item_edges`, ordered `tasks`, and item-level `events` \
+         (including task move events)."
+            .into()
+    }
+
+    async fn call(&self, a: ItemGetArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let actor = actor()?;
+        let item = match flat(actor.ask(GetItem(a.id)).await) {
+            Ok(it) => it,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
+        let text = serde_json::to_string_pretty(&item)?;
+        Ok(ToolOutput {
+            structured: Some(serde_json::to_value(&item)?),
+            ..ToolOutput::ok(text)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2856,6 +3183,7 @@ mod review_gate_tests {
                     blockers: vec![blocker.id.0.clone()],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,
@@ -3193,6 +3521,7 @@ mod task_list_events_tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,
@@ -3222,6 +3551,7 @@ mod task_list_events_tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,
@@ -3252,6 +3582,7 @@ mod task_list_events_tests {
                     blockers: vec![blocker.id.0.clone()],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,
@@ -3283,6 +3614,7 @@ mod task_list_events_tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,
@@ -3312,6 +3644,7 @@ mod task_list_events_tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,
@@ -3495,6 +3828,7 @@ mod task_list_events_tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,
@@ -3522,6 +3856,7 @@ mod task_list_events_tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,
@@ -3549,6 +3884,7 @@ mod task_list_events_tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,
@@ -3797,6 +4133,7 @@ mod task_list_events_tests {
             blockers: vec![],
             accent: None,
             why: None,
+            item: None,
         };
 
         let t_bob = r
@@ -3989,6 +4326,7 @@ mod task_list_events_tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,

@@ -93,6 +93,22 @@ pub trait TasksHubApi {
     /// moves to this engine; the ones whose agent is not here are named in `refused`.
     #[method(name = "task_move_home_waiting", with_extensions)]
     async fn task_move_home_waiting(&self, from: String) -> RpcResult<tasks::MovedHome>;
+    /// Create an item (the level above tasks). Creating one named `"Upkeep"` returns or
+    /// auto-creates the project's built-in Upkeep item.
+    #[method(name = "item_create", with_extensions)]
+    async fn item_create(&self, input: tasks::ItemCreate) -> RpcResult<tasks::Item>;
+    /// Patch an item's editable fields (`name`, `outcome`, `owner`, `project`, `task_order`).
+    /// Status is computed and never set by hand.
+    #[method(name = "item_update", with_extensions)]
+    async fn item_update(&self, id: String, patch: tasks::ItemPatch) -> RpcResult<tasks::Item>;
+    /// List hydrated items matching `filter` (computed status, counts, `waiting_on_you`,
+    /// `cross_item_edges`, ordered `tasks`).
+    #[method(name = "item_list")]
+    async fn item_list(&self, filter: tasks::ItemFilter) -> RpcResult<Vec<tasks::Item>>;
+    /// Read one hydrated item including its ordered `tasks`, counts, `waiting_on_you`,
+    /// `cross_item_edges`, and item-level `events`.
+    #[method(name = "item_get")]
+    async fn item_get(&self, id: String) -> RpcResult<tasks::Item>;
 }
 
 #[async_trait]
@@ -275,6 +291,40 @@ impl TasksHubApiServer for Server {
             actor: rpc_core::Client::actor(ext),
         };
         send(&tasks_actor()?, m).await
+    }
+
+    async fn item_create(
+        &self,
+        ext: &Extensions,
+        input: tasks::ItemCreate,
+    ) -> RpcResult<tasks::Item> {
+        let m = tasks::CreateItem {
+            input,
+            actor: rpc_core::Client::actor(ext),
+        };
+        send(&tasks_actor()?, m).await
+    }
+
+    async fn item_update(
+        &self,
+        ext: &Extensions,
+        id: String,
+        patch: tasks::ItemPatch,
+    ) -> RpcResult<tasks::Item> {
+        let m = tasks::UpdateItem {
+            id: tasks::ItemId(id),
+            patch,
+            actor: rpc_core::Client::actor(ext),
+        };
+        send(&tasks_actor()?, m).await
+    }
+
+    async fn item_list(&self, filter: tasks::ItemFilter) -> RpcResult<Vec<tasks::Item>> {
+        send(&tasks_actor()?, tasks::ListItems(filter)).await
+    }
+
+    async fn item_get(&self, id: String) -> RpcResult<tasks::Item> {
+        send(&tasks_actor()?, tasks::GetItem(tasks::ItemId(id))).await
     }
 }
 

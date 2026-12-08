@@ -28,6 +28,7 @@ pub mod activity;
 pub mod config;
 pub mod cost;
 pub mod escalate;
+pub mod items;
 pub mod ledger;
 pub mod packet;
 pub mod place;
@@ -54,9 +55,11 @@ use serde::{Deserialize, Serialize};
 
 pub use config::TasksConfig;
 pub use types::{
-    ACCENTS, Checkout, Disposition, DoneBecause, Owner, Priority, Task, TaskChangeKind,
-    TaskChanged, TaskCost, TaskCostFlag, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch,
-    TaskState, Wake, WakeComment, WakeReason, parse_accent,
+    ACCENTS, Checkout, CrossItemEdge, Disposition, DoneBecause, Item, ItemChangeKind, ItemChanged,
+    ItemCounts, ItemCreate, ItemEvent, ItemFilter, ItemId, ItemPatch, ItemStatus, ItemWaiting,
+    Owner, Priority, Task, TaskChangeKind, TaskChanged, TaskCost, TaskCostFlag, TaskCreate,
+    TaskEvent, TaskFilter, TaskId, TaskPatch, TaskState, Wake, WakeComment, WakeReason,
+    parse_accent,
 };
 
 /// Registry name of the [`Tasks`] actor.
@@ -186,6 +189,35 @@ pub struct ListTasks(pub TaskFilter);
 /// `ask` → `Result<Task, String>` with `blocks` filled. `Err("no such task")`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GetTask(pub TaskId);
+
+/// `ask` → `Result<Item, String>`: create an item (or return/auto-create Upkeep if named `"Upkeep"`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CreateItem {
+    /// Item input.
+    pub input: ItemCreate,
+    /// `agent:<name>` | `user` | `system`.
+    pub actor: String,
+}
+
+/// `ask` → `Result<Item, String>`: update editable fields of an item (computed status is never set by hand).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UpdateItem {
+    /// Which item.
+    pub id: ItemId,
+    /// Fields to change.
+    pub patch: ItemPatch,
+    /// `agent:<name>` | `user` | `system`.
+    pub actor: String,
+}
+
+/// `ask` → `Result<Item, String>`: one hydrated item with ordered tasks, counts, `waiting_on_you`,
+/// `cross_item_edges`, and item-level `events`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GetItem(pub ItemId);
+
+/// `ask` → `Result<Vec<Item>, String>`: hydrated items matching `filter`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ListItems(pub ItemFilter);
 
 /// `ask` → `Result<Option<String>, String>`: read a task's thread markdown,
 /// optionally limiting to entries at or after `since_ms`.
@@ -1015,6 +1047,38 @@ impl Message<GetTask> for Tasks {
 
     async fn handle(&mut self, m: GetTask, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.ledger.get(&m.0).await
+    }
+}
+
+impl Message<CreateItem> for Tasks {
+    type Reply = Result<Item, String>;
+
+    async fn handle(&mut self, m: CreateItem, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.ledger.create_item(m.input, &m.actor).await
+    }
+}
+
+impl Message<UpdateItem> for Tasks {
+    type Reply = Result<Item, String>;
+
+    async fn handle(&mut self, m: UpdateItem, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.ledger.update_item(&m.id, m.patch, &m.actor).await
+    }
+}
+
+impl Message<GetItem> for Tasks {
+    type Reply = Result<Item, String>;
+
+    async fn handle(&mut self, m: GetItem, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.ledger.get_item(&m.0).await
+    }
+}
+
+impl Message<ListItems> for Tasks {
+    type Reply = Result<Vec<Item>, String>;
+
+    async fn handle(&mut self, m: ListItems, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.ledger.list_items(&m.0).await
     }
 }
 
@@ -2160,11 +2224,20 @@ pub async fn declare_wire(rt: &runtime::Runtime) -> anyhow::Result<()> {
     use wire::RuntimeWire as _;
     rt.register_wire_event::<activity::ActivityAppended>()
         .await?;
-    rt.register_wire_event::<TaskChanged>().await
+    rt.register_wire_event::<TaskChanged>().await?;
+    rt.register_wire_event::<ItemChanged>().await
 }
 
 /// Tables of `tasks.sqlite` replicated across the mesh.
-pub const REPLICATED_TABLES: &[&str] = &["tasks", "wakes", "answered", "packets", "task_events"];
+pub const REPLICATED_TABLES: &[&str] = &[
+    "tasks",
+    "wakes",
+    "answered",
+    "packets",
+    "task_events",
+    "items",
+    "item_events",
+];
 
 /// Replicated merge policy for `tasks.state`:
 ///
@@ -2265,7 +2338,9 @@ impl runtime::Plugin for TasksPlugin {
         }
         match replica::attach(store.pool(), REPLICATED_TABLES).await {
             Ok(handle) => {
-                tracing::info!("tasks: tasks, wakes, answered, packets and task_events replicate");
+                tracing::info!(
+                    "tasks: tasks, wakes, answered, packets, task_events, items and item_events replicate"
+                );
                 // 182 M1: homes of open tasks reach a peer that attached the
                 // column late (a staggered upgrade) — under their own clocks.
                 mesh::reannounce_on_connect(
@@ -2302,6 +2377,16 @@ impl runtime::Plugin for TasksPlugin {
         tokio::spawn(async move {
             while let Some(c) = changes.recv().await {
                 rt2.publish(c).await;
+            }
+        });
+        // Item changes, published as `items.changed`.
+        let (item_changed, mut item_changes) =
+            tokio::sync::mpsc::unbounded_channel::<ItemChanged>();
+        ledger.item_changed = Some(item_changed);
+        let rt3 = rt.clone();
+        tokio::spawn(async move {
+            while let Some(c) = item_changes.recv().await {
+                rt3.publish(c).await;
             }
         });
         // A `dispatching` placeholder claim only lives between one process's

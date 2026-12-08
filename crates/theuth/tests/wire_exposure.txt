@@ -128,6 +128,7 @@ environments.changed#AccessRequested public reviewed=request.adds.device_code,re
 environments.changed#EnvironmentsChanged public
 environments.changed#LoginState public
 environments.changed#SessionEnvironmentsChanged public
+items.changed#ItemChanged public
 knowledge.changed#KnowledgeChanged public
 link.events#DevicePaired public
 link.events#DevicesChanged public

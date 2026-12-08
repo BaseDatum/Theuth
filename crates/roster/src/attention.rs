@@ -3834,6 +3834,7 @@ mod tests {
             next_wake_after_ms: None,
             cost: None,
             cost_flag: None,
+            item: None,
         }
     }
 

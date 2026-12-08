@@ -4007,6 +4007,7 @@
             home: None,
             cost: None,
             cost_flag: None,
+            item: None,
         };
         assert_eq!(
             tasks_table(Some("sre"), &[task]),

@@ -1461,6 +1461,7 @@ impl Channel {
                         blockers: vec![],
                         accent: None,
                         why: None,
+                        item: None,
                     },
                     created_by: "user".into(),
                     session: None,

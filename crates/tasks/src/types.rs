@@ -376,6 +376,9 @@ pub struct Task {
     /// Outlier cost flag when total tokens exceed 5x the median of same-owner done peers (computed on read).
     #[serde(default)]
     pub cost_flag: Option<TaskCostFlag>,
+    /// Item this task belongs to (at most one); `None` = not in any item.
+    #[serde(default)]
+    pub item: Option<ItemId>,
     /// Accent colour, a palette name from [`ACCENTS`]; `None` = no accent. Display only
     /// (graph cards, board cards); a child without one may show its nearest ancestor's.
     #[serde(default)]
@@ -660,6 +663,8 @@ pub struct TaskFilter {
     pub engine: Option<String>,
     /// `project` equals this label.
     pub project: Option<String>,
+    /// `item` equals this item id.
+    pub item: Option<String>,
     /// 182 D3: only tasks this engine works (homed here; a legacy row while
     /// it holds the lease) — `task_inbox`.
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
@@ -719,6 +724,11 @@ pub struct TaskCreate {
     /// Optional short reason for setting `priority` (recorded in the task thread).
     #[serde(default)]
     pub why: Option<String>,
+    /// Item id (or `"Upkeep"` to auto-create/use the project's built-in Upkeep item; `""` /
+    /// `"none"` explicitly detaches even when `parent` belongs to an item). When omitted, a
+    /// child task inherits its parent's item.
+    #[serde(default)]
+    pub item: Option<String>,
 }
 
 impl TaskCreate {
@@ -805,6 +815,284 @@ pub struct TaskPatch {
     pub accent: Option<String>,
     /// Optional short reason for changing `priority` (recorded in the task thread).
     pub why: Option<String>,
+    /// Move task to this item id (or `"Upkeep"` for the project's built-in Upkeep item; `""` /
+    /// `"none"` clears it). Moving records an event on both items; when the last open task
+    /// leaves, the source item closes as done (Upkeep never closes).
+    pub item: Option<String>,
+}
+
+/// Item id: uuidv7 as text (same scheme as [`TaskId`]).
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+    kameo::Reply,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(transparent)]
+pub struct ItemId(pub String);
+
+impl ItemId {
+    /// A fresh uuidv7 id.
+    pub fn new() -> Self {
+        Self(uuid::Uuid::now_v7().to_string())
+    }
+}
+
+impl Default for ItemId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Display for ItemId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Computed status of an item (never set by hand).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum ItemStatus {
+    /// Any task is `doing`.
+    Moving,
+    /// None `doing`, some in `review`.
+    InReview,
+    /// Everything open is `blocked`.
+    Waiting,
+    /// Only `todo` (or empty item).
+    Ready,
+    /// Every task is `done` or `cancelled` (or the last open task left).
+    Done,
+}
+
+impl ItemStatus {
+    /// Serde / display name (`moving`, `in_review`, `waiting`, `ready`, `done`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Moving => "moving",
+            Self::InReview => "in_review",
+            Self::Waiting => "waiting",
+            Self::Ready => "ready",
+            Self::Done => "done",
+        }
+    }
+}
+
+/// Counts of tasks in an item by [`TaskState`].
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ItemCounts {
+    /// Tasks in `backlog`.
+    pub backlog: u32,
+    /// Tasks in `todo`.
+    pub todo: u32,
+    /// Tasks in `doing`.
+    pub doing: u32,
+    /// Tasks in `review`.
+    pub review: u32,
+    /// Tasks in `blocked`.
+    pub blocked: u32,
+    /// Tasks in `done`.
+    pub done: u32,
+    /// Tasks in `cancelled`.
+    pub cancelled: u32,
+}
+
+/// A review or decision on a task in an item whose reviewer or target is the user.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ItemWaiting {
+    /// Task id.
+    pub task: TaskId,
+    /// Task title.
+    pub title: String,
+    /// `review` or `decision`.
+    pub kind: crate::packet::PacketKind,
+    /// Packet key (`review:<task>` or `decision:<id>`).
+    pub key: String,
+    /// When it began waiting (ms since epoch).
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub since_ms: u64,
+    /// Summary or question head sentence.
+    pub head: String,
+}
+
+/// Cross-item dependency edge: `count` blocker links from tasks in `from` (A) to tasks in `to` (B).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct CrossItemEdge {
+    /// Item containing the blocked task(s).
+    pub from: ItemId,
+    /// Item containing the blocker task(s).
+    pub to: ItemId,
+    /// Number of blocker links for the `(from, to)` pair.
+    pub count: u32,
+}
+
+/// One row of `item_events`: an item-level lifecycle or task-move event.
+#[derive(
+    Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ItemEvent {
+    /// uuidv7 event id.
+    pub id: String,
+    /// Item this event belongs to.
+    pub item: ItemId,
+    /// Event kind (`created`, `updated`, `task_moved`, `closed`, `reopened`).
+    pub kind: String,
+    /// Task involved (e.g. moved task).
+    pub task: Option<TaskId>,
+    /// Source item on a task move.
+    pub from_item: Option<ItemId>,
+    /// Target item on a task move.
+    pub to_item: Option<ItemId>,
+    /// Actor (`user`, `agent:<name>`, `system`).
+    pub actor: String,
+    /// ms since epoch.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub at_ms: u64,
+}
+
+/// The item record: the level above tasks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct Item {
+    /// uuidv7.
+    pub id: ItemId,
+    /// Project label (`None` = unfiled).
+    pub project: Option<String>,
+    /// Short name.
+    pub name: String,
+    /// One-sentence outcome.
+    pub outcome: String,
+    /// Owner.
+    pub owner: Owner,
+    /// Whether this is the project's built-in Upkeep item (auto-created on first use; never closes).
+    #[serde(default)]
+    pub is_upkeep: bool,
+    /// ms since epoch.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub created_ms: u64,
+    /// ms since epoch when closed (`None` while open; always `None` for Upkeep).
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub closed_ms: Option<u64>,
+    /// Computed status (never set by hand).
+    pub status: ItemStatus,
+    /// Task counts by state.
+    pub counts: ItemCounts,
+    /// Reviews or decisions on this item's tasks whose reviewer or target is the user.
+    #[serde(default)]
+    pub waiting_on_you: Vec<ItemWaiting>,
+    /// Cross-item edges: tasks in this item (`from`) blocked on tasks in another item (`to`), counted per `(from, to)` pair.
+    #[serde(default)]
+    pub cross_item_edges: Vec<CrossItemEdge>,
+    /// Ordered list of tasks in this item.
+    #[serde(default)]
+    pub tasks: Vec<Task>,
+    /// Item-level events (populated on `item_get`, including task move events recorded on both items).
+    #[serde(default)]
+    pub events: Vec<ItemEvent>,
+}
+
+/// `item_create` input.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ItemCreate {
+    /// Short name.
+    pub name: String,
+    /// One-sentence outcome.
+    #[serde(default)]
+    pub outcome: String,
+    /// Project label (`None` = unfiled).
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Owner (`user` by default on the wire).
+    #[serde(default = "ItemCreate::default_owner")]
+    pub owner: Owner,
+}
+
+impl ItemCreate {
+    fn default_owner() -> Owner {
+        Owner::User
+    }
+}
+
+/// `item_update` patch: `Some` = set, `None` = leave. Status is computed and never set by hand.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields = nullable))]
+#[serde(default)]
+pub struct ItemPatch {
+    /// New name.
+    pub name: Option<String>,
+    /// New one-sentence outcome.
+    pub outcome: Option<String>,
+    /// New owner.
+    pub owner: Option<Owner>,
+    /// New project label; `""` clears it.
+    pub project: Option<String>,
+    /// Explicit ordering of task ids within this item (any remaining tasks follow by `created_ms`).
+    pub task_order: Option<Vec<TaskId>>,
+}
+
+/// `item_list` filter; every field narrows, all `None` = every item.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(default)]
+pub struct ItemFilter {
+    /// Project label filter.
+    pub project: Option<String>,
+    /// Owner filter (`agent:<name>` | `user`).
+    pub owner: Option<String>,
+    /// Filter by computed status.
+    pub status: Option<Vec<ItemStatus>>,
+    /// When `Some(false)`, excludes closed (`closed_ms.is_some()`) items.
+    pub include_closed: Option<bool>,
+}
+
+/// What an [`ItemChanged`] reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum ItemChangeKind {
+    /// A new item.
+    Created,
+    /// Item metadata, tasks, or computed fields changed.
+    Updated,
+    /// A task moved into or out of this item.
+    TaskMoved,
+    /// The item closed as done.
+    Closed,
+}
+
+/// Bus event: an item changed — the UI's live items board and graph refetch on it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[schemars(transform = wire::serde_type_tag::<Self>)]
+#[serde(tag = "type")]
+pub struct ItemChanged {
+    /// The item.
+    pub id: ItemId,
+    /// Its project label after the change.
+    pub project: Option<String>,
+    /// What changed.
+    pub kind: ItemChangeKind,
+}
+
+impl wire::WireEvent for ItemChanged {
+    const TOPIC: &'static str = "items.changed";
 }
 
 #[cfg(test)]
@@ -848,6 +1136,7 @@ mod tests {
             blockers: vec![],
             accent: None,
             why: None,
+            item: None,
         };
         let v = serde_json::to_value(&t).unwrap();
         assert_eq!(v["where"], "build-A");

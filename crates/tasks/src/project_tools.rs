@@ -309,6 +309,7 @@ mod tests {
                         blockers: vec![],
                         accent: None,
                         why: None,
+                        item: None,
                     },
                     "user",
                     None,
