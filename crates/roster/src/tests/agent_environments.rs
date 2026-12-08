@@ -306,6 +306,7 @@ fn locked_agent_session_starts_with_exact_environments_and_user_off_stays_off() 
             count: 1,
             claimed_by: None,
             created_ms: 1000,
+            body: None,
         };
         let target1 = actor
             .ask(DeliverWake {
@@ -334,6 +335,7 @@ fn locked_agent_session_starts_with_exact_environments_and_user_off_stays_off() 
             count: 1,
             claimed_by: None,
             created_ms: 2000,
+            body: None,
         };
         let target2 = actor
             .ask(DeliverWake {
@@ -1056,6 +1058,7 @@ fn removing_environment_from_agent_turns_it_off_in_live_sessions_without_gating(
                     count: 1,
                     claimed_by: None,
                     created_ms: 1000,
+                    body: None,
                 },
                 task: None,
                 comments: vec![],
@@ -1074,6 +1077,7 @@ fn removing_environment_from_agent_turns_it_off_in_live_sessions_without_gating(
                     count: 1,
                     claimed_by: None,
                     created_ms: 2000,
+                    body: None,
                 },
                 task: None,
                 comments: vec![],
@@ -1381,6 +1385,7 @@ fn schedule_agent_routine_run_starts_with_agent_environments() {
             count: 1,
             claimed_by: Some("dispatching".into()),
             created_ms: 1_700_000_060_000,
+            body: None,
         };
         let s1_str = actor
             .ask(DeliverWake {

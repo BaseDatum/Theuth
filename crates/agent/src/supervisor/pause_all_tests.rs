@@ -268,6 +268,7 @@ fn pause_all_stops_native_and_acp_subagents() {
                         actor: LiveActor::Acp(acp_ref),
                         parent: Some((parent, "acp-worker".into())),
                         kind: SessionKind::Chat,
+                        direct_owner_turn: None,
                     },
                 );
             }))
