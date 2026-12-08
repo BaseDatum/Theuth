@@ -5,7 +5,7 @@ use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use rpc_core::{Server, ask};
 use whatsapp::{
-    Allow, Link, RemoveAllowed, Status, Unlink, WHATSAPP_ACTOR, WhatsApp, WhatsAppStatus,
+    Allow, Link, LinkWatch, RemoveAllowed, Status, Unlink, WHATSAPP_ACTOR, WhatsApp, WhatsAppStatus,
 };
 
 /// Messaging RPC methods owned by this plugin.
@@ -20,6 +20,10 @@ pub trait WhatsAppMessagingApi {
     /// to render as a QR. `WhatsAppEvent::LinkUrl`/`Linked` follow on the stream.
     #[method(name = "whatsapp_link")]
     async fn whatsapp_link(&self) -> RpcResult<String>;
+    /// Renew (`watching: true`) or release (`watching: false`) the pairing QR
+    /// watcher lease (TTL 45 s). While held, expired QR sessions renew automatically.
+    #[method(name = "whatsapp_link_watch")]
+    async fn whatsapp_link_watch(&self, watching: bool) -> RpcResult<()>;
     /// WhatsApp link/connection state, trust lists and phone threads.
     #[method(name = "whatsapp_status")]
     async fn whatsapp_status(&self) -> RpcResult<WhatsAppStatus>;
@@ -38,6 +42,10 @@ pub trait WhatsAppMessagingApi {
 impl WhatsAppMessagingApiServer for Server {
     async fn whatsapp_link(&self) -> RpcResult<String> {
         ask::<WhatsApp, _>(WHATSAPP_ACTOR, Link).await
+    }
+
+    async fn whatsapp_link_watch(&self, watching: bool) -> RpcResult<()> {
+        ask::<WhatsApp, _>(WHATSAPP_ACTOR, LinkWatch { watching }).await
     }
 
     async fn whatsapp_status(&self) -> RpcResult<WhatsAppStatus> {

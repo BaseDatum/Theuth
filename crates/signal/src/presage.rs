@@ -99,6 +99,9 @@ enum Command {
         /// `Err` timed out / failed (spec 06 linking state machine).
         done: oneshot::Sender<Result<()>>,
     },
+    CancelLink {
+        reply: oneshot::Sender<Result<()>>,
+    },
     IsRegistered {
         reply: oneshot::Sender<Result<bool>>,
     },
@@ -205,6 +208,10 @@ impl SignalTransport for PresageTransport {
             url,
             done: Box::pin(async move { done_rx.await.map_err(|_| worker_gone())? }),
         })
+    }
+
+    async fn cancel_link(&self) -> Result<()> {
+        self.request(|reply| Command::CancelLink { reply }).await
     }
 
     async fn is_registered(&self) -> Result<bool> {
@@ -386,7 +393,7 @@ async fn run_actor(store_dir: PathBuf, mut commands: mpsc::UnboundedReceiver<Com
             Some(manager)
         }
         Err(err) => {
-            tracing::info!(%err, "signal account not linked yet; provisioning required");
+            tracing::info!(%err, "signal account not linked yet; idle until Link");
             None
         }
     };
@@ -401,6 +408,7 @@ async fn run_actor(store_dir: PathBuf, mut commands: mpsc::UnboundedReceiver<Com
         registered_tx,
         deregistered_tx,
         pump: None,
+        link_task: None,
         last_forced_sync: None,
     };
 
@@ -441,6 +449,9 @@ async fn run_actor(store_dir: PathBuf, mut commands: mpsc::UnboundedReceiver<Com
     if let Some(pump) = actor.pump.take() {
         pump.abort();
     }
+    if let Some(link_task) = actor.link_task.take() {
+        link_task.abort();
+    }
     tracing::debug!("presage actor stopped (all transport handles dropped)");
 }
 
@@ -474,6 +485,7 @@ fn fail_command(cmd: Command, detail: &str) {
     let err = || SignalError::Transport(format!("presage store unavailable: {detail}"));
     match cmd {
         Command::LinkDevice { reply, .. } => drop(reply.send(Err(err()))),
+        Command::CancelLink { reply } => drop(reply.send(Ok(()))),
         Command::IsRegistered { reply } => drop(reply.send(Err(err()))),
         Command::Unlink { reply } => drop(reply.send(Err(err()))),
         Command::Account { reply } => drop(reply.send(Err(err()))),
@@ -503,6 +515,8 @@ struct Actor {
     /// The active incoming pump, aborted on re-subscription so stale
     /// websockets don't linger.
     pump: Option<tokio::task::JoinHandle<()>>,
+    /// The active provisioning attempt task, aborted on cancel/unlink/new link.
+    link_task: Option<tokio::task::JoinHandle<()>>,
     /// Last forced contact re-sync triggered by a failed allowlist
     /// number resolution (rate limit, see [`FORCED_SYNC_INTERVAL`]).
     last_forced_sync: Option<Instant>,
@@ -535,6 +549,10 @@ impl Actor {
                 reply,
                 done,
             } => self.link_device(device_name, reply, done).await,
+            Command::CancelLink { reply } => {
+                self.cancel_link();
+                let _ = reply.send(Ok(()));
+            }
             Command::Subscribe { sink } => self.subscribe(sink),
             Command::SendText { to, text, reply } => {
                 let _ = reply.send(self.send_text(&to, &text).await);
@@ -591,6 +609,15 @@ impl Actor {
         if let Some(pump) = self.pump.take() {
             pump.abort();
         }
+        if let Some(link_task) = self.link_task.take() {
+            link_task.abort();
+        }
+    }
+
+    fn cancel_link(&mut self) {
+        if let Some(link_task) = self.link_task.take() {
+            link_task.abort();
+        }
     }
 
     /// Clears in-memory registration, closes the sqlite pool, and wipes
@@ -644,7 +671,8 @@ impl Actor {
         let (url_tx, url_rx) = futures::channel::oneshot::channel();
         let registered_tx = self.registered_tx.clone();
         let session_gen = self.session_gen;
-        tokio::task::spawn_local(async move {
+        self.cancel_link();
+        self.link_task = Some(tokio::task::spawn_local(async move {
             match Manager::link_secondary_device(
                 store,
                 SignalServers::Production,
@@ -662,7 +690,7 @@ impl Actor {
                     let _ = done.send(Err(transport_err("provisioning attempt", err)));
                 }
             }
-        });
+        }));
         tokio::task::spawn_local(async move {
             let url = match url_rx.await {
                 Ok(url) => Ok(LinkUrl(url.to_string())),

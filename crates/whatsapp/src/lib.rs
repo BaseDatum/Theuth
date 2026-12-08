@@ -134,6 +134,15 @@ pub enum WhatsAppEvent {
     Unlinked,
     /// Terminal mode: the channel only runs in `t --headless`.
     DaemonOnly,
+    /// Unlinked and idle: no connection to WhatsApp until the user requests Link.
+    NotLinked,
+    /// Pairing QR expired or watcher lease lapsed; press Link for a fresh QR.
+    LinkExpired,
+    /// WhatsApp server refused pairing.
+    LinkRefused {
+        /// Human-readable refusal reason from the transport/server.
+        reason: String,
+    },
 }
 
 impl wire::WireEvent for WhatsAppEvent {
@@ -184,6 +193,9 @@ impl WhatsAppStatus {
             Some(
                 WhatsAppEvent::LinkUrl { .. }
                 | WhatsAppEvent::Unlinked
+                | WhatsAppEvent::NotLinked
+                | WhatsAppEvent::LinkExpired
+                | WhatsAppEvent::LinkRefused { .. }
                 | WhatsAppEvent::DaemonOnly,
             ) => false,
             Some(WhatsAppEvent::Disconnected { .. }) | None => self.registered,
@@ -196,6 +208,14 @@ impl WhatsAppStatus {
 /// [`WhatsAppEvent::Linked`]. Terminal mode answers `Err` with the CLI hint.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Link;
+
+/// `ask` → `Result<(), String>`: renew (`watching: true`) or release
+/// (`watching: false`) the pairing QR watcher lease (TTL 45 s).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct LinkWatch {
+    /// `true` renews the watcher lease; `false` releases it and stops pairing.
+    pub watching: bool,
+}
 
 /// `ask` → `Result<(), String>`: add an E.164 to `whatsapp.allowed` (config
 /// file and live list).
@@ -335,6 +355,17 @@ impl Message<Link> for WhatsApp {
     async fn handle(&mut self, _: Link, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         match &self.handle {
             Some(h) => h.link().await,
+            None => Err(DAEMON_HINT.into()),
+        }
+    }
+}
+
+impl Message<LinkWatch> for WhatsApp {
+    type Reply = std::result::Result<(), String>;
+
+    async fn handle(&mut self, m: LinkWatch, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        match &self.handle {
+            Some(h) => h.link_watch(m.watching).await,
             None => Err(DAEMON_HINT.into()),
         }
     }
@@ -777,6 +808,9 @@ pub fn render_status(s: &WhatsAppStatus) -> String {
             format!("disconnected; retry in {retry_in_secs} s")
         }
         Some(WhatsAppEvent::Unlinked) => "unlinked; waiting to link".into(),
+        Some(WhatsAppEvent::NotLinked) => "not linked".into(),
+        Some(WhatsAppEvent::LinkExpired) => "link expired; press Link for a fresh code".into(),
+        Some(WhatsAppEvent::LinkRefused { reason }) => format!("link refused: {reason}"),
         Some(WhatsAppEvent::DaemonOnly) => "daemon only (runs in t --headless)".into(),
     };
     let device = effective_device_name(&s.device_name);

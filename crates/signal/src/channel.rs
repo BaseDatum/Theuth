@@ -38,6 +38,8 @@ use crate::{
 
 /// How long the Signal server keeps a provisioning URL scannable.
 pub const LINK_URL_TTL: Duration = Duration::from_secs(90);
+/// Default watcher lease TTL keeping a provisioning session alive and auto-renewing.
+pub const LINK_WATCH_TTL: Duration = Duration::from_secs(45);
 /// Pause between an expired provisioning URL and the next one.
 pub const LINK_CHAIN_PAUSE: Duration = Duration::from_secs(3);
 /// After this many unscanned URLs in a row, rotate at [`LINK_SLOW_PAUSE`].
@@ -492,7 +494,31 @@ impl Message<secrets::SecretsEvent> for Bus {
 /// Requests from [`Handle`] to the supervisor.
 enum Control {
     Link(oneshot::Sender<Result<String, String>>),
+    LinkWatch {
+        watching: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     Unlink(oneshot::Sender<Result<(), String>>),
+}
+
+/// Active provisioning URL and its expiry instants.
+#[derive(Clone, Debug)]
+struct ActiveQr {
+    url: String,
+    expires_at: Instant,
+    expires_at_ms: u64,
+}
+
+impl ActiveQr {
+    fn is_live(&self) -> bool {
+        Instant::now() < self.expires_at && now_ms() < self.expires_at_ms
+    }
+}
+
+enum PauseOutcome {
+    Ready,
+    LeaseEnded,
+    Shutdown,
 }
 
 /// Sealed-sender attribution (09 §5.2): ACI → configured number.
@@ -525,7 +551,7 @@ pub(crate) struct State {
     aci: AciDirectory,
     turns: HashMap<SessionId, Turn>,
     last_event: Option<SignalEvent>,
-    link_url: Option<String>,
+    active_qr: Option<ActiveQr>,
     /// 67 decision 22: only the hub answers; the lease says who that is.
     pub(crate) lease: roster::lease::Follower,
     /// 210 §7.4 item 9: the owner's live-share notices.
@@ -540,6 +566,7 @@ pub(crate) struct Channel {
     device_name: String,
     /// 164 D10: draw picture fences as PNGs; `false` = text fallback only.
     pub(crate) pictures: bool,
+    link_watch_ttl: Duration,
     control: mpsc::UnboundedSender<Control>,
     // ponytail: one std mutex for all state, never held across an await; split if it ever contends.
     state: Mutex<State>,
@@ -556,10 +583,17 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// The current provisioning URL (starting the linking phase if it is
-    /// paused), or `Err("already linked as <number>")`.
+    /// The current provisioning URL (starting a fresh provisioning session
+    /// when idle or expired), or `Err("already linked as <number>")`. Grants a
+    /// watcher lease of [`LINK_WATCH_TTL`].
     pub async fn link(&self) -> Result<String, String> {
         self.chan.control_link().await
+    }
+
+    /// Renew (`watching: true`) or release (`watching: false`) the provisioning
+    /// QR watcher lease.
+    pub async fn link_watch(&self, watching: bool) -> Result<(), String> {
+        self.chan.control_link_watch(watching).await
     }
 
     /// The 09 §4 snapshot.
@@ -741,6 +775,7 @@ impl Channel {
             owner,
             device_name: cfg.device_name,
             pictures: cfg.pictures,
+            link_watch_ttl: LINK_WATCH_TTL,
             control,
             state: Mutex::new(State {
                 allowed,
@@ -748,7 +783,7 @@ impl Channel {
                 aci: AciDirectory::default(),
                 turns: HashMap::new(),
                 last_event: None,
-                link_url: None,
+                active_qr: None,
                 lease: roster::lease::Follower::default(),
                 sharing: sharing::Notices::default(),
             }),
@@ -788,11 +823,25 @@ impl Channel {
 
     async fn status(&self) -> SignalStatus {
         let transport_registered = self.transport.is_registered().await.unwrap_or(false);
-        let state = self.lock().last_event.clone();
-        let registered = match &state {
-            Some(SignalEvent::LinkUrl { .. } | SignalEvent::Unlinked | SignalEvent::DaemonOnly) => {
-                false
+        let state = {
+            let s = self.lock();
+            match &s.last_event {
+                Some(SignalEvent::LinkUrl { .. })
+                    if s.active_qr.as_ref().is_none_or(|q| !q.is_live()) =>
+                {
+                    Some(SignalEvent::LinkExpired)
+                }
+                other => other.clone(),
             }
+        };
+        let registered = match &state {
+            Some(
+                SignalEvent::LinkUrl { .. }
+                | SignalEvent::Unlinked
+                | SignalEvent::NotLinked
+                | SignalEvent::LinkExpired
+                | SignalEvent::DaemonOnly,
+            ) => false,
             Some(
                 SignalEvent::Linked { .. }
                 | SignalEvent::Connected
@@ -824,6 +873,17 @@ impl Channel {
         rx.await.map_err(|_| STOPPED.to_string())?
     }
 
+    async fn control_link_watch(&self, watching: bool) -> Result<(), String> {
+        let (tx, rx) = oneshot::channel();
+        self.control
+            .send(Control::LinkWatch {
+                watching,
+                reply: tx,
+            })
+            .map_err(|_| STOPPED.to_string())?;
+        rx.await.map_err(|_| STOPPED.to_string())?
+    }
+
     async fn control_unlink(&self) -> Result<(), String> {
         let (tx, rx) = oneshot::channel();
         self.control
@@ -835,39 +895,103 @@ impl Channel {
     // -- supervisor ------------------------------------------------------
 
     /// Linking phase: returns `Some` once registered, `None` on shutdown.
-    /// `skip_check` (after an unlink) provisions without consulting
-    /// `is_registered`, which the frozen transport keeps in memory.
+    /// When unlinked at startup, publishes `NotLinked` and idles without
+    /// opening a provisioning connection until an explicit `Control::Link`
+    /// arrives. While provisioning, renewal is gated by the watcher lease.
     async fn linking(
         &self,
         ctrl: &mut mpsc::UnboundedReceiver<Control>,
         mut skip_check: bool,
     ) -> Option<()> {
+        enum AttemptExit {
+            Shutdown,
+            LeaseEnded,
+            RestartFresh,
+            Done(crate::error::Result<()>),
+        }
+
         let mut fault: u32 = 0;
         let mut expired: u32 = 0;
+        let mut watch_deadline: Option<Instant> = None;
+        let mut pairing_requested = false;
+        let mut saw_qr = false;
         let mut waiters: Vec<oneshot::Sender<Result<String, String>>> = Vec::new();
+
+        // Startup registration check (skipped right after an explicit unlink).
+        if !std::mem::take(&mut skip_check) {
+            loop {
+                if self.rt.shutdown.is_cancelled() {
+                    return None;
+                }
+                match self.transport.is_registered().await {
+                    Ok(true) => return Some(()),
+                    Ok(false) => {
+                        self.publish(SignalEvent::NotLinked).await;
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "signal registration check failed");
+                        self.sleep_startup_check(ctrl, backoff_delay(fault)).await?;
+                        fault = fault.saturating_add(1);
+                    }
+                }
+            }
+            fault = 0;
+        }
+
         loop {
             if self.rt.shutdown.is_cancelled() {
                 return None;
             }
-            if !std::mem::take(&mut skip_check) {
-                match self.transport.is_registered().await {
-                    Ok(true) => {
-                        let msg = self.already_linked().await;
-                        for w in waiters.drain(..) {
-                            let _ = w.send(Err(msg.clone()));
+
+            if !pairing_requested {
+                tokio::select! {
+                    () = self.rt.shutdown.cancelled() => return None,
+                    c = ctrl.recv() => match c {
+                        Some(Control::Link(reply)) => {
+                            if matches!(self.transport.is_registered().await, Ok(true)) {
+                                let msg = self.already_linked().await;
+                                let _ = reply.send(Err(msg));
+                                return Some(());
+                            }
+                            watch_deadline = Some(Instant::now() + self.link_watch_ttl);
+                            waiters.push(reply);
+                            pairing_requested = true;
+                            saw_qr = false;
+                            expired = 0;
+                            fault = 0;
                         }
-                        return Some(());
-                    }
-                    Ok(false) => {}
-                    Err(e) => {
-                        tracing::warn!(error = %e, "signal registration check failed");
-                        self.sleep_linking(ctrl, backoff_delay(fault), &mut waiters)
-                            .await?;
-                        fault = fault.saturating_add(1);
-                        continue;
-                    }
+                        Some(Control::LinkWatch { watching, reply }) => {
+                            watch_deadline =
+                                watching.then(|| Instant::now() + self.link_watch_ttl);
+                            let _ = reply.send(Ok(()));
+                        }
+                        Some(Control::Unlink(reply)) => {
+                            let _ = reply.send(Err("not linked".into()));
+                        }
+                        None => return None,
+                    },
                 }
+                continue;
             }
+
+            if !watch_deadline.is_some_and(|d| d > Instant::now()) {
+                watch_deadline = None;
+                self.lock().active_qr = None;
+                for w in waiters.drain(..) {
+                    let _ = w.send(Err("pairing lease expired".into()));
+                }
+                self.publish(if saw_qr {
+                    SignalEvent::LinkExpired
+                } else {
+                    SignalEvent::NotLinked
+                })
+                .await;
+                pairing_requested = false;
+                continue;
+            }
+
+            tracing::info!("signal new pairing session started");
             let attempt = match self.transport.link_device(&self.device_name).await {
                 Ok(attempt) => attempt,
                 Err(e) => {
@@ -875,17 +999,54 @@ impl Channel {
                     for w in waiters.drain(..) {
                         let _ = w.send(Err(format!("provisioning failed to start: {e}")));
                     }
-                    self.sleep_linking(ctrl, backoff_delay(fault), &mut waiters)
-                        .await?;
+                    if !watch_deadline.is_some_and(|d| d > Instant::now()) {
+                        watch_deadline = None;
+                        self.publish(if saw_qr {
+                            SignalEvent::LinkExpired
+                        } else {
+                            SignalEvent::NotLinked
+                        })
+                        .await;
+                        pairing_requested = false;
+                        continue;
+                    }
+                    let delay = backoff_delay(fault);
                     fault = fault.saturating_add(1);
-                    continue;
+                    match self
+                        .sleep_linking(ctrl, delay, &mut watch_deadline, &mut waiters)
+                        .await
+                    {
+                        PauseOutcome::Ready => continue,
+                        PauseOutcome::LeaseEnded => {
+                            watch_deadline = None;
+                            self.lock().active_qr = None;
+                            for w in waiters.drain(..) {
+                                let _ = w.send(Err("pairing lease expired".into()));
+                            }
+                            self.publish(if saw_qr {
+                                SignalEvent::LinkExpired
+                            } else {
+                                SignalEvent::NotLinked
+                            })
+                            .await;
+                            pairing_requested = false;
+                            continue;
+                        }
+                        PauseOutcome::Shutdown => return None,
+                    }
                 }
             };
             fault = 0;
+            saw_qr = true;
             let url = attempt.url.0;
+            let expires_at = Instant::now() + LINK_URL_TTL;
             let expires_at_ms = now_ms() + u64::try_from(LINK_URL_TTL.as_millis()).unwrap_or(0);
             tracing::warn!(%url, "signal provisioning required (scan from Signal → Settings → Linked devices)");
-            self.lock().link_url = Some(url.clone());
+            self.lock().active_qr = Some(ActiveQr {
+                url: url.clone(),
+                expires_at,
+                expires_at_ms,
+            });
             self.publish(SignalEvent::LinkUrl {
                 url: url.clone(),
                 expires_at_ms,
@@ -894,48 +1055,132 @@ impl Channel {
             for w in waiters.drain(..) {
                 let _ = w.send(Ok(url.clone()));
             }
+
             let mut done = attempt.done;
-            let outcome = loop {
+            let lease_sleep = tokio::time::sleep_until(
+                watch_deadline.unwrap_or_else(|| Instant::now() + self.link_watch_ttl),
+            );
+            tokio::pin!(lease_sleep);
+
+            let exit = loop {
                 tokio::select! {
-                    () = self.rt.shutdown.cancelled() => return None,
-                    result = &mut done => break result,
+                    () = self.rt.shutdown.cancelled() => break AttemptExit::Shutdown,
+                    () = &mut lease_sleep, if watch_deadline.is_some() => {
+                        tracing::info!("signal provisioning lease lapsed; cancelling");
+                        watch_deadline = None;
+                        break AttemptExit::LeaseEnded;
+                    }
+                    result = &mut done => break AttemptExit::Done(result),
                     c = ctrl.recv() => match c {
-                        Some(Control::Link(reply)) => { let _ = reply.send(Ok(url.clone())); }
-                        Some(Control::Unlink(reply)) => { let _ = reply.send(Err("not linked".into())); }
-                        None => return None,
+                        Some(Control::Link(reply)) => {
+                            let new_dl = Instant::now() + self.link_watch_ttl;
+                            watch_deadline = Some(new_dl);
+                            lease_sleep.as_mut().reset(new_dl);
+                            let active = self.lock().active_qr.clone();
+                            match active {
+                                Some(qr) if qr.is_live() => {
+                                    let _ = reply.send(Ok(qr.url));
+                                }
+                                _ => {
+                                    self.lock().active_qr = None;
+                                    waiters.push(reply);
+                                    break AttemptExit::RestartFresh;
+                                }
+                            }
+                        }
+                        Some(Control::LinkWatch { watching, reply }) => {
+                            if watching {
+                                let new_dl = Instant::now() + self.link_watch_ttl;
+                                watch_deadline = Some(new_dl);
+                                lease_sleep.as_mut().reset(new_dl);
+                                let _ = reply.send(Ok(()));
+                            } else {
+                                tracing::info!("signal provisioning watcher released; cancelling");
+                                watch_deadline = None;
+                                let _ = reply.send(Ok(()));
+                                break AttemptExit::LeaseEnded;
+                            }
+                        }
+                        Some(Control::Unlink(reply)) => {
+                            let _ = reply.send(Err("not linked".into()));
+                        }
+                        None => break AttemptExit::Shutdown,
                     },
                 }
             };
-            self.lock().link_url = None;
-            match outcome {
-                Ok(()) => {
+
+            drop(done);
+            self.lock().active_qr = None;
+            match exit {
+                AttemptExit::Shutdown => {
+                    let _ = self.transport.cancel_link().await;
+                    return None;
+                }
+                AttemptExit::LeaseEnded => {
+                    let _ = self.transport.cancel_link().await;
+                    for w in waiters.drain(..) {
+                        let _ = w.send(Err("pairing lease expired".into()));
+                    }
+                    self.publish(SignalEvent::LinkExpired).await;
+                    pairing_requested = false;
+                }
+                AttemptExit::RestartFresh => {
+                    let _ = self.transport.cancel_link().await;
+                    expired = 0;
+                    fault = 0;
+                }
+                AttemptExit::Done(Ok(())) => {
                     let number = self.account_number().await.unwrap_or_default();
                     tracing::info!(%number, "signal device linked");
                     self.publish(SignalEvent::Linked { number }).await;
                     return Some(());
                 }
-                Err(e) => {
-                    expired = expired.saturating_add(1);
-                    tracing::warn!(error = %e, attempts = expired, "signal provisioning URL expired unscanned; rotating");
-                    let pause = if expired >= MAX_FAST_LINK_ATTEMPTS {
-                        LINK_SLOW_PAUSE
+                AttemptExit::Done(Err(e)) => {
+                    if watch_deadline.is_some_and(|d| d > Instant::now()) {
+                        expired = expired.saturating_add(1);
+                        tracing::info!(
+                            error = %e,
+                            attempts = expired,
+                            "signal provisioning URL expired unscanned while watched; rotating"
+                        );
+                        let pause = if expired >= MAX_FAST_LINK_ATTEMPTS {
+                            LINK_SLOW_PAUSE
+                        } else {
+                            LINK_CHAIN_PAUSE
+                        };
+                        match self
+                            .sleep_linking(ctrl, pause, &mut watch_deadline, &mut waiters)
+                            .await
+                        {
+                            PauseOutcome::Ready => {}
+                            PauseOutcome::LeaseEnded => {
+                                watch_deadline = None;
+                                for w in waiters.drain(..) {
+                                    let _ = w.send(Err("pairing lease expired".into()));
+                                }
+                                self.publish(SignalEvent::LinkExpired).await;
+                                pairing_requested = false;
+                            }
+                            PauseOutcome::Shutdown => return None,
+                        }
                     } else {
-                        LINK_CHAIN_PAUSE
-                    };
-                    self.sleep_linking(ctrl, pause, &mut waiters).await?;
+                        tracing::info!(
+                            error = %e,
+                            "signal provisioning URL expired without watcher lease"
+                        );
+                        watch_deadline = None;
+                        self.publish(SignalEvent::LinkExpired).await;
+                        pairing_requested = false;
+                    }
                 }
             }
         }
     }
 
-    /// Sleeps in the linking phase. A `Link` request cuts the pause short
-    /// (its reply is queued for the next URL); `Unlink` is refused.
-    /// `None` on shutdown.
-    async fn sleep_linking(
+    async fn sleep_startup_check(
         &self,
         ctrl: &mut mpsc::UnboundedReceiver<Control>,
         delay: Duration,
-        waiters: &mut Vec<oneshot::Sender<Result<String, String>>>,
     ) -> Option<()> {
         let sleep = tokio::time::sleep(delay);
         tokio::pin!(sleep);
@@ -944,9 +1189,65 @@ impl Channel {
                 () = self.rt.shutdown.cancelled() => return None,
                 () = &mut sleep => return Some(()),
                 c = ctrl.recv() => match c {
-                    Some(Control::Link(reply)) => { waiters.push(reply); return Some(()); }
-                    Some(Control::Unlink(reply)) => { let _ = reply.send(Err("not linked".into())); }
+                    Some(Control::Link(reply)) => {
+                        let _ = reply.send(Err("signal store check in progress; retry shortly".into()));
+                    }
+                    Some(Control::LinkWatch { reply, .. }) => {
+                        let _ = reply.send(Ok(()));
+                    }
+                    Some(Control::Unlink(reply)) => {
+                        let _ = reply.send(Err("not linked".into()));
+                    }
                     None => return None,
+                },
+            }
+        }
+    }
+
+    /// Sleeps between expired provisioning cycles while a watcher lease is
+    /// active. A `Link` request cuts the pause short; lease release/lapse ends
+    /// pairing.
+    async fn sleep_linking(
+        &self,
+        ctrl: &mut mpsc::UnboundedReceiver<Control>,
+        delay: Duration,
+        watch_deadline: &mut Option<Instant>,
+        waiters: &mut Vec<oneshot::Sender<Result<String, String>>>,
+    ) -> PauseOutcome {
+        let sleep = tokio::time::sleep(delay);
+        tokio::pin!(sleep);
+        let lease_sleep = tokio::time::sleep_until(
+            watch_deadline.unwrap_or_else(|| Instant::now() + self.link_watch_ttl),
+        );
+        tokio::pin!(lease_sleep);
+        loop {
+            tokio::select! {
+                () = self.rt.shutdown.cancelled() => return PauseOutcome::Shutdown,
+                () = &mut lease_sleep, if watch_deadline.is_some() => return PauseOutcome::LeaseEnded,
+                () = &mut sleep => return PauseOutcome::Ready,
+                c = ctrl.recv() => match c {
+                    Some(Control::Link(reply)) => {
+                        let new_dl = Instant::now() + self.link_watch_ttl;
+                        *watch_deadline = Some(new_dl);
+                        lease_sleep.as_mut().reset(new_dl);
+                        waiters.push(reply);
+                        return PauseOutcome::Ready;
+                    }
+                    Some(Control::LinkWatch { watching, reply }) => {
+                        let _ = reply.send(Ok(()));
+                        if watching {
+                            let new_dl = Instant::now() + self.link_watch_ttl;
+                            *watch_deadline = Some(new_dl);
+                            lease_sleep.as_mut().reset(new_dl);
+                        } else {
+                            *watch_deadline = None;
+                            return PauseOutcome::LeaseEnded;
+                        }
+                    }
+                    Some(Control::Unlink(reply)) => {
+                        let _ = reply.send(Err("not linked".into()));
+                    }
+                    None => return PauseOutcome::Shutdown,
                 },
             }
         }
@@ -980,6 +1281,7 @@ impl Channel {
                     },
                     c = ctrl.recv() => match c {
                         Some(Control::Link(reply)) => { let _ = reply.send(Err(self.already_linked().await)); }
+                        Some(Control::LinkWatch { reply, .. }) => { let _ = reply.send(Ok(())); }
                         Some(Control::Unlink(reply)) => break Some(reply),
                         None => return None,
                     },
@@ -993,10 +1295,10 @@ impl Channel {
             }
             if matches!(self.transport.is_registered().await, Ok(false)) {
                 tracing::warn!(
-                    "signal account no longer registered; wiping store and returning to linking"
+                    "signal account no longer registered; wiping store and returning to idle"
                 );
                 self.unlink().await;
-                return Some(false);
+                return Some(true);
             }
             if connected_at.elapsed() >= STABLE_CONNECTION {
                 attempt = 0;
@@ -1027,6 +1329,7 @@ impl Channel {
                     () = &mut sleep => break,
                     c = ctrl.recv() => match c {
                         Some(Control::Link(reply)) => { let _ = reply.send(Err(self.already_linked().await)); }
+                        Some(Control::LinkWatch { reply, .. }) => { let _ = reply.send(Ok(())); }
                         Some(Control::Unlink(reply)) => {
                             self.unlink().await;
                             let _ = reply.send(Ok(()));
@@ -1048,8 +1351,8 @@ impl Channel {
         if let Err(e) = crate::delete_store(&self.rt.data_dir) {
             tracing::warn!(error = %e, "failed to delete presage store");
         }
-        self.lock().link_url = None;
-        tracing::info!("signal device unlinked; back to linking");
+        self.lock().active_qr = None;
+        tracing::info!("signal device unlinked; idle until Link");
         self.publish(SignalEvent::Unlinked).await;
     }
 
@@ -2650,8 +2953,21 @@ mod tests {
         for i in 0..11 {
             drop(f.transport.script_link_attempt(format!("sgnl://u{i}")));
         }
-        let start = Instant::now();
         let f = f.start();
+        f.until(|f| f.events().contains(&SignalEvent::NotLinked))
+            .await;
+        // Start pairing explicitly and keep the watcher lease alive like the Settings page.
+        let start = Instant::now();
+        let _ = f.handle.link().await.unwrap();
+        let watcher_handle = f.handle.clone();
+        let heartbeat = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                if watcher_handle.link_watch(true).await.is_err() {
+                    break;
+                }
+            }
+        });
         f.until(|f| f.link_urls() == 10).await;
         let at_ten = start.elapsed();
         assert!(
@@ -2672,6 +2988,7 @@ mod tests {
                 .iter()
                 .all(|n| n == "theuth")
         );
+        heartbeat.abort();
     }
 
     #[tokio::test(start_paused = true)]
@@ -2682,9 +2999,15 @@ mod tests {
         f.until(|f| f.transport.incoming_calls() == 1).await;
         f.transport.set_registered(false);
         drop(live);
-        f.until(|f| f.transport.linked_device_names().len() == 1)
+        f.until(|f| f.events().contains(&SignalEvent::Unlinked))
             .await;
-        assert!(f.events().contains(&SignalEvent::Unlinked));
+        assert!(
+            f.transport.linked_device_names().is_empty(),
+            "deregistration must stay idle until Link is requested"
+        );
+        assert_eq!(f.handle.status().await.state, Some(SignalEvent::Unlinked));
+        let _ = f.handle.link().await.unwrap();
+        assert_eq!(f.transport.linked_device_names().len(), 1);
         assert_eq!(
             f.handle
                 .status()
@@ -2724,18 +3047,9 @@ mod tests {
         f.transport.set_registered(false);
         drop(live);
 
-        f.until(|f| {
-            f.events().iter().any(|e| {
-                matches!(
-                    e,
-                    SignalEvent::LinkUrl { url, .. }
-                        if url == "sgnl://linkdevice?uuid=fresh-after-unlink"
-                )
-            })
-        })
-        .await;
+        f.until(|f| f.events().contains(&SignalEvent::Unlinked))
+            .await;
 
-        assert!(f.events().contains(&SignalEvent::Unlinked));
         assert_eq!(
             f.transport.unlink_calls(),
             1,
@@ -2748,20 +3062,210 @@ mod tests {
         assert!(!wal.exists());
         assert!(!shm.exists());
 
-        let pairing = f.handle.status().await;
+        let unlinked = f.handle.status().await;
         assert!(
-            !pairing.registered,
+            !unlinked.registered,
             "registered must be false after phone-side removal"
         );
-        assert_eq!(pairing.number, None);
+        assert_eq!(unlinked.number, None);
+
+        // Explicit Link starts a fresh provisioning session and returns the new URL.
+        assert_eq!(
+            f.handle.link().await.unwrap(),
+            "sgnl://linkdevice?uuid=fresh-after-unlink"
+        );
+        let pairing = f.handle.status().await;
+        assert!(!pairing.registered);
         assert!(matches!(
             pairing.state,
             Some(SignalEvent::LinkUrl { ref url, .. })
                 if url == "sgnl://linkdevice?uuid=fresh-after-unlink"
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unlinked_channel_at_startup_makes_no_connection() {
+        let f = fixture().await;
+        f.transport.set_registered(false);
+        let f = f.start();
+
+        f.until(|f| f.events().contains(&SignalEvent::NotLinked))
+            .await;
+        tokio::time::sleep(Duration::from_secs(120)).await;
+
+        assert!(
+            f.transport.linked_device_names().is_empty(),
+            "unlinked startup must never start provisioning"
+        );
+        assert_eq!(f.transport.incoming_calls(), 0);
+        let st = f.handle.status().await;
+        assert_eq!(st.state, Some(SignalEvent::NotLinked));
+        assert!(!st.registered);
+        assert_eq!(f.link_urls(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn linked_account_reconnects_at_startup() {
+        let f = fixture().await;
+        let _live = f.transport.script_live();
+        let f = f.start();
+
+        f.until(|f| f.events().contains(&SignalEvent::Connected))
+            .await;
+        assert_eq!(f.transport.incoming_calls(), 1);
+        assert!(f.transport.linked_device_names().is_empty());
+        let st = f.handle.status().await;
+        assert!(st.registered);
+        assert_eq!(st.state, Some(SignalEvent::Connected));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn link_after_qr_expiry_starts_fresh_session() {
+        let f = fixture().await;
+        f.transport.set_registered(false);
+        let _attempt1 = f.transport.script_link_attempt("sgnl://qr-1");
+        let f = f.start();
+
+        f.until(|f| f.events().contains(&SignalEvent::NotLinked))
+            .await;
+        let qr1 = f.handle.link().await.expect("first URL");
+        assert_eq!(qr1, "sgnl://qr-1");
+        assert_eq!(f.transport.linked_device_names().len(), 1);
+
+        // Lease lapses -> LinkExpired.
+        tokio::time::sleep(LINK_WATCH_TTL + Duration::from_secs(1)).await;
+        f.until(|f| f.events().contains(&SignalEvent::LinkExpired))
+            .await;
         assert_eq!(
-            f.handle.link().await.unwrap(),
-            "sgnl://linkdevice?uuid=fresh-after-unlink"
+            f.handle.status().await.state,
+            Some(SignalEvent::LinkExpired)
+        );
+
+        // Explicit Link starts a fresh provisioning session with a new URL.
+        let _attempt2 = f.transport.script_link_attempt("sgnl://qr-2");
+        let qr2 = f.handle.link().await.expect("fresh URL after expiry");
+        assert!(!qr2.is_empty());
+        assert_ne!(qr2, qr1);
+        assert_eq!(qr2, "sgnl://qr-2");
+        assert_eq!(f.transport.linked_device_names().len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_without_lease_goes_link_expired_and_hides_stale_qr() {
+        let f = fixture().await;
+        f.transport.set_registered(false);
+        let _attempt1 = f.transport.script_link_attempt("sgnl://stale-qr");
+        let f = f.start();
+
+        f.until(|f| f.events().contains(&SignalEvent::NotLinked))
+            .await;
+        assert_eq!(f.handle.link().await.unwrap(), "sgnl://stale-qr");
+        assert_eq!(f.transport.linked_device_names().len(), 1);
+
+        // Release watcher lease -> stops provisioning, hides stale QR, no renewal.
+        f.handle.link_watch(false).await.unwrap();
+        f.until(|f| f.events().contains(&SignalEvent::LinkExpired))
+            .await;
+        let st = f.handle.status().await;
+        assert_eq!(st.state, Some(SignalEvent::LinkExpired));
+        assert!(!st.registered);
+
+        tokio::time::sleep(Duration::from_secs(400)).await;
+        assert_eq!(
+            f.transport.linked_device_names().len(),
+            1,
+            "expired session without lease must not start a new provisioning attempt"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expiry_with_lease_renews_qr() {
+        let f = fixture().await;
+        f.transport.set_registered(false);
+        let attempt1 = f.transport.script_link_attempt("sgnl://cycle-1");
+        let _attempt2 = f.transport.script_link_attempt("sgnl://cycle-2");
+        let f = f.start();
+
+        f.until(|f| f.events().contains(&SignalEvent::NotLinked))
+            .await;
+        assert_eq!(f.handle.link().await.unwrap(), "sgnl://cycle-1");
+        assert_eq!(f.transport.linked_device_names().len(), 1);
+
+        // Keep lease active and expire the first attempt.
+        f.handle.link_watch(true).await.unwrap();
+        let _ = attempt1.send(Err(crate::error::SignalError::Transport(
+            "provisioning timed out".into(),
+        )));
+
+        f.until(|f| {
+            f.events().iter().any(|e| {
+                matches!(
+                    e,
+                    SignalEvent::LinkUrl { url, .. } if url == "sgnl://cycle-2"
+                )
+            })
+        })
+        .await;
+        assert_eq!(f.transport.linked_device_names().len(), 2);
+        assert_eq!(f.handle.link().await.unwrap(), "sgnl://cycle-2");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lease_lapse_stops_pairing_and_disconnects() {
+        let f = fixture().await;
+        f.transport.set_registered(false);
+        let _attempt1 = f.transport.script_link_attempt("sgnl://lease-qr");
+        let f = f.start();
+
+        f.until(|f| f.events().contains(&SignalEvent::NotLinked))
+            .await;
+        assert_eq!(f.handle.link().await.unwrap(), "sgnl://lease-qr");
+        assert_eq!(f.transport.cancel_link_calls(), 0);
+
+        // Heartbeat at 20s extends the 45s lease to t=65s.
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        f.handle.link_watch(true).await.unwrap();
+
+        // Still alive at t=50s (30s after heartbeat).
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert_eq!(f.transport.cancel_link_calls(), 0);
+        assert!(matches!(
+            f.handle.status().await.state,
+            Some(SignalEvent::LinkUrl { ref url, .. }) if url == "sgnl://lease-qr"
+        ));
+
+        // Past 45s after last heartbeat -> lease lapses, cancel_link called, LinkExpired.
+        tokio::time::sleep(Duration::from_secs(16)).await;
+        f.until(|f| f.events().contains(&SignalEvent::LinkExpired))
+            .await;
+        assert_eq!(f.transport.cancel_link_calls(), 1);
+        assert_eq!(
+            f.handle.status().await.state,
+            Some(SignalEvent::LinkExpired)
+        );
+
+        // No background renewal afterwards.
+        tokio::time::sleep(Duration::from_secs(400)).await;
+        assert_eq!(f.transport.linked_device_names().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn second_link_while_session_live_returns_same_qr() {
+        let f = fixture().await;
+        f.transport.set_registered(false);
+        let _attempt1 = f.transport.script_link_attempt("sgnl://live-qr");
+        let f = f.start();
+
+        f.until(|f| f.events().contains(&SignalEvent::NotLinked))
+            .await;
+        let qr1 = f.handle.link().await.unwrap();
+        let qr2 = f.handle.link().await.unwrap();
+        assert_eq!(qr1, "sgnl://live-qr");
+        assert_eq!(qr2, "sgnl://live-qr");
+        assert_eq!(
+            f.transport.linked_device_names().len(),
+            1,
+            "second Link while provisioning URL is live must not start another attempt"
         );
     }
 

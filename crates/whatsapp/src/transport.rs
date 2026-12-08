@@ -554,6 +554,11 @@ pub enum TransportEvent {
     Receipt(InboundReceipt),
     /// A peer's typing / recording state changed.
     Typing(TypingEvent),
+    /// The server refused device pairing with a reason.
+    PairingRefused {
+        /// Human-readable server refusal reason.
+        reason: String,
+    },
 }
 
 /// Backend-neutral WhatsApp protocol transport.
@@ -564,6 +569,13 @@ pub enum TransportEvent {
 /// - [`crate::mock::MockTransport`] (in-memory test double)
 #[async_trait]
 pub trait WhatsAppTransport: Send + Sync {
+    /// Returns `true` if `store_path` already holds a persisted linked device
+    /// identity, without opening a network connection or constructing a client.
+    async fn has_saved_session(&self, store_path: &Path) -> Result<bool> {
+        let _ = store_path;
+        Ok(false)
+    }
+
     /// Opens the persistent session store at `store_path` and connects to
     /// WhatsApp servers.
     ///

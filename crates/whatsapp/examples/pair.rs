@@ -187,6 +187,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         t.chat, t.sender, t.state
                     );
                 }
+                TransportEvent::PairingRefused { reason } => {
+                    println!("[pairing_refused] {reason}");
+                }
             }
         }
     });
