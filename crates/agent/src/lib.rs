@@ -312,6 +312,7 @@ pub use communication::{
     ListPeerMessages, ListPeers, MeshRefusal, PeerConsumed, PeerDeliver, PeerDeliverError,
     PeerDelivered, PeerEnvelope, PeerInfo, PeerIntakeFailed, PeerMessageChanged, PeerMessagePage,
     PeerMessageState, PeerOrigin, PeerPage, PeerReceipt, PeerRecord, PeerScope, PeerTurnFinished,
+    TurnToolCall,
     PeerUplink, SetCommunication, SetPeerScope, ShareMode,
 };
 pub use compact::CompactStyle;
@@ -356,8 +357,9 @@ pub use models::LimitSource;
 pub use supervisor::{
     ActivityOf, AgentLimitGate, Agents, Broadcast, DeliverParkedChildResult, Identity,
     IdentitySource, InboxPersona, InstallIdentitySource, InstallLimitGate, LimitDecision,
-    ListActivity, LiveChildInfo, ReparentChild, SessionLineage, SuspendForBackground,
-    ThawFromBackground, suspend_engine, suspended, thaw_engine,
+    ListActivity, LiveChildInfo, OwnerStopSubagent, ReparentChild, SessionLineage, StopChild,
+    StopChildReceipt, StopChildStatus, SuspendForBackground, ThawFromBackground, suspend_engine,
+    suspended, thaw_engine,
 };
 #[cfg(not(target_os = "ios"))]
 pub use supervisor::{RegisterNode, UnregisterNode};
@@ -3602,6 +3604,14 @@ pub struct NewRootSession {
     /// Root scope declared by the trusted creator.
     pub scope: PeerScope,
 }
+
+/// `ask` → `bool`: whether `session` is positively an owner's own interactive
+/// root chat (durable `scope = 'owner'` or private root, no parent, no desk,
+/// not a stream, attended, not a contact inbox, not a remote-parent proxy,
+/// and `kind` is `chat` or `ask`). Fails closed (`false`) on unknown sessions
+/// or store errors.
+#[derive(Clone, Copy, Debug)]
+pub struct IsOwnerChat(pub SessionId);
 
 /// `ask` → `Result<(), String>`: set or clear (`None`) the project label of
 /// the root above `session` (design doc 51 §3). Normalized here: no control

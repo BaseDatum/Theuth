@@ -66,6 +66,9 @@ pub struct RoutineDraft {
     pub agent: Option<String>,
     /// The project label of that task.
     pub project: Option<String>,
+    /// Machine (engine id from `mesh_peers`) this routine runs on. Required.
+    #[serde(default)]
+    pub engine: Option<String>,
     /// Watcher: `<file>.py key=value …`.
     pub when: Option<String>,
     /// `on_change` / `while_true` / `once`.
@@ -109,6 +112,7 @@ impl RoutineDraft {
             enabled: None,
             agent: self.agent.clone(),
             project: self.project.clone(),
+            engine: self.engine.clone(),
             when: self.when.clone(),
             fire: self.fire.clone(),
             for_: self.for_.clone(),
@@ -188,6 +192,9 @@ impl Tool for RoutineDraftTool {
             .collect();
         let mut seen = BTreeSet::new();
         for d in &args.routines {
+            if let Err(e) = schedule::tools::require_engine(d.engine.as_deref()).await {
+                return Ok(ToolOutput::err(format!("routine_draft: {}: {e}", d.name)));
+            }
             if let Err(e) = validate(d, &sensors) {
                 return Ok(ToolOutput::err(format!("routine_draft: {}: {e}", d.name)));
             }
@@ -318,6 +325,9 @@ fn parts(d: &RoutineDraft) -> String {
             Some(p) => format!("agent {a} project {p}"),
             None => format!("agent {a}"),
         });
+    }
+    if let Some(eng) = d.engine.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        run.push(format!("engine {eng}"));
     }
     if d.approvals == Some(false) {
         run.push("approvals false".to_owned());
@@ -484,6 +494,7 @@ mod tests {
             approvals: None,
             agent: None,
             project: None,
+            engine: None,
             when: None,
             fire: None,
             for_: None,

@@ -4217,4 +4217,31 @@ mod tests {
         let newest = format!("sk-tok{:04}XyZ9qW8eR7tY6uI5", MAX_LEARNED_PER_SESSION + 19);
         assert!(!v.redact_for_session(s3, &newest).contains(&newest));
     }
+
+    #[tokio::test]
+    async fn vault_contains_tracks_versions_and_deletes() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = open(dir.path()).await;
+
+        assert!(!v.contains("API_KEY", 0));
+        assert!(!v.contains("API_KEY", 1));
+
+        v.set("API_KEY", "secret-val-1", None, "test")
+            .await
+            .unwrap();
+        assert!(v.contains("API_KEY", 0));
+        assert!(!v.contains("API_KEY", 1));
+        assert!(!v.contains("OTHER_KEY", 0));
+
+        v.set("API_KEY", "secret-val-2", None, "test")
+            .await
+            .unwrap();
+        assert!(v.contains("API_KEY", 0));
+        assert!(v.contains("API_KEY", 1));
+        assert!(!v.contains("API_KEY", 2));
+
+        v.delete("API_KEY").await.unwrap();
+        assert!(!v.contains("API_KEY", 0));
+        assert!(!v.contains("API_KEY", 1));
+    }
 }

@@ -1026,7 +1026,7 @@ fn owner_chat_breach_gets_attention_item_with_lift_action() {
 #[test]
 fn theuth_desk_is_refused_limits_edit_via_agent_put() {
     with_engine_lock(async {
-        let _guard = RegistryGuard::new(&[ROSTER_ACTOR]);
+        let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR, ROSTER_ACTOR]);
         let data = tmp("limits-desk-edit-refused");
         let dir = data.join(file::DIR);
         std::fs::write(
@@ -1036,12 +1036,21 @@ fn theuth_desk_is_refused_limits_edit_via_agent_put() {
         .unwrap();
 
         let rt = Runtime::new(figment::Figment::new(), data.clone());
+        let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+            .await
+            .unwrap();
         let r = roster_on(rt.clone(), &data).await;
         let shared = r.shared.clone();
         let actor = Roster::spawn(r);
         actor.register(ROSTER_ACTOR).unwrap();
 
-        let owner_chat = runtime::SessionId::new();
+        let owner_chat = agents
+            .ask(agent::NewRootSession {
+                cwd: None,
+                scope: agent::PeerScope::Owner,
+            })
+            .await
+            .unwrap();
         let theuth_desk = runtime::SessionId::new();
         shared.set_desk(AgentName::DEFAULT, theuth_desk);
         let theuth_stream = runtime::SessionId::new();
@@ -1122,6 +1131,7 @@ fn theuth_desk_is_refused_limits_edit_via_agent_put() {
         );
 
         actor.kill();
+        agents.kill();
         let _ = std::fs::remove_dir_all(&data);
     });
 }
@@ -1183,6 +1193,7 @@ fn subagent_of_desk_is_refused_agent_put() {
                 cap: None,
                 skills: Vec::new(),
                 call_id: "c1".into(),
+                progress: true,
             })
             .await
             .unwrap();
@@ -1198,6 +1209,7 @@ fn subagent_of_desk_is_refused_agent_put() {
                 cap: None,
                 skills: Vec::new(),
                 call_id: "c2".into(),
+                progress: true,
             })
             .await
             .unwrap();

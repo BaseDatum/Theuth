@@ -34165,7 +34165,7 @@
           },
           "collection": {
             "default": null,
-            "description": "Bitwarden: collection name.",
+            "description": "Bitwarden: collection name or id.",
             "type": [
               "string",
               "null"
@@ -34245,7 +34245,7 @@
           },
           "org": {
             "default": null,
-            "description": "Bitwarden: organisation name.",
+            "description": "Bitwarden: organisation name or id.",
             "type": [
               "string",
               "null"
@@ -35432,7 +35432,7 @@
           },
           "collection": {
             "default": null,
-            "description": "Bitwarden: collection name.",
+            "description": "Bitwarden: collection name or id.",
             "type": [
               "string",
               "null"
@@ -35512,7 +35512,7 @@
           },
           "org": {
             "default": null,
-            "description": "Bitwarden: organisation name.",
+            "description": "Bitwarden: organisation name or id.",
             "type": [
               "string",
               "null"
@@ -37907,7 +37907,7 @@
           },
           "collection": {
             "default": null,
-            "description": "Bitwarden: collection name.",
+            "description": "Bitwarden: collection name or id.",
             "type": [
               "string",
               "null"
@@ -37987,7 +37987,7 @@
           },
           "org": {
             "default": null,
-            "description": "Bitwarden: organisation name.",
+            "description": "Bitwarden: organisation name or id.",
             "type": [
               "string",
               "null"
@@ -38724,7 +38724,7 @@
           },
           "collection": {
             "default": null,
-            "description": "Bitwarden: collection name.",
+            "description": "Bitwarden: collection name or id.",
             "type": [
               "string",
               "null"
@@ -38804,7 +38804,7 @@
           },
           "org": {
             "default": null,
-            "description": "Bitwarden: organisation name.",
+            "description": "Bitwarden: organisation name or id.",
             "type": [
               "string",
               "null"
@@ -63532,6 +63532,82 @@
           }
         ]
       },
+      "method.agent.output.StopChildReceipt": {
+        "description": "Structured receipt returned by [`StopChild`], [`OwnerStopSubagent`], `stop_subagent`,\nand `subagent_stop`.",
+        "properties": {
+          "child": {
+            "description": "Canonical `session:<uuid>` of the targeted child.",
+            "type": "string"
+          },
+          "descendants_stopped": {
+            "description": "Number of descendants (excluding the child itself) that were stopped or dropped.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "force": {
+            "description": "Whether `force` was requested.",
+            "type": "boolean"
+          },
+          "jobs_killed": {
+            "description": "Whether background jobs/PTYs and reminders were killed for the stopped subtree.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Child's name (if any).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.StopChildStatus"
+              }
+            ],
+            "description": "Terminal or dispatch status."
+          }
+        },
+        "required": [
+          "child",
+          "status",
+          "force",
+          "descendants_stopped",
+          "jobs_killed"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.StopChildStatus": {
+        "description": "Outcome status of [`StopChild`] and [`OwnerStopSubagent`].",
+        "oneOf": [
+          {
+            "const": "stopped",
+            "description": "Active child (and any descendants) were cancelled or shut down.",
+            "type": "string"
+          },
+          {
+            "const": "queued_dropped",
+            "description": "Queued child spawn was dropped before starting.",
+            "type": "string"
+          },
+          {
+            "const": "already_idle",
+            "description": "Child was already idle (no active turn or queued spawn).",
+            "type": "string"
+          },
+          {
+            "const": "stop_requested_remote",
+            "description": "Cancel was forwarded to a remote mesh node (asynchronous).",
+            "type": "string"
+          },
+          {
+            "const": "observed_unsupported",
+            "description": "Child is an observed (watch-only) session that cannot be cancelled.",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.output.Style": {
         "description": "Cell attributes.",
         "properties": {
@@ -76726,6 +76802,82 @@
           {
             "const": "blocked",
             "description": "Waiting on user input or another external prerequisite (`reason` says which).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.receiver.StopChildReceipt": {
+        "description": "Structured receipt returned by [`StopChild`], [`OwnerStopSubagent`], `stop_subagent`,\nand `subagent_stop`.",
+        "properties": {
+          "child": {
+            "description": "Canonical `session:<uuid>` of the targeted child.",
+            "type": "string"
+          },
+          "descendants_stopped": {
+            "description": "Number of descendants (excluding the child itself) that were stopped or dropped.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "force": {
+            "description": "Whether `force` was requested.",
+            "type": "boolean"
+          },
+          "jobs_killed": {
+            "description": "Whether background jobs/PTYs and reminders were killed for the stopped subtree.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Child's name (if any).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.StopChildStatus"
+              }
+            ],
+            "description": "Terminal or dispatch status."
+          }
+        },
+        "required": [
+          "child",
+          "status",
+          "force",
+          "descendants_stopped",
+          "jobs_killed"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.StopChildStatus": {
+        "description": "Outcome status of [`StopChild`] and [`OwnerStopSubagent`].",
+        "oneOf": [
+          {
+            "const": "stopped",
+            "description": "Active child (and any descendants) were cancelled or shut down.",
+            "type": "string"
+          },
+          {
+            "const": "queued_dropped",
+            "description": "Queued child spawn was dropped before starting.",
+            "type": "string"
+          },
+          {
+            "const": "already_idle",
+            "description": "Child was already idle (no active turn or queued spawn).",
+            "type": "string"
+          },
+          {
+            "const": "stop_requested_remote",
+            "description": "Cancel was forwarded to a remote mesh node (asynchronous).",
+            "type": "string"
+          },
+          {
+            "const": "observed_unsupported",
+            "description": "Child is an observed (watch-only) session that cannot be cancelled.",
             "type": "string"
           }
         ]
@@ -157287,6 +157439,11 @@
               "null"
             ]
           },
+          "unpinned": {
+            "default": false,
+            "description": "`true` when the file has no `engine:` pinned in front matter.",
+            "type": "boolean"
+          },
           "until": {
             "description": "`until:` — the stop check (33 §3.1).",
             "type": [
@@ -157349,7 +157506,8 @@
           "run_timeout",
           "created",
           "last_check",
-          "lastPreflightOk"
+          "lastPreflightOk",
+          "unpinned"
         ],
         "type": "object"
       },
@@ -158236,6 +158394,11 @@
               "string",
               "null"
             ]
+          },
+          "unpinned": {
+            "default": false,
+            "description": "`true` when the file has no `engine:` pinned in front matter.",
+            "type": "boolean"
           },
           "until": {
             "description": "`until:` — the stop check (33 §3.1).",
@@ -159218,7 +159381,7 @@
         "properties": {
           "collection": {
             "default": null,
-            "description": "Bitwarden: collection name.",
+            "description": "Bitwarden: collection name or id.",
             "type": [
               "string",
               "null"
@@ -159290,7 +159453,7 @@
           },
           "org": {
             "default": null,
-            "description": "Bitwarden: organisation name.",
+            "description": "Bitwarden: organisation name or id.",
             "type": [
               "string",
               "null"
@@ -159848,7 +160011,7 @@
           },
           "collection": {
             "default": null,
-            "description": "Bitwarden: collection name.",
+            "description": "Bitwarden: collection name or id.",
             "type": [
               "string",
               "null"
@@ -159928,7 +160091,7 @@
           },
           "org": {
             "default": null,
-            "description": "Bitwarden: organisation name.",
+            "description": "Bitwarden: organisation name or id.",
             "type": [
               "string",
               "null"
@@ -159986,6 +160149,13 @@
       "method.secrets.output.ExtEntry": {
         "description": "One external entry's metadata. Never a value.",
         "properties": {
+          "collection_ids": {
+            "description": "Bitwarden: the item's collection ids (UUIDs); empty for personal items and other backends.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "keys": {
             "description": "AWS JSON keys (names only, from a value fetch the user approved, else empty) /\nBitwarden: `password`, `username`, `totp`, `notes`, `field:<name>`.",
             "items": {
@@ -160004,6 +160174,13 @@
           "name": {
             "description": "AWS name / Bitwarden item name.",
             "type": "string"
+          },
+          "org_id": {
+            "description": "Bitwarden: the item's organisation id (UUID); `None` for personal items and other backends.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "recoverable_until": {
             "default": null,
@@ -161489,7 +161666,7 @@
           },
           "collection": {
             "default": null,
-            "description": "Bitwarden: collection name.",
+            "description": "Bitwarden: collection name or id.",
             "type": [
               "string",
               "null"
@@ -161569,7 +161746,7 @@
           },
           "org": {
             "default": null,
-            "description": "Bitwarden: organisation name.",
+            "description": "Bitwarden: organisation name or id.",
             "type": [
               "string",
               "null"
@@ -161616,6 +161793,13 @@
       "method.secrets.receiver.ExtEntry": {
         "description": "One external entry's metadata. Never a value.",
         "properties": {
+          "collection_ids": {
+            "description": "Bitwarden: the item's collection ids (UUIDs); empty for personal items and other backends.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "keys": {
             "description": "AWS JSON keys (names only, from a value fetch the user approved, else empty) /\nBitwarden: `password`, `username`, `totp`, `notes`, `field:<name>`.",
             "items": {
@@ -161634,6 +161818,13 @@
           "name": {
             "description": "AWS name / Bitwarden item name.",
             "type": "string"
+          },
+          "org_id": {
+            "description": "Bitwarden: the item's organisation id (UUID); `None` for personal items and other backends.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "recoverable_until": {
             "default": null,
@@ -195079,6 +195270,43 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "pin_schedule",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.schedule.output.ScheduleInfo"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.schedule.receiver.ScheduleInfo"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "schedule"
+    },
+    {
       "name": "pin_session",
       "paramStructure": "by-position",
       "params": [
@@ -203970,6 +204198,56 @@
               "type": "null"
             }
           ]
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "subagent_stop",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "force",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "kill_jobs",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "killJobs"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.StopChildReceipt"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.StopChildReceipt"
         }
       },
       "x-theuth-audience": "owner",

@@ -1886,13 +1886,13 @@ mod tests {
 
         let garbage = vec![
             format!("session:{s1}/extra"),
-            "session:日本語?x=🦀#🔥".to_owned(),
+            "session:日本語?x=𐍈#𐌰".to_owned(),
             "theuth://sessions/not-a-uuid".to_owned(),
             "/c/".to_owned(),
             "/sessions/".to_owned(),
             "/session/".to_owned(),
             "/c/日本語".to_owned(),
-            "theuth://sessions/日本語?x=🦀#🔥".to_owned(),
+            "theuth://sessions/日本語?x=𐍈#𐌰".to_owned(),
             "https://日本語.example/c/日本語".to_owned(),
             "http:///c/not-a-uuid".to_owned(),
             format!("/c/{s1}/extra"),

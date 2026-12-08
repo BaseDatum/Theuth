@@ -161,13 +161,20 @@ struct State {
     breaches: HashMap<(SubjectKey, LimitKind), LimitBreach>,
 }
 
-/// Shared in-memory tracker of rolling 60-minute spawn and model call windows and active breaches.
+/// Shared in-memory tracker of rolling 60-minute spawn and model call windows, active breaches,
+/// and flag-only behavioral guardrails (pacer / spawn loop).
 #[derive(Default)]
 pub struct LimitTracker {
     state: Mutex<State>,
+    guardrails: crate::guardrail::GuardrailTracker,
 }
 
 impl LimitTracker {
+    /// Access the flag-only behavioral guardrail detector state.
+    #[must_use]
+    pub fn guardrails(&self) -> &crate::guardrail::GuardrailTracker {
+        &self.guardrails
+    }
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -595,6 +602,43 @@ impl AgentLimitGate for RosterLimitGate {
     fn record_spawned_child(&self, lineage: &[SessionId], child: SessionId) {
         self.tracker
             .record_spawned_child(&self.shared, lineage, child);
+    }
+
+    fn record_spawn_brief(&self, parent: SessionId, lineage: &[SessionId], brief: &str) {
+        if self
+            .tracker
+            .guardrails()
+            .record_spawn_brief_at(&self.shared, parent, lineage, brief, now_ms())
+            .is_some()
+        {
+            Self::notify_attention();
+        }
+    }
+
+    fn record_completed_turn(
+        &self,
+        session: SessionId,
+        lineage: &[SessionId],
+        is_subagent: bool,
+        tools: &[agent::TurnToolCall],
+        reply: &str,
+    ) {
+        if self
+            .tracker
+            .guardrails()
+            .record_completed_turn_at(
+                &self.shared,
+                session,
+                lineage,
+                is_subagent,
+                tools,
+                reply,
+                now_ms(),
+            )
+            .is_some()
+        {
+            Self::notify_attention();
+        }
     }
 
     async fn check_model_call(&self, session: SessionId, lineage: &[SessionId]) -> LimitDecision {

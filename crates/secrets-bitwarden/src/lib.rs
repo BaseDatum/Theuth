@@ -12,6 +12,7 @@ pub mod config;
 pub mod fields;
 pub mod password;
 pub mod refs;
+pub mod resolve;
 pub mod send;
 pub mod sso;
 mod sync;
@@ -40,8 +41,9 @@ use bitwarden_crypto::{EncString, Kdf};
 use bitwarden_send::SendSyncHandler;
 use bitwarden_sync::{SyncClient, SyncError, SyncRequest};
 use bitwarden_vault::{
-    CipherEditRequest, CipherId, CipherView, CreateCipherError, DeleteCipherError, EditCipherError,
-    FolderSyncHandler, GetCipherError, RestoreCipherError, VaultClientExt as _,
+    CipherCreateRequest, CipherEditRequest, CipherId, CipherListView, CipherView,
+    CreateCipherError, DeleteCipherError, EditCipherError, FolderSyncHandler, GetCipherError,
+    RestoreCipherError, VaultClientExt as _,
 };
 use chrono::Utc;
 use secrets::external::{
@@ -1161,6 +1163,148 @@ impl BwBackend {
         (s.handler.orgs(), collections, folders)
     }
 
+    /// Synced org and decrypted collection directory for name → id resolution.
+    fn directory(&self, s: &Session) -> resolve::Directory {
+        let orgs = s.handler.orgs().into_iter().collect();
+        let collections = match s
+            .client
+            .vault()
+            .collections()
+            .decrypt_list(s.handler.collections())
+        {
+            Ok(cols) => cols
+                .into_iter()
+                .filter_map(|c| Some((c.id?, c.organization_id, c.name)))
+                .collect(),
+            Err(e) => {
+                tracing::warn!(conn = %self.conn, error = %e, "bitwarden: failed to decrypt collections");
+                Vec::new()
+            }
+        };
+        resolve::Directory { orgs, collections }
+    }
+
+    /// Build the outgoing [`CipherCreateRequest`] from a [`Location::Bw`], resolving organisation
+    /// and collection names (or UUIDs) against `dir` just before the SDK create call.
+    pub fn build_create_request(
+        &self,
+        loc: &Location,
+        value: Value<'_>,
+        dir: &resolve::Directory,
+    ) -> Result<CipherCreateRequest, ExtError> {
+        let Location::Bw {
+            org,
+            collections,
+            folder,
+            kind,
+            item_name,
+            field,
+            username,
+            uri,
+        } = loc
+        else {
+            return Err(ExtError::Unsupported("not a Bitwarden destination".into()));
+        };
+        let Value::Plain(value) = value else {
+            return Err(ExtError::Unsupported(
+                "Bitwarden stores one value per field, not JSON key/value pairs".into(),
+            ));
+        };
+        if org.is_some() && self.config().write_scope == WriteScope::Personal {
+            return Err(ExtError::Denied(format!(
+                "bw/{c} writes to the personal vault only; Settings › Secrets › {c} › write scope",
+                c = self.conn
+            )));
+        }
+        let col_refs: Vec<&str> = collections.iter().map(|c| c.0.as_str()).collect();
+        let (org_id, col_ids) =
+            dir.resolve_destination(org.as_ref().map(|o| o.0.as_str()), &col_refs)?;
+        self.check_scope(org_id)?;
+        let mut req = fields::create_request(
+            &NewItem {
+                kind: *kind,
+                item_name,
+                field,
+                username: username.as_deref(),
+                uri: uri.as_deref(),
+            },
+            value,
+        )?;
+        req.organization_id = org_id;
+        req.collection_ids = col_ids;
+        req.folder_id = folder
+            .as_ref()
+            .map(|f| parse_uuid("folder", &f.0).map(bitwarden_vault::FolderId::new))
+            .transpose()?;
+        Ok(req)
+    }
+
+    /// Build a `list` [`ExtEntry`] from a synced [`CipherListView`] and decrypted place names.
+    fn entry_from_list(
+        &self,
+        c: CipherListView,
+        orgs: &HashMap<OrganizationId, String>,
+        collections: &HashMap<String, String>,
+        folders: &HashMap<String, String>,
+        needle: Option<&str>,
+    ) -> Option<ExtEntry> {
+        let id = c.id?;
+        let location = Self::location(
+            orgs,
+            collections,
+            folders,
+            c.organization_id,
+            &c.collection_ids,
+            c.folder_id,
+        );
+        if let Some(n) = needle
+            && !c.name.to_lowercase().contains(n)
+            && !location.to_lowercase().contains(n)
+        {
+            return None;
+        }
+        Some(ExtEntry {
+            r#ref: self.entry_ref(id),
+            name: c.name,
+            kind: kind_of_list(&c.r#type).into(),
+            keys: Vec::new(),
+            location,
+            versions: vec![version(c.revision_date)],
+            recoverable_until: c.deleted_date.map(trash_until),
+            org_id: c.organization_id.map(|o| o.to_string()),
+            collection_ids: c.collection_ids.iter().map(ToString::to_string).collect(),
+        })
+    }
+
+    /// Build a `describe` [`ExtEntry`] from a decrypted [`CipherView`] and decrypted place names.
+    fn entry_from_view(
+        &self,
+        id: CipherId,
+        v: CipherView,
+        orgs: &HashMap<OrganizationId, String>,
+        collections: &HashMap<String, String>,
+        folders: &HashMap<String, String>,
+    ) -> ExtEntry {
+        ExtEntry {
+            r#ref: self.entry_ref(id),
+            kind: fields::kind_name(v.r#type).into(),
+            keys: field_keys(&v),
+            location: Self::location(
+                orgs,
+                collections,
+                folders,
+                v.organization_id,
+                &v.collection_ids,
+                v.folder_id,
+            ),
+            versions: vec![version(v.revision_date)],
+            recoverable_until: None,
+            org_id: v.organization_id.map(|o| o.to_string()),
+            collection_ids: v.collection_ids.iter().map(ToString::to_string).collect(),
+            name: v.name,
+        }
+    }
+
     fn entry_ref(&self, id: CipherId) -> String {
         format!("bw/{}/{}", self.conn, id)
     }
@@ -1280,30 +1424,7 @@ impl ExternalBackend for BwBackend {
             .into_iter()
             .filter(|c| c.deleted_date.is_some() == q.deleted)
             .filter_map(|c| {
-                let id = c.id?;
-                let location = Self::location(
-                    &orgs,
-                    &collections,
-                    &folders,
-                    c.organization_id,
-                    &c.collection_ids,
-                    c.folder_id,
-                );
-                if let Some(n) = &needle
-                    && !c.name.to_lowercase().contains(n)
-                    && !location.to_lowercase().contains(n)
-                {
-                    return None;
-                }
-                Some(ExtEntry {
-                    r#ref: self.entry_ref(id),
-                    name: c.name,
-                    kind: kind_of_list(&c.r#type).into(),
-                    keys: Vec::new(),
-                    location,
-                    versions: vec![version(c.revision_date)],
-                    recoverable_until: c.deleted_date.map(trash_until),
-                })
+                self.entry_from_list(c, &orgs, &collections, &folders, needle.as_deref())
             })
             .collect();
         entries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.r#ref.cmp(&b.r#ref)));
@@ -1324,22 +1445,7 @@ impl ExternalBackend for BwBackend {
         self.fresh(s, false).await?;
         let v = self.live(s, id).await?;
         let (orgs, collections, folders) = self.names(s).await;
-        Ok(ExtEntry {
-            r#ref: self.entry_ref(id),
-            kind: fields::kind_name(v.r#type).into(),
-            keys: field_keys(&v),
-            location: Self::location(
-                &orgs,
-                &collections,
-                &folders,
-                v.organization_id,
-                &v.collection_ids,
-                v.folder_id,
-            ),
-            versions: vec![version(v.revision_date)],
-            recoverable_until: None,
-            name: v.name,
-        })
+        Ok(self.entry_from_view(id, v, &orgs, &collections, &folders))
     }
 
     async fn get(&self, r: &ExtRef) -> Result<(Zeroizing<String>, ExtVersion), ExtError> {
@@ -1372,57 +1478,34 @@ impl ExternalBackend for BwBackend {
         let Location::Bw {
             org,
             collections,
-            folder,
-            kind,
-            item_name,
             field,
-            username,
-            uri,
+            ..
         } = loc
         else {
             return Err(ExtError::Unsupported("not a Bitwarden destination".into()));
         };
-        let Value::Plain(value) = value else {
+        if !matches!(value, Value::Plain(_)) {
             return Err(ExtError::Unsupported(
                 "Bitwarden stores one value per field, not JSON key/value pairs".into(),
             ));
-        };
-        let org = org
-            .as_ref()
-            .map(|o| parse_uuid("organisation", &o.0).map(OrganizationId::new))
-            .transpose()?;
-        self.check_scope(org)?;
+        }
+        if org.is_some() && self.config().write_scope == WriteScope::Personal {
+            return Err(ExtError::Denied(format!(
+                "bw/{c} writes to the personal vault only; Settings › Secrets › {c} › write scope",
+                c = self.conn
+            )));
+        }
         if org.is_none() && !collections.is_empty() {
             return Err(ExtError::Unsupported(
                 "collections hold organisation items; choose the organisation too".into(),
             ));
         }
-        let mut req = fields::create_request(
-            &NewItem {
-                kind: *kind,
-                item_name,
-                field,
-                username: username.as_deref(),
-                uri: uri.as_deref(),
-            },
-            value,
-        )?;
-        req.organization_id = org;
-        req.collection_ids = collections
-            .iter()
-            .map(|c| {
-                parse_uuid("collection", &c.0)
-                    .map(bitwarden_collections::collection::CollectionId::new)
-            })
-            .collect::<Result<_, _>>()?;
-        req.folder_id = folder
-            .as_ref()
-            .map(|f| parse_uuid("folder", &f.0).map(bitwarden_vault::FolderId::new))
-            .transpose()?;
         let mut guard = self.ready().await?;
         self.touch();
         let s = guard.as_mut().expect("ready() checked");
         self.fresh(s, true).await?;
+        let dir = self.directory(s);
+        let req = self.build_create_request(loc, value, &dir)?;
         let v = self
             .timed(s.client.vault().ciphers().create(req))
             .await?
@@ -1941,5 +2024,175 @@ mod tests {
         b.set_settings(&settings(true));
         b.logout().await;
         assert!(store.load(KEY_USER_KEY).await.is_none(), "logout kept it");
+    }
+
+    /// Red check: drives the create seam (`tools_external::location` → `BwBackend::build_create_request`,
+    /// immediately before `s.client.vault().ciphers().create(req)`) with organisation and collection
+    /// NAMES and asserts the outgoing `CipherCreateRequest` carries the resolved UUIDs, never names.
+    #[test]
+    fn create_resolves_org_and_collection_names_to_uuids() {
+        let org_uuid = uuid::Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+        let col_uuid = uuid::Uuid::parse_str("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa").unwrap();
+        let expected_org = OrganizationId::new(org_uuid);
+        let expected_col = bitwarden_collections::collection::CollectionId::new(col_uuid);
+
+        let dir = resolve::Directory {
+            orgs: vec![(expected_org, "Institutional Cash Distributors".into())],
+            collections: vec![(expected_col, expected_org, "sre".into())],
+        };
+
+        let dest = secrets::connections::Destination {
+            connection: "work".into(),
+            name: "Prod DB".into(),
+            replace: None,
+            keep_local: false,
+            kms_key_id: None,
+            format: None,
+            org: Some("Institutional Cash Distributors".into()),
+            collection: Some("sre".into()),
+            folder: None,
+            item: Some(secrets::external::BwKind::Login),
+            fields: None,
+            uri: Some("https://db.example".into()),
+        };
+
+        let loc = secrets::tools_external::location(
+            "bw",
+            &dest,
+            "DB_PASS",
+            secrets::settings::WriteScope::PersonalAndOrg,
+        )
+        .unwrap();
+
+        let b = BwBackend::new(
+            "work",
+            BwConfig {
+                write_scope: WriteScope::PersonalAndOrg,
+                ..Default::default()
+            },
+        );
+        let req = b
+            .build_create_request(&loc, Value::Plain("s3cret-value"), &dir)
+            .expect("org and collection names must resolve to UUIDs");
+
+        assert_eq!(req.organization_id, Some(expected_org));
+        assert_eq!(req.collection_ids, vec![expected_col]);
+        assert_eq!(
+            req.organization_id.unwrap().to_string(),
+            org_uuid.to_string()
+        );
+        assert_eq!(req.collection_ids[0].to_string(), col_uuid.to_string());
+    }
+
+    #[test]
+    fn list_and_describe_entries_expose_org_and_collection_ids() {
+        use bitwarden_vault::{
+            CipherListViewType, CipherRepromptType, CipherType, LoginListView, LoginView,
+        };
+        let b = BwBackend::new("work", BwConfig::default());
+        let org_uuid = uuid::Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+        let col_uuid = uuid::Uuid::parse_str("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa").unwrap();
+        let cipher_uuid = uuid::Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
+        let org = OrganizationId::new(org_uuid);
+        let col = bitwarden_collections::collection::CollectionId::new(col_uuid);
+        let cipher_id = CipherId::new(cipher_uuid);
+        let t = chrono::DateTime::parse_from_rfc3339("2026-10-30T12:00:00Z")
+            .unwrap()
+            .to_utc();
+
+        let orgs = HashMap::from([(org, "Institutional Cash Distributors".to_owned())]);
+        let collections = HashMap::from([(col.to_string(), "sre".to_owned())]);
+        let folders = HashMap::new();
+
+        let list_item = CipherListView {
+            id: Some(cipher_id),
+            organization_id: Some(org),
+            folder_id: None,
+            collection_ids: vec![col],
+            name: "Prod DB".into(),
+            subtitle: String::new(),
+            r#type: CipherListViewType::Login(LoginListView {
+                fido2_credentials: None,
+                has_fido2: false,
+                username: Some("admin".into()),
+                totp: None,
+                uris: None,
+            }),
+            favorite: false,
+            reprompt: CipherRepromptType::None,
+            organization_use_totp: false,
+            edit: true,
+            permissions: None,
+            view_password: true,
+            attachments: 0,
+            has_old_attachments: false,
+            creation_date: t,
+            deleted_date: None,
+            revision_date: t,
+            archived_date: None,
+            copyable_fields: vec![],
+            local_data: None,
+            partial: false,
+        };
+        let listed = b
+            .entry_from_list(list_item, &orgs, &collections, &folders, None)
+            .unwrap();
+        assert_eq!(listed.location, "Institutional Cash Distributors / sre");
+        assert_eq!(
+            listed.org_id.as_deref(),
+            Some(org_uuid.to_string().as_str())
+        );
+        assert_eq!(listed.collection_ids, vec![col_uuid.to_string()]);
+
+        let view = CipherView {
+            id: Some(cipher_id),
+            organization_id: Some(org),
+            folder_id: None,
+            collection_ids: vec![col],
+            key: None,
+            name: "Prod DB".into(),
+            notes: None,
+            r#type: CipherType::Login,
+            login: Some(LoginView {
+                username: Some("admin".into()),
+                password: Some("pw".into()),
+                password_revision_date: None,
+                uris: None,
+                totp: None,
+                autofill_on_page_load: None,
+                http_authentication_enabled: None,
+                fido2_credentials: None,
+            }),
+            identity: None,
+            card: None,
+            secure_note: None,
+            ssh_key: None,
+            bank_account: None,
+            drivers_license: None,
+            passport: None,
+            favorite: false,
+            reprompt: CipherRepromptType::None,
+            organization_use_totp: false,
+            edit: true,
+            permissions: None,
+            view_password: true,
+            local_data: None,
+            attachments: None,
+            attachment_decryption_failures: None,
+            fields: None,
+            password_history: None,
+            creation_date: t,
+            deleted_date: None,
+            revision_date: t,
+            archived_date: None,
+            partial: false,
+        };
+        let described = b.entry_from_view(cipher_id, view, &orgs, &collections, &folders);
+        assert_eq!(described.location, "Institutional Cash Distributors / sre");
+        assert_eq!(
+            described.org_id.as_deref(),
+            Some(org_uuid.to_string().as_str())
+        );
+        assert_eq!(described.collection_ids, vec![col_uuid.to_string()]);
     }
 }

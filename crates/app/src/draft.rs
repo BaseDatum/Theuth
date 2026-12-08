@@ -112,10 +112,11 @@ impl Tool for TaskDraftTool {
         if args.tasks.iter().any(|d| d.priority.is_some())
             && let Some(tasks_actor) = tasks::actor()
         {
+            let session = cx.session.to_string();
             let me = tasks_actor
-                .ask(tasks::tools::CallerOf(cx.session.to_string()))
+                .ask(tasks::tools::CallerOf(session.clone()))
                 .await
-                .unwrap_or_else(|_| "user".to_owned());
+                .unwrap_or_else(|_| format!("unknown:{session}"));
             if let Err(e) = validate_draft_priorities(&tasks_actor, &args.tasks, &me).await {
                 return Ok(ToolOutput::err(format!("task_draft: {e}")));
             }
@@ -217,7 +218,11 @@ async fn validate_draft_priorities(
         }
         let owner = match d.owner.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(s) => tasks::Owner::parse_flexible(s)?,
-            None => actor.parse::<tasks::Owner>().unwrap_or(tasks::Owner::User),
+            None => actor.parse::<tasks::Owner>().map_err(|_| {
+                format!(
+                    "caller `{actor}` is not a task owner; pass `owner` explicitly (`agent:<name>` or `user`)"
+                )
+            })?,
         };
         match tasks_actor
             .ask(tasks::CheckCreatePriority {
@@ -654,5 +659,176 @@ mod tests {
             err.contains("reporting line"),
             "manager drafting priority outside reporting line should be refused: {err}"
         );
+    }
+
+    struct FailingCallerRouter;
+
+    #[async_trait::async_trait]
+    impl tasks::DeskRouter for FailingCallerRouter {
+        fn desk_for(&self, _agent: &str) -> Option<String> {
+            None
+        }
+
+        async fn deliver(
+            &self,
+            _agent: &str,
+            _wake: &tasks::Wake,
+            _task: Option<&tasks::Task>,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn schedule_for(&self, _session: &str) -> Option<String> {
+            panic!("simulated CallerOf failure");
+        }
+    }
+
+    struct DraftActorsGuard {
+        shutdown: tokio_util::sync::CancellationToken,
+        registry: Option<kameo::actor::ActorRef<tools::ToolRegistry>>,
+    }
+
+    impl Drop for DraftActorsGuard {
+        fn drop(&mut self) {
+            self.shutdown.cancel();
+            if let Some(r) = self.registry.take() {
+                r.kill();
+            }
+            if let Ok(Some(a)) =
+                kameo::actor::ActorRef::<artifact::ArtifactActor>::lookup(artifact::ARTIFACT_ACTOR)
+            {
+                a.kill();
+            }
+            let mut reg = kameo::registry::ACTOR_REGISTRY
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            for name in [
+                tools::REGISTRY_ACTOR,
+                tools::APPROVAL_ACTOR,
+                tools::ASK_ACTOR,
+                tools::JOBS_ACTOR,
+                artifact::ARTIFACT_ACTOR,
+            ] {
+                reg.remove(name);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn task_draft_priority_caller_lookup_error_fails_closed() {
+        use runtime::Plugin as _;
+
+        let _lock = GLOBAL_TASKS_LOCK.lock().await;
+        let (dir, tasks_actor, _tasks_guard) = start_tasks_actor().await;
+        tasks_actor
+            .ask(tasks::RegisterDeskRouter(Arc::new(FailingCallerRouter)))
+            .await
+            .unwrap();
+
+        let cfg = figment::Figment::new()
+            .merge(("tools.approvals", false))
+            .merge(("tools.login_path", false));
+        let rt = runtime::Runtime::new(cfg, dir.path().to_path_buf());
+        let reg = tools::registry::start(&rt).await.unwrap();
+        Box::new(artifact::ArtifactPlugin).start(&rt).await.unwrap();
+        let _actors_guard = DraftActorsGuard {
+            shutdown: rt.shutdown.clone(),
+            registry: Some(reg),
+        };
+
+        let session = runtime::SessionId::new();
+        assert!(
+            tasks_actor
+                .ask(tasks::tools::CallerOf(session.to_string()))
+                .await
+                .is_err(),
+            "test fixture requires CallerOf to fail while tasks actor remains alive"
+        );
+
+        let helper = Arc::new(crate::helper::Helper::new(rt.shutdown.clone()));
+        let tool = TaskDraftTool {
+            core: Arc::new(Core::new(rt, helper)),
+        };
+        let cx = ToolCx {
+            session,
+            call_id: "call_draft_fail_closed".into(),
+            quiet: false,
+            resources: tools::SessionResources::durable_arc(dir.path()),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            promote_after: None,
+        };
+        let out = tool
+            .call(
+                TaskDraftArgs {
+                    tasks: vec![Draft {
+                        title: "High-priority draft without owner".into(),
+                        brief: "Must fail closed if CallerOf errors.".into(),
+                        owner: None,
+                        priority: Some(tasks::Priority::High),
+                        ..Default::default()
+                    }],
+                },
+                cx,
+            )
+            .await
+            .unwrap();
+
+        assert!(
+            out.is_error,
+            "CallerOf failure must refuse drafting priority rather than treating caller as user: {}",
+            out.content
+        );
+        assert!(
+            out.structured.is_none(),
+            "refused draft must not return a draft card: {:?}",
+            out.structured
+        );
+        assert!(
+            out.content.contains("is not a task owner"),
+            "refusal should explain that unknown caller is not a task owner: {}",
+            out.content
+        );
+    }
+
+    #[tokio::test]
+    async fn validate_draft_priorities_refuses_unparseable_actor_without_owner() {
+        let _lock = GLOBAL_TASKS_LOCK.lock().await;
+        let (_dir, tasks_actor, _guard) = start_tasks_actor().await;
+
+        let without_owner = Draft {
+            title: "Unparseable caller priority".into(),
+            brief: "Must not fall back to Owner::User when actor is unparseable.".into(),
+            owner: None,
+            priority: Some(tasks::Priority::High),
+            ..Default::default()
+        };
+        let err = validate_draft_priorities(
+            &tasks_actor,
+            std::slice::from_ref(&without_owner),
+            "unknown:abc",
+        )
+        .await
+        .expect_err("unparseable actor without explicit owner must be refused");
+        assert!(
+            err.contains("is not a task owner"),
+            "expected unparseable-actor refusal, got: {err}"
+        );
+
+        let with_owner = Draft {
+            owner: Some("user".into()),
+            ..without_owner
+        };
+        if let Err(explicit_err) = validate_draft_priorities(
+            &tasks_actor,
+            std::slice::from_ref(&with_owner),
+            "unknown:abc",
+        )
+        .await
+        {
+            assert!(
+                !explicit_err.contains("is not a task owner"),
+                "explicit owner should not hit the unparseable-actor owner error: {explicit_err}"
+            );
+        }
     }
 }

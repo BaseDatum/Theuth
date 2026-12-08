@@ -61,7 +61,12 @@ pub fn derive(
     next_i: u64,
 ) -> Vec<Unit> {
     let mut out = Vec::new();
-    let push = |out: &mut Vec<Unit>, part: u16, kind: Kind, text: String| {
+    let push = |out: &mut Vec<Unit>,
+                part: u16,
+                kind: Kind,
+                text: String,
+                call_id: Option<String>,
+                attachments: Vec<String>| {
         let size = (kind.as_str().len() + 2 + text.len()) as u32;
         out.push(Unit {
             i: next_i + out.len() as u64,
@@ -71,10 +76,12 @@ pub fn derive(
             text,
             size,
             at,
+            call_id,
+            attachments,
         });
     };
     for (part, p) in m.content.iter().enumerate() {
-        let (kind, text) = match (p, &m.role) {
+        let (kind, text, call_id, attachments) = match (p, &m.role) {
             // R1-7: the G9/G10 `<memory>` notices are about the memory, not
             // in it; 201 §9: so are the `<ledger>` change notes; 201 §10/§11:
             // and the `<recall>` prefetch and `<tools>` announcement notes.
@@ -95,13 +102,33 @@ pub fn derive(
                 } else {
                     Kind::User
                 };
-                (kind, cap(t, cap_chars))
+                (
+                    kind,
+                    cap(t, cap_chars),
+                    None,
+                    crate::context_marks::text_attachment_ids(t),
+                )
             }
-            (ContentPart::Text(t), ChatRole::Assistant) => (Kind::Talk, cap(t, cap_chars)),
-            (ContentPart::Text(t), _) => (Kind::Echo, cap(t, cap_chars)),
+            (ContentPart::Text(t), ChatRole::Assistant) => (
+                Kind::Talk,
+                cap(t, cap_chars),
+                None,
+                crate::context_marks::text_attachment_ids(t),
+            ),
+            (ContentPart::Text(t), _) => (
+                Kind::Echo,
+                cap(t, cap_chars),
+                None,
+                crate::context_marks::text_attachment_ids(t),
+            ),
             (ContentPart::ToolCall(c), _) => {
                 let args = serde_json::to_string(&c.fn_arguments).unwrap_or_default();
-                (Kind::Tool, cap(&format!("{} {args}", c.fn_name), cap_chars))
+                (
+                    Kind::Tool,
+                    cap(&format!("{} {args}", c.fn_name), cap_chars),
+                    Some(c.call_id.clone()),
+                    Vec::new(),
+                )
             }
             (ContentPart::ToolResponse(r), _) => {
                 push(
@@ -109,6 +136,8 @@ pub fn derive(
                     part as u16,
                     Kind::Echo,
                     cap(&r.content, cap_chars),
+                    Some(r.call_id.clone()),
+                    Vec::new(),
                 );
                 for (k, b) in r.images.iter().enumerate() {
                     let Some(ip) = image_part(part, k) else {
@@ -116,13 +145,24 @@ pub fn derive(
                     };
                     let mut tag = String::new();
                     crate::loop_::binary_tag(&mut tag, b);
-                    push(&mut out, ip, Kind::Echo, tag);
+                    let mut atts = Vec::new();
+                    if let Some(name) = b.name.as_deref().filter(|s| !s.is_empty()) {
+                        atts.push(name.to_owned());
+                    }
+                    atts.push(format!("{seq}:{part}:{k}"));
+                    push(&mut out, ip, Kind::Echo, tag, Some(r.call_id.clone()), atts);
                 }
                 continue;
             }
             (ContentPart::Binary(b), _) => {
                 let mut tag = String::new();
                 crate::loop_::binary_tag(&mut tag, b);
+                let mut atts = Vec::new();
+                if let Some(name) = b.name.as_deref().filter(|s| !s.is_empty()) {
+                    atts.push(name.to_owned());
+                }
+                atts.push(format!("{seq}:{part}"));
+                atts.push(format!("seq:{seq}:part:{part}"));
                 (
                     if m.role == ChatRole::Assistant {
                         Kind::Talk
@@ -130,12 +170,14 @@ pub fn derive(
                         Kind::User
                     },
                     tag,
+                    None,
+                    atts,
                 )
             }
             (ContentPart::ReasoningContent(_) | ContentPart::ThoughtSignature(_), _) => continue,
             (ContentPart::Custom(_), _) => continue,
         };
-        push(&mut out, part as u16, kind, text);
+        push(&mut out, part as u16, kind, text, call_id, attachments);
     }
     out
 }

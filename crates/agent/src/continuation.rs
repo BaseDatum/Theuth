@@ -244,15 +244,25 @@ enum OpState {
     Unknown(String),
 }
 
+#[derive(Debug)]
+struct OpEntry {
+    owner: SessionId,
+    /// `true` for long-lived interactive terminal jobs (`tools::Kind::Pty`),
+    /// which do not count as pending work for quiet-children suppression.
+    is_pty: bool,
+    state: OpState,
+}
+
 /// The supervisor-owned activity ledger. Pure state; every method is
 /// synchronous so the caller's actor handler is the serialization point.
 #[derive(Debug, Default)]
 pub struct Ledger {
     sessions: HashMap<SessionId, SessionEntry>,
-    /// Admitted (or reported-unknown) operations: owner and state. An owner
-    /// the ledger has never seen is unresolved ancestry and blocks every
-    /// decision; `Agents` resolves owners from the store on admission.
-    ops: HashMap<OperationId, (SessionId, OpState)>,
+    /// Admitted (or reported-unknown) operations: owner, kind flag, and state.
+    /// An owner the ledger has never seen is unresolved ancestry and blocks
+    /// every continuation decision; `Agents` resolves owners from the store on
+    /// admission.
+    ops: HashMap<OperationId, OpEntry>,
     next_ticket: u64,
     /// An `ActivitySink` for this supervisor is registered with the tool
     /// registry: tool/job/browser work is admitted here before it runs.
@@ -275,7 +285,7 @@ impl Ledger {
     /// Drop everything about a deleted session (its actor is killed with it).
     pub fn forget(&mut self, session: SessionId) {
         self.sessions.remove(&session);
-        self.ops.retain(|_, (owner, _)| *owner != session);
+        self.ops.retain(|_, entry| entry.owner != session);
     }
 
     /// The activity recipient is registered; nothing is certified before this.
@@ -455,14 +465,19 @@ impl Ledger {
     pub fn operations_of(&self, session: SessionId) -> Vec<OperationId> {
         self.ops
             .iter()
-            .filter(|(_, (owner, _))| *owner == session)
+            .filter(|(_, entry)| entry.owner == session)
             .map(|(id, _)| *id)
             .collect()
     }
 
     /// Owner of an admitted or unknown operation.
     pub fn op_owner(&self, op: OperationId) -> Option<SessionId> {
-        self.ops.get(&op).map(|(owner, _)| *owner)
+        self.ops.get(&op).map(|entry| entry.owner)
+    }
+
+    /// Direct parent of `session` as known to the ledger.
+    pub fn parent_of(&self, session: SessionId) -> Option<SessionId> {
+        self.sessions.get(&session).and_then(|e| e.parent)
     }
 
     /// [`TurnEntered`].
@@ -515,9 +530,11 @@ impl Ledger {
     /// [`tools::Admit`]. Idempotent by identity: a re-admitted id keeps its
     /// state (an `Unknown` is not downgraded to running).
     pub fn admit_op(&mut self, op: &Operation) {
-        self.ops
-            .entry(op.id)
-            .or_insert((op.owner, OpState::Running));
+        self.ops.entry(op.id).or_insert(OpEntry {
+            owner: op.owner,
+            is_pty: matches!(op.kind, tools::Kind::Pty(_)),
+            state: OpState::Running,
+        });
     }
 
     /// `Settle::Finished` (also `FinishedWithResult` once the result's ticket
@@ -531,7 +548,17 @@ impl Ledger {
     /// admitted (work adopted at registration) is inserted with the owner the
     /// producer reports.
     pub fn unknown_op(&mut self, op: OperationId, owner: SessionId, failure: String) {
-        self.ops.insert(op, (owner, OpState::Unknown(failure)));
+        self.ops
+            .entry(op)
+            .and_modify(|entry| {
+                entry.owner = owner;
+                entry.state = OpState::Unknown(failure.clone());
+            })
+            .or_insert(OpEntry {
+                owner,
+                is_pty: false,
+                state: OpState::Unknown(failure),
+            });
     }
 
     /// The ledger knows `session` (its parent link is resolved).
@@ -583,14 +610,50 @@ impl Ledger {
             }
         }
         let mine = self.subtree(session);
-        self.ops.iter().find_map(|(id, (owner, state))| {
+        self.ops.iter().find_map(|(id, entry)| {
             // An owner the ledger has never seen (no row resolved for it) is
             // unresolved ancestry: it blocks every session until it settles.
-            let blocks = mine.contains(owner) || !self.sessions.contains_key(owner);
-            blocks.then(|| match state {
-                OpState::Running => format!("operation {id} of {owner} running"),
-                OpState::Unknown(why) => format!("operation {id} of {owner} unknown: {why}"),
+            let blocks = mine.contains(&entry.owner) || !self.sessions.contains_key(&entry.owner);
+            blocks.then(|| match &entry.state {
+                OpState::Running => format!("operation {id} of {} running", entry.owner),
+                OpState::Unknown(why) => {
+                    format!("operation {id} of {} unknown: {why}", entry.owner)
+                }
             })
+        })
+    }
+
+    /// Pending work under `session` that will wake `session` on completion,
+    /// used for quiet-children interim turn suppression:
+    /// - live queued inputs (`pending`; withdrawn/released inputs are removed);
+    /// - busy descendants (`Busy::Turn`/`Delivering`/`Maintenance`);
+    /// - running non-PTY operations owned by `session`'s subtree (pipe `shell()`
+    ///   jobs, commands, tool invocations, reminders).
+    ///
+    /// Explicitly excludes long-lived interactive PTY jobs (`tools::Kind::Pty`),
+    /// unknown sessions, unknown operations, and ops whose owner is unknown to
+    /// the ledger — none of those guarantee a future turn wake.
+    pub fn child_pending_activity(&self, session: SessionId) -> Option<String> {
+        let mine = self.subtree(session);
+        for &d in &mine {
+            let Some(e) = self.sessions.get(&d) else {
+                continue;
+            };
+            if let Some((id, (origin, _, _))) = e.pending.iter().next() {
+                return Some(format!("input {id} ({origin:?}) pending on {d}"));
+            }
+            if d != session && e.busy != Busy::Idle {
+                return Some(format!("{d} busy: {:?}", e.busy));
+            }
+        }
+        self.ops.iter().find_map(|(id, entry)| {
+            if entry.is_pty
+                || !matches!(entry.state, OpState::Running)
+                || !mine.contains(&entry.owner)
+            {
+                return None;
+            }
+            Some(format!("operation {id} of {} running", entry.owner))
         })
     }
 
