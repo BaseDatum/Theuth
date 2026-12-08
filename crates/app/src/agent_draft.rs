@@ -64,6 +64,9 @@ pub struct AgentDraft {
     /// Optional per-agent concurrency and hourly rate limits (`max_live_children`, `max_live_children_agent`, `max_spawns_per_hour`, `max_model_calls_per_hour`).
     #[serde(default)]
     pub limits: Option<roster::AgentLimits>,
+    /// Approved environment names auto-activated on every session this agent starts.
+    #[serde(default)]
+    pub environments: Vec<String>,
     /// The charter (markdown): purpose, what it owns, what it never does, how it reports.
     pub charter: String,
 }
@@ -390,6 +393,9 @@ pub fn source(
             }
             meta.push(format!("limits `{}`", bits.join(", ")));
         }
+        if !d.environments.is_empty() {
+            meta.push(format!("environments `{}`", d.environments.join(", ")));
+        }
         let mut parts = vec![
             format!("{c}_head"),
             format!("{c}_charter"),
@@ -480,6 +486,7 @@ mod tests {
             memory_effort: None,
             isolated_memory: false,
             limits: None,
+            environments: Vec::new(),
             charter: "You own \"prod\".\nNever deploy on Friday.".into(),
         }
     }

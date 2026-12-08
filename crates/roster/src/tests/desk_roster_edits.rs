@@ -109,6 +109,7 @@ fn propose_args(
         isolated_memory: None,
         suggestions: None,
         limits: None,
+        environments: None,
     }
 }
 

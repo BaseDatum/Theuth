@@ -81,6 +81,9 @@ pub struct AgentProposeArgs {
     /// Optional per-agent concurrency and hourly rate limits (`max_live_children`, `max_live_children_agent`, `max_spawns_per_hour`, `max_model_calls_per_hour`). On edit: omit to keep stored, pass `{}` to clear to defaults (owner only).
     #[serde(default)]
     pub limits: Option<AgentLimits>,
+    /// Approved environment names auto-activated on every session this agent starts. On edit: omit to keep stored, pass `[]` to clear. Setting or widening requires owner authority.
+    #[serde(default)]
+    pub environments: Option<Vec<String>>,
 }
 
 /// Resolve `(agent_caller, is_subagent)` for `session` over its full ancestry lineage:
@@ -216,6 +219,7 @@ fn file_of(
         streams: 1,
         suggestions,
         limits,
+        environments: crate::file::normalize_environments(a.environments.unwrap_or_default()),
         body: a.charter,
     })
 }
@@ -258,6 +262,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         streams,
         suggestions: prev_suggestions,
         limits: prev_limits,
+        environments: prev_environments,
         body: _,
     } = prev.clone();
     let AgentProposeArgs {
@@ -276,6 +281,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         isolated_memory,
         suggestions,
         limits,
+        environments,
     } = a;
     let budget: Budget = match budget.as_deref().map(str::parse) {
         Some(Ok(b)) => b,
@@ -326,6 +332,10 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         streams,
         suggestions: suggestions.unwrap_or(prev_suggestions),
         limits,
+        environments: match environments {
+            Some(list) => crate::file::normalize_environments(list),
+            None => prev_environments,
+        },
         body: charter,
     })
 }
@@ -682,6 +692,7 @@ mod tests {
             isolated_memory: Some(true),
             suggestions: None,
             limits: None,
+            environments: None,
         }
     }
 

@@ -1996,6 +1996,13 @@ impl Roster {
                 .map(|l| serde_json::to_string(l).expect("AgentLimits serialises to JSON")),
             old.limits.is_some(),
         )?;
+        write(
+            "environments",
+            (!next.environments.is_empty()).then(|| {
+                serde_json::to_string(&next.environments).expect("Vec<String> serialises to JSON")
+            }),
+            !old.environments.is_empty(),
+        )?;
         self.cfg.theuth = next.clone();
         Ok(())
     }
@@ -5145,6 +5152,7 @@ impl Message<ListAgents> for Roster {
                             streams: 1,
                             suggestions: false,
                             limits: None,
+                            environments: Vec::new(),
                             body: String::new(),
                         },
                         status: AgentStatus::Invalid,

@@ -140430,6 +140430,13 @@
               "null"
             ]
           },
+          "environments": {
+            "description": "Approved environment names auto-activated on every session this agent starts\n(`environments:` in `agents/<name>.md`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "isolated_memory": {
             "default": false,
             "description": "Local, separate knowledge bundle (196); independent of context memory mode.",
@@ -141862,6 +141869,13 @@
               "string",
               "null"
             ]
+          },
+          "environments": {
+            "description": "Approved environment names auto-activated on every session this agent starts\n(`environments:` in `agents/<name>.md`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "isolated_memory": {
             "default": false,
@@ -144643,6 +144657,13 @@
               "string",
               "null"
             ]
+          },
+          "environments": {
+            "description": "Approved environment names auto-activated on every session this agent starts\n(`environments:` in `agents/<name>.md`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "isolated_memory": {
             "default": false,
