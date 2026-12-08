@@ -906,7 +906,7 @@ mod tests {
             call_json(
                 &r,
                 &post_uri,
-                signed_post(&eng_sk, &stage_id, 1, &entry, &[dev_id.clone()])
+                signed_post(&eng_sk, &stage_id, 1, &entry, std::slice::from_ref(&dev_id))
             )
             .await
             .0,
@@ -971,7 +971,7 @@ mod tests {
             call_json(
                 &r_entries,
                 &format!("/stage/v1/{id1}"),
-                signed_post(&eng1_sk, &id1, 1, &entry, &[dev_id.clone()])
+                signed_post(&eng1_sk, &id1, 1, &entry, std::slice::from_ref(&dev_id))
             )
             .await
             .0,
@@ -982,7 +982,7 @@ mod tests {
             call_json(
                 &r_entries,
                 &format!("/stage/v1/{id2}"),
-                signed_post(&eng2_sk, &id2, 1, &entry, &[dev_id.clone()])
+                signed_post(&eng2_sk, &id2, 1, &entry, std::slice::from_ref(&dev_id))
             )
             .await
             .0,
@@ -993,7 +993,7 @@ mod tests {
             call_json(
                 &r_entries,
                 &format!("/stage/v1/{id1}"),
-                signed_post(&eng1_sk, &id1, 2, &entry, &[dev_id.clone()])
+                signed_post(&eng1_sk, &id1, 2, &entry, std::slice::from_ref(&dev_id))
             )
             .await
             .0,
@@ -1006,7 +1006,7 @@ mod tests {
             call_json(
                 &r_bytes,
                 &format!("/stage/v1/{id1}"),
-                signed_post(&eng1_sk, &id1, 1, &entry, &[dev_id.clone()])
+                signed_post(&eng1_sk, &id1, 1, &entry, std::slice::from_ref(&dev_id))
             )
             .await
             .0,
@@ -1026,7 +1026,7 @@ mod tests {
             call_json(
                 &r_grow,
                 &format!("/stage/v1/{id1}"),
-                signed_post(&eng1_sk, &id1, 1, &entry, &[dev_id.clone()])
+                signed_post(&eng1_sk, &id1, 1, &entry, std::slice::from_ref(&dev_id))
             )
             .await
             .0,
@@ -1071,7 +1071,13 @@ mod tests {
             call_json(
                 &r,
                 &post_uri,
-                signed_post(&eng_sk, &stage_id, 1, &bad_non_failed, &[dev_id.clone()])
+                signed_post(
+                    &eng_sk,
+                    &stage_id,
+                    1,
+                    &bad_non_failed,
+                    std::slice::from_ref(&dev_id)
+                )
             )
             .await
             .0,
@@ -1084,7 +1090,13 @@ mod tests {
             call_json(
                 &r,
                 &post_uri,
-                signed_post(&eng_sk, &stage_id, 2, &bad_failed, &[dev_id.clone()])
+                signed_post(
+                    &eng_sk,
+                    &stage_id,
+                    2,
+                    &bad_failed,
+                    std::slice::from_ref(&dev_id)
+                )
             )
             .await
             .0,
