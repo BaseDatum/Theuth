@@ -513,6 +513,74 @@ pub trait Compactor: Send + Sync {
         let _ = image;
         Box::pin(async { Err("this compactor does not describe images".to_owned()) })
     }
+    /// Filter a batch of level-0 `(seq, kind, text)` units against model-directed
+    /// context marks: trimmed (non-pinned) units become reversible stubs dropped
+    /// from the batch; pinned units are protected verbatim; unmarked units proceed
+    /// to normal compression.
+    fn filter_batch_marks(
+        &self,
+        units: &[(i64, Kind, String)],
+        marks: &[crate::context_marks::ContextMark],
+    ) -> BatchMarkPlan {
+        apply_marks_to_batch(units, marks)
+    }
+}
+
+/// Partition of a compactor batch under model-directed `trim` / `pin` marks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BatchMarkPlan {
+    /// Indices into the input slice that were marked for trim (not pinned) and
+    /// replaced with reversible one-line stubs.
+    pub trimmed_stubs: Vec<(usize, i64, String)>,
+    /// Indices into the input slice that are pinned (must survive compaction verbatim).
+    pub pinned_indices: Vec<usize>,
+    /// Indices into the input slice that proceed to normal compactor summarization.
+    pub compress_indices: Vec<usize>,
+}
+
+/// Pure mark-aware partition for an endless compactor batch:
+/// drops marked-for-trim units first into reversible stubs, keeps pinned units
+/// protected verbatim (pin always overrides trim), and leaves unmarked units
+/// for normal compression.
+pub fn apply_marks_to_batch(
+    units: &[(i64, Kind, String)],
+    marks: &[crate::context_marks::ContextMark],
+) -> BatchMarkPlan {
+    use crate::context_marks::{MarkKind, MarkTarget, format_seq_stub};
+
+    let mut plan = BatchMarkPlan::default();
+    for (idx, (seq, _kind, text)) in units.iter().enumerate() {
+        let pinned = marks.iter().any(|m| {
+            m.kind == MarkKind::Pin
+                && match &m.target {
+                    MarkTarget::SeqRange { from, to } => *seq >= *from && *seq <= *to,
+                    MarkTarget::CallId(cid) => text.contains(cid.as_str()),
+                    MarkTarget::Attachment(att) => text.contains(att.as_str()),
+                }
+        });
+        if pinned {
+            plan.pinned_indices.push(idx);
+            continue;
+        }
+        let trim_why = marks.iter().rev().find_map(|m| {
+            if m.kind != MarkKind::Trim {
+                return None;
+            }
+            let matched = match &m.target {
+                MarkTarget::SeqRange { from, to } => *seq >= *from && *seq <= *to,
+                MarkTarget::CallId(cid) => text.contains(cid.as_str()),
+                MarkTarget::Attachment(att) => text.contains(att.as_str()),
+            };
+            matched.then_some(m.why.as_str())
+        });
+        if let Some(why) = trim_why {
+            let stub = format_seq_stub(*seq, *seq, text, why);
+            plan.trimmed_stubs.push((idx, *seq, stub));
+        } else {
+            plan.compress_indices.push(idx);
+        }
+    }
+    plan
 }
 
 /// 201 §8 (P4): the system prompt of an image description.

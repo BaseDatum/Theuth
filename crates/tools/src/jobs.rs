@@ -4110,6 +4110,7 @@ pub(crate) mod tests {
     /// tool's output, `is_error` → exit 1, never inline.
     #[tokio::test]
     async fn adopted_call_runs_as_a_promoted_job() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_secs(1), Duration::from_secs(5)).await;
         let id = fx
             .jobs
@@ -4159,6 +4160,7 @@ pub(crate) mod tests {
     /// settled `JobEvent::Finished` so generated media is not lost.
     #[tokio::test]
     async fn adopted_tool_call_preserves_files_and_structured() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_secs(1), Duration::from_secs(5)).await;
         let expected_files = vec![
             PathBuf::from("/tmp/mcp/images/frame.png"),
@@ -4221,6 +4223,7 @@ pub(crate) mod tests {
     /// notice; a UI kill is injected, like any job's.
     #[tokio::test]
     async fn cancel_job_cancels_a_promoted_job() {
+        let _secrets = crate::secrets::test_secrets_read();
         struct OnDrop(Arc<AtomicBool>);
         impl Drop for OnDrop {
             fn drop(&mut self) {
@@ -4335,6 +4338,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn inline_when_fast() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
         match spawn_job(&fx, "echo hi").await {
             StartReply::Done(out) => {
@@ -4359,6 +4363,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn quiet_job_is_invisible() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let reply = spawn_quiet(&fx, "sleep 0.3; echo s3cret", true).await;
         match reply {
@@ -4376,6 +4381,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn stub_result_settles_with_result() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::activity::test_sink::Seen;
         let (fx, ledger, seen) =
             certified(Duration::from_millis(100), Duration::from_secs(60)).await;
@@ -4399,6 +4405,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn inline_and_quiet_settle_bare() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::activity::test_sink::Seen;
         let (fx, ledger, seen) = certified(Duration::from_secs(3), Duration::from_secs(60)).await;
         assert!(matches!(
@@ -4471,6 +4478,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn background_child_keeps_a_pipe_operation_open() {
+        let _secrets = crate::secrets::test_secrets_read();
         background_child_stays_owned("sleep 2 & echo bg", "bg\nexit code: 0").await;
     }
 
@@ -4481,6 +4489,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn redirected_background_process_stays_owned() {
+        let _secrets = crate::secrets::test_secrets_read();
         background_child_stays_owned(
             "sh -c 'sleep 2 >/dev/null 2>&1 &'; echo bg",
             "bg\nexit code: 0",
@@ -4541,6 +4550,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn setup_error_settles_admission() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::activity::test_sink::Seen;
         let guard = crate::test_dir("jobs");
         let dir = guard.path().to_path_buf();
@@ -4592,6 +4602,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn rejected_admission_runs_nothing() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
         let (_ledger, sink, _seen) = crate::activity::test_sink::spawn(Some("paused"));
         fx.jobs.ask(InstallActivity(sink)).await.unwrap();
@@ -4611,6 +4622,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn install_adopts_running_jobs() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::activity::test_sink::Seen;
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let StartReply::Running { .. } = spawn_job(&fx, "sleep 0.6; echo pre").await else {
@@ -4657,6 +4669,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn stub_then_finished_event() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(200), Duration::from_secs(60)).await;
         let StartReply::Running { id, log, .. } = spawn_job(&fx, "sleep 2; echo late").await else {
             panic!("expected Running");
@@ -4688,6 +4701,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn ids_are_never_reused_across_a_restart() {
+        let _secrets = crate::secrets::test_secrets_read();
         let mut fx = fixture(Duration::ZERO, Duration::from_secs(60)).await;
         // Each job outlives the zero grace, so the reply is the `Running` stub with its id.
         let StartReply::Running { id, log, .. } = spawn_job(&fx, "sleep 0.3; echo first").await
@@ -4726,6 +4740,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn cancel_kills_group() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(200), Duration::from_secs(60)).await;
         let StartReply::Running { id, .. } = spawn_job(&fx, "sh -c 'echo $$; exec sleep 30'").await
         else {
@@ -4783,6 +4798,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn tool_cancel_is_inline_and_quiet() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let StartReply::Running { id, .. } = spawn_job(&fx, "echo loud; sleep 30").await else {
             panic!("expected Running");
@@ -4807,6 +4823,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn live_counts_rows_running_jobs_and_pending_reminders() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let StartReply::Running { id, .. } = spawn_job(&fx, "sleep 30").await else {
             panic!("expected Running");
@@ -4849,6 +4866,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn deadline() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_millis(500)).await;
         assert!(matches!(
             spawn_job(&fx, "sleep 5").await,
@@ -4860,6 +4878,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn state_last_finished_wins() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
         let tool = ShellTool::new(fx.jobs.clone(), false);
         let cx = ToolCx {
@@ -4901,6 +4920,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn close_sessions_kills_reaps_and_preserves_terminal_history() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(200), Duration::from_secs(60)).await;
         let StartReply::Running { log, .. } =
             spawn_job(&fx, "sh -c 'echo $$; exec sleep 30'").await
@@ -5013,6 +5033,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn job_rows_follow_the_job() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (fx, journal) = journaled(Duration::from_secs(3), Duration::from_secs(60)).await;
         let StartReply::Done(out) = spawn_job(&fx, "echo hi; exit 3").await else {
             panic!("expected Done");
@@ -5046,6 +5067,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn killall_writes_lost_before_kill() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (fx, journal) = journaled(Duration::ZERO, Duration::from_secs(600)).await;
         let StartReply::Running { id, .. } = spawn_job(&fx, "sleep 600").await else {
             panic!("expected Running");
@@ -5082,6 +5104,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn kill_session_writes_lost_before_kill_and_spares_others() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (fx, journal) = journaled(Duration::ZERO, Duration::from_secs(600)).await;
         let StartReply::Running { id, .. } = spawn_job(&fx, "sleep 600").await else {
             panic!("expected Running");
@@ -5157,6 +5180,7 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn grace_wait_writes_and_clears_a_job_wait() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (fx, journal) = journaled(Duration::from_millis(200), Duration::from_secs(60)).await;
         let reply = fx
             .jobs
@@ -5207,6 +5231,7 @@ pub(crate) mod tests {
     /// `<job_result exit="lost">` settles through the ledger.
     #[tokio::test]
     async fn reaped_jobs_list_lost_and_deliver_through_the_ledger() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::activity::test_sink::Seen;
         let (fx, ledger, seen) = certified(Duration::ZERO, Duration::from_secs(60)).await;
         let log = fx.dir.join("j7.log");

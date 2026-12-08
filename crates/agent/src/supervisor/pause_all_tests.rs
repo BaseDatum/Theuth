@@ -136,6 +136,7 @@ fn pause_all_stops_running_turn() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             })
             .await
             .unwrap();
@@ -1011,6 +1012,7 @@ fn pause_all_resume_works_when_gate_paused_without_agents_applied() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             })
             .await
             .unwrap();
@@ -1271,6 +1273,7 @@ fn pause_all_holds_route_parked_until_resume() {
                             files: Vec::new(),
                             ticket,
                             scope: None,
+                            origin: None,
                         }],
                         timer: None,
                         epoch: 7,
@@ -1726,6 +1729,7 @@ fn pause_all_replicated_mesh_event_cancels_running_turn_and_emits_changed() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             })
             .await
             .unwrap();
@@ -1784,6 +1788,7 @@ fn pause_all_replicated_mesh_event_cancels_running_turn_and_emits_changed() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             })
             .await
             .unwrap();
@@ -1944,6 +1949,7 @@ fn pause_all_local_stop_does_not_wait_on_stalled_mesh() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             })
             .await
             .unwrap();
@@ -2990,6 +2996,7 @@ fn pause_all_resume_tree_with_open_turn_resumes_once_on_global_release() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             })
             .await
             .unwrap();
@@ -3135,6 +3142,7 @@ fn pause_all_resume_tree_unpaused_boot_resumes_open_turn_once() {
                     delivery: Delivery::default(),
                     id: None,
                     channel: None,
+                    origin: None,
                 })
                 .await
                 .unwrap();
@@ -3877,7 +3885,7 @@ fn pause_all_gate_deliver_spared_remote_312() {
         a.apply_pause_all(PauseAll::active(1_000, "test-engine"), false)
             .await
             .unwrap();
-        a.deliver_spared(record).await;
+        a.deliver_spared(record, true).await;
 
         assert!(
             !a.enqueued.contains(&receipt.id),
@@ -3956,6 +3964,7 @@ fn round5_native_raw_tell_held_in_non_owner_session_until_resume() {
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -4062,6 +4071,7 @@ fn round5_acp_raw_tell_held_in_non_owner_child_until_resume() {
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -4139,6 +4149,7 @@ fn round5_owner_origin_native_root_runs_while_paused_and_side_call_refused() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             }))
             .await
             .unwrap();
@@ -4242,6 +4253,7 @@ fn round5_owner_origin_acp_root_runs_while_paused() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             }))
             .await
             .unwrap();
@@ -4316,6 +4328,7 @@ fn round5_owner_tree_spawns_native_and_acp_subagents_and_results_return_while_pa
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             }))
             .await
             .unwrap();
@@ -4477,6 +4490,7 @@ fn round5_desk_wake_and_reminder_in_other_tree_held_while_owner_tree_runs() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             })
             .await
             .unwrap();
@@ -4498,6 +4512,7 @@ fn round5_desk_wake_and_reminder_in_other_tree_held_while_owner_tree_runs() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             }))
             .await
             .unwrap();
@@ -4622,6 +4637,7 @@ fn round5_cross_tree_peer_held_while_within_tree_peer_flows() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             }))
             .await
             .unwrap();
@@ -4891,6 +4907,7 @@ fn round5_owner_new_session_create_and_send_input_runs_while_paused() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             }))
             .await
             .unwrap();
@@ -4968,6 +4985,7 @@ fn round5_owner_types_into_desk_runs_while_board_wake_stays_held() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             }))
             .await
             .unwrap();
@@ -4999,6 +5017,7 @@ fn round5_owner_types_into_desk_runs_while_board_wake_stays_held() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             })
             .await
             .unwrap();
@@ -5153,6 +5172,7 @@ fn round5_idempotent_pause_all_set_preserves_owner_tree() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             }))
             .await
             .unwrap();
@@ -5416,6 +5436,7 @@ fn round5_owner_actions_and_side_calls_while_paused() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             }))
             .await
             .unwrap();
@@ -5631,7 +5652,7 @@ fn round5_deliver_spared_remote_owner_tree_forwards_while_paused() {
             contact_mode: None,
             files: Vec::new(),
         };
-        a.deliver_spared(record).await;
+        a.deliver_spared(record, true).await;
 
         let stored = a
             .store
@@ -5692,6 +5713,7 @@ fn round5_f3_coalesce_preserves_kind_files_and_id() {
                 delivery: Delivery::default(),
                 id: None,
                 channel: None,
+                origin: None,
             })
             .await
             .unwrap();
@@ -5718,6 +5740,7 @@ fn round5_f3_coalesce_preserves_kind_files_and_id() {
                     delivery: Delivery::NextTurn,
                     id: Some(id),
                     channel: None,
+                    origin: None,
                 })
                 .await
                 .unwrap();
@@ -5738,6 +5761,7 @@ fn round5_f3_coalesce_preserves_kind_files_and_id() {
                     delivery: Delivery::NextTurn,
                     id: None,
                     channel: None,
+                    origin: None,
                 })
                 .await
                 .unwrap();
@@ -5875,6 +5899,7 @@ fn round5_f4_per_agent_paused_quiet_and_routed_survive_crash_after_global_resume
                     delivery: Delivery::default(),
                     id: None,
                     channel: None,
+                    origin: None,
                 })
                 .await
                 .unwrap();

@@ -321,6 +321,7 @@ impl TurnsApiServer for Server {
                 delivery: delivery.unwrap_or_default(),
                 id,
                 channel: None,
+                origin: Some(crate::InputOrigin::User),
             }),
         )
         .await
@@ -358,6 +359,7 @@ impl TurnsApiServer for Server {
                 files,
                 delivery: delivery.unwrap_or_default(),
                 channel: None,
+                origin: Some(crate::InputOrigin::User),
             }),
         )
         .await

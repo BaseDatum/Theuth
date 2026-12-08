@@ -399,6 +399,7 @@ impl Message<AdvisorInput> for Agents {
                 None,
                 false,
                 false,
+                Some(crate::InputOrigin::Harness),
             )
             .await
         {

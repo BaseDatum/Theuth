@@ -105,6 +105,8 @@ pub(super) enum PersistedHeld {
         channel: Option<ChannelOrigin>,
         scope: Option<uuid::Uuid>,
         defer: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<crate::InputOrigin>,
     },
     Quiet {
         session: SessionId,
@@ -159,6 +161,7 @@ impl PersistedHeld {
                 channel,
                 scope,
                 defer,
+                origin,
                 ..
             } => Self::Routed {
                 session,
@@ -168,6 +171,7 @@ impl PersistedHeld {
                 channel: channel.clone(),
                 scope: *scope,
                 defer: *defer,
+                origin: *origin,
             },
             Held::Quiet {
                 text,
@@ -699,6 +703,7 @@ impl Agents {
                                     None,
                                     false,
                                     false,
+                                    Some(crate::InputOrigin::User),
                                 )
                                 .await;
                         }
@@ -716,6 +721,7 @@ impl Agents {
                             last_channel,
                             InputOrigin::External,
                             Delivery::Steer,
+                            Some(crate::InputOrigin::User),
                         )
                         .await;
                 }
@@ -753,6 +759,7 @@ impl Agents {
                 channel,
                 scope,
                 defer,
+                origin,
             } => {
                 // F4: keep Routed items for a still-per-agent-paused desk in the durable file
                 // instead of moving them to an in-memory-only hold and deleting them from disk.
@@ -784,6 +791,7 @@ impl Agents {
                                 ticket,
                                 scope,
                                 defer,
+                                origin,
                             }],
                         )
                         .await;

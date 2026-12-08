@@ -33,10 +33,13 @@ internal sealed class AskBarInstall
     {
         store.AskProbe = AskFlags.Probe is not null || AskFlags.Replay;
         var bar = new AskBarWindow(store, dispatcher);
-        var model = new AskBarModel(store, store.Dictation, bar, new DispatcherScheduler(dispatcher), () => DateTimeOffset.Now, Log.Write,
+        var pill = Ui.PillInstall.TryCreate(); // a2b8 stage 3: null unless --rail-capsule
+        IAskBarSurface surface = pill is null ? bar : new Ui.PillAskSurface(bar, pill);
+        var model = new AskBarModel(store, store.Dictation, surface, new DispatcherScheduler(dispatcher), () => DateTimeOffset.Now, Log.Write,
             keys: () => store.Keys, automated: AskFlags.Automated,
             micOnKeyDown: () => Settings.SettingsModel.Shared.Dictation.MicOnKeyDown); // 153 §8.5
         bar.Bind(model);
+        if (pill is not null) Ui.PillInstall.Bind(pill, model, dispatcher);
         var install = new AskBarInstall(bar, model);
         // 153 §8.1: the companion's recorder follows the engine's voice.input_devices — read at every connect.
         store.PropertyChanged += (_, e) =>

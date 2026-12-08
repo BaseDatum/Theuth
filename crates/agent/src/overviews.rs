@@ -434,6 +434,7 @@ async fn run_turn(
             files: Vec::new(),
             delivery: Delivery::NextTurn,
             id: None,
+            origin: Some(crate::InputOrigin::Harness),
         })
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;

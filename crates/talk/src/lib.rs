@@ -659,6 +659,7 @@ impl Talk {
                                 delivery: agent::Delivery::NextTurn,
                                 id: None,
                                 channel: None,
+                                origin: Some(agent::InputOrigin::User),
                             }))
                             .await
                             .map(|_| ())
@@ -799,6 +800,7 @@ impl Talk {
                                 files: Vec::new(),
                                 delivery: agent::Delivery::Steer,
                                 channel: None,
+                                origin: Some(agent::InputOrigin::User),
                             }))
                             .await
                             .map_err(|e| e.to_string()),

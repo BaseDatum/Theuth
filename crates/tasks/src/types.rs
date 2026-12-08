@@ -249,6 +249,52 @@ pub fn parse_accent(s: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// Rolled-up model-call cost over every session attributed to a task.
+///
+/// Checkout sessions contribute only calls whose `created_at` falls inside one
+/// of the task's checkout windows; child sessions spawned in-window and their
+/// transitive descendants contribute whole-session totals. Token sums count
+/// `input_tokens + output_tokens` (excluding `cache_read_tokens` and
+/// `cache_write_tokens`).
+///
+/// Because attribution is computed per task from each task's own checkout
+/// windows, a single session holding overlapping checkouts on multiple `doing`
+/// tasks attributes calls (and child sessions spawned) inside the overlap to
+/// every overlapping task — summing `TaskCost` across tasks double-counts those
+/// shared calls.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TaskCost {
+    /// Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub calls: u64,
+    /// Sum of `input_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub input_tokens: u64,
+    /// Sum of `output_tokens` across attributed sessions (excludes `cache_read_tokens` and `cache_write_tokens`).
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub output_tokens: u64,
+    /// Distinct child sessions attributed to the task.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub children: u64,
+    /// Distinct sessions attributed to the task in total.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub sessions: u64,
+}
+
+/// Outlier cost flag set when a task's token spend exceeds 5x the median of
+/// same-owner done peers (at least 3 done peers with non-null cost required).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct TaskCostFlag {
+    /// `metric / median`, rounded up (ceil) to 1 decimal place (always `>= 5.1` when flagged).
+    pub ratio: f64,
+    /// Median of the same metric across same-owner done peers.
+    pub median: f64,
+    /// Metric basis (`"tokens"` = `input_tokens + output_tokens`, excluding cache tokens).
+    pub basis: String,
+}
+
 /// The task record (67 §7.1).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -324,6 +370,12 @@ pub struct Task {
     /// lease holder. Stamped at creation; changed only by `task_move_home`.
     #[serde(default)]
     pub home: Option<String>,
+    /// Rolled-up model-call cost over every session attributed to this task (computed on read).
+    #[serde(default)]
+    pub cost: Option<TaskCost>,
+    /// Outlier cost flag when total tokens exceed 5x the median of same-owner done peers (computed on read).
+    #[serde(default)]
+    pub cost_flag: Option<TaskCostFlag>,
     /// Accent colour, a palette name from [`ACCENTS`]; `None` = no accent. Display only
     /// (graph cards, board cards); a child without one may show its nearest ancestor's.
     #[serde(default)]

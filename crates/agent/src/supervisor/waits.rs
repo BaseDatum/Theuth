@@ -287,7 +287,7 @@ impl Agents {
     /// peer's `accepted` exchange a paused tree kept. 139 §5.1 item 11: a
     /// parent owned elsewhere (taken since the child finished) is never
     /// woken here — the result goes to its owner as `Agents::deliver` does.
-    pub(super) async fn deliver_spared(&mut self, record: PeerRecord) {
+    pub(super) async fn deliver_spared(&mut self, record: PeerRecord, clear_child_wait: bool) {
         let id = record.receipt.id;
         let (Some(child), Some(parent)) = (
             PeerAddress::local(&record.from),
@@ -332,6 +332,8 @@ impl Agents {
                 .await
             {
                 tracing::warn!(%child, %parent, "139: spared child result not forwarded: {e}");
+            } else if clear_child_wait {
+                super::child_waits::child_result_delivered(self, parent, child).await;
             }
             return;
         }
@@ -343,6 +345,9 @@ impl Agents {
             }
             self.error(parent, format!("subagent result not delivered: {reason}"))
                 .await;
+        }
+        if clear_child_wait {
+            super::child_waits::child_result_delivered(self, parent, child).await;
         }
     }
 }
@@ -396,7 +401,7 @@ impl Agents {
             {
                 continue;
             }
-            self.deliver_spared(record).await;
+            self.deliver_spared(record, true).await;
         }
         tracing::info!(n, "109: spared child results delivered");
     }

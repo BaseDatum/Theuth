@@ -60,6 +60,7 @@ internal sealed partial class RailPillsWindow : ToolWindow
     private RailPillKind? activePill;
     private TextBlock? badge; // the gold count beneath the wordmark (N1)
     private bool lastRecording;
+    private RailDotWindow? dotWindow; // 0578: the collapsed dot's per-pixel-alpha window (the regioned circle is the fallback)
 
     public RailPillsWindow(Store store, RailPresence presence, string side, bool visible = true, RailCollapsedShape shape = RailCollapsedShape.Sliver)
         : base("theuth rail", WINDOW_EX_STYLE.WS_EX_NOACTIVATE | WINDOW_EX_STYLE.WS_EX_LAYERED | WINDOW_EX_STYLE.WS_EX_TRANSPARENT,
@@ -131,6 +132,7 @@ internal sealed partial class RailPillsWindow : ToolWindow
         quietTimer?.Stop();
         quietTimer = null;
         HideWindow();
+        dotWindow?.Hide();
         Log.Write("rail pills suspended (strip on)");
     }
 
@@ -259,11 +261,14 @@ internal sealed partial class RailPillsWindow : ToolWindow
             var vis = RailGeometry.CollapsedVisualSize(CollapsedShape, Dock);
             var win = RailGeometry.CollapsedWindowSize(CollapsedShape, Dock);
             var fill = Theme.Brush(RailGeometry.CollapsedFill(CollapsedShape), theme);
-            var dotRect = RailGeometry.DotRect(win); // the pure placement (6,6,12,12 in 24x24)
+            double scale = Scale;
+            var dotPx = RailSurface.DotPx(scale); // the pure placement: the window, the region and this drawing share it
+            double bleed = RailSurface.BleedAt(scale);
+            var gridSize = CollapsedShape == RailCollapsedShape.Dot ? new RailSize(dotPx.Window / scale, dotPx.Window / scale) : win;
             FrameworkElement neutral = CollapsedShape == RailCollapsedShape.Dot
-                ? new Microsoft.UI.Xaml.Shapes.Ellipse { Width = vis.Width, Height = vis.Height, Fill = fill, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(dotRect.X, dotRect.Y, 0, 0) }
-                : new Border { Width = vis.Width, Height = vis.Height, CornerRadius = new CornerRadius(4), Background = fill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            var sliver = new Grid { Width = win.Width, Height = win.Height, Background = Theme.Transparent };
+                ? new Microsoft.UI.Xaml.Shapes.Ellipse { Width = dotPx.Diameter / scale + 2 * bleed, Height = dotPx.Diameter / scale + 2 * bleed, Fill = fill, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(dotPx.Left / scale - bleed, dotPx.Top / scale - bleed, 0, 0) }
+                : new Border { Width = vis.Width, Height = vis.Height, CornerRadius = new CornerRadius(0), Background = fill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var sliver = new Grid { Width = gridSize.Width, Height = gridSize.Height, Background = Theme.Transparent };
             sliver.Children.Add(neutral);
             AutomationProperties.SetAutomationId(sliver, CollapsedShape == RailCollapsedShape.Dot ? "rail-dot" : "rail-sliver");
             AutomationProperties.SetName(sliver, "theuth rail, quiet");
@@ -285,10 +290,11 @@ internal sealed partial class RailPillsWindow : ToolWindow
     private Border Pill(ElementTheme theme, double length, string id, string name, RailPillKind kind)
     {
         bool h = Dock.IsHorizontal();
+        double bleed = RailSurface.BleedAt(Scale); // 0578: the capsule is drawn this much past the window region, so GDI's hard edge never cuts its anti-aliased rim
         var b = new Border
         {
-            Width = h ? length : RailPillsModel.PillWidth, Height = h ? RailPillsModel.PillWidth : length, CornerRadius = new CornerRadius(RailPillsModel.Radius),
-            Background = Theme.Brush(NativeLook.SolidBackgroundBase, theme), BorderBrush = Theme.Brush(NativeLook.CardStroke, theme), BorderThickness = new Thickness(1),
+            Width = (h ? length : RailPillsModel.PillWidth) + 2 * bleed, Height = (h ? RailPillsModel.PillWidth : length) + 2 * bleed, Margin = new Thickness(-bleed), CornerRadius = new CornerRadius(RailPillsModel.Radius + bleed),
+            Background = Theme.Brush(NativeLook.SolidBackgroundBase, theme), BorderBrush = Theme.Brush(NativeLook.CardStroke, theme), BorderThickness = new Thickness(1 + bleed), BackgroundSizing = BackgroundSizing.OuterBorderEdge, // the hairline is composited over the fill, not over the window's black; // the hairline stays 1 epx inside the region; the bleed ring is clipped
         };
         AutomationProperties.SetAutomationId(b, id);
         AutomationProperties.SetName(b, name);
@@ -569,16 +575,39 @@ internal sealed partial class RailPillsWindow : ToolWindow
         var wa = DisplayArea.Primary.WorkArea;
         int w = Math.Min(wa.Width, Math.Max(1, (int)Math.Round(wEpx * scale)));
         int h = Math.Min(wa.Height, Math.Max(1, (int)Math.Round(hEpx * scale)));
+        if (collapsed && CollapsedShape == RailCollapsedShape.Dot) w = h = RailSurface.DotPx(scale).Window; // the circle centred to the device pixel
         var frame = RailGeometry.WindowFrame(new RailRect(wa.X, wa.Y, wa.Width, wa.Height), Dock, new RailSize(w, h));
         int x = (int)Math.Floor(frame.X), y = (int)Math.Floor(frame.Y);
         Place(new RectInt32(x, y, w, h));
-        ApplyShape(scale);
+        bool dotDrawn = UpdateDot(x, y, scale);
+        ApplyShape(scale, dotDrawn);
         rectsDirty = true;
     }
 
     /// <summary>The window region: every pill capsule; the sliver when collapsed.</summary>
-    private void ApplyShape(double scale)
+    /// <summary>The collapsed dot is drawn by <see cref="RailDotWindow"/> (anti-aliased, per-pixel alpha) at the rail window's rect; any other state hides it. False when it could not be drawn.</summary>
+    private bool UpdateDot(int x, int y, double scale)
     {
+        if (!collapsed || CollapsedShape != RailCollapsedShape.Dot || suspended)
+        {
+            dotWindow?.Hide();
+            return false;
+        }
+        dotWindow ??= new RailDotWindow(ExcludedFromCapture);
+        var c = Theme.ColorOf(RailGeometry.CollapsedFill(CollapsedShape), root.ActualTheme);
+        // opaque, as before: the token's colour over black (878787 in dark mode), so the dot is visible on a light page as well as a dark one
+        bool ok = dotWindow.Show(x, y, RailSurface.DotPx(scale), 255, (byte)(c.R * c.A / 255), (byte)(c.G * c.A / 255), (byte)(c.B * c.A / 255));
+        if (!ok) Log.Write("rail pills: the dot window could not be drawn; the regioned circle stays");
+        return ok;
+    }
+
+    private void ApplyShape(double scale, bool dotDrawn)
+    {
+        if (dotDrawn)
+        {
+            if (!Shape.Empty(Hwnd)) Log.Write($"rail pills: SetWindowRgn (empty) failed {Win32.LastError()}"); // the dot's own window draws it; this one only owns the hover rectangle
+            return;
+        }
         var blobs = new List<Shape.Blob>();
         int P(double v) => (int)Math.Round(v * scale);
         if (collapsed)
@@ -586,14 +615,14 @@ internal sealed partial class RailPillsWindow : ToolWindow
             var win = RailGeometry.CollapsedWindowSize(CollapsedShape, Dock);
             // The sliver is a 4 epx strip (a full-round capsule). The dot is only its 12 epx circle (RailGeometry.CollapsedRegion), so no square surrounds it;
             // the 24 epx hover square is still the window, and the cursor poll (not the region) expands it.
-            var reg = RailGeometry.CollapsedRegion(CollapsedShape, Dock);
-            if (CollapsedShape == RailCollapsedShape.Dot) blobs.Add(new Shape.Blob(P(reg.X), P(reg.Y), P(reg.Right) - 1, P(reg.Bottom) - 1, 0, Ellipse: true));
+            
+            if (CollapsedShape == RailCollapsedShape.Dot) { var d = RailSurface.DotPx(scale); blobs.Add(new Shape.Blob(d.Left, d.Top, d.Left + d.Diameter - 1, d.Top + d.Diameter - 1, 0, Ellipse: true)); }
             else blobs.Add(new Shape.Blob(0, 0, P(win.Width), P(win.Height), P(Math.Min(win.Width, win.Height) / 2)));
         }
         else
         {
             foreach (var r in RailPillsModel.Slots(Dock, pills.Dots.Count, pills.Overflow))
-                blobs.Add(new Shape.Blob(P(Margin + r.X), P(Margin + r.Y), P(Margin + r.X + r.Width), P(Margin + r.Y + r.Height), P(RailPillsModel.Radius))); // the count sits inside the inbox capsule (N1)
+                { var d = RailSurface.ToDevice(new RailRect(Margin + r.X, Margin + r.Y, r.Width, r.Height), scale); blobs.Add(new Shape.Blob(d.Left, d.Top, d.Right - 1, d.Bottom - 1, P(RailPillsModel.Radius))); } // the count sits inside the inbox capsule (N1)
         }
         if (!Shape.Set(Hwnd, blobs)) Log.Write($"rail pills: SetWindowRgn failed {Win32.LastError()}");
     }
@@ -845,9 +874,20 @@ internal sealed partial class RailPillsWindow : ToolWindow
     /// <summary>The shell's WM_CLOSE goes to the host window; a close of the rail itself is ignored.</summary>
     protected override void OnCloseRequested() { }
 
+    /// <summary>01a24f80-0578: a scale change moves the window rect and the region with it (epx × the new scale).</summary>
+    protected override void OnDpiChanged() => RailDpi.Relayout(Render, Layout); // 01a250a3-e715: Render too, or the XAML bleed (BleedAt(Scale)) stays at the old scale
+
+    protected override void OnClosingForGood()
+    {
+        dotWindow?.Dispose();
+        dotWindow = null;
+    }
+
     public void Stop()
     {
         poll.Stop();
+        dotWindow?.Dispose();
+        dotWindow = null;
         quietTimer?.Stop();
         store.PropertyChanged -= OnStoreChanged;
         store.DictationChanged -= OnDictation;

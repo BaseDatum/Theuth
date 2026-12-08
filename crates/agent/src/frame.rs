@@ -7,8 +7,8 @@ use std::path::Path;
 
 use genai::adapter::AdapterKind;
 use genai::chat::{
-    CacheControl, ChatMessage, ChatOptions, ChatRequest, ChatRole, ContentPart, MessageContent,
-    ReasoningEffort, Tool,
+    BinarySource, CacheControl, ChatMessage, ChatOptions, ChatRequest, ChatRole, ContentPart,
+    MessageContent, ReasoningEffort, Tool,
 };
 use runtime::SessionId;
 
@@ -301,6 +301,7 @@ impl Frame<'_> {
             // call, so no tool result depends on it and alternation holds.
             messages.retain(|m| m.role != ChatRole::Assistant || !m.content.is_empty());
         }
+        sanitize_messages(&mut messages);
         if t == Transport::Anthropic
             && let Some(last) = messages.last_mut()
             && last.role != ChatRole::System
@@ -316,6 +317,7 @@ impl Frame<'_> {
             if self.strip_reasoning {
                 strip_reasoning(&mut m);
             }
+            sanitize_message(&mut m);
             m.options = None;
             messages.push(m);
         }
@@ -432,6 +434,178 @@ pub fn strip_images(m: &mut ChatMessage) {
         }
         _ => {}
     }
+}
+
+/// Placeholder text substituted when dropping empty/whitespace text blocks
+/// leaves a non-system message or tool result with no wire-valid content.
+/// Keeps message positions, prompt-cache prefixes, role alternation, and
+/// `tool_use`/`tool_result` pairing intact.
+pub(crate) const EMPTY_PLACEHOLDER: &str = "(empty)";
+
+/// Drop empty or whitespace-only `ContentPart::Text` parts from `content`,
+/// preserving every other part (thinking signatures, reasoning, tool calls,
+/// binaries, tool responses, custom parts).
+pub(crate) fn strip_empty_text_parts(content: MessageContent) -> MessageContent {
+    if !content
+        .parts()
+        .iter()
+        .any(|p| matches!(p, ContentPart::Text(t) if t.trim().is_empty()))
+    {
+        return content;
+    }
+    MessageContent::from_parts(
+        content
+            .into_parts()
+            .into_iter()
+            .filter(|p| !matches!(p, ContentPart::Text(t) if t.trim().is_empty()))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Wire-sanitize one non-system message: drop empty/whitespace `Text` parts,
+/// fill empty/whitespace `ToolResponse.content` with [`EMPTY_PLACEHOLDER`]
+/// (keeping every `tool_result` block for pairing), and replace a completely
+/// emptied message with [`EMPTY_PLACEHOLDER`] so roles still alternate.
+pub(crate) fn sanitize_message(m: &mut ChatMessage) {
+    if m.role == ChatRole::System {
+        return;
+    }
+    let needs_work = m.content.is_empty()
+        || m.content.parts().iter().any(|p| match p {
+            ContentPart::Text(t) => t.trim().is_empty(),
+            ContentPart::ToolResponse(r) => r.content.trim().is_empty(),
+            _ => false,
+        });
+    if !needs_work {
+        return;
+    }
+    let parts = std::mem::take(&mut m.content).into_parts();
+    let mut kept = Vec::with_capacity(parts.len().max(1));
+    for part in parts {
+        match part {
+            ContentPart::Text(t) if t.trim().is_empty() => {}
+            ContentPart::ToolResponse(mut r) => {
+                if r.content.trim().is_empty() {
+                    r.content = EMPTY_PLACEHOLDER.to_owned();
+                }
+                kept.push(ContentPart::ToolResponse(r));
+            }
+            other => kept.push(other),
+        }
+    }
+    if kept.is_empty() {
+        kept.push(ContentPart::Text(EMPTY_PLACEHOLDER.to_owned()));
+    }
+    m.content = MessageContent::from_parts(kept);
+}
+
+/// Wire-sanitize every non-system message in `messages` via [`sanitize_message`].
+pub(crate) fn sanitize_messages(messages: &mut [ChatMessage]) {
+    for m in messages {
+        sanitize_message(m);
+    }
+}
+
+/// Whether `kind` can serialize through genai's Anthropic Messages API builder
+/// (`Anthropic`, `Vertex`, `MiniMax`, `OpenCodeGo` `minimax-*`, `Baidu`
+/// `baidu-coding-anthropic`) or Bedrock Converse (`BedrockSigv4`, `BedrockApi`),
+/// both of which reject messages whose remaining parts serialize to `content: []`.
+fn speaks_claude_wire(kind: AdapterKind) -> bool {
+    matches!(
+        kind,
+        AdapterKind::Anthropic
+            | AdapterKind::Vertex
+            | AdapterKind::BedrockSigv4
+            | AdapterKind::BedrockApi
+            | AdapterKind::MiniMax
+            | AdapterKind::OpenCodeGo
+            | AdapterKind::Baidu
+    )
+}
+
+/// Wire-sanitize `req` for `kind` / `thought_connection` at the backend choke
+/// point (`Backend::stream`). Runs [`sanitize_messages`] for every adapter and,
+/// for Claude-wire adapters ([`speaks_claude_wire`]), also guards messages
+/// whose only remaining parts would be dropped by genai's wire serializer
+/// (e.g., an assistant turn holding only a foreign or untagged
+/// `ThoughtSignature` + `ReasoningContent`), appending [`EMPTY_PLACEHOLDER`] so
+/// no empty `content: []` is sent and roles keep alternating.
+pub(crate) fn sanitize_for_wire(
+    req: &mut ChatRequest,
+    kind: AdapterKind,
+    thought_connection: Option<&str>,
+) {
+    sanitize_messages(&mut req.messages);
+    if !speaks_claude_wire(kind) {
+        return;
+    }
+    for m in &mut req.messages {
+        let has_wire_block = match m.role {
+            ChatRole::System | ChatRole::Tool => true,
+            ChatRole::Assistant => assistant_has_wire_block(&m.content, kind, thought_connection),
+            ChatRole::User => user_has_wire_block(&m.content, kind),
+        };
+        if !has_wire_block {
+            m.content
+                .push(ContentPart::Text(EMPTY_PLACEHOLDER.to_owned()));
+        }
+    }
+}
+
+/// Whether genai's Anthropic/Vertex or Bedrock Converse serializer will emit at
+/// least one content block for this assistant message.
+fn assistant_has_wire_block(
+    content: &MessageContent,
+    kind: AdapterKind,
+    thought_connection: Option<&str>,
+) -> bool {
+    let bedrock = matches!(kind, AdapterKind::BedrockSigv4 | AdapterKind::BedrockApi);
+    let mut pending_readable_sig = false;
+    for part in content.parts() {
+        match part {
+            ContentPart::Text(t) if !t.trim().is_empty() => return true,
+            ContentPart::ToolCall(_) => return true,
+            ContentPart::ThoughtSignature(sig) => {
+                let readable = sig.readable_by(kind, thought_connection);
+                if bedrock && readable {
+                    // Bedrock emits `reasoningText` (with paired ReasoningContent) or `redactedContent` (alone).
+                    return true;
+                }
+                pending_readable_sig = readable;
+            }
+            ContentPart::ReasoningContent(_) => {
+                if !bedrock && pending_readable_sig {
+                    return true;
+                }
+                pending_readable_sig = false;
+            }
+            ContentPart::Custom(c)
+                if !bedrock
+                    && c.adapter_kind().is_none_or(|k| k == kind)
+                    && !c.typ().is_some_and(|t| t.starts_with("reasoning")) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether genai's Anthropic/Vertex or Bedrock Converse serializer will emit at
+/// least one content block for this user message.
+fn user_has_wire_block(content: &MessageContent, kind: AdapterKind) -> bool {
+    let bedrock = matches!(kind, AdapterKind::BedrockSigv4 | AdapterKind::BedrockApi);
+    content.parts().iter().any(|part| match part {
+        ContentPart::Text(t) => !t.trim().is_empty(),
+        ContentPart::ToolResponse(_) => true,
+        ContentPart::Binary(b) => match b.source {
+            BinarySource::Base64(_) => true,
+            BinarySource::Url(_) => !bedrock && !b.is_image(),
+        },
+        ContentPart::Custom(c) => !bedrock && c.adapter_kind().is_none_or(|k| k == kind),
+        _ => false,
+    })
 }
 
 /// Removes every reasoning part from `m` (90 §1.5): `ThoughtSignature`,

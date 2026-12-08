@@ -23,6 +23,7 @@ import { Strip } from './Strip'
 import { LegendPopover } from './Legend'
 import { TtlPopover } from './TtlPopover'
 import { nextTtlTick, visibleGraph } from './ttl'
+import { safeChromeClass } from '@/components/ui/safe-chrome'
 
 const Canvas = lazy(() => import('./Canvas'))
 
@@ -237,7 +238,7 @@ export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree,
     <div
       ref={regionRef}
       // Full screen sits under the phone's status bar and home indicator: pad by the safe area so the back button is reachable.
-      className={standalone ? 'flex size-full min-h-0 flex-col bg-background' : full ? 'fixed inset-0 z-40 flex flex-col bg-background pt-[var(--safe-top)] pr-[var(--safe-right)] pb-[var(--safe-bottom)] pl-[var(--safe-left)]' : 'relative flex shrink-0 flex-col border-b border-border-subtle'}
+      className={standalone ? 'flex size-full min-h-0 flex-col bg-background' : full ? `fixed inset-0 z-40 flex flex-col bg-background ${safeChromeClass()}` : 'relative flex shrink-0 flex-col border-b border-border-subtle'}
       style={!full && open ? { height } : undefined}
       role="region"
       aria-label={full ? 'Agent graph, full screen' : 'Agent graph'}

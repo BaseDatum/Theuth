@@ -448,7 +448,8 @@ impl Agents {
                     {
                         tracing::warn!(%session, id = %r.receipt.id, "179: exchange not re-admitted: {e:#}");
                     }
-                    self.deliver_spared(r).await;
+                    let clear_wait = !self.child_in_flight(from);
+                    self.deliver_spared(r, clear_wait).await;
                 }
             }
             tracing::info!(
@@ -515,7 +516,8 @@ impl Agents {
                     tracing::warn!(%session, id = %r.receipt.id, "179: exchange not re-admitted: {e:#}");
                 }
                 replayed += 1;
-                self.deliver_spared(r).await;
+                let clear_wait = !self.child_in_flight(from);
+                self.deliver_spared(r, clear_wait).await;
             }
         }
         tracing::info!(%desk, turns = ?resumed, replayed, "179: un-paused: session tree resumed");

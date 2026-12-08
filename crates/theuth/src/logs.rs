@@ -364,7 +364,7 @@ mod tests {
                 message = "Publish<AgentEvent>",
             );
             // Fast publisher enters, clones its span into a subscriber's queue, and exits.
-            let caller_span = bus_span.in_scope(|| tracing::Span::current());
+            let caller_span = bus_span.in_scope(tracing::Span::current);
             drop(bus_span);
             // Slow subscriber runs later with `caller_span` as its parent, keeping the
             // publisher's span open until the subscriber drops `caller_span`.

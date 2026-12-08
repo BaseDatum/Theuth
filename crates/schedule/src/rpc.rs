@@ -47,18 +47,22 @@ pub trait RoutinesApi {
     /// Remove a schedule file; its history gets a `removed` row. `Err` when unknown.
     #[method(name = "delete_schedule")]
     async fn delete_schedule(&self, name: String) -> RpcResult<()>;
-    /// The 40 §1.12 verdict for a `when:` schedule: dry-run its sensor twice,
-    /// probe, report `fire?`, hash, flaps, "would fire now". `Err` when unknown
-    /// or not a watcher.
+    /// Pre-flight checklist for a schedule; for a `when:` watcher, also dry-runs
+    /// its sensor twice, probes, and reports `fire?`, hash, flaps, and "would fire now".
+    /// `Err` when unknown, unparseable, or the watcher dry-run fails.
     #[method(name = "test_schedule")]
     async fn test_schedule(&self, name: String) -> RpcResult<schedule::Verdict>;
-    /// The 40 §1.12 verdict on an unsaved file (108 §9.4): render + parse +
-    /// dry-run, nothing written. `Err` with the parse error or `not a watcher`.
+    /// Pre-flight checklist (and watcher dry-run for `when:` files) on an unsaved
+    /// file (108 §9.4): render + parse + test, nothing written.
     #[method(name = "test_schedule_file")]
     async fn test_schedule_file(
         &self,
         file: schedule::file::ScheduleFile,
     ) -> RpcResult<schedule::Verdict>;
+    /// Cheap pre-flight checklist for a saved schedule (no sensor dry-run).
+    /// `Err` when unknown or the file does not parse.
+    #[method(name = "preflight_schedule")]
+    async fn preflight_schedule(&self, name: String) -> RpcResult<schedule::PreflightResult>;
 }
 
 #[async_trait]
@@ -121,10 +125,113 @@ impl RoutinesApiServer for Server {
     ) -> RpcResult<schedule::Verdict> {
         send(&schedule()?, schedule::TestFile(file)).await
     }
+
+    async fn preflight_schedule(&self, name: String) -> RpcResult<schedule::PreflightResult> {
+        send(&schedule()?, schedule::PreflightSchedule { name }).await
+    }
 }
 
 /// Build this domain's RPC module.
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
     rpc_core::DescribedModule::new(RoutinesApiServer::into_rpc(server), rpc_descriptors())
         .expect("schedule RPC descriptors")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openrpc_fixture_matches_schedule_descriptors() {
+        let generated = rpc_core::Discovery {
+            descriptors: rpc_descriptors(),
+            events: Vec::new(),
+            plugins: Vec::new(),
+        }
+        .document()
+        .expect("schedule OpenRPC document");
+
+        let fixture_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../theuth/tests/fixtures/wire");
+        let openrpc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(fixture_dir.join("openrpc-v1.json")).unwrap())
+                .unwrap();
+
+        let gen_schemas = generated["components"]["schemas"].as_object().unwrap();
+        let fix_schemas = openrpc["components"]["schemas"].as_object().unwrap();
+        for (key, gen_val) in gen_schemas {
+            let fix_val = fix_schemas.get(key).unwrap_or_else(|| {
+                panic!(
+                    "missing schema {key} in openrpc-v1.json:\n{}",
+                    serde_json::to_string_pretty(gen_val).unwrap()
+                )
+            });
+            assert_eq!(
+                fix_val,
+                gen_val,
+                "schema {key} drifted from generated:\n{}",
+                serde_json::to_string_pretty(gen_val).unwrap()
+            );
+        }
+
+        let fix_methods = openrpc["methods"].as_array().unwrap();
+        for gen_method in generated["methods"].as_array().unwrap() {
+            let name = gen_method["name"].as_str().unwrap();
+            let fix_method = fix_methods
+                .iter()
+                .find(|m| m["name"].as_str() == Some(name))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "missing method {name} in openrpc-v1.json:\n{}",
+                        serde_json::to_string_pretty(gen_method).unwrap()
+                    )
+                });
+            assert_eq!(
+                fix_method,
+                gen_method,
+                "method {name} drifted from generated:\n{}",
+                serde_json::to_string_pretty(gen_method).unwrap()
+            );
+        }
+
+        let methods_list: Vec<String> =
+            serde_json::from_slice(&std::fs::read(fixture_dir.join("methods.json")).unwrap())
+                .unwrap();
+        assert!(
+            methods_list.iter().any(|m| m == "preflight_schedule"),
+            "methods.json must contain preflight_schedule"
+        );
+
+        // Verify the Verdict.checks and preflight_schedule additions are purely additive.
+        let mut before = openrpc.clone();
+        before["methods"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|m| m["name"].as_str() != Some("preflight_schedule"));
+        for key in [
+            "method.schedule.output.Verdict",
+            "method.schedule.receiver.Verdict",
+        ] {
+            let v = before["components"]["schemas"][key]
+                .as_object_mut()
+                .unwrap();
+            v["properties"].as_object_mut().unwrap().remove("checks");
+            v["required"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|r| r.as_str() != Some("checks"));
+        }
+        let report = rpc_core::compatibility::classify(&before, &openrpc);
+        assert!(
+            !report.fails(),
+            "OpenRPC diff must be purely additive:\n{report:#?}"
+        );
+        assert!(
+            report
+                .changes
+                .iter()
+                .all(|c| c.class == rpc_core::compatibility::ChangeClass::Additive),
+            "expected only Additive changes:\n{report:#?}"
+        );
+    }
 }

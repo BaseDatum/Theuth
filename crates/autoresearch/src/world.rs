@@ -969,6 +969,7 @@ fn notify(origin: SessionId, slug: &str, text: String) {
                 delivery: agent::Delivery::default(),
                 id: None,
                 channel: None,
+                origin: Some(agent::InputOrigin::Harness),
             })
             .await
         {
