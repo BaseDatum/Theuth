@@ -702,6 +702,7 @@ impl Agents {
                                 tracing::warn!(session = %sid, "pause_all: resume queued turn: {e}");
                             }
                         }
+                        #[cfg(not(target_os = "ios"))]
                         Ok((_, _other)) => {
                             let ticket = self.ledger.admit(sid, InputOrigin::External, last_id);
                             let _ = self
