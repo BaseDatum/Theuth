@@ -2468,6 +2468,7 @@ mod tests {
                     delivery: crate::Delivery::default(),
                     id: None,
                     channel: None,
+                    origin: Some(crate::InputOrigin::User),
                 })
                 .await
                 .unwrap();
@@ -3434,6 +3435,7 @@ mod tests {
                     delivery: crate::Delivery::default(),
                     id: None,
                     channel: None,
+                    origin: Some(crate::InputOrigin::User),
                 })
                 .await
                 .unwrap();
@@ -3538,6 +3540,7 @@ mod tests {
                         delivery: crate::Delivery::default(),
                         id: None,
                         channel: None,
+                        origin: Some(crate::InputOrigin::User),
                     })
                     .await
                     .unwrap();
@@ -4335,6 +4338,7 @@ mod tests {
                         delivery: crate::Delivery::default(),
                         id: None,
                         channel: None,
+                        origin: Some(crate::InputOrigin::User),
                     })
                     .await
                     .unwrap();
@@ -4605,6 +4609,7 @@ mod tests {
                         delivery: crate::Delivery::default(),
                         id: None,
                         channel: None,
+                        origin: Some(crate::InputOrigin::User),
                     })
                     .await
                     .unwrap();
@@ -4860,6 +4865,7 @@ mod tests {
                         delivery: crate::Delivery::default(),
                         id: None,
                         channel: None,
+                        origin: Some(crate::InputOrigin::User),
                     })
                     .await
                     .unwrap();
@@ -5181,6 +5187,7 @@ mod tests {
                         delivery: crate::Delivery::default(),
                         id: None,
                         channel: None,
+                        origin: Some(crate::InputOrigin::User),
                     })
                     .await
                     .unwrap();
