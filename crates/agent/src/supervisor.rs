@@ -36591,6 +36591,7 @@ for line in sys.stdin:
                     scope: None,
                     text: "new task final".into(),
                     stop_reason: "end_turn".into(),
+                    tools: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -36924,6 +36925,7 @@ for line in sys.stdin:
                     scope: None,
                     text: String::new(),
                     stop_reason: "error".into(),
+                    tools: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -37076,6 +37078,7 @@ for line in sys.stdin:
                         scope: None,
                         text: text.into(),
                         stop_reason: "end_turn".into(),
+                        tools: Vec::new(),
                     })
                     .await
                     .unwrap();
@@ -37125,6 +37128,7 @@ for line in sys.stdin:
                     scope: None,
                     text: "all green".into(),
                     stop_reason: "end_turn".into(),
+                    tools: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -38189,6 +38193,7 @@ for line in sys.stdin:
                 scope: None,
                 text: report_body.into(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();
