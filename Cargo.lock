@@ -6147,6 +6147,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
+ "theuth-3d",
  "tokio",
  "tokio-util",
  "tools",
