@@ -303,6 +303,41 @@ pub struct Slack {
     cfg: SlackConfig,
     rt: runtime::Runtime,
     configured: bool,
+    run_channel: bool,
+}
+
+/// Internal `tell`: the sealed vault unsealed after boot with Slack bot + app tokens.
+struct VaultTokens(Option<(String, String)>);
+
+impl Message<VaultTokens> for Slack {
+    type Reply = ();
+
+    async fn handle(&mut self, m: VaultTokens, _: &mut Context<Self, ()>) {
+        let Some(tokens) = m.0 else {
+            return;
+        };
+        self.configured = true;
+        if !self.run_channel || self.handle.is_some() {
+            return;
+        }
+        match channel::spawn(self.cfg.clone(), tokens, self.rt.clone()) {
+            Ok(h) => {
+                let sink = h.clone();
+                self.handle = Some(h);
+                agent::unregister_sink_on_scope_stop(&self.rt, "slack");
+                let rt = self.rt.clone();
+                tokio::spawn(async move {
+                    if let Some(users) = rt
+                        .lookup_when::<agent::UserChannels>(agent::USER_ACTOR)
+                        .await
+                    {
+                        let _ = users.ask(agent::RegisterUserSink(Arc::new(sink))).await;
+                    }
+                });
+            }
+            Err(e) => tracing::error!("slack: channel failed to start after unseal: {e:#}"),
+        }
+    }
 }
 
 impl Slack {
@@ -434,20 +469,33 @@ impl runtime::Plugin for SlackPlugin {
         let rt = rt.clone();
         tokio::spawn(async move {
             // Tokens live in the vault (37 §3.6); wait for it, then connect.
-            let vault = secrets::handle(&rt).await;
-            if vault.is_none() {
-                tracing::warn!("slack: secrets vault unavailable; starting without API keys");
-            }
-            let get = |k| vault.as_ref().and_then(|v| v.get(k, 0));
-            let tokens = match (get("slack_bot"), get("slack_app")) {
-                (Some(bot), Some(app)) => Some((bot.as_str().to_owned(), app.as_str().to_owned())),
-                _ => {
-                    tracing::warn!(
-                        "slack: secrets `slack_bot` (xoxb-…) and `slack_app` (xapp-…) must both be set (t --slack-setup); slack not started"
-                    );
-                    None
+            let mut vault_rx = secrets::watch(&rt).await;
+            let (vault, waiting_unseal) = match vault_rx.borrow_and_update().clone() {
+                secrets::VaultState::Unsealed(v) => (Some(v), false),
+                secrets::VaultState::Sealed => {
+                    tracing::info!("slack: vault sealed; waiting for unseal");
+                    (None, true)
+                }
+                secrets::VaultState::Unavailable => {
+                    tracing::warn!("slack: secrets vault unavailable; starting without API keys");
+                    (None, false)
                 }
             };
+            let read_tokens = |v: Option<&secrets::Vault>| -> Option<(String, String)> {
+                let get = |k| v.and_then(|v| v.get(k, 0));
+                match (get("slack_bot"), get("slack_app")) {
+                    (Some(bot), Some(app)) => {
+                        Some((bot.as_str().to_owned(), app.as_str().to_owned()))
+                    }
+                    _ => None,
+                }
+            };
+            let tokens = read_tokens(vault.as_deref());
+            if tokens.is_none() && !waiting_unseal {
+                tracing::warn!(
+                    "slack: secrets `slack_bot` (xoxb-…) and `slack_app` (xapp-…) must both be set (t --slack-setup); slack not started"
+                );
+            }
             let configured = tokens.is_some();
             let handle = match tokens {
                 Some(tokens) if run_channel => {
@@ -467,18 +515,40 @@ impl runtime::Plugin for SlackPlugin {
                 cfg,
                 rt: rt.clone(),
                 configured,
+                run_channel,
             });
             if let Err(e) = actor.register(SLACK_ACTOR) {
                 tracing::error!("slack: registering {SLACK_ACTOR}: {e}");
                 return;
             }
             // Hub-only gating (design doc 224): a stopped scope frees the name and the sink.
-            rt.release_on_scope_stop(actor);
+            rt.release_on_scope_stop(actor.clone());
             if sink.is_some() {
                 agent::unregister_sink_on_scope_stop(&rt, "slack");
             }
             if !configured {
                 rt.publish(SlackEvent::Unconfigured).await;
+            }
+            if waiting_unseal {
+                let actor_wait = actor.clone();
+                let shutdown = rt.shutdown.clone();
+                tokio::spawn(async move {
+                    let vault = tokio::select! {
+                        () = shutdown.cancelled() => return,
+                        v = secrets::wait_unsealed(&mut vault_rx) => match v {
+                            Some(v) => v,
+                            None => return,
+                        },
+                    };
+                    let tokens = read_tokens(Some(&vault));
+                    if tokens.is_none() {
+                        tracing::warn!(
+                            "slack: secrets `slack_bot` (xoxb-…) and `slack_app` (xapp-…) must both be set (t --slack-setup); slack not started"
+                        );
+                    }
+                    let _ = actor_wait.tell(VaultTokens(tokens)).await;
+                    tracing::info!("slack: vault unsealed; credentials loaded");
+                });
             }
 
             // First use of the registry (00 §4, 12 §2); then the user sink (24 §5).

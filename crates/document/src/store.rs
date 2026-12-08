@@ -197,7 +197,7 @@ pub struct Store {
     db: SqlitePool,
     projected: Arc<Mutex<HashMap<String, String>>>,
     pub(crate) counters: Arc<Counters>,
-    vault: Option<Arc<secrets::Vault>>,
+    vault: Arc<std::sync::RwLock<Option<Arc<secrets::Vault>>>>,
     /// Peer ids that have proven `theuth/docsync/1` support (persisted in `docsync_peers`).
     docsync_peers: Arc<Mutex<HashSet<String>>>,
     /// Currently paired peer ids (excluding self); `None` until the mesh reports them.
@@ -369,7 +369,7 @@ impl Store {
             db,
             projected: Default::default(),
             counters: Default::default(),
-            vault: None,
+            vault: Arc::new(std::sync::RwLock::new(None)),
             docsync_peers: Arc::new(Mutex::new(docsync_peers)),
             paired_peers: Arc::new(Mutex::new(None)),
             manifest_cache: Arc::new(Mutex::new(manifest_cache)),
@@ -437,14 +437,19 @@ impl Store {
 
     /// Seal share-link hashes with `vault`'s mesh key (SEAL). Without one, links cannot be created
     /// or verified and a pre-SEAL plaintext hash is dropped on load.
-    pub fn with_vault(mut self, vault: Arc<secrets::Vault>) -> Self {
-        self.vault = Some(vault);
+    pub fn with_vault(self, vault: Arc<secrets::Vault>) -> Self {
+        self.set_vault(vault);
         self
+    }
+
+    /// Attach `vault` live across every clone of this [`Store`] (e.g. after a delayed unseal).
+    pub fn set_vault(&self, vault: Arc<secrets::Vault>) {
+        *self.vault.write().unwrap_or_else(|e| e.into_inner()) = Some(vault);
     }
 
     /// The vault, when the secrets plugin gave one.
     pub fn vault(&self) -> Option<Arc<secrets::Vault>> {
-        self.vault.clone()
+        self.vault.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// The merge counters now.
@@ -687,7 +692,7 @@ impl Store {
         use serde_json::Value;
         let mut v: Value = serde_json::from_slice(bytes)?;
         let mut sealed = false;
-        if let Some(vault) = &self.vault
+        if let Some(vault) = self.vault()
             && let Some(links) = v.get_mut("links").and_then(Value::as_array_mut)
         {
             for l in links.iter_mut().filter_map(Value::as_object_mut) {
@@ -702,7 +707,7 @@ impl Store {
                 };
                 l.insert(
                     "secret_hash_sealed".into(),
-                    Value::String(crate::share::seal_hash(vault, id, &hash)),
+                    Value::String(crate::share::seal_hash(&vault, id, &hash)),
                 );
                 sealed = true;
             }

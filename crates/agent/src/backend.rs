@@ -899,9 +899,8 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let mut auth = Auth::stub(scratch.path());
-        auth.vault = Some(vault.clone());
-        auth.oauth = auth.oauth.with_grants(Some(vault.clone()));
+        let auth = Auth::stub(scratch.path());
+        auth.set_vault(Some(vault.clone()));
         for ns in ["openai", "anthropic", "xai"] {
             auth.oauth
                 .save(
@@ -1195,7 +1194,7 @@ mod tests {
         assert_eq!(&*target.model.model_name, "claude-haiku-5-5");
         assert!(matches!(&target.auth, AuthData::Key(k) if k == "gk"));
         // The legacy vault name (genai's namespace) still keys it.
-        let vault = auth.vault.clone().unwrap();
+        let vault = auth.vault().unwrap();
         vault.delete("opencode-go").await.unwrap();
         vault
             .set("opencode_go", "legacy", None, "test")
@@ -1251,7 +1250,7 @@ mod tests {
         auth.instances.write().unwrap().insert(name.into(), kind);
         match key {
             Some(k) => {
-                let vault = auth.vault.as_ref().unwrap();
+                let vault = auth.vault().unwrap();
                 vault.set(name, k, None, "test").await.unwrap();
             }
             None => auth
