@@ -616,3 +616,34 @@ test('238 P4: <sibling sN> and <stream sN done> notes classify cleanly; malforme
   expect(classify('User quoted <sibling s1> checked out T-412')).toBeNull()
   expect(classify('<sibling s1> ok\nthen human prose')).toBeNull()
 })
+
+const SID = (n: number) => `01a257a5-aa8c-7477-a2c3-6388051783${String(n).padStart(2, '0')}`
+const STREAM_NOTICE = `<stream>\nYou are parallel stream \`s1\` of agent \`frontend\`'s desk (stream 0 is \`s0\`, \`session:${SID(0)}\`). Live sibling streams: s0 (session:${SID(0)}), s37 (session:${SID(37)}), s4 (session:${SID(4)}). You share this desk's log (\`log_search(scope="desk")\`), desk-level ledger, and knowledge bundle; reach siblings directly with \`send_message\` / \`discover_peers\` when coordinating. Never write the desk journal (only \`s0\` writes the journal) — finish your assigned request and stop.\n</stream>`
+const STREAM_WAKE = `Wake: task 01a257a5-aa8c-7477-a2c3-638051783f8e — ⌘Z freeze on undo. Reason: review. Do not switch to another task until this wake is handled.\n\n<task id="01a257a5-aa8c-7477-a2c3-638051783f8e" state="review" owner="agent:frontend" reviewer="agent:eng-lead" project="Theuth" thread="x">\nUndo freezes the editor.\n</task>\n\n<comments>\n**agent:eng-lead** (2026-12-08 10:01): please re-check.\n</comments>`
+
+test('a desk stream\'s first input classifies as stream_start then the wake card', () => {
+  const out = classify(`${STREAM_NOTICE}\n\n${STREAM_WAKE}`)
+  expect(out!.map((c) => c.kind)).toEqual(['stream_start', 'wake'])
+  expect(out![0]).toEqual({ kind: 'stream_start', label: 's1', agent: 'frontend', siblings: ['s0', 's37', 's4'], text: STREAM_NOTICE })
+  expect(out![1]).toMatchObject({ kind: 'wake', reason: 'review', state: 'review', title: '⌘Z freeze on undo', comments: expect.stringContaining('please re-check') })
+  expect(classify(STREAM_NOTICE)).toEqual([expect.objectContaining({ kind: 'stream_start', siblings: ['s0', 's37', 's4'] })])
+})
+
+test('a stream notice with a malformed header stays raw text', () => {
+  expect(classify(STREAM_NOTICE.replace('You are parallel stream', 'You are a lone stream'))).toBeNull()
+  expect(classify(`${STREAM_NOTICE.replace('`s1`', 's1')}\n\n${STREAM_WAKE}`)).toBeNull()
+  expect(classify('<stream>\nYou are parallel stream `s1` of agent `a`\'s desk, never closed')).toBeNull()
+})
+
+test('human words after a stream notice ride on its card as `message`', () => {
+  const out = classify(`${STREAM_NOTICE}\n\nplease look at the undo freeze`)
+  expect(out).toHaveLength(1)
+  expect(out![0]).toMatchObject({ kind: 'stream_start', label: 's1', message: 'please look at the undo freeze' })
+  expect(classify(`${STREAM_NOTICE}\n\n${STREAM_WAKE}`)![0]).not.toHaveProperty('message')
+})
+
+test('`<stream sN done>` still classifies as stream_done beside the stream_start form', () => {
+  expect(classify('<stream s2 done> T-398 → review, 9 turns, $0.06')).toEqual([
+    { kind: 'stream_done', stream: 's2', text: 'T-398 → review, 9 turns, $0.06', summary: 'T-398 → review', turns: 9, cost: '$0.06' },
+  ])
+})
