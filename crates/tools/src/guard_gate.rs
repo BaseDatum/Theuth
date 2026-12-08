@@ -911,6 +911,590 @@ fn check_host_automation(
 // Public entrypoints called by ToolRegistry and guarded HTTP clients
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 244: Setup-group data-dir write guard (when `cat:setup` is off for a session)
+// ---------------------------------------------------------------------------
+
+/// Read-only shell utilities whose plain path arguments only inspect files (output redirections
+/// on the same command are still checked independently).
+const READ_ONLY_SHELL_COMMANDS: &[&str] = &[
+    "cat",
+    "head",
+    "tail",
+    "less",
+    "more",
+    "ls",
+    "stat",
+    "file",
+    "wc",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "diff",
+    "cmp",
+    "md5",
+    "md5sum",
+    "shasum",
+    "sha256sum",
+    "readlink",
+    "realpath",
+    "dirname",
+    "basename",
+    "test",
+    "[",
+    "jq",
+    "yq",
+];
+
+fn expand_home_prefix(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix('~')
+        && (rest.is_empty() || rest.starts_with(['/', '\\']))
+    {
+        if let Some(home) = std::env::home_dir() {
+            return home.join(rest.trim_start_matches(['/', '\\']));
+        }
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("$HOME")
+        .or_else(|| trimmed.strip_prefix("${HOME}"))
+        && (rest.is_empty() || rest.starts_with(['/', '\\']))
+    {
+        if let Some(home) = std::env::home_dir() {
+            return home.join(rest.trim_start_matches(['/', '\\']));
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+fn resolve_setup_path(session: SessionId, base: Option<&Path>, raw: &str) -> PathBuf {
+    let expanded = expand_home_prefix(raw);
+    if expanded.is_absolute() {
+        return expanded;
+    }
+    if let Some(cwd) = base {
+        return cwd.join(expanded);
+    }
+    crate::seat::resolve(session, &expanded)
+}
+
+fn check_setup_target_path(
+    session: SessionId,
+    tool: &str,
+    base: Option<&Path>,
+    raw: &str,
+    data_dirs: &[PathBuf],
+) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let resolved = resolve_setup_path(session, base, trimmed);
+    let Some(real) = crate::seat::real(&resolved) else {
+        return Err(format!(
+            "{tool}: cannot safely resolve path `{trimmed}` while the `setup` tool group is off"
+        ));
+    };
+    if crate::seat::is_setup_state(data_dirs, &real) {
+        return Err(format!(
+            "{tool}: writes to protected harness path `{trimmed}` are refused while the `setup` tool group is off for this session"
+        ));
+    }
+    Ok(())
+}
+
+/// Extract write-target paths from a native mutating file tool's JSON arguments (matching
+/// `ToolRegistry::native_write_paths`: `write_file`, `edit`, `indent`, `move_text`, `copy_text`,
+/// `doc_export`, `download_file`, etc.).
+fn extract_native_write_paths<'a>(name: &str, args: &'a Value) -> Vec<&'a str> {
+    const PLAIN: &[&str] = &["path", "dest", "destination", "to", "file", "out", "output"];
+    const REFS: &[&str] = &["before", "after", "at"];
+    let Some(obj) = args.as_object() else {
+        return Vec::new();
+    };
+    let plain = PLAIN.iter().filter_map(|k| obj.get(*k)?.as_str());
+    let refs = REFS
+        .iter()
+        .chain((name == "move_text").then_some(&"src"))
+        .filter_map(|k| obj.get(*k)?.as_str())
+        .map(|r| r.split_once('#').map_or(r, |(p, _)| p));
+    plain
+        .chain(refs)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Split a shell command string into pipeline/list segments on unquoted `;`, `&&`, `||`, `|`,
+/// `\n`, or background `&` (preserving `&>` / `&>>` redirections inside the segment).
+fn split_shell_segments(cmd: &str) -> Vec<String> {
+    let bytes = cmd.as_bytes();
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(b'\'') => {
+                cur.push(b as char);
+                if b == b'\'' {
+                    quote = None;
+                }
+                i += 1;
+            }
+            Some(b'"') => {
+                if b == b'\\' && i + 1 < bytes.len() {
+                    cur.push(b as char);
+                    cur.push(bytes[i + 1] as char);
+                    i += 2;
+                    continue;
+                }
+                cur.push(b as char);
+                if b == b'"' {
+                    quote = None;
+                }
+                i += 1;
+            }
+            Some(_) => unreachable!(),
+            None => {
+                if b == b'\\' && i + 1 < bytes.len() {
+                    cur.push(b as char);
+                    cur.push(bytes[i + 1] as char);
+                    i += 2;
+                    continue;
+                }
+                if b == b'\'' || b == b'"' {
+                    quote = Some(b);
+                    cur.push(b as char);
+                    i += 1;
+                    continue;
+                }
+                if b == b';' || b == b'\n' {
+                    if !cur.trim().is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                    } else {
+                        cur.clear();
+                    }
+                    i += 1;
+                    continue;
+                }
+                if b == b'|' {
+                    if i + 1 < bytes.len() && bytes[i + 1] == b'|' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                    if !cur.trim().is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                    } else {
+                        cur.clear();
+                    }
+                    continue;
+                }
+                if b == b'&' {
+                    // Keep `&>` and `&>>` redirections inside the segment.
+                    if i + 1 < bytes.len() && bytes[i + 1] == b'>' {
+                        cur.push('&');
+                        cur.push('>');
+                        i += 2;
+                        continue;
+                    }
+                    // Keep `>&` fd-duplication inside the segment.
+                    if cur.ends_with('>') {
+                        cur.push('&');
+                        i += 1;
+                        continue;
+                    }
+                    if i + 1 < bytes.len() && bytes[i + 1] == b'&' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                    if !cur.trim().is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                    } else {
+                        cur.clear();
+                    }
+                    continue;
+                }
+                cur.push(b as char);
+                i += 1;
+            }
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ShellItem {
+    Word(String),
+    RedirectOut(String),
+}
+
+/// Tokenize one shell segment into words and output-redirection targets (`>`, `>>`, `>|`, `&>`,
+/// `&>>`, `<>`, `<fd>>`, `<fd>>>`), unquoting single/double quotes and backslash escapes.
+fn tokenize_shell_segment(seg: &str) -> Vec<ShellItem> {
+    let chars: Vec<char> = seg.chars().collect();
+    let mut items = Vec::new();
+    let mut i = 0;
+
+    let read_word = |pos: &mut usize| -> String {
+        let mut word = String::new();
+        let mut quote: Option<char> = None;
+        while *pos < chars.len() {
+            let c = chars[*pos];
+            match quote {
+                Some('\'') => {
+                    if c == '\'' {
+                        quote = None;
+                    } else {
+                        word.push(c);
+                    }
+                    *pos += 1;
+                }
+                Some('"') => {
+                    if c == '\\' && *pos + 1 < chars.len() {
+                        let next = chars[*pos + 1];
+                        if matches!(next, '"' | '\\' | '$' | '`') {
+                            word.push(next);
+                        } else {
+                            word.push('\\');
+                            word.push(next);
+                        }
+                        *pos += 2;
+                    } else if c == '"' {
+                        quote = None;
+                        *pos += 1;
+                    } else {
+                        word.push(c);
+                        *pos += 1;
+                    }
+                }
+                Some(_) => unreachable!(),
+                None => {
+                    if c.is_whitespace() || matches!(c, '>' | '<') {
+                        break;
+                    }
+                    if c == '&' && *pos + 1 < chars.len() && chars[*pos + 1] == '>' {
+                        break;
+                    }
+                    if c == '\\' && *pos + 1 < chars.len() {
+                        word.push(chars[*pos + 1]);
+                        *pos += 2;
+                    } else if c == '\'' || c == '"' {
+                        quote = Some(c);
+                        *pos += 1;
+                    } else {
+                        word.push(c);
+                        *pos += 1;
+                    }
+                }
+            }
+        }
+        word
+    };
+
+    while i < chars.len() {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i >= chars.len() {
+            break;
+        }
+        // Check for optional fd digit(s) or `&` before `>` (e.g. `1>`, `2>>`, `&>`, `&>>`), or `<>`.
+        let mut op_start = i;
+        if chars[op_start] == '&' && op_start + 1 < chars.len() && chars[op_start + 1] == '>' {
+            op_start += 1;
+        } else if chars[op_start].is_ascii_digit() {
+            let mut k = op_start;
+            while k < chars.len() && chars[k].is_ascii_digit() {
+                k += 1;
+            }
+            if k < chars.len() && chars[k] == '>' {
+                op_start = k;
+            }
+        }
+        if chars[op_start] == '>'
+            || (chars[op_start] == '<' && op_start + 1 < chars.len() && chars[op_start + 1] == '>')
+        {
+            if chars[op_start] == '<' {
+                i = op_start + 2; // `<>`
+            } else {
+                i = op_start + 1;
+                if i < chars.len() && matches!(chars[i], '>' | '|') {
+                    i += 1;
+                }
+                // `>&2` / `>&-` is fd duplication, not a file write.
+                if i < chars.len() && chars[i] == '&' {
+                    i += 1;
+                    let _ = read_word(&mut i);
+                    continue;
+                }
+            }
+            while i < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
+            let target = read_word(&mut i);
+            if !target.is_empty() {
+                items.push(ShellItem::RedirectOut(target));
+            }
+            continue;
+        }
+        if chars[i] == '<' {
+            i += 1;
+            while i < chars.len() && chars[i] == '<' {
+                i += 1;
+            }
+            while i < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
+            let _ = read_word(&mut i);
+            continue;
+        }
+        let word = read_word(&mut i);
+        if !word.is_empty() {
+            items.push(ShellItem::Word(word));
+        }
+    }
+    items
+}
+
+fn unwrap_shell_head(words: &[String]) -> &[String] {
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i].as_str();
+        if let Some((k, _)) = w.split_once('=')
+            && !k.is_empty()
+            && k.bytes().enumerate().all(|(idx, b)| {
+                b == b'_' || b.is_ascii_alphabetic() || (idx > 0 && b.is_ascii_digit())
+            })
+        {
+            i += 1;
+            continue;
+        }
+        let base = w.rsplit('/').next().unwrap_or(w);
+        if matches!(
+            base,
+            "sudo" | "env" | "command" | "exec" | "nohup" | "nice" | "time" | "timeout"
+        ) {
+            i += 1;
+            while i < words.len() && words[i].starts_with('-') {
+                if words[i] == "--" {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    &words[i..]
+}
+
+fn is_read_only_shell_command(prog: &str, args: &[String]) -> bool {
+    if prog == "find" {
+        return !args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fls"
+            )
+        });
+    }
+    if !READ_ONLY_SHELL_COMMANDS.contains(&prog) {
+        return false;
+    }
+    !args
+        .iter()
+        .any(|a| a == "-i" || a == "--in-place" || a.starts_with("--in-place="))
+}
+
+fn check_shell_word_as_path(
+    session: SessionId,
+    tool: &str,
+    cwd: Option<&Path>,
+    word: &str,
+    data_dirs: &[PathBuf],
+) -> Result<(), String> {
+    if word.is_empty() {
+        return Ok(());
+    }
+    // Check `key=value` tokens (e.g. `of=<path>`, `--output=<path>`, `-o=<path>`).
+    if let Some((_, val)) = word.split_once('=')
+        && !val.is_empty()
+    {
+        check_setup_target_path(session, tool, cwd, val, data_dirs)?;
+    }
+    if word.starts_with('-') {
+        // Also catch attached path options like `-o/path/to/config.yaml` or `-C/path/to/mcp`.
+        if word.len() > 2 && !word.starts_with("--") {
+            let tail = &word[2..];
+            if tail.starts_with(['/', '~', '.']) || tail.starts_with("$HOME") {
+                check_setup_target_path(session, tool, cwd, tail, data_dirs)?;
+            }
+        }
+        return Ok(());
+    }
+    check_setup_target_path(session, tool, cwd, word, data_dirs)
+}
+
+fn check_setup_segment_words(
+    session: SessionId,
+    tool: &str,
+    words: &[String],
+    current_cwd: &mut Option<PathBuf>,
+    data_dirs: &[PathBuf],
+    depth: u8,
+) -> Result<(), String> {
+    let head = unwrap_shell_head(words);
+    let Some(first) = head.first() else {
+        return Ok(());
+    };
+    let prog = first.rsplit('/').next().unwrap_or(first.as_str());
+    let args = &head[1..];
+
+    if prog == "cd" {
+        if let Some(dir) = args.iter().find(|a| !a.starts_with('-')) {
+            *current_cwd = Some(resolve_setup_path(session, current_cwd.as_deref(), dir));
+        }
+        return Ok(());
+    }
+
+    // Nested shell invocation (`sh -c "..."`, `bash -lc "..."`, etc.).
+    if depth < 4 && matches!(prog, "sh" | "bash" | "zsh" | "dash" | "ksh") {
+        for idx in 0..args.len() {
+            let flag = args[idx].as_str();
+            let is_c = flag == "-c"
+                || (flag.starts_with('-') && !flag.starts_with("--") && flag[1..].contains('c'));
+            if is_c && let Some(script) = args.get(idx + 1) {
+                check_setup_shell_command_inner(
+                    session,
+                    tool,
+                    script,
+                    current_cwd.as_deref(),
+                    data_dirs,
+                    depth + 1,
+                )?;
+            }
+        }
+    }
+
+    if is_read_only_shell_command(prog, args) {
+        return Ok(());
+    }
+
+    for word in args {
+        check_shell_word_as_path(session, tool, current_cwd.as_deref(), word, data_dirs)?;
+    }
+    Ok(())
+}
+
+fn check_setup_shell_command_inner(
+    session: SessionId,
+    tool: &str,
+    command: &str,
+    initial_cwd: Option<&Path>,
+    data_dirs: &[PathBuf],
+    depth: u8,
+) -> Result<(), String> {
+    let mut current_cwd = initial_cwd.map(Path::to_path_buf);
+    for seg in split_shell_segments(command) {
+        let items = tokenize_shell_segment(&seg);
+        let mut words = Vec::new();
+        for item in items {
+            match item {
+                ShellItem::RedirectOut(target) => {
+                    check_setup_target_path(
+                        session,
+                        tool,
+                        current_cwd.as_deref(),
+                        &target,
+                        data_dirs,
+                    )?;
+                }
+                ShellItem::Word(w) => words.push(w),
+            }
+        }
+        check_setup_segment_words(session, tool, &words, &mut current_cwd, data_dirs, depth)?;
+    }
+    Ok(())
+}
+
+/// 244: enforce the data-dir write guard when the `setup` tool group is off for `session`.
+///
+/// Refuses writes to `<data_dir>/config.yaml` and `<data_dir>/{mcp,skills,agents,schedules,
+/// prompts,environments}/` across native file-write tools (`write_file`, `edit`, `indent`,
+/// `move_text`, `copy_text`, `doc_export`, `download_file`, etc.), `shell`, and `start`.
+/// Read-only tools and read-only shell commands remain allowed.
+pub fn check_setup_data_dir_write(
+    session: SessionId,
+    tool: &str,
+    risk: crate::Risk,
+    is_native: bool,
+    args: &Value,
+    data_dirs: &[PathBuf],
+) -> Result<(), String> {
+    if !is_native || risk < crate::Risk::Mutating || data_dirs.is_empty() {
+        return Ok(());
+    }
+    if tool == "shell" {
+        let Some(obj) = args.as_object() else {
+            return Ok(());
+        };
+        let Some(command) = obj.get("command").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let cwd = obj
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|c| resolve_setup_path(session, None, c))
+            .or_else(|| crate::seat::cwd(session).ok());
+        return check_setup_shell_command_inner(
+            session,
+            tool,
+            command,
+            cwd.as_deref(),
+            data_dirs,
+            0,
+        );
+    }
+    if tool == "start" {
+        let Some(obj) = args.as_object() else {
+            return Ok(());
+        };
+        let Some(program) = obj.get("program").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let mut words = vec![program.to_owned()];
+        if let Some(arr) = obj.get("args").and_then(Value::as_array) {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    words.push(s.to_owned());
+                }
+            }
+        }
+        let mut cwd = obj
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|c| resolve_setup_path(session, None, c))
+            .or_else(|| crate::seat::cwd(session).ok());
+        return check_setup_segment_words(session, tool, &words, &mut cwd, data_dirs, 0);
+    }
+    for raw in extract_native_write_paths(tool, args) {
+        check_setup_target_path(session, tool, None, raw, data_dirs)?;
+    }
+    Ok(())
+}
+
 /// Enforce H1 (filesystem paths), H2 (network URLs/hosts & browser proxy), H3 (MCP allowlist
 /// on `source_add`), H4 (host automation / foreign terminals / remote subagents), and
 /// unconditional admin/exfiltration denials before a tool executes in a guarded session.

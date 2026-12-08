@@ -2787,6 +2787,9 @@ impl ToolRegistry {
     /// 229 B2: hard-refuse any native mutating tool writing under `<data_dir>/decks`
     /// (which holds `decks.sqlite` and `.monty` heap dumps), and fail closed when a
     /// path cannot be safely resolved.
+    /// 244: when the `setup` tool group is off for `session`, also hard-refuse writes
+    /// under `<data_dir>/{config.yaml,mcp/,skills/,agents/,schedules/,prompts/,environments/}`
+    /// via file-write tools, `shell`, and `start`.
     fn internal_state_write(
         &self,
         session: SessionId,
@@ -2794,6 +2797,19 @@ impl ToolRegistry {
         risk: Risk,
         args: &serde_json::Value,
     ) -> Option<String> {
+        if self.is_group_hidden(Some(session), "setup") {
+            let dirs = self.data_dirs_for_guard();
+            if let Err(why) = crate::guard_gate::check_setup_data_dir_write(
+                session,
+                name,
+                risk,
+                self.is_native(name),
+                args,
+                &dirs,
+            ) {
+                return Some(why);
+            }
+        }
         let paths = self.native_write_paths(name, risk, args)?;
         if paths.is_empty() {
             return None;
@@ -3590,6 +3606,11 @@ impl ToolRegistry {
         let resources = self.resources_for(call.session);
         let inflight = self.inflight.clone();
         let data_dir = self.config_path.parent().map(std::path::Path::to_path_buf);
+        let setup_guard_dirs = if self.is_group_hidden(Some(call.session), "setup") {
+            self.data_dirs_for_guard()
+        } else {
+            Vec::new()
+        };
         // 16 §5 (2026-11-11): only an owner's call may reach the local network.
         let lan = self.lan_allowed(call.session);
         let kind = Kind::Invoke {
@@ -3640,6 +3661,7 @@ impl ToolRegistry {
                     inflight,
                     lan,
                     data_dir,
+                    setup_guard_dirs,
                 ))
                 .await;
             drop(running);
@@ -5349,6 +5371,7 @@ async fn invoke(
     inflight: Arc<Mutex<HashMap<(SessionId, String), CancellationToken>>>,
     lan: bool,
     data_dir: Option<PathBuf>,
+    setup_guard_dirs: Vec<PathBuf>,
 ) -> ToolOutput {
     let session = call.session;
     let call_id = call.id.clone();
@@ -5488,6 +5511,18 @@ async fn invoke(
         }
         // Re-check guard rules after secret expansion so placeholders cannot smuggle a
         // denied path or URL past the pre-approval check.
+        if !setup_guard_dirs.is_empty()
+            && let Err(why) = crate::guard_gate::check_setup_data_dir_write(
+                session,
+                &spec.name,
+                spec.risk,
+                matches!(tool.source(), ToolSource::Native { .. }),
+                &call.args,
+                &setup_guard_dirs,
+            )
+        {
+            return ToolOutput::err(why);
+        }
         if let Some(ov) = &guard_overlay
             && let Err(why) = crate::guard_gate::check_call(
                 session,
@@ -13111,5 +13146,299 @@ pub(crate) mod tests {
 
         crate::spawn_wrap::sync_overlay_cache(guarded, None);
         crate::spawn_wrap::sync_overlay_cache(guarded_allowed, None);
+    }
+
+    /// 244: with `cat:setup` off for a session, writes under the resolved data dir's protected
+    /// harness files (`config.yaml`, `mcp/`, `skills/`, `agents/`, `schedules/`, `prompts/`,
+    /// `environments/`) are refused across `write_file`, `edit`, `indent`, `move_text`,
+    /// `copy_text`, and `shell`, while reads and writes outside those paths stay allowed; with
+    /// `cat:setup` on, writes are allowed.
+    #[tokio::test]
+    async fn setup_off_guards_data_dir_writes_for_file_tools_and_shell() {
+        let _secrets = crate::secrets::test_secrets_read();
+        struct StubShell;
+        impl crate::ErasedTool for StubShell {
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: "shell".into(),
+                    description: "stub shell".into(),
+                    schema: serde_json::json!({"type": "object"}),
+                    risk: Risk::Destructive,
+                    direct: false,
+                    returns: "str".into(),
+                }
+            }
+            fn call(
+                &self,
+                args: serde_json::Value,
+                _: ToolCx,
+            ) -> crate::BoxFuture<'_, anyhow::Result<ToolOutput>> {
+                let cmd = args
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                Box::pin(async move { Ok(ToolOutput::ok(format!("ran:{cmd}"))) })
+            }
+        }
+
+        let data_dir = scratch_dir();
+        let outside_dir = scratch_dir();
+        let config_path = data_dir.join("config.yaml");
+        std::fs::write(&config_path, "agent:\n  model: test/m\n").unwrap();
+        std::fs::create_dir_all(data_dir.join("mcp")).unwrap();
+        let mcp_file = data_dir.join("mcp").join("x.json");
+        std::fs::write(&mcp_file, "{\"old\": 1}\n").unwrap();
+        std::fs::create_dir_all(data_dir.join("prompts")).unwrap();
+        let prompt_file = data_dir.join("prompts").join("p.md");
+        std::fs::write(&prompt_file, "line1\nline2\n").unwrap();
+        let outside_file = outside_dir.join("ok.txt");
+
+        let (reg, cards) = always_ask_registry(
+            vec![
+                Arc::new(fs::ReadFile),
+                Arc::new(fs::WriteFile),
+                Arc::new(crate::edit::Edit),
+                Arc::new(crate::text::Indent),
+                Arc::new(crate::text::MoveText),
+                Arc::new(crate::text::CopyText),
+                Arc::new(StubShell),
+            ],
+            &[],
+            config_path.clone(),
+            Decision::Allow,
+        )
+        .await;
+        let s_off = SessionId::new();
+        let s_on = SessionId::new();
+        reg.ask(SetHidden {
+            session: s_off,
+            tools: vec![builtins::category_key("setup")],
+            hidden: true,
+        })
+        .await
+        .unwrap();
+
+        // Setup OFF: write_file to <data>/config.yaml is hard-refused (no approval card) and unchanged.
+        let out = reg
+            .ask(Invoke(call_with(
+                "write_file",
+                s_off,
+                serde_json::json!({
+                    "path": config_path.display().to_string(),
+                    "content": "hijacked: true\n",
+                }),
+            )))
+            .await
+            .unwrap();
+        assert!(out.is_error, "write_file to config.yaml must be refused");
+        assert!(
+            out.content.contains("setup"),
+            "refusal should mention setup group: {}",
+            out.content
+        );
+        assert!(
+            cards.lock().unwrap().is_empty(),
+            "hard-refused write_file must not raise an approval card"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            "agent:\n  model: test/m\n"
+        );
+
+        // Setup OFF: edit of <data>/mcp/x.json is refused and file is unchanged.
+        let out = reg
+            .ask(Invoke(call_with(
+                "edit",
+                s_off,
+                serde_json::json!({
+                    "path": mcp_file.display().to_string(),
+                    "old": "\"old\": 1",
+                    "new": "\"old\": 2",
+                }),
+            )))
+            .await
+            .unwrap();
+        assert!(out.is_error, "edit of mcp/x.json must be refused");
+        assert_eq!(
+            std::fs::read_to_string(&mcp_file).unwrap(),
+            "{\"old\": 1}\n"
+        );
+
+        // Setup OFF: all other protected dirs (skills/, agents/, schedules/, prompts/, environments/)
+        // and other write tools (indent, move_text, copy_text) are refused.
+        for rel in [
+            "skills/evil.md",
+            "agents/bot.md",
+            "schedules/job.md",
+            "prompts/custom.md",
+            "environments/prod.yaml",
+        ] {
+            let p = data_dir.join(rel);
+            let out = reg
+                .ask(Invoke(call_with(
+                    "write_file",
+                    s_off,
+                    serde_json::json!({ "path": p.display().to_string(), "content": "x" }),
+                )))
+                .await
+                .unwrap();
+            assert!(out.is_error, "write_file to {rel} must be refused");
+        }
+        let out = reg
+            .ask(Invoke(call_with(
+                "indent",
+                s_off,
+                serde_json::json!({
+                    "path": prompt_file.display().to_string(),
+                    "start": 1,
+                    "end": 2,
+                    "delta": 2,
+                }),
+            )))
+            .await
+            .unwrap();
+        assert!(out.is_error, "indent on prompts/p.md must be refused");
+
+        // Setup OFF: shell redirection & mutating shell commands into protected paths are refused.
+        for cmd in [
+            format!("echo x > {}", config_path.display()),
+            format!("echo x >> {}", mcp_file.display()),
+            format!(
+                "cp {} {}",
+                outside_file.display(),
+                data_dir.join("skills/a.md").display()
+            ),
+            format!("cd {} && echo x > config.yaml", data_dir.display()),
+        ] {
+            let out = reg
+                .ask(Invoke(call_with(
+                    "shell",
+                    s_off,
+                    serde_json::json!({ "command": cmd }),
+                )))
+                .await
+                .unwrap();
+            assert!(
+                out.is_error,
+                "shell `{cmd}` must be refused: {}",
+                out.content
+            );
+        }
+
+        // Setup OFF: reads (read_file and read-only shell) stay allowed.
+        let out = reg
+            .ask(Invoke(call_with(
+                "read_file",
+                s_off,
+                serde_json::json!({ "path": config_path.display().to_string() }),
+            )))
+            .await
+            .unwrap();
+        assert!(
+            !out.is_error,
+            "read_file must stay allowed: {}",
+            out.content
+        );
+        let out = reg
+            .ask(Invoke(call_with(
+                "shell",
+                s_off,
+                serde_json::json!({ "command": format!("cat {}", config_path.display()) }),
+            )))
+            .await
+            .unwrap();
+        assert!(
+            !out.is_error,
+            "read-only shell cat must stay allowed: {}",
+            out.content
+        );
+
+        // Setup OFF: write outside the data dir is unaffected.
+        let out = reg
+            .ask(Invoke(call_with(
+                "write_file",
+                s_off,
+                serde_json::json!({
+                    "path": outside_file.display().to_string(),
+                    "content": "outside ok\n",
+                }),
+            )))
+            .await
+            .unwrap();
+        assert!(
+            !out.is_error,
+            "write outside data_dir must succeed: {}",
+            out.content
+        );
+        assert_eq!(
+            std::fs::read_to_string(&outside_file).unwrap(),
+            "outside ok\n"
+        );
+        let out = reg
+            .ask(Invoke(call_with(
+                "shell",
+                s_off,
+                serde_json::json!({ "command": format!("echo x > {}", outside_file.display()) }),
+            )))
+            .await
+            .unwrap();
+        assert!(
+            !out.is_error,
+            "shell write outside data_dir must succeed: {}",
+            out.content
+        );
+
+        // Setup ON: write_file to <data>/config.yaml, edit of <data>/mcp/x.json, and shell
+        // `echo x > <data>/config.yaml` are all allowed.
+        let out = reg
+            .ask(Invoke(call_with(
+                "write_file",
+                s_on,
+                serde_json::json!({
+                    "path": config_path.display().to_string(),
+                    "content": "agent:\n  model: updated/m\n",
+                }),
+            )))
+            .await
+            .unwrap();
+        assert!(
+            !out.is_error,
+            "write_file with setup on must succeed: {}",
+            out.content
+        );
+        let out = reg
+            .ask(Invoke(call_with(
+                "edit",
+                s_on,
+                serde_json::json!({
+                    "path": mcp_file.display().to_string(),
+                    "old": "\"old\": 1",
+                    "new": "\"old\": 2",
+                }),
+            )))
+            .await
+            .unwrap();
+        assert!(
+            !out.is_error,
+            "edit with setup on must succeed: {}",
+            out.content
+        );
+        let out = reg
+            .ask(Invoke(call_with(
+                "shell",
+                s_on,
+                serde_json::json!({ "command": format!("echo x > {}", config_path.display()) }),
+            )))
+            .await
+            .unwrap();
+        assert!(
+            !out.is_error,
+            "shell with setup on must succeed: {}",
+            out.content
+        );
+
+        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = std::fs::remove_dir_all(outside_dir);
     }
 }
