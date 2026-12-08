@@ -619,7 +619,7 @@ fn locked_agent_call_matches_user_activated_session_rules_and_guard() {
 #[test]
 fn draft_archived_and_unknown_environments_are_refused() {
     with_engine_lock(async {
-        let _guard = RegistryGuard::new(&[ROSTER_ACTOR]);
+        let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR, ROSTER_ACTOR]);
         let overlay = Arc::new(FakeEnvOverlay::new([
             ("approved-env", FakeEnvDef::approved("normal")),
             (
@@ -641,12 +641,21 @@ fn draft_archived_and_unknown_environments_are_refused() {
 
         let data = tmp("agent-envs-draft-refused");
         let rt = Runtime::new(figment::Figment::new(), data.clone());
+        let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+            .await
+            .unwrap();
         let r = roster_on(rt.clone(), &data).await;
         let shared = r.shared.clone();
         let actor = Roster::spawn(r);
         actor.register(ROSTER_ACTOR).unwrap();
 
-        let owner_chat = runtime::SessionId::new();
+        let owner_chat = agents
+            .ask(agent::NewRootSession {
+                cwd: None,
+                scope: agent::PeerScope::Owner,
+            })
+            .await
+            .unwrap();
         let put_tool = AgentPutTool(shared.clone());
         let propose_tool = AgentProposeTool(shared.clone());
         let server = rpc_core::Server::new(rt.clone());
@@ -725,6 +734,8 @@ fn draft_archived_and_unknown_environments_are_refused() {
         );
 
         actor.kill();
+        agents.kill();
+        rt.shutdown.cancel();
         let _ = std::fs::remove_dir_all(&data);
     });
 }
@@ -735,7 +746,7 @@ fn draft_archived_and_unknown_environments_are_refused() {
 #[test]
 fn non_owner_cannot_set_or_widen_environments_but_can_narrow() {
     with_engine_lock(async {
-        let _guard = RegistryGuard::new(&[ROSTER_ACTOR]);
+        let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR, ROSTER_ACTOR]);
         let overlay = Arc::new(FakeEnvOverlay::new([
             ("env-a", FakeEnvDef::approved("normal")),
             ("env-b", FakeEnvDef::approved("normal")),
@@ -751,12 +762,21 @@ fn non_owner_cannot_set_or_widen_environments_but_can_narrow() {
         .unwrap();
 
         let rt = Runtime::new(figment::Figment::new(), data.clone());
+        let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+            .await
+            .unwrap();
         let r = roster_on(rt.clone(), &data).await;
         let shared = r.shared.clone();
         let actor = Roster::spawn(r);
         actor.register(ROSTER_ACTOR).unwrap();
 
-        let owner_chat = runtime::SessionId::new();
+        let owner_chat = agents
+            .ask(agent::NewRootSession {
+                cwd: None,
+                scope: agent::PeerScope::Owner,
+            })
+            .await
+            .unwrap();
         let theuth_desk = runtime::SessionId::new();
         shared.set_desk(AgentName::DEFAULT, theuth_desk);
         let ops_desk = runtime::SessionId::new();
@@ -902,6 +922,8 @@ fn non_owner_cannot_set_or_widen_environments_but_can_narrow() {
         );
 
         actor.kill();
+        agents.kill();
+        rt.shutdown.cancel();
         let _ = std::fs::remove_dir_all(&data);
     });
 }
