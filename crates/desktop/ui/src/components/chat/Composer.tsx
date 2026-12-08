@@ -57,6 +57,7 @@ import { pasteText } from '@/lib/paste-markdown'
 import { applyText } from '@/lib/text-edit'
 import { MENU_EDIT_EVENT } from '@/lib/menuEditRouter'
 import { isDesktop, touch } from '@/lib/platform'
+import { sessionLocation } from '@/lib/session-location'
 import { engineLabel, ownerUnreachable, parkIfOffline, retryNotOwner, routed, sessionDraining, useOwnerOffline } from '@/lib/owner'
 import { VIEW, isPrivate, usePrivate } from '@/lib/private'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -573,10 +574,12 @@ export function Composer({
   /** 183 §13 row 2: the one automatic resend after a `NotOwner` refusal. */
   const ownerRetried = useRef(false)
   const { data: mesh } = useMesh()
-  // 183 §12.1: a chat owned elsewhere says where it runs; `list_sessions` is the sidebar's warm cache.
+  // 183 §12.1: a chat that runs elsewhere (owned there, or a helper spawned on a node) says where; `list_sessions` is the sidebar's warm cache.
   const { data: rows } = useQuery({ queryKey: queryKeys.sessions, queryFn: () => api.list_sessions(), enabled: canQuery1_4 && (!!session) })
   const row = session ? rows?.find((r) => r.id === session) : undefined
-  const runsOn = row && !row.here ? engineLabel(row.owner, mesh?.peers) : undefined
+  const sliceAgent = useSessionField(session ?? '', 'agent')
+  const where = sessionLocation(row, sliceAgent ?? row?.agent, mesh)
+  const runsOn = where.engine ? engineLabel(where.engine, mesh?.peers) : undefined
   // 183 §5.6 / §13 row 11: a chat just created on another machine holds the next send until that machine is heard
   // from (its first event) or its row lists here; the engine forwards by id meanwhile, so this is the fallback.
   const start = useRemoteStart((s) => (session ? s.by[session] : undefined))

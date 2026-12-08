@@ -1,7 +1,7 @@
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery } from '@tanstack/react-query'
 import { useExports, useContacts } from '@/lib/contacts'
-import { engineLabel } from '@/lib/owner'
+import { locationName, sessionLocation } from '@/lib/session-location'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useMesh } from '@/components/tasks/queries'
 import type { A2APeerStatus as A2aPeerStatus } from "@/rpc/bindings/method.a2a.output"
@@ -59,8 +59,7 @@ export const isOutside = (from: string): boolean => /^(contact|peer):/.test(from
 
 function machineOf(row: SessionSummary, mesh: Directory['mesh']): string | undefined {
   if (!mesh) return undefined
-  if (row.here || !row.owner) return mesh.self_name
-  return engineLabel(row.owner, [{ id: mesh.self_id, name: mesh.self_name }, ...mesh.peers])
+  return locationName(sessionLocation(row, row.agent, mesh), mesh)
 }
 
 /**
