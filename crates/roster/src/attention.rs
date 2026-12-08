@@ -774,6 +774,8 @@ pub struct Inputs {
     pub agents: Vec<AgentSummary>,
     /// Active per-agent rate-limit breach episodes (at most one per `(subject, limit)`).
     pub limit_breaches: Vec<crate::limits::LimitBreach>,
+    /// Active flag-only behavioral guardrail alerts (pacer / spawn loop), deduped by stable id.
+    pub guardrail_alerts: Vec<crate::guardrail::GuardrailAlert>,
     /// Pending permission prompts with when they arrived.
     pub approvals: Vec<(ApprovalRequested, u64)>,
     /// Mesh peers.
@@ -1475,6 +1477,22 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
         });
     }
 
+    // Flag-only behavioral guardrail alerts (pacer / spawn loop): one deduped item per subject.
+    for g in &inputs.guardrail_alerts {
+        out.push(AttentionItem {
+            agent: g.agent.clone(),
+            session: Some(g.session.to_string()),
+            actions: Vec::new(),
+            ..item(
+                g.id.clone(),
+                AttentionKind::Budget,
+                g.title.clone(),
+                Some(g.detail.clone()),
+                g.at_ms,
+            )
+        });
+    }
+
     // 182 D9: one item per unreachable engine, id `node:<id>` — kind `home`
     // when tasks wait on it (the lease holder's view, past
     // `home_offline_ask_secs`): move them here, or keep waiting; nothing moves
@@ -2030,6 +2048,12 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
             None => vec![],
         }
     };
+    let guardrail_alerts_fut = async {
+        match &roster_actor {
+            Some(r) => r.ask(crate::ListGuardrailAlerts).await.unwrap_or_default(),
+            None => vec![],
+        }
+    };
     let mesh_fut = async {
         match &mesh_actor {
             Some(m) => match m.ask(mesh::Peers).await {
@@ -2142,6 +2166,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         tasks,
         agents,
         limit_breaches,
+        guardrail_alerts,
         (peers, engines),
         handoffs,
         secrets,
@@ -2159,6 +2184,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         tasks_fut,
         agents_fut,
         limit_breaches_fut,
+        guardrail_alerts_fut,
         mesh_fut,
         handoffs_fut,
         secrets_fut,
@@ -2477,6 +2503,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         packets,
         agents,
         limit_breaches,
+        guardrail_alerts,
         approvals: snap.pending.values().cloned().collect(),
         peers,
         handoffs,
