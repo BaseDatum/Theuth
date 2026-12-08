@@ -110,6 +110,21 @@ pub struct GetAgent(pub String);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PutAgent(pub AgentFile);
 
+/// 245: Set an agent's `profiles`, `tools_extra`, and `never` lists in `agents/<name>.md`.
+/// Refused for `theuth` when any narrowing is requested (Ruling 5). Changes apply to the
+/// agent's NEXT session, leaving any running session's frozen loadout unchanged (Ruling 4).
+#[derive(Clone, Debug)]
+pub struct SetAgentProfiles {
+    /// Agent name.
+    pub name: String,
+    /// Stacked profile names (`None` = unprofiled Everything; `Some([])` = base-only).
+    pub profiles: Option<Vec<String>>,
+    /// Extra groups or single tools.
+    pub tools_extra: Vec<String>,
+    /// Groups, MCP servers, or non-base tools unconditionally turned off.
+    pub never: Vec<String>,
+}
+
 /// An approved server add grants only the caller's agent, through its file.
 struct GrantMcp {
     agent: String,
@@ -1739,6 +1754,39 @@ impl Roster {
                 })
                 .await;
         }
+        // 245 Ruling 4 & 5: resolve the agent's profile loadout once at desk session start and
+        // freeze it; reopened desks keep their already-frozen loadout (`only_if_absent`).
+        {
+            let subject = if name == AgentName::DEFAULT {
+                ::tools::SessionSubject::RootTheuth
+            } else {
+                ::tools::SessionSubject::Scoped
+            };
+            match ::tools::profiles::resolve_for_subject(
+                &self.rt.data_dir,
+                subject,
+                f.profiles.as_deref(),
+                &f.tools_extra,
+                &f.never,
+                i64::try_from(now_ms()).unwrap_or(i64::MAX),
+            ) {
+                Ok(loadout) => {
+                    if let Err(e) = agents
+                        .ask(agent::InstallSessionLoadout {
+                            session,
+                            loadout,
+                            only_if_absent: existing.is_some(),
+                        })
+                        .await
+                    {
+                        tracing::warn!(agent = %name, "desk loadout not installed: {e}");
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(agent = %name, "desk loadout resolution failed: {e}");
+                }
+            }
+        }
         let now = now_ms();
         let episode = match self
             .store
@@ -2095,6 +2143,15 @@ impl Roster {
         if norm(&f.effort) != current.effort {
             return Err(
                 "theuth is the built-in default agent: its effort is set in Settings".into(),
+            );
+        }
+        if f.profiles.is_some()
+            || f.tools_extra.iter().any(|s| !s.trim().is_empty())
+            || f.never.iter().any(|s| !s.trim().is_empty())
+        {
+            return Err(
+                "root theuth desk always resolves to Everything; narrower profiles are refused"
+                    .into(),
             );
         }
         settle_memory_effort(&mut f, Some(&current)).await?;
@@ -5187,6 +5244,9 @@ impl Message<ListAgents> for Roster {
                             streams: 1,
                             suggestions: false,
                             limits: None,
+                            profiles: None,
+                            tools_extra: Vec::new(),
+                            never: Vec::new(),
                             body: String::new(),
                         },
                         status: AgentStatus::Invalid,
@@ -5398,6 +5458,65 @@ impl Message<PutAgent> for Roster {
         }
         let _ = ctx.actor_ref().tell(Reconcile).await;
         Ok(())
+    }
+}
+
+impl Message<SetAgentProfiles> for Roster {
+    type Reply = Result<AgentFile, String>;
+
+    async fn handle(
+        &mut self,
+        m: SetAgentProfiles,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let trimmed = m.name.trim();
+        let subject = if trimmed == AgentName::DEFAULT {
+            ::tools::SessionSubject::RootTheuth
+        } else {
+            ::tools::SessionSubject::Scoped
+        };
+        let profiles = m.profiles.map(|list| {
+            list.into_iter()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        });
+        let tools_extra: Vec<String> = m
+            .tools_extra
+            .into_iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let never: Vec<String> = m
+            .never
+            .into_iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let _ = ::tools::profiles::resolve_for_subject(
+            &self.rt.data_dir,
+            subject,
+            profiles.as_deref(),
+            &tools_extra,
+            &never,
+            i64::try_from(now_ms()).unwrap_or(i64::MAX),
+        )?;
+
+        if trimmed == AgentName::DEFAULT {
+            return Ok(self.theuth_file());
+        }
+        let mut current = self
+            .shared
+            .file(trimmed)
+            .ok_or_else(|| format!("unknown agent `{trimmed}`"))?;
+        current.profiles = profiles;
+        current.tools_extra = tools_extra;
+        current.never = never;
+        file::parse(current.name.as_str(), &file::render(&current))?;
+        self.write_file(&current).await?;
+        self.publish_agents().await;
+        Ok(current)
     }
 }
 
