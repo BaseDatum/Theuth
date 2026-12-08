@@ -663,6 +663,106 @@ pub trait Source: Send + Sync {
 /// `tell`: add a [`Source`] the inbox pulls from.
 pub struct RegisterSource(pub std::sync::Arc<dyn Source>);
 
+/// Adapter between [`schedule::AttentionSink`] and the [`Attention`] inbox [`Source`]:
+/// holds one item per `routine_unpinned:<name>` key, addressed to the creator agent
+/// when known or the owner (`agent: None`), and clears it when `schedule` clears it.
+#[derive(Default)]
+pub struct UnpinnedRoutineSink {
+    items: std::sync::Mutex<std::collections::BTreeMap<String, schedule::UnpinnedAttention>>,
+    attention: Option<kameo::actor::WeakActorRef<Attention>>,
+}
+
+impl UnpinnedRoutineSink {
+    /// Create a sink wired to the live [`Attention`] actor so raises and clears trigger a gather.
+    #[must_use]
+    pub fn new(attention: kameo::actor::WeakActorRef<Attention>) -> Self {
+        Self {
+            items: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            attention: Some(attention),
+        }
+    }
+
+    /// Convert one [`schedule::UnpinnedAttention`] record into an [`AttentionItem`].
+    #[must_use]
+    pub fn attention_item(u: &schedule::UnpinnedAttention) -> AttentionItem {
+        let id = format!("routine_unpinned:{}", u.name);
+        let title = format!(
+            "Routine `{}` has no machine pinned — it will not run",
+            u.name
+        );
+        let agent = u
+            .creator
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.strip_prefix("agent:").unwrap_or(s).to_owned());
+        let recipient = match &agent {
+            Some(a) => format!("For agent `{a}`"),
+            None => "For owner".to_owned(),
+        };
+        let detail_body = u.detail.trim();
+        let detail = if detail_body.is_empty() {
+            recipient
+        } else {
+            format!("{recipient} · {detail_body}")
+        };
+        AttentionItem {
+            agent,
+            ..AttentionItem::new(id, AttentionKind::Home, title, Some(detail), u.at_ms)
+        }
+    }
+
+    async fn notify(&self) {
+        if let Some(attn) = self
+            .attention
+            .as_ref()
+            .and_then(kameo::actor::WeakActorRef::upgrade)
+        {
+            let _ = attn.tell(GatherTick).await;
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl schedule::AttentionSink for UnpinnedRoutineSink {
+    async fn raise_unpinned(&self, item: schedule::UnpinnedAttention) {
+        let key = format!("routine_unpinned:{}", item.name);
+        if let Ok(mut map) = self.items.lock() {
+            map.entry(key)
+                .and_modify(|existing| {
+                    existing.creator = item.creator.clone();
+                    existing.title = item.title.clone();
+                    existing.detail = item.detail.clone();
+                })
+                .or_insert(item);
+        }
+        self.notify().await;
+    }
+
+    async fn clear_unpinned(&self, name: &str) {
+        let key = format!("routine_unpinned:{name}");
+        let removed = self
+            .items
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(&key))
+            .is_some();
+        if removed {
+            self.notify().await;
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Source for UnpinnedRoutineSink {
+    async fn items(&self) -> Vec<AttentionItem> {
+        self.items
+            .lock()
+            .map(|map| map.values().map(Self::attention_item).collect())
+            .unwrap_or_default()
+    }
+}
+
 /// What `derive` needs; the actor gathers it, tests build it by hand.
 #[derive(Default)]
 pub struct Inputs {
@@ -6942,5 +7042,97 @@ mod tests {
             agents.kill();
             agents.wait_for_shutdown().await;
         });
+    }
+
+    /// Unpinned-routine AttentionSink adapter: raising twice for the same file produces
+    /// a single `routine_unpinned:<name>` item addressed to the creator agent (or owner),
+    /// and clearing removes it.
+    #[tokio::test]
+    async fn unpinned_routine_sink_dedups_and_clears() {
+        use schedule::AttentionSink as _;
+
+        let sink = UnpinnedRoutineSink::default();
+        let make = |name: &str, creator: Option<&str>, at_ms: u64| schedule::UnpinnedAttention {
+            id: format!("routine_unpinned:{name}"),
+            name: name.to_owned(),
+            creator: creator.map(str::to_owned),
+            title: format!("Routine `{name}` has no machine pinned"),
+            detail: "error: no machine pinned — pin a machine in Routines".to_owned(),
+            at_ms,
+        };
+
+        // Raising twice for the same file yields one item with stable `at_ms`.
+        sink.raise_unpinned(make("nightly", Some("desk"), 1_000))
+            .await;
+        sink.raise_unpinned(make("nightly", Some("desk"), 2_000))
+            .await;
+
+        let items = sink.items().await;
+        assert_eq!(items.len(), 1, "duplicate raise must dedup: {items:?}");
+        assert_eq!(items[0].id, "routine_unpinned:nightly");
+        assert_eq!(items[0].kind, AttentionKind::Home);
+        assert_eq!(
+            items[0].title,
+            "Routine `nightly` has no machine pinned — it will not run"
+        );
+        assert_eq!(items[0].agent.as_deref(), Some("desk"));
+        assert!(
+            items[0]
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.starts_with("For agent `desk`")),
+            "{:?}",
+            items[0].detail
+        );
+        assert_eq!(items[0].at_ms, 1_000);
+
+        // An unpinned routine with no creator is addressed to the owner (`agent: None`).
+        sink.raise_unpinned(make("weekly", None, 3_000)).await;
+        let items = sink.items().await;
+        assert_eq!(items.len(), 2);
+        let weekly = items
+            .iter()
+            .find(|i| i.id == "routine_unpinned:weekly")
+            .expect("weekly item");
+        assert_eq!(weekly.agent, None);
+        assert!(
+            weekly
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.starts_with("For owner")),
+            "{:?}",
+            weekly.detail
+        );
+
+        // Flows through `derive` with `NeedsYou` alert and `"unpinned routine"` base reason.
+        let derived = derive(
+            &Inputs {
+                external: items,
+                ..Default::default()
+            },
+            &HashMap::new(),
+            5_000,
+        );
+        assert_eq!(derived.len(), 2);
+        for it in &derived {
+            assert_eq!(it.reasons[0].text, "unpinned routine");
+            assert_eq!(
+                crate::alert::class_of(it),
+                Some(crate::alert::AlertClass::NeedsYou)
+            );
+            assert_eq!(crate::alert::why_of(it), "a routine has no machine pinned");
+        }
+
+        // Clearing removes only that routine's item; clearing again leaves empty.
+        sink.clear_unpinned("nightly").await;
+        let remaining = sink.items().await;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "routine_unpinned:weekly");
+
+        sink.clear_unpinned("weekly").await;
+        assert!(sink.items().await.is_empty());
+        // Clearing an absent routine is a no-op.
+        sink.clear_unpinned("weekly").await;
+        assert!(sink.items().await.is_empty());
     }
 }

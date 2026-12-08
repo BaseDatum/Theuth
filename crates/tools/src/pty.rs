@@ -2535,6 +2535,8 @@ impl Message<Launch<LaunchPty>> for Jobs {
         );
         let resolved_program = (wrapped.program, wrapped.args);
         let s = match spawn(
+            &self.rt.data_dir,
+            m.session,
             &dir,
             legacy_log,
             &m.args,
@@ -3934,6 +3936,42 @@ struct Spawned {
     tree: ProcessTree,
 }
 
+/// Build the child environment map for a `start()` PTY job.
+///
+/// For non-cell agent PTYs (`!cell`), sets `THEUTH_SESSION_ID` and
+/// `THEUTH_DATA_DIR` (when not overridden) and prepends the build-slot shim
+/// directory (`<data_dir>/run/bin`) to `PATH`. Cell kernels (`cell == true`)
+/// remain strictly isolated.
+#[cfg(not(target_os = "ios"))]
+#[must_use]
+pub fn build_pty_env(
+    data_dir: &Path,
+    session: SessionId,
+    extra_env: &[(String, String)],
+    var_overrides: Option<&BTreeMap<String, String>>,
+    cell: bool,
+) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    env.insert("TERM".to_owned(), "xterm-256color".to_owned());
+    for (k, v) in extra_env {
+        env.insert(k.clone(), v.clone());
+    }
+    if let Some(vars) = var_overrides {
+        for (k, v) in vars {
+            env.insert(k.clone(), v.clone());
+        }
+    }
+    env.insert(AGENT_PTY_ENV.to_owned(), "1".to_owned());
+    if !cell {
+        env.entry("THEUTH_SESSION_ID".to_owned())
+            .or_insert_with(|| session.to_string());
+        env.entry("THEUTH_DATA_DIR".to_owned())
+            .or_insert_with(|| data_dir.to_string_lossy().into_owned());
+        platform::build_slots::prepend_shim_to_env_map(&mut env, data_dir);
+    }
+    env
+}
+
 /// 22 §4.1: [`platform::pty_command`] (`$SHELL -lc <command>` on Unix) — or
 /// `program` verbatim (171 §5.2) — on a fresh pty (initially `COLS×ROWS`,
 /// resized to the viewer; `setsid` + `TIOCSCTTY` in the child; ConPTY on
@@ -3941,7 +3979,10 @@ struct Spawned {
 /// disabled history), the child's tree adopted. A `cell` job inherits
 /// nothing: `args.env` is the whole kernel environment (171 §5.4).
 #[cfg(not(target_os = "ios"))]
+#[allow(clippy::too_many_arguments)]
 fn spawn(
+    data_dir: &Path,
+    session: SessionId,
     dir: &Path,
     log_path: Option<&Path>,
     args: &StartArgs,
@@ -3975,20 +4016,18 @@ fn spawn(
     if cell {
         cmd.env_clear();
     }
-    cmd.env("TERM", "xterm-256color");
-    for (k, v) in extra_env {
+    let child_env = build_pty_env(
+        data_dir,
+        session,
+        extra_env,
+        args.env
+            .as_ref()
+            .and_then(crate::spawn_wrap::EnvArg::var_overrides),
+        cell,
+    );
+    for (k, v) in child_env {
         cmd.env(k, v);
     }
-    for (k, v) in args
-        .env
-        .as_ref()
-        .and_then(crate::spawn_wrap::EnvArg::var_overrides)
-        .into_iter()
-        .flatten()
-    {
-        cmd.env(k, v);
-    }
-    cmd.env(AGENT_PTY_ENV, "1");
     let child = pair.slave.spawn_command(cmd)?;
     drop(pair.slave);
     let pid = child
@@ -8911,5 +8950,30 @@ mod tests {
         );
 
         crate::spawn_wrap::sync_overlay_cache(fx.session, None);
+    }
+
+    #[test]
+    fn pty_env_prepends_build_slot_shim_dir_for_agent_and_excludes_cells() {
+        let tmp = crate::test_dir("pty-shim");
+        let expected_shim = platform::build_slots::shim_dir(tmp.path());
+        let session = SessionId(uuid::Uuid::new_v4());
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert("PATH".to_owned(), "/usr/local/bin:/usr/bin".to_owned());
+        let agent_env = build_pty_env(tmp.path(), session, &[], Some(&overrides), false);
+        let first = std::env::split_paths(agent_env.get("PATH").unwrap())
+            .next()
+            .unwrap();
+        assert_eq!(first, expected_shim);
+        assert_eq!(
+            agent_env.get("THEUTH_SESSION_ID").map(String::as_str),
+            Some(session.to_string().as_str())
+        );
+
+        let cell_env = build_pty_env(tmp.path(), session, &[], None, true);
+        assert!(
+            !cell_env.contains_key("PATH"),
+            "cell kernels must remain isolated"
+        );
     }
 }

@@ -131,6 +131,9 @@ pub fn base_text(item: &AttentionItem) -> &'static str {
     if id.starts_with("misplaced:") {
         return "agent elsewhere";
     }
+    if id.starts_with("routine_unpinned:") {
+        return "unpinned routine";
+    }
     if id.starts_with("contact_roster:") {
         return "mesh alert";
     }

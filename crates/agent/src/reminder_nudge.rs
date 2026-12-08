@@ -322,7 +322,7 @@ mod tests {
     fn format_truncates_utf8_safely_and_collapses_newlines() {
         let now = dt(2026, 12, 4, 15, 0);
         // Multi-byte chars + newlines: must stay single-line and <= PREVIEW_MAX chars.
-        let msg = "check\n  gate\t🚀🔥🎯 café résumé naïve über-long-message-here";
+        let msg = "check\n  gate\t𐍈𐌰𐌱 café résumé naïve über-long-message-here";
         let r = rem("r1", dt(2026, 12, 4, 15, 10), msg);
         let out = format_nudge(&[r], now).unwrap();
         assert!(!out.contains('\n'), "{out}");
@@ -335,7 +335,7 @@ mod tests {
             "len={} preview={preview:?}",
             preview.chars().count()
         );
-        assert!(preview.starts_with("check gate 🚀🔥🎯 café"), "{preview:?}");
+        assert!(preview.starts_with("check gate 𐍈𐌰𐌱 café"), "{preview:?}");
 
         // Empty/whitespace message omits empty quotes cleanly.
         let blank = rem("r2", dt(2026, 12, 4, 15, 20), "  \n\t ");
