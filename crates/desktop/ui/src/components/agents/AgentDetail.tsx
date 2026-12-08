@@ -7,6 +7,7 @@ import { useAction } from '@/components/settings/shared'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { ExternalLink, GitFork, Trash2 } from 'lucide-react'
 import { useState } from 'react'
+import { isGuest } from '@/link/guest'
 import { SectionBand } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
 import { TaskCard } from '@/components/tasks/Board'
@@ -39,6 +40,7 @@ import { CharterEditor } from './CharterEditor'
 import { fallbackError } from './FallbackModelEditor'
 import { AccessFields, BudgetField, Field, RuntimeFields, agentPutPayload, budgetError, rootRefusal } from './RuntimeAccessFields'
 import { ActiveSwitch, ActivityChip, AgentAvatar, BudgetBar, PausedChip } from './identity'
+import { draftEnvironments, environmentsRefusal } from './environments-lock'
 import { MemoryBadge } from './MemoryBadge'
 import { ReplySuggestionsSwitch } from './ReplySuggestions'
 import { useAgentActions, useAgentFile } from './queries'
@@ -483,12 +485,22 @@ function Runtime({ file: f, agents }: { file: AgentFile; agents: AgentSummary[] 
   const [d, setD] = useState<Draft & Pick<AgentFile, 'paused' | 'proposed_by'>>(f)
   const [memoryError, setMemoryError] = useState<string>()
   const [refusal, setRefusal] = useState<string>()
+  const [envError, setEnvError] = useState<string>()
+  // The desktop is the owner; only a share-link guest container (`/d`) is not. The engine refuses a widening without an owner press anyway.
+  const owner = !isGuest()
   // `suggestions` saves on its own (ReplySuggestionsSwitch): the draft always carries the saved value, never a stale one.
   const draft = 'suggestions' in f ? { ...d, suggestions: f.suggestions } : d
   const dirty = JSON.stringify(draft) !== JSON.stringify(f)
   const invalid = streamsError(d.streams) !== null || fallbackError(d.fallback) !== null || (root && budgetError(d) !== undefined)
   const edit = <K extends keyof Draft>(k: K, v: Draft[K]) => {
     setRefusal(undefined)
+    if (k === 'environments') setEnvError(undefined)
+    // A file saved without `environments:` stays without it when the user ends with none: never send `[]` unprompted.
+    if (k === 'environments') {
+      const next = draftEnvironments(f.environments, v as string[])
+      setD(({ environments: _, ...rest }) => (next === undefined ? rest : { ...rest, environments: next }))
+      return
+    }
     setD((x) => ({ ...x, [k]: v }))
   }
   return (
@@ -524,7 +536,7 @@ function Runtime({ file: f, agents }: { file: AgentFile; agents: AgentSummary[] 
         )}
         <section>
           <h4 className="mb-3 text-sm font-semibold">Access</h4>
-          <AccessFields d={d} set={edit} />
+          <AccessFields d={d} set={edit} envs={root ? undefined : { canEdit: owner, error: envError }} />
         </section>
       </div>
       <footer className="sticky bottom-0 flex shrink-0 flex-wrap items-center gap-2 border-t border-border-subtle bg-background px-4 py-2">
@@ -534,14 +546,20 @@ function Runtime({ file: f, agents }: { file: AgentFile; agents: AgentSummary[] 
           </p>
         )}
         <span className="min-w-0 flex-1 text-[13px] text-fg-tertiary">{dirty && 'You have unsaved changes.'}</span>
-        <Button variant="ghost" size="sm" disabled={!dirty || put.isPending} onClick={() => { setD(f); setMemoryError(undefined); setRefusal(undefined) }}>
+        <Button variant="ghost" size="sm" disabled={!dirty || put.isPending} onClick={() => { setD(f); setMemoryError(undefined); setRefusal(undefined); setEnvError(undefined) }}>
           Discard
         </Button>
         <Button size="sm" disabled={!dirty || invalid || put.isPending} onClick={() => put.mutate(agentPutPayload(draft), {
           onError: (error) => {
             const rejected = rootRefusal(error)
             const message = memoryRefusal(error)
-            // A refusal reads inline with the draft kept; an isolated-memory one belongs to its own field (the root has none).
+            const envs = root ? undefined : environmentsRefusal(error)
+            // A refusal reads inline with the draft kept; an isolated-memory one belongs to its own field, an environments one
+            // to its field too, chips kept to fix (the root has neither).
+            if (envs && !message) {
+              setEnvError(envs)
+              return
+            }
             if (rejected && (root || !message)) {
               setRefusal(rejected)
               return
