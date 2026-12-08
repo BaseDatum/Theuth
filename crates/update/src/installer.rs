@@ -555,14 +555,15 @@ impl Restarter for SystemRestarter {
         tokio::spawn(async move {
             // Allow the JSON-RPC response to flush on the wire before draining.
             tokio::time::sleep(Duration::from_millis(150)).await;
-            if kind == InstallKind::MacosApp && !platform::service::managed() {
-                if let Some(bundle) = exe.as_deref().and_then(macos_bundle_dir) {
-                    agent::supervisor::drain_engine(&rt, "update").await;
-                    rt.shutdown.cancel();
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    relaunch_macos_bundle_detached(&bundle);
-                    std::process::exit(0);
-                }
+            if kind == InstallKind::MacosApp
+                && !platform::service::managed()
+                && let Some(bundle) = exe.as_deref().and_then(macos_bundle_dir)
+            {
+                agent::supervisor::drain_engine(&rt, "update").await;
+                rt.shutdown.cancel();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                relaunch_macos_bundle_detached(&bundle);
+                std::process::exit(0);
             }
             crate::drain_and_exit(&rt).await;
         });
