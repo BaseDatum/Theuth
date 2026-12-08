@@ -157,8 +157,9 @@ pub use registry::{
 };
 pub use registry::{
     Allowlisted, CancelCalls, ContactScoped, EffectiveCap, GetLoadout, InstallResources,
-    ListToolCatalog, LoadGroup, RemoveResources, RestoreApprovals, RestoreHidden, SetAllowOnly,
-    SetLoadout, SetNoLan, SetNonOwnerThread, SetPromoteAfter, SetTurnCap, mark_non_owner_thread,
+    IsOwnerAbsent, ListToolCatalog, LoadGroup, RemoveResources, RestoreApprovals, RestoreHidden,
+    SetAllowOnly, SetLoadout, SetNoLan, SetNonOwnerThread, SetPromoteAfter, SetTurnCap,
+    mark_non_owner_thread,
 };
 pub use reminder::{
     CancelReminder, CancelReminders, RearmReminder, ReminderEvent, ReminderView, SetReminder,

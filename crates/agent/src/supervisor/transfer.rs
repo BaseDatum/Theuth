@@ -260,6 +260,7 @@ impl Agents {
             .remove(&session)
             .and_then(|l| l.parent.map(|(p, _)| p));
         self.running.remove(&session);
+        self.release_stopped_actor_ledger(session, true).await;
         self.recheck_suppressed_for(session).await;
         if let Some(p) = parent {
             self.recheck_suppressed_for(p).await;

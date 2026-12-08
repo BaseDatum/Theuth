@@ -159,7 +159,7 @@ export function Autoresearch() {
             <ToggleGroupItem value="flag">Flag only</ToggleGroupItem>
           </ToggleGroup>
         </Row>
-        <Row stack label="Bench lock" description="builtin takes a mkdir slot under /tmp/theuth-bench-slots; or a wrapper command (e.g. ~/.theuth/bin/build-lock) so builds and benchmarks exclude each other.">
+        <Row stack label="Bench lock" description="builtin takes a mkdir slot under /tmp/theuth-bench-slots; or a wrapper command the sample runs under.">
           <Input
             key={s?.bench.lock}
             dictate={false}

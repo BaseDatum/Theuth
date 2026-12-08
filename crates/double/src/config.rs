@@ -135,7 +135,7 @@ pub struct TierA {
 pub struct TierB {
     /// Off: no Tier B runs.
     pub enabled: bool,
-    /// Allow Tier B on this machine (inside the window, on AC, idle, holding a build slot,
+    /// Allow Tier B on this machine (inside the window, on AC, idle,
     /// aborting within one step on keyboard / mouse activity). Off: a mesh GPU node or nothing.
     pub local: bool,
     /// LoRA rank.

@@ -2217,7 +2217,6 @@ impl Message<StartPty> for Jobs {
         let grace = self.grace;
         let journal = Arc::clone(&self.journal);
         let session = m.session;
-        let data_dir = self.rt.data_dir.clone();
         // Admission leaves the mailbox (47 §4.1); `Launch` spawns under the
         // actor's state; the readiness wait below runs under the caller's
         // invocation so it counts until it actually ends (47 §4.2 rule 3).
@@ -2286,12 +2285,7 @@ impl Message<StartPty> for Jobs {
                         };
                         let (program, argv) = match m.program.take() {
                             Some((p, a)) => (p, a),
-                            None => agent_pty_command(
-                                &data_dir,
-                                &m.args.command,
-                                m.pty_shell.as_deref(),
-                                false,
-                            ),
+                            None => platform::pty_command(&m.args.command, m.pty_shell.as_deref()),
                         };
                         let wrapped = match wrap
                             .wrap_command(crate::spawn_wrap::SpawnSpec {
@@ -2530,12 +2524,7 @@ impl Message<Launch<LaunchPty>> for Jobs {
         // `terminals.history.shell_integration` is true (never touches user dotfiles).
         let (base_program, base_argv) = match &m.program {
             Some((path, argv)) => (path.clone(), argv.clone()),
-            None => agent_pty_command(
-                &self.rt.data_dir,
-                &m.args.command,
-                m.pty_shell.as_deref(),
-                cell,
-            ),
+            None => platform::pty_command(&m.args.command, m.pty_shell.as_deref()),
         };
         let wrapped = crate::shell_registry::prepare_agent_shell(
             &self.rt.data_dir,
@@ -2546,8 +2535,6 @@ impl Message<Launch<LaunchPty>> for Jobs {
         );
         let resolved_program = (wrapped.program, wrapped.args);
         let s = match spawn(
-            &self.rt.data_dir,
-            m.session,
             &dir,
             legacy_log,
             &m.args,
@@ -3947,79 +3934,6 @@ struct Spawned {
     tree: ProcessTree,
 }
 
-/// Build `(program, argv)` for a `start()` PTY job.
-///
-/// For non-cell Unix login shells (`$SHELL -lc <command>`), re-prepends the
-/// build-slot shim directory (`<data_dir>/run/bin`) to `PATH` inside the
-/// command preamble so it runs after macOS `path_helper` (`/etc/zprofile`,
-/// `/etc/profile`) and user login profiles (`~/.zprofile`, `~/.bash_profile`,
-/// `~/.profile`), preserving the user's full login environment without touching
-/// any dotfiles.
-#[cfg(not(target_os = "ios"))]
-pub(crate) fn agent_pty_command(
-    data_dir: &Path,
-    command: &str,
-    override_shell: Option<&Path>,
-    cell: bool,
-) -> (PathBuf, Vec<String>) {
-    let (program, mut argv) = platform::pty_command(command, override_shell);
-    #[cfg(unix)]
-    if !cell && argv.len() == 2 && argv[0] == "-lc" {
-        let shim = platform::build_slots::shim_dir(data_dir);
-        let quoted = platform::shell::single_quote(&shim.to_string_lossy());
-        let shell_name = program
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let preamble = match shell_name.as_str() {
-            "fish" => format!("set -gx PATH {quoted} $PATH"),
-            "csh" | "tcsh" => format!("setenv PATH {quoted}:\"$PATH\""),
-            _ => format!("PATH={quoted}\"${{PATH:+:$PATH}}\"; export PATH"),
-        };
-        argv[1] = format!("{preamble}\n{}", argv[1]);
-    }
-    #[cfg(not(unix))]
-    let _ = (data_dir, cell);
-    (program, argv)
-}
-
-/// Build the child environment map for a `start()` PTY job.
-///
-/// For non-cell agent PTYs (`!cell`), sets `THEUTH_SESSION_ID` and
-/// `THEUTH_DATA_DIR` (when not overridden) and prepends the build-slot shim
-/// directory (`<data_dir>/run/bin`) to `PATH`. Cell kernels (`cell == true`)
-/// remain strictly isolated.
-#[cfg(not(target_os = "ios"))]
-#[must_use]
-pub fn build_pty_env(
-    data_dir: &Path,
-    session: SessionId,
-    extra_env: &[(String, String)],
-    var_overrides: Option<&BTreeMap<String, String>>,
-    cell: bool,
-) -> BTreeMap<String, String> {
-    let mut env = BTreeMap::new();
-    env.insert("TERM".to_owned(), "xterm-256color".to_owned());
-    for (k, v) in extra_env {
-        env.insert(k.clone(), v.clone());
-    }
-    if let Some(vars) = var_overrides {
-        for (k, v) in vars {
-            env.insert(k.clone(), v.clone());
-        }
-    }
-    env.insert(AGENT_PTY_ENV.to_owned(), "1".to_owned());
-    if !cell {
-        env.entry("THEUTH_SESSION_ID".to_owned())
-            .or_insert_with(|| session.to_string());
-        env.entry("THEUTH_DATA_DIR".to_owned())
-            .or_insert_with(|| data_dir.to_string_lossy().into_owned());
-        platform::build_slots::prepend_shim_to_env_map(&mut env, data_dir);
-    }
-    env
-}
-
 /// 22 §4.1: [`platform::pty_command`] (`$SHELL -lc <command>` on Unix) — or
 /// `program` verbatim (171 §5.2) — on a fresh pty (initially `COLS×ROWS`,
 /// resized to the viewer; `setsid` + `TIOCSCTTY` in the child; ConPTY on
@@ -4027,10 +3941,7 @@ pub fn build_pty_env(
 /// disabled history), the child's tree adopted. A `cell` job inherits
 /// nothing: `args.env` is the whole kernel environment (171 §5.4).
 #[cfg(not(target_os = "ios"))]
-#[allow(clippy::too_many_arguments)]
 fn spawn(
-    data_dir: &Path,
-    session: SessionId,
     dir: &Path,
     log_path: Option<&Path>,
     args: &StartArgs,
@@ -4064,18 +3975,20 @@ fn spawn(
     if cell {
         cmd.env_clear();
     }
-    let child_env = build_pty_env(
-        data_dir,
-        session,
-        extra_env,
-        args.env
-            .as_ref()
-            .and_then(crate::spawn_wrap::EnvArg::var_overrides),
-        cell,
-    );
-    for (k, v) in child_env {
+    cmd.env("TERM", "xterm-256color");
+    for (k, v) in extra_env {
         cmd.env(k, v);
     }
+    for (k, v) in args
+        .env
+        .as_ref()
+        .and_then(crate::spawn_wrap::EnvArg::var_overrides)
+        .into_iter()
+        .flatten()
+    {
+        cmd.env(k, v);
+    }
+    cmd.env(AGENT_PTY_ENV, "1");
     let child = pair.slave.spawn_command(cmd)?;
     drop(pair.slave);
     let pid = child
@@ -8998,116 +8911,5 @@ mod tests {
         );
 
         crate::spawn_wrap::sync_overlay_cache(fx.session, None);
-    }
-
-    #[test]
-    fn pty_env_prepends_build_slot_shim_dir_for_agent_and_excludes_cells() {
-        let tmp = crate::test_dir("pty-shim");
-        let expected_shim = platform::build_slots::shim_dir(tmp.path());
-        let session = SessionId(uuid::Uuid::new_v4());
-
-        let mut overrides = BTreeMap::new();
-        overrides.insert("PATH".to_owned(), "/usr/local/bin:/usr/bin".to_owned());
-        let agent_env = build_pty_env(tmp.path(), session, &[], Some(&overrides), false);
-        let first = std::env::split_paths(agent_env.get("PATH").unwrap())
-            .next()
-            .unwrap();
-        assert_eq!(first, expected_shim);
-        assert_eq!(
-            agent_env.get("THEUTH_SESSION_ID").map(String::as_str),
-            Some(session.to_string().as_str())
-        );
-
-        let cell_env = build_pty_env(tmp.path(), session, &[], None, true);
-        assert!(
-            !cell_env.contains_key("PATH"),
-            "cell kernels must remain isolated"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn start_pty_login_shell_resolves_cargo_to_shim_after_profile_path_rewrite() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let fx = fixture(Duration::from_secs(5), Duration::from_secs(60)).await;
-        let shim_dir = platform::build_slots::shim_dir(&fx.dir);
-        let other_bin = fx.dir.join("other-bin");
-        let fake_home = fx.dir.join("fake-home");
-        std::fs::create_dir_all(&shim_dir).unwrap();
-        std::fs::create_dir_all(&other_bin).unwrap();
-        std::fs::create_dir_all(&fake_home).unwrap();
-
-        let write_exec = |dir: &Path, name: &str| {
-            let p = dir.join(name);
-            std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-            p
-        };
-        let shim_cargo = write_exec(&shim_dir, "cargo");
-        let _other_cargo = write_exec(&other_bin, "cargo");
-
-        // Simulate macOS path_helper / user login profile pushing system/third-party bins
-        // ahead of the inherited PATH while also exporting a login profile variable.
-        let profile = format!(
-            "export PATH=\"{}:/usr/bin:/bin:$PATH\"\nexport FROM_LOGIN_PROFILE=\"yes-kept\"\n",
-            other_bin.display()
-        );
-        for rc in [".zprofile", ".bash_profile", ".profile"] {
-            std::fs::write(fake_home.join(rc), &profile).unwrap();
-        }
-
-        let shell = ["/bin/zsh", "/bin/bash", "/bin/sh"]
-            .into_iter()
-            .map(PathBuf::from)
-            .find(|p| p.is_file())
-            .expect("unix shell must exist");
-
-        let out_file = fx.dir.join("resolved.txt");
-        let mut args = start_args(&format!(
-            "printf '%s\\n%s\\n' \"$(command -v cargo)\" \"${{FROM_LOGIN_PROFILE:-none}}\" > '{}'",
-            out_file.display()
-        ));
-        let mut vars = BTreeMap::new();
-        vars.insert("HOME".to_owned(), fake_home.to_string_lossy().into_owned());
-        vars.insert(
-            "THEUTH_ORIG_ZDOTDIR".to_owned(),
-            fake_home.to_string_lossy().into_owned(),
-        );
-        args.env = Some(crate::spawn_wrap::EnvArg::Vars(vars));
-
-        let res = fx
-            .jobs
-            .ask(StartPty {
-                session: fx.session,
-                call_id: "c-pty-login-shim".into(),
-                args,
-                cwd: fx.dir.clone(),
-                ready_timeout: Duration::from_secs(5),
-                idle_after: Some(Duration::from_secs(10)),
-                root: fx.dir.clone(),
-                activity: None,
-                pty_shell: Some(shell),
-                program: None,
-                cell: None,
-            })
-            .await
-            .unwrap();
-        assert!(!res.is_error, "start() failed: {}", res.content);
-
-        let recorded = std::fs::read_to_string(&out_file)
-            .expect("PTY command must have written resolved cargo path");
-        let mut lines = recorded.lines();
-        let resolved_cargo = lines.next().unwrap_or("");
-        let login_var = lines.next().unwrap_or("");
-        assert_eq!(
-            login_var, "yes-kept",
-            "login profile environment must be preserved; got: {recorded:?}"
-        );
-        assert_eq!(
-            Path::new(resolved_cargo),
-            shim_cargo.as_path(),
-            "command -v cargo in start() login PTY must resolve to shim dir"
-        );
     }
 }

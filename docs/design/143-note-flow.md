@@ -49,5 +49,5 @@ Status: contract for wave 143 (2026-10-08). Two omp workers (W1, W2) off main `8
 - No engine/RPC change, no Rust, no bindings regeneration, no new note kinds, no change to the pop-out window's default size (960×720 — a portrait default for note windows is a follow-up in `commands.rs`), no TUI.
 - Do not create, rename, send messages in, or delete anything on Sky's live engine while taking screenshots: it is read-only for proof. Use an existing note id from `/notes`; never press Send in a composer.
 
-## Gates (each worker, in its own worktree, under build-lock)
-`BUILD_LABEL=143-W<n> nice -n 10 ~/.theuth/bin/build-lock bun run check` (tsc 0 — judge by files you touched if the baseline log says FAIL), `… build-lock bunx vitest run <your dirs>` (W1: `src/lib src/components/sidebar src/components/meeting`; W2: `src/lib src/components/notes`), no `vite build`, no full vitest, no cargo, no `just`, no Tauri CLI. The orchestrator runs the full gate on the integrated tree.
+## Gates (each worker, in its own worktree)
+`nice -n 10 bun run check` (tsc 0 — judge by files you touched if the baseline log says FAIL), `bunx vitest run <your dirs>` (W1: `src/lib src/components/sidebar src/components/meeting`; W2: `src/lib src/components/notes`), no `vite build`, no full vitest, no cargo, no `just`, no Tauri CLI. The orchestrator runs the full gate on the integrated tree.

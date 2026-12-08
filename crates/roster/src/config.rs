@@ -118,6 +118,9 @@ pub struct TheuthOverrides {
     pub suggestions: Option<bool>,
     /// Optional per-agent concurrency and hourly rate limits for `theuth`.
     pub limits: Option<crate::types::AgentLimits>,
+    /// Approved environment names auto-activated on `theuth`'s desk sessions.
+    #[serde(default)]
+    pub environments: Vec<String>,
 }
 
 impl Default for RosterConfig {

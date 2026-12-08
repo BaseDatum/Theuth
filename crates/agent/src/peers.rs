@@ -39,7 +39,7 @@ use crate::supervisor::{
 use crate::{AGENT_ACTOR, AgentConfig, Agents, ListModels};
 
 fn default_progress() -> bool {
-    true
+    false
 }
 
 /// Arguments for [`SpawnSubagentTool`].
@@ -68,7 +68,7 @@ pub struct SpawnSubagentArgs {
     /// Skills from ~/.theuth/skills (by name) written into an external harness's cwd for it to load, on top of the `always` ones; removed when it stops. Only for an external harness — a theuth subagent has `load_skill()`.
     #[serde(default)]
     pub skills: Vec<String>,
-    /// Deliver every interim child turn-end as a `<message>` (default: true — every interim turn-end is delivered as today; pass `progress: false` for quiet mode, where only the final result, explicit `await_reply` messages, and errors wake you and interim turn-ends stay in the child's transcript and are summarised on the final message).
+    /// Deliver every interim child turn-end as a `<message>` (default: false — only the final result, explicit `await_reply` messages, and errors wake you; interim turn-ends stay in the child's transcript and are summarised on the final message; pass `progress: true` to receive every interim turn-end).
     #[serde(default = "default_progress")]
     pub progress: bool,
 }
@@ -237,7 +237,7 @@ impl Tool for SpawnSubagentTool {
     fn description(&self) -> String {
         let mut s = String::from(
             "Delegate a complete, self-contained task to a subagent running in its own session while you continue. \
-             Returns immediately with its name and address; its result arrives later as a <message from=\"session:<id>\"> input when it finishes (when communication is on) — interim turn ends are delivered by default (`progress: true`); pass `progress: false` for quiet mode (only the final result, explicit `await_reply` messages, and errors wake you), so do not poll. \
+             Returns immediately with its name and address; its result arrives later as a <message from=\"session:<id>\"> input when it finishes (when communication is on) — interim turn ends aren't delivered unless `progress: true` (quiet mode is the default: only the final result, explicit `await_reply` messages, and errors wake you), so do not poll. \
              Several calls in one message run concurrently. Message it with send_message. \
              For a theuth subagent, omit `model` and `effort`: the user's subagent defaults apply. Set them only when the user asks for a specific model or effort. \
              `tools: read_only` (or `mutating`) caps what the subagent and its descendants may run at that risk (`destructive` = no cap); an investigation that must not change anything gets `read_only`. \

@@ -1,9 +1,9 @@
 //! The training cycle (126 §8.1): one state machine per run —
-//! `idle → eligible → waiting → acquiring → running → evaluating → promoted |
+//! `idle → eligible → waiting → running → evaluating → promoted |
 //! rejected → idle` — with the preconditions of [`crate::precond`] re-checked
 //! every 60 s while waiting and at every step boundary while running (a
-//! violation pauses the run and releases the build slot; it resumes when the
-//! preconditions hold again), a run cap of `training.run_cap_min` minutes of
+//! violation pauses the run; it resumes when the preconditions hold again),
+//! a run cap of `training.run_cap_min` minutes of
 //! `running` per night (cumulative per run; the run sleeps to the next night),
 //! `rejected: stale` after three nights, and exactly one run at a time.
 //! Transitions are `runs` rows and `DoubleTrainingState` events.
@@ -30,7 +30,7 @@ use tokio::time::Duration;
 
 use crate::config::{DoubleConfig, Training};
 use crate::events::{DoubleTrainingState, DoubleVersionActivated};
-use crate::precond::{self, Blocker, BuildSlot, Sensors, TRAIN_LABEL, Window};
+use crate::precond::{self, Blocker, Sensors, Window};
 use crate::store::{RunRow, Store, VersionRow};
 use crate::types::{DoubleExport, DoubleRun, DoubleStatus, RunId, RunState, Tier, Venue};
 use crate::venue::{self, Resolved};
@@ -40,7 +40,7 @@ use crate::versions;
 pub const ACTOR: &str = "double-sched";
 /// Tier A fires after this many new labels (§7.2).
 pub const TIER_A_LABELS: u32 = 25;
-/// Precondition / slot retry period.
+/// Precondition retry period.
 pub const RETRY: Duration = Duration::from_secs(60);
 /// A run that has not finished after this many nights is `rejected: stale`.
 pub const MAX_NIGHTS: u32 = 3;
@@ -85,8 +85,6 @@ pub struct Deps {
     pub training: Arc<Mutex<Training>>,
     /// The sensors.
     pub sensors: Arc<dyn Sensors>,
-    /// Build slot directory.
-    pub slots: PathBuf,
 }
 
 impl Deps {
@@ -143,40 +141,14 @@ async fn drive(d: &Deps, run: &mut RunRow, trainer: &mut dyn Trainer) -> anyhow:
     trainer.bind(&run.id, &run.venue);
     wait_for_preconditions(d, run).await?;
 
-    let needs_slot = run.tier != Tier::A;
     let steps = trainer.steps().max(1);
     let cap = Duration::from_secs(u64::from(d.training().run_cap_min) * 60);
-    let mut slot: Option<BuildSlot> = None;
     let mut tonight: Option<NaiveDate> = None;
     let mut spent = Duration::ZERO;
     let mut nights = 0u32;
     let mut finished = None;
 
     for i in 0..steps {
-        // Acquire (or re-acquire after a pause) the slot.
-        if needs_slot && slot.is_none() {
-            d.transition(run, RunState::Acquiring, None, "taking the build slot")
-                .await?;
-            loop {
-                match BuildSlot::try_acquire(
-                    &d.slots,
-                    TRAIN_LABEL,
-                    &format!("tier {} {}", run.tier.as_str(), run.id),
-                )? {
-                    Some(s) => {
-                        slot = Some(s);
-                        break;
-                    }
-                    None => {
-                        d.transition(run, RunState::Waiting, None, "build slot held")
-                            .await?;
-                        tokio::time::sleep(RETRY).await;
-                        wait_for_preconditions(d, run).await?;
-                    }
-                }
-            }
-        }
-
         // The night and its cap.
         let night = current_night(d);
         if tonight != Some(night) {
@@ -205,7 +177,6 @@ async fn drive(d: &Deps, run: &mut RunRow, trainer: &mut dyn Trainer) -> anyhow:
         }
         // Step boundary: cap, then preconditions.
         if spent >= cap {
-            slot = None; // release
             d.transition(
                 run,
                 RunState::Paused,
@@ -224,7 +195,6 @@ async fn drive(d: &Deps, run: &mut RunRow, trainer: &mut dyn Trainer) -> anyhow:
         }
         let blockers = precond::check(run.tier, &d.training(), d.sensors.as_ref()).await;
         if !blockers.is_empty() {
-            slot = None;
             d.transition(
                 run,
                 RunState::Paused,
@@ -236,7 +206,6 @@ async fn drive(d: &Deps, run: &mut RunRow, trainer: &mut dyn Trainer) -> anyhow:
             wait_for_preconditions(d, run).await?;
         }
     }
-    drop(slot);
 
     d.transition(
         run,
@@ -625,9 +594,7 @@ pub fn start(
         training: Arc::new(Mutex::new(cfg.training.clone())),
         sensors: Arc::new(precond::Live {
             data_dir: rt.data_dir.clone(),
-            slots: PathBuf::from(precond::SLOT_DIR),
         }),
-        slots: PathBuf::from(precond::SLOT_DIR),
         rt: rt.clone(),
     };
     let actor = Scheduler::spawn_with_mailbox(
@@ -915,7 +882,6 @@ mod tests {
             models: dir.path().join("double/models"),
             training: Arc::new(Mutex::new(Training::default())),
             sensors: fake.clone(),
-            slots: dir.path().join("slots"),
         };
         Harness {
             _dir: dir,
@@ -1035,7 +1001,6 @@ mod tests {
             states(&h),
             vec![
                 RunState::Eligible,
-                RunState::Acquiring,
                 RunState::Running,
                 RunState::Running,
                 RunState::Running,
@@ -1048,7 +1013,6 @@ mod tests {
             "v-3"
         );
         assert_eq!(versions::pointer(&h.deps.models).as_deref(), Some("v-3"));
-        assert!(!h.deps.slots.join("0").exists(), "slot released");
         let row = h.deps.store.runs(1).await.unwrap().remove(0);
         assert_eq!(row.state, RunState::Promoted);
         assert!(row.ended_at.is_some());
@@ -1108,9 +1072,9 @@ mod tests {
         assert_eq!(s[1], RunState::Waiting, "{s:?}");
         assert!(s.contains(&RunState::Paused), "{s:?}");
         let paused_at = s.iter().position(|x| *x == RunState::Paused).unwrap();
-        // Resumes through the acquire path (the slot was released at the pause).
+        // Resumes once preconditions hold again.
         assert!(
-            matches!(s[paused_at + 1], RunState::Waiting | RunState::Acquiring),
+            matches!(s[paused_at + 1], RunState::Waiting | RunState::Running),
             "{s:?}"
         );
         assert!(s[paused_at + 1..].contains(&RunState::Running), "{s:?}");
@@ -1162,10 +1126,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tier_a_takes_no_slot_but_waits_on_a_foreign_one() {
+    async fn tier_a_waits_on_live_capture() {
         let h = harness().await;
         tokio::time::pause();
-        h.fake.foreign.lock().push("126-W1".into());
+        *h.fake.live.lock() = Some("meeting");
         let ran = Arc::new(PMutex::new(Vec::new()));
         let mut t = Steps {
             steps: 1,
@@ -1177,7 +1141,7 @@ mod tests {
         let (fake, ev) = (h.fake.clone(), h.events.clone());
         tokio::spawn(async move {
             seen(&ev, RunState::Waiting, 1).await;
-            fake.foreign.lock().clear();
+            *fake.live.lock() = None;
         });
         let mut run = run_row(Tier::A);
         assert_eq!(run_one(&h.deps, &mut run, &mut t).await, RunState::Promoted);
@@ -1185,7 +1149,6 @@ mod tests {
         let s = states(&h);
         assert!(!s.contains(&RunState::Acquiring), "{s:?}");
         assert_eq!(s[1], RunState::Waiting);
-        assert!(!h.deps.slots.exists());
     }
 
     #[tokio::test]

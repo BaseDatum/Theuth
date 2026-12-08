@@ -379,9 +379,9 @@ impl runtime::Plugin for AppPlugin {
                         })))
                         .await;
                     let _ = reg
-                        .ask(tools::RegisterTool(Arc::new(RoutineDraftTool {
-                            core: core.clone(),
-                        })))
+                        .ask(tools::RegisterTool(Arc::new(RoutineDraftTool::new(
+                            core.clone(),
+                        ))))
                         .await;
                     let _ = reg
                         .ask(tools::RegisterTool(Arc::new(StudyDraftTool {

@@ -67,13 +67,14 @@ pub async fn reap_jobs(store: &Store) -> ReapReport {
 /// [`reap_jobs`] over an already computed open-turn set (`Scope::Here`).
 pub async fn reap_jobs_in(store: &Store, open: &[OpenTurnRow]) -> ReapReport {
     let (report, reaped) = reap(store, open).await;
-    tell_jobs(reaped).await;
+    let _ = tell_jobs(reaped).await;
     report
 }
 
 /// [`reap_jobs_in`] for boot: also returns the sessions whose reaped jobs will
 /// inject a `<job_result exit="lost">` wake (so boot reconciliation leaves
-/// their open `child_result` waits for the waking turn).
+/// their open `child_result` waits for the waking turn). Only populated when
+/// `tell_jobs` actually reaches `JOBS_ACTOR`.
 pub(crate) async fn reap_jobs_in_boot(
     store: &Store,
     open: &[OpenTurnRow],
@@ -85,20 +86,31 @@ pub(crate) async fn reap_jobs_in_boot(
         .filter(|j| j.deliver.is_some())
         .map(|j| j.row.session)
         .collect();
-    tell_jobs(reaped).await;
-    (report, waking)
+    if tell_jobs(reaped).await {
+        (report, waking)
+    } else {
+        (report, HashSet::new())
+    }
 }
 
 /// Hand lost rows to the jobs actor (`Reaped`); logs when it is not running.
-async fn tell_jobs(reaped: Reaped) {
+/// Returns `true` when delivered to `JOBS_ACTOR` (or when there were no jobs).
+async fn tell_jobs(reaped: Reaped) -> bool {
     if reaped.jobs.is_empty() {
-        return;
+        return true;
     }
     match ActorRef::<Jobs>::lookup(JOBS_ACTOR) {
-        Ok(Some(jobs)) => {
-            let _ = jobs.tell(reaped).await;
+        Ok(Some(jobs)) => match jobs.tell(reaped).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::error!("jobs actor unreachable: lost jobs not reported: {e}");
+                false
+            }
+        },
+        _ => {
+            tracing::error!("jobs actor not running: lost jobs not reported");
+            false
         }
-        _ => tracing::error!("jobs actor not running: lost jobs not reported"),
     }
 }
 

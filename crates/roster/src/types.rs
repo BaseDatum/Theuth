@@ -432,6 +432,11 @@ pub struct AgentFile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub never: Vec<String>,
+    /// Approved environment names auto-activated on every session this agent starts
+    /// (`environments:` in `agents/<name>.md`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
+    pub environments: Vec<String>,
     /// The charter (markdown body).
     pub body: String,
 }
@@ -496,6 +501,8 @@ struct AgentFileDe {
     tools_extra: Vec<String>,
     #[serde(default)]
     never: Vec<String>,
+    #[serde(default)]
+    environments: Vec<String>,
     body: String,
 }
 
@@ -534,6 +541,7 @@ impl<'de> Deserialize<'de> for AgentFile {
             profiles: raw.profiles,
             tools_extra: raw.tools_extra,
             never: raw.never,
+            environments: raw.environments,
             body: raw.body,
         })
     }
@@ -740,6 +748,7 @@ mod tests {
             profiles: Some(vec!["coding".into(), "ops".into()]),
             tools_extra: vec!["shell".into()],
             never: vec!["browser".into()],
+            environments: vec!["acme-dev".into(), "acme-prod".into()],
             body: "# Charter\n\nKeep production green.\n".into(),
         };
 
@@ -775,6 +784,7 @@ mod tests {
             profiles: _,
             tools_extra: _,
             never: _,
+            environments: _,
             body: _,
         } = &full;
 

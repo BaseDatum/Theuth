@@ -11,10 +11,11 @@ file cancels it. Each fire is one **iteration**: a fresh context, the prompt
 as the whole input, and the run's reply delivered when it ends (unless
 `quiet`). When the stop fires the file is removed and the user is told why.
 
-## The four keys
+## The keys
 
 | key | meaning |
 |---|---|
+| `engine: <id or name>` | machine this loop runs on — an engine id or name from `mesh_peers` (e.g. `333`). Required on every `schedule()` and `routine_draft()` call. |
 | `until: <cmd>` | shell command run in `cwd` **before each fire**. Exit 0 → done, file removed. Exit 1 → run again; the command's output tail arrives in the iteration as `<until>…</until>`. Anything else → the check is broken, the loop ends with that error. |
 | `max_runs: N` | stop after N runs (`max_runs N reached`). Counted since the loop was created or last ended; pause/resume does not reset it. |
 | `cwd: <dir>` | where `until` runs and where the run's session (its `shell`) starts. `~` expands. Must exist. |
@@ -32,6 +33,7 @@ external harness doing the work:
 
 ```markdown
 ---
+engine: 333                        # machine id or name from mesh_peers; required on schedule() and routine_draft()
 every: 0s                          # again as soon as an iteration ends; allowed because there is a stop
 until: ./scripts/missing-tests.sh  # exit 0 when every original test has a counterpart; 1 otherwise
 max_runs: 200
@@ -48,7 +50,8 @@ PORT.md (one line per test: name · state · notes). If nothing is missing,
 call `schedule_done`.
 ```
 
-Placeholders to replace: the `until` script (anything that exits 0 when the
+Placeholders to replace: `engine` (an engine id or machine name from
+`mesh_peers`, e.g. `333`), the `until` script (anything that exits 0 when the
 work is finished and 1 with the remaining units on stdout), `max_runs` (a
 ceiling, not a target), `cwd` (the repo), the plan file name (`PORT.md`), the
 unit of work ("one test"), the harness (`agent: opencode` — any name from
@@ -107,6 +110,7 @@ Fix the tests until they pass, at most 20 tries, unattended:
 
 ```markdown
 ---
+engine: 333
 every: 0s
 until: cargo test -p agent
 max_runs: 20
@@ -123,6 +127,7 @@ Watch a URL until it changes; the model decides when:
 
 ```markdown
 ---
+engine: 333
 every: 10m
 quiet: true
 ---
@@ -136,6 +141,7 @@ A weekday brief until the incident closes; the check is a script:
 
 ```markdown
 ---
+engine: 333
 cron: "0 7 * * 1-5"
 until: test "$(gh issue view 42 --json state -q .state)" = CLOSED
 cwd: ~/Develop/theuth

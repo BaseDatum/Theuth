@@ -63,7 +63,7 @@ async fn stored_title(h: &Harness) -> String {
 
 #[test]
 fn set_status_state_events_guards_and_nudges() {
-    crate::with_test_registry(scenarios());
+    crate::with_test_registry(Box::pin(scenarios()));
 }
 
 async fn scenarios() {
@@ -71,14 +71,14 @@ async fn scenarios() {
     let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
     tools::registry::start(&reg_rt).await.unwrap();
 
-    direct_call_sets_state_events_and_title().await;
-    user_named_session_keeps_its_title().await;
-    title_model_is_held_by_either_guard().await;
-    suggestions_only_for_interactive_root_chats().await;
-    nudge_cadence().await;
-    status_tool_off().await;
+    Box::pin(direct_call_sets_state_events_and_title()).await;
+    Box::pin(user_named_session_keeps_its_title()).await;
+    Box::pin(title_model_is_held_by_either_guard()).await;
+    Box::pin(suggestions_only_for_interactive_root_chats()).await;
+    Box::pin(nudge_cadence()).await;
+    Box::pin(status_tool_off()).await;
     if let Some(pool) = worker_pool().await {
-        cell_call_updates_the_turn(pool).await;
+        Box::pin(cell_call_updates_the_turn(pool)).await;
     }
 }
 

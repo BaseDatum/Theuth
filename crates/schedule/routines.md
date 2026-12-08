@@ -19,7 +19,7 @@ Every key belongs to exactly one part. The UI, this skill and the sentence use t
 |---|---|---|
 | **Trigger** | what wakes it | `cron` / `every` / `at`; with `every`: `when` (sensor + args) and the gate keys `fire`, `for`, `cooldown`, `timeout`; `missed` (cron only) |
 | **Stop** | when it is over | `until`, `max_runs`, `expires` (watchers); an `at:` file stops by firing |
-| **Run** | what the turn is like | prompt, `model`, `cwd`, `approvals`, `quiet`, `run_timeout`, `agent` + `project` (a task instead of a session), `memory` (watchers: keep the session between fires), `runtime` (keep the python globals between runs) |
+| **Run** | what the turn is like | prompt, `engine` (id or name from `mesh_peers`), `model`, `cwd`, `approvals`, `quiet`, `run_timeout`, `agent` + `project` (a task instead of a session), `memory` (watchers: keep the session between fires), `runtime` (keep the python globals between runs) |
 | **Concurrency** | what happens if it is due while running | watchers: `mode` (`skip` / `queue` / `restart`); clock and loop files: deferred to the first tick after the run ends, forced runs `skipped: busy` |
 
 Changing one part never requires touching another. A watcher with `until` and `quiet` is a
@@ -42,6 +42,7 @@ trigger *and* a stop *and* a run choice — say it as composition, not as a "typ
 | Stop | `max_runs` | integer ≥ 1 | stop after N runs (`max_runs N reached`) |
 | Stop | `expires` | duration ≥ `every` (`14d`) | watchers; counted from the file's `created:`, which `schedule` writes |
 | Run | prompt | the body | written for a run with nobody present; never empty |
+| Run | `engine` | engine id or machine name from `mesh_peers` (e.g. `"333"`) | required on every `routine_draft` and `schedule` call; pins the machine that runs the routine |
 | Run | `quiet` | `true` / `false` (default) | the reply is not delivered; only `message_user` reaches the user |
 | Run | `approvals` | `true` (default) / `false` | `false`: the run never asks permission — only when nobody will answer, and say so; a watcher whose prompt pushes, merges, commits or writes needs it |
 | Run | `model` | model id | default: the engine's |
@@ -176,6 +177,7 @@ One routine per card (one element in `routines`, normally). The args are the `sc
 ```json
 {"routines": [{
   "name": "argo-482", "sentence": "Every 60s checks pr_watch.py on repo=skymoore/wth pr=482 · fires on change, 5m cooldown · at most 40 times, expires after 14d · quietly, no approvals, in ~/Develop/wth",
+  "engine": "333",
   "every": "60s", "when": "pr_watch.py repo=skymoore/wth pr=482 token=gh_token",
   "cooldown": "5m", "max_runs": 40, "expires": "14d",
   "cwd": "~/Develop/wth", "quiet": true, "approvals": false,
@@ -183,9 +185,10 @@ One routine per card (one element in `routines`, normally). The args are the `sc
 }]}
 ```
 
-Keys: `name`, `sentence`, `cron` | `every` | `at`, `prompt`, `quiet`, `model`, `effort`, `until`, `max_runs`,
+Keys: `name`, `sentence`, `engine`, `cron` | `every` | `at`, `prompt`, `quiet`, `model`, `effort`, `until`, `max_runs`,
 `run_timeout`, `cwd`, `approvals`, `agent`, `project`, `when`, `fire`, `for`, `cooldown`, `mode`,
-`memory`, `expires`, `timeout`. The tool validates the draft as `schedule` would (name rule, the
+`memory`, `expires`, `timeout`. Always set `engine` to an id or machine name from `mesh_peers`
+(e.g. `"333"`) — both `routine_draft` and `schedule` refuse calls without it. The tool validates the draft as `schedule` would (name rule, required known `engine`, the
 rendered file parses, the sensor resolves) and refuses with the engine's message — fix and call
 again. It does **not** dry-run the sensor; that happens after the press.
 
@@ -202,8 +205,8 @@ That line is the user's approval. What to do next:
 
 | press | call | then say |
 |---|---|---|
-| `create paused` | `schedule({…the draft's fields, "enabled": false})` | the tool's line (next fire · `disabled: resume with …`); for a watcher, the verdict in one line |
-| `create and start` | `schedule({…the draft's fields, "enabled": true})` | the same; a watcher with a clean verdict is written live; an error refuses the write — relay it and offer a fix |
+| `create paused` | `schedule({…the draft's fields, "engine": "333", "enabled": false})` | the tool's line (next fire · `disabled: resume with …`); for a watcher, the verdict in one line |
+| `create and start` | `schedule({…the draft's fields, "engine": "333", "enabled": true})` | the same; a watcher with a clean verdict is written live; an error refuses the write — relay it and offer a fix |
 | `open in form` | nothing | one line: "It's in the form on the left — edit and press Create." |
 
 ## 7. Validation
@@ -225,32 +228,32 @@ ask to change.
 ## 9. Examples
 
 **Weekday brief.** User: "every weekday morning, brief me on my calendar and unread mail."
-No question needed. Card: `brief` · `Weekdays at 09:00` · `cron: "0 9 * * 1-5"` · prompt: the brief.
-Press `create and start` → `schedule({"name":"brief","cron":"0 9 * * 1-5","prompt":"…","enabled":true})`
+No question needed. Card: `brief` · `Weekdays at 09:00` · `engine: "333"` · `cron: "0 9 * * 1-5"` · prompt: the brief.
+Press `create and start` → `schedule({"name":"brief","engine":"333","cron":"0 9 * * 1-5","prompt":"…","enabled":true})`
 → "Scheduled — next Mon 09:00."
 
 **PR babysitter.** User: "babysit PR 482 on skymoore/wth." `list_sensors()` → `pr_watch.py` needs
 `repo`, `pr`, `token` (a vault name). One question: "Stop after how long? I'd say 14 days or 40
 runs." Card: `wth-482` · `Every 60s checks pr_watch.py on repo=skymoore/wth pr=482 · fires on
 change, 5m cooldown · at most 40 times, expires after 14d · quietly, no approvals, in ~/Develop/wth`
-(`approvals: false` because the prompt pushes and merges — say so). Press `create paused` →
-`schedule({…, "enabled": false})` → relay `sensor pr_watch.py · would NOT fire now · probe ok` and
+(`engine: "333"`, `approvals: false` because the prompt pushes and merges — say so). Press `create paused` →
+`schedule({…, "engine": "333", "enabled": false})` → relay `sensor pr_watch.py · would NOT fire now · probe ok` and
 "resume from the Routines page when ready."
 
 **YouTube watch.** User: "tell me when @veritasium posts." `read_url("https://www.youtube.com/@veritasium")`
 → `channel_id=UCHnyfMqiRRG1u-2MsSQLbXA`. Card: `veritasium` · `Every 10m checks rss.py on
 urls=https://www.youtube.com/feeds/videos.xml?channel_id=UCHnyfMqiRRG1u-2MsSQLbXA · fires on
-change · expires after 90d` · prompt: "A new video is in `<when>`; message_user the title and
+change · expires after 90d` · `engine: "333"` · prompt: "A new video is in `<when>`; message_user the title and
 link." No question: `expires: 90d` is the stop, said in the sentence.
 
 **Port loop.** User: "keep porting the tests to Rust until `./scripts/missing-tests.sh` passes, in
 ~/port." Card: `port` · ``Again as soon as a run ends · runs until `./scripts/missing-tests.sh`
-passes, at most 200 times · no approvals, in ~/port, 45m per run`` · `every: 0s`, `until`,
+passes, at most 200 times · no approvals, in ~/port, 45m per run`` · `engine: "333"`, `every: 0s`, `until`,
 `max_runs: 200`, `cwd`, `approvals: false`, `run_timeout: 45m` · prompt: one test per run, the
 supervisor pattern from `skills/loops.md`. Say why approvals are off.
 
 **Agent-routed nightly task.** User: "every night have alice tidy the web project's backlog."
 One question only if the roster has no `alice`. Card: `backlog-tidy` · `Every day at 07:00 · as
-agent alice in project web` · `cron: "0 7 * * *"`, `agent: alice`, `project: web`. Each fire
+agent alice in project web` · `engine: "333"`, `cron: "0 7 * * *"`, `agent: alice`, `project: web`. Each fire
 creates a task owned by alice instead of a session. (`missed: run` is form-only — the card cannot
 set it; say so if the user wants catch-up.)

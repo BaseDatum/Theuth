@@ -71,8 +71,8 @@ use crate::context::{
     ContextBreakdown, ContextHistory, ContextRemoval, ContextSnapshot, ContextTarget,
 };
 use crate::continuation::{
-    self, DecideYield, InputConsumed, InputDropped, InputTicket, TurnEntered, TurnReturned,
-    YieldDecision,
+    self, ActorStopped, DecideYield, InputConsumed, InputDropped, InputTicket, TurnEntered,
+    TurnReturned, YieldDecision,
 };
 use crate::cost::{CallId, CallKind, CallStatus, CostObservation, Money};
 use crate::durability::{
@@ -1112,7 +1112,7 @@ impl Actor for Session {
     /// home, joined.
     async fn on_stop(
         &mut self,
-        _: WeakActorRef<Self>,
+        actor_ref: WeakActorRef<Self>,
         _: ActorStopReason,
     ) -> Result<(), Infallible> {
         self.shared.closed.cancel();
@@ -1130,6 +1130,11 @@ impl Actor for Session {
             task.abort();
             let _ = task.await;
         }
+        continuation::notify(ActorStopped {
+            session: self.shared.id,
+            actor_id: actor_ref.id(),
+        })
+        .await;
         Ok(())
     }
 }
@@ -1161,6 +1166,9 @@ struct Shared {
     /// [`SetDeskSuggestions`]: whether this desk session's agent opted into
     /// "What's next?" suggestions for person-typed UI turns.
     desk_suggestions: Arc<std::sync::atomic::AtomicBool>,
+    /// Live per-turn flag: `true` only while this session has an in-flight turn
+    /// opened by a direct owner-typed message (`Turn::user_opened`), cleared on drop.
+    direct_owner_turn: Arc<std::sync::atomic::AtomicBool>,
     /// 220: this session's automatic cell nudges; shared with the detached promote task,
     /// which gives a stale attempt back.
     nudges: Arc<parking_lot::Mutex<cell_nudge::NudgeBook>>,
@@ -1437,6 +1445,7 @@ impl Session {
                 title_pinned: Arc::default(),
                 talking: Arc::default(),
                 desk_suggestions: Arc::default(),
+                direct_owner_turn: Arc::default(),
                 nudges: Arc::default(),
                 turns_entered: Arc::default(),
                 agent_titled: Arc::default(),
@@ -1513,6 +1522,12 @@ impl Session {
             .desk_suggestions
             .store(enabled, std::sync::atomic::Ordering::Relaxed);
         self
+    }
+
+    /// Live flag that is `true` only while this session has an in-flight turn opened by a
+    /// direct owner-typed UI message (`Turn::user_opened`).
+    pub(crate) fn direct_owner_turn_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.shared.direct_owner_turn.clone()
     }
 
     /// 238 D3: set stream lineage (`stream_of`) and label (`"s0"`, `"s1"`, …) for desk-level ledger keying.
@@ -9747,6 +9762,22 @@ impl Turn {
     /// bookkeeping. `plan` = a resumed turn (109 §4.2).
     async fn drive(mut self, turn: TurnId, plan: Option<ResumePlan>) -> SessionState {
         self.opening_done = true;
+        struct DirectOwnerTurnGuard(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for DirectOwnerTurnGuard {
+            fn drop(&mut self) {
+                self.0.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let is_direct_owner = self.user_opened
+            && self.shared.depth == 0
+            && self.shared.kind != SessionKind::Stream
+            && !self.channel_opened
+            && self.peer_work.is_none()
+            && self.scope.cap.is_none();
+        self.shared
+            .direct_owner_turn
+            .store(is_direct_owner, std::sync::atomic::Ordering::Release);
+        let _direct_owner_guard = DirectOwnerTurnGuard(self.shared.direct_owner_turn.clone());
         self.shared
             .turns_entered
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -9878,6 +9909,9 @@ impl Turn {
             }
         };
         let mut stop_reason = stop_reason;
+        // All model and tool rounds for this turn are finished; clear the direct-owner
+        // turn flag strictly before publishing `TurnFinished`.
+        drop(_direct_owner_guard);
         self.log_turn_summary();
         crate::durability::run_clock::stop(turn);
         if let Some(timer) = deadline {

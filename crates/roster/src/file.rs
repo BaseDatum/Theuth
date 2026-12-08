@@ -55,6 +55,33 @@ struct FrontMatter {
     profiles: Option<Vec<String>>,
     tools_extra: Option<Vec<String>>,
     never: Option<Vec<String>>,
+    environments: Option<Vec<String>>,
+}
+
+/// Normalize an agent's `environments:` list: trim whitespace, drop empties,
+/// and deduplicate while preserving order.
+pub(crate) fn normalize_environments(raw: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let name = entry.trim();
+        if !name.is_empty() && !out.iter().any(|existing: &String| existing == name) {
+            out.push(name.to_owned());
+        }
+    }
+    out
+}
+
+/// `true` when `next` adds at least one environment not already present in `prev`.
+pub(crate) fn widens_environments(prev: &[String], next: &[String]) -> bool {
+    next.iter().any(|env| !prev.iter().any(|old| old == env))
+}
+
+/// Environment names present in `prev` that were removed in `next` (order preserved).
+pub(crate) fn removed_environments(prev: &[String], next: &[String]) -> Vec<String> {
+    prev.iter()
+        .filter(|old| !next.iter().any(|env| env == *old))
+        .cloned()
+        .collect()
 }
 
 /// Parse one file's text as the agent `name`. `Err` is the user-facing reason
@@ -237,6 +264,7 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
             .map(|t| t.trim().to_owned())
             .filter(|t| !t.is_empty())
             .collect(),
+        environments: normalize_environments(fm.environments.unwrap_or_default()),
         body: body.to_owned(),
     })
 }
@@ -386,6 +414,22 @@ pub fn render(f: &AgentFile) -> String {
             s.push_str(&format!("never: [{}]\n", items.join(", ")));
         }
     }
+    let envs = normalize_environments(f.environments.clone());
+    if !envs.is_empty() {
+        let rendered: Vec<String> = envs
+            .iter()
+            .map(|e| {
+                if e.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                {
+                    e.clone()
+                } else {
+                    yaml_str(e)
+                }
+            })
+            .collect();
+        s.push_str(&format!("environments: [{}]\n", rendered.join(", ")));
+    }
     if !s.is_empty() {
         s.insert_str(0, "---\n");
         s.push_str("---\n\n");
@@ -492,6 +536,7 @@ pub fn default_agent(data_dir: &Path, model: Option<String>) -> AgentFile {
         profiles: None,
         tools_extra: Vec::new(),
         never: Vec::new(),
+        environments: Vec::new(),
         body: body.to_owned(),
     }
 }
@@ -662,6 +707,9 @@ pub fn apply_theuth_overrides(f: &mut AgentFile, o: &crate::config::TheuthOverri
             Err(e) => tracing::warn!("roster.theuth.{e}; ignoring"),
         }
     }
+    if !o.environments.is_empty() {
+        f.environments = normalize_environments(o.environments.clone());
+    }
 }
 
 /// Validate the runtime fields of a `theuth` [`AgentFile`] (same rules as
@@ -775,6 +823,7 @@ pub fn validate_theuth_runtime(f: &AgentFile) -> Result<crate::config::TheuthOve
         profile: f.profile.map(|p| p.to_string()),
         suggestions: (!f.suggestions).then_some(false),
         limits,
+        environments: normalize_environments(f.environments.clone()),
     })
 }
 
@@ -1051,6 +1100,7 @@ mod tests {
             profiles: Some(vec!["coding".into(), "ops".into()]),
             tools_extra: vec!["shell".into(), "read_file".into()],
             never: vec!["browser".into(), "mcp:prod".into()],
+            environments: vec!["acme-dev".into(), "acme-prod".into()],
             body: "You are Ops.\n\nYour charter is production.".into(),
         };
         assert_eq!(parse("ops", &render(&f)).unwrap(), f);
@@ -1124,6 +1174,7 @@ mod tests {
             profiles: Some(vec!["coding".into(), "ops".into()]),
             tools_extra: vec!["shell".into(), "read_file".into()],
             never: vec!["browser".into(), "mcp:prod".into()],
+            environments: vec!["acme-dev".into(), "acme-prod".into()],
             body: "You are Ops.\n\nYour charter is production.".into(),
         };
         let hired_json = serde_json::to_string(&hired).unwrap();

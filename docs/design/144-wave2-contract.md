@@ -68,4 +68,4 @@ Files: `components/notebooks/{NotebookPage,NotebooksList,NotebookHeaderActions,O
 `NotebookHeaderActions.tsx` and `OverviewsSection.tsx` exist as placeholders on the base branch; U2 replaces their bodies. `NotesColumn.tsx` (U1) renders `<OverviewsSection notebook={id} />` under the notes list — U1 keeps that one line.
 
 ## 6. Shared rules
-`~/Develop/theuth-144-briefs/144-WORKING-RULES.md` — mbx for every cargo gate (no CARGO_TARGET_DIR, no clones), build-lock v3.1 etiquette, crate-level gates only, one build at a time, never kill, never push. Migration numbers: 0045 is E1's; nothing else in this wave adds an agent migration. Next free design number is not needed (this is design 144 wave 2).
+`~/Develop/theuth-144-briefs/144-WORKING-RULES.md` — mbx for every cargo gate (no CARGO_TARGET_DIR, no clones), crate-level gates only, one build at a time, never kill, never push. Migration numbers: 0045 is E1's; nothing else in this wave adds an agent migration. Next free design number is not needed (this is design 144 wave 2).
