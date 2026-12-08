@@ -1,5 +1,5 @@
 // The master kill switch in the status bar (desktop and iPad) and on the phone line. Idle: a small "Pause" button whose
-// popover is the stray-hit guard (pausing ends running turns, and they are not replayed). Paused: one "Everything
+// popover is the stray-hit guard (pausing ends running turns, and they are not replayed). Paused: one "Automation
 // paused · Resume" chip. Unknown (the read failed): a quiet "Pause state unknown" button whose popover offers Retry and
 // Pause everything, never Resume: pausing is idempotent, so pausing without knowing is harmless (and must stay
 // possible exactly when the engine is too loaded to answer), while resuming blind could restart what the owner stopped.
@@ -145,14 +145,14 @@ function ResumeChip({ p, phone }: { p: PauseAllView; phone: boolean }) {
   return (
     <>
       {/* The live region sits beside the button, not around it: a status role over a control hides its own name. The
-          button's name already says "Everything paused", so the region adds only when and where. */}
+          button's name already says "Automation paused", so the region adds only when and where. */}
       <span role="status" className="sr-only">
         {pausedWhen(p)}
       </span>
       <button
         type="button"
         data-pause-all="paused"
-        aria-label="Everything paused · Resume everything"
+        aria-label="Automation paused · Resume automation"
         title={`${pausedWhen(p)} · click to resume`}
         disabled={p.pending}
         onClick={() => void p.set(false)}
@@ -165,7 +165,7 @@ function ResumeChip({ p, phone }: { p: PauseAllView; phone: boolean }) {
         <Reach phone={phone} />
         <Pause aria-hidden className={phone ? 'size-2.5' : 'size-3 ios:size-2.5'} />
         {/* A crowded desktop bar (narrow end, 768–800 px) drops the prefix first; "Resume" stays. The phone line has room. */}
-        <span className={phone ? undefined : 'max-[800px]:hidden'}>Everything paused · </span>
+        <span className={phone ? undefined : 'max-[800px]:hidden'}>Automation paused · </span>
         Resume
       </button>
       {p.error && (

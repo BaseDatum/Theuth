@@ -4,6 +4,7 @@
 // The REAL StatusBar, PhoneStatusLine, Settings › Agent loop and Composer against a MOCKED engine: `pause_all_get` /
 // `pause_all_set` answer from memory (a set also emits `PauseAllChanged` through the real dispatcher, as the engine
 // does). No socket is ever opened and nothing here can reach a real engine. Phone views want a 390 px window.
+import '@/openui-devtools-off' // first: OpenUI's dev Inspect bubble is not part of the app and floats over the phone popover
 import '@/styles.css'
 import { RouterProvider, createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router'
 import { StrictMode, useEffect } from 'react'
