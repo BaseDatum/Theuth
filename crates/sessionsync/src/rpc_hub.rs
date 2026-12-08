@@ -114,14 +114,16 @@ impl SessionsyncHubApiServer for Server {
                 platform::process::machine().name
             )));
         }
-        let open = ask::<Agents, _>(
-            agent::AGENT_ACTOR,
-            CreateSession {
-                options,
-                peer: Some((peer.id(), peer.closed_token())),
-            },
-        )
-        .await?;
+        let is_owner_root = options.parent_session.is_none();
+        let req = CreateSession {
+            options,
+            peer: Some((peer.id(), peer.closed_token())),
+        };
+        let open = if is_owner_root {
+            ask::<Agents, _>(agent::AGENT_ACTOR, agent::OwnerCreateSession(req)).await?
+        } else {
+            ask::<Agents, _>(agent::AGENT_ACTOR, req).await?
+        };
         self.track(&open, peer.id());
         Ok(open)
     }

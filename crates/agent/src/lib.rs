@@ -489,6 +489,34 @@ pub struct Steer {
     pub origin: Option<InputOrigin>,
 }
 
+/// `ask` → [`SessionId`]: structured owner-origin [`SendInput`], constructed ONLY
+/// at the owner's own client ingress (owner RPC `send_input` and app voice `talk`).
+/// Marks the session tree owner-driven while `pause_all` is active.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OwnerSendInput(pub SendInput);
+
+/// `ask` → `()`: structured owner-origin [`Steer`], constructed ONLY at the owner's
+/// own client ingress (owner RPC `steer` and app voice `talk`).
+/// Marks the session tree owner-driven while `pause_all` is active.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OwnerSteer(pub Steer);
+
+/// `ask` → [`SessionId`]: structured owner-origin [`UseSkill`], constructed ONLY at
+/// the owner RPC `use_skill` / `use_skills` ingress.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OwnerUseSkill(pub UseSkill);
+
+/// `ask` → [`BroadcastReceipt`]: structured owner-origin [`Broadcast`], constructed
+/// ONLY at the owner RPC `broadcast` ingress.
+#[derive(Clone, Debug)]
+pub struct OwnerBroadcast(pub BroadcastRequest);
+
+/// `ask` → [`SessionOpen`]: structured owner-origin [`CreateSession`], constructed
+/// ONLY at the owner RPC `create_session` ingress (for root sessions with no remote
+/// parent). Marks the newly created session owner-driven if `pause_all` is active.
+#[derive(Debug)]
+pub struct OwnerCreateSession(pub CreateSession);
+
 /// `ask` → `Result<String, String>`: pull a queued steer back before it enters
 /// the context; `Ok(text)` is the removed input, `Err("not queued")` when it
 /// was already injected (or never queued).
@@ -4494,6 +4522,17 @@ pub enum AgentEvent {
         /// Canonical model ids, in the order they were starred.
         models: Vec<String>,
     },
+    /// The owner's master kill switch changed, on this engine or another engine of the mesh.
+    /// Global, no session; sent to every connection whatever its session filter.
+    PauseAllChanged {
+        /// Every agent is paused.
+        paused: bool,
+        /// When it was paused (Unix ms); `None` while not paused.
+        #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+        since_ms: Option<u64>,
+        /// Name of the engine the switch was flipped on; `None` while not paused.
+        set_by: Option<String>,
+    },
     /// An external harness (ACP child, design doc 06 §8.2) reported the LLM
     /// model its session runs on — at connect, or when it switched
     /// mid-session. `TurnStarted.model` stays the harness name.
@@ -4900,6 +4939,7 @@ impl wire::WireEvent for AgentEvent {
     fn policy(json: &serde_json::Value) -> wire::EventPolicy {
         let mut policy = wire::EventPolicy::legacy_fields(json);
         match json.get("type").and_then(serde_json::Value::as_str) {
+            Some("PauseAllChanged") => policy.always_wanted = true,
             Some("SubagentSpawned" | "ObservedChildChanged") => policy.announces_child = true,
             Some("StreamForked") => {
                 policy.announces_child = true;
@@ -4979,7 +5019,20 @@ impl AgentEvent {
             Self::StreamForked { stream, .. } => Some(*stream),
             Self::DefaultModelChanged { .. }
             | Self::DefaultEffortChanged { .. }
-            | Self::FavoriteModelsChanged { .. } => None,
+            | Self::FavoriteModelsChanged { .. }
+            | Self::PauseAllChanged { .. } => None,
+        }
+    }
+
+    /// Build [`AgentEvent::PauseAllChanged`] from a [`runtime::PauseAll`] snapshot,
+    /// enforcing that `since_ms` and `set_by` are `None` while not paused.
+    #[must_use]
+    pub fn pause_all_changed(p: runtime::PauseAll) -> Self {
+        let p = p.normalized();
+        Self::PauseAllChanged {
+            paused: p.paused,
+            since_ms: p.since_ms,
+            set_by: p.set_by,
         }
     }
 }
@@ -5483,6 +5536,19 @@ impl Default for SubagentsConfig {
             compact_style: None,
         }
     }
+}
+
+/// `ask` → [`runtime::PauseAll`]: read the engine's current `pause_all` state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PauseAllGet;
+
+/// `ask` → `Result<runtime::PauseAll, String>`: flip the mesh-wide master kill
+/// switch (`pause_all`), applying immediately on this engine and replicating
+/// across the mesh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PauseAllSet {
+    /// Target state (`true` = pause everything, `false` = resume).
+    pub paused: bool,
 }
 
 /// Declare the agent's wire contracts before starting any producers.

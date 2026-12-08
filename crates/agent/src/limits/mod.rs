@@ -311,6 +311,9 @@ impl LimitsHub {
             http,
             db: open_db(&rt.data_dir.join("sessions.sqlite")),
             data_dir: rt.data_dir.clone(),
+            pause_all: rt.pause_all_gate().clone(),
+            #[cfg(test)]
+            test_base_url: None,
         });
         {
             let hub = self.clone();
@@ -353,7 +356,27 @@ impl LimitsHub {
             st.rows.get(id).and_then(|r| r.observed_at_ms)
         });
         let mut sched = Schedule::new(source, now_ms() + first, last);
+        let mut pause_watch = ctx.pause_all.subscribe();
+        let is_network = source != Source::Local;
         loop {
+            if is_network && ctx.pause_all.is_paused() {
+                loop {
+                    tokio::select! {
+                        () = shutdown.cancelled() => return,
+                        () = wake.notified() => {}
+                        changed = pause_watch.changed() => {
+                            if changed.is_err() {
+                                return;
+                            }
+                            if !ctx.pause_all.is_paused() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                sched.kick(now_ms());
+                continue;
+            }
             let wait = sched.next_due.saturating_sub(now_ms());
             tokio::select! {
                 () = shutdown.cancelled() => return,
@@ -361,7 +384,16 @@ impl LimitsHub {
                     sched.kick(now_ms());
                     continue;
                 }
+                changed = pause_watch.changed(), if is_network => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    continue;
+                }
                 () = tokio::time::sleep(Duration::from_millis(wait)) => {}
+            }
+            if is_network && ctx.pause_all.is_paused() {
+                continue;
             }
             if now_ms() < sched.next_due {
                 continue;
@@ -372,6 +404,9 @@ impl LimitsHub {
     }
 
     async fn run_once(&self, source: Source, ctx: &Ctx) -> Outcome {
+        if source != Source::Local && ctx.pause_all.is_paused() {
+            return Outcome::Done;
+        }
         let now = now_ms();
         match source {
             Source::Local => {
@@ -422,7 +457,14 @@ impl LimitsHub {
                 if now.saturating_sub(kicked) > PROBE_VISIBLE_MS || !idle {
                     return Outcome::Done;
                 }
-                match poll::probe(&key, &ctx.http).await {
+                match poll::probe(
+                    &key,
+                    &ctx.http,
+                    #[cfg(test)]
+                    ctx.test_base_url.as_deref(),
+                )
+                .await
+                {
                     Ok((status, h)) => {
                         self.observe_headers(
                             "anthropic",
@@ -450,7 +492,14 @@ impl LimitsHub {
                 }
                 let res = tokio::time::timeout(
                     poll::TIMEOUT * 3,
-                    poll::fetch(source, &ctx.auth, &ctx.http, now),
+                    poll::fetch(
+                        source,
+                        &ctx.auth,
+                        &ctx.http,
+                        now,
+                        #[cfg(test)]
+                        ctx.test_base_url.as_deref(),
+                    ),
                 )
                 .await
                 .unwrap_or_else(|_| Err(PollError::Transient("usage endpoint timed out".into())));
@@ -531,6 +580,9 @@ struct Ctx {
     http: reqwest::Client,
     db: sqlx::SqlitePool,
     data_dir: PathBuf,
+    pause_all: runtime::PauseAllGate,
+    #[cfg(test)]
+    test_base_url: Option<String>,
 }
 
 /// `limits:` in config: `limits.<provider>.poll: false` turns a poller off;

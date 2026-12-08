@@ -73,6 +73,23 @@ pub fn cancel(root: &Path, slug: &str) {
     }
 }
 
+/// Cancel every in-flight study measurement under `root` (used by `pause_all`).
+pub fn cancel_all(root: &Path) {
+    let prefix = format!("{}/", root.display());
+    let tokens: Vec<CancellationToken> = {
+        let mut map = CANCELS.lock();
+        let keys: Vec<String> = map
+            .keys()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+    };
+    for t in tokens {
+        t.cancel();
+    }
+}
+
 fn set_phase(root: &Path, slug: &str, n: u32, phase: Phase) {
     PHASES.lock().insert(key(root, slug), (n, phase));
 }
@@ -2369,6 +2386,9 @@ pub async fn begin(a: &mut Studies, m: Begin) -> Result<Brief> {
 
 /// [`begin`] on an [`Env`] (off-mailbox).
 pub async fn begin_env(env: &Env, m: Begin) -> Result<Brief> {
+    if env.rt.is_paused_all() {
+        return Err(Error::refused(runtime::PAUSED_ERROR));
+    }
     if let Some(slot) = m.slot {
         return begin_slot(env, m.session, slot).await;
     }
@@ -2836,6 +2856,9 @@ async fn refuse_run(
 
 /// [`run`] on an [`Env`] (off-mailbox).
 pub async fn run_env(env: &Env, m: Run) -> Result<RunReport> {
+    if env.rt.is_paused_all() {
+        return Err(Error::refused(runtime::PAUSED_ERROR));
+    }
     // A wave slot (§10 step 2) measures its own candidate worktree; everything else is the same path.
     let (mut study, mut exp, worktree) = match m.slot {
         Some(slot) => crate::wave::resolve_env(env, m.session, slot).await?,
