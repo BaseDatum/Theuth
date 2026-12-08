@@ -2044,7 +2044,18 @@ async fn stream(
                 Err(e) => Err(e),
             }
         }
-        r = &mut applier_task.0 => r.context("applier task panicked")?,
+        r = &mut applier_task.0 => {
+            let res = r.context("applier task panicked")?;
+            match res {
+                // `apply_loop` only exits `Ok(())` when `work_tx` was dropped
+                // by `read_loop`; await `reader_task` so a `read_loop` error is
+                // never masked by `apply_loop` racing to exit cleanly.
+                Ok(()) => (&mut reader_task.0)
+                    .await
+                    .context("reader task panicked")?,
+                Err(e) => Err(e),
+            }
+        }
         r = &mut writer_task.0 => r.context("writer task panicked")?,
     }
 }
