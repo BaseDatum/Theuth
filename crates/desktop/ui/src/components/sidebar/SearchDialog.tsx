@@ -63,7 +63,6 @@ export function SearchDialog({ open, onOpenChange, request }: Props) {
         }}
         className={cn(
           'top-0 left-0 flex h-band w-screen max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none border-0 p-0',
-          'pt-[var(--safe-top)] pr-[var(--safe-right)] pb-[var(--safe-bottom)] pl-[var(--safe-left)]',
           'md:top-[50%] md:left-[50%] md:h-[min(720px,calc(100dvh-4rem))] md:w-full md:max-w-[720px] md:translate-x-[-50%] md:translate-y-[-50%] md:rounded-lg md:border',
           'motion-reduce:animate-none motion-reduce:transition-none',
         )}

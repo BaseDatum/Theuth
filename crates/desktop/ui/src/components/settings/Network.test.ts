@@ -18,7 +18,7 @@ import type { RotationState } from "@/rpc/bindings/method.nodes.output"
 import type { UnpairPreview } from "@/rpc/bindings/method.link.output"
 import type { ConfigFlag } from "@/rpc/bindings/method.rpc_2dcompose.output"
 import type { ConfigFlagKey } from '@/rpc/bindings/method.rpc_2dcompose.input'
-import type { PeerSync } from '@/rpc/bindings/method.sessionsync.receiver'
+import type { PeerSync, SnapshotProgress } from '@/rpc/bindings/method.sessionsync.receiver'
 import { MachineRow, machineTag, presenceOf } from './MachineRow'
 import { MachineTab, MeshTab, pathChip, relayChip } from './Network'
 import { PairBody, type PairView, pairView, usePairFlow } from './PairDialog'
@@ -112,7 +112,9 @@ vi.mock('@/components/ui/button', async (original) => {
   }
 })
 
-// The page reads the clock itself: the fixture is relative to it.
+// The page reads the clock itself: the fixture is relative to it, so the clock is pinned at NOW for every test (beforeEach below).
+// An unpinned clock drifts from NOW by however long the file took to load and run, which a loaded machine stretches past
+// the whole seconds the 'last ack Ns ago' assertions expect.
 const NOW = Date.now()
 const H = 3_600_000
 const stat = (
@@ -213,6 +215,8 @@ const api = {
 vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), useApi: () => api }))
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(NOW)
   useConnection.getState().setDiscovery({ ...disconnected(), phase: 'legacy' })
   vi.clearAllMocks()
   mockCanPopout.mockReturnValue(true)
@@ -269,7 +273,7 @@ test('188 Mesh: overview (mesh name, hub lease, vault rotation), Topology, Machi
   expect(html).toContain('LAN 2 ms')
   expect(html).toContain('Relay 41 ms')
   expect(html).toContain('offline 3h')
-  expect(html).toMatch(/xeus<span[^>]*>hub<\/span>/)
+  expect(html).toMatch(/>xeus<\/span><span[^>]*>hub<\/span>/)
   expect(html).toContain('(on Sky&#x27;s MacBook)')
   expect(html).not.toContain("Agents can message Sky&#x27;s MacBook")
   for (const p of ['xeus', 'cloud-1', 'studio']) expect(html).toContain(`aria-label="Agents can message ${p}"`)
@@ -392,6 +396,123 @@ test('bootstrapping peer shows Syncing mesh history in pathChip, MeshTab, and Ma
   const rowHtml = renderToStaticMarkup(createElement(MachineRow, { machine, syncing: true }))
   expect(rowHtml).toContain('data-presence="syncing"')
   expect(rowHtml).toContain('Syncing mesh history…')
+})
+
+const UPGRADE_TEXT = 'peer 7f3a91c2 does not support chunked snapshots; upgrade it to v2.42.2 or later'
+const copy = (over: Partial<SnapshotProgress> = {}): SnapshotProgress => ({
+  state: 'running',
+  chunks_acked: 310,
+  rows_acked: 1_240_000,
+  rows_total_est: 2_000_000,
+  started: new Date(NOW - 600_000).toISOString(),
+  last_ack: new Date(NOW - 2_000).toISOString(),
+  rows_per_sec: 4_100,
+  ...over,
+})
+const syncOf = (peer: string, over: Partial<PeerSync> = {}): PeerSync => ({ peer, up: true, head: 1000, acked: 0, behind_out: 1000, held: false, held_by_peer: false, ...over })
+
+test('pathChip: a running copy says Copying history with the percent and beats Syncing mesh history; no total drops the percent', () => {
+  const peer = { reachable: true, path: 'relay' as const, rtt_ms: 41, last_seen_ms: NOW }
+  expect(pathChip(peer, NOW, syncOf('cloud', { snapshot: copy() }))).toEqual({ text: 'Copying history… 62%', dot: 'sync' })
+  expect(pathChip(peer, NOW, syncOf('cloud', { snapshot: copy({ rows_total_est: null }) }))).toEqual({ text: 'Copying history…', dot: 'sync' })
+  // acked > 0 (not bootstrapping) still shows the copy.
+  expect(pathChip(peer, NOW, syncOf('cloud', { acked: 5, snapshot: copy() })).text).toBe('Copying history… 62%')
+})
+
+test('pathChip: Upgrade required (danger) replaces Syncing mesh history and beats a running or failed copy; unreachable stays offline', () => {
+  const peer = { reachable: true, path: 'relay' as const, rtt_ms: 41, last_seen_ms: NOW }
+  expect(pathChip(peer, NOW, syncOf('cloud', { upgrade_required: UPGRADE_TEXT }))).toEqual({ text: 'Upgrade required', dot: 'bad' })
+  expect(pathChip(peer, NOW, syncOf('cloud', { upgrade_required: UPGRADE_TEXT, snapshot: copy() }))).toEqual({ text: 'Upgrade required', dot: 'bad' })
+  expect(pathChip(peer, NOW, syncOf('cloud', { upgrade_required: UPGRADE_TEXT, snapshot: copy({ state: 'failed' }) })).text).toBe('Upgrade required')
+  const gone = { ...peer, reachable: false, last_seen_ms: NOW - 3 * H }
+  expect(pathChip(gone, NOW, syncOf('cloud', { upgrade_required: UPGRADE_TEXT }))).toEqual({ text: 'offline 3h', dot: 'off' })
+  expect(pathChip(gone, NOW, syncOf('cloud', { snapshot: copy() }))).toEqual({ text: 'offline 3h', dot: 'off' })
+})
+
+test('pathChip: a failed copy says Snapshot failed (danger) even while acked is still 0; a done copy leaves the normal path chip', () => {
+  const peer = { reachable: true, path: 'relay' as const, rtt_ms: 41, last_seen_ms: NOW }
+  expect(pathChip(peer, NOW, syncOf('cloud', { snapshot: copy({ state: 'failed' }) }))).toEqual({ text: 'Snapshot failed', dot: 'bad' })
+  expect(pathChip(peer, NOW, syncOf('cloud', { acked: 1000, behind_out: 0, snapshot: copy({ state: 'done' }) }))).toEqual({ text: 'Relay 41 ms', dot: 'relay' })
+  // Null fields from an older engine change nothing.
+  expect(pathChip(peer, NOW, syncOf('cloud', { acked: 1000, behind_out: 0, snapshot: null, upgrade_required: null }))).toEqual({ text: 'Relay 41 ms', dot: 'relay' })
+})
+
+test('MeshTab peer rows: running copy shows the bar with aria-valuenow, an indeterminate bar without a total, numbers, rate and last ack', async () => {
+  api.sessions_sync.mockResolvedValueOnce([
+    syncOf('cloud', { acked: 5, snapshot: copy() }),
+    syncOf('xeus', { acked: 5, snapshot: copy({ rows_total_est: null, rows_acked: 85_000, chunks_acked: 21, rows_per_sec: 3_300 }) }),
+  ])
+  const { html } = await render(createElement(MeshTab))
+  expect(html).toContain('Copying history… 62%')
+  const bar = /<div[^>]*role="progressbar"[^>]*aria-label="Snapshot copy to cloud-1"[^>]*>|<div[^>]*aria-label="Snapshot copy to cloud-1"[^>]*role="progressbar"[^>]*>/.exec(html)?.[0]
+  expect(bar).toBeDefined()
+  expect(bar).toContain('aria-valuenow="62"')
+  expect(bar).toContain('aria-valuemin="0"')
+  expect(bar).toContain('aria-valuemax="100"')
+  expect(html).toContain(`${(1_240_000).toLocaleString()} of ~${(2_000_000).toLocaleString()} rows · 310 chunks`)
+  expect(html).toContain(`${(4_100).toLocaleString()} rows/s · last ack 2s ago`)
+
+  const indet = /<div[^>]*aria-label="Snapshot copy to xeus[^"]*"[^>]*>/.exec(html)?.[0]
+  expect(indet).toContain('role="progressbar"')
+  expect(indet).not.toContain('aria-valuenow')
+  expect(html).toContain(`${(85_000).toLocaleString()} rows · 21 chunks (total unknown)`)
+  // Every moving part honours prefers-reduced-motion.
+  expect(html).toContain('motion-reduce:animate-none')
+})
+
+test('MeshTab peer rows: Upgrade required badge with the engine text verbatim, instead of Syncing mesh history and instead of the bar', async () => {
+  api.sessions_sync.mockResolvedValueOnce([syncOf('cloud', { upgrade_required: UPGRADE_TEXT, snapshot: copy() })])
+  const { html } = await render(createElement(MeshTab))
+  expect(html).toContain('Upgrade required')
+  expect(html).toContain(UPGRADE_TEXT)
+  expect(html).not.toContain('Syncing mesh history…')
+  expect(html).not.toContain('Copying history')
+  expect(html).not.toContain('role="progressbar"')
+})
+
+test('MeshTab peer rows: failed line with where it stopped, done line is quiet with no bar, unreachable peer stays offline with no bar', async () => {
+  const failedAt = NOW - 3_600_000
+  api.sessions_sync.mockResolvedValueOnce([
+    syncOf('xeus', { acked: 5, snapshot: copy({ state: 'failed', rows_acked: 410_000, started: new Date(failedAt).toISOString(), last_ack: new Date(NOW - 180_000).toISOString() }) }),
+    syncOf('cloud', { acked: 1000, behind_out: 0, snapshot: copy({ state: 'done', rows_acked: 2_000_000 }) }),
+    syncOf('studio', { acked: 5, snapshot: copy() }),
+  ])
+  const { html } = await render(createElement(MeshTab))
+  expect(html).toContain('Snapshot failed')
+  const hhmm = `${String(new Date(failedAt).getHours()).padStart(2, '0')}:${String(new Date(failedAt).getMinutes()).padStart(2, '0')}`
+  expect(html).toContain(`Stopped at ${(410_000).toLocaleString()} of ~${(2_000_000).toLocaleString()} rows · started ${hhmm}`)
+  expect(html).toContain('last ack 3m ago')
+  expect(html).toContain(`History copied`)
+  expect(html).toContain(`${(2_000_000).toLocaleString()} rows`)
+  expect(html).toContain('Relay 41 ms')
+  expect(html).toContain('offline 3h')
+  expect(html).not.toContain('Copying history')
+  expect(html).not.toContain('role="progressbar"')
+})
+
+test('MeshTab peer rows: rows without the snapshot fields render exactly as before', async () => {
+  api.sessions_sync.mockResolvedValueOnce([syncOf('cloud', { acked: 1000, behind_out: 0 })])
+  const { html } = await render(createElement(MeshTab))
+  expect(html).not.toContain('role="progressbar"')
+  expect(html).not.toContain('data-snapshot')
+  expect(html).not.toContain('Upgrade required')
+  expect(html).toContain('Relay 41 ms')
+})
+
+test('MeshTab peer rows (DOM): the bar follows the next poll and goes away with the copy', async () => {
+  api.sessions_sync.mockResolvedValue([syncOf('cloud', { acked: 5, snapshot: copy({ rows_acked: 500_000 }) })])
+  useConnection.setState({ state: 'open' })
+  const { qc } = await mount(createElement(MeshTab))
+  await settle()
+  const bar = () => document.querySelector<HTMLElement>('[data-snapshot="cloud"] [role="progressbar"]')
+  await vi.waitFor(() => expect(bar()?.getAttribute('aria-valuenow')).toBe('25'))
+  expect(bar()?.getAttribute('aria-label')).toBe('Snapshot copy to cloud-1')
+  expect(document.body.textContent).toContain('Copying history… 25%')
+
+  await run(() => qc.setQueryData(['sessions-sync'], [syncOf('cloud', { acked: 1000, behind_out: 0, snapshot: copy({ state: 'done', rows_acked: 2_000_000 }) })]))
+  expect(bar()).toBeNull()
+  expect(document.body.textContent).not.toContain('Copying history')
+  expect(document.body.textContent).toContain('History copied')
 })
 
 const CEREMONY: PairCeremony = { id: 'c1', peer: 'xeus2', name: 'xeus-2', os_name: 'Arch Linux', code: '482913', state: 'waiting', expires_ms: NOW + 120_000, addr: '192.168.8.140:4433' }

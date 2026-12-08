@@ -477,6 +477,7 @@ mod tests {
 
     #[test]
     fn osc_segment_full_a_b_c_d_lifecycle_and_cwd() {
+        let _secrets = crate::secrets::test_secrets_read();
         let tid = TerminalRecordId::generate();
         let mut seg = CommandSegmenter::new(tid.clone(), "/Users/alice".into());
         assert!(!seg.has_shell_integration());
@@ -543,6 +544,7 @@ mod tests {
 
     #[test]
     fn osc_segment_missing_b_falls_back_to_input_with_line_editing() {
+        let _secrets = crate::secrets::test_secrets_read();
         let tid = TerminalRecordId::generate();
         let mut seg = CommandSegmenter::new(tid, "/tmp".into());
 
@@ -568,6 +570,7 @@ mod tests {
 
     #[test]
     fn osc_segment_ctrl_c_missing_d_finalizes_on_next_ready_with_none_exit() {
+        let _secrets = crate::secrets::test_secrets_read();
         let tid = TerminalRecordId::generate();
         let mut seg = CommandSegmenter::new(tid, "/work".into());
 
@@ -590,6 +593,7 @@ mod tests {
 
     #[test]
     fn osc_segment_on_exit_closes_open_command_and_bounds_preview() {
+        let _secrets = crate::secrets::test_secrets_read();
         let tid = TerminalRecordId::generate();
         let mut seg = CommandSegmenter::new(tid, "/work".into());
 
@@ -613,6 +617,7 @@ mod tests {
 
     #[test]
     fn osc_segment_unmarked_shell_stays_false_and_keeps_input_timeline() {
+        let _secrets = crate::secrets::test_secrets_read();
         let tid = TerminalRecordId::generate();
         let mut seg = CommandSegmenter::new(tid, "/home/bob".into());
 
@@ -636,6 +641,7 @@ mod tests {
 
     #[test]
     fn osc_segment_echo_off_suppresses_command_text_even_with_b_mark() {
+        let _secrets = crate::secrets::test_secrets_read();
         let tid = TerminalRecordId::generate();
         let mut seg = CommandSegmenter::new(tid, "/tmp".into());
 

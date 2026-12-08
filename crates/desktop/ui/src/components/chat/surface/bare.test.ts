@@ -35,10 +35,12 @@ test('a root Card or Stack that only wraps gives way to what it holds; a Card of
   expect(unwrapRoot(lone)).toBe(lone)
 })
 
-test('in the chat the graph keeps its Card and its diagram frame', () => {
+test('in the chat the graph keeps its Card and its diagram frame, which sits flat on the session surface', () => {
   const el = render(false)
   expect(el.textContent).toContain('Checkout flow')
-  expect(el.querySelector('[data-streamdown="graph-block"]')!.className).toContain('border')
+  const frame = el.querySelector<HTMLElement>('[data-streamdown="graph-block"]')!
+  expect(frame.dataset.flat).toBe('true')
+  expect(frame.className).not.toMatch(/\b(border|bg-layer-1|rounded-xl)\b/)
 })
 
 test('on a whiteboard card the graph is the whole surface: no Card, no title, no frame border or label, filling the card', () => {

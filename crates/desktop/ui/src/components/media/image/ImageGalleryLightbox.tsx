@@ -8,6 +8,7 @@ import Zoom from 'yet-another-react-lightbox/plugins/zoom'
 import { useEffect, useMemo, useRef } from 'react'
 import { downloadImage } from '@/components/editor/ImageLightbox'
 import { notify as toast } from '@/lib/notify'
+import { lightboxSafeAreaStyles } from './lightboxSafeArea'
 
 export interface LightboxSlideItem {
   src: string
@@ -69,6 +70,8 @@ export function ImageGalleryLightbox({
     [slides],
   )
 
+  const safeArea = useMemo(lightboxSafeAreaStyles, [])
+
   const plugins = useMemo(
     () => (slides.length > 1 ? [Zoom, Thumbnails, Fullscreen, Download] : [Zoom, Fullscreen, Download]),
     [slides.length],
@@ -81,7 +84,8 @@ export function ImageGalleryLightbox({
       index={Math.min(Math.max(0, index), Math.max(0, yarlSlides.length - 1))}
       slides={yarlSlides}
       plugins={plugins}
-      carousel={{ finite: yarlSlides.length <= 1 }}
+      // Two slides loop onto each other, and the thumbnail strip then draws the neighbour on both sides (after, before, after).
+      carousel={{ finite: yarlSlides.length <= 2 }}
       zoom={{
         ref: zoomRef,
         minZoom: 0.5,
@@ -110,6 +114,7 @@ export function ImageGalleryLightbox({
         zoom: ({ zoom }) => onZoomChange?.(zoom),
       }}
       styles={{
+        ...safeArea,
         container: {
           backgroundColor: 'rgba(18, 16, 14, 0.88)',
           backdropFilter: 'blur(8px)',

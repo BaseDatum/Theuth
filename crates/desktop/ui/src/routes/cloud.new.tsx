@@ -1,6 +1,7 @@
 import { createFileRoute, useRouter } from '@tanstack/react-router'
 import { CloudNodeWizard, type WizardEntry } from '@/components/cloud/CloudNodeWizard'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { MobileScreen } from '@/components/ui/safe-chrome'
 
 type Search = { entry?: WizardEntry; node?: string }
 const ENTRIES: readonly WizardEntry[] = ['first-run', 'add-to-mesh', 'desktop-dialog']
@@ -25,8 +26,8 @@ function CloudNew() {
   const done = (n: unknown) => !n && leave()
   if (e === 'desktop-dialog') return <CloudNodeWizard key={node ?? 'new'} entry={e} initial={initial} onClose={leave} onDone={done} />
   return (
-    <div className="fixed inset-0 z-40 overflow-y-auto bg-background">
+    <MobileScreen contentClassName="min-h-0 flex-1 overflow-y-auto overscroll-contain">
       <CloudNodeWizard key={node ?? 'new'} entry={e} initial={initial} onClose={leave} onDone={done} />
-    </div>
+    </MobileScreen>
   )
 }

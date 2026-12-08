@@ -78,6 +78,13 @@ internal sealed unsafe class OverlayWindow : IDisposable
 
     public bool IsShown => shown;
 
+    // Capture-affinity measurement (01a24f13-a183, P50 Win11 10.0.26200, interactive session, logs-a183/overlay-probe.ps1 + overlay-probe-results.txt):
+    // a raw window built like this one (WS_EX_LAYERED|TRANSPARENT|TOPMOST|NOACTIVATE|TOOLWINDOW, WS_POPUP, UpdateLayeredWindow) was never
+    // shown and had its affinity set/toggled EXCLUDE<->NONE (before and after UpdateLayeredWindow), and was shown once then hidden and toggled.
+    // CopyFromScreen of its rect after each step: no white ghost (white pixels stayed at the desktop's own 13 of 5400), nothing painted;
+    // revealed with NONE the rect was 100% the trail colour (the detector works), revealed with EXCLUDE 0%. So unlike the island's WinUI
+    // window this overlay does NOT ghost, and applying the affinity at once (even while hidden) leaks nothing: no gate needed. Not measured:
+    // frame-by-frame capture during the show itself (the creation-time EXCLUDE is already in place before the first show).
     public void SetHiddenFromCapture(bool hidden)
     {
         if (Hwnd.IsNull) return;

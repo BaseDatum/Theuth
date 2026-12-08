@@ -219,6 +219,7 @@ mod tests {
 
     #[test]
     fn describe_shell_includes_command_cwd_and_env() {
+        let _secrets = crate::secrets::test_secrets_read();
         let lines = describe_approval_args(
             "shell",
             &json!({
@@ -235,6 +236,7 @@ mod tests {
 
     #[test]
     fn describe_collapses_long_and_multiline_strings_and_preserves_placeholders() {
+        let _secrets = crate::secrets::test_secrets_read();
         let long = "a".repeat(150);
         let lines = describe_approval_args(
             "write_file",
@@ -253,6 +255,7 @@ mod tests {
 
     #[test]
     fn describe_truncates_long_non_string_json() {
+        let _secrets = crate::secrets::test_secrets_read();
         let items: Vec<i32> = (0..100).collect();
         let lines = describe_approval_args("custom_tool", &json!({ "items": items }));
         assert_eq!(lines.len(), 1);

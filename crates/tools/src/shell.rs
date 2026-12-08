@@ -468,6 +468,7 @@ mod tests {
 
     #[tokio::test]
     async fn cwd_override_applies_to_one_call_only() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (_fx, tool, cx) = harness(10, 60).await;
         let mut a = args("pwd; cd /");
         a.cwd = Some("/tmp".into());
@@ -479,6 +480,7 @@ mod tests {
 
     #[tokio::test]
     async fn relative_cwd_resolves_against_session_cwd_and_missing_errors() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (fx, tool, cx) = harness(10, 60).await;
         let sub = fx.dir.join("sub");
         std::fs::create_dir_all(&sub).unwrap();
@@ -507,6 +509,7 @@ mod tests {
 
     #[tokio::test]
     async fn env_override_is_exported_and_not_persisted() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (_fx, tool, cx) = harness(10, 60).await;
         let mut a = args("echo \"$THEUTH_T=$(sh -c 'printf %s \"$THEUTH_T\"')\"; export STICKY=1");
         a.env = Some(crate::spawn_wrap::EnvArg::Vars(
@@ -522,6 +525,7 @@ mod tests {
 
     #[tokio::test]
     async fn timeout_secs_kills_and_names_the_limit() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (_fx, tool, cx) = harness(10, 60).await;
         let mut a = args("sleep 5");
         a.timeout_secs = Some(1);
@@ -541,6 +545,7 @@ mod tests {
 
     #[tokio::test]
     async fn timeout_secs_is_capped_at_the_configured_maximum() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (fx, tool, cx) = harness(10, 2).await;
         let mut a = args("sleep 10");
         a.timeout_secs = Some(100);
@@ -706,6 +711,7 @@ printf ' %s' "$(ps -o pgid= -p $$)""#,
 
     #[tokio::test]
     async fn shell_tool_records_history_unless_quiet() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (fx, tool, mut cx) = harness(10, 60).await;
         cx.quiet = true;
         let out = run(&tool, &cx, args("echo quiet-only")).await.unwrap();
@@ -728,6 +734,7 @@ printf ' %s' "$(ps -o pgid= -p $$)""#,
 
     #[tokio::test]
     async fn env_overlay_host_tier_and_guarded_fail_closed() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::spawn_wrap::{
             EnvOverlay, GuardProfile, SessionOverlay, SpawnSpec, SpawnWrap, WrappedCommand,
         };
