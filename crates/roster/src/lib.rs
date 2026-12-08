@@ -7463,6 +7463,7 @@ pub(crate) mod tests {
                         cap: None,
                         skills: Vec::new(),
                         call_id: String::new(),
+                        progress: true,
                     })
                     .await
                     .unwrap();
@@ -10077,6 +10078,7 @@ pub(crate) mod tests {
                     cap: None,
                     skills: Vec::new(),
                     call_id: String::new(),
+                    progress: true,
                 })
                 .await
                 .unwrap();
@@ -11878,6 +11880,7 @@ pub(crate) mod tests {
                     cap: None,
                     skills: Vec::new(),
                     call_id: String::new(),
+                    progress: true,
                 })
                 .await
                 .unwrap();

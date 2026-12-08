@@ -1193,6 +1193,7 @@ fn subagent_of_desk_is_refused_agent_put() {
                 cap: None,
                 skills: Vec::new(),
                 call_id: "c1".into(),
+                progress: true,
             })
             .await
             .unwrap();
@@ -1208,6 +1209,7 @@ fn subagent_of_desk_is_refused_agent_put() {
                 cap: None,
                 skills: Vec::new(),
                 call_id: "c2".into(),
+                progress: true,
             })
             .await
             .unwrap();
