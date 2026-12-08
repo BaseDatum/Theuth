@@ -5474,6 +5474,7 @@ mod tests {
             scope,
             text: text.into(),
             stop_reason: "end_turn".into(),
+            tools: Vec::new(),
         }
     }
 

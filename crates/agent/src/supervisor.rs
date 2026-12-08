@@ -1135,6 +1135,21 @@ pub trait AgentLimitGate: Send + Sync {
     /// Record the newly allocated child session id after a spawn is allowed, for breach evidence.
     fn record_spawned_child(&self, _lineage: &[SessionId], _child: SessionId) {}
 
+    /// Record the child's spawn brief for flag-only spawn-loop detection (never refuses or pauses).
+    fn record_spawn_brief(&self, _parent: SessionId, _lineage: &[SessionId], _brief: &str) {}
+
+    /// Record a completed turn's tool summary and final reply for flag-only pacer detection
+    /// (never refuses, pauses, or stops).
+    fn record_completed_turn(
+        &self,
+        _session: SessionId,
+        _lineage: &[SessionId],
+        _is_subagent: bool,
+        _tools: &[crate::TurnToolCall],
+        _reply: &str,
+    ) {
+    }
+
     /// Check before a turn issues a provider model call for `session` (`lineage[0] == session`).
     async fn check_model_call(&self, session: SessionId, lineage: &[SessionId]) -> LimitDecision;
 }
@@ -7380,8 +7395,11 @@ pub struct StopChild {
     pub kill_jobs: bool,
 }
 
-/// Outcome status of [`StopChild`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Outcome status of [`StopChild`] and [`OwnerStopSubagent`].
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum StopChildStatus {
     /// Active child (and any descendants) were cancelled or shut down.
@@ -7396,8 +7414,12 @@ pub enum StopChildStatus {
     ObservedUnsupported,
 }
 
-/// Structured receipt returned by [`StopChild`] and `stop_subagent`.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Structured receipt returned by [`StopChild`], [`OwnerStopSubagent`], `stop_subagent`,
+/// and `subagent_stop`.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct StopChildReceipt {
     /// Canonical `session:<uuid>` of the targeted child.
     pub child: String,
@@ -7423,6 +7445,31 @@ impl Message<StopChild> for Agents {
         _: &mut Context<Self, Self::Reply>,
     ) -> Result<StopChildReceipt, String> {
         self.stop_child(m).await
+    }
+}
+
+/// `ask` → `Result<StopChildReceipt, String>`: owner-authorized stop of any
+/// session (and its descendants / queued spawns) on this engine, backing the
+/// owner-only `subagent_stop` RPC (e.g. from the subagent board).
+#[derive(Clone, Debug)]
+pub struct OwnerStopSubagent {
+    /// Target session to stop (with its descendants).
+    pub session: SessionId,
+    /// Immediately terminate local ACP harness subprocesses when `true`.
+    pub force: bool,
+    /// Kill background shell jobs/PTYs and cancel pending reminders when `true`.
+    pub kill_jobs: bool,
+}
+
+impl Message<OwnerStopSubagent> for Agents {
+    type Reply = Result<StopChildReceipt, String>;
+
+    async fn handle(
+        &mut self,
+        m: OwnerStopSubagent,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Result<StopChildReceipt, String> {
+        self.owner_stop_subagent(m).await
     }
 }
 
@@ -7804,16 +7851,138 @@ impl Agents {
 }
 
 impl Agents {
+    /// Whether `root` has `PeerScope::Owner` (in memory or persisted in its store).
+    async fn is_owner_root_scope(&self, root: SessionId) -> bool {
+        if self
+            .communication
+            .0
+            .read()
+            .state(Some(root))
+            .is_ok_and(|st| st.scope == PeerScope::Owner)
+        {
+            return true;
+        }
+        self.store_for(root)
+            .root_scope(root)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|(scope, _)| scope == PeerScope::Owner)
+    }
+
+    /// Resolve `to` for [`StopChild`]:
+    /// - Every caller may stop its own direct children (existing rule).
+    /// - The ROOT `theuth` desk (`parent == None`, `desk == Some("theuth")`) may stop any
+    ///   descendant in its tree (by name or `session:<uuid>`) and any durable session on this
+    ///   engine other than itself by `session:<uuid>`.
+    /// - An owner chat (`parent == None`, `desk == None`, `PeerScope::Owner`) may stop any
+    ///   descendant in its own tree (by name or `session:<uuid>`).
+    /// - Every other caller (non-root desks such as `ops`, desk streams, subagents, non-owner
+    ///   chats) keeps the direct-parent rule and gets the exact same error as before.
+    async fn resolve_stop_target(
+        &self,
+        caller: SessionId,
+        to: &str,
+    ) -> Result<(SessionId, String), String> {
+        if let Ok(direct) = self.resolve_child(caller, to).await {
+            return Ok(direct);
+        }
+        let not_child = || format!("{to} is not one of your children");
+        let store = self.store_for(caller);
+        let caller_row = store.session(caller).await.ok().flatten();
+        let is_root_theuth = caller_row
+            .as_ref()
+            .is_some_and(|r| r.parent.is_none() && r.desk.as_deref() == Some("theuth"));
+        let is_owner_chat = caller_row
+            .as_ref()
+            .is_some_and(|r| r.parent.is_none() && r.desk.is_none())
+            && self.is_owner_root_scope(caller).await;
+        if !is_root_theuth && !is_owner_chat {
+            return Err(not_child());
+        }
+
+        let descendants = store.descendants(caller).await.unwrap_or_default();
+        if let Some(id) = to.strip_prefix("session:") {
+            let target: SessionId = id.parse().map_err(|_| not_child())?;
+            if target == caller {
+                return Err(not_child());
+            }
+            if let Some((_, row)) = descendants.iter().find(|(_, r)| r.id == target) {
+                return Ok((
+                    target,
+                    row.name.clone().unwrap_or_else(|| target.to_string()),
+                ));
+            }
+            if is_root_theuth && let Some(row) = self.store.session(target).await.ok().flatten() {
+                return Ok((target, row.name.unwrap_or_else(|| target.to_string())));
+            }
+            return Err(not_child());
+        }
+
+        let mut matches = descendants
+            .iter()
+            .filter(|(_, r)| r.name.as_deref() == Some(to));
+        match (matches.next(), matches.next()) {
+            (Some((_, row)), None) => Ok((row.id, to.to_owned())),
+            (Some(_), Some(_)) => Err(format!(
+                "multiple descendants are named `{to}`; pass canonical `session:<uuid>`"
+            )),
+            (None, _) => Err(not_child()),
+        }
+    }
+
     /// [`StopChild`].
     pub(crate) async fn stop_child(&mut self, m: StopChild) -> Result<StopChildReceipt, String> {
-        let (child, _resolved_name) = self.resolve_child(m.caller, &m.to).await?;
-        let store = self.store_for(m.caller);
+        let (child, _resolved_name) = self.resolve_stop_target(m.caller, &m.to).await?;
+        let store_hint = if self.private_member.contains_key(&m.caller) {
+            m.caller
+        } else {
+            child
+        };
+        self.stop_session_subtree(
+            child,
+            store_hint,
+            Some(m.caller),
+            m.force,
+            m.kill_jobs,
+            true,
+        )
+        .await
+        .map_err(|_| format!("{} is not one of your children", m.to))
+    }
+
+    /// [`OwnerStopSubagent`]: owner-authorized stop of any session (and its descendants).
+    pub(crate) async fn owner_stop_subagent(
+        &mut self,
+        m: OwnerStopSubagent,
+    ) -> Result<StopChildReceipt, String> {
+        self.stop_session_subtree(m.session, m.session, None, m.force, m.kill_jobs, true)
+            .await
+    }
+
+    /// Core subtree stop shared by [`Self::stop_child`], [`Self::owner_stop_subagent`],
+    /// and [`Self::reap_idle_children`].
+    ///
+    /// When `unload_idle` is `true`, targets in the subtree that are already idle (not
+    /// running and not queued) are also unloaded from `self.sessions` after cleanup so
+    /// stopped idle subagents leave the live subagent board. Active targets with
+    /// `force == false` remain loaded so their cancelled `TurnFinished` lands cleanly.
+    async fn stop_session_subtree(
+        &mut self,
+        child: SessionId,
+        store_hint: SessionId,
+        caller_for_quiet: Option<SessionId>,
+        force: bool,
+        kill_jobs: bool,
+        unload_idle: bool,
+    ) -> Result<StopChildReceipt, String> {
+        let store = self.store_for(store_hint);
         let child_row = store
             .session(child)
             .await
             .ok()
             .flatten()
-            .ok_or_else(|| format!("{} is not one of your children", m.to))?;
+            .ok_or_else(|| format!("session:{child} not found"))?;
         let child_addr = format!("session:{child}");
 
         // Watch-only observed child whose harness does not support per-child cancel.
@@ -7824,7 +7993,7 @@ impl Agents {
                 child: child_addr,
                 name: child_row.name,
                 status: StopChildStatus::ObservedUnsupported,
-                force: m.force,
+                force,
                 descendants_stopped: 0,
                 jobs_killed: false,
             });
@@ -7850,10 +8019,13 @@ impl Agents {
         let child_is_remote_acp = false;
 
         let mut quiet = targets.clone();
-        quiet.push(m.caller);
+        if let Some(caller) = caller_for_quiet {
+            quiet.push(caller);
+        }
 
         let mut child_stopped = false;
         let mut descendants_stopped = 0usize;
+        let mut idle_to_unload: Vec<SessionId> = Vec::new();
 
         for &id in &targets {
             self.ledger.bump(id);
@@ -7883,9 +8055,7 @@ impl Agents {
                 };
 
                 #[cfg(not(target_os = "ios"))]
-                if m.force
-                    && let Some(a) = local_acp
-                {
+                if force && let Some(a) = local_acp {
                     if active {
                         self.stopped_by_parent.insert(id);
                     }
@@ -7906,6 +8076,8 @@ impl Agents {
                     } else {
                         descendants_stopped += 1;
                     }
+                } else if unload_idle {
+                    idle_to_unload.push(id);
                 }
                 actor.tell_cancel_drain(None).await;
             }
@@ -7940,7 +8112,7 @@ impl Agents {
         child_waits::child_gone(self, &targets, "was stopped", &quiet).await;
         self.clear_peer_waits_for(&targets).await;
 
-        if m.kill_jobs
+        if kill_jobs
             && let Ok(Some(jobs)) = ActorRef::<tools::jobs::Jobs>::lookup(tools::jobs::JOBS_ACTOR)
         {
             for &id in &targets {
@@ -7949,6 +8121,10 @@ impl Agents {
                 }
                 let _ = jobs.tell(tools::CancelReminders { session: id }).await;
             }
+        }
+
+        for id in idle_to_unload {
+            self.unload_session_only(id).await;
         }
 
         let status = if child_was_queued {
@@ -7965,10 +8141,124 @@ impl Agents {
             child: child_addr,
             name: child_row.name,
             status,
-            force: m.force,
+            force,
             descendants_stopped,
-            jobs_killed: m.kill_jobs,
+            jobs_killed: kill_jobs,
         })
+    }
+
+    /// Whether `id` is currently idle for reaping purposes:
+    /// no running turn, no queued spawn, no pending tool operation, no pending approval,
+    /// no live wait (`send_message` reply wait or `wait_peer`), and no active observed state.
+    async fn is_session_idle_for_reap(&self, id: SessionId, row: Option<&SessionSummary>) -> bool {
+        if self.running.contains(&id)
+            || self.child_turns.contains_key(&id)
+            || self.queued.contains_key(&id)
+            || self.approvals.contains_key(&id)
+            || !self.ledger.operations_of(id).is_empty()
+            || self.waits.values().any(|w| w.session == id)
+            || self.activity.waits.keys().any(|(caller, _)| *caller == id)
+        {
+            return false;
+        }
+        if let Some(obs) = row.and_then(|r| r.observed.as_ref())
+            && matches!(
+                obs.state,
+                crate::ObservedState::Running | crate::ObservedState::RequiresAction
+            )
+        {
+            return false;
+        }
+        if let Some(actor) = self.live(id).cloned()
+            && actor.is_running().await
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Reap every IDLE direct subagent child (and its descendants) of `parent` when `parent`
+    /// ends (stopped/unloaded or archived/closed).
+    ///
+    /// A direct child is reaped iff it AND every descendant in its subtree satisfies
+    /// [`Self::is_session_idle_for_reap`] (no running turn, no pending tool/approval, no live
+    /// wait). Reaped subtrees are stopped the same way `stop_child` stops them (with
+    /// `kill_jobs = true`) and unloaded from `self.sessions` so they leave the subagent board.
+    ///
+    /// **Busy-child policy**: a busy child (or a child with a busy descendant) is NOT reaped
+    /// and is left alone (it is not auto-reaped when it next goes idle). This preserves
+    /// continuing children of archived desk streams that park/reparent/flush results on
+    /// completion; any lingering child can still be stopped later by the owner (`subagent_stop`)
+    /// or the root `theuth` desk (`stop_subagent`).
+    pub(crate) async fn reap_idle_children(&mut self, parent: SessionId) -> Vec<SessionId> {
+        let store = self.store_for(parent).clone();
+        let all_desc = store.descendants(parent).await.unwrap_or_default();
+        let mut direct_children: Vec<(SessionId, Option<SessionSummary>)> = all_desc
+            .iter()
+            .filter(|(depth, row)| *depth == 1 && row.kind != SessionKind::Stream)
+            .map(|(_, row)| (row.id, Some(row.clone())))
+            .collect();
+        let mut seen: HashSet<SessionId> = direct_children.iter().map(|(id, _)| *id).collect();
+        for (&id, live) in &self.sessions {
+            if live.kind != SessionKind::Stream
+                && live.parent.as_ref().is_some_and(|(p, _)| *p == parent)
+                && seen.insert(id)
+            {
+                let row = store.session(id).await.ok().flatten();
+                direct_children.push((id, row));
+            }
+        }
+
+        let jobs_alive = ActorRef::<tools::jobs::Jobs>::lookup(tools::jobs::JOBS_ACTOR)
+            .ok()
+            .flatten()
+            .is_some();
+
+        let mut reaped = Vec::new();
+        for (child, child_row) in direct_children {
+            let sub_rows = store.descendants(child).await.unwrap_or_default();
+            let mut subtree: Vec<(SessionId, Option<SessionSummary>)> =
+                Vec::with_capacity(1 + sub_rows.len());
+            subtree.push((child, child_row));
+            for (_, row) in sub_rows {
+                subtree.push((row.id, Some(row)));
+            }
+
+            let has_reapable_state = jobs_alive
+                || subtree.iter().any(|(id, row)| {
+                    self.sessions.contains_key(id)
+                        || self.queued.contains_key(id)
+                        || self.waits.values().any(|w| w.session == *id)
+                        || self.activity.waits.keys().any(|(c, _)| c == id)
+                        || row
+                            .as_ref()
+                            .and_then(|r| r.observed.as_ref())
+                            .is_some_and(|o| o.can_cancel)
+                });
+            if !has_reapable_state {
+                continue;
+            }
+
+            let mut all_idle = true;
+            for (id, row) in &subtree {
+                if !self.is_session_idle_for_reap(*id, row.as_ref()).await {
+                    all_idle = false;
+                    break;
+                }
+            }
+            if !all_idle {
+                continue;
+            }
+
+            if self
+                .stop_session_subtree(child, parent, Some(parent), false, true, true)
+                .await
+                .is_ok()
+            {
+                reaped.push(child);
+            }
+        }
+        reaped
     }
 }
 
@@ -9661,6 +9951,7 @@ impl Message<SpawnChild> for Agents {
         self.rt.pause_all_gate().inherit_owner_driven(m.parent, id);
         if let (Some(gate), Some(lineage)) = (&limit_gate, &spawn_lineage) {
             gate.record_spawned_child(lineage, id);
+            gate.record_spawn_brief(m.parent, lineage, &m.task);
         }
         if agent_name.is_none() {
             let retention = if self.private_member.contains_key(&m.parent) {
@@ -11057,12 +11348,34 @@ impl Message<PeerTurnFinished> for Agents {
 
     async fn handle(&mut self, m: PeerTurnFinished, _: &mut Context<Self, Self::Reply>) {
         // Arrives before `TurnFinished`: `child_finished` takes the text by turn.
+        let is_subagent = match self.sessions.get(&m.session) {
+            Some(l) => l.parent.is_some() && l.kind != SessionKind::Stream,
+            None => self
+                .store_for(m.session)
+                .session(m.session)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|r| r.parent.is_some() && r.kind != SessionKind::Stream),
+        };
         if self
             .sessions
             .get(&m.session)
             .is_some_and(|l| l.parent.is_some())
         {
             self.turn_text.insert((m.session, m.turn), m.text.clone());
+        }
+        let completed = !matches!(
+            m.stop_reason.as_str(),
+            "cancelled" | "timed_out" | "interrupted" | "suspended"
+        );
+        let limit_gate = self.limit_gate.read().clone();
+        if completed
+            && is_subagent
+            && let Some(gate) = limit_gate
+        {
+            let lineage = self.lineage_of(m.session).await;
+            gate.record_completed_turn(m.session, &lineage, true, &m.tools, &m.text);
         }
         self.network_turn_finished(&m).await;
     }
@@ -13171,12 +13484,10 @@ impl Message<TeardownEnvSession> for Agents {
 }
 
 impl Agents {
-    /// As `DeleteSession` stops an actor (68 §4.2): cancel the turn, stop
-    /// gracefully (139 D19: the cancel is processed, never dropped), forget
-    /// the live entry; rows and peer state stay. A demoted turn's
-    /// `finish_turn("cancelled")` is refused `NotOwner` by the fence, which
-    /// is correct — the new owner's rows stand.
-    pub(super) async fn unload_session(&mut self, session: SessionId) -> bool {
+    /// Unload `session`'s own actor without reaping its children (used internally
+    /// when [`Self::reap_idle_children`] or [`Self::stop_session_subtree`] tears down
+    /// an idle subtree).
+    pub(super) async fn unload_session_only(&mut self, session: SessionId) -> bool {
         self.drop_queued(session).await;
         let Some(live) = self.sessions.remove(&session) else {
             return false;
@@ -13197,6 +13508,16 @@ impl Agents {
             self.recheck_suppressed_for(p).await;
         }
         true
+    }
+
+    /// As `DeleteSession` stops an actor (68 §4.2): cancel the turn, stop
+    /// gracefully (139 D19: the cancel is processed, never dropped), forget
+    /// the live entry; rows and peer state stay. Also reaps any idle children
+    /// (and their idle descendants) while leaving busy children alone.
+    pub(super) async fn unload_session(&mut self, session: SessionId) -> bool {
+        let removed = self.unload_session_only(session).await;
+        self.reap_idle_children(session).await;
+        removed
     }
 }
 
@@ -15037,9 +15358,11 @@ impl Agents {
             .set_archived(session, archived)
             .await
             .map_err(|e| e.to_string())?;
-        // An archived child's queued spawn turn never starts (01 §2.6).
+        // An archived child's queued spawn turn never starts (01 §2.6),
+        // and any idle children of an ended/archived session are reaped.
         if archived {
             self.drop_queued(session).await;
+            self.reap_idle_children(session).await;
         }
         // Session hits carry the flag (49 §7): the next search rebuilds.
         self.search.invalidate();
@@ -37579,6 +37902,7 @@ for line in sys.stdin:
                 scope: None,
                 text: "done".into(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();
@@ -38109,6 +38433,7 @@ for line in sys.stdin:
                 scope: None,
                 text: report_body.into(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();
@@ -38262,6 +38587,7 @@ for line in sys.stdin:
                 scope: None,
                 text: report_body.into(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();
@@ -38544,5 +38870,692 @@ for line in sys.stdin:
         }
 
         agents2.kill();
+    }
+
+    /// Part 1(a): ending a parent (archive or unload) reaps its IDLE children
+    /// (and their idle descendants) while sparing busy children (running turn,
+    /// pending approval, or live wait). Documented policy: busy children are
+    /// left alone even when they later go idle.
+    #[tokio::test]
+    async fn ended_parent_reaps_idle_children_and_spares_busy_child() {
+        let (_scratch, mut a) = agents_with(true).await;
+        Arc::make_mut(&mut a.cfg).subagents.max_depth = 3;
+        let rt = a.rt.clone();
+        let (agents, parent) = rooted(a).await;
+
+        // Create an idle child with an idle grandchild, plus three busy children
+        // (running turn, pending approval, live wait).
+        let (idle_child, idle_gc, busy_child, approval_child, waiting_child) = (
+            SessionId::new(),
+            SessionId::new(),
+            SessionId::new(),
+            SessionId::new(),
+            SessionId::new(),
+        );
+
+        // Enable communication so we can obtain a real `Generation` for the live wait.
+        agents
+            .ask(SetCommunication {
+                session: None,
+                enabled: true,
+            })
+            .await
+            .unwrap();
+
+        // Populate live sessions directly on the isolated supervisor so their
+        // initial state is deterministic (no provider calls needed).
+        for (id, p, name) in [
+            (idle_child, parent, "idle-child"),
+            (idle_gc, idle_child, "idle-gc"),
+            (busy_child, parent, "busy-child"),
+            (approval_child, parent, "approval-child"),
+            (waiting_child, parent, "waiting-child"),
+        ] {
+            let store = agents
+                .ask(With(move |a: &mut Agents| a.store.clone()))
+                .await
+                .unwrap();
+            store
+                .create_session(id, "m", Some(p), Some(name), None)
+                .await
+                .unwrap();
+        }
+        // Load all 5 children as live actors in `self.sessions` first.
+        for id in [
+            idle_child,
+            idle_gc,
+            busy_child,
+            approval_child,
+            waiting_child,
+        ] {
+            agents
+                .ask(PinTitle {
+                    session: id,
+                    pinned: false,
+                })
+                .await
+                .unwrap();
+        }
+        // Mark the three busy states (running turn, pending approval, live wait).
+        let (idle_epoch_before, busy_epoch_before) = agents
+            .ask(With(move |a: &mut Agents| {
+                a.running.insert(busy_child);
+                a.approvals.insert(
+                    approval_child,
+                    (ApprovalId(Uuid::new_v4()), "shell".into(), 0),
+                );
+                let wait_id = Uuid::new_v4();
+                let (tx, _rx) = oneshot::channel();
+                {
+                    let mut policy = a.communication.0.write();
+                    let _ = policy.record_root(parent, PeerScope::Owner);
+                    let _ = policy.record_child(waiting_child, parent);
+                }
+                let generation = a
+                    .communication
+                    .0
+                    .write()
+                    .route(waiting_child, parent)
+                    .unwrap();
+                a.waits.insert(
+                    wait_id,
+                    Wait {
+                        session: waiting_child,
+                        to: format!("session:{parent}"),
+                        tx,
+                        generation,
+                        since_ms: Utc::now().timestamp_millis().max(0) as u64,
+                    },
+                );
+                (a.ledger.epoch(idle_child), a.ledger.epoch(busy_child))
+            }))
+            .await
+            .unwrap();
+        let all_loaded = agents
+            .ask(With(move |a: &mut Agents| {
+                [
+                    idle_child,
+                    idle_gc,
+                    busy_child,
+                    approval_child,
+                    waiting_child,
+                ]
+                .into_iter()
+                .all(|id| a.sessions.contains_key(&id))
+            }))
+            .await
+            .unwrap();
+        assert!(
+            all_loaded,
+            "all 5 children must start loaded in self.sessions"
+        );
+
+        // End the parent via ArchiveSession { archived: true }.
+        agents
+            .ask(ArchiveSession {
+                session: parent,
+                archived: true,
+            })
+            .await
+            .unwrap();
+
+        let (
+            idle_loaded,
+            idle_gc_loaded,
+            busy_loaded,
+            approval_loaded,
+            waiting_loaded,
+            idle_epoch_after,
+            busy_epoch_after,
+        ) = agents
+            .ask(With(move |a: &mut Agents| {
+                (
+                    a.sessions.contains_key(&idle_child),
+                    a.sessions.contains_key(&idle_gc),
+                    a.sessions.contains_key(&busy_child),
+                    a.sessions.contains_key(&approval_child),
+                    a.sessions.contains_key(&waiting_child),
+                    a.ledger.epoch(idle_child),
+                    a.ledger.epoch(busy_child),
+                )
+            }))
+            .await
+            .unwrap();
+        assert!(
+            !idle_loaded && !idle_gc_loaded,
+            "ended parent must reap idle child and its idle grandchild"
+        );
+        assert!(
+            idle_epoch_after > idle_epoch_before,
+            "reaping must stop the idle child via stop_child semantics (bumping ledger)"
+        );
+        assert!(
+            busy_loaded,
+            "busy child with running turn must NOT be reaped"
+        );
+        assert_eq!(
+            busy_epoch_after, busy_epoch_before,
+            "busy child's ledger must be untouched"
+        );
+        assert!(
+            approval_loaded,
+            "child with pending approval must NOT be reaped"
+        );
+        assert!(waiting_loaded, "child with live wait must NOT be reaped");
+
+        // Documented busy-child policy: when `busy_child` later finishes its turn
+        // and goes idle, it is left alone (not auto-reaped).
+        let bt = TurnId::new();
+        agents
+            .ask(PeerTurnFinished {
+                session: busy_child,
+                turn: bt,
+                scope: None,
+                text: "finished later".into(),
+                stop_reason: "end_turn".into(),
+                tools: Vec::new(),
+            })
+            .await
+            .unwrap();
+        agents
+            .ask(AgentEvent::TurnFinished {
+                session: busy_child,
+                turn: bt,
+                stop_reason: "end_turn".into(),
+                usage: crate::Usage::default(),
+                context: 0,
+            })
+            .await
+            .unwrap();
+        let busy_still_loaded = agents
+            .ask(With(move |a: &mut Agents| {
+                a.sessions.contains_key(&busy_child)
+            }))
+            .await
+            .unwrap();
+        assert!(
+            busy_still_loaded,
+            "busy child left alone when parent ended must remain unloaded-untouched when it later goes idle"
+        );
+
+        // Also verify UnloadSession reaps an idle child when a session is torn down.
+        let p2 = new_root(&agents).await;
+        let idle2 = SessionId::new();
+        let store = agents
+            .ask(With(move |a: &mut Agents| a.store.clone()))
+            .await
+            .unwrap();
+        store
+            .create_session(idle2, "m", Some(p2), Some("idle2"), None)
+            .await
+            .unwrap();
+        agents
+            .ask(PinTitle {
+                session: idle2,
+                pinned: false,
+            })
+            .await
+            .unwrap();
+        assert!(agents.ask(HasSession(idle2)).await.unwrap());
+        assert!(agents.ask(UnloadSession { session: p2 }).await.unwrap());
+        assert!(
+            !agents.ask(HasSession(idle2)).await.unwrap(),
+            "UnloadSession must reap idle children of the unloaded parent"
+        );
+
+        drop(rt);
+        agents.kill();
+    }
+
+    /// Part 1(b): the ROOT `theuth` desk stops a GRANDCHILD (and durable sessions
+    /// across the engine), and an owner chat stops its own GRANDCHILD while still
+    /// refusing sessions in an unrelated root's tree.
+    #[tokio::test]
+    async fn root_theuth_desk_stops_grandchild_and_owner_chat_stops_own_grandchild() {
+        let (_scratch, mut a) = agents_with(true).await;
+        Arc::make_mut(&mut a.cfg).subagents.max_depth = 3;
+        let store = a.store.clone();
+        let (theuth_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(theuth_desk, Some("theuth")).await.unwrap();
+        let agents = Agents::spawn(a);
+
+        // Build `theuth_desk -> child -> grandchild` (running) plus an unrelated durable tree.
+        let (_, child, _) = agents.ask(spawn(theuth_desk, "c1", "work")).await.unwrap();
+        let gc = SessionId::new();
+        store
+            .create_session(gc, "m", Some(child), Some("gc1"), None)
+            .await
+            .unwrap();
+        agents
+            .ask(PinTitle {
+                session: gc,
+                pinned: false,
+            })
+            .await
+            .unwrap();
+        agents
+            .ask(With(move |a: &mut Agents| {
+                a.running.insert(gc);
+            }))
+            .await
+            .unwrap();
+
+        let other_root = new_root(&agents).await;
+        let other_child = SessionId::new();
+        store
+            .create_session(other_child, "m", Some(other_root), Some("orphan"), None)
+            .await
+            .unwrap();
+        agents
+            .ask(PinTitle {
+                session: other_child,
+                pinned: false,
+            })
+            .await
+            .unwrap();
+
+        // Root `theuth` desk stops its own GRANDCHILD by `session:<uuid>`.
+        let r_gc = agents
+            .ask(StopChild {
+                caller: theuth_desk,
+                to: format!("session:{gc}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_gc.child, format!("session:{gc}"));
+        assert_eq!(r_gc.name.as_deref(), Some("gc1"));
+        assert_eq!(r_gc.status, StopChildStatus::Stopped);
+
+        // Root `theuth` desk stops an idle durable session in another tree and unloads it.
+        let r_other = agents
+            .ask(StopChild {
+                caller: theuth_desk,
+                to: format!("session:{other_child}"),
+                force: false,
+                kill_jobs: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_other.child, format!("session:{other_child}"));
+        assert_eq!(r_other.status, StopChildStatus::AlreadyIdle);
+        assert!(
+            !agents.ask(HasSession(other_child)).await.unwrap(),
+            "stopping an idle session must unload it from self.sessions"
+        );
+
+        // Owner chat stops its own GRANDCHILD, but is still refused for another root's tree.
+        let owner_chat = new_root(&agents).await;
+        let oc = SessionId::new();
+        let ogc = SessionId::new();
+        store
+            .create_session(oc, "m", Some(owner_chat), Some("oc"), None)
+            .await
+            .unwrap();
+        store
+            .create_session(ogc, "m", Some(oc), Some("ogc"), None)
+            .await
+            .unwrap();
+        agents
+            .ask(PinTitle {
+                session: ogc,
+                pinned: false,
+            })
+            .await
+            .unwrap();
+        let r_owner_gc = agents
+            .ask(StopChild {
+                caller: owner_chat,
+                to: format!("session:{ogc}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_owner_gc.child, format!("session:{ogc}"));
+        assert_eq!(r_owner_gc.status, StopChildStatus::AlreadyIdle);
+        assert!(!agents.ask(HasSession(ogc)).await.unwrap());
+
+        let err = agents
+            .ask(StopChild {
+                caller: owner_chat,
+                to: format!("session:{child}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, format!("session:{child} is not one of your children"));
+
+        agents.kill();
+    }
+
+    /// Part 1(b): a desk that is NOT root `theuth` (e.g. `ops`) keeps the
+    /// direct-parent rule and is refused for a grandchild with the exact same
+    /// error as before; a subagent / stream under `theuth` is also refused.
+    #[tokio::test]
+    async fn non_root_desk_is_refused_for_grandchild() {
+        let (_scratch, mut a) = agents_with(true).await;
+        Arc::make_mut(&mut a.cfg).subagents.max_depth = 3;
+        let store = a.store.clone();
+        let (ops_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(ops_desk, Some("ops")).await.unwrap();
+        let (theuth_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(theuth_desk, Some("theuth")).await.unwrap();
+        let agents = Agents::spawn(a);
+
+        // `ops_desk -> ops_child -> ops_gc`
+        let ops_child = SessionId::new();
+        let ops_gc = SessionId::new();
+        store
+            .create_session(ops_child, "m", Some(ops_desk), Some("ops-c"), None)
+            .await
+            .unwrap();
+        store
+            .create_session(ops_gc, "m", Some(ops_child), Some("ops-gc"), None)
+            .await
+            .unwrap();
+
+        let err_id = agents
+            .ask(StopChild {
+                caller: ops_desk,
+                to: format!("session:{ops_gc}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err_id,
+            format!("session:{ops_gc} is not one of your children")
+        );
+
+        let err_name = agents
+            .ask(StopChild {
+                caller: ops_desk,
+                to: "ops-gc".into(),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err_name, "ops-gc is not one of your children");
+
+        // Direct child of `ops_desk` still succeeds.
+        let r_direct = agents
+            .ask(StopChild {
+                caller: ops_desk,
+                to: "ops-c".into(),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_direct.child, format!("session:{ops_child}"));
+
+        // A child under `theuth` desk is NOT the root `theuth` desk and is refused for its grandchild.
+        let th_child = SessionId::new();
+        let th_gc = SessionId::new();
+        let th_ggc = SessionId::new();
+        store
+            .create_session(th_child, "m", Some(theuth_desk), Some("th-c"), None)
+            .await
+            .unwrap();
+        store
+            .create_session(th_gc, "m", Some(th_child), Some("th-gc"), None)
+            .await
+            .unwrap();
+        store
+            .create_session(th_ggc, "m", Some(th_gc), Some("th-ggc"), None)
+            .await
+            .unwrap();
+        let err_sub = agents
+            .ask(StopChild {
+                caller: th_child,
+                to: format!("session:{th_ggc}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err_sub,
+            format!("session:{th_ggc} is not one of your children")
+        );
+
+        agents.kill();
+    }
+
+    /// Part 1(b): the owner-only `subagent_stop` RPC stops ANY session (including
+    /// a grandchild of a non-root desk and an idle orphan pacer under an ended
+    /// session), cascades to descendants, and rejects guest peers.
+    #[test]
+    fn owner_subagent_stop_rpc_stops_any_session_and_rejects_guest() {
+        use crate::rpc_sessions::AgentSessionsApiServer as _;
+        crate::with_test_registry(async {
+            let (_scratch, mut a) = agents_with(true).await;
+            let rt = a.rt.clone();
+            let store = a.store.clone();
+            let (ops_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+            store.set_desk(ops_desk, Some("ops")).await.unwrap();
+            let agents = Agents::spawn(a);
+            // Evict any dead stale AGENT_ACTOR before registering our isolated test actor.
+            kameo::registry::ACTOR_REGISTRY
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(crate::AGENT_ACTOR);
+            agents.register(crate::AGENT_ACTOR).unwrap();
+
+            let child = SessionId::new();
+            let gc = SessionId::new();
+            let gc_child = SessionId::new();
+            store
+                .create_session(child, "m", Some(ops_desk), Some("child"), None)
+                .await
+                .unwrap();
+            store
+                .create_session(gc, "m", Some(child), Some("pacer-gc"), None)
+                .await
+                .unwrap();
+            store
+                .create_session(gc_child, "m", Some(gc), Some("gc-child"), None)
+                .await
+                .unwrap();
+            for id in [gc, gc_child] {
+                agents
+                    .ask(PinTitle {
+                        session: id,
+                        pinned: false,
+                    })
+                    .await
+                    .unwrap();
+            }
+
+            let server = rpc_core::Server::new(rt);
+            let (guest_peer, _guest_guard) = rpc_core::RpcPeer::open_guest([1; 32], [2; 32]);
+            let mut guest_ext = jsonrpsee::Extensions::new();
+            guest_ext.insert(guest_peer);
+            let guest_err = server
+                .subagent_stop(&guest_ext, gc, None, None)
+                .await
+                .expect_err("guest must be refused on owner-only subagent_stop RPC");
+            assert!(
+                guest_err.message().contains("owner only"),
+                "unexpected guest error: {guest_err:?}"
+            );
+
+            let (owner_peer, _owner_guard) = rpc_core::RpcPeer::open();
+            let mut owner_ext = jsonrpsee::Extensions::new();
+            owner_ext.insert(owner_peer);
+
+            // Owner RPC stops an idle grandchild under a non-root desk and unloads both
+            // the grandchild and its idle descendant.
+            let receipt = server
+                .subagent_stop(&owner_ext, gc, None, None)
+                .await
+                .unwrap();
+            assert_eq!(receipt.child, format!("session:{gc}"));
+            assert_eq!(receipt.name.as_deref(), Some("pacer-gc"));
+            assert_eq!(receipt.status, StopChildStatus::AlreadyIdle);
+            assert!(receipt.jobs_killed);
+            assert!(
+                !agents.ask(HasSession(gc)).await.unwrap(),
+                "stopped idle grandchild must be unloaded from self.sessions"
+            );
+            assert!(
+                !agents.ask(HasSession(gc_child)).await.unwrap(),
+                "stopped idle descendant must also be unloaded from self.sessions"
+            );
+
+            // Owner RPC also stops a running session and its running descendant.
+            let active = SessionId::new();
+            let active_kid = SessionId::new();
+            store
+                .create_session(active, "m", Some(ops_desk), Some("active"), None)
+                .await
+                .unwrap();
+            store
+                .create_session(active_kid, "m", Some(active), Some("active-kid"), None)
+                .await
+                .unwrap();
+            for id in [active, active_kid] {
+                agents
+                    .ask(PinTitle {
+                        session: id,
+                        pinned: false,
+                    })
+                    .await
+                    .unwrap();
+            }
+            agents
+                .ask(With(move |a: &mut Agents| {
+                    a.running.insert(active);
+                    a.running.insert(active_kid);
+                }))
+                .await
+                .unwrap();
+            let r_active = server
+                .subagent_stop(&owner_ext, active, Some(false), Some(true))
+                .await
+                .unwrap();
+            assert_eq!(r_active.status, StopChildStatus::Stopped);
+            assert_eq!(r_active.descendants_stopped, 1);
+
+            kameo::registry::ACTOR_REGISTRY
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(crate::AGENT_ACTOR);
+            agents.kill();
+        });
+    }
+
+    /// Part 2 wiring: `Agents` forwards `SpawnChild.task` to `AgentLimitGate::record_spawn_brief`
+    /// and completed subagent `PeerTurnFinished` (with tools + reply) to
+    /// `AgentLimitGate::record_completed_turn`, while ignoring cancelled turns and root turns.
+    #[tokio::test]
+    async fn guardrail_hooks_receive_spawn_brief_and_completed_subagent_turn() {
+        struct RecordingGate {
+            briefs: parking_lot::Mutex<Vec<(SessionId, String)>>,
+            turns: parking_lot::Mutex<Vec<(SessionId, bool, usize, String)>>,
+        }
+        #[async_trait::async_trait]
+        impl AgentLimitGate for RecordingGate {
+            async fn check_spawn(
+                &self,
+                _parent: SessionId,
+                _lineage: &[SessionId],
+                _live_children: &[LiveChildInfo],
+            ) -> LimitDecision {
+                LimitDecision::Allow
+            }
+            async fn check_model_call(
+                &self,
+                _session: SessionId,
+                _lineage: &[SessionId],
+            ) -> LimitDecision {
+                LimitDecision::Allow
+            }
+            fn record_spawn_brief(&self, parent: SessionId, _lineage: &[SessionId], brief: &str) {
+                self.briefs.lock().push((parent, brief.to_owned()));
+            }
+            fn record_completed_turn(
+                &self,
+                session: SessionId,
+                _lineage: &[SessionId],
+                is_subagent: bool,
+                tools: &[crate::TurnToolCall],
+                reply: &str,
+            ) {
+                self.turns
+                    .lock()
+                    .push((session, is_subagent, tools.len(), reply.to_owned()));
+            }
+        }
+
+        let (_scratch, a) = agents_with(true).await;
+        let (agents, parent) = rooted(a).await;
+        let gate = Arc::new(RecordingGate {
+            briefs: parking_lot::Mutex::new(Vec::new()),
+            turns: parking_lot::Mutex::new(Vec::new()),
+        });
+        agents.ask(InstallLimitGate(gate.clone())).await.unwrap();
+
+        let (_, child, _) = agents
+            .ask(spawn(parent, "pacer", "sleep 30s and reply ok"))
+            .await
+            .unwrap();
+        assert_eq!(
+            *gate.briefs.lock(),
+            vec![(parent, "sleep 30s and reply ok".to_owned())]
+        );
+
+        // Completed subagent turn is forwarded with its tool summary and reply.
+        let tool = crate::TurnToolCall {
+            name: "python".into(),
+            code: Some("await asyncio.sleep(30)".into()),
+            inner_calls: Vec::new(),
+        };
+        agents
+            .ask(PeerTurnFinished {
+                session: child,
+                turn: TurnId::new(),
+                scope: None,
+                text: "ok".into(),
+                stop_reason: "end_turn".into(),
+                tools: vec![tool.clone()],
+            })
+            .await
+            .unwrap();
+        // Cancelled subagent turn and root turn must NOT be forwarded to pacer detector.
+        agents
+            .ask(PeerTurnFinished {
+                session: child,
+                turn: TurnId::new(),
+                scope: None,
+                text: "ok".into(),
+                stop_reason: "cancelled".into(),
+                tools: vec![tool],
+            })
+            .await
+            .unwrap();
+        agents
+            .ask(PeerTurnFinished {
+                session: parent,
+                turn: TurnId::new(),
+                scope: None,
+                text: "ok".into(),
+                stop_reason: "end_turn".into(),
+                tools: Vec::new(),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(*gate.turns.lock(), vec![(child, true, 1, "ok".to_owned())]);
+        agents.kill();
     }
 }
