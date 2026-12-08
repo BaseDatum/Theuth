@@ -119,8 +119,8 @@ async fn mesh_view() -> MeshView {
     {
         let mut versions: HashMap<String, String> = HashMap::new();
         for s in &st.stats {
-            if !s.version.is_empty() {
-                versions.insert(s.id.0.clone(), s.version.clone());
+            if let Some(ver) = s.version.as_deref().filter(|v| !v.is_empty()) {
+                versions.insert(s.id.0.clone(), ver.to_owned());
             }
         }
         let peers = st

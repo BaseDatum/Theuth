@@ -42,7 +42,7 @@ pub fn probe(
         host: m.host.clone(),
         hub_pref: HubPref::default(),
         class_pinned: declared.is_some(),
-        version: platform::version::get().to_owned(),
+        version: Some(platform::version::get().to_owned()),
     }
 }
 

@@ -579,7 +579,7 @@ impl Store {
         .bind(&s.arch)
         .bind(&s.host)
         .bind(i32::from(s.class_pinned))
-        .bind(&s.version)
+        .bind(s.version.as_deref().unwrap_or(""))
         .execute(&self.pool)
         .await?;
         Ok(hlc)
@@ -646,7 +646,10 @@ impl Store {
                 host: r.get("host"),
                 hub_pref: hub_pref_from(&r.get::<String, _>("hub_pref")),
                 class_pinned: r.get::<i32, _>("class_pinned") != 0,
-                version: r.get("version"),
+                version: {
+                    let v: String = r.get("version");
+                    (!v.is_empty()).then_some(v)
+                },
             });
         }
         Ok(out)
@@ -1351,7 +1354,7 @@ mod tests {
             host: "xeus".into(),
             hub_pref: HubPref::Prefer,
             class_pinned: true,
-            version: "2.34.0".into(),
+            version: Some("2.34.0".into()),
         };
         let hlc = store
             .put_stats(&stats, HubPref::Prefer, 5, 3_000)

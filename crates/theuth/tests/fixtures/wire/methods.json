@@ -538,6 +538,8 @@
   "nb_search",
   "new_item_defaults",
   "new_session",
+  "node_update_status",
+  "node_update_status_all",
   "notebook_ask",
   "notebook_ask_list",
   "notebook_chats",

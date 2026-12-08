@@ -172,7 +172,7 @@ mod tests {
             host: String::new(),
             hub_pref: crate::HubPref::Never,
             class_pinned: false,
-            version: String::new(),
+            version: None,
         };
         assert_eq!(
             peer_line(&p, Some(&s), None),

@@ -644,14 +644,14 @@ async fn e2e_status_start_progress_outcome_and_new_version_reported() {
         &[],
         Some(mesh::EngineClass::Server),
     );
-    stats.version = "2.2.0".into();
+    stats.version = Some("2.2.0".into());
     store
         .put_stats(&stats, mesh::HubPref::Eligible, 1000, 1000)
         .await
         .unwrap();
     let persisted = store.stats().await.unwrap();
     assert_eq!(persisted.len(), 1);
-    assert_eq!(persisted[0].version, "2.2.0");
+    assert_eq!(persisted[0].version.as_deref(), Some("2.2.0"));
 }
 
 /// 7. Unreachable / timed-out peer in `node_update_status` returns

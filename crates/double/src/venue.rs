@@ -170,7 +170,7 @@ mod tests {
             host: String::new(),
             hub_pref: HubPref::Eligible,
             class_pinned: false,
-            version: String::new(),
+            version: None,
         }
     }
 

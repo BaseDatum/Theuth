@@ -1074,7 +1074,7 @@ mod tests {
             host: String::new(),
             hub_pref: mesh::HubPref::Eligible,
             class_pinned: false,
-            version: String::new(),
+            version: None,
         };
         assert_eq!(describe(&p, Some(&s)), "mesh · vm · harnesses: native, omp");
         assert_eq!(describe(&p, None), "mesh");

@@ -249,9 +249,10 @@ pub struct EngineStats {
     /// True when `mesh.class` is explicitly pinned in config (false = auto-detected).
     #[serde(default)]
     pub class_pinned: bool,
-    /// Running engine product version (`platform::version::get()`); `""` from an older engine.
-    #[serde(default)]
-    pub version: String,
+    /// Running engine product version (`platform::version::get()`); `None` from an older engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub version: Option<String>,
 }
 
 /// The training-grade accelerator an engine advertises (126 §8.4), detected

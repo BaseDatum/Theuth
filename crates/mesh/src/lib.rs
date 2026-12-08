@@ -875,8 +875,12 @@ impl Ctx {
             stats.iter().map(|s| (&s.id, s.hub_pref)).collect();
         let version_by_id: HashMap<&EngineId, &str> = stats
             .iter()
-            .filter(|s| !s.version.is_empty())
-            .map(|s| (&s.id, s.version.as_str()))
+            .filter_map(|s| {
+                s.version
+                    .as_deref()
+                    .filter(|v| !v.is_empty())
+                    .map(|v| (&s.id, v))
+            })
             .collect();
         let peers = peers
             .iter()
@@ -1439,7 +1443,7 @@ pub async fn start_pause_all_test_mesh(
                 host: name.to_owned(),
                 hub_pref: HubPref::Eligible,
                 class_pinned: false,
-                version: platform::version::get().to_owned(),
+                version: Some(platform::version::get().to_owned()),
             },
             stats_hlc: String::new(),
             touches: store::Touches::new(600_000),
@@ -2130,7 +2134,7 @@ impl runtime::Plugin for MeshPlugin {
             host: machine.host.clone(),
             hub_pref: cfg.hub,
             class_pinned: cfg.class.is_some(),
-            version: platform::version::get().to_owned(),
+            version: Some(platform::version::get().to_owned()),
         };
         // Spawn `stats::probe` (`pmset` + git walk) asynchronously so it never blocks
         // `MeshPlugin::start`; the background attach task joins it and writes the full row.
@@ -2760,7 +2764,7 @@ mod tests {
             host: "host".into(),
             hub_pref: HubPref::Eligible,
             class_pinned: false,
-            version: platform::version::get().to_owned(),
+            version: Some(platform::version::get().to_owned()),
         };
         store
             .put_stats(&mk_stats(net.id.clone()), HubPref::Eligible, now, now)
