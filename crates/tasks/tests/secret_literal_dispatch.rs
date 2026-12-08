@@ -14,8 +14,28 @@ use tasks::tools::{
     TaskInboxTool, TaskListTool, TaskMoveHomeTool, TaskMoveTool, TaskNoteTool, TaskPlaceTool,
     TaskReassignTool, TaskUpdateTool, TaskWaitingOnUserTool,
 };
-use tasks::{GetTask, TaskId, TasksPlugin};
+use tasks::{DeskRouter, GetTask, RegisterDeskRouter, Task, TaskId, TasksPlugin, Wake};
 use tools::{Invoke, RegisterTool, Risk, Tool, ToolCall, ToolCx, ToolOutput};
+
+/// Minimal `DeskRouter` that registers one test session as an owner chat so
+/// `CallerOf` resolves it positively to `"user"` without loosening fail-closed
+/// resolution for unregistered sessions.
+struct OwnerChatRouter(String);
+
+#[async_trait::async_trait]
+impl DeskRouter for OwnerChatRouter {
+    fn desk_for(&self, _: &str) -> Option<String> {
+        None
+    }
+
+    async fn deliver(&self, _: &str, _: &Wake, _: Option<&Task>) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn is_owner_chat(&self, session: &str) -> Option<bool> {
+        Some(session == self.0)
+    }
+}
 
 /// Minimal `CONSUMES_SECRETS = true` tool to verify global escape vs expansion through dispatch.
 struct EchoSecretTool;
@@ -99,6 +119,12 @@ async fn task_tools_store_placeholders_verbatim_through_registry_dispatch() {
     let tasks_actor = tasks::actor().expect("TasksPlugin registered tasks actor");
 
     let session = SessionId::new();
+    tasks_actor
+        .ask(RegisterDeskRouter(Arc::new(OwnerChatRouter(
+            session.to_string(),
+        ))))
+        .await
+        .unwrap();
     let invoke = |id: &str, name: &str, args: serde_json::Value| {
         let reg = reg.clone();
         let call = ToolCall {
