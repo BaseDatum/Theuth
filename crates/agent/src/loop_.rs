@@ -1294,6 +1294,8 @@ struct Shared {
     window_noted: Arc<std::sync::atomic::AtomicBool>,
     /// Per-agent limits gate shared with the supervisor (`InstallLimitGate`).
     limit_gate: Arc<parking_lot::RwLock<Option<Arc<dyn crate::AgentLimitGate>>>>,
+    /// 245: per-session semaphore bounding concurrent `invoke` calls (`agent.invoke.max_in_flight`).
+    invoke_sem: Arc<Semaphore>,
     /// Test hook: the view an endless turn renders instead of asking the service.
     #[cfg(test)]
     test_view: Arc<parking_lot::Mutex<Option<ViewRender>>>,
@@ -1430,6 +1432,7 @@ impl Session {
         let (model, error) = model;
         let mut current = Current::new(model, error, &client, &auth);
         current.effort = effort;
+        let invoke_max_in_flight = cfg.invoke.max_in_flight.max(1);
         Self {
             shared: Shared {
                 id,
@@ -1492,6 +1495,7 @@ impl Session {
                 meeting_filter: Arc::default(),
                 window_noted: Arc::default(),
                 limit_gate: Arc::default(),
+                invoke_sem: Arc::new(Semaphore::new(invoke_max_in_flight)),
                 #[cfg(test)]
                 test_view: Arc::default(),
                 permits,
@@ -3448,7 +3452,7 @@ fn advisory_input(
 /// Side-call policy while `pause_all` is engaged (round 5):
 /// - **RUN** inside an owner-driven tree (waited on by the owner's active turn):
 ///   `Round`, `Compaction` (manual + auto-compaction), `Harvest`, `Vision`,
-///   `ApprovalExplain`, `Escalate` (local decision / `knowledge_peek` tier-2), `Endless`.
+///   `ApprovalExplain`, `Escalate` (local decision / `knowledge_peek` tier-2), `Endless`, `Invoke`.
 /// - **HOLD / REFUSE** even inside an owner-driven tree (background side calls):
 ///   `Title` (auto-title — owner sees default/untitled name until resume),
 ///   `Consult` (advisor — owner sees no background advisor nudges until resume),
@@ -3464,6 +3468,7 @@ pub(crate) fn side_call_allowed_while_paused(kind: CallKind) -> bool {
             | CallKind::ApprovalExplain
             | CallKind::Escalate
             | CallKind::Endless
+            | CallKind::Invoke
     )
 }
 
@@ -3500,6 +3505,94 @@ impl Message<crate::SideCall> for Session {
                         .effort(&model, effort.as_deref())
                         .call(model, &m.system, m.user, m.budget, m.kind)
                         .await
+                }
+                Err(e) => Err(e),
+            };
+            if let Some(tx) = tx {
+                tx.send(out);
+            }
+        });
+        reply
+    }
+}
+
+/// 245: one-shot, no-tools `invoke` side call (`CallKind::Invoke`), bounded by
+/// the session's `agent.invoke.max_in_flight` semaphore and cancellable via `cancel`.
+#[derive(Clone, Debug)]
+pub(crate) struct InvokeSideCall {
+    pub session: SessionId,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub system: String,
+    pub user: String,
+    pub budget: Duration,
+    pub cancel: CancellationToken,
+}
+
+impl Message<InvokeSideCall> for Session {
+    type Reply = kameo::reply::DelegatedReply<Result<crate::SideReply, String>>;
+
+    async fn handle(
+        &mut self,
+        m: InvokeSideCall,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let allowed_while_paused = self.shared.rt.is_owner_driven(self.shared.id)
+            && side_call_allowed_while_paused(CallKind::Invoke);
+        if self.shared.rt.is_paused_all() && !allowed_while_paused {
+            if let Some(tx) = tx {
+                tx.send(Err(runtime::PAUSED_ERROR.to_owned()));
+            }
+            return reply;
+        }
+        let resolved = match &m.model {
+            Some(id) => self.shared.role_model(&crate::ModelRole::NamedWithEffort {
+                model: id.clone(),
+                effort: m.effort.clone(),
+            }),
+            None => self
+                .shared
+                .role_model(&crate::ModelRole::Subagent)
+                .map(|(model, sub_effort)| (model, m.effort.clone().or(sub_effort))),
+        };
+        let side = self.shared.side(self.entered.flatten());
+        let sem = self.shared.invoke_sem.clone();
+        let closed = self.shared.closed.clone();
+        tokio::spawn(async move {
+            let out = match resolved {
+                Ok((model, effort)) => {
+                    let started = std::time::Instant::now();
+                    let permit = tokio::select! {
+                        biased;
+                        () = m.cancel.cancelled() => Err("cancelled".to_owned()),
+                        () = closed.cancelled() => Err("cancelled".to_owned()),
+                        res = tokio::time::timeout(m.budget, sem.acquire_owned()) => match res {
+                            Ok(Ok(p)) => Ok(p),
+                            Ok(Err(_)) => Err("cancelled".to_owned()),
+                            Err(_) => Err("timed out".to_owned()),
+                        },
+                    };
+                    match permit {
+                        Ok(_permit) => {
+                            let remaining = m.budget.saturating_sub(started.elapsed());
+                            if remaining.is_zero() {
+                                Err("timed out".to_owned())
+                            } else {
+                                side.effort(&model, effort.as_deref())
+                                    .call_cancellable(
+                                        model,
+                                        &m.system,
+                                        m.user,
+                                        remaining,
+                                        CallKind::Invoke,
+                                        m.cancel,
+                                    )
+                                    .await
+                            }
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
                 Err(e) => Err(e),
             };

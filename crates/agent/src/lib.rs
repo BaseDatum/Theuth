@@ -5111,6 +5111,8 @@ pub struct AgentConfig {
     pub peer_chain_limit: u32,
     /// Subagent limits and model.
     pub subagents: SubagentsConfig,
+    /// One-shot `invoke` runtime function settings (design doc 245).
+    pub invoke: InvokeConfig,
     /// Archive root chats with no event for a while (desks, pinned and busy
     /// chats excluded); live through [`SetAutoArchive`].
     pub auto_archive: AutoArchiveConfig,
@@ -5205,6 +5207,7 @@ impl Default for AgentConfig {
             communication: None,
             peer_chain_limit: communication::DEFAULT_PEER_CHAIN_LIMIT,
             subagents: SubagentsConfig::default(),
+            invoke: InvokeConfig::default(),
             auto_archive: AutoArchiveConfig::default(),
             compact_at: 0.8,
             compact_style: CompactStyle::Summary,
@@ -5536,6 +5539,20 @@ impl Default for SubagentsConfig {
             compact_at: None,
             compact_style: None,
         }
+    }
+}
+
+/// `[agent.invoke]` config section (design doc 245).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InvokeConfig {
+    /// Maximum concurrent `invoke` calls in flight per session (default: 8).
+    pub max_in_flight: usize,
+}
+
+impl Default for InvokeConfig {
+    fn default() -> Self {
+        Self { max_in_flight: 8 }
     }
 }
 

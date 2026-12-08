@@ -9646,6 +9646,39 @@ impl Message<SideCall> for Agents {
     }
 }
 
+/// 245: one-shot `invoke` side call forwarded to the session's actor, which
+/// bounds concurrency via its per-session semaphore and runs detached.
+impl Message<crate::loop_::InvokeSideCall> for Agents {
+    type Reply = kameo::reply::DelegatedReply<Result<SideReply, String>>;
+
+    async fn handle(
+        &mut self,
+        m: crate::loop_::InvokeSideCall,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let allowed_while_paused = self.rt.is_owner_driven(m.session)
+            && crate::loop_::side_call_allowed_while_paused(CallKind::Invoke);
+        if self.rt.is_paused_all() && !allowed_while_paused {
+            if let Some(tx) = tx {
+                tx.send(Err(runtime::PAUSED_ERROR.to_owned()));
+            }
+            return reply;
+        }
+        let actor = self.side_target(m.session);
+        tokio::spawn(async move {
+            let out = match actor {
+                Ok(a) => a.ask(m).await.map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            };
+            if let Some(tx) = tx {
+                tx.send(out);
+            }
+        });
+        reply
+    }
+}
+
 impl Agents {
     /// Resolve `id` through the catalog and refuse a provider without
     /// credentials — the check behind [`SetSubagentModel`] and [`ResolveModel`]
