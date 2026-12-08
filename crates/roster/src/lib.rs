@@ -4433,6 +4433,44 @@ impl Message<agent::EndlessConfigChanged> for Roster {
     }
 }
 
+impl Message<agent::DeskSessionRestarted> for Roster {
+    type Reply = ();
+
+    /// 245: `RestartWithProfiles` archived the old desk session and started a fresh one;
+    /// repoint `self.desks[desk].session` (or `self.held[desk].session`) and `self.shared`.
+    async fn handle(
+        &mut self,
+        ev: agent::DeskSessionRestarted,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        let mut repointed = false;
+        if let Some(d) = self.desks.get_mut(&ev.desk)
+            && d.session == ev.old_session
+        {
+            d.session = ev.new_session;
+            d.working = false;
+            d.serving = None;
+            d.primed = false;
+            repointed = true;
+        }
+        if let Some(h) = self.held.get_mut(&ev.desk)
+            && h.session == ev.old_session
+        {
+            h.session = ev.new_session;
+            repointed = true;
+        }
+        if repointed {
+            self.shared.set_desk(&ev.desk, ev.new_session);
+            tracing::info!(
+                agent = %ev.desk,
+                old_session = %ev.old_session,
+                new_session = %ev.new_session,
+                "desk session repointed after RestartWithProfiles"
+            );
+        }
+    }
+}
+
 impl Message<agent::MemoryDefaultsChanged> for Roster {
     type Reply = ();
 
@@ -7366,6 +7404,9 @@ impl runtime::Plugin for RosterPlugin {
         rt.subscribe::<Roster, agent::MemoryDefaultsChanged>(&actor)
             .await;
         rt.subscribe::<Roster, agent::LogConfigChanged>(&actor)
+            .await;
+        // 245: repoint `desks[name].session` when `RestartWithProfiles` replaces a desk session.
+        rt.subscribe::<Roster, agent::DeskSessionRestarted>(&actor)
             .await;
         let me = actor.clone();
         let rt2 = rt.clone();
@@ -14366,6 +14407,228 @@ pub(crate) mod tests {
             tap_actor.kill();
             roster_actor.kill();
             tasks_actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    #[test]
+    fn restart_with_profiles_preserves_risk_cap_state_and_repoints_roster_desk() {
+        with_engine_lock(async {
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                ::tools::REGISTRY_ACTOR,
+                ::tools::APPROVAL_ACTOR,
+                ::tools::ASK_ACTOR,
+                ::tools::JOBS_ACTOR,
+            ]);
+
+            #[derive(serde::Deserialize, schemars::JsonSchema)]
+            struct EmptyArgs {}
+            struct ReadFileStub;
+            #[async_trait::async_trait]
+            impl ::tools::Tool for ReadFileStub {
+                const NAME: &'static str = "read_file";
+                const RISK: ::tools::Risk = ::tools::Risk::ReadOnly;
+                type Args = EmptyArgs;
+                fn description(&self) -> String {
+                    "stub read_file".into()
+                }
+                async fn call(
+                    &self,
+                    _: Self::Args,
+                    _: ::tools::ToolCx,
+                ) -> anyhow::Result<::tools::ToolOutput> {
+                    Ok(::tools::ToolOutput::ok("read ok"))
+                }
+            }
+            struct WriteFileStub;
+            #[async_trait::async_trait]
+            impl ::tools::Tool for WriteFileStub {
+                const NAME: &'static str = "write_file";
+                const RISK: ::tools::Risk = ::tools::Risk::Mutating;
+                type Args = EmptyArgs;
+                fn description(&self) -> String {
+                    "stub write_file".into()
+                }
+                async fn call(
+                    &self,
+                    _: Self::Args,
+                    _: ::tools::ToolCx,
+                ) -> anyhow::Result<::tools::ToolOutput> {
+                    Ok(::tools::ToolOutput::ok("write ok"))
+                }
+            }
+
+            let data = tmp("restart-preserves-cap");
+            std::fs::write(
+                data.join(file::DIR).join("ro-ops.md"),
+                "---\ntools: read_only\n---\nRead-only ops desk.\n",
+            )
+            .unwrap();
+            ::tools::profiles::put_profile(
+                &data,
+                ::tools::Profile {
+                    name: "files-only".into(),
+                    description: Some("Files group included".into()),
+                    groups: std::collections::BTreeMap::from([(
+                        "files".into(),
+                        ::tools::GroupState::Included,
+                    )]),
+                    skills: vec![],
+                    mcp: vec![],
+                    tools: vec![],
+                },
+            )
+            .unwrap();
+
+            let cfg = figment::Figment::new()
+                .merge(("tools.approvals", false))
+                .merge(("tools.login_path", false));
+            let rt = Runtime::new(cfg, data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let reg = ::tools::registry::start(&rt).await.unwrap();
+            reg.ask(::tools::RegisterTool(Arc::new(ReadFileStub)))
+                .await
+                .unwrap();
+            reg.ask(::tools::RegisterTool(Arc::new(WriteFileStub)))
+                .await
+                .unwrap();
+
+            let r = roster_on(rt.clone(), &data).await;
+            let old_session = r.desks["ro-ops"].session;
+            let shared = r.shared.clone();
+            let roster_actor = Roster::spawn(r);
+            roster_actor.register(ROSTER_ACTOR).unwrap();
+            rt.subscribe::<Roster, agent::DeskSessionRestarted>(&roster_actor)
+                .await;
+
+            // Verify initial desk cap is ReadOnly.
+            assert_eq!(
+                reg.ask(::tools::EffectiveCap(old_session)).await.unwrap(),
+                Some(::tools::Risk::ReadOnly),
+                "desk with tools: read_only must start capped at ReadOnly"
+            );
+
+            // Seed hidden_tools, always_ask, and approvals pin on old_session.
+            // (We test `environments` carry-over on a second restart below so an unregistered
+            // test environment doesn't pause the session before we assert cap refusal.)
+            let store = agents.ask(agent::DurableStore).await.unwrap();
+            store
+                .set_session_hidden(old_session, &["grep".to_owned()])
+                .await
+                .unwrap();
+            store
+                .set_session_always_ask(old_session, &["read_file".to_owned()])
+                .await
+                .unwrap();
+            store
+                .set_session_approvals(old_session, Some(true))
+                .await
+                .unwrap();
+
+            // Restart desk with `files-only` profile (which includes `files`, i.e. `write_file`).
+            let restarted = agents
+                .ask(agent::RestartWithProfiles {
+                    session: old_session,
+                    profiles: vec!["files-only".into()],
+                    tools_extra: vec![],
+                    never: vec![],
+                })
+                .await
+                .unwrap();
+            let new_session = restarted.new_session;
+            assert_ne!(new_session, old_session);
+
+            // 1. Risk cap MUST still be ReadOnly on the restarted session.
+            assert_eq!(
+                reg.ask(::tools::EffectiveCap(new_session)).await.unwrap(),
+                Some(::tools::Risk::ReadOnly),
+                "RestartWithProfiles must preserve EffectiveCap(ReadOnly)"
+            );
+
+            // 2. Write tool MUST be refused at dispatch because of the cap despite `files: included`.
+            let write_out = reg
+                .ask(::tools::Invoke(::tools::ToolCall {
+                    id: "c-write".into(),
+                    name: "write_file".into(),
+                    args: serde_json::json!({}),
+                    session: new_session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                write_out.is_error && write_out.content.contains("capped"),
+                "write_file must be refused as capped on read_only desk after RestartWithProfiles, got: {}",
+                write_out.content
+            );
+
+            // 3. hidden_tools, always_ask, and approvals pin carried over.
+            assert_eq!(
+                store.session_hidden(new_session).await.unwrap(),
+                vec!["grep".to_owned()]
+            );
+            assert_eq!(
+                store.session_always_ask(new_session).await.unwrap(),
+                vec!["read_file".to_owned()]
+            );
+            assert_eq!(
+                store
+                    .session_settings(new_session)
+                    .await
+                    .unwrap()
+                    .and_then(|(pin, _)| pin),
+                Some(true)
+            );
+
+            // 4. Roster::desks["ro-ops"].session repointed to new_session.
+            // Ask Roster a message so the queued DeskSessionRestarted event is processed first.
+            let listed = roster_actor.ask(ListAgents).await.unwrap();
+            let ro_entry = listed
+                .iter()
+                .find(|a| a.file.name.as_str() == "ro-ops")
+                .expect("ro-ops listed");
+            assert_eq!(
+                ro_entry.desk.as_deref(),
+                Some(new_session.to_string()).as_deref(),
+                "Roster::desks[\"ro-ops\"].session must repoint to new_session"
+            );
+            assert_eq!(shared.desk("ro-ops"), Some(new_session));
+
+            // 5. Environments also carry over across RestartWithProfiles.
+            store
+                .set_session_environments(new_session, &["staging".to_owned()])
+                .await
+                .unwrap();
+            let restarted2 = agents
+                .ask(agent::RestartWithProfiles {
+                    session: new_session,
+                    profiles: vec!["files-only".into()],
+                    tools_extra: vec![],
+                    never: vec![],
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .session_environments(restarted2.new_session)
+                    .await
+                    .unwrap(),
+                vec!["staging".to_owned()]
+            );
+            ::tools::registry::set_session_env_paused(restarted2.new_session, None);
+
+            roster_actor.kill();
             agents.kill();
             let _ = std::fs::remove_dir_all(&data);
         });

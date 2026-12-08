@@ -1891,6 +1891,18 @@ pub struct SetMemoryDefaults {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct MemoryDefaultsChanged(pub MemoryDefaults);
 
+/// 245: Internal bus event published when [`RestartWithProfiles`] replaces a desk session so
+/// `Roster` repoints `desks[desk].session` and `Shared::desk` to `new_session`.
+#[derive(Clone, Debug)]
+pub struct DeskSessionRestarted {
+    /// Agent/desk name (`sessions.desk`).
+    pub desk: String,
+    /// Archived previous desk session.
+    pub old_session: SessionId,
+    /// Fresh desk session replacing `old_session`.
+    pub new_session: SessionId,
+}
+
 /// `ask` → `Result<EpochsSettings, String>`: the live epochs compaction settings
 /// (`agent.compact_at` and `agent.compaction.*`).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

@@ -20494,6 +20494,24 @@ impl Message<RestartWithProfiles> for Agents {
             resolved = parent_loadout.intersect(&resolved, now_ms);
         }
 
+        // Capture the old session's security & runtime constraints BEFORE archiving it so
+        // `RestartWithProfiles` never widens past the old session's cap, hides, always-ask,
+        // approval pin, or active environments.
+        let reg = Self::registry().ok().flatten();
+        let effective_cap = match &reg {
+            Some(r) => r.ask(tools::EffectiveCap(m.session)).await.ok().flatten(),
+            None => None,
+        };
+        let old_approvals_pin = store
+            .session_settings(m.session)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|(pin, _)| pin);
+        let old_hidden = store.session_hidden(m.session).await.unwrap_or_default();
+        let old_always_ask = store.session_always_ask(m.session).await;
+        let old_environments = store.session_environments(m.session).await;
+
         // End the current session cleanly (cancel active turn if any, then archive).
         self.cancel(Cancel {
             session: m.session,
@@ -20526,7 +20544,107 @@ impl Message<RestartWithProfiles> for Agents {
         if let Some(desk) = row.desk.as_deref() {
             let _ = self.store.set_desk(new_id, Some(desk)).await;
         }
+        // Carry over risk cap (`SetCap`), approvals pin, hidden_tools, always_ask, and
+        // environments onto `new_id`.
+        if old_approvals_pin.is_some()
+            && let Err(e) = self
+                .store
+                .set_session_approvals(new_id, old_approvals_pin)
+                .await
+        {
+            tracing::warn!(session = %new_id, "restart: copy approvals pin: {e:#}");
+        }
+        if let Some(r) = &reg {
+            let _ = r
+                .ask(RestoreApprovals {
+                    session: new_id,
+                    pin: old_approvals_pin,
+                })
+                .await;
+        }
+        if !old_hidden.is_empty()
+            && let Err(e) = self.store.set_session_hidden(new_id, &old_hidden).await
+        {
+            tracing::warn!(session = %new_id, "restart: copy hidden_tools: {e:#}");
+        }
+        if let Some(r) = &reg {
+            let _ = r
+                .ask(RestoreHidden {
+                    session: new_id,
+                    tools: old_hidden,
+                })
+                .await;
+        }
+        match old_always_ask {
+            Ok(names) => {
+                if !names.is_empty()
+                    && let Err(e) = self.store.set_session_always_ask(new_id, &names).await
+                {
+                    tracing::warn!(session = %new_id, "restart: copy always_ask: {e:#}");
+                }
+                if let Some(r) = &reg {
+                    let _ = r
+                        .ask(RestoreAlwaysAsk {
+                            session: new_id,
+                            names,
+                        })
+                        .await;
+                }
+            }
+            Err(e) => {
+                tracing::error!(
+                    session = %new_id,
+                    old = %m.session,
+                    "restart: old always_ask unreadable, failing closed: {e:#}"
+                );
+                if let Some(r) = &reg {
+                    let _ = r
+                        .ask(tools::registry::AlwaysAskUnreadable { session: new_id })
+                        .await;
+                }
+            }
+        }
+        match old_environments {
+            Ok(envs) => {
+                if !envs.is_empty()
+                    && let Err(e) = self.store.set_session_environments(new_id, &envs).await
+                {
+                    tracing::warn!(session = %new_id, "restart: copy environments: {e:#}");
+                }
+                self.restore_session_environments(new_id, row.parent, reg.as_ref())
+                    .await;
+            }
+            Err(e) => {
+                tracing::error!(
+                    session = %new_id,
+                    old = %m.session,
+                    "restart: old environments unreadable: {e:#}"
+                );
+                self.restore_session_environments(new_id, row.parent, reg.as_ref())
+                    .await;
+            }
+        }
+        if let Some(cap) = effective_cap
+            && let Some(r) = &reg
+        {
+            let _ = r
+                .ask(tools::SetCap {
+                    session: new_id,
+                    cap: Some(cap),
+                })
+                .await;
+        }
         self.install_frozen_loadout(new_id, resolved.clone()).await;
+
+        if let Some(desk) = row.desk.as_deref() {
+            self.rt
+                .publish(crate::DeskSessionRestarted {
+                    desk: desk.to_owned(),
+                    old_session: m.session,
+                    new_session: new_id,
+                })
+                .await;
+        }
 
         Ok(crate::profiles::RestartWithProfilesResult {
             old_session: m.session,
