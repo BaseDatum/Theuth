@@ -113,7 +113,7 @@ async fn ask_many_through_the_actor_in_shadow() {
         .try_init();
     let tmp = tempfile::tempdir().unwrap();
     let log = Log::new(tmp.path().join("decisions"));
-    let engine = Engine::spawn(engine(config(), &models, dir, log));
+    let engine = Engine::spawn(engine(config(), &models, dir, log.clone()));
     let ds = engine.ask(AskMany::new(questions())).await.unwrap();
     assert_eq!(ds.len(), 3);
     for d in &ds {
@@ -154,6 +154,8 @@ async fn ask_many_through_the_actor_in_shadow() {
     );
 
     // Log: three ask rows, gliner's identity, raw logits, the cold load on the first.
+    // `Engine` writes asynchronously (`Log::append_async`), so flush before reading the dir.
+    log.flush().await;
     let file = std::fs::read_dir(tmp.path().join("decisions"))
         .unwrap()
         .next()
