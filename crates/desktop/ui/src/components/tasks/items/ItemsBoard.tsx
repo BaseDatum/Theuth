@@ -1,0 +1,264 @@
+import { ChevronRight, MoreHorizontal } from 'lucide-react'
+import { type DragEvent, type HTMLAttributes, type ReactNode, useId, useMemo, useRef, useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { type Lens, inLens } from '@/lib/lens'
+import { cn } from '@/lib/utils'
+import type { Item, ItemCounts, Task } from '@/rpc/bindings/method.tasks.output'
+import { useQuerySupport } from '@/rpc/capabilities'
+import { type BoardSearch } from '../boardMemory'
+import { ITEM_STATUS, SEGMENTS, countLine, segments, splitItems } from './item-status'
+import { type ItemRow, itemRows, openTasks } from './item-view'
+import { useItems, useLiveItems, useMoveTaskToItem } from './useItems'
+
+/** What the board hands the task renderer for one task: the HTML5 drag handlers for its `<li>` and its "Move to item" menu. */
+export type TaskExtras = { liProps: HTMLAttributes<HTMLLIElement>; actions: ReactNode }
+
+/** A task being dragged: which task, and the item it leaves. */
+type Drag = { task: string; from: string }
+
+/** The segmented bar of an item: one piece per non-empty open state, widths a share of the drawn states. */
+function Bar({ counts }: { counts: ItemCounts }) {
+  return (
+    <div role="presentation" className="flex h-2 overflow-hidden rounded-[4px] bg-border-subtle">
+      {segments(counts).map((s) => (
+        <i key={s.key} data-segment={s.key} className="block" style={{ width: `${s.pct}%`, background: SEGMENTS.find((x) => x.key === s.key)?.colour }} />
+      ))}
+    </div>
+  )
+}
+
+/**
+ * A task's "Move to item" menu: the other open items, Upkeep included. The keyboard and touch way of what the drag does,
+ * through the same mutation. Its pointer events stay off the card around it (drag, open), like the card's own ⋯ menu.
+ */
+function MoveToItem({ task, from, targets, onMove }: { task: Task; from: string; targets: readonly Item[]; onMove: (task: string, item: string) => void }) {
+  const others = targets.filter((i) => i.id !== from)
+  if (others.length === 0) return null
+  return (
+    <span className="absolute top-1.5 right-8" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon-xs" aria-label={`Move to item: ${task.title}`} title="Move to item" className="pointer-coarse:size-11">
+            <MoreHorizontal />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-64">
+          <DropdownMenuLabel className="text-xs font-normal text-fg-tertiary">Move to item</DropdownMenuLabel>
+          {others.map((i) => (
+            <DropdownMenuItem key={i.id} onSelect={() => onMove(task.id, i.id)} title={i.outcome || undefined}>
+              <span className="truncate">{i.name}</span>
+              {i.is_upkeep && <span className="text-fg-tertiary"> · always open</span>}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </span>
+  )
+}
+
+/**
+ * One item: a collapsed row (name and outcome, the bar and its count line, the status pill, a "waiting on you" badge) whose
+ * button opens the item's tasks. The whole block is a drop target for a dragged task.
+ */
+function ItemBlock({
+  row,
+  open,
+  onToggle,
+  over,
+  dropProps,
+  children,
+}: {
+  row: ItemRow
+  open: boolean
+  onToggle: () => void
+  over: boolean
+  dropProps: HTMLAttributes<HTMLElement>
+  children: ReactNode
+}) {
+  const { item, counts } = row
+  const status = ITEM_STATUS[item.status]
+  const panel = useId()
+  const waiting = item.waiting_on_you.length
+  return (
+    <section data-item-id={item.id} data-drop-over={over || undefined} {...dropProps} className={cn('mb-2 rounded-[10px] border border-border-subtle bg-layer-1', over && 'border-primary bg-primary/10 ring-2 ring-primary')}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={panel}
+        onClick={onToggle}
+        className="grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 rounded-[10px] px-3.5 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:grid-cols-[minmax(0,1fr)_240px_100px] md:gap-3 pointer-coarse:min-h-11"
+      >
+        <span className="flex min-w-0 items-start gap-2">
+          <ChevronRight className={cn('mt-0.5 size-4 shrink-0 text-fg-tertiary transition-transform', open && 'rotate-90')} aria-hidden />
+          <span className="min-w-0">
+            <span className="block font-semibold wrap-anywhere">
+              <span data-slot="name">{item.name}</span>
+              {waiting > 0 && (
+                <span data-slot="waiting-on-you" className="ml-2 inline-block rounded-full px-[7px] py-px align-middle text-[11px] font-semibold text-white" style={{ background: '#c2410c' }}>
+                  {waiting} waiting on you
+                </span>
+              )}
+            </span>
+            {item.outcome && (
+              <span data-slot="outcome" className="mt-0.5 block text-[12.5px] text-fg-tertiary">
+                {item.outcome}
+              </span>
+            )}
+          </span>
+        </span>
+        <span className="order-3 col-span-2 block md:order-2 md:col-span-1">
+          <Bar counts={counts} />
+          <span data-slot="counts" className="mt-1 block text-[11.5px] text-fg-tertiary">
+            {countLine(counts)}
+          </span>
+        </span>
+        <span
+          data-slot="status"
+          className="order-2 justify-self-end rounded-full border px-[9px] py-[3px] text-xs whitespace-nowrap md:order-3"
+          style={{ color: status.colour, borderColor: status.colour }}
+        >
+          {status.label}
+        </span>
+      </button>
+      {open && (
+        <div id={panel} className="px-3.5 pb-3">
+          {children}
+        </div>
+      )}
+    </section>
+  )
+}
+
+/**
+ * The Tasks page's first face: one row per item, the item being the level above tasks. The page's filters apply inside the
+ * items (`itemRows`); the item list is the engine's (`item_list`, narrowed by project), its status the engine's too.
+ * Dragging a task row onto another item's row moves it (`task_update { item }`); each task also has a "Move to item" menu.
+ * `renderTask` draws a task exactly as the board draws a card: it must render an `<li>` carrying `extras.liProps` and `extras.actions`.
+ */
+export function ItemsBoard({
+  search,
+  project,
+  byId,
+  lens,
+  renderTask,
+}: {
+  /** The board's filters, as the other views take them. */
+  search: BoardSearch
+  /** The selected project; `''` spans every project. */
+  project: string
+  /** Every task, for the "open blocker" rule. */
+  byId: ReadonlyMap<string, Task>
+  lens?: Lens
+  renderTask: (task: Task, extras: TaskExtras) => ReactNode
+}) {
+  // Owners narrow tasks, not items (an item's owner is not its tasks' owners), so only the project goes to the engine.
+  const filter = useMemo(() => ({ include_closed: true, project: project === '' ? null : project }), [project])
+  const supported = useQuerySupport(['item_list'])
+  const items = useItems(filter)
+  useLiveItems()
+  const move = useMoveTaskToItem()
+  const [openIds, setOpenIds] = useState<ReadonlySet<string>>(new Set())
+  const [foldOpen, setFoldOpen] = useState(false)
+  const [over, setOver] = useState<string | null>(null)
+  const dragRef = useRef<Drag | null>(null)
+  const doneId = useId()
+
+  const scoped = useMemo(() => (items.data ?? []).filter((i) => !lens || inLens(lens, i.project ?? null)), [items.data, lens])
+  const rows = useMemo(() => itemRows(scoped, search, byId), [scoped, search, byId])
+  const { open, done } = useMemo(() => splitItems(rows.map((r) => r.item)), [rows])
+  const byItem = useMemo(() => new Map(rows.map((r) => [r.item.id, r])), [rows])
+  // Where a task can go: every open item of the list, whatever the filters hid.
+  const targets = useMemo(() => splitItems(scoped).open, [scoped])
+  const openRows = open.flatMap((i) => byItem.get(i.id) ?? [])
+  const doneRows = done.flatMap((i) => byItem.get(i.id) ?? [])
+  const total = openRows.reduce((n, r) => n + openTasks(r.counts), 0)
+
+  if (!supported) return <p role="status" className="p-6 text-center text-sm text-fg-tertiary">Items are not available on this engine.</p>
+  if (items.isPending) return <p role="status" className="p-6 text-center text-sm text-fg-tertiary">Loading items…</p>
+  if (items.isError) return <p role="status" className="p-6 text-center text-sm text-fg-tertiary">Items could not be loaded: {items.error.message}</p>
+  if (scoped.length === 0) return <p role="status" className="p-6 text-center text-sm text-fg-tertiary">No items yet. An item groups the tasks that deliver one outcome.</p>
+  if (rows.length === 0) return <p role="status" className="p-6 text-center text-sm text-fg-tertiary">No item has a task matching these filters.</p>
+
+  const toggle = (id: string) =>
+    setOpenIds((s) => {
+      const next = new Set(s)
+      if (!next.delete(id)) next.add(id)
+      return next
+    })
+  const drop = (id: string): HTMLAttributes<HTMLElement> => ({
+    onDragOver: (e: DragEvent) => {
+      const d = dragRef.current
+      if (!d || d.from === id) return
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+      setOver(id)
+    },
+    onDragLeave: (e: DragEvent) => {
+      if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) setOver((o) => (o === id ? null : o))
+    },
+    onDrop: (e: DragEvent) => {
+      const d = dragRef.current
+      dragRef.current = null
+      setOver(null)
+      if (!d || d.from === id) return
+      e.preventDefault()
+      move.mutate({ id: d.task, item: id })
+    },
+  })
+  const extrasFor = (t: Task, from: string): TaskExtras => ({
+    liProps: {
+      draggable: true,
+      onDragStart: (e) => {
+        dragRef.current = { task: t.id, from }
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move'
+          e.dataTransfer.setData('text/plain', t.id)
+        }
+      },
+      onDragEnd: () => {
+        dragRef.current = null
+        setOver(null)
+      },
+    },
+    actions: <MoveToItem task={t} from={from} targets={targets} onMove={(id, item) => move.mutate({ id, item })} />,
+  })
+  const block = (row: ItemRow) => (
+    <ItemBlock key={row.item.id} row={row} open={openIds.has(row.item.id)} onToggle={() => toggle(row.item.id)} over={over === row.item.id} dropProps={drop(row.item.id)}>
+      {row.tasks.length === 0 ? (
+        <p className="py-2 text-sm text-fg-tertiary">No tasks in this item.</p>
+      ) : (
+        <ul aria-label={`Tasks of ${row.item.name}`} className="flex flex-col gap-2">
+          {row.tasks.map((t) => renderTask(t, extrasFor(t, row.item.id)))}
+        </ul>
+      )}
+    </ItemBlock>
+  )
+
+  return (
+    <div className="p-3">
+      <p data-slot="header" className="mb-2 text-xs text-fg-tertiary">
+        {openRows.length} {openRows.length === 1 ? 'item' : 'items'} · {total} open {total === 1 ? 'task' : 'tasks'}
+      </p>
+      {openRows.map(block)}
+      {doneRows.length > 0 && (
+        <section data-section="done" className="mt-4">
+          <button
+            type="button"
+            aria-expanded={foldOpen}
+            aria-controls={doneId}
+            onClick={() => setFoldOpen((o) => !o)}
+            className="flex w-full items-center gap-1.5 rounded-md py-1 text-left text-xs font-semibold tracking-wide text-fg-secondary uppercase outline-none focus-visible:ring-2 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+          >
+            <ChevronRight className={cn('size-4 text-fg-tertiary transition-transform', foldOpen && 'rotate-90')} aria-hidden />
+            Done
+            <span className="font-normal text-fg-tertiary tabular-nums">{doneRows.length}</span>
+          </button>
+          <div id={doneId} hidden={!foldOpen} className="mt-1">
+            {foldOpen && doneRows.map(block)}
+          </div>
+        </section>
+      )}
+    </div>
+  )
+}
