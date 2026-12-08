@@ -103,6 +103,22 @@ pub async fn dry_run_with_subject(
     run(spec, sensors, None, &PreflightCtx::live()).await
 }
 
+/// [`dry_run_with_subject`] using a caller-supplied preflight runner, invoked
+/// once after sensor validation succeeds so callers (such as `ScheduleTool`)
+/// can run preflight through the actor and reuse the checks without running
+/// preflight twice.
+pub(crate) async fn dry_run_with_subject_preflight<F, Fut>(
+    spec: &Spec,
+    sensors: &SensorRunner,
+    preflight_fn: F,
+) -> Result<(Verdict, Option<String>), String>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Vec<Check>>,
+{
+    run_with(spec, sensors, None, preflight_fn).await
+}
+
 /// 108 §9.4: the verdict on an unsaved file — `render` + `parse` as `Put`
 /// does, then [`dry_run`] with no last hash. Nothing is written, bound or
 /// reconciled. `Err` with the name rule, parse error, or watcher dry-run error.
@@ -132,8 +148,22 @@ async fn run<R: Runner>(
     last_hash: Option<&str>,
     ctx: &PreflightCtx,
 ) -> Result<(Verdict, Option<String>), String> {
+    run_with(spec, sensors, last_hash, || preflight(spec, ctx)).await
+}
+
+async fn run_with<R, F, Fut>(
+    spec: &Spec,
+    sensors: &R,
+    last_hash: Option<&str>,
+    preflight_fn: F,
+) -> Result<(Verdict, Option<String>), String>
+where
+    R: Runner,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Vec<Check>>,
+{
     let Some(sensor) = spec.sensor.as_ref() else {
-        let checks = preflight(spec, ctx).await;
+        let checks = preflight_fn().await;
         return Ok((
             Verdict {
                 checks,
@@ -166,7 +196,7 @@ async fn run<R: Runner>(
     let would_fire =
         first.fire && (spec.fire != Fire::OnChange || last_hash != Some(hash.as_str()));
     let subject = agent::sensor::parse_envelope(&first.payload).remove("subject");
-    let checks = preflight(spec, ctx).await;
+    let checks = preflight_fn().await;
     let verdict = Verdict {
         sensor: meta.name,
         elapsed_ms: u64::try_from(first.elapsed.max(second.elapsed).as_millis())
@@ -214,8 +244,9 @@ pub fn body_mutates(spec: &Spec) -> bool {
 
 /// One line for the tool reply, `/schedules test` and the desktop: `sensor
 /// pr_watch.py · 1.2 s · fire: true · would NOT fire now · hash a1b2c3d4… ·
-/// probe ok · needs approvals: false (body mutates) · payload flaps — …`;
-/// `sensor x.py · check broken: <error>` when `error` is set.
+/// probe ok · needs approvals: false (body mutates) · payload flaps — … ·
+/// preflight failed — …`; `sensor x.py · check broken: <error>` when `error`
+/// is set.
 pub fn render(v: &Verdict) -> String {
     if v.sensor.is_empty() {
         if let Some(e) = &v.error {
@@ -249,6 +280,9 @@ pub fn render(v: &Verdict) -> String {
     }
     if v.flaps {
         s.push_str(" · payload flaps — include only stable fields");
+    }
+    if let Some(summary) = format_failures(&v.checks) {
+        s.push_str(&format!(" · preflight failed — {summary}"));
     }
     s
 }
@@ -313,6 +347,14 @@ pub(crate) fn register_live_task_creator(creator: Arc<dyn TaskCreator>) {
     if let Ok(mut g) = LIVE_TASK_CREATOR.write() {
         *g = Some(creator);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn swap_live_task_creator(
+    next: Option<Arc<dyn TaskCreator>>,
+) -> Option<Arc<dyn TaskCreator>> {
+    let mut g = LIVE_TASK_CREATOR.write().unwrap_or_else(|p| p.into_inner());
+    std::mem::replace(&mut *g, next)
 }
 
 type BoxFut<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -1430,6 +1472,7 @@ mod tests {
 
     #[tokio::test]
     async fn preflight_secrets_checks_local_args_external_and_escaped() {
+        let _secrets = ::tools::secrets::test_secrets_read();
         let ctx = PreflightCtx::all_ok()
             .with_secret(|name, back| name == "EXISTING" && back <= 1)
             .with_connection(|backend, conn| {
@@ -1654,7 +1697,9 @@ mod tests {
             .await
             .expect("preflight_schedule skips sensor dry-run");
         assert_eq!(watcher.checks.len(), 9);
-        assert!(!item(&watcher.checks, "model").ok);
+        let model = item(&watcher.checks, "model");
+        assert!(!model.ok);
+        assert_eq!(model.reason.as_deref(), Some("unknown model `nope/none`"));
 
         // Unknown name returns the same error as test_schedule.
         let err = actor
@@ -1665,6 +1710,103 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert_eq!(err, "no such schedule");
+    }
+
+    #[tokio::test]
+    async fn test_schedule_plain_uses_actor_preflight_ctx() {
+        use kameo::actor::Spawn as _;
+        let _secrets = ::tools::secrets::test_secrets_read();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = crate::fire_tests::actor(
+            dir.path(),
+            &[(
+                "plain-m5",
+                "---\ncron: \"0 9 * * 1-5\"\nmodel: nope/none\n---\ncheck {{secret:MISSING_KEY}}\n",
+            )],
+        )
+        .await;
+        s.fake_preflight = Some(
+            PreflightCtx::all_ok()
+                .with_model(|m| Err(format!("unknown model `{m}`")))
+                .with_secret(|_, _| false),
+        );
+        let actor = crate::Schedule::spawn(s);
+        let verdict = actor
+            .ask(crate::TestSchedule {
+                name: "plain-m5".into(),
+            })
+            .await
+            .expect("plain routine returns Verdict with checks");
+        assert!(verdict.sensor.is_empty());
+        assert_eq!(verdict.checks.len(), 9);
+        let model = item(&verdict.checks, "model");
+        assert!(!model.ok);
+        assert_eq!(model.reason.as_deref(), Some("unknown model `nope/none`"));
+        let secrets = item(&verdict.checks, "secrets");
+        assert!(!secrets.ok);
+        assert_eq!(
+            secrets.reason.as_deref(),
+            Some("missing secret `MISSING_KEY`")
+        );
+        assert!(
+            verdict
+                .checks
+                .iter()
+                .filter(|c| c.item != "model" && c.item != "secrets")
+                .all(|c| c.ok)
+        );
+        assert_eq!(
+            render(&verdict),
+            "preflight failed — model: unknown model `nope/none`; secrets: missing secret `MISSING_KEY`"
+        );
+    }
+
+    #[test]
+    fn render_watcher_appends_failed_preflight_checks_and_omits_when_ok() {
+        let mut v = Verdict {
+            sensor: "pr_watch.py".into(),
+            elapsed_ms: 500,
+            fire: true,
+            hash: "a1b2c3d4e5f6".into(),
+            flaps: false,
+            probe: Some("ok".into()),
+            would_fire: true,
+            needs_approvals_off: false,
+            error: None,
+            checks: vec![
+                Check::fail("model", "unknown model `nope/none`"),
+                Check::pass("effort"),
+                Check::pass("cwd"),
+                Check::pass("agent"),
+                Check::pass("engine"),
+                Check::pass("sensor"),
+                Check::pass("until"),
+                Check::fail("secrets", "missing secret `API_KEY`"),
+                Check::pass("environments"),
+            ],
+        };
+        assert_eq!(
+            render(&v),
+            "sensor pr_watch.py · 0.5 s · fire: true · would fire now · hash a1b2c3d4… · probe ok · \
+             preflight failed — model: unknown model `nope/none`; secrets: missing secret `API_KEY`"
+        );
+
+        v.checks = vec![
+            Check::pass("model"),
+            Check::pass("effort"),
+            Check::pass("cwd"),
+            Check::pass("agent"),
+            Check::pass("engine"),
+            Check::pass("sensor"),
+            Check::pass("until"),
+            Check::pass("secrets"),
+            Check::pass("environments"),
+        ];
+        let clean = render(&v);
+        assert!(
+            !clean.contains("preflight failed"),
+            "clean watcher render must stay concise: {clean}"
+        );
     }
 
     #[tokio::test]

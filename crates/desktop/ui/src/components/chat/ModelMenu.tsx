@@ -12,8 +12,9 @@ import { useDraftTarget, useDrafts } from '@/lib/drafts'
 import { harnessCurrent, harnessGroups, harnessOptionsKey } from '@/lib/harness-options'
 import { rememberHarnessOptions, useHarnessOptionsCache } from '@/lib/harness-options-cache'
 import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
-import { useIsMobile } from '@/hooks/use-mobile'
-import { usePointerCoarse } from '@/lib/mobile'
+import { useMesh } from '@/components/tasks/queries'
+import { isMachineName, type Placement, placement, realModel } from '@/lib/remote-model'
+import { useTouchLayout } from '@/lib/mobile'
 import { usePanes } from '@/lib/panes'
 import { cn } from '@/lib/utils'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -65,18 +66,34 @@ export function useFavorites(): { favorites: string[]; toggleFavorite(id: string
   return { favorites, toggleFavorite }
 }
 
-/** 183 §12.2 / §5.6: the catalog of the engine that would run this chat — a remote session's owner, or the new chat's
- * machine — via `list_models(engine)`; this engine's own list otherwise (the shared `queryKeys.models` entry). */
+/**
+ * Where this chat runs (`placement`): a chat homed on another engine, or a helper spawned on a node. The engine whose
+ * catalog its models come from, the machine to name beside the model, and the names that are never a model.
+ */
+export function usePlacement(session: string | null): Placement & { settled: boolean } {
+  const canQuery = useQuerySupport(["list_sessions"])
+  const api = useApi()
+  const sessions = useQuery({ queryKey: queryKeys.sessions, queryFn: () => api.list_sessions(), enabled: canQuery && (!!session) })
+  const mesh = useMesh()
+  const agent = useSessionField(session ?? '', 'agent')
+  const row = session ? sessions.data?.find((r) => r.id === session) : undefined
+  // Answered (or never asked: disabled): until then a node child is indistinguishable from a harness one.
+  const answered = (q: { status: string; fetchStatus: string }) => q.status !== 'pending' || q.fetchStatus === 'idle'
+  const settled = answered(sessions) && answered(mesh)
+  return useMemo(() => ({ ...placement(row, agent ?? row?.agent, mesh.data), settled }), [row, agent, mesh.data, settled])
+}
+
+/** 183 §12.2 / §5.6: the catalog of the engine that would run this chat — a remote session's owner, a node child's machine,
+ * or the new chat's machine — via `list_models(engine)`; this engine's own list otherwise (the shared `queryKeys.models`
+ * entry). A machine's name is never a model in it: a stray entry named after one is dropped. */
 export function useModels(session: string | null, enabled = true, targetEngine?: string | null): ModelInfo[] {
-  const canQuery1 = useQuerySupport(["list_sessions"])
   const canQuery1_2 = useQuerySupport(["list_models"])
   const api = useApi()
-  const { data: rows } = useQuery({ queryKey: queryKeys.sessions, queryFn: () => api.list_sessions(), enabled: canQuery1 && (!!session) })
-  const row = session ? rows?.find((r) => r.id === session) : undefined
+  const where = usePlacement(session)
   const draft = useDraftTarget((s) => s.engine)
-  const engine = session ? (row && !row.here ? row.owner : null) : (targetEngine !== undefined ? targetEngine : draft)
+  const engine = session ? where.engine : (targetEngine !== undefined ? targetEngine : draft)
   const { data = [] } = useQuery({ queryKey: engine ? [...queryKeys.models, engine] : queryKeys.models, queryFn: () => api.list_models(engine), enabled: canQuery1_2 && (enabled) })
-  return data
+  return useMemo(() => data.filter((m) => !isMachineName(m.id, where.names) && !isMachineName(m.name, where.names)), [data, where.names])
 }
 
 type Props = {
@@ -136,11 +153,17 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
   const watching = useSessionField(session ?? '', 'kind') === 'observed'
   // 148 R1: the draft shows its own pick, else the engine's live defaults (`DefaultModelChanged` / `DefaultEffortChanged` keep them current).
   const pick = useDrafts((s) => s.pick)
-  const model = (session ? sessionModel : pick.model) ?? info?.default_model
+  const where = usePlacement(session)
+  const node = where.node
+  // A chat on another machine shows what that machine runs: a node child's `harness_model`, else the row's own `model` —
+  // never this engine's default, never a machine's name (stored rows hold the node's name in `agent` and `model`).
+  const model = session && where.machine ? realModel(node ? harnessModel : sessionModel, where.names) : (session ? sessionModel : pick.model) ?? info?.default_model
   const effort = session ? sessionEffort : (pick.effort ?? info?.default_effort)
-  const models = useModels(session, !agent && !watching, targetEngine)
+  const models = useModels(session, (!agent && !watching) || node, targetEngine)
   const current = models.find((m) => m.id === model)
   const acp = !!agent && !!session && !watching
+  // A node child has no harness options to read or set: its row's `agent` is the node's name, not a harness.
+  const harnessLive = acp && !node && where.settled
   const draftAcp = !session && isHarnessSession(agent)
   const cachedHarness = useHarnessOptionsCache((s) => (draftAcp ? (s.by[agent.trim()] ?? null) : null))
   const { data: liveHarness, isError } = useQuery({
@@ -150,12 +173,12 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
       if (agent) rememberHarnessOptions(agent, options)
       return options
     },
-    enabled: canQuery2 && (acp),
+    enabled: canQuery2 && (harnessLive),
     retry: false,
   })
   useEffect(() => {
-    if (acp && agent && liveHarness && liveHarness.length > 0) rememberHarnessOptions(agent, liveHarness)
-  }, [acp, agent, liveHarness])
+    if (harnessLive && agent && liveHarness && liveHarness.length > 0) rememberHarnessOptions(agent, liveHarness)
+  }, [harnessLive, agent, liveHarness])
   const draftHarnessOptions = useMemo(() => {
     if (!draftAcp || !cachedHarness) return null
     const { model: modelOpt, effort: effortOpt } = harnessGroups(cachedHarness)
@@ -170,14 +193,14 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
   }, [draftAcp, cachedHarness, pick.model, pick.effort])
   const [pending, setPending] = useState<Record<string, string>>({})
   useEffect(() => {
-    if (!acp) return
+    if (!harnessLive) return
     const refresh = (e: { session: string }) => {
       if (e.session !== session) return
       void qc.invalidateQueries({ queryKey: harnessOptionsKey(session) })
     }
     const offs = [on("agent.events@1", 'HarnessModelChanged', refresh), on("agent.events@1", 'TurnFinished', (e) => (refresh(e), setPending({})))]
     return () => offs.forEach((off) => off())
-  }, [acp, session, qc])
+  }, [harnessLive, session, qc])
   // 148 R1: a pick applies to this chat only. In a session the engine switches that session (`set_model` with a
   // session never touches the default); in the draft it is kept locally until the first send creates the session.
   const setModel = async (id: string) => {
@@ -190,7 +213,9 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
       await routed(session, async () => {
         const info = await api.set_model(session, id, true)
         if (info?.id) {
-          useSessions.getState().applyEvents([{ type: 'ModelChanged', session, model: info.id }])
+          // A node child's `model` column holds the node's name: the node's answer is its `harness_model`.
+          const event = node ? ({ type: 'HarnessModelChanged', session, model: info.id } as const) : ({ type: 'ModelChanged', session, model: info.id } as const)
+          useSessions.getState().applyEvents([event])
         }
         void qc.invalidateQueries({ queryKey: queryKeys.sessions })
       })
@@ -249,7 +274,8 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
   return {
     favorites,
     toggleFavorite,
-    agent,
+    // A node child's `agent` is the node's name, not a harness: it is switched like a native session (the node owns it).
+    agent: node ? null : agent,
     watching,
     harnessModel,
     model,
@@ -258,11 +284,11 @@ function useModel({ session, targetEngine }: Props, done: () => void): Model {
     current,
     setModel,
     setEffort,
-    name: current?.name ?? model ?? 'Model',
+    name: current?.name ?? model ?? (where.machine ? '—' : 'Model'),
     harness: draftAcp ? draftHarnessOptions : (isError ? null : liveHarness),
     pending,
     setHarnessOption,
-    resume: acp && !running ? resume : null,
+    resume: harnessLive && !running ? resume : null,
     done,
   }
 }
@@ -492,7 +518,7 @@ function ModelCommand({ m, session, advisor, className, listClassName, footerCla
 
 /** The picker in 127 §6's dialog (top of the band): `ComposerModel`'s on touch or mobile (194 D1). */
 function PickerDialogContent({ m, session, advisor }: { m: Model; session: string | null; advisor: boolean }) {
-  const compactModal = useIsMobile() || usePointerCoarse()
+  const compactModal = useTouchLayout()
   const place = dialogPlacement(compactModal)
   const picker = cn('[&_[cmdk-input]]:h-12 **:data-[slot=command-input-wrapper]:h-12', place.picker)
   return (
@@ -542,7 +568,7 @@ function useLabelStep(room: number | undefined, labels: { full: string; short: s
 }
 
 function ComposerModelBody(props: Props) {
-  const compactModal = useIsMobile() || usePointerCoarse()
+  const compactModal = useTouchLayout()
   const [open, setOpen] = useState(false)
   // 125 §8.2: opened from the pill → the Advisor level first; a normal open starts on the models level.
   const [advisor, setAdvisor] = useState(false)

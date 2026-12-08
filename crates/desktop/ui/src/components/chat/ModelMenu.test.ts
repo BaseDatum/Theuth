@@ -17,6 +17,7 @@ import { usePanes } from '@/lib/panes'
 import { createOptions, PLAIN_DRAFT } from './Composer'
 import { modelRequirements } from './requirements'
 import { openSurface } from './slash'
+import { phone } from './test-rotate'
 
 const rpc = vi.hoisted(() => ({ api: {} as Record<string, unknown> }))
 vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), useApi: () => rpc.api }))
@@ -186,8 +187,8 @@ test('harness picker: a model pick keeps it open on the thought_level chips, foc
 
 /** 215 C1: `ComposerModel` hides without the model methods — an engine whose discovery document lists them, the
  * knowledge harvester's, and the event topic. */
-function engine() {
-  const methods = [...modelRequirements.methods, 'harness_options', 'set_harness_option', 'session_knowledge_harvester', 'set_session_knowledge_harvester', 'knowledge_harvester_model', 'subscribe_topics', 'unsubscribe_topics']
+function engine(extra: string[] = []) {
+  const methods = [...modelRequirements.methods, ...extra, 'harness_options', 'set_harness_option', 'session_knowledge_harvester', 'set_session_knowledge_harvester', 'knowledge_harvester_model', 'subscribe_topics', 'unsubscribe_topics']
   const document = {
     methods: methods.map((name) => ({ name, params: [], result: {} })),
     'x-theuth': { subscriptions: [{ subscribe: 'subscribe_topics', unsubscribe: 'unsubscribe_topics', notification: 'subscribe_topics' }], events: [{ topic: 'agent.events', version: 1 }] },
@@ -247,6 +248,37 @@ test('215 C1 composer label (ComposerModel): a model with levels is set once and
   expect(calls.at(-1)).toEqual(['set_model', 's1', 'anthropic/claude-opus-4-1'])
   expect(calls).toHaveLength(3)
   expect(isOpen()).toBe(false)
+})
+
+test('rotating the phone new chat view portrait -> landscape -> portrait does not throw: the model picker (ComposerModel, its open dialog) keeps its hooks across the 768 px layout flip', async () => {
+  engine()
+  rpc.api = { list_sessions: async () => [], list_models: async () => catalog }
+  const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
+  const view = phone({ w: 390, h: 844 })
+  try {
+    const p = await mount(createElement(QueryClientProvider, { client: qc }, createElement(ComposerModel, { session: null })))
+    const trigger = () => p.host.querySelector('button')
+    await vi.waitFor(() => expect(trigger()?.textContent).toBeTruthy())
+    // Portrait, picker open: the touch dialog (`PickerDialogContent`) is mounted.
+    await p.click(trigger()!)
+    expect(document.querySelector('[cmdk-root]')).not.toBeNull()
+    for (const [w, h] of [[844, 390], [390, 844], [844, 390]] as const) {
+      await view.rotate(w, h)
+      expect(trigger(), `${w}x${h}`).not.toBeNull()
+      expect(document.querySelector('[cmdk-root]'), `${w}x${h}`).not.toBeNull()
+    }
+    // iPad: 768 and 1024 are both at or above `md`, so the flip is not crossed there; the same turns stay clean.
+    for (const [w, h] of [[768, 1024], [1024, 768], [768, 1024]] as const) {
+      await view.rotate(w, h)
+      expect(document.querySelector('[cmdk-root]'), `${w}x${h}`).not.toBeNull()
+    }
+    // Closed too: the label alone survives a flip.
+    await act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    await view.rotate(390, 844)
+    expect(trigger()).not.toBeNull()
+  } finally {
+    view.restore()
+  }
 })
 
 // ── Knowledge harvester: the knowledge harvest's model, a level beside Advisor ──────────────────────────────────────
@@ -490,4 +522,112 @@ test('createOptions forwards cached harness model/effort picks and drops models 
     model: 'openai/gpt-5.4',
     effort: null,
   })
+})
+
+// ── a session that runs on another machine: its real model and the machine, never the machine as a model ──────────────
+
+const P50 = 'engine-p50'
+const ME = 'engine-me'
+const mesh = { self_id: ME, self_name: 'eng-lead', peers: [{ id: P50, name: 'P50' }] }
+const OPUS55 = 'anthropic/claude-opus-5-5'
+/** P50's own catalog, as `list_models(P50)` returns it — with a stray entry named after the machine itself. */
+const p50Catalog: ModelInfo[] = [
+  { id: OPUS55, name: 'Claude Opus 5.5', provider: 'anthropic', context: 0, reasoning: true, image: false, efforts: [], budget_min: null, budget_max: null, local: false },
+  { id: 'openai/gpt-5.4', name: 'GPT-5.4', provider: 'openai', context: 0, reasoning: false, image: false, efforts: [], budget_min: null, budget_max: null, local: false },
+  { id: 'P50', name: 'P50', provider: 'P50', context: 0, reasoning: false, image: false, efforts: [], budget_min: null, budget_max: null, local: false },
+]
+const row = (over: object) => ({ id: 'r1', title: '', here: true, owner: ME, agent: null, ...over })
+const qcFor = () => new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
+const seed = (id: string, patch: object) => useSessions.setState((s) => ({ sessions: { ...s.sessions, [id]: { ...empty(id), ...patch } as never } }))
+const chipText = (host: HTMLElement) => host.querySelector('[data-tour="chat-model"]')?.textContent ?? host.textContent
+
+test('a helper spawned on another machine (agent = the node name, a proxy row here) shows its real model only — no machine text in the chip, never the machine as a model', async () => {
+  engine(['mesh_status'])
+  const harness_options = vi.fn(async () => [])
+  const list_models = vi.fn(async (e?: string | null) => (e === P50 ? p50Catalog : catalog))
+  rpc.api = { list_sessions: async () => [row({ id: 'p1', agent: 'P50', remote_engine: P50 })], mesh_status: async () => mesh, list_models, harness_options }
+  // The stored row: the node's name in both `agent` and `model`; the node reported no model yet.
+  seed('p1', { agent: 'P50', model: 'P50', harnessModel: null, running: false })
+  const p = await mount(createElement(QueryClientProvider, { client: qcFor() }, createElement(ComposerModel, { session: 'p1' })))
+  // Model not reported yet: a neutral dash, not the engine name — and no machine text.
+  await vi.waitFor(() => expect(list_models).toHaveBeenCalledWith(P50))
+  expect(chipText(p.host)).toMatch(/^—$/)
+  // The node is no harness: nothing to query or resume.
+  expect(harness_options).not.toHaveBeenCalled()
+  // The model arrives (HarnessModelChanged): its catalog name, from the machine's own list.
+  await act(async () => seed('p1', { agent: 'P50', model: 'P50', harnessModel: OPUS55, running: false }))
+  await vi.waitFor(() => expect(chipText(p.host)).toBe('Claude Opus 5.5'))
+  expect(p.host.textContent).not.toMatch(/P50|\bon\b/)
+})
+
+test('a helper spawned on another machine switches its model: the picker lists the host\'s models (no machine group or entry), a pick calls set_model for that session, and the chip then shows the new model', async () => {
+  engine(['mesh_status'])
+  const set_model = vi.fn(async (_s: string, id: string) => p50Catalog.find((m) => m.id === id)!)
+  const harness_options = vi.fn(async () => [])
+  const list_models = vi.fn(async (e?: string | null) => (e === P50 ? p50Catalog : catalog))
+  rpc.api = { list_sessions: async () => [row({ id: 'p3', agent: 'P50', remote_engine: P50 })], mesh_status: async () => mesh, list_models, set_model, harness_options }
+  seed('p3', { agent: 'P50', model: 'P50', harnessModel: OPUS55, running: false })
+  const p = await mount(createElement(QueryClientProvider, { client: qcFor() }, createElement(ComposerModel, { session: 'p3' })))
+  const trigger = () => p.host.querySelector<HTMLElement>('[data-tour="chat-model"]')!
+  await vi.waitFor(() => expect(trigger().textContent).toBe('Claude Opus 5.5'))
+  await p.click(trigger())
+  const values = [...document.querySelectorAll('[cmdk-item]')].map((e) => e.getAttribute('data-value'))
+  expect(values).toEqual(['provider:anthropic', 'provider:openai'])
+  expect([...document.querySelectorAll('[cmdk-item]')].some((e) => /^P50$/i.test(e.textContent ?? ''))).toBe(false)
+  await p.click(document.querySelector('[data-value="provider:openai"]')!)
+  await p.click(document.querySelector('[data-value="model:openai/gpt-5.4"]')!)
+  expect(set_model).toHaveBeenCalledWith('p3', 'openai/gpt-5.4', true)
+  expect(harness_options).not.toHaveBeenCalled()
+  await vi.waitFor(() => expect(trigger().textContent).toBe('GPT-5.4'))
+  expect(useSessions.getState().sessions.p3?.harnessModel).toBe('openai/gpt-5.4')
+  // The node's name stays in `agent` and `model`; it never became a model.
+  expect(useSessions.getState().sessions.p3?.model).toBe('P50')
+})
+
+test('a helper already stored with the machine name as its model (or harnessModel): the name is never the model, even before the mesh roster is known', async () => {
+  engine(['mesh_status'])
+  rpc.api = { list_sessions: async () => [row({ id: 'p2', agent: 'P50', remote_engine: P50 })], mesh_status: async () => mesh, list_models: async () => catalog, harness_options: async () => [] }
+  seed('p2', { agent: 'P50', model: 'P50', harnessModel: 'P50', running: true })
+  const p = await mount(createElement(QueryClientProvider, { client: qcFor() }, createElement(ComposerModel, { session: 'p2' })))
+  await vi.waitFor(() => expect(chipText(p.host)).toBe('—'))
+})
+
+test('a chat homed on another machine: the chip shows its model only (the machine is the header badge, not the chip); the picker lists that machine\'s models and nothing named after a machine', async () => {
+  engine(['mesh_status'])
+  const set_model = vi.fn(async (_s: string, id: string) => p50Catalog.find((m) => m.id === id)!)
+  const list_models = vi.fn(async (e?: string | null) => (e === P50 ? p50Catalog : catalog))
+  rpc.api = { list_sessions: async () => [row({ id: 'r1', here: false, owner: P50 })], mesh_status: async () => mesh, list_models, set_model }
+  seed('r1', { model: OPUS55, agent: null })
+  const p = await mount(createElement(QueryClientProvider, { client: qcFor() }, createElement(ComposerModel, { session: 'r1' })))
+  const trigger = () => p.host.querySelector<HTMLElement>('[data-tour="chat-model"]')!
+  await vi.waitFor(() => expect(trigger().textContent).toBe('Claude Opus 5.5'))
+  expect(list_models).toHaveBeenCalledWith(P50)
+  await p.click(trigger())
+  const values = [...document.querySelectorAll('[cmdk-item]')].map((e) => e.getAttribute('data-value'))
+  expect(values).toEqual(['provider:anthropic', 'provider:openai'])
+  expect(document.body.textContent).not.toMatch(/\bP50\b(?!\s*$)/)
+  expect([...document.querySelectorAll('[cmdk-item]')].some((e) => /^P50$/i.test(e.textContent ?? ''))).toBe(false)
+  // Switching is routed to the owner, as before.
+  await p.click(document.querySelector('[data-value="provider:openai"]')!)
+  await p.click(document.querySelector('[data-value="model:openai/gpt-5.4"]')!)
+  expect(set_model).toHaveBeenCalledWith('r1', 'openai/gpt-5.4', true)
+})
+
+test('a chat homed on another machine whose stored model is the machine name shows a dash, not the name', async () => {
+  engine(['mesh_status'])
+  rpc.api = { list_sessions: async () => [row({ id: 'r2', here: false, owner: P50 })], mesh_status: async () => mesh, list_models: async () => p50Catalog }
+  seed('r2', { model: 'P50', agent: null })
+  const p = await mount(createElement(QueryClientProvider, { client: qcFor() }, createElement(ComposerModel, { session: 'r2' })))
+  await vi.waitFor(() => expect(chipText(p.host)).toBe('—'))
+})
+
+test('a local chat is unchanged: its model alone, no machine marker, the engine\'s own list, set_model as before', async () => {
+  engine(['mesh_status'])
+  const list_models = vi.fn(async (e?: string | null) => (e ? p50Catalog : catalog))
+  rpc.api = { list_sessions: async () => [row({ id: 'l1' })], mesh_status: async () => mesh, list_models }
+  seed('l1', { model: 'anthropic/claude-opus-4-1', agent: null })
+  const p = await mount(createElement(QueryClientProvider, { client: qcFor() }, createElement(ComposerModel, { session: 'l1' })))
+  await vi.waitFor(() => expect(chipText(p.host)).toBe('Claude Opus 4.1'))
+  expect(list_models).toHaveBeenCalledWith(null)
+  expect(p.host.textContent).not.toMatch(/\bon\b/)
 })

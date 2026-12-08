@@ -296,6 +296,67 @@ function Invoke-CompanionSmoke {
     return @{ Ok = $true; Why = ''; Note = 'companion smoke: --probe-notify ran in the logged-on session (session 0 cannot host WinUI)' }
 }
 
+function Invoke-CompanionWindowSmoke {
+    # 01a24e17: launches the companion like a user and fails on a BLANK surface (2.42's white island ghost), a FROZEN window
+    # (WM_NULL unanswered in 2 s) or a companion that does not close on WM_CLOSE -- see scripts/companion-window-smoke.ps1.
+    # Same session rule as Invoke-CompanionSmoke: from session 0 it runs on the logged-on desktop through a transient task.
+    param([Parameter(Mandatory = $true)][string]$Exe, [int]$TimeoutSec = 120)
+    $check = Join-Path $PSScriptRoot 'companion-window-smoke.ps1'
+    $out = Join-Path ([IO.Path]::GetTempPath()) "theuth-companion-window-smoke-$PID.txt"
+    Remove-Item $out -ErrorAction SilentlyContinue
+    $me = (Get-Process -Id $PID).SessionId
+    if ($me -ne 0) {
+        # Outer timeout (01a24f13-a183): the same $TimeoutSec as the scheduled-task path below. A hung smoke (a companion that never
+        # paints, a wait that never ends) must fail the package, not block it forever; on timeout the whole process tree is killed.
+        $so = Join-Path ([IO.Path]::GetTempPath()) "theuth-companion-window-smoke-$PID.stdout.txt"
+        $se = Join-Path ([IO.Path]::GetTempPath()) "theuth-companion-window-smoke-$PID.stderr.txt"
+        Remove-Item $so, $se -ErrorAction SilentlyContinue
+        $proc = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-File', $check, '-Exe', $Exe, '-Out', $out) `
+            -RedirectStandardOutput $so -RedirectStandardError $se -NoNewWindow -PassThru
+        $done = $proc.WaitForExit($TimeoutSec * 1000)
+        $text = ''
+        if (-not $done) {
+            try { $proc.Kill($true) } catch { }
+            $proc.WaitForExit(5000) | Out-Null
+            foreach ($f in @($so, $se)) { if (Test-Path $f) { $text += (Get-Content $f -Raw) } }
+            Remove-Item $so, $se -ErrorAction SilentlyContinue
+            throw "companion window smoke (scripts/companion-window-smoke.ps1) did not finish within $TimeoutSec s and was killed (process tree); output so far: $($text.Trim())"
+        }
+        $proc.WaitForExit() # flush the redirected streams before reading them
+        foreach ($f in @($so, $se)) { if (Test-Path $f) { $text += (Get-Content $f -Raw) } }
+        Remove-Item $so, $se -ErrorAction SilentlyContinue
+        $text = $text.Trim()
+        if ($proc.ExitCode -ne 0) { return @{ Ok = $false; Why = $text; Note = '' } }
+        return @{ Ok = $true; Why = ''; Note = $text }
+    }
+    $desk = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -ne 0 })
+    if ($desk.Count -eq 0) {
+        return @{ Ok = $true; Why = ''; Note = 'companion window smoke: skipped -- nobody is logged on to host WinUI; run the package from a desktop shell to exercise it' }
+    }
+    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $name = "theuth-companion-window-smoke-$PID"
+    $act = New-ScheduledTaskAction -Execute 'pwsh' -Argument "-NoProfile -WindowStyle Hidden -File `"$check`" -Exe `"$Exe`" -Out `"$out`""
+    $prn = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
+    $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds $TimeoutSec)
+    $code = $null
+    try {
+        Register-ScheduledTask -TaskName $name -Action $act -Principal $prn -Settings $set -Force | Out-Null
+        $t0 = Get-Date
+        Start-ScheduledTask -TaskName $name
+        while (((Get-Date) - $t0).TotalSeconds -lt $TimeoutSec) {
+            Start-Sleep -Milliseconds 500
+            $info = Get-ScheduledTaskInfo -TaskName $name
+            if ($info.LastTaskResult -ne 267009 -and $info.LastRunTime -ge $t0.AddSeconds(-2)) { $code = $info.LastTaskResult; break }
+        }
+    } finally {
+        Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
+    }
+    $text = if (Test-Path $out) { (Get-Content $out -Raw).Trim() } else { '(no output)' }
+    if ($null -eq $code) { return @{ Ok = $false; Why = "did not finish in the logged-on session within $TimeoutSec s; $text"; Note = '' } }
+    if ($code -ne 0) { return @{ Ok = $false; Why = $text; Note = '' } }
+    return @{ Ok = $true; Why = ''; Note = "$text (in the logged-on session)" }
+}
+
 Write-Host "==> [3b/6] companion (Theuth.Companion.exe, 134 W5)"
 $CompanionBuild = Join-Path $Root 'crates/desktop/companion-windows/build.ps1'
 $CompanionOut = Join-Path $Root 'target/release/companion-windows'
@@ -311,6 +372,9 @@ if (Test-Path $CompanionBuild) {
         $smoke = Invoke-CompanionSmoke -Exe $CompanionExe -Seconds 3
         if (-not $smoke.Ok) { Fail "$CompanionExe --probe-notify 3 $($smoke.Why) (Register() smoke)" }
         Write-Host "    $($smoke.Note)"
+        $winSmoke = Invoke-CompanionWindowSmoke -Exe $CompanionExe
+        if (-not $winSmoke.Ok) { Fail "$CompanionExe window smoke: $($winSmoke.Why)" }
+        Write-Host "    $($winSmoke.Note)"
     }
     $Companion = $CompanionOut
     Write-Host ("    {0} files, {1}" -f (Get-ChildItem $CompanionOut -Recurse -File).Count, (Format-Size ((Get-ChildItem $CompanionOut -Recurse -File | Measure-Object Length -Sum).Sum)))

@@ -133,7 +133,7 @@ pub struct AcpChild {
     titled: bool,
     /// An unusable `usage_update.cost` was already logged (once per connection).
     meter_warned: bool,
-    /// `agents.yaml` `model:` — shown when the harness reports no model (06 §8.2).
+    /// `agents.yaml` `model:`, or a node child's spawn `model` — shown when the harness reports no model (06 §8.2).
     fallback_model: Option<String>,
     /// The model last persisted and published for this session (06 §8.2):
     /// the harness's `configOptions` model select, else [`Self::fallback_model`].
@@ -348,7 +348,9 @@ impl Turn {
     fn flush_text(&mut self) {
         if self.flushed < self.text.len() {
             let tail = self.text[self.flushed..].to_owned();
-            self.assistant(&tail);
+            if !tail.trim().is_empty() {
+                self.assistant(&tail);
+            }
             self.flushed = self.text.len();
         }
     }
@@ -584,7 +586,7 @@ const OPTION_TIMEOUT: Duration = Duration::from_secs(10);
 impl AcpChild {
     /// Bind session `id` to harness `name` reached over `transport`, prompting
     /// in `cwd`; `resume` is the stored ACP session id to `session/load`;
-    /// `fallback_model` is the entry's `model:` label (06 §8.2); `meta` is
+    /// `fallback_model` is the entry's `model:` label, or a node child's spawn `model` (06 §8.2); `meta` is
     /// what a remote theuth reads from `session/new` `_meta` and `model` /
     /// `effort` the picks a local harness switches to through its options
     /// (67 §8, 75 §8); `mcp_servers` goes into `session/new.mcpServers`
@@ -978,9 +980,17 @@ impl AcpChild {
     /// reported; nothing to run).
     async fn persist_input(&self, q: &Queued, turn: TurnId) -> Result<i64, Option<String>> {
         let msg = if q.files.is_empty() {
-            ChatMessage::user(&q.text)
+            if q.text.trim().is_empty() {
+                ChatMessage::user(crate::frame::EMPTY_PLACEHOLDER)
+            } else {
+                ChatMessage::user(&q.text)
+            }
         } else {
             let mut parts = Vec::with_capacity(q.files.len() + 1);
+            // Keep part 0 as the user-text slot even when blank so file
+            // attachments always sit at part >= 1 (`user_text_of`, `context.rs`,
+            // and `vision.rs` recognize text attachments only at `part > 0`).
+            // The wire sanitizer drops blank text parts before sending.
             parts.push(genai::chat::ContentPart::Text(q.text.clone()));
             for f in &q.files {
                 parts.push(match crate::loop_::attachment_part(f).await {
@@ -2274,6 +2284,7 @@ impl Message<UserInput> for AcpChild {
             defer,
             ticket,
             scope,
+            origin: _,
         }: UserInput,
         ctx: &mut Context<Self, Self::Reply>,
     ) {
@@ -4014,7 +4025,7 @@ pub(crate) mod tests {
             )
         }
 
-        fn send(&self, v: serde_json::Value) {
+        pub(crate) fn send(&self, v: serde_json::Value) {
             self.to_client.send(v.to_string()).unwrap();
         }
 
@@ -4283,6 +4294,7 @@ pub(crate) mod tests {
                     ticket: None,
                     scope: None,
                     defer: false,
+                    origin: None,
                 })
                 .await
                 .unwrap();
@@ -4429,6 +4441,7 @@ pub(crate) mod tests {
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -4461,6 +4474,7 @@ pub(crate) mod tests {
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -7502,6 +7516,7 @@ reports:
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -7545,6 +7560,7 @@ reports:
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -7605,6 +7621,7 @@ reports:
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -7654,6 +7671,7 @@ reports:
                 ticket: None,
                 scope: None,
                 defer: true,
+                origin: None,
             })
             .await
             .unwrap();
@@ -7697,6 +7715,7 @@ reports:
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -7739,6 +7758,7 @@ reports:
                 ticket: None,
                 scope: None,
                 defer: false,
+                origin: None,
             })
             .await
             .unwrap();
@@ -7751,6 +7771,7 @@ reports:
                 ticket: None,
                 scope: None,
                 defer: true,
+                origin: None,
             })
             .await
             .unwrap();

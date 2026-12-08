@@ -112,24 +112,151 @@ export class LayoutTimeout extends Error {
   }
 }
 
+/** The monospace stack every diagram draws `sub`, `tag` and detail text in; the sizer measures with the same one. */
+export const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace'
+/** Rendered sizes of a node's `sub` and `tag` rows (px). */
+export const SUB_PX = 11
+export const TAG_PX = 10
+/** Horizontal padding of a `tag` chip around its text. */
+export const TAG_PAD = 8
+
 let ctx: CanvasRenderingContext2D | null = null
-/** Text width in the app font at `px` (canvas `measureText`, never `getBBox`); `0.6 em` per character without a DOM (tests). */
-export function textWidth(text: string, px = FONT_PX): number {
+/**
+ * Text width at `px` in the app font, or in `MONO` when `mono` (canvas `measureText`, never `getBBox`); `0.6 em` per
+ * character without a DOM (tests) — both families, as a monospace face is 0.6 em wide.
+ */
+export function textWidth(text: string, px = FONT_PX, mono = false): number {
   if (!ctx) {
     if (typeof document === 'undefined') return text.length * px * 0.6
     ctx = document.createElement('canvas').getContext('2d')
     if (!ctx) return text.length * px * 0.6
   }
-  ctx.font = `${px}px ${diagramTokens().font}`
+  ctx.font = `${px}px ${mono ? MONO : diagramTokens().font}`
   return ctx.measureText(text).width
 }
 
-/** A node box for `label`: wrapped lines plus padding, never under `MIN_SIZE`; `extraLines` adds `sub`/`tag` rows. */
-export function nodeSize(label: string, extraLines = 0): Size {
-  const lines = wrapLabel(label)
-  const w = Math.max(...lines.map((l) => textWidth(l))) + 2 * PAD_X
-  const h = (lines.length + extraLines) * LINE_PX + 2 * PAD_Y
-  return { w: Math.max(MIN_SIZE.w, Math.ceil(w)), h: Math.max(MIN_SIZE.h, Math.ceil(h)) }
+/** A secondary row of a node box (`sub`, `tag`): its text, the font it is drawn in, and how many lines it may take. */
+export interface Extra {
+  text: string | null | undefined
+  mono?: boolean
+  px?: number
+  /** More wrapped lines than this are cut, the last shown line ends in `…`. Default: unlimited. */
+  maxLines?: number
+  /** Width the drawn line adds to the text (a chip's padding). */
+  pad?: number
+}
+
+/** `sub`: mono 11 px, at most three lines. */
+export const subExtra = (text: string | null | undefined): Extra => ({ text, mono: true, px: SUB_PX, maxLines: 3 })
+/** `tag`: a mono 10 px chip on one line. */
+export const tagExtra = (text: string | null | undefined): Extra => ({ text, mono: true, px: TAG_PX, maxLines: 1, pad: TAG_PAD })
+
+const ELLIPSIS = '…'
+
+/** `text` cut to the longest prefix that, with `…`, is at most `maxW` wide; unchanged when it already fits. */
+export function fitLine(text: string, maxW: number, px: number, mono: boolean): string {
+  if (textWidth(text, px, mono) <= maxW) return text
+  let lo = 0
+  let hi = text.length
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (textWidth(text.slice(0, mid).trimEnd() + ELLIPSIS, px, mono) <= maxW) lo = mid
+    else hi = mid - 1
+  }
+  return lo > 0 ? text.slice(0, lo).trimEnd() + ELLIPSIS : ELLIPSIS
+}
+
+/** Greedy word-wrap of `text` into lines at most `maxW` wide; a word wider than `maxW` is broken by character. */
+function wrapWidth(text: string, maxW: number, px: number, mono: boolean): string[] {
+  const fits = (s: string) => textWidth(s, px, mono) <= maxW
+  const lines: string[] = []
+  let line = ''
+  for (const word of norm(text).split(' ')) {
+    if (line && fits(`${line} ${word}`)) {
+      line += ` ${word}`
+      continue
+    }
+    if (line) lines.push(line)
+    line = word
+    while (!fits(line) && line.length > 1) {
+      let n = line.length - 1
+      while (n > 1 && !fits(line.slice(0, n))) n--
+      lines.push(line.slice(0, n))
+      line = line.slice(n)
+    }
+  }
+  if (line) lines.push(line)
+  return lines
+}
+
+/** What a node box holds: the wrapped label, each extra's lines (cut/clipped ones end in `…`), and the box. */
+export interface BoxText {
+  label: string[]
+  extras: { lines: string[]; shortened: boolean }[]
+  size: Size
+}
+
+/** How `boxText` sizes and clips a box beyond its text. */
+export interface BoxOptions {
+  /** The drawn box minus padding: a line still wider than it is clipped with `…` (the renderer's last resort). */
+  innerW?: number
+  /** The box is the bounding box of a diamond (`Shape` draws it ±10 px wider and ±6 px taller): every row must fit the diamond's width at its height. */
+  diamond?: boolean
+}
+
+/**
+ * Lay out the text of a node box. Label lines wrap at `WRAP` characters; each extra wraps at the width the label
+ * alone could reach (`WRAP` wide digits, or its widest line when wider) in its own font, so a node never grows past
+ * that (a diamond, whose rows narrow towards its points, excepted); extras over `maxLines` end in `…`. `shortened`
+ * tells the renderer to carry the full text as a tooltip.
+ */
+export function boxText(label: string, extras: readonly Extra[] = [], { innerW, diamond }: BoxOptions = {}): BoxText {
+  const labelLines = wrapLabel(label)
+  const cap = Math.max(textWidth('0'.repeat(WRAP)), ...labelLines.map((l) => textWidth(l)))
+  const shown = extras.map((x) => {
+    const px = x.px ?? FONT_PX
+    const mono = x.mono ?? false
+    const pad = x.pad ?? 0
+    const text = norm(x.text)
+    if (!text) return { lines: [] as string[], shortened: false }
+    const limit = cap - pad
+    let lines = wrapWidth(text, limit, px, mono)
+    let shortened = false
+    if (x.maxLines !== undefined && lines.length > x.maxLines) {
+      shortened = true
+      lines = lines.slice(0, x.maxLines)
+      lines[lines.length - 1] = fitLine(`${lines[lines.length - 1]!}${ELLIPSIS}`, limit, px, mono)
+    }
+    if (innerW !== undefined) {
+      const clipped = lines.map((l) => fitLine(l, innerW - pad, px, mono))
+      shortened ||= clipped.some((l, i) => l !== lines[i])
+      lines = clipped
+    }
+    return { lines, shortened }
+  })
+  const widths = labelLines.map((l) => textWidth(l))
+  extras.forEach((x, i) => {
+    for (const l of shown[i]!.lines) widths.push(textWidth(l, x.px ?? FONT_PX, x.mono ?? false) + (x.pad ?? 0))
+  })
+  const h = Math.max(MIN_SIZE.h, Math.ceil(widths.length * LINE_PX + 2 * PAD_Y))
+  let w = Math.max(...widths) + 2 * PAD_X
+  if (diamond) {
+    // Row i (centre `d` px off the middle, plus half a text height) sits where the diamond is `a·(1 − d/b)` wide each side.
+    const b = h / 2 + 6
+    widths.forEach((rowW, i) => {
+      const d = Math.abs(i - (widths.length - 1) / 2) * LINE_PX + 6
+      w = Math.max(w, (rowW + 8) / (1 - d / b) - 20)
+    })
+  }
+  return { label: labelLines, extras: shown, size: { w: Math.max(MIN_SIZE.w, Math.ceil(w)), h } }
+}
+
+/**
+ * A node box for `label` plus its secondary rows (`subExtra`, `tagExtra`), each measured in the font it is drawn in
+ * and wrapped like the label; never under `MIN_SIZE`.
+ */
+export function nodeSize(label: string, extras: readonly Extra[] = [], options: Pick<BoxOptions, 'diamond'> = {}): Size {
+  return boxText(label, extras, options).size
 }
 
 /** An edge-label box for `text` (one line, small font), or `undefined` for an empty label. */

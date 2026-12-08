@@ -658,7 +658,7 @@ export function AddContact({ onClose, onAccess, tab: initialTab = hasLocal() ? '
         {qr.scanning ? (
           <>
             <DialogTitle className="sr-only">Scan their QR code</DialogTitle>
-            <ScanningView hint="Point the camera at the QR code under Add contact › Invite on their theuth" onCancel={() => void qr.cancel()} className="pb-[var(--safe-bottom)]" />
+            <ScanningView hint="Point the camera at the QR code under Add contact › Invite on their theuth" onCancel={() => void qr.cancel()} />
           </>
         ) : cer && view ? (
           <CeremonyBody

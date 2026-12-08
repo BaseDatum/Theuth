@@ -33,6 +33,7 @@ import { AttachmentsEditor } from './Attachments'
 import { AccentField, AccentSwatches, ChildrenList, ParentBreadcrumb, ParentField } from './HierarchyFields'
 import { OwnerSelect } from './OwnerSelect'
 import { TaskChips } from './TaskChips'
+import { TaskCostBlock } from './TaskCost'
 import { TaskPicker } from './TaskPicker'
 import { STATES, USER, defaultReviewer, nodesOf, ownerText, parseBlocker, parseOwner, shortId } from './helpers'
 import { type AccentKey, accentColor, isAccent } from './hierarchy'
@@ -46,7 +47,7 @@ const PARENT_STATES: TaskState[] = ['backlog', 'todo', 'doing', 'review', 'block
 const TASK_DIALOG_BASE = 'flex flex-col gap-0 overflow-hidden p-0'
 const TASK_DIALOG = `${TASK_DIALOG_BASE} max-h-[calc(var(--visible-band,100dvh)-var(--safe-top,0px)-1.5rem)] sm:max-w-[660px]`
 /** A phone gets the same form as a full-screen sheet filling the visible band, so its pinned footer rides above the keyboard. */
-const TASK_DIALOG_PHONE = `${TASK_DIALOG_BASE} top-0 left-0 h-[var(--visible-band,100dvh)] max-h-[var(--visible-band,100dvh)] w-full max-w-none translate-x-0 translate-y-0 rounded-none border-0 pt-[var(--safe-top,0px)] sm:max-w-none`
+const TASK_DIALOG_PHONE = `${TASK_DIALOG_BASE} top-0 left-0 h-[var(--visible-band,100dvh)] max-h-[var(--visible-band,100dvh)] w-full max-w-none translate-x-0 translate-y-0 rounded-none border-0 sm:max-w-none`
 
 /** Phone: every button, link and select inside the form is at least a 44 px touch target. */
 const PHONE_TOUCH =
@@ -866,6 +867,7 @@ export function CreateTaskForm({
                 <ProjectCombobox id="tm-project" value={project} onChange={setProject} row className={ROW_TRIGGER} />
               </Field>
               {stateField}
+              {priorityField}
               {parentId && (
                 <Field phone label="Parent">
                   <span className="min-w-0 truncate text-sm">{parentTask?.title ?? `task ${shortId(parentId)}`}</span>
@@ -878,7 +880,6 @@ export function CreateTaskForm({
 
             <MoreOptions open={moreOpen} onToggle={() => setMoreOpen((o) => !o)}>
               <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-layer-1/60">
-                {priorityField}
                 {ownerField}
                 {reviewerField}
                 {whereField}
@@ -916,7 +917,7 @@ export function CreateTaskForm({
 
       {/* Footer */}
       {phone ? (
-        <footer className="flex shrink-0 gap-2 border-t border-border-subtle bg-layer-1/40 px-4 pt-3 pb-[max(0.75rem,var(--safe-bottom,0px))]">
+        <footer className="flex shrink-0 gap-2 border-t border-border-subtle bg-layer-1/40 px-4 pt-3 pb-3">
           <Button type="button" variant="outline" className="h-11 flex-1 text-sm" disabled={!canSubmit} onClick={() => create.mutate('backlog')}>
             Create in backlog
           </Button>
@@ -1402,7 +1403,7 @@ function EditTaskBody({
         className={cn(
           'flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-5 py-4 text-sm max-md:px-4',
           SCROLL_CHILDREN,
-          phone && 'pb-[max(1rem,var(--safe-bottom,0px))]',
+          phone && 'pb-4',
         )}
       >
         <div className="flex flex-col gap-1">
@@ -1424,11 +1425,12 @@ function EditTaskBody({
             <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-layer-1/60">
               {projectField}
               {stateField}
+              {priorityField}
             </div>
             {closingBlock}
+            <TaskCostBlock task={t} />
             <MoreOptions open={moreOpen} onToggle={() => setMoreOpen((o) => !o)}>
               <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-layer-1/60">
-                {priorityField}
                 {ownerField}
                 {reviewerField}
                 {whereField}
@@ -1455,6 +1457,7 @@ function EditTaskBody({
               {harnessField}
             </div>
             {closingBlock}
+            <TaskCostBlock task={t} />
             {briefBlock}
             {doneWhenBlock}
             {attachmentsBlock}

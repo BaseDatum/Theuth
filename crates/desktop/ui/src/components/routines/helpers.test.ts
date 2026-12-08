@@ -190,6 +190,7 @@ test('verdict line matches /schedules test', () => {
     would_fire: false,
     needs_approvals_off: true,
     error: null,
+    checks: [],
   }
   expect(verdictText(v)).toBe(
     'sensor pr_watch.py · 1.2 s · fire: true · would NOT fire now · hash a1b2c3d4… · probe ok · needs approvals: false (body mutates) · payload flaps — include only stable fields',
@@ -198,6 +199,11 @@ test('verdict line matches /schedules test', () => {
     'sensor pr_watch.py · 1.2 s · fire: true · would fire now · hash —',
   )
   expect(verdictText({ ...v, error: 'timeout after 20s' })).toBe('sensor pr_watch.py · check broken: timeout after 20s')
+})
+
+test('a watcher verdict from an older engine (no `checks` field) still renders its sensor line', () => {
+  const { checks: _checks, ...old } = { sensor: 'pr_watch.py', elapsed_ms: 1234, fire: true, hash: 'a1b2c3d4e5f6', flaps: false, probe: null, would_fire: true, needs_approvals_off: false, error: null, checks: [] }
+  expect(verdictText(old as unknown as Parameters<typeof verdictText>[0])).toBe('sensor pr_watch.py · 1.2 s · fire: true · would fire now · hash a1b2c3d4…')
 })
 
 test('list order: broken, then enabled by next, then paused; name breaks ties', () => {

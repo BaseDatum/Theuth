@@ -49,8 +49,8 @@ final class RailController {
     var onShowAll: ((RailPills.PopoverSection) -> Void)? {
         didSet { popover?.onShowAll = onShowAll }
     }
-    /// `--probe-rail`: used instead of `Settings.railSide` when set.
-    var sideOverride: String?
+    /// `--probe-rail`: used instead of the Settings dock when set.
+    var dockOverride: RailDock?
 
     init(store: Store) {
         self.store = store
@@ -91,6 +91,9 @@ final class RailController {
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.presenceChanged() } }.store(in: &subs)
         SettingsModel.shared.$value.map(\.railPills).removeDuplicates().dropFirst().receive(on: RunLoop.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.render(); self?.layout() } }.store(in: &subs)
+        // Dock edge and collapsed shape: apply live (an open popover is anchored to the old place, so it closes).
+        SettingsModel.shared.$value.map { [$0.railSide, $0.railCollapsedShape.rawValue] }.removeDuplicates().dropFirst().receive(on: RunLoop.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.popover.closeNow(); self?.render(); self?.layout() } }.store(in: &subs)
         layout()
         scheduleCollapse(afterHover: false) // `alwaysSliver`: a sliver from the first frame
         panel.orderFrontRegardless()
@@ -98,7 +101,9 @@ final class RailController {
 
     private var presence: RailPresence { SettingsModel.shared.value.railPresence }
     private var usePills: Bool { SettingsModel.shared.value.railPills }
-    var side: String { sideOverride ?? Settings.railSide }
+    /// The dock edge in force: a probe phase's override, else Settings (`top` degrades in the one-strip mode).
+    var dock: RailDock { dockOverride ?? Settings.railDock }
+    var shape: RailCollapsedShape { Settings.railShape }
 
     private func rebuildModel() {
         model = RailPills.derive(
@@ -117,7 +122,8 @@ final class RailController {
             hosting.rootView = AnyView(RailPillsView(
                 model: model,
                 collapsed: collapsed,
-                side: side,
+                dock: dock,
+                shape: shape,
                 connectionOpen: store.connection == .open,
                 activeItem: activeItem,
                 onTapItem: { [weak self] kind, r in
@@ -143,7 +149,7 @@ final class RailController {
                 onAnchors: { [weak self] in self?.anchors = $0 }
             ))
         } else {
-            hosting.rootView = AnyView(RailView(store: store, collapsed: collapsed, side: side) { [weak self] m in self?.onMark?(m) })
+            hosting.rootView = AnyView(RailView(store: store, collapsed: collapsed, side: dock.rawValue) { [weak self] m in self?.onMark?(m) })
         }
     }
 
@@ -219,17 +225,26 @@ final class RailController {
         }
     }
 
-    /// Right edge of the main display (the one with the menu bar), vertically centred; Settings move it left.
+    /// The dock edge of the main display (the one with the menu bar): right by default, or left, or top (centred under the menu bar / notch).
     func layout() {
         guard let screen = NSScreen.screens.first else { return }
-        let size = hosting.fittingSize
-        let w = collapsed ? Self.sliver : usePills ? Self.capsuleWidth : Self.width
-        let targetH = collapsed ? 120.0 : usePills ? model.capsuleHeight : 60.0
-        let h = max(CGFloat(targetH), size.height)
-        let f = screen.frame
-        let x = side == "left" ? f.minX : f.maxX - w
-        panel.setFrame(NSRect(x: x, y: f.midY - h / 2, width: w, height: h), display: true)
-        hosting.frame = NSRect(origin: .zero, size: NSSize(width: w, height: h))
+        let dock = self.dock
+        let size: CGSize
+        if collapsed {
+            size = RailGeometry.collapsedPanelSize(shape: shape, dock: dock)
+        } else {
+            let thickness = usePills ? RailPills.width : RailCollapse.width
+            let length = usePills ? model.capsuleHeight : 60.0
+            let base = RailGeometry.expandedSize(dock: dock, thickness: thickness, length: length)
+            let fit = hosting.fittingSize
+            size = dock.isHorizontal
+                ? CGSize(width: max(base.width, fit.width), height: base.height)
+                : CGSize(width: base.width, height: max(base.height, fit.height))
+        }
+        let safeTop = RailGeometry.topInset(frame: screen.frame, visibleFrame: screen.visibleFrame, safeAreaTop: screen.safeAreaInsets.top)
+        let frame = RailGeometry.railPanelFrame(screen: screen.frame, dock: dock, size: size, safeTop: safeTop)
+        panel.setFrame(frame, display: true)
+        hosting.frame = NSRect(origin: .zero, size: size)
     }
 
     /// A top-left view-space rect (SwiftUI, `"rail"` space) → screen.

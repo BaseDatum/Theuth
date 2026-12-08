@@ -41,6 +41,7 @@ ts-rs = { workspace = true, optional = true }
 [dev-dependencies]
 figment = { workspace = true }
 agent = { workspace = true, features = ["test-support"] }
+schedule = { workspace = true }
 tempfile = "3"
 
 [features]

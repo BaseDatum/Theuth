@@ -486,6 +486,7 @@ mod tests {
 
     #[test]
     fn matcher_table_all_ops() {
+        let _secrets = ::tools::secrets::test_secrets_read();
         let body = json!({
             "action": "opened",
             "count": 42,
@@ -678,6 +679,7 @@ mod tests {
 
     #[test]
     fn render_event_block_format_escaping_redaction_and_cap() {
+        let _secrets = ::tools::secrets::test_secrets_read();
         struct FakeSecrets;
         impl ::tools::secrets::Secrets for FakeSecrets {
             fn expand(&self, _: &mut Value) -> Result<usize, String> {
@@ -775,6 +777,7 @@ mod tests {
 
     #[test]
     fn check_reason_sanitizes_objects_arrays_long_strings_and_secrets() {
+        let _secrets = ::tools::secrets::test_secrets_read();
         const SECRET: &str = "sk-proj-1234567890abcdefghijklmnopqrstuvwxyz1234567890";
 
         struct FakeSecrets;

@@ -1460,7 +1460,7 @@ impl Message<Status> for Night {
                 let _ = me.tell(RunsOnRefreshed(runs_on)).await;
             });
         }
-        let mut s = status_with(&self.data_dir, &self.cfg, self.cached_backlog.clone());
+        let mut s = status_with(&self.data_dir, &self.cfg, self.cached_backlog);
         s.runs_on = self.cached_runs_on.clone();
         s
     }

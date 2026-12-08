@@ -35,7 +35,7 @@ public sealed partial class Store
     }
 
     /// <summary>The oldest item that needs you (the panel's first): where the hotkey opens the panel (130 §4.2).</summary>
-    public AttentionItem? OldestNeedsYou => Panel.Items.FirstOrDefault(i => i.Kind.NeedsYou);
+    public AttentionItem? OldestNeedsYou => InboxFocus.OldestNeedsYou(Panel.Items); // Core: the oldest by wait time, whatever order the list is in
 
     /// <summary>Focus the oldest needs-you item, if there is one.</summary>
     public void FocusOldest()

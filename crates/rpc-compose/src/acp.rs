@@ -26,13 +26,14 @@ use agent::{
     RegisterNode, UnregisterNode,
 };
 use agent_client_protocol::v1::schema::{
-    AgentCapabilities, CancelNotification, ContentBlock, ContentChunk, Cost,
+    AgentCapabilities, CancelNotification, ConfigOptionUpdate, ContentBlock, ContentChunk, Cost,
     EmbeddedResourceResource, Implementation, InitializeRequest, InitializeResponse,
     ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse,
     NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind, Plan, PlanEntry,
     PlanEntryPriority, PlanEntryStatus, PromptCapabilities, PromptRequest, PromptResponse,
     RequestPermissionOutcome, RequestPermissionRequest, ResourceLink, SessionId as AcpSessionId,
-    SessionInfo, SessionNotification, SessionUpdate, StopReason, ToolCall, ToolCallContent,
+    SessionConfigOption, SessionInfo, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason, ToolCall, ToolCallContent,
     ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, UsageUpdate,
 };
 use agent_client_protocol::v1::ConnectionTo;
@@ -341,8 +342,8 @@ async fn serve(
     let for_new = relay.clone();
     let for_load = relay.clone();
     let for_prompt = relay.clone();
-    let (api_new, api_load, api_list, api_prompt, api_cancel) =
-        (api.clone(), api.clone(), api.clone(), api.clone(), api);
+    let (api_new, api_load, api_list, api_prompt, api_set, api_cancel) =
+        (api.clone(), api.clone(), api.clone(), api.clone(), api.clone(), api);
     let result = Agent
         .v1()
         .name("theuth")
@@ -380,7 +381,20 @@ async fn serve(
                     })?
                     .session;
                 let _ = for_new.tell(Bind { session, id, cx }).await;
-                responder.respond(NewSessionResponse::new(session.to_string()))
+                // A native session tells its parent which model it runs and
+                // which it can switch to; a harness the node runs has its own.
+                let options = if remote_harness {
+                    None
+                } else {
+                    match api_new.load_session(session, None, Some(1), Some(false)).await {
+                        Ok(l) => Some(model_options(&api_new, &l.model).await),
+                        Err(e) => {
+                            tracing::warn!(%session, error = %e, "acp: model of a new session");
+                            None
+                        }
+                    }
+                };
+                responder.respond(NewSessionResponse::new(session.to_string()).config_options(options))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -391,6 +405,10 @@ async fn serve(
                     .load_session(session, None, None, Some(false))
                     .await
                     .map_err(rpc_error)?;
+                let options = match loaded.agent {
+                    None => Some(model_options(&api_load, &loaded.model).await),
+                    Some(_) => None,
+                };
                 for (i, entry) in loaded.history.into_iter().enumerate() {
                     cx.send_notification(SessionNotification::new(
                         req.session_id.clone(),
@@ -398,7 +416,7 @@ async fn serve(
                     ))?;
                 }
                 let _ = for_load.tell(Bind { session, id, cx }).await;
-                responder.respond(LoadSessionResponse::new())
+                responder.respond(LoadSessionResponse::new().config_options(options))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -441,6 +459,27 @@ async fn serve(
             },
             agent_client_protocol::on_receive_request!(),
         )
+        // The parent switches this session's model (the `model` select above).
+        .on_receive_request(
+            async move |req: SetSessionConfigOptionRequest, responder, _cx| {
+                let session = parse_session(&req.session_id)?;
+                if &*req.config_id.0 != MODEL_OPTION {
+                    return Err(Error::invalid_params()
+                        .data(format!("unknown config option {}", req.config_id.0)));
+                }
+                let Some(model) = req.value.as_value_id() else {
+                    return Err(Error::invalid_params().data("the model is a select value"));
+                };
+                let info = api_set
+                    .set_model(Some(session), model.0.to_string(), Some(false))
+                    .await
+                    .map_err(rpc_error)?;
+                responder.respond(SetSessionConfigOptionResponse::new(
+                    model_options(&api_set, &info.id).await,
+                ))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
         .on_receive_notification(
             async move |n: CancelNotification, _cx| {
                 let session = parse_session(&n.session_id)?;
@@ -458,6 +497,31 @@ async fn serve(
         .await;
     let _ = relay.tell(Unbind { id }).await;
     result
+}
+
+/// The config option a native session advertises for its model.
+const MODEL_OPTION: &str = "model";
+
+/// The `model` select of a native session running `current`, over this
+/// engine's own catalog (a model outside it is listed as it is): what a
+/// parent theuth reads the real model from and switches it through. Without
+/// the catalog the select lists just `current`.
+async fn model_options(api: &Engine, current: &str) -> Vec<SessionConfigOption> {
+    let mut values: Vec<serde_json::Value> = api
+        .list_models(None)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| serde_json::json!({"value": m.id, "name": m.name}))
+        .collect();
+    if !values.iter().any(|v| v["value"] == current) {
+        values.insert(0, serde_json::json!({"value": current, "name": current}));
+    }
+    serde_json::from_value(serde_json::json!([{
+        "id": MODEL_OPTION, "name": "Model", "category": "model", "type": "select",
+        "currentValue": current, "options": values,
+    }]))
+    .unwrap_or_default()
 }
 
 /// A JSON-RPC error from [`crate::api`] as an ACP error (same code and
@@ -825,6 +889,15 @@ impl Message<AgentEvent> for Relay {
             // whole list on every change. Never touches the prompt waiter.
             AgentEvent::TodoChanged { session, snapshot } => {
                 self.notify(session, SessionUpdate::Plan(plan(&snapshot.items)));
+            }
+            // The model changed on this engine (its own user, or the parent's
+            // `session/set_config_option`): the parent's select follows.
+            AgentEvent::ModelChanged { session, model } if self.owners.contains_key(&session) => {
+                let options = model_options(&self.api, &model).await;
+                self.notify(
+                    session,
+                    SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(options)),
+                );
             }
             _ => {}
         }

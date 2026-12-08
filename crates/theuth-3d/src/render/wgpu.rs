@@ -508,7 +508,7 @@ pub fn render_model_png(model: &Model, opts: RenderOpts) -> Result<Png, KernelEr
     for part in &model.parts {
         let base = part.material.base_color;
         let is_alpha = base[3] < 0.99;
-        for tri in part.indices.chunks_exact(3) {
+        for tri in part.indices.as_chunks::<3>().0 {
             let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
             if i0 >= part.verts.len() || i1 >= part.verts.len() || i2 >= part.verts.len() {
                 continue;
@@ -1108,7 +1108,7 @@ fn build_mesh_layer(
     };
 
     if l.wireframe.unwrap_or(false) {
-        for tri in l.indices.chunks_exact(3) {
+        for tri in l.indices.as_chunks::<3>().0 {
             let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
             let c = colors[i0];
             for (a, b) in [(i0, i1), (i1, i2), (i2, i0)] {
@@ -1129,7 +1129,7 @@ fn build_mesh_layer(
         return;
     }
 
-    for tri in l.indices.chunks_exact(3) {
+    for tri in l.indices.as_chunks::<3>().0 {
         let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
         let p0 = [
             l.vertices[i0][0] as f32,

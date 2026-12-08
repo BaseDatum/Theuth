@@ -25,6 +25,8 @@ const task = (id: string, over: Partial<Task> = {}): Task =>
     priority: 'medium',
     attachments: [],
     accent: null,
+    cost: null,
+    cost_flag: null,
     created_ms: 0,
     created_by: 'user',
     where: null,

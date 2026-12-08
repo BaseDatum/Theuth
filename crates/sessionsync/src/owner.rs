@@ -1965,10 +1965,9 @@ mod tests {
         let mine = a.ledger_row(id).await.unwrap();
         assert_eq!(mine.2, "complete");
         if snapshot {
-            let snap = crate::apply::build_snapshot(&a.store, &a.id())
+            crate::snapshot::copy_chunked(&a.store, &b.store, &a.id())
                 .await
                 .unwrap();
-            crate::apply::apply_snapshot(&b.store, &snap).await.unwrap();
         } else {
             b.pull(&a).await;
         }

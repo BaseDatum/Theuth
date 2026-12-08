@@ -6525,6 +6525,7 @@ mod tests {
 
     #[tokio::test]
     async fn pty_screen_unchanged_and_unavailable() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let (start, ..) = tools(&fx);
         let out = Tool::call(&start, start_args("sleep 30"), cx(&fx))
@@ -6573,6 +6574,7 @@ mod tests {
 
     #[tokio::test]
     async fn pty_input_types_and_marks_user_attached() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let (start, _, screen, _) = tools(&fx);
         let out = Tool::call(&start, start_args("cat"), cx(&fx))
@@ -6668,6 +6670,7 @@ mod tests {
     /// stream ends with the exit; a finished job attaches but never resizes.
     #[tokio::test]
     async fn attach_replays_streams_and_resizes() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let (start, ..) = tools(&fx);
         let out = Tool::call(&start, start_args("cat"), cx(&fx))
@@ -6816,6 +6819,7 @@ mod tests {
     /// resize the live PTY to the requested narrower dimensions.
     #[tokio::test]
     async fn attach_at_narrower_width_replays_unresized_grid_then_resizes() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let (start, _, screen, _) = tools(&fx);
         let out = Tool::call(&start, start_args("cat"), cx(&fx))
@@ -7148,6 +7152,7 @@ mod tests {
 
     #[tokio::test]
     async fn repl_round_trip() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
         let (start, send, ..) = tools(&fx);
         let mut args = start_args("python3 -q");
@@ -7222,6 +7227,7 @@ mod tests {
 
     #[tokio::test]
     async fn screen_is_rendered_not_bytes() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
         let (start, ..) = tools(&fx);
         let out = Tool::call(&start, start_args(r"printf 'abc\rX\n'"), cx(&fx))
@@ -7241,6 +7247,7 @@ mod tests {
     /// so the test runs under whatever `$SHELL` is.
     #[tokio::test]
     async fn query_responder() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_secs(5), Duration::from_secs(60)).await;
         let (start, ..) = tools(&fx);
         let out = Tool::call(
@@ -7260,6 +7267,7 @@ mod tests {
 
     #[tokio::test]
     async fn wait_pattern_and_timeout() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let (start, _, _, wait) = tools(&fx);
         let out = Tool::call(&start, start_args("sleep 1; echo READY; sleep 30"), cx(&fx))
@@ -7333,6 +7341,7 @@ mod tests {
 
     #[tokio::test]
     async fn wait_matches_output_already_present() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let (start, _, _, wait) = tools(&fx);
         Tool::call(&start, start_args("echo READY; sleep 30"), cx(&fx))
@@ -7356,6 +7365,7 @@ mod tests {
 
     #[tokio::test]
     async fn send_advances_cursor_so_wait_ignores_earlier_output() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let (start, send, _, wait) = tools(&fx);
         Tool::call(&start, start_args("echo READY; sleep 30"), cx(&fx))
@@ -7376,6 +7386,7 @@ mod tests {
 
     #[tokio::test]
     async fn wait_match_advances_cursor() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let (start, _, _, wait) = tools(&fx);
         Tool::call(&start, start_args("echo READY; sleep 30"), cx(&fx))
@@ -7399,6 +7410,7 @@ mod tests {
 
     #[tokio::test]
     async fn ready_port() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let (start, ..) = tools(&fx);
         let port = free_port();
@@ -7438,6 +7450,7 @@ mod tests {
 
     #[tokio::test]
     async fn name_resolves_and_cancel_kills() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let (start, _, screen, _) = tools(&fx);
         let mut args = start_args("sleep 30");
@@ -7504,6 +7517,7 @@ mod tests {
     /// exit, with the result the `start` call did not return.
     #[tokio::test]
     async fn ready_pty_stays_open_until_reaped() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::activity::test_sink::Seen;
         use crate::jobs::tests::{certified, ledger_until};
         let (fx, ledger, seen) =
@@ -7558,6 +7572,7 @@ mod tests {
     /// tty is the shell's business (zsh's differs), and this test is about the ledger, not the shell.
     #[tokio::test]
     async fn tty_holder_outliving_exit_keeps_an_operation_open() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::activity::test_sink::Seen;
         use crate::jobs::tests::{certified, ledger_until};
         let (fx, ledger, seen) = certified(Duration::from_secs(3), Duration::from_secs(60)).await;
@@ -7630,6 +7645,7 @@ mod tests {
     /// reported on it and is not the model's interaction.
     #[tokio::test]
     async fn pty_idle_fires_once_after_quiet() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         start_quiet(&fx, r"printf 'hi\n'; sleep 30").await;
         fx.jobs
@@ -7659,6 +7675,7 @@ mod tests {
     /// from that change.
     #[tokio::test]
     async fn pty_idle_rearms_on_screen_change() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         start_quiet(&fx, "echo a; sleep 2; echo b; sleep 30").await;
         let v = idles_within(&fx, 2, Duration::from_secs(8)).await;
@@ -7672,6 +7689,7 @@ mod tests {
     /// interval and the next nudge is again the first of its run.
     #[tokio::test]
     async fn pty_idle_send_resets_and_resets_backoff() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let (_, send, ..) = tools(&fx);
         start_quiet(&fx, "cat").await;
@@ -7691,6 +7709,7 @@ mod tests {
     /// the interval is never idle.
     #[tokio::test]
     async fn pty_idle_changing_screen_never_fires() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         start_quiet(&fx, "i=0; while :; do i=$((i+1)); echo $i; sleep 0.4; done").await;
         tokio::time::sleep(3 * IDLE).await;
@@ -7701,6 +7720,7 @@ mod tests {
     /// 61 §5.4: consecutive unanswered nudges double the quiet interval.
     #[tokio::test]
     async fn pty_idle_backoff_doubles_without_interaction() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         start_quiet(&fx, "for i in 1 2 3; do echo $i; sleep 3; done; sleep 60").await;
         let v = idles_within(&fx, 3, Duration::from_secs(14)).await;
@@ -7719,6 +7739,7 @@ mod tests {
     /// 61 §5.5: an outstanding `wait` suppresses the nudge; its return re-arms.
     #[tokio::test]
     async fn pty_idle_suppressed_while_waiting() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         start_quiet(&fx, "sleep 30").await;
         let waiting = tokio::spawn({
@@ -7759,6 +7780,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn pty_idle_waits_for_a_busy_tree() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let (_, send, ..) = tools(&fx);
         start_quiet(&fx, "bash --norc -i").await;
@@ -7780,6 +7802,7 @@ mod tests {
     /// 61 §5.6: `idle_secs: 0` is never; and the tool's clamp (61 §1.6).
     #[tokio::test]
     async fn pty_idle_off() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let start = start_idle(&fx, IDLE);
         assert_eq!(start.idle_after(Some(0)), None);
@@ -7799,6 +7822,7 @@ mod tests {
     /// 61 §5.7: the same rows redrawn with a moving cursor are still quiet.
     #[tokio::test]
     async fn pty_idle_ignores_cursor_only_redraws() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         start_quiet(
             &fx,
@@ -7815,6 +7839,7 @@ mod tests {
     /// rewritten), the final screen and the settled row at exit.
     #[tokio::test]
     async fn screen_snapshot_on_screen_and_timer() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::jobs::tests::{journaled, rows_until};
         let (fx, journal) = journaled(Duration::from_millis(100), Duration::from_secs(60)).await;
         let (start, send, screen, ..) = tools(&fx);
@@ -7872,6 +7897,7 @@ mod tests {
     /// `exit = lost` and no epoch; `wait` says the job is lost.
     #[tokio::test]
     async fn screen_after_restart_serves_banner() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::jobs::{LostJob, Reaped};
         let fx = fixture(Duration::ZERO, Duration::from_secs(60)).await;
         let (_, send, screen, wait) = tools(&fx);
@@ -8002,6 +8028,7 @@ mod tests {
     /// the moved-from banner, in `screen` and in `send`'s refusal.
     #[tokio::test]
     async fn screen_after_transfer_names_the_previous_owner() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::jobs::{LostJob, LostReason, Reaped};
         let fx = fixture(Duration::ZERO, Duration::from_secs(60)).await;
         let (_, send, screen, _) = tools(&fx);
@@ -8129,6 +8156,7 @@ mod tests {
     /// retained row keeps the tail but no log file, master, reader or writer.
     #[tokio::test]
     async fn finished_jobs_hold_no_descriptors() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let (start, ..) = tools(&fx);
         for i in 0..4 {
@@ -8168,6 +8196,7 @@ mod tests {
     /// D3: rows a drain leaves `lost` (`KillSession`) hold nothing either.
     #[tokio::test]
     async fn lost_jobs_hold_no_descriptors() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_millis(100), Duration::from_secs(60)).await;
         let (start, ..) = tools(&fx);
         pipe_job(&fx, "sleep 30", None).await;
@@ -8243,6 +8272,7 @@ mod tests {
 
     #[tokio::test]
     async fn cell_start_rejects_reserved_name() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
         let (start, ..) = tools(&fx);
         let mut args = start_args("sleep 30");
@@ -8264,6 +8294,7 @@ mod tests {
 
     #[tokio::test]
     async fn cell_jobs_omitted_from_jobs_list() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
         let (tx, _rx) = mpsc::channel(4);
         let out = fx
@@ -8299,6 +8330,7 @@ mod tests {
 
     #[tokio::test]
     async fn cell_send_and_cancel_refused() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
         let (tx, _rx) = mpsc::channel(4);
         let out = fx
@@ -8364,6 +8396,7 @@ mod tests {
     /// `<id>.cell.log`.
     #[tokio::test]
     async fn cell_kernel_unreadable_and_uncounted() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
         let (tx, _rx) = mpsc::channel(4);
         let out = fx
@@ -8444,6 +8477,7 @@ mod tests {
 
     #[tokio::test]
     async fn cell_kill_spares_shell_group() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
         let (tx, _rx) = mpsc::channel(4);
         fx.jobs
@@ -8496,6 +8530,7 @@ mod tests {
 
     #[tokio::test]
     async fn cell_program_honoured_and_env_cleared() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
         let (tx, _rx) = mpsc::channel(4);
         let env: BTreeMap<String, String> = [("FOO".to_owned(), "bar".to_owned())].into();
@@ -8528,6 +8563,7 @@ mod tests {
 
     #[tokio::test]
     async fn cell_marks_reach_channel() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;
         let (tx, mut rx) = mpsc::channel(8);
         fx.jobs
@@ -8592,6 +8628,7 @@ mod tests {
     /// past a 1 s idle interval: no `<job_idle>` while it ran, no `<job_result>` after.
     #[tokio::test]
     async fn cell_kernel_exit_never_reaches_the_model() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (fx, ledger, seen) =
             crate::jobs::tests::certified(Duration::from_secs(3), Duration::from_secs(60)).await;
         let (tx, _rx) = mpsc::channel(8);
@@ -8609,6 +8646,7 @@ mod tests {
     /// UI's `Ui` origin are refused for kernels, so `Shutdown` is the kill that remains.
     #[tokio::test]
     async fn cell_kernel_kill_never_reaches_the_model() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (fx, ledger, seen) =
             crate::jobs::tests::certified(Duration::from_secs(3), Duration::from_secs(60)).await;
         let (tx, _rx) = mpsc::channel(8);
@@ -8645,6 +8683,7 @@ mod tests {
     /// carries no result and none of the screen — only the job id.
     #[tokio::test]
     async fn cell_kernel_screen_never_stored_or_reported_at_shutdown() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::activity::test_sink::Seen;
         const KEY: &str = "AKIAIOSFODNN7EXAMPLE";
         let (fx, ledger, seen) =
@@ -8698,6 +8737,7 @@ mod tests {
     /// `<data_dir>/terminals`) must never abort spawning `shell()`, agent PTYs, or owner terminals.
     #[tokio::test]
     async fn recorder_init_failure_degrades_to_unrecorded_spawn_on_all_three_paths() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = fixture(Duration::from_secs(5), Duration::from_secs(30)).await;
         // Block `<data_dir>/terminals` with a regular file so `create_dir_all` fails.
         std::fs::write(fx.dir.join("terminals"), b"not-a-directory").unwrap();
@@ -8773,6 +8813,7 @@ mod tests {
 
     #[tokio::test]
     async fn pty_credentials_applied_only_when_env_named_and_kept_for_life() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::spawn_wrap::{EnvArg, PerEnvOverlay, SessionOverlay};
 
         let fx = fixture(Duration::from_secs(3), Duration::from_secs(60)).await;

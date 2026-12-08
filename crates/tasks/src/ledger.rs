@@ -171,7 +171,19 @@ impl SweepProber {
             {
                 continue;
             }
-            let live = self.probe.liveness(&c.session).await;
+            let mut live = self.probe.liveness(&c.session).await;
+            if let Some(child) =
+                continuing_child_since_checkout(&self.store, &t.id, &c.session).await?
+                && let Some(child_live) = self.probe.liveness(&child).await
+            {
+                live = Some(match live {
+                    Some(l) => Liveness {
+                        active_now: l.active_now || child_live.active_now,
+                        last_active_ms: l.last_active_ms.max(child_live.last_active_ms),
+                    },
+                    None => child_live,
+                });
+            }
             out.insert(
                 t.id,
                 Probed {
@@ -205,6 +217,198 @@ struct DeliveredWake {
     updated_ms: u64,
     /// Highest `task_thread_entries.id` covered by this wake delivery.
     thread_cursor: i64,
+}
+
+/// Parse a continuing child session id from a disposition value
+/// (`continuing:session:<id>`, optionally followed by extra tokens such as a
+/// backstop `reminder:<rid>`).
+pub fn continuing_session(disposition: &str) -> Option<&str> {
+    let rest = disposition.strip_prefix("continuing:")?;
+    rest.split_whitespace().find_map(|tok| {
+        tok.strip_prefix("session:")
+            .map(|id| id.trim_matches(|c: char| matches!(c, ',' | ';' | ')' | ']')))
+            .filter(|id| !id.is_empty())
+    })
+}
+
+/// Parse a backstop reminder token from a `continuing:` disposition value:
+/// - qualified form: `reminder:<session>/<rid>` → `Some((Some(session), rid))`
+/// - legacy bare form: `reminder:<rid>` → `Some((None, rid))`
+pub fn continuing_reminder(disposition: &str) -> Option<(Option<&str>, &str)> {
+    let rest = disposition.strip_prefix("continuing:")?;
+    rest.split_whitespace().find_map(|tok| {
+        let raw = tok
+            .strip_prefix("reminder:")?
+            .trim_matches(|c: char| matches!(c, ',' | ';' | ')' | ']'));
+        if raw.is_empty() {
+            return None;
+        }
+        if let Some((sess, rid)) = raw.split_once('/') {
+            if sess.is_empty() || rid.is_empty() {
+                None
+            } else {
+                Some((Some(sess), rid))
+            }
+        } else {
+            Some((None, raw))
+        }
+    })
+}
+
+/// A recorded non-`left_to_agent:` disposition event together with the session
+/// that recorded it.
+#[derive(Clone, Debug)]
+struct RecordedDisposition {
+    session: Option<String>,
+    text: String,
+}
+
+/// Whether `disp` names a backstop reminder that matches `(firing_session, reminder_id)`
+/// on a checkout held by `checkout_session`.
+/// - The disposition must have been recorded by `checkout_session`.
+/// - Qualified `reminder:<sess>/<rid>` requires `<sess> == firing_session` and
+///   matches the recorder.
+/// - Legacy bare `reminder:<rid>` matches only when `firing_session` equals the
+///   session that recorded the disposition.
+fn continuing_reminder_matches(
+    disp: &RecordedDisposition,
+    checkout_session: &str,
+    firing_session: &str,
+    reminder_id: &str,
+) -> bool {
+    if disp.session.as_deref() != Some(checkout_session) {
+        return false;
+    }
+    let Some((token_session, token_rid)) = continuing_reminder(&disp.text) else {
+        return false;
+    };
+    if token_rid != reminder_id {
+        return false;
+    }
+    match token_session {
+        Some(ts) => ts == firing_session && disp.session.as_deref() == Some(firing_session),
+        None => disp.session.as_deref() == Some(firing_session),
+    }
+}
+
+/// The task's last non-`left_to_agent:` disposition event `after` value (207).
+async fn last_disposition_in_store(store: &Store, id: &TaskId) -> R<Option<String>> {
+    Ok(store
+        .events(id)
+        .await
+        .map_err(db)?
+        .into_iter()
+        .rev()
+        .find(|e| {
+            e.field == "disposition"
+                && !e
+                    .after
+                    .as_deref()
+                    .is_some_and(|a| a.starts_with("left_to_agent:"))
+        })
+        .and_then(|e| e.after))
+}
+
+/// The task's latest non-`left_to_agent:` disposition event recorded since the
+/// latest `checkout` event (dispositions from earlier checkouts never carry over).
+async fn last_disposition_since_checkout_in_store(
+    store: &Store,
+    id: &TaskId,
+) -> R<Option<RecordedDisposition>> {
+    for e in store.events(id).await.map_err(db)?.into_iter().rev() {
+        if e.field == "checkout" {
+            break;
+        }
+        if e.field == "disposition"
+            && !e
+                .after
+                .as_deref()
+                .is_some_and(|a| a.starts_with("left_to_agent:"))
+            && let Some(text) = e.after
+        {
+            return Ok(Some(RecordedDisposition {
+                session: e.session,
+                text,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// The continuing child session named in the latest disposition recorded by
+/// `checkout_session` since the latest `checkout` event.
+async fn continuing_child_since_checkout(
+    store: &Store,
+    id: &TaskId,
+    checkout_session: &str,
+) -> R<Option<String>> {
+    let Some(disp) = last_disposition_since_checkout_in_store(store, id).await? else {
+        return Ok(None);
+    };
+    if disp.session.as_deref() != Some(checkout_session) {
+        return Ok(None);
+    }
+    Ok(continuing_session(&disp.text).map(str::to_owned))
+}
+
+/// True when `e` is a system fence checkout event for `checkout_session`
+/// (`<session>@<engine>#<epoch> (orphaned)`).
+fn is_fence_event_for(e: &TaskEvent, checkout_session: &str) -> bool {
+    e.field == "checkout"
+        && e.actor == "system"
+        && e.session.is_none()
+        && e.after.as_deref().is_some_and(|a| {
+            a.strip_prefix(checkout_session)
+                .is_some_and(|rest| rest.starts_with('@') && rest.ends_with(" (orphaned)"))
+        })
+}
+
+/// The continuing child session named in the latest disposition recorded by
+/// `checkout_session` during its checkout episode (walking past any trailing
+/// system fence event for `checkout_session`, stopping at any other `checkout`
+/// event). Used by checkout transfer and unclaimed-child detection.
+async fn continuing_child_for_episode(
+    store: &Store,
+    id: &TaskId,
+    checkout_session: &str,
+) -> R<Option<String>> {
+    for e in store.events(id).await.map_err(db)?.into_iter().rev() {
+        if e.field == "checkout" {
+            if is_fence_event_for(&e, checkout_session) {
+                continue;
+            }
+            break;
+        }
+        if e.field == "disposition"
+            && !e
+                .after
+                .as_deref()
+                .is_some_and(|a| a.starts_with("left_to_agent:"))
+        {
+            if e.session.as_deref() != Some(checkout_session) {
+                return Ok(None);
+            }
+            return Ok(e
+                .after
+                .as_deref()
+                .and_then(continuing_session)
+                .map(str::to_owned));
+        }
+    }
+    Ok(None)
+}
+
+/// Metadata emitted when [`Ledger::checkout_with_transfer`] moves a task's
+/// checkout from `old_session` to `new_session` while its last disposition
+/// names a continuing child session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckoutTransfer {
+    /// Previous checkout session that held the task.
+    pub old_session: String,
+    /// New checkout session taking over the task.
+    pub new_session: String,
+    /// Child session id named in `continuing:session:<child>`.
+    pub child: String,
 }
 
 /// The rules over the store.
@@ -255,6 +459,10 @@ pub struct Ledger {
     /// 214 D3: every committed change goes here as a [`TaskChanged`]; the
     /// plugin publishes it on the bus. `None` = nobody listens.
     pub changed: Option<tokio::sync::mpsc::UnboundedSender<TaskChanged>>,
+    /// Per-task model-call cost rollup provider (`None` = skip cost rollup).
+    pub cost: Option<Arc<dyn crate::cost::CostProvider>>,
+    /// Per-owner done-peer token cache (N1) and error-log rate limiter (N5).
+    pub(crate) cost_cache: std::sync::Mutex<crate::cost::CostCache>,
 }
 
 type R<T> = Result<T, String>;
@@ -303,9 +511,50 @@ pub struct MoveHow<'a> {
     pub session_moved: bool,
 }
 
-/// 132 D4: `priority` from anyone but the user.
-pub const PRIORITY_IS_THE_USERS: &str =
-    "priority is the user's to set; say why in task_note and the user decides";
+/// Maximum character length of the optional `why` reason in a priority thread line.
+const PRIORITY_WHY_MAX_CHARS: usize = 200;
+
+/// Sanitize a priority `why` reason: replace newlines and control characters with spaces,
+/// collapse runs of whitespace, trim, and cap at [`PRIORITY_WHY_MAX_CHARS`] Unicode scalar values.
+fn sanitize_priority_why(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut prev_space = false;
+    let mut chars = 0usize;
+    for ch in raw.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !out.is_empty() && !prev_space {
+                prev_space = true;
+            }
+            continue;
+        }
+        if prev_space {
+            if chars + 2 > PRIORITY_WHY_MAX_CHARS {
+                break;
+            }
+            out.push(' ');
+            chars += 1;
+            prev_space = false;
+        }
+        if chars >= PRIORITY_WHY_MAX_CHARS {
+            break;
+        }
+        out.push(ch);
+        chars += 1;
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+/// Thread line written on every accepted priority change (create or update).
+fn priority_note(actor: &str, from: Priority, to: Priority, why: Option<&str>) -> String {
+    match why.and_then(sanitize_priority_why) {
+        Some(w) => format!(
+            "{actor} set priority {} → {}: {w}",
+            from.as_str(),
+            to.as_str()
+        ),
+        None => format!("{actor} set priority {} → {}", from.as_str(), to.as_str()),
+    }
+}
 
 /// 132 D5: the same actor's second escalation to the user on a task already waiting on one.
 pub fn already_waiting(decision: &str) -> String {
@@ -462,6 +711,8 @@ impl Ledger {
             reported_busy: HashMap::new(),
             misplaced: HashSet::new(),
             changed: None,
+            cost: None,
+            cost_cache: std::sync::Mutex::new(crate::cost::CostCache::default()),
         }
     }
 
@@ -752,9 +1003,51 @@ impl Ledger {
         self.record(t, &e, &line).await;
     }
 
-    /// Fill `blocks` (the inverse of `blockers`, computed).
+    /// Invalidate cached done-peer cost totals for `owner`.
+    pub(crate) fn invalidate_cost_owner(&self, owner: &Owner) {
+        self.cost_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .invalidate_owner(owner);
+    }
+
+    /// Clear all cached done-peer cost totals (e.g. when the cost provider changes).
+    pub(crate) fn clear_cost_cache(&self) {
+        self.cost_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_peers();
+    }
+
+    /// Fill `cost` and `cost_flag` on `tasks` using batched store/provider queries.
+    async fn enrich_costs(&self, tasks: &mut [Task]) {
+        let Some(provider) = &self.cost else {
+            return;
+        };
+        let now_ms = self.now();
+        if let Err(e) = crate::cost::enrich_tasks_cached(
+            &self.store,
+            provider.as_ref(),
+            &self.cost_cache,
+            now_ms,
+            tasks,
+        )
+        .await
+        {
+            let mut seen = HashSet::new();
+            let mut cache = self.cost_cache.lock().unwrap_or_else(|p| p.into_inner());
+            for t in tasks.iter() {
+                if seen.insert(t.owner.clone()) && cache.should_log_error(&t.owner, now_ms) {
+                    tracing::warn!(owner = %t.owner, "tasks: cost rollup failed: {e:#}");
+                }
+            }
+        }
+    }
+
+    /// Fill `blocks` (the inverse of `blockers`, computed) and cost rollup fields.
     async fn with_blocks(&self, mut t: Task) -> R<Task> {
         t.blocks = self.blocks_of(&t.id).await?;
+        self.enrich_costs(std::slice::from_mut(&mut t)).await;
         Ok(t)
     }
 
@@ -798,6 +1091,9 @@ impl Ledger {
         } else {
             self.store.put(t).await.map_err(db)?;
         }
+        if t.state == TaskState::Done || reopen {
+            self.invalidate_cost_owner(&t.owner);
+        }
         match self.store.drop_stale_wakes(&t.id, t.state).await {
             Ok(0) => {}
             Ok(n) => {
@@ -809,19 +1105,23 @@ impl Ledger {
     }
 
     /// The cross-task write cap (67 §7.3, 99 WRITE-CAP-LINE): a hired agent's
-    /// session changing a task outside its reporting line spends one of
-    /// `cross_task_write_cap` distinct tasks within the window. theuth's
-    /// desk, the user's own sessions and everything either spawns are
-    /// uncapped (D1).
-    async fn charge(&self, session: Option<&str>, t: &Task) -> R<()> {
+    /// session (or an unresolved / non-owner session) changing a task outside
+    /// its reporting line spends one of `cross_task_write_cap` distinct tasks
+    /// within the window. theuth's desk, the user's own sessions and `system`
+    /// are uncapped (D1).
+    async fn charge(&self, actor: &str, session: Option<&str>, t: &Task) -> R<()> {
         let Some(session) = session else {
             return Ok(());
         };
-        let Some(agent) = self.capped_agent(session) else {
+        if is_user(actor)
+            || actor == "system"
+            || actor.strip_prefix("agent:") == Some(UNCAPPED_AGENT)
+        {
             return Ok(());
-        };
+        }
+        let agent = self.capped_agent(session);
         let mine = t.checkout.as_ref().is_some_and(|c| c.session == session)
-            || self.in_line(&agent, &t.owner);
+            || agent.as_deref().is_some_and(|a| self.in_line(a, &t.owner));
         if mine {
             return Ok(());
         }
@@ -841,10 +1141,14 @@ impl Ledger {
         } else {
             format!("in the last {}", window_text(window_secs))
         };
+        let scope = match agent {
+            Some(a) => format!("outside {a}'s reporting line"),
+            None => format!("as non-owner caller `{actor}`"),
+        };
         Err(format!(
-            "tasks.cross_task_write_cap: this session has written to {} tasks outside {agent}'s \
-             reporting line {when}; the cap is {cap}. Wait for older writes to age out, delegate \
-             with task_create, or ask the owner's manager to make the change.",
+            "tasks.cross_task_write_cap: this session has written to {} tasks {scope} {when}; \
+             the cap is {cap}. Wait for older writes to age out, delegate with task_create, \
+             or ask the owner's manager to make the change.",
             c.used
         ))
     }
@@ -875,6 +1179,171 @@ impl Ledger {
             }
         }
         false
+    }
+
+    /// Whether any other agent in the roster reports to `agent`.
+    fn has_reports(&self, agent: &str) -> bool {
+        self.router.as_ref().is_some_and(|r| {
+            r.agents()
+                .into_iter()
+                .any(|a| a != agent && r.manager_of(&a).as_deref() == Some(agent))
+        })
+    }
+
+    /// Whether `actor` is the owner (user) or a manager above `agent`
+    /// (root `theuth` or any ancestor via `manager_of`).
+    fn is_superior_of(&self, actor: &str, agent: &str) -> bool {
+        if is_user(actor) {
+            return true;
+        }
+        let Some(other) = actor.strip_prefix("agent:") else {
+            return false;
+        };
+        if other == agent {
+            return false;
+        }
+        other == UNCAPPED_AGENT || self.in_line(other, &Owner::Agent(agent.to_owned()))
+    }
+
+    /// Latest priority set on `t` by a superior of `agent` (the owner, root `theuth`,
+    /// or an ancestor manager). Legacy rows with no `priority` event and a non-default
+    /// priority were set by the owner before desks could set priority, so they count as
+    /// owner-set.
+    fn superior_priority_cap<'a>(
+        &self,
+        t: &Task,
+        events: &'a [TaskEvent],
+        agent: &str,
+    ) -> Option<(&'a str, Priority)> {
+        let mut saw_priority_event = false;
+        for e in events.iter().rev().filter(|e| e.field == "priority") {
+            saw_priority_event = true;
+            if !self.is_superior_of(&e.actor, agent) {
+                continue;
+            }
+            if let Some(p) = e.after.as_deref().and_then(Priority::parse) {
+                return Some((e.actor.as_str(), p));
+            }
+        }
+        if !saw_priority_event && t.priority != Priority::default() {
+            return Some(("user", t.priority));
+        }
+        None
+    }
+
+    /// Whether `actor` may set priority when creating (or drafting) a task owned by `owner`.
+    ///
+    /// - User and root `theuth` desk: any row.
+    /// - Manager desk (agent with reports): rows owned by itself or any agent on its reporting line.
+    /// - Engineer desk (agent with no reports): its own rows only (top-level rows are uncapped;
+    ///   child rows also check [`Self::check_create_child_priority`]).
+    pub fn check_create_priority(&self, actor: &str, owner: &Owner) -> R<()> {
+        if is_user(actor) {
+            return Ok(());
+        }
+        let Some(agent) = actor.strip_prefix("agent:") else {
+            return Err("only the user or a desk may set priority".into());
+        };
+        if agent == UNCAPPED_AGENT {
+            return Ok(());
+        }
+        if self.has_reports(agent) {
+            if self.in_line(agent, owner) {
+                return Ok(());
+            }
+            return Err(format!(
+                "cannot set priority on task owned by {owner}: outside {agent}'s reporting line"
+            ));
+        }
+        if matches!(owner, Owner::Agent(o) if o == agent) {
+            return Ok(());
+        }
+        Err(format!(
+            "cannot set priority on task owned by {owner}: an engineer desk may only set priority on its own rows"
+        ))
+    }
+
+    /// An engineer creating a child row inherits its parent's latest superior-set priority cap.
+    async fn check_create_child_priority(
+        &self,
+        actor: &str,
+        parent: &Task,
+        desired: Priority,
+    ) -> R<()> {
+        let Some(agent) = actor.strip_prefix("agent:") else {
+            return Ok(());
+        };
+        if agent == UNCAPPED_AGENT || self.has_reports(agent) {
+            return Ok(());
+        }
+        let events = self.store.events(&parent.id).await.map_err(db)?;
+        if let Some((cap_actor, cap)) = self.superior_priority_cap(parent, &events, agent)
+            && desired.weight() > cap.weight()
+        {
+            return Err(format!(
+                "cannot set priority to {} above parent's {} (set by {cap_actor}); ask your manager or the owner",
+                desired.as_str(),
+                cap.as_str(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether `actor` may set priority to `desired` on existing task `t`.
+    ///
+    /// - User: always allowed.
+    /// - Any desk: refused if the latest `priority` event on `t` was by the user, or if `t` is a
+    ///   legacy row with no `priority` event and a non-default priority.
+    /// - Root `theuth` desk: any row.
+    /// - Manager desk (agent with reports): rows owned by itself or any agent on its reporting
+    ///   line, and never above the latest priority set on `t` by root or an ancestor manager.
+    /// - Engineer desk (agent with no reports): its own rows only, and never above the latest
+    ///   priority set by the owner (user) or a manager above it (no cap if neither has set one).
+    async fn check_update_priority(&self, t: &Task, actor: &str, desired: Priority) -> R<()> {
+        if is_user(actor) {
+            return Ok(());
+        }
+        let Some(agent) = actor.strip_prefix("agent:") else {
+            return Err("only the user or a desk may set priority".into());
+        };
+        let events = self.store.events(&t.id).await.map_err(db)?;
+        let latest = events.iter().rev().find(|e| e.field == "priority");
+        let owner_set = match latest {
+            Some(e) if is_user(&e.actor) => Some(e.after.as_deref().unwrap_or(t.priority.as_str())),
+            None if t.priority != Priority::default() => Some(t.priority.as_str()),
+            _ => None,
+        };
+        if let Some(level) = owner_set {
+            return Err(format!(
+                "priority on this row was set by the owner ({level}); a desk can't change it — ask the owner"
+            ));
+        }
+        if agent == UNCAPPED_AGENT {
+            return Ok(());
+        }
+        if self.has_reports(agent) {
+            if !self.in_line(agent, &t.owner) {
+                return Err(format!(
+                    "cannot set priority on task owned by {}: outside {agent}'s reporting line",
+                    t.owner
+                ));
+            }
+        } else if !matches!(&t.owner, Owner::Agent(o) if o == agent) {
+            return Err(format!(
+                "cannot set priority on task owned by {}: an engineer desk may only set priority on its own rows",
+                t.owner
+            ));
+        }
+        if let Some((cap_actor, cap)) = self.superior_priority_cap(t, &events, agent)
+            && desired.weight() > cap.weight()
+        {
+            return Err(format!(
+                "cannot raise priority to {} above {} (set by {cap_actor}); ask your manager or the owner",
+                desired.as_str(),
+                cap.as_str(),
+            ));
+        }
+        Ok(())
     }
 
     /// 238 D8: canonical session key for cross-task `write_budget` — maps a
@@ -978,7 +1447,9 @@ impl Ledger {
 
     /// Direct children of `id` (its `parent` names it), any state, oldest first.
     pub async fn children(&self, id: &TaskId) -> R<Vec<Task>> {
-        self.store.children(id).await.map_err(db)
+        let mut v = self.store.children(id).await.map_err(db)?;
+        self.enrich_costs(&mut v).await;
+        Ok(v)
     }
 
     /// Tasks by filter, project then oldest first; `here` keeps the ones this engine works.
@@ -987,6 +1458,7 @@ impl Ledger {
         if f.here {
             v.retain(|t| self.works(t));
         }
+        self.enrich_costs(&mut v).await;
         Ok(v)
     }
 
@@ -1075,8 +1547,8 @@ impl Ledger {
                 input.state.as_str()
             ));
         }
-        if input.priority.is_some() && !is_user(created_by) {
-            return Err(PRIORITY_IS_THE_USERS.into());
+        if input.priority.is_some() {
+            self.check_create_priority(created_by, &input.owner)?;
         }
         let accent = input
             .accent
@@ -1093,6 +1565,10 @@ impl Ledger {
             ),
             None => None,
         };
+        if let (Some(desired), Some(parent_task)) = (input.priority, parent.as_ref()) {
+            self.check_create_child_priority(created_by, parent_task, desired)
+                .await?;
+        }
         // 182 D2/S1: where the owner's agent is — here, else the one engine with it.
         let home = match self.homed {
             true => Some(self.home_for(&input.owner).await),
@@ -1162,6 +1638,8 @@ impl Ledger {
             // 182 D2: before the mesh named us, `set_engine` stamps it.
             home,
             accent,
+            cost: None,
+            cost_flag: None,
             id,
         };
         t.thread = self
@@ -1183,6 +1661,24 @@ impl Ledger {
             Some(format!("owner {}", t.owner)),
         )
         .await;
+        if let Some(to) = input.priority {
+            let from = Priority::default();
+            self.event(
+                &t,
+                created_by,
+                session,
+                "priority",
+                Some(from.as_str().into()),
+                Some(to.as_str().into()),
+            )
+            .await;
+            self.say(
+                &t,
+                created_by,
+                &priority_note(created_by, from, to, input.why.as_deref()),
+            )
+            .await;
+        }
         if t.state == TaskState::Todo {
             self.wake(&t, &t.owner, wake, created_by).await;
         }
@@ -1235,6 +1731,7 @@ impl Ledger {
             priority: None,
             blockers: vec![],
             accent: None,
+            why: None,
         };
         let mut t = self
             .create(input, "system", None, WakeReason::Schedule)
@@ -1605,11 +2102,11 @@ impl Ledger {
     ) -> R<Task> {
         let mut t = self.load(id).await?;
         self.check_home(actor, &t)?;
-        self.charge(session, &t).await?;
+        self.charge(actor, session, &t).await?;
         self.check_epoch(session, &t).await?;
         let before = t.clone();
-        if patch.priority.is_some() && !is_user(actor) {
-            return Err(PRIORITY_IS_THE_USERS.into());
+        if let Some(desired) = patch.priority {
+            self.check_update_priority(&t, actor, desired).await?;
         }
 
         let mut patch = patch;
@@ -1680,7 +2177,7 @@ impl Ledger {
                 Some(b.clone())
             }
             (Some(TaskState::Done), None) if t.state != TaskState::Done => {
-                if actor.starts_with("agent:") {
+                if !is_user(actor) && actor != "system" {
                     return Err("done needs done_because: criteria_met | intent_met | follow_ups_filed{tasks}".into());
                 }
                 Some(DoneBecause::IntentMet)
@@ -1771,9 +2268,11 @@ impl Ledger {
             }
         }
         set!(done_when, "done_when");
+        let mut priority_change = None;
         if let Some(v) = patch.priority
             && v != t.priority
         {
+            priority_change = Some((t.priority, v));
             changes.push((
                 "priority",
                 Some(t.priority.as_str().into()),
@@ -1866,8 +2365,22 @@ impl Ledger {
         } else {
             self.save(&t).await?;
         }
+        if before.state == TaskState::Done || t.state == TaskState::Done {
+            self.invalidate_cost_owner(&before.owner);
+            if t.owner != before.owner {
+                self.invalidate_cost_owner(&t.owner);
+            }
+        }
         for (field, b, a) in changes {
             self.event(&t, actor, session, field, b, a).await;
+        }
+        if let Some((from, to)) = priority_change {
+            self.say(
+                &t,
+                actor,
+                &priority_note(actor, from, to, patch.why.as_deref()),
+            )
+            .await;
         }
         if let Some(b) = &done_because {
             self.say(&t, actor, &format!("done because: {b}")).await;
@@ -2056,7 +2569,7 @@ impl Ledger {
         if why.is_empty() {
             return Err("reassign says why (the fit)".into());
         }
-        self.charge(session, &t).await?;
+        self.charge(actor, session, &t).await?;
         self.check_epoch(session, &t).await?;
         let before = t.clone();
         t.owner = to.clone();
@@ -2077,6 +2590,10 @@ impl Ledger {
             self.complete_wake(&mut t, agent, false).await;
         }
         self.save(&t).await?;
+        if before.state == TaskState::Done || t.state == TaskState::Done {
+            self.invalidate_cost_owner(&before.owner);
+            self.invalidate_cost_owner(&t.owner);
+        }
         self.event(
             &t,
             actor,
@@ -2151,7 +2668,7 @@ impl Ledger {
                 ));
             }
             if !how.check_only {
-                self.charge(how.session, &t).await?;
+                self.charge(actor, how.session, &t).await?;
             }
         }
         if to != self.engine && !reachable.is_some_and(|r| r.contains(to)) {
@@ -2338,6 +2855,20 @@ impl Ledger {
     /// 182 D3: only the engine that works the task checks it out; a legacy
     /// row checked out by the lease holder is homed here from then on.
     pub async fn checkout(&self, id: &TaskId, session: &str, actor: &str) -> R<Task> {
+        self.checkout_with_transfer(id, session, actor)
+            .await
+            .map(|(t, _)| t)
+    }
+
+    /// Like [`Self::checkout`], also returning a [`CheckoutTransfer`] when the
+    /// checkout moved from an earlier session to `session` and the task's last
+    /// disposition names a continuing child (`continuing:session:<child>`).
+    pub async fn checkout_with_transfer(
+        &self,
+        id: &TaskId,
+        session: &str,
+        actor: &str,
+    ) -> R<(Task, Option<CheckoutTransfer>)> {
         let mut t = self.load(id).await?;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
         if !acts_for(actor, &t.owner) {
@@ -2353,7 +2884,7 @@ impl Ledger {
             // 182 M2c: a checkout of an engine the task moved away from never holds.
             (TaskState::Doing, Some(c)) if !fenced(&t, c) => {
                 if c.session == session && c.engine == self.engine {
-                    return self.with_blocks(t).await;
+                    return Ok((self.with_blocks(t).await?, None));
                 }
                 return Err(format!(
                     "conflict: checked out by {} on {} (epoch {})",
@@ -2363,14 +2894,29 @@ impl Ledger {
             (TaskState::Todo | TaskState::Blocked | TaskState::Doing, _) => {}
             (s, _) => return Err(format!("task is {}", s.as_str())),
         }
-        if t.home.is_none() && self.homed {
-            t.home = Some(self.engine.clone());
-        }
         if t.state == TaskState::Blocked && !t.blockers.is_empty() {
             return Err(format!("still blocked on {}", t.blockers.join(", ")));
         }
+        if t.home.is_none() && self.homed {
+            t.home = Some(self.engine.clone());
+        }
         let now = self.now();
         let prev = t.checkout.take();
+        // Inspect the previous holder's checkout episode BEFORE recording the
+        // new checkout event, so earlier episodes never carry over (N2) and
+        // only dispositions written by `old.session` match (B4).
+        let transfer = if let Some(old) = prev.as_ref().filter(|old| old.session != session)
+            && let Some(child) =
+                continuing_child_for_episode(&self.store, &t.id, &old.session).await?
+        {
+            Some(CheckoutTransfer {
+                old_session: old.session.clone(),
+                new_session: session.to_owned(),
+                child,
+            })
+        } else {
+            None
+        };
         let c = Checkout {
             session: session.to_owned(),
             engine: self.engine.clone(),
@@ -2404,7 +2950,7 @@ impl Ledger {
             )
             .await;
         }
-        self.with_blocks(t).await
+        Ok((self.with_blocks(t).await?, transfer))
     }
 
     /// `task_comment` / `task_note`: a block in the thread. A comment wakes
@@ -2575,7 +3121,12 @@ impl Ledger {
     ) -> R<(String, Owner)> {
         let manager = match actor.strip_prefix("agent:") {
             Some(a) => self.manager_of(a),
-            None => return Err("you are the top of the line; decide it".into()),
+            None if is_user(actor) => return Err("you are the top of the line; decide it".into()),
+            None => {
+                return Err(format!(
+                    "only an agent can escalate a decision (caller: {actor})"
+                ));
+            }
         };
         let t = self.load(id).await?;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
@@ -2779,7 +3330,12 @@ impl Ledger {
             .map_err(db)?
             .into_iter()
             .filter(|t| !matches!(t.state, TaskState::Done | TaskState::Cancelled))
-            .filter(|t| agent.is_none_or(|a| self.in_line(a, &t.owner)))
+            .filter(|t| {
+                is_user(actor)
+                    || actor == "system"
+                    || agent == Some(UNCAPPED_AGENT)
+                    || agent.is_some_and(|a| self.in_line(a, &t.owner))
+            })
             .collect();
         let ids: Vec<TaskId> = mine.iter().map(|t| t.id.clone()).collect();
         let mut out = Vec::new();
@@ -3057,7 +3613,8 @@ impl Ledger {
             let to_holder = task.as_ref().is_some_and(|t| {
                 t.state == TaskState::Doing
                     && t.checkout.as_ref().is_some_and(|c| {
-                        c.engine == self.engine
+                        !fenced(t, c)
+                            && c.engine == self.engine
                             && self
                                 .router
                                 .as_ref()
@@ -3465,13 +4022,76 @@ impl Ledger {
             .map_err(db)
     }
 
+    /// The task's last non-`left_to_agent:` disposition event `after` value (207).
+    async fn last_disposition(&self, id: &TaskId) -> R<Option<String>> {
+        last_disposition_in_store(&self.store, id).await
+    }
+
+    /// Mark a `Doing` task checkout fenced (`orphaned = true`, `epoch + 1`)
+    /// and record the system `checkout` event.
+    async fn fence_checkout(&mut self, t: &mut Task, c: &Checkout) -> R<()> {
+        let now = self.now();
+        let mut n = c.clone();
+        n.orphaned = true;
+        n.epoch += 1;
+        t.checkout = Some(n.clone());
+        t.updated_ms = now;
+        self.save(t).await?;
+        self.event(
+            t,
+            "system",
+            None,
+            "checkout",
+            Some(checkout_text(c)),
+            Some(checkout_text(&n)),
+        )
+        .await;
+        Ok(())
+    }
+
+    /// Fence a `Doing` task checkout (`orphaned = true`, `epoch + 1`), record
+    /// the checkout event and system thread note, and ensure an unclaimed
+    /// `Resume` wake exists if no applicable unclaimed wake is already queued.
+    async fn fence_task(
+        &mut self,
+        t: &mut Task,
+        c: &Checkout,
+        wakes: &[Wake],
+        note: &str,
+    ) -> R<()> {
+        self.fence_checkout(t, c).await?;
+        self.say(t, "system", note).await;
+        let has_wake = wakes.iter().any(|w| {
+            w.task.as_ref() == Some(&t.id)
+                && w.claimed_by.is_none()
+                && w.reason.applies_to(TaskState::Doing)
+        });
+        if !has_wake {
+            self.wake(t, &t.owner, WakeReason::Resume, "system").await;
+        }
+        Ok(())
+    }
+
     /// 238: a parallel stream `session` closed (or was found orphaned on boot)
     /// and will never run again. Release any wakes still claimed by it, drop
     /// its delivery tracking, and fence (`orphaned = true`, `epoch + 1`) any
-    /// `Doing` task checkout it still holds so another session can check the
-    /// task out immediately. Ensures a `Resume` wake exists if no unclaimed
-    /// wake for that task is already queued.
+    /// `Doing` task checkout it still holds. Without a caller-supplied live
+    /// session set, continuing children are treated as dead (never probes
+    /// `Agents` from the `Tasks` mailbox). Ensures a `Resume` wake exists for
+    /// each fenced task if no unclaimed wake for that task is already queued.
     pub async fn release_stream(&mut self, session: &str) -> R<Vec<TaskId>> {
+        self.release_stream_with_live(session, None).await
+    }
+
+    /// Like [`Self::release_stream`], using a caller-supplied set of currently
+    /// live session ids (`Some`) to keep unfenced checkouts whose continuing
+    /// child (recorded by `session` since checkout) is still alive. `None`
+    /// treats liveness as unknown (dead) and never calls `self.probe`.
+    pub async fn release_stream_with_live(
+        &mut self,
+        session: &str,
+        live_sessions: Option<&HashSet<String>>,
+    ) -> R<Vec<TaskId>> {
         let now = self.now();
         self.store
             .release_claimed_by(session, now)
@@ -3496,37 +4116,203 @@ impl Ledger {
             if c.session != session || fenced(&t, &c) || !self.works(&t) {
                 continue;
             }
-            let mut n = c.clone();
-            n.orphaned = true;
-            n.epoch += 1;
-            t.checkout = Some(n.clone());
-            t.updated_ms = now;
-            self.save(&t).await?;
-            self.event(
-                &t,
-                "system",
-                None,
-                "checkout",
-                Some(checkout_text(&c)),
-                Some(checkout_text(&n)),
-            )
-            .await;
-            self.say(
-                &t,
-                "system",
-                &format!(
-                    "stream session {session} closed without finishing; resume from the last progress note"
-                ),
-            )
-            .await;
-            let has_wake = wakes.iter().any(|w| {
-                w.task.as_ref() == Some(&t.id)
-                    && w.claimed_by.is_none()
-                    && w.reason.applies_to(TaskState::Doing)
-            });
-            if !has_wake {
-                self.wake(&t, &t.owner, WakeReason::Resume, "system").await;
+            if let Some(child) =
+                continuing_child_since_checkout(&self.store, &t.id, &c.session).await?
+                && live_sessions.is_some_and(|live| live.contains(&child))
+            {
+                continue;
             }
+            let note = format!(
+                "stream session {session} closed without finishing; resume from the last progress note"
+            );
+            self.fence_task(&mut t, &c, &wakes, &note).await?;
+            orphaned.push(t.id);
+        }
+        Ok(orphaned)
+    }
+
+    /// Whether any `Doing` task on this engine currently claims `child` as its
+    /// continuing child (unfenced, or recently fenced awaiting resume checkout).
+    pub async fn is_continuing_child_claimed(&self, child: &str) -> R<bool> {
+        let doing = self
+            .store
+            .list(&TaskFilter {
+                state: Some(vec![TaskState::Doing]),
+                ..Default::default()
+            })
+            .await
+            .map_err(db)?;
+        for t in doing {
+            let Some(c) = t.checkout.as_ref() else {
+                continue;
+            };
+            if !self.works(&t) {
+                continue;
+            }
+            if continuing_child_for_episode(&self.store, &t.id, &c.session)
+                .await?
+                .as_deref()
+                == Some(child)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// A child subagent named in a `Doing` task's `continuing:session:<child>`
+    /// disposition finished with a final report: wake the task's owner desk
+    /// (`WakeReason::ChildrenCompleted`) with a thread note. If the holding
+    /// stream session is already closed (neither the agent's open desk nor a
+    /// live stream), mark the old checkout fenced so the woken owner can check
+    /// the task out without conflict. If the holder is still alive, retire the
+    /// continuing disposition (`continuing:reported:<child>`) so a later
+    /// backstop reminder, failure, or repeated child turn cannot fence the live
+    /// holder or queue duplicate wakes.
+    pub async fn continuing_child_finished(
+        &mut self,
+        child: &str,
+        summary: Option<&str>,
+    ) -> R<Vec<TaskId>> {
+        let doing = self
+            .store
+            .list(&TaskFilter {
+                state: Some(vec![TaskState::Doing]),
+                ..Default::default()
+            })
+            .await
+            .map_err(db)?;
+        let mut woken = Vec::new();
+        for mut t in doing {
+            let Some(c) = t.checkout.clone() else {
+                continue;
+            };
+            if fenced(&t, &c) || !self.works(&t) {
+                continue;
+            }
+            if continuing_child_since_checkout(&self.store, &t.id, &c.session)
+                .await?
+                .as_deref()
+                != Some(child)
+            {
+                continue;
+            }
+            let note = match summary.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(s) => format!("continuing child session:{child} finished: {s}"),
+                None => {
+                    format!("continuing child session:{child} finished; follow up on its report")
+                }
+            };
+            self.say(&t, "system", &note).await;
+            let holder_closed = self.router.as_ref().is_some_and(|r| {
+                agent_name(&t.owner).is_some_and(|a| {
+                    r.desk_for(a).as_deref() != Some(c.session.as_str())
+                        && r.desk_of_session(&c.session).is_none()
+                })
+            });
+            if holder_closed {
+                self.fence_checkout(&mut t, &c).await?;
+            } else {
+                self.event(
+                    &t,
+                    "system",
+                    None,
+                    "disposition",
+                    None,
+                    Some(format!("continuing:reported:{child}")),
+                )
+                .await;
+            }
+            self.wake(&t, &t.owner, WakeReason::ChildrenCompleted, "system")
+                .await;
+            woken.push(t.id);
+        }
+        Ok(woken)
+    }
+
+    /// Deferred fence when a continuing child (`continuing:session:<child>`)
+    /// ended without a final report, died, or was deleted: fence every matching
+    /// unfenced `Doing` checkout and ensure a `Resume` wake is queued.
+    pub async fn continuing_child_failed(
+        &mut self,
+        child: &str,
+        reason: Option<&str>,
+    ) -> R<Vec<TaskId>> {
+        let doing = self
+            .store
+            .list(&TaskFilter {
+                state: Some(vec![TaskState::Doing]),
+                ..Default::default()
+            })
+            .await
+            .map_err(db)?;
+        let wakes = self.store.wakes().await.map_err(db)?;
+        let mut orphaned = Vec::new();
+        for mut t in doing {
+            let Some(c) = t.checkout.clone() else {
+                continue;
+            };
+            if fenced(&t, &c) || !self.works(&t) {
+                continue;
+            }
+            if continuing_child_since_checkout(&self.store, &t.id, &c.session)
+                .await?
+                .as_deref()
+                != Some(child)
+            {
+                continue;
+            }
+            let detail = reason
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|r| format!(" ({r})"))
+                .unwrap_or_default();
+            let note = format!(
+                "continuing child session:{child} ended without a final report{detail}; resume from the last progress note"
+            );
+            self.fence_task(&mut t, &c, &wakes, &note).await?;
+            orphaned.push(t.id);
+        }
+        Ok(orphaned)
+    }
+
+    /// Deferred fence when a backstop reminder named in a `Doing` task's
+    /// `continuing:` disposition (`continuing:reminder:<session>/<id>` or legacy
+    /// `continuing:reminder:<id>` recorded by the firing session) fires: fence
+    /// the checkout and ensure a `Resume` wake is queued.
+    pub async fn continuing_reminder_fired(
+        &mut self,
+        session: &str,
+        reminder_id: &str,
+    ) -> R<Vec<TaskId>> {
+        let doing = self
+            .store
+            .list(&TaskFilter {
+                state: Some(vec![TaskState::Doing]),
+                ..Default::default()
+            })
+            .await
+            .map_err(db)?;
+        let wakes = self.store.wakes().await.map_err(db)?;
+        let mut orphaned = Vec::new();
+        for mut t in doing {
+            let Some(c) = t.checkout.clone() else {
+                continue;
+            };
+            if fenced(&t, &c) || !self.works(&t) {
+                continue;
+            }
+            let Some(disp) = last_disposition_since_checkout_in_store(&self.store, &t.id).await?
+            else {
+                continue;
+            };
+            if !continuing_reminder_matches(&disp, &c.session, session, reminder_id) {
+                continue;
+            }
+            let note = format!(
+                "backstop reminder {reminder_id} on session {session} fired; resume from the last progress note"
+            );
+            self.fence_task(&mut t, &c, &wakes, &note).await?;
             orphaned.push(t.id);
         }
         Ok(orphaned)
@@ -3783,25 +4569,9 @@ impl Ledger {
             }
             // 207: `left_to_agent:` is the user's move on a decision, not the agent's
             // disposition; leaving a decision never changes what closing the episode does.
-            let continuing = self
-                .store
-                .events(&t.id)
-                .await
-                .map_err(db)?
-                .into_iter()
-                .rev()
-                .find(|e| {
-                    e.field == "disposition"
-                        && !e
-                            .after
-                            .as_deref()
-                            .is_some_and(|a| a.starts_with("left_to_agent:"))
-                })
-                .is_some_and(|e| {
-                    e.after
-                        .as_deref()
-                        .is_some_and(|a| a.starts_with("continuing"))
-                });
+            let continuing = self.last_disposition(&t.id).await?.is_some_and(|a| {
+                a.starts_with("continuing") && !a.starts_with("continuing:reported:")
+            });
             if continuing {
                 continue;
             }
@@ -3819,8 +4589,39 @@ impl Ledger {
     /// The 67 §7.3 rule on one task (70 DESK-PROTOCOL nudges: the second
     /// unhandled turn): `blocked: no continuation`, `why` in the thread, the
     /// agent's manager woken `review`. Any open state; `done`/`cancelled` are left.
+    /// Without a caller-supplied live session set, continuing children are
+    /// treated as dead (never probes `Agents` from the `Tasks` mailbox).
     pub async fn no_continuation(&mut self, t: &mut Task, agent: &str, why: &str) -> R<()> {
+        self.no_continuation_with_live(t, agent, why, None).await
+    }
+
+    /// Like [`Self::no_continuation`], using a caller-supplied set of currently
+    /// live session ids (`Some`) to keep a `doing` task whose continuing child
+    /// (recorded by the checkout holder since checkout) is still alive. `None`
+    /// treats liveness as unknown (dead) and never calls `self.probe`.
+    pub async fn no_continuation_with_live(
+        &mut self,
+        t: &mut Task,
+        agent: &str,
+        why: &str,
+        live_sessions: Option<&HashSet<String>>,
+    ) -> R<()> {
         if matches!(t.state, TaskState::Done | TaskState::Cancelled) {
+            return Ok(());
+        }
+        if t.state == TaskState::Doing
+            && let Some(c) = t.checkout.as_ref()
+            && !fenced(t, c)
+            && let Some(child) =
+                continuing_child_since_checkout(&self.store, &t.id, &c.session).await?
+            && live_sessions.is_some_and(|live| live.contains(&child))
+        {
+            tracing::info!(
+                task = %t.id,
+                agent = %agent,
+                child = %child,
+                "no_continuation skipped: continuing child session is still alive"
+            );
             return Ok(());
         }
         let before = t.state;
@@ -3854,11 +4655,25 @@ impl Ledger {
     /// 182 D10: not on a task another engine works (a desk here judging the
     /// turn it ran before the task moved).
     pub async fn no_continuation_by_id(&mut self, id: &TaskId, agent: &str, why: &str) -> R<Task> {
+        self.no_continuation_by_id_with_live(id, agent, why, None)
+            .await
+    }
+
+    /// Like [`Self::no_continuation_by_id`], using a caller-supplied live
+    /// session set (`Some`) instead of querying `self.probe` (`None`).
+    pub async fn no_continuation_by_id_with_live(
+        &mut self,
+        id: &TaskId,
+        agent: &str,
+        why: &str,
+        live_sessions: Option<&HashSet<String>>,
+    ) -> R<Task> {
         let mut t = self.load(id).await?;
         if !self.works(&t) {
             return Err(self.moved_away(&t));
         }
-        self.no_continuation(&mut t, agent, why).await?;
+        self.no_continuation_with_live(&mut t, agent, why, live_sessions)
+            .await?;
         self.with_blocks(t).await
     }
 
@@ -3984,13 +4799,19 @@ fn format_event_diff(before: Option<&str>, after: Option<&str>) -> String {
 }
 
 impl Ledger {
-    /// Whether `actor` may read `t`: the user, `system`, and `agent:theuth` see everything;
-    /// any other agent sees tasks owned by or reviewed by itself or by any agent that reports
-    /// (transitively) to it via `DeskRouter::manager_of`.
+    /// Whether `actor` may read `t`: the user, `system`, `agent:theuth`, and scheduled
+    /// routines (`schedule:<name>`) see everything; any other agent sees tasks owned by or
+    /// reviewed by itself or by any agent that reports (transitively) to it via
+    /// `DeskRouter::manager_of`.
+    ///
+    /// Schedule routines read the whole board; they never write as `schedule:<name>` — all
+    /// write and authority checks stay fail-closed.
     pub fn can_see(&self, actor: &str, t: &Task) -> bool {
         if is_user(actor)
             || actor == "system"
             || actor.strip_prefix("agent:") == Some(UNCAPPED_AGENT)
+            // Schedule routines read the whole board; they never write as `schedule:<name>`.
+            || actor.starts_with("schedule:")
         {
             return true;
         }
@@ -4038,6 +4859,7 @@ impl Ledger {
         let total = tasks.len();
         let truncated = total > query.limit;
         tasks.truncate(query.limit);
+        self.enrich_costs(&mut tasks).await;
         Ok(TaskListPage {
             tasks,
             total,
@@ -4250,6 +5072,10 @@ pub(crate) mod tests {
         pub streams: Mutex<HashMap<String, usize>>,
         /// 238 D8: stream session → canonical desk session id.
         pub stream_desks: Mutex<HashMap<String, String>>,
+        /// Sessions positively marked as owner interactive chat roots.
+        pub owner_sessions: Mutex<HashSet<String>>,
+        /// Schedule-run sessions without `agent:` → schedule name.
+        pub schedule_sessions: Mutex<HashMap<String, String>>,
     }
 
     #[async_trait::async_trait]
@@ -4272,6 +5098,16 @@ pub(crate) mod tests {
         }
         fn agent_for(&self, session: &str) -> Option<String> {
             self.sessions.get(session).cloned()
+        }
+        async fn is_owner_chat(&self, session: &str) -> Option<bool> {
+            self.owner_sessions
+                .lock()
+                .unwrap()
+                .contains(session)
+                .then_some(true)
+        }
+        async fn schedule_for(&self, session: &str) -> Option<String> {
+            self.schedule_sessions.lock().unwrap().get(session).cloned()
         }
         fn agents(&self) -> Vec<String> {
             let mut v: Vec<String> = self.managers.keys().cloned().collect();
@@ -4408,6 +5244,7 @@ pub(crate) mod tests {
                         priority: None,
                         blockers: vec![],
                         accent: None,
+                        why: None,
                     },
                     "user",
                     None,
@@ -4503,9 +5340,11 @@ pub(crate) mod tests {
         );
     }
 
-    /// 132 D4: `priority` is the user's; an agent's create or patch with it is refused, the user's lands and is logged.
+    /// Desk priority rule: engineers may set priority on their own rows (uncapped when no
+    /// owner/manager has set one, never on another agent's row); the user can always set it and
+    /// an owner-set priority cannot be changed by a desk.
     #[tokio::test]
-    async fn priority_is_the_users_to_set() {
+    async fn desk_priority_rules_and_owner_wins() {
         use crate::types::Priority;
         let mut r = rig().await;
         let t = r.task("agent:ops").await;
@@ -4514,12 +5353,21 @@ pub(crate) mod tests {
             priority: Some(p),
             ..Default::default()
         };
-        let e = r
+        // Engineer on its own row with no prior owner/manager setting can set priority.
+        let t = r
             .ledger
             .update(&t.id, patch(Priority::High), "agent:ops", None)
             .await
+            .unwrap();
+        assert_eq!(t.priority, Priority::High);
+        // Another engineer cannot set priority on ops's row.
+        let e = r
+            .ledger
+            .update(&t.id, patch(Priority::Low), "agent:mkt", None)
+            .await
             .unwrap_err();
-        assert_eq!(e, PRIORITY_IS_THE_USERS);
+        assert!(e.contains("own rows"), "{e}");
+        // The user can always change it; the change is stored and logged.
         let t = r
             .ledger
             .update(&t.id, patch(Priority::Urgent), "user@desktop", None)
@@ -4536,6 +5384,13 @@ pub(crate) mod tests {
             ev.iter()
                 .any(|e| e.field == "priority" && e.after.as_deref() == Some("urgent"))
         );
+        // Once set by the user, a desk cannot override it.
+        let e = r
+            .ledger
+            .update(&t.id, patch(Priority::Low), "agent:ops", None)
+            .await
+            .unwrap_err();
+        assert!(e.contains("set by the owner"), "{e}");
         let mut input = TaskCreate {
             state: TaskState::Todo,
             title: "hot".into(),
@@ -4552,20 +5407,31 @@ pub(crate) mod tests {
             priority: Some(Priority::Low),
             blockers: vec![],
             accent: None,
+            why: None,
         };
+        // Engineer cannot set priority on another agent's row at create time.
         let e = r
+            .ledger
+            .create(input.clone(), "agent:mkt", None, WakeReason::Assigned)
+            .await
+            .unwrap_err();
+        assert!(e.contains("own rows"), "{e}");
+        // Engineer can set priority on its own row at create time.
+        let own = r
             .ledger
             .create(input.clone(), "agent:ops", None, WakeReason::Assigned)
             .await
-            .unwrap_err();
-        assert_eq!(e, PRIORITY_IS_THE_USERS);
+            .unwrap();
+        assert_eq!(own.priority, Priority::Low);
+        // Without priority, another agent can still create a task for ops.
         input.priority = None;
         assert!(
             r.ledger
-                .create(input.clone(), "agent:ops", None, WakeReason::Assigned)
+                .create(input.clone(), "agent:mkt", None, WakeReason::Assigned)
                 .await
                 .is_ok()
         );
+        // User can create with priority, and a desk cannot then change it.
         input.priority = Some(Priority::Low);
         let t = r
             .ledger
@@ -4573,6 +5439,868 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(t.priority, Priority::Low);
+        let e = r
+            .ledger
+            .update(&t.id, patch(Priority::High), "agent:theuth", None)
+            .await
+            .unwrap_err();
+        assert!(e.contains("set by the owner"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn root_theuth_sets_priority_on_create_and_update() {
+        let mut r = rig().await;
+        let input = TaskCreate {
+            state: TaskState::Todo,
+            title: "root prioritized".into(),
+            brief: String::new(),
+            owner: Owner::Agent("ops".into()),
+            reviewer: None,
+            parent: None,
+            project: None,
+            where_: None,
+            harness: None,
+            external: vec![],
+            done_when: None,
+            attachments: vec![],
+            priority: Some(Priority::High),
+            blockers: vec![],
+            accent: None,
+            why: Some("customer impact".into()),
+        };
+        let t = r
+            .ledger
+            .create(input, "agent:theuth", None, WakeReason::Assigned)
+            .await
+            .expect("root theuth should be allowed to set priority on create");
+        assert_eq!(t.priority, Priority::High);
+        let doc = t.thread.clone().unwrap();
+        {
+            let lines = r.thread.0.lock().unwrap();
+            assert!(
+                lines[&doc].iter().any(|l| {
+                    l.contains("agent:theuth set priority medium → high: customer impact")
+                }),
+                "thread should contain create priority line with why: {:?}",
+                lines[&doc]
+            );
+        }
+        let t = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    priority: Some(Priority::Urgent),
+                    why: Some("escalated to sev0".into()),
+                    ..Default::default()
+                },
+                "agent:theuth",
+                None,
+            )
+            .await
+            .expect("root theuth should be allowed to set priority on update");
+        assert_eq!(t.priority, Priority::Urgent);
+        let lines = r.thread.0.lock().unwrap();
+        assert!(
+            lines[&doc].iter().any(|l| {
+                l.contains("agent:theuth set priority high → urgent: escalated to sev0")
+            }),
+            "thread should contain update priority line with why: {:?}",
+            lines[&doc]
+        );
+    }
+
+    #[tokio::test]
+    async fn manager_sets_priority_on_report_and_refused_outside_line() {
+        let mut r = rig().await;
+        let mut router = MemRouter::default();
+        router.managers.insert("ops".into(), "lead".into());
+        router.managers.insert("mkt".into(), "sales_lead".into());
+        r.ledger.router = Some(Arc::new(router));
+
+        let t_in_line = r.task("agent:ops").await;
+        let t_out_line = r.task("agent:mkt").await;
+
+        let updated = r
+            .ledger
+            .update(
+                &t_in_line.id,
+                TaskPatch {
+                    priority: Some(Priority::High),
+                    ..Default::default()
+                },
+                "agent:lead",
+                None,
+            )
+            .await
+            .expect("manager should be allowed to set priority on report's row");
+        assert_eq!(updated.priority, Priority::High);
+        let in_doc = updated.thread.clone().unwrap();
+        {
+            let lines = r.thread.0.lock().unwrap();
+            let pri_lines: Vec<_> = lines[&in_doc]
+                .iter()
+                .filter(|l| l.contains("set priority"))
+                .collect();
+            assert_eq!(
+                pri_lines.len(),
+                1,
+                "expected exactly one priority thread line: {:?}",
+                lines[&in_doc]
+            );
+            assert!(
+                pri_lines[0].ends_with("agent:lead set priority medium → high"),
+                "unexpected manager thread line: {}",
+                pri_lines[0]
+            );
+        }
+
+        let err = r
+            .ledger
+            .update(
+                &t_out_line.id,
+                TaskPatch {
+                    priority: Some(Priority::High),
+                    ..Default::default()
+                },
+                "agent:lead",
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("reporting line"),
+            "expected reporting line refusal, got: {err}"
+        );
+        assert_eq!(
+            r.ledger.get(&t_out_line.id).await.unwrap().priority,
+            Priority::Medium
+        );
+        let out_doc = t_out_line.thread.clone().unwrap();
+        {
+            let lines = r.thread.0.lock().unwrap();
+            assert_eq!(
+                lines[&out_doc]
+                    .iter()
+                    .filter(|l| l.contains("set priority"))
+                    .count(),
+                0,
+                "refusal must not write a priority thread line: {:?}",
+                lines[&out_doc]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn manager_create_priority_on_line_and_refused_outside_line() {
+        let mut r = rig().await;
+        let mut router = MemRouter::default();
+        router.managers.insert("ops".into(), "lead".into());
+        router.managers.insert("mkt".into(), "sales_lead".into());
+        r.ledger.router = Some(Arc::new(router));
+
+        let make = |owner: &str, priority: Priority, why: Option<&str>| TaskCreate {
+            state: TaskState::Todo,
+            title: "manager prioritized".into(),
+            brief: String::new(),
+            owner: Owner::Agent(owner.into()),
+            reviewer: None,
+            parent: None,
+            project: None,
+            where_: None,
+            harness: None,
+            external: vec![],
+            done_when: None,
+            attachments: vec![],
+            priority: Some(priority),
+            blockers: vec![],
+            accent: None,
+            why: why.map(str::to_owned),
+        };
+
+        // Manager creating a report's row with priority is allowed and logs one thread line.
+        let created = r
+            .ledger
+            .create(
+                make("ops", Priority::High, Some("unblock release")),
+                "agent:lead",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .expect("manager should be allowed to set priority on report's row at create");
+        assert_eq!(created.priority, Priority::High);
+        let doc = created.thread.clone().unwrap();
+        {
+            let lines = r.thread.0.lock().unwrap();
+            let pri_lines: Vec<_> = lines[&doc]
+                .iter()
+                .filter(|l| l.contains("set priority"))
+                .collect();
+            assert_eq!(
+                pri_lines.len(),
+                1,
+                "create with priority must write exactly one thread line: {:?}",
+                lines[&doc]
+            );
+            assert!(
+                pri_lines[0].contains("agent:lead set priority medium → high: unblock release"),
+                "unexpected manager create thread line: {}",
+                pri_lines[0]
+            );
+        }
+
+        // Updating priority writes exactly one more line; repeating the same priority writes none.
+        r.ledger
+            .update(
+                &created.id,
+                TaskPatch {
+                    priority: Some(Priority::Urgent),
+                    ..Default::default()
+                },
+                "agent:lead",
+                None,
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .update(
+                &created.id,
+                TaskPatch {
+                    priority: Some(Priority::Urgent),
+                    ..Default::default()
+                },
+                "agent:lead",
+                None,
+            )
+            .await
+            .unwrap();
+        {
+            let lines = r.thread.0.lock().unwrap();
+            let pri_lines: Vec<_> = lines[&doc]
+                .iter()
+                .filter(|l| l.contains("set priority"))
+                .collect();
+            assert_eq!(
+                pri_lines.len(),
+                2,
+                "expected exactly one thread line per actual priority change: {:?}",
+                lines[&doc]
+            );
+            assert!(
+                pri_lines[1].ends_with("agent:lead set priority high → urgent"),
+                "expected no-why thread line format: {}",
+                pri_lines[1]
+            );
+        }
+
+        // Manager creating its own row with priority is allowed.
+        let own = r
+            .ledger
+            .create(
+                make("lead", Priority::Low, None),
+                "agent:lead",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .expect("manager should be allowed to set priority on its own row");
+        assert_eq!(own.priority, Priority::Low);
+
+        // Manager creating a row outside its reporting line with priority is refused.
+        let err = r
+            .ledger
+            .create(
+                make("mkt", Priority::High, Some("out of line")),
+                "agent:lead",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("reporting line"),
+            "expected reporting line refusal on manager create, got: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_non_medium_row_without_priority_event_is_owner_set() {
+        let mut r = rig().await;
+        let mut router = MemRouter::default();
+        router.managers.insert("ops".into(), "lead".into());
+        r.ledger.router = Some(Arc::new(router));
+
+        // Insert a pre-branch row directly into the store: priority = High, no `priority` event.
+        let mut legacy = r.task("agent:ops").await;
+        legacy.priority = Priority::High;
+        r.ledger.store.put(&legacy).await.unwrap();
+        let events = r.ledger.events(&legacy.id).await.unwrap();
+        assert!(
+            events.iter().all(|e| e.field != "priority"),
+            "legacy fixture must have no priority event: {events:?}"
+        );
+
+        // Root, manager, and engineer are all refused with the owner-set message.
+        for actor in ["agent:theuth", "agent:lead", "agent:ops"] {
+            let err = r
+                .ledger
+                .update(
+                    &legacy.id,
+                    TaskPatch {
+                        priority: Some(Priority::Low),
+                        ..Default::default()
+                    },
+                    actor,
+                    None,
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                err.contains("set by the owner") && err.contains("high"),
+                "{actor} should get owner-set refusal on legacy high row, got: {err}"
+            );
+        }
+        assert_eq!(
+            r.ledger.get(&legacy.id).await.unwrap().priority,
+            Priority::High
+        );
+
+        // Engineer cap also treats the legacy row as owner-set (child create cannot exceed High).
+        let child_input = |priority: Priority| TaskCreate {
+            state: TaskState::Todo,
+            title: "child of legacy high".into(),
+            brief: String::new(),
+            owner: Owner::Agent("ops".into()),
+            reviewer: None,
+            parent: Some(legacy.id.clone()),
+            project: None,
+            where_: None,
+            harness: None,
+            external: vec![],
+            done_when: None,
+            attachments: vec![],
+            priority: Some(priority),
+            blockers: vec![],
+            accent: None,
+            why: None,
+        };
+        let err = r
+            .ledger
+            .create(
+                child_input(Priority::Urgent),
+                "agent:ops",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("high") && err.contains("user"),
+            "engineer child above legacy owner-set High must be refused: {err}"
+        );
+        let child_ok = r
+            .ledger
+            .create(
+                child_input(Priority::High),
+                "agent:ops",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .expect("engineer child at legacy owner-set High should be allowed");
+        assert_eq!(child_ok.priority, Priority::High);
+
+        // The owner can still update the legacy row.
+        let updated = r
+            .ledger
+            .update(
+                &legacy.id,
+                TaskPatch {
+                    priority: Some(Priority::Urgent),
+                    ..Default::default()
+                },
+                "user",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.priority, Priority::Urgent);
+    }
+
+    #[tokio::test]
+    async fn priority_note_sanitizes_why_and_caps_utf8_at_200_chars() {
+        let r = rig().await;
+        // Newlines, control characters, and surrounding whitespace collapse to single spaces.
+        let raw_ctrl = "  first line\n\nsecond\r\n\tline\x00with\x1bctrl\x07  ";
+        let note = priority_note(
+            "agent:theuth",
+            Priority::Medium,
+            Priority::High,
+            Some(raw_ctrl),
+        );
+        assert_eq!(
+            note,
+            "agent:theuth set priority medium → high: first line second line with ctrl"
+        );
+        assert!(!note.chars().any(char::is_control));
+
+        // Whitespace/control-only `why` omits the `: ...` suffix.
+        assert_eq!(
+            priority_note(
+                "agent:theuth",
+                Priority::Medium,
+                Priority::Low,
+                Some(" \n\t\x00 ")
+            ),
+            "agent:theuth set priority medium → low"
+        );
+
+        // UTF-8 multibyte characters crossing the 200-char cut never panic or split scalar values.
+        let utf8_long = format!("{}🚀🔥🎉", "é".repeat(198));
+        assert_eq!(utf8_long.chars().count(), 201);
+        let utf8_note = priority_note(
+            "agent:theuth",
+            Priority::Medium,
+            Priority::Urgent,
+            Some(&utf8_long),
+        );
+        let why_part = utf8_note
+            .strip_prefix("agent:theuth set priority medium → urgent: ")
+            .expect("prefix present");
+        assert_eq!(why_part.chars().count(), 200);
+        assert!(why_part.ends_with("🚀🔥"), "unexpected cut: {why_part}");
+
+        // End-to-end thread line check via Ledger::create.
+        let t = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "sanitized why".into(),
+                    brief: String::new(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: None,
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: Some(Priority::High),
+                    blockers: vec![],
+                    accent: None,
+                    why: Some(format!("  line1\nline2\t{}🚀🔥🎉", "é".repeat(190))),
+                },
+                "agent:theuth",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let doc = t.thread.clone().unwrap();
+        let lines = r.thread.0.lock().unwrap();
+        let pri_line = lines[&doc]
+            .iter()
+            .find(|l| l.contains("set priority"))
+            .expect("priority thread line");
+        assert!(!pri_line.contains('\n'), "newline leaked: {pri_line:?}");
+        assert!(
+            pri_line.contains("line1 line2 "),
+            "collapsed spaces missing: {pri_line:?}"
+        );
+        let suffix = pri_line
+            .split("agent:theuth set priority medium → high: ")
+            .nth(1)
+            .expect("reason suffix");
+        assert_eq!(suffix.chars().count(), 200);
+    }
+
+    #[tokio::test]
+    async fn engineer_child_create_inherits_parent_superior_priority_cap() {
+        let mut r = rig().await;
+        let mut router = MemRouter::default();
+        router.managers.insert("ops".into(), "lead".into());
+        r.ledger.router = Some(Arc::new(router));
+
+        let parent = r.task("agent:ops").await;
+        // Manager sets parent to High, then engineer lowers parent to Low.
+        r.ledger
+            .update(
+                &parent.id,
+                TaskPatch {
+                    priority: Some(Priority::High),
+                    ..Default::default()
+                },
+                "agent:lead",
+                None,
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .update(
+                &parent.id,
+                TaskPatch {
+                    priority: Some(Priority::Low),
+                    ..Default::default()
+                },
+                "agent:ops",
+                None,
+            )
+            .await
+            .unwrap();
+
+        let make = |parent: Option<TaskId>, priority: Priority| TaskCreate {
+            state: TaskState::Todo,
+            title: "subtask".into(),
+            brief: String::new(),
+            owner: Owner::Agent("ops".into()),
+            reviewer: None,
+            parent,
+            project: None,
+            where_: None,
+            harness: None,
+            external: vec![],
+            done_when: None,
+            attachments: vec![],
+            priority: Some(priority),
+            blockers: vec![],
+            accent: None,
+            why: None,
+        };
+
+        // Child above parent's superior-set cap (High) is refused.
+        let err = r
+            .ledger
+            .create(
+                make(Some(parent.id.clone()), Priority::Urgent),
+                "agent:ops",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("high") && err.contains("agent:lead"),
+            "expected parent superior cap refusal, got: {err}"
+        );
+
+        // Child at or below parent's superior-set cap (High) is allowed.
+        let at_cap = r
+            .ledger
+            .create(
+                make(Some(parent.id.clone()), Priority::High),
+                "agent:ops",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .expect("engineer child at parent's superior cap should be allowed");
+        assert_eq!(at_cap.priority, Priority::High);
+
+        let below_cap = r
+            .ledger
+            .create(
+                make(Some(parent.id.clone()), Priority::Low),
+                "agent:ops",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .expect("engineer child below parent's superior cap should be allowed");
+        assert_eq!(below_cap.priority, Priority::Low);
+
+        // A new top-level row stays uncapped.
+        let top = r
+            .ledger
+            .create(
+                make(None, Priority::Urgent),
+                "agent:ops",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .expect("engineer top-level row stays uncapped");
+        assert_eq!(top.priority, Priority::Urgent);
+    }
+
+    #[tokio::test]
+    async fn manager_cannot_raise_above_root_or_ancestor_manager_priority() {
+        let mut r = rig().await;
+        let mut router = MemRouter::default();
+        router.managers.insert("ops".into(), "lead".into());
+        router.managers.insert("lead".into(), "director".into());
+        r.ledger.router = Some(Arc::new(router));
+
+        // 1. Root sets priority to High; manager can lower and return to High, not raise to Urgent.
+        let t_root = r.task("agent:ops").await;
+        r.ledger
+            .update(
+                &t_root.id,
+                TaskPatch {
+                    priority: Some(Priority::High),
+                    ..Default::default()
+                },
+                "agent:theuth",
+                None,
+            )
+            .await
+            .unwrap();
+        let lowered = r
+            .ledger
+            .update(
+                &t_root.id,
+                TaskPatch {
+                    priority: Some(Priority::Low),
+                    ..Default::default()
+                },
+                "agent:lead",
+                None,
+            )
+            .await
+            .expect("manager can lower below root's priority");
+        assert_eq!(lowered.priority, Priority::Low);
+        let err = r
+            .ledger
+            .update(
+                &t_root.id,
+                TaskPatch {
+                    priority: Some(Priority::Urgent),
+                    ..Default::default()
+                },
+                "agent:lead",
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("high") && err.contains("agent:theuth"),
+            "manager must not raise above root's priority: {err}"
+        );
+        let back = r
+            .ledger
+            .update(
+                &t_root.id,
+                TaskPatch {
+                    priority: Some(Priority::High),
+                    ..Default::default()
+                },
+                "agent:lead",
+                None,
+            )
+            .await
+            .expect("manager can raise back to root's cap");
+        assert_eq!(back.priority, Priority::High);
+
+        // 2. Ancestor manager (`director`) sets priority to High; `lead` cannot raise above it.
+        let t_anc = r.task("agent:ops").await;
+        r.ledger
+            .update(
+                &t_anc.id,
+                TaskPatch {
+                    priority: Some(Priority::High),
+                    ..Default::default()
+                },
+                "agent:director",
+                None,
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .update(
+                &t_anc.id,
+                TaskPatch {
+                    priority: Some(Priority::Low),
+                    ..Default::default()
+                },
+                "agent:lead",
+                None,
+            )
+            .await
+            .expect("manager can lower below ancestor manager's priority");
+        let err = r
+            .ledger
+            .update(
+                &t_anc.id,
+                TaskPatch {
+                    priority: Some(Priority::Urgent),
+                    ..Default::default()
+                },
+                "agent:lead",
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("high") && err.contains("agent:director"),
+            "manager must not raise above ancestor manager's priority: {err}"
+        );
+        // Ancestor manager itself is not capped by its own prior setting.
+        let raised = r
+            .ledger
+            .update(
+                &t_anc.id,
+                TaskPatch {
+                    priority: Some(Priority::Urgent),
+                    ..Default::default()
+                },
+                "agent:director",
+                None,
+            )
+            .await
+            .expect("ancestor manager can raise its own setting");
+        assert_eq!(raised.priority, Priority::Urgent);
+
+        // 3. Owner-wins stays above everything (blocks manager, ancestor manager, and root).
+        let t_owner = r.task("agent:ops").await;
+        r.ledger
+            .update(
+                &t_owner.id,
+                TaskPatch {
+                    priority: Some(Priority::High),
+                    ..Default::default()
+                },
+                "user",
+                None,
+            )
+            .await
+            .unwrap();
+        for actor in ["agent:lead", "agent:director", "agent:theuth"] {
+            let err = r
+                .ledger
+                .update(
+                    &t_owner.id,
+                    TaskPatch {
+                        priority: Some(Priority::Low),
+                        ..Default::default()
+                    },
+                    actor,
+                    None,
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                err.contains("set by the owner"),
+                "owner-wins must block {actor}: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn desk_cannot_override_owner_set_priority() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        let t = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    priority: Some(Priority::High),
+                    ..Default::default()
+                },
+                "user@desktop",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(t.priority, Priority::High);
+
+        let err = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    priority: Some(Priority::Low),
+                    ..Default::default()
+                },
+                "agent:theuth",
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("set by the owner"),
+            "expected owner-set refusal, got: {err}"
+        );
+        assert_eq!(r.ledger.get(&t.id).await.unwrap().priority, Priority::High);
+
+        // The owner can still change it.
+        let t = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    priority: Some(Priority::Urgent),
+                    ..Default::default()
+                },
+                "user",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(t.priority, Priority::Urgent);
+    }
+
+    #[tokio::test]
+    async fn engineer_can_lower_but_not_raise_above_manager_priority() {
+        let mut r = rig().await;
+        let mut router = MemRouter::default();
+        router.managers.insert("ops".into(), "lead".into());
+        r.ledger.router = Some(Arc::new(router));
+
+        let t = r.task("agent:ops").await;
+        // Manager sets priority to High.
+        let t = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    priority: Some(Priority::High),
+                    ..Default::default()
+                },
+                "agent:lead",
+                None,
+            )
+            .await
+            .expect("manager sets High");
+        assert_eq!(t.priority, Priority::High);
+
+        // Engineer on its own row can lower it.
+        let t = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    priority: Some(Priority::Low),
+                    ..Default::default()
+                },
+                "agent:ops",
+                None,
+            )
+            .await
+            .expect("engineer can lower priority on own row");
+        assert_eq!(t.priority, Priority::Low);
+
+        // Engineer cannot raise it above the manager-set High.
+        let err = r
+            .ledger
+            .update(
+                &t.id,
+                TaskPatch {
+                    priority: Some(Priority::Urgent),
+                    ..Default::default()
+                },
+                "agent:ops",
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("high"),
+            "expected refusal citing manager cap (high), got: {err}"
+        );
+        assert_eq!(r.ledger.get(&t.id).await.unwrap().priority, Priority::Low);
     }
 
     #[tokio::test]
@@ -4779,6 +6507,7 @@ pub(crate) mod tests {
             priority: None,
             blockers: vec![],
             accent: None,
+            why: None,
         };
         let t = r
             .ledger
@@ -5156,6 +6885,7 @@ pub(crate) mod tests {
                     priority: None,
                     blockers: vec![],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -5255,6 +6985,7 @@ pub(crate) mod tests {
                         priority: None,
                         blockers: vec![],
                         accent: None,
+                        why: None,
                     },
                     "agent:lead",
                     None,
@@ -5422,6 +7153,7 @@ pub(crate) mod tests {
                     priority: None,
                     blockers: vec![],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -5448,6 +7180,7 @@ pub(crate) mod tests {
                     priority: None,
                     blockers: vec![],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -8501,6 +10234,7 @@ pub(crate) mod tests {
             priority: Some(Priority::Low),
             blockers: vec![],
             accent: None,
+            why: None,
         };
         let ranked = r
             .ledger
@@ -8878,6 +10612,7 @@ pub(crate) mod tests {
                     priority: None,
                     blockers: vec![],
                     accent: None,
+                    why: None,
                 },
                 "user",
                 None,
@@ -9233,6 +10968,7 @@ pub(crate) mod tests {
             priority: None,
             blockers: blockers.iter().map(|b| (*b).to_owned()).collect(),
             accent: None,
+            why: None,
         }
     }
 
@@ -9882,6 +11618,750 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn release_stream_with_live_continuing_child_keeps_checkout_and_queues_no_resume() {
+        let mut r = rig().await;
+        r.router.streams.lock().unwrap().insert("ops".into(), 2);
+        let t1 = r.task("agent:ops").await;
+        let t2 = r.task("agent:ops").await;
+        let batch = r.ledger.dispatch().await.unwrap();
+        assert_eq!(batch.len(), 2);
+        r.ledger
+            .delivered(&batch[0].wake, Some("d-ops"))
+            .await
+            .unwrap();
+        r.ledger
+            .delivered(&batch[1].wake, Some("s1-ops"))
+            .await
+            .unwrap();
+        r.ledger
+            .checkout(&t1.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .checkout(&t2.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        // s1 recorded continuing:session:child-1 and finished its wake, while child-1 is live.
+        r.ledger
+            .note_disposition(
+                &t2.id,
+                "continuing:session:child-1",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.ledger.finish_wake(&batch[1].wake).await.unwrap();
+        // Another wake claimed by s1-ops (for a different task) must still be released.
+        let t3 = r.task("agent:ops").await;
+        let extra = r
+            .ledger
+            .wakes()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|w| w.task.as_ref() == Some(&t3.id))
+            .expect("t3 wake");
+        r.ledger
+            .store
+            .claim(&extra.id, Some("s1-ops"), 0)
+            .await
+            .unwrap();
+
+        let live: HashSet<String> = ["child-1".to_owned()].into_iter().collect();
+
+        let orphaned = r
+            .ledger
+            .release_stream_with_live("s1-ops", Some(&live))
+            .await
+            .unwrap();
+        assert!(
+            orphaned.is_empty(),
+            "live continuing child must prevent fencing: {orphaned:?}"
+        );
+
+        let t2_after = r.ledger.load(&t2.id).await.unwrap();
+        let co = t2_after.checkout.expect("checkout preserved");
+        assert!(!co.orphaned, "t2 checkout must stay unfenced");
+        assert_eq!(co.epoch, 1, "t2 checkout epoch must stay unchanged");
+        assert_eq!(co.session, "s1-ops");
+
+        let wakes = r.ledger.wakes().await.unwrap();
+        let resume_wakes: Vec<_> = wakes
+            .iter()
+            .filter(|w| w.task.as_ref() == Some(&t2.id) && w.reason == WakeReason::Resume)
+            .collect();
+        assert!(
+            resume_wakes.is_empty(),
+            "no Resume wake should be queued while continuing child is live: {resume_wakes:?}"
+        );
+        let extra_after = wakes
+            .iter()
+            .find(|w| w.id == extra.id)
+            .expect("t3 wake kept");
+        assert!(
+            extra_after.claimed_by.is_none(),
+            "other claimed wakes of s1-ops must still be released"
+        );
+
+        // N5 / N1 negative case: once child-1 is no longer in the live set (dead),
+        // release_stream_with_live fences t2 and queues Resume.
+        let dead = HashSet::new();
+        let fenced = r
+            .ledger
+            .release_stream_with_live("s1-ops", Some(&dead))
+            .await
+            .unwrap();
+        assert_eq!(fenced, vec![t2.id.clone()]);
+        let t2_fenced = r.ledger.load(&t2.id).await.unwrap();
+        let co = t2_fenced.checkout.expect("checkout fenced");
+        assert!(co.orphaned, "dead continuing child must fence checkout");
+        assert_eq!(co.epoch, 2);
+        let wakes_after = r.ledger.wakes().await.unwrap();
+        assert!(
+            wakes_after
+                .iter()
+                .any(|w| w.task.as_ref() == Some(&t2.id) && w.reason == WakeReason::Resume),
+            "dead continuing child must queue Resume: {wakes_after:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn continuing_child_finished_wakes_owner_and_fences_closed_stream() {
+        let mut r = rig().await;
+        r.router.streams.lock().unwrap().insert("ops".into(), 2);
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-1",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        // Clear initial assigned wake.
+        for w in r.ledger.wakes().await.unwrap() {
+            r.ledger.finish_wake(&w).await.unwrap();
+        }
+        // s1-ops is closed (not desk_for("ops") which is "d-ops", and desk_of_session("s1-ops") is None).
+        let woken = r
+            .ledger
+            .continuing_child_finished("child-1", Some("all tests pass"))
+            .await
+            .unwrap();
+        assert_eq!(woken, vec![t.id.clone()]);
+
+        let after = r.ledger.load(&t.id).await.unwrap();
+        let co = after.checkout.expect("checkout kept as fenced");
+        assert!(
+            co.orphaned,
+            "closed stream checkout fenced so owner can take over"
+        );
+        assert_eq!(co.epoch, 2);
+        let wakes = r.ledger.wakes().await.unwrap();
+        assert!(
+            wakes.iter().any(
+                |w| w.task.as_ref() == Some(&t.id) && w.reason == WakeReason::ChildrenCompleted
+            ),
+            "owner must be woken with ChildrenCompleted: {wakes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn continuing_child_failed_and_reminder_fired_fence_and_queue_resume() {
+        let mut r = rig().await;
+        let t1 = r.task("agent:ops").await;
+        let t2 = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t1.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .checkout(&t2.id, "s2-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t1.id,
+                "continuing:session:child-dead",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t2.id,
+                "continuing:session:child-slow reminder:r9",
+                "agent:ops",
+                Some("s2-ops"),
+            )
+            .await
+            .unwrap();
+        for w in r.ledger.wakes().await.unwrap() {
+            r.ledger.finish_wake(&w).await.unwrap();
+        }
+
+        let fenced1 = r
+            .ledger
+            .continuing_child_failed("child-dead", Some("error"))
+            .await
+            .unwrap();
+        assert_eq!(fenced1, vec![t1.id.clone()]);
+        assert!(
+            r.ledger
+                .load(&t1.id)
+                .await
+                .unwrap()
+                .checkout
+                .unwrap()
+                .orphaned
+        );
+        assert!(
+            !r.ledger
+                .load(&t2.id)
+                .await
+                .unwrap()
+                .checkout
+                .unwrap()
+                .orphaned
+        );
+
+        let fenced2 = r
+            .ledger
+            .continuing_reminder_fired("s2-ops", "r9")
+            .await
+            .unwrap();
+        assert_eq!(fenced2, vec![t2.id.clone()]);
+        assert!(
+            r.ledger
+                .load(&t2.id)
+                .await
+                .unwrap()
+                .checkout
+                .unwrap()
+                .orphaned
+        );
+
+        let wakes = r.ledger.wakes().await.unwrap();
+        for tid in [&t1.id, &t2.id] {
+            assert!(
+                wakes
+                    .iter()
+                    .any(|w| w.task.as_ref() == Some(tid) && w.reason == WakeReason::Resume),
+                "Resume wake expected for {tid}: {wakes:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sweep_respects_live_continuing_child_session() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-active",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.tick(1_000_000);
+        let now = r.clock.load(Ordering::Relaxed);
+        r.probe.0.lock().await.insert(
+            "child-active".into(),
+            Liveness {
+                active_now: true,
+                last_active_ms: Some(now),
+            },
+        );
+        assert!(
+            r.ledger.sweep(None).await.unwrap().is_empty(),
+            "sweep must not orphan task while continuing:session child is active"
+        );
+        assert!(
+            !r.ledger
+                .load(&t.id)
+                .await
+                .unwrap()
+                .checkout
+                .unwrap()
+                .orphaned
+        );
+    }
+
+    #[tokio::test]
+    async fn no_continuation_skips_doing_task_with_live_continuing_child() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-live",
+                "agent:ops",
+                Some("d-ops"),
+            )
+            .await
+            .unwrap();
+        let live: HashSet<String> = ["child-live".to_owned()].into_iter().collect();
+
+        let kept = r
+            .ledger
+            .no_continuation_by_id_with_live(
+                &t.id,
+                "ops",
+                "nudged once and still doing",
+                Some(&live),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            kept.state,
+            TaskState::Doing,
+            "live continuing child must prevent no_continuation from blocking"
+        );
+        assert!(kept.blockers.is_empty(), "no blockers: {:?}", kept.blockers);
+        let co = kept.checkout.expect("checkout preserved");
+        assert_eq!(co.session, "d-ops");
+        assert_eq!(co.epoch, 1);
+        assert!(!co.orphaned);
+
+        // Negative case: once the continuing child is no longer alive, no_continuation blocks.
+        let dead = HashSet::new();
+        let blocked = r
+            .ledger
+            .no_continuation_by_id_with_live(
+                &t.id,
+                "ops",
+                "nudged once and still doing",
+                Some(&dead),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blocked.state, TaskState::Blocked);
+        assert!(blocked.blockers.iter().any(|b| b == NO_CONTINUATION));
+        assert!(blocked.checkout.is_none());
+
+        // N5 stale since-checkout case: a continuing disposition from an earlier
+        // checkout episode must not exempt a new checkout from no_continuation.
+        let t_stale = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t_stale.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t_stale.id,
+                "continuing:session:child-live",
+                "agent:ops",
+                Some("d-ops"),
+            )
+            .await
+            .unwrap();
+        // Fence the old checkout so d-ops2 opens a new checkout episode.
+        r.ledger
+            .release_stream_with_live("d-ops", Some(&HashSet::new()))
+            .await
+            .unwrap();
+        r.ledger
+            .checkout(&t_stale.id, "d-ops2", "agent:ops")
+            .await
+            .unwrap();
+        let stale_blocked = r
+            .ledger
+            .no_continuation_by_id_with_live(
+                &t_stale.id,
+                "ops",
+                "nudged once on new checkout",
+                Some(&live),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            stale_blocked.state,
+            TaskState::Blocked,
+            "stale continuing from earlier checkout must not exempt new checkout"
+        );
+        assert!(stale_blocked.blockers.iter().any(|b| b == NO_CONTINUATION));
+    }
+
+    /// B1: reminder ids are session-local (`r{n}`). A row whose disposition was
+    /// set by session A naming reminder `r9` (qualified or legacy bare form) is
+    /// left unfenced when session B fires `r9`, and fenced when session A fires `r9`.
+    #[tokio::test]
+    async fn continuing_reminder_ignores_other_session_and_fences_recording_session() {
+        let mut r = rig().await;
+        let t_bare = r.task("agent:ops").await;
+        let t_qual = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t_bare.id, "sess-A", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .checkout(&t_qual.id, "sess-A", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t_bare.id,
+                "continuing:session:child-a reminder:r9",
+                "agent:ops",
+                Some("sess-A"),
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t_qual.id,
+                "continuing:session:child-b reminder:sess-A/r9",
+                "agent:ops",
+                Some("sess-A"),
+            )
+            .await
+            .unwrap();
+        for w in r.ledger.wakes().await.unwrap() {
+            r.ledger.finish_wake(&w).await.unwrap();
+        }
+
+        // Session B firing r9 must NOT fence either of session A's rows.
+        let wrong = r
+            .ledger
+            .continuing_reminder_fired("sess-B", "r9")
+            .await
+            .unwrap();
+        assert!(
+            wrong.is_empty(),
+            "r9 fired by session B must leave session A's rows unfenced: {wrong:?}"
+        );
+        for tid in [&t_bare.id, &t_qual.id] {
+            let co = r.ledger.load(tid).await.unwrap().checkout.unwrap();
+            assert!(!co.orphaned, "{tid} must stay unfenced after sess-B r9");
+            assert_eq!(co.epoch, 1);
+        }
+        assert!(
+            r.ledger.wakes().await.unwrap().is_empty(),
+            "no Resume wake after cross-session reminder"
+        );
+
+        // Session A firing r9 MUST fence both rows.
+        let right = r
+            .ledger
+            .continuing_reminder_fired("sess-A", "r9")
+            .await
+            .unwrap();
+        assert!(right.contains(&t_bare.id), "bare form fenced: {right:?}");
+        assert!(
+            right.contains(&t_qual.id),
+            "qualified form fenced: {right:?}"
+        );
+        for tid in [&t_bare.id, &t_qual.id] {
+            let co = r.ledger.load(tid).await.unwrap().checkout.unwrap();
+            assert!(co.orphaned, "{tid} must be fenced after sess-A r9");
+            assert_eq!(co.epoch, 2);
+        }
+        let wakes = r.ledger.wakes().await.unwrap();
+        for tid in [&t_bare.id, &t_qual.id] {
+            assert!(
+                wakes
+                    .iter()
+                    .any(|w| w.task.as_ref() == Some(tid) && w.reason == WakeReason::Resume),
+                "Resume wake expected for {tid}: {wakes:?}"
+            );
+        }
+    }
+
+    /// B3: after a final report while the holder is alive, the continuing
+    /// disposition is retired (`continuing:reported:<child>`): a later backstop
+    /// reminder or failure must NOT fence or queue Resume (epoch unchanged),
+    /// and a second child turn must NOT queue a second ChildrenCompleted wake.
+    #[tokio::test]
+    async fn continuing_child_finished_on_live_holder_retires_disposition_against_reminder_and_repeat_turns()
+     {
+        let mut r = rig().await;
+        r.router
+            .desks
+            .lock()
+            .unwrap()
+            .insert("ops".into(), "d-ops".into());
+        let t = r.task("agent:ops").await;
+        // "d-ops" is ops's live desk (`desk_for("ops") == Some("d-ops")`).
+        r.ledger
+            .checkout(&t.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-1 reminder:r9",
+                "agent:ops",
+                Some("d-ops"),
+            )
+            .await
+            .unwrap();
+        for w in r.ledger.wakes().await.unwrap() {
+            r.ledger.finish_wake(&w).await.unwrap();
+        }
+
+        // 1. Final report while holder `d-ops` is alive: wakes once, stays unfenced at epoch 1.
+        let woken1 = r
+            .ledger
+            .continuing_child_finished("child-1", Some("final report"))
+            .await
+            .unwrap();
+        assert_eq!(woken1, vec![t.id.clone()]);
+        let co1 = r.ledger.load(&t.id).await.unwrap().checkout.unwrap();
+        assert!(!co1.orphaned, "live holder must not be fenced on report");
+        assert_eq!(co1.epoch, 1);
+        let wakes1 = r.ledger.wakes().await.unwrap();
+        assert_eq!(
+            wakes1
+                .iter()
+                .filter(
+                    |w| w.task.as_ref() == Some(&t.id) && w.reason == WakeReason::ChildrenCompleted
+                )
+                .count(),
+            1
+        );
+        // Live holder claims/finishes the ChildrenCompleted wake.
+        for w in wakes1 {
+            r.ledger.finish_wake(&w).await.unwrap();
+        }
+
+        // 2. Backstop reminder fires later: must NOT fence or queue Resume, epoch unchanged.
+        let rem_fenced = r
+            .ledger
+            .continuing_reminder_fired("d-ops", "r9")
+            .await
+            .unwrap();
+        assert!(
+            rem_fenced.is_empty(),
+            "retired continuing must not fence on later reminder: {rem_fenced:?}"
+        );
+        let co2 = r.ledger.load(&t.id).await.unwrap().checkout.unwrap();
+        assert!(!co2.orphaned, "checkout must stay unfenced after reminder");
+        assert_eq!(co2.epoch, 1, "epoch must remain unchanged after reminder");
+        assert!(
+            !r.ledger
+                .wakes()
+                .await
+                .unwrap()
+                .iter()
+                .any(|w| w.task.as_ref() == Some(&t.id) && w.reason == WakeReason::Resume),
+            "no Resume wake may be queued onto a live holder"
+        );
+
+        // 3. Later ContinuingChildFailed must also be ignored.
+        let fail_fenced = r
+            .ledger
+            .continuing_child_failed("child-1", Some("error"))
+            .await
+            .unwrap();
+        assert!(fail_fenced.is_empty());
+        assert_eq!(
+            r.ledger.load(&t.id).await.unwrap().checkout.unwrap().epoch,
+            1
+        );
+
+        // 4. Second child turn must NOT queue a second ChildrenCompleted wake.
+        let woken2 = r
+            .ledger
+            .continuing_child_finished("child-1", Some("extra turn"))
+            .await
+            .unwrap();
+        assert!(
+            woken2.is_empty(),
+            "second child turn must not re-match retired continuing: {woken2:?}"
+        );
+        assert!(
+            r.ledger
+                .wakes()
+                .await
+                .unwrap()
+                .iter()
+                .all(|w| w.task.as_ref() != Some(&t.id)),
+            "no second wake may be queued"
+        );
+    }
+
+    /// B4 (ledger): a `continuing:` disposition recorded by a session other than
+    /// the checkout holder does not keep the checkout alive on release,
+    /// no_continuation, or sweep, and does not match child finished/failed.
+    #[tokio::test]
+    async fn continuing_disposition_from_non_holder_session_does_not_keep_checkout() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        // A different session (not the checkout holder `s1-ops`) writes continuing.
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-live reminder:r9",
+                "agent:ops",
+                Some("s-intruder"),
+            )
+            .await
+            .unwrap();
+        for w in r.ledger.wakes().await.unwrap() {
+            r.ledger.finish_wake(&w).await.unwrap();
+        }
+        let live: HashSet<String> = ["child-live".to_owned()].into_iter().collect();
+
+        // Child finished/failed/reminder must ignore the non-holder disposition.
+        assert!(
+            r.ledger
+                .continuing_child_finished("child-live", Some("done"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            r.ledger
+                .continuing_child_failed("child-live", Some("error"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            r.ledger
+                .continuing_reminder_fired("s-intruder", "r9")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // release_stream_with_live MUST still fence `s1-ops` even though `child-live` is live.
+        let fenced = r
+            .ledger
+            .release_stream_with_live("s1-ops", Some(&live))
+            .await
+            .unwrap();
+        assert_eq!(
+            fenced,
+            vec![t.id.clone()],
+            "continuing recorded by non-holder must not keep checkout on release"
+        );
+        assert!(
+            r.ledger
+                .load(&t.id)
+                .await
+                .unwrap()
+                .checkout
+                .unwrap()
+                .orphaned
+        );
+
+        // Also check no_continuation_by_id_with_live rejects non-holder continuing.
+        let t2 = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t2.id, "d-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t2.id,
+                "continuing:session:child-live",
+                "agent:ops",
+                Some("s-intruder"),
+            )
+            .await
+            .unwrap();
+        let blocked = r
+            .ledger
+            .no_continuation_by_id_with_live(&t2.id, "ops", "no cont", Some(&live))
+            .await
+            .unwrap();
+        assert_eq!(
+            blocked.state,
+            TaskState::Blocked,
+            "continuing recorded by non-holder must not exempt no_continuation"
+        );
+    }
+
+    /// N2 / N5: stale `continuing:session:` from an earlier checkout episode
+    /// does not keep a later checkout on release or sweep and does not trigger
+    /// a spurious transfer on a subsequent checkout.
+    #[tokio::test]
+    async fn stale_continuing_disposition_from_prior_checkout_does_not_carry_over() {
+        let mut r = rig().await;
+        let t = r.task("agent:ops").await;
+        // Episode 1: s1 records continuing:session:child-old, then gets fenced.
+        r.ledger
+            .checkout(&t.id, "s1-ops", "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .note_disposition(
+                &t.id,
+                "continuing:session:child-old",
+                "agent:ops",
+                Some("s1-ops"),
+            )
+            .await
+            .unwrap();
+        r.ledger
+            .continuing_child_failed("child-old", Some("error"))
+            .await
+            .unwrap();
+
+        // Episode 2: s2 takes over (transfer fires once for s1 -> s2 with child-old).
+        let (_, xfer1) = r
+            .ledger
+            .checkout_with_transfer(&t.id, "s2-ops", "agent:ops")
+            .await
+            .unwrap();
+        assert_eq!(
+            xfer1,
+            Some(CheckoutTransfer {
+                old_session: "s1-ops".into(),
+                new_session: "s2-ops".into(),
+                child: "child-old".into(),
+            })
+        );
+
+        // s2 records NO continuing disposition. Even if child-old is live,
+        // sweep and release_stream_with_live must NOT carry over s1's disposition.
+        let live: HashSet<String> = ["child-old".to_owned()].into_iter().collect();
+        let fenced = r
+            .ledger
+            .release_stream_with_live("s2-ops", Some(&live))
+            .await
+            .unwrap();
+        assert_eq!(
+            fenced,
+            vec![t.id.clone()],
+            "stale continuing from s1 must not keep s2's checkout"
+        );
+
+        // Episode 3: s3 takes over from fenced s2 -> NO transfer of child-old.
+        let (_, xfer2) = r
+            .ledger
+            .checkout_with_transfer(&t.id, "s3-ops", "agent:ops")
+            .await
+            .unwrap();
+        assert_eq!(
+            xfer2, None,
+            "stale continuing from s1 must not trigger transfer on s2 -> s3"
+        );
+    }
+
+    #[tokio::test]
     async fn project_normalization_archive_enforcement_move_out_and_dispatch_skip() {
         let _g = crate::rank::tests::ARCHIVE_TEST_LOCK.lock().await;
         tools::project_gate::set_archived_projects(Vec::<String>::new());
@@ -10415,6 +12895,414 @@ pub(crate) mod tests {
         assert!(
             r.ledger.dispatch().await.unwrap().is_empty(),
             "lower-priority comment/mention wakes must not deliver separately"
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_caller_is_subject_to_cross_task_write_cap() {
+        let mut r = rig().await;
+        r.ledger.cfg.cross_task_write_cap = 1;
+        let a = r.task("agent:lead").await;
+        let b = r.task("agent:lead").await;
+        retitle(&mut r, &a, "unknown:s-ghost", "s-ghost")
+            .await
+            .unwrap();
+        let e = retitle(&mut r, &b, "unknown:s-ghost", "s-ghost")
+            .await
+            .unwrap_err();
+        assert!(e.starts_with("tasks.cross_task_write_cap"), "{e}");
+        assert!(e.contains("as non-owner caller `unknown:s-ghost`"), "{e}");
+        // owner (`user`) remains uncapped across the same tasks
+        retitle(&mut r, &a, "user", "s-user").await.unwrap();
+        retitle(&mut r, &b, "user", "s-user").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unknown_caller_does_not_see_all_waiting_on_user_items() {
+        let mut r = rig().await;
+        let (_t, decision) = escalated_to_user(&mut r, false).await;
+        let user_waiting = r.ledger.waiting_on_user("user").await.unwrap();
+        assert_eq!(user_waiting.len(), 1);
+        assert_eq!(user_waiting[0].key, decision);
+        assert!(
+            r.ledger
+                .waiting_on_user("unknown:s-ghost")
+                .await
+                .unwrap()
+                .is_empty(),
+            "unresolved caller must not see waiting_on_user items"
+        );
+        assert!(
+            r.ledger
+                .waiting_on_user("schedule:nightly")
+                .await
+                .unwrap()
+                .is_empty(),
+            "schedule caller must not see waiting_on_user items"
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_caller_escalate_is_rejected_as_non_agent() {
+        let mut r = rig().await;
+        let t = r.task("agent:lead").await;
+        let user_err = r
+            .ledger
+            .escalate(&t.id, packet::Ask::new("?"), "user", None)
+            .await
+            .unwrap_err();
+        assert_eq!(user_err, "you are the top of the line; decide it");
+        let unk_err = r
+            .ledger
+            .escalate(&t.id, packet::Ask::new("?"), "unknown:s-ghost", None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            unk_err,
+            "only an agent can escalate a decision (caller: unknown:s-ghost)"
+        );
+        let sched_err = r
+            .ledger
+            .escalate(&t.id, packet::Ask::new("?"), "schedule:nightly", None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            sched_err,
+            "only an agent can escalate a decision (caller: schedule:nightly)"
+        );
+    }
+
+    #[tokio::test]
+    async fn schedule_caller_can_see_agent_and_user_tasks() {
+        let mut r = rig().await;
+        let agent_task = r.task("agent:ops").await;
+        let user_task = r.task("user").await;
+        assert!(
+            r.ledger.can_see("schedule:x", &agent_task),
+            "schedule caller must see agent-owned task"
+        );
+        assert!(
+            r.ledger.can_see("schedule:x", &user_task),
+            "schedule caller must see user-owned task"
+        );
+        // Unresolved callers remain fail-closed.
+        assert!(
+            !r.ledger.can_see("unknown:s-ghost", &agent_task),
+            "unknown caller must not see agent-owned task"
+        );
+        assert!(
+            !r.ledger.can_see("unknown:s-ghost", &user_task),
+            "unknown caller must not see user-owned task"
+        );
+    }
+
+    #[tokio::test]
+    async fn schedule_caller_list_visible_returns_all_owners() {
+        let mut r = rig().await;
+        let t_ops = r.task("agent:ops").await;
+        let t_lead = r.task("agent:lead").await;
+        let t_user = r.task("user").await;
+        r.ledger
+            .checkout(&t_ops.id, "s-ops", "agent:ops")
+            .await
+            .unwrap();
+
+        let page = r
+            .ledger
+            .list_visible(
+                &TaskListQuery {
+                    limit: 50,
+                    ..Default::default()
+                },
+                "schedule:x",
+            )
+            .await
+            .unwrap();
+        let ids: HashSet<String> = page.tasks.iter().map(|t| t.id.0.clone()).collect();
+        assert_eq!(
+            ids,
+            set(&[&t_ops.id.0, &t_lead.id.0, &t_user.id.0]),
+            "schedule caller must see every task across owners"
+        );
+
+        // Matches the owner's agent-watchdog query: `task_list(state="doing")`.
+        let doing = r
+            .ledger
+            .list_visible(
+                &TaskListQuery {
+                    state: Some(vec![TaskState::Doing]),
+                    limit: 50,
+                    ..Default::default()
+                },
+                "schedule:agent-watchdog",
+            )
+            .await
+            .unwrap();
+        assert_eq!(doing.tasks.len(), 1);
+        assert_eq!(doing.tasks[0].id, t_ops.id);
+
+        // Unresolved callers still see zero rows.
+        let unknown = r
+            .ledger
+            .list_visible(
+                &TaskListQuery {
+                    limit: 50,
+                    ..Default::default()
+                },
+                "unknown:s-ghost",
+            )
+            .await
+            .unwrap();
+        assert!(unknown.tasks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn schedule_caller_events_visible_reads_task_and_project() {
+        let r = rig().await;
+        let t_ops = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "ops work".into(),
+                    brief: "b".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: Some("alpha".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                },
+                "user",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let t_user = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "user work".into(),
+                    brief: "b".into(),
+                    owner: Owner::User,
+                    reviewer: None,
+                    parent: None,
+                    project: Some("alpha".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                },
+                "user",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+
+        // Per-task `events_visible` goes through `can_see`.
+        let by_task = r
+            .ledger
+            .events_visible(
+                &TaskEventsQuery {
+                    task: Some(t_ops.id.clone()),
+                    limit: 50,
+                    ..Default::default()
+                },
+                "schedule:x",
+            )
+            .await
+            .unwrap();
+        assert!(
+            !by_task.events.is_empty(),
+            "schedule caller must read task events for agent-owned task"
+        );
+        assert!(by_task.events.iter().all(|e| e.task_id == t_ops.id.0));
+
+        // Per-project `events_visible` filters tasks through `can_see`.
+        let by_project = r
+            .ledger
+            .events_visible(
+                &TaskEventsQuery {
+                    project: Some("alpha".into()),
+                    limit: 50,
+                    ..Default::default()
+                },
+                "schedule:x",
+            )
+            .await
+            .unwrap();
+        let seen_tasks: HashSet<String> = by_project
+            .events
+            .iter()
+            .map(|e| e.task_id.clone())
+            .collect();
+        assert_eq!(
+            seen_tasks,
+            set(&[&t_ops.id.0, &t_user.id.0]),
+            "schedule caller must read project events across all owners"
+        );
+    }
+
+    #[tokio::test]
+    async fn schedule_caller_writes_stay_fail_closed() {
+        let mut r = rig().await;
+        r.ledger.cfg.cross_task_write_cap = 1;
+
+        // 1. create: priority is refused for `schedule:x`.
+        let create_err = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Backlog,
+                    title: "urgent by schedule".into(),
+                    brief: "b".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: None,
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: Some(Priority::Urgent),
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                },
+                "schedule:x",
+                Some("s-sched"),
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(create_err, "only the user or a desk may set priority");
+
+        // 2. move_to: user-only shortcut (backlog -> done) and owner/reviewer moves are refused.
+        let backlog = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Backlog,
+                    title: "queued".into(),
+                    brief: "b".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: Some(Owner::User),
+                    parent: None,
+                    project: None,
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                },
+                "user",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let move_backlog_err = r
+            .ledger
+            .move_to(
+                &backlog.id,
+                TaskState::Done,
+                None,
+                None,
+                None,
+                "schedule:x",
+                Some("s-sched"),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            move_backlog_err.contains("is not allowed"),
+            "unexpected move error: {move_backlog_err}"
+        );
+
+        let doing = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&doing.id, "s-ops", "agent:ops")
+            .await
+            .unwrap();
+        let move_review_err = r
+            .ledger
+            .move_to(
+                &doing.id,
+                TaskState::Review,
+                None,
+                None,
+                None,
+                "schedule:x",
+                Some("s-sched"),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            move_review_err.contains("review is the owner's"),
+            "unexpected move_to(Review) error: {move_review_err}"
+        );
+
+        // 3. update: priority is refused, and cross-task write cap still binds.
+        let upd_prio_err = r
+            .ledger
+            .update(
+                &backlog.id,
+                TaskPatch {
+                    priority: Some(Priority::High),
+                    ..Default::default()
+                },
+                "schedule:x",
+                Some("s-sched"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(upd_prio_err, "only the user or a desk may set priority");
+
+        let extra = r.task("agent:lead").await;
+        retitle(&mut r, &backlog, "schedule:x", "s-sched")
+            .await
+            .unwrap();
+        let cap_err = retitle(&mut r, &extra, "schedule:x", "s-sched")
+            .await
+            .unwrap_err();
+        assert!(
+            cap_err.starts_with("tasks.cross_task_write_cap"),
+            "{cap_err}"
+        );
+        assert!(
+            cap_err.contains("as non-owner caller `schedule:x`"),
+            "{cap_err}"
+        );
+
+        // 4. checkout: unconditionally refused for non-owner `schedule:x`.
+        let checkout_err = r
+            .ledger
+            .checkout(&extra.id, "s-sched", "schedule:x")
+            .await
+            .unwrap_err();
+        assert!(
+            checkout_err.contains("not the owner"),
+            "unexpected checkout error: {checkout_err}"
         );
     }
 }

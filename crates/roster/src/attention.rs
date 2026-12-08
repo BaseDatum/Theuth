@@ -39,6 +39,26 @@ pub const BUDGET_WARN: f64 = 0.8;
 /// (base class Notice), no alert; dismiss hides it, Unblock still works.
 pub const LEFT_DECISION: &str = "Decision left to the agent; it will act when it next runs";
 
+/// Action id for the one-press Lift action on every `limit:` [`AttentionItem`],
+/// invoking `agent_limit_lift`.
+pub const LIMIT_LIFT_ACTION_ID: &str = "lift_limit";
+
+/// Explicit one-press action offered by an [`AttentionItem`] (e.g. `lift_limit` → `agent_limit_lift`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct AttentionAction {
+    /// Stable action identifier (e.g. `"lift_limit"`).
+    pub id: String,
+    /// Human-readable button label (e.g. `"Lift"`).
+    pub label: String,
+    /// RPC method invoked when the owner presses this action (e.g. `"agent_limit_lift"`).
+    pub method: String,
+    /// Named RPC arguments passed to `method`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts", ts(type = "Record<string, string>", optional))]
+    pub params: std::collections::BTreeMap<String, String>,
+}
+
 /// What kind of decision an item wants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -215,6 +235,10 @@ pub struct AttentionItem {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub stop: Option<AttentionStop>,
+    /// Explicit one-press actions offered by this item (e.g. `lift_limit` calling `agent_limit_lift`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<AttentionAction>>", optional))]
+    pub actions: Vec<AttentionAction>,
 }
 
 impl AttentionItem {
@@ -264,6 +288,7 @@ impl AttentionItem {
             parent_session: None,
             path: Vec::new(),
             stop: None,
+            actions: Vec::new(),
         }
     }
 }
@@ -747,6 +772,8 @@ pub struct Inputs {
     pub packets: Vec<tasks::packet::Packet>,
     /// The roster.
     pub agents: Vec<AgentSummary>,
+    /// Active per-agent rate-limit breach episodes (at most one per `(subject, limit)`).
+    pub limit_breaches: Vec<crate::limits::LimitBreach>,
     /// Pending permission prompts with when they arrived.
     pub approvals: Vec<(ApprovalRequested, u64)>,
     /// Mesh peers.
@@ -1382,6 +1409,72 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
         }
     }
 
+    // Per-agent engine-enforced rate-limit breach episodes: exactly one item per breach until lifted.
+    for b in &inputs.limit_breaches {
+        let who = b.subject_label();
+        let limit_name = b.kind.as_str();
+        let unit = match b.kind {
+            crate::limits::LimitKind::MaxSpawnsPerHour => "spawns",
+            crate::limits::LimitKind::MaxModelCallsPerHour => "model calls",
+        };
+        let exempt = b
+            .agent
+            .as_deref()
+            .is_none_or(|a| a == crate::types::AgentName::DEFAULT);
+        let status = if b.paused {
+            "paused"
+        } else if exempt {
+            "not paused (exempt)"
+        } else {
+            "refusing spawns (not paused)"
+        };
+        let children = if b.recent_children.is_empty() {
+            String::new()
+        } else {
+            let ids: Vec<String> = b.recent_children.iter().map(ToString::to_string).collect();
+            format!(" · recent children: {}", ids.join(", "))
+        };
+        let lift_hint = if b.paused {
+            "lift (Attention › Lift or `agent_limit_lift`) to resume and reset window"
+        } else {
+            "lift (Attention › Lift or `agent_limit_lift`) to reset window"
+        };
+        let title = format!(
+            "{who} hit {limit_name} ({}/{} in {}m)",
+            b.count, b.limit, b.window_mins
+        );
+        let detail = format!(
+            "{status}: {}/{} {unit} in last {}m{children}; {lift_hint}",
+            b.count, b.limit, b.window_mins
+        );
+        let lift_target = b
+            .agent
+            .clone()
+            .or_else(|| b.session.map(|s| format!("session:{s}")))
+            .unwrap_or_default();
+        let mut params = std::collections::BTreeMap::new();
+        params.insert("name".into(), lift_target);
+        params.insert("limit".into(), limit_name.to_owned());
+        let actions = vec![AttentionAction {
+            id: LIMIT_LIFT_ACTION_ID.to_owned(),
+            label: "Lift".to_owned(),
+            method: "agent_limit_lift".to_owned(),
+            params,
+        }];
+        out.push(AttentionItem {
+            agent: b.agent.clone(),
+            session: b.session.map(|s| s.to_string()),
+            actions,
+            ..item(
+                b.attention_id(),
+                AttentionKind::Budget,
+                title,
+                Some(detail),
+                b.at_ms,
+            )
+        });
+    }
+
     // 182 D9: one item per unreachable engine, id `node:<id>` — kind `home`
     // when tasks wait on it (the lease holder's view, past
     // `home_offline_ask_secs`): move them here, or keep waiting; nothing moves
@@ -1845,6 +1938,19 @@ pub struct ForceRecheck;
 /// Burst debounce window for high-frequency events (`ActivityAppended`, `WebViewsChanged`).
 const GATHER_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(80);
 
+/// Maximum consecutive stale `ApplyGather` drops before `ForceRecheck` waiters
+/// are answered from `self.cached` and the next retry backs off to
+/// `GATHER_DEBOUNCE`.
+///
+/// Answering waiters from `self.cached` (rather than applying the stale gather)
+/// guarantees that dismissed or snoozed items never reappear: every eager cache
+/// mutation (`DismissMany`, `SnoozeMany`, `finish_turn`, `TurnStarted`,
+/// `RescoreTick`) updates `self.cached` before bumping `cache_gen`. Backing off
+/// to `GATHER_DEBOUNCE` bounds the tight re-gather loop under a sustained stream
+/// of patches while still letting a clean full gather reconcile once the burst
+/// subsides.
+const MAX_STALE_GATHER_DROPS: u8 = 3;
+
 /// Snapshot of actor-local state passed into a background `gather_snapshot` task.
 struct GatherSnapshot {
     pool: SqlitePool,
@@ -1872,7 +1978,11 @@ struct GatherOutput {
 }
 
 /// `tell` (internal): background gather finished; apply to actor cache and publish diff.
-struct ApplyGather(Result<GatherOutput, String>);
+struct ApplyGather {
+    /// `cache_gen` captured when this gather started; stale gathers are dropped.
+    generation: u64,
+    res: Result<GatherOutput, String>,
+}
 
 /// Collect all attention inputs and persisted states off `Attention`'s mailbox,
 /// parallelizing independent actor `ask`s and DB queries.
@@ -1911,6 +2021,12 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
     let agents_fut = async {
         match &roster_actor {
             Some(r) => r.ask(crate::ListAgents).await.ok().unwrap_or_default(),
+            None => vec![],
+        }
+    };
+    let limit_breaches_fut = async {
+        match &roster_actor {
+            Some(r) => r.ask(crate::ListLimitBreaches).await.unwrap_or_default(),
             None => vec![],
         }
     };
@@ -2025,6 +2141,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
     let (
         tasks,
         agents,
+        limit_breaches,
         (peers, engines),
         handoffs,
         secrets,
@@ -2041,6 +2158,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
     ) = tokio::join!(
         tasks_fut,
         agents_fut,
+        limit_breaches_fut,
         mesh_fut,
         handoffs_fut,
         secrets_fut,
@@ -2358,6 +2476,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         tasks,
         packets,
         agents,
+        limit_breaches,
         approvals: snap.pending.values().cloned().collect(),
         peers,
         handoffs,
@@ -2419,6 +2538,12 @@ pub struct Attention {
     last: Vec<AttentionItem>,
     /// Latest cached snapshot served immediately by `ListAttention` without triggering `gather()`.
     cached: Vec<AttentionItem>,
+    /// Monotonic counter bumped on every eager cache patch; gathers capture this at start and
+    /// stale `ApplyGather` messages with an older generation are dropped rather than overwriting
+    /// newer patches.
+    cache_gen: u64,
+    /// Consecutive stale `ApplyGather` drops since the last clean gather or cap reset.
+    stale_gather_drops: u8,
     /// Whether at least one background gather has completed.
     warmed: bool,
     /// At most one background `gather_snapshot` task runs at a time; bursts collapse.
@@ -2472,6 +2597,8 @@ impl Attention {
                 rt: rt.clone(),
                 last: Vec::new(),
                 cached: Vec::new(),
+                cache_gen: 0,
+                stale_gather_drops: 0,
                 warmed: false,
                 gather_in_flight: false,
                 gather_pending: false,
@@ -2566,15 +2693,22 @@ impl Attention {
         }
     }
 
+    /// Record that `self.cached` was patched eagerly so any in-flight gather started before this
+    /// patch is rejected on arrival.
+    fn bump_cache_gen(&mut self) {
+        self.cache_gen = self.cache_gen.wrapping_add(1);
+    }
+
     /// Spawn a background `gather_snapshot` task (at most 1 in-flight).
     fn spawn_gather(&mut self, me: ActorRef<Self>) {
         self.gather_in_flight = true;
         self.gather_pending = false;
         self.gather_debounce_armed = false;
+        let generation = self.cache_gen;
         let snap = self.snapshot();
         tokio::spawn(async move {
             let res = gather_snapshot(snap).await;
-            let _ = me.tell(ApplyGather(res)).await;
+            let _ = me.tell(ApplyGather { generation, res }).await;
         });
     }
 
@@ -2728,6 +2862,7 @@ impl Attention {
                 row.at_ms,
             )
         });
+        self.bump_cache_gen();
         self.schedule_gather(me, None);
     }
 }
@@ -2750,10 +2885,35 @@ impl Message<ApplyGather> for Attention {
 
     async fn handle(
         &mut self,
-        ApplyGather(res): ApplyGather,
+        ApplyGather { generation, res }: ApplyGather,
         ctx: &mut Context<Self, Self::Reply>,
     ) {
         self.gather_in_flight = false;
+        if generation != self.cache_gen {
+            // A cache patch landed after this gather started; drop the stale
+            // snapshot so `ListAttention` never regresses.
+            self.stale_gather_drops = self.stale_gather_drops.saturating_add(1);
+            self.gather_pending = false;
+            if self.stale_gather_drops >= MAX_STALE_GATHER_DROPS {
+                // Bound consecutive drops so a sustained stream of `cache_gen`
+                // bumps cannot livelock `ForceRecheck` waiters or spin tight
+                // immediate re-gathers. `self.cached` already reflects every
+                // eager patch (including dismissals and snoozes), so resolve
+                // waiters from it and defer the next gather behind
+                // `GATHER_DEBOUNCE`.
+                self.stale_gather_drops = 0;
+                let cached = Ok(self.cached.clone());
+                for tx in self.recheck_waiters.drain(..) {
+                    let _ = tx.send(cached.clone());
+                }
+                self.schedule_gather(ctx.actor_ref().clone(), Some(GATHER_DEBOUNCE));
+            } else {
+                // Immediately re-gather, keeping `ForceRecheck` waiters alive for it.
+                self.spawn_gather(ctx.actor_ref().clone());
+            }
+            return;
+        }
+        self.stale_gather_drops = 0;
         let outcome = match res {
             Ok(out) => {
                 // Keep asks that are still pending OR arrived after this gather started.
@@ -3254,6 +3414,7 @@ impl Message<agent::AgentEvent> for Attention {
                     Ok(true) => {
                         let prefix = format!("finished:{session_str}:");
                         self.cached.retain(|i| !i.id.starts_with(&prefix));
+                        self.bump_cache_gen();
                         self.schedule_gather(ctx.actor_ref().clone(), None);
                     }
                     Ok(false) => {}
@@ -3618,6 +3779,9 @@ impl Message<DismissMany> for Attention {
         let mut next = self.cached.clone();
         next.retain(|i| !removed.contains(&i.id));
         self.apply_items(next, now_ms()).await;
+        if !removed.is_empty() {
+            self.bump_cache_gen();
+        }
         if had_decision {
             self.schedule_gather(ctx.actor_ref().clone(), Some(GATHER_DEBOUNCE));
         }
@@ -3656,6 +3820,9 @@ impl Message<SnoozeMany> for Attention {
         let mut next = self.cached.clone();
         next.retain(|i| !snoozed.contains(&i.id));
         self.apply_items(next, now).await;
+        if !snoozed.is_empty() {
+            self.bump_cache_gen();
+        }
         Ok(out)
     }
 }
@@ -3681,6 +3848,7 @@ impl Message<RescoreTick> for Attention {
                     self.cached
                         .retain(|i| i.kind != AttentionKind::Finished || live_ids.contains(&i.id));
                 }
+                self.bump_cache_gen();
             }
             Ok(false) => {}
             Err(e) => tracing::warn!("attention: prune finished: {e:#}"),
@@ -3764,6 +3932,8 @@ mod tests {
             no_progress_count: 0,
             resolved_blockers: vec![],
             next_wake_after_ms: None,
+            cost: None,
+            cost_flag: None,
         }
     }
 
@@ -3803,10 +3973,12 @@ mod tests {
                 memory_effort: None,
                 streams: 1,
                 suggestions: false,
+                limits: None,
                 body: "x".into(),
             },
             status,
             desk: None,
+            effective_limits: None,
             open_tasks: 0,
             spent_month: spent,
             error: None,
@@ -6242,88 +6414,634 @@ mod tests {
 
     /// 42 §5.5: publishing `SecretsEvent::Requested` / `UnlockRequested` wakes `Attention`
     /// immediately (scheduling a gather without waiting for `RescoreTick`).
-    #[tokio::test]
-    async fn secrets_event_wakes_attention_immediately() {
-        let dir = tempfile::tempdir().unwrap();
-        let rt = Runtime::new(Default::default(), dir.path().to_path_buf());
-        let store = Store::open(&dir.path().join("roster.sqlite"))
-            .await
-            .unwrap();
-        let actor = Attention::start(&rt, &store).await.unwrap();
-        // Wait for initial boot gather to finish.
-        let _ = actor.ask(ForceRecheck).await.unwrap();
+    #[test]
+    fn secrets_event_wakes_attention_immediately() {
+        use figment::providers::{Format, Yaml};
 
-        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        struct CountingSource(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+        crate::tests::with_engine_lock(async {
+            let _guard = crate::tests::RegistryGuard::new(&[ATTENTION_ACTOR]);
+            let dir = tempfile::tempdir().unwrap();
+            // Keep the periodic rescore tick far above the 5 s hang guard so it can never
+            // satisfy a wait that was meant to prove an immediate SecretsEvent wake.
+            let cfg = figment::Figment::new().merge(Yaml::string(
+                "roster:\n  attention:\n    rescore_secs: 3600\n",
+            ));
+            let rt = Runtime::new(cfg, dir.path().to_path_buf());
+            let store = Store::open(&dir.path().join("roster.sqlite"))
+                .await
+                .unwrap();
+            let actor = Attention::start(&rt, &store).await.unwrap();
+            // Wait for initial boot gather to finish.
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(5), actor.ask(ForceRecheck))
+                    .await
+                    .expect("initial ForceRecheck timed out")
+                    .unwrap();
+
+            let (tx, mut rx) = tokio::sync::watch::channel(0usize);
+            struct CountingSource(tokio::sync::watch::Sender<usize>);
+            #[async_trait::async_trait]
+            impl Source for CountingSource {
+                async fn items(&self) -> Vec<AttentionItem> {
+                    self.0.send_modify(|n| *n += 1);
+                    Vec::new()
+                }
+            }
+            let wait_above =
+                async |rx: &mut tokio::sync::watch::Receiver<usize>, floor: usize, why: &str| {
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        rx.wait_for(|&n| n > floor),
+                    )
+                    .await
+                    .unwrap_or_else(|_| panic!("{why}"))
+                    .unwrap();
+                    *rx.borrow()
+                };
+
+            actor
+                .tell(RegisterSource(std::sync::Arc::new(CountingSource(tx))))
+                .await
+                .unwrap();
+            // Wait for the RegisterSource gather to complete.
+            let before = wait_above(&mut rx, 0, "RegisterSource must trigger gather").await;
+            assert!(before >= 1);
+
+            // Publish `SecretsEvent::UnlockRequested` on the bus; Attention must gather immediately.
+            rt.publish(secrets::SecretsEvent::UnlockRequested {
+                id: secrets::RequestId(uuid::Uuid::new_v4()),
+                conn: "personal".into(),
+                backend: "bw".into(),
+                account: "me@example.com".into(),
+                reason: "tool call needs bw/personal/x".into(),
+            })
+            .await;
+            let after_unlock = wait_above(
+                &mut rx,
+                before,
+                "UnlockRequested must wake Attention immediately",
+            )
+            .await;
+            assert!(
+                after_unlock > before,
+                "UnlockRequested must wake Attention immediately"
+            );
+
+            // Publish `SecretsEvent::Requested`; Attention must gather immediately again.
+            rt.publish(secrets::SecretsEvent::Requested {
+                id: secrets::RequestId(uuid::Uuid::new_v4()),
+                session: runtime::SessionId::new(),
+                name: "API_KEY".into(),
+                note: "for deploy".into(),
+                current: None,
+                title: None,
+                fields: vec![],
+                expires: None,
+                destination: None,
+            })
+            .await;
+            let after_requested = wait_above(
+                &mut rx,
+                after_unlock,
+                "SecretRequested must wake Attention immediately",
+            )
+            .await;
+            assert!(
+                after_requested > after_unlock,
+                "SecretRequested must wake Attention immediately"
+            );
+            actor.kill();
+            actor.wait_for_shutdown().await;
+        });
+    }
+
+    /// A gather that started before an eager cache mutation (`DismissMany`, `TurnFinished`)
+    /// must not overwrite `self.cached` when its `ApplyGather` lands, and `ForceRecheck`
+    /// waiters must still resolve via the fresh gather spawned in its place.
+    #[test]
+    fn stale_gather_does_not_overwrite_newer_cache_patch() {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use figment::providers::{Format, Yaml};
+        use runtime::kameo_actors::message_bus::Publish;
+        use tokio::sync::oneshot;
+
+        type Gate = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
+        struct GatedSource(Arc<Mutex<VecDeque<Gate>>>);
+
         #[async_trait::async_trait]
-        impl Source for CountingSource {
+        impl Source for GatedSource {
             async fn items(&self) -> Vec<AttentionItem> {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let gate = self.0.lock().unwrap().pop_front();
+                if let Some((entered, release)) = gate {
+                    let _ = entered.send(());
+                    let _ = release.await;
+                }
                 Vec::new()
             }
         }
-        actor
-            .tell(RegisterSource(std::sync::Arc::new(CountingSource(
-                calls.clone(),
-            ))))
-            .await
-            .unwrap();
-        // Wait for the RegisterSource gather to complete.
-        for _ in 0..50 {
-            if calls.load(std::sync::atomic::Ordering::SeqCst) >= 1 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        let before = calls.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(before >= 1);
 
-        // Publish `SecretsEvent::UnlockRequested` on the bus; Attention must gather immediately.
-        rt.publish(secrets::SecretsEvent::UnlockRequested {
-            id: secrets::RequestId(uuid::Uuid::new_v4()),
-            conn: "personal".into(),
-            backend: "bw".into(),
-            account: "me@example.com".into(),
-            reason: "tool call needs bw/personal/x".into(),
-        })
-        .await;
-        for _ in 0..50 {
-            if calls.load(std::sync::atomic::Ordering::SeqCst) > before {
-                break;
+        #[derive(kameo::Actor)]
+        struct SeenApproval(tokio::sync::watch::Sender<bool>);
+        impl Message<ApprovalRequested> for SeenApproval {
+            type Reply = ();
+            async fn handle(&mut self, _: ApprovalRequested, _: &mut Context<Self, ()>) {
+                let _ = self.0.send(true);
             }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        let after_unlock = calls.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(
-            after_unlock > before,
-            "UnlockRequested must wake Attention immediately"
-        );
 
-        // Publish `SecretsEvent::Requested`; Attention must gather immediately again.
-        rt.publish(secrets::SecretsEvent::Requested {
-            id: secrets::RequestId(uuid::Uuid::new_v4()),
-            session: runtime::SessionId::new(),
-            name: "API_KEY".into(),
-            note: "for deploy".into(),
-            current: None,
-            title: None,
-            fields: vec![],
-            expires: None,
-            destination: None,
-        })
-        .await;
-        for _ in 0..50 {
-            if calls.load(std::sync::atomic::Ordering::SeqCst) > after_unlock {
-                break;
+        let make_gate = || {
+            let (entered_tx, entered_rx) = oneshot::channel();
+            let (release_tx, release_rx) = oneshot::channel();
+            ((entered_tx, release_rx), entered_rx, release_tx)
+        };
+
+        crate::tests::with_engine_lock(async {
+            let _guard = crate::tests::RegistryGuard::new(&[
+                agent::AGENT_ACTOR,
+                ATTENTION_ACTOR,
+                tools::APPROVAL_ACTOR,
+            ]);
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = figment::Figment::new().merge(Yaml::string(
+                "roster:\n  alert_delay_ms: 600000\n  attention:\n    rescore_secs: 3600\n",
+            ));
+            let rt = Runtime::new(cfg, dir.path().to_path_buf());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let approval =
+                tools::Approval::spawn(tools::Approval::new(rt.clone(), Duration::from_secs(60)));
+            approval.register(tools::APPROVAL_ACTOR).unwrap();
+            let store = Store::open(&dir.path().join("roster.sqlite"))
+                .await
+                .unwrap();
+            let actor = Attention::start(&rt, &store).await.unwrap();
+            let (req_tx, mut req_rx) = tokio::sync::watch::channel(false);
+            let seen_approval = SeenApproval::spawn(SeenApproval(req_tx));
+            rt.subscribe::<SeenApproval, ApprovalRequested>(&seen_approval)
+                .await;
+
+            // Settle initial boot gather, then enqueue a pending approval so `self.pending`
+            // holds it before any gated gather starts.
+            let _ = tokio::time::timeout(Duration::from_secs(5), actor.ask(ForceRecheck))
+                .await
+                .expect("boot ForceRecheck timed out")
+                .unwrap();
+            let approved = tokio::spawn({
+                let approval = approval.clone();
+                async move {
+                    approval
+                        .ask(tools::approval::RequestApproval {
+                            session: runtime::SessionId::new(),
+                            tool: "shell".into(),
+                            args: serde_json::json!({"command": "echo hi"}),
+                            risk: tools::Risk::Mutating,
+                            call_id: Some("stale-c1".into()),
+                            always_ask: None,
+                            secret_reads: Vec::new(),
+                            root_session: None,
+                        })
+                        .await
+                        .unwrap()
+                }
+            });
+            tokio::time::timeout(Duration::from_secs(5), req_rx.wait_for(|&seen| seen))
+                .await
+                .expect("ApprovalRequested was not published")
+                .unwrap();
+            rt.bus.ask(Publish(())).await.unwrap();
+            let initial = tokio::time::timeout(Duration::from_secs(5), actor.ask(ForceRecheck))
+                .await
+                .expect("approval ForceRecheck timed out")
+                .unwrap();
+            let approval_id = initial
+                .iter()
+                .find(|i| i.kind == AttentionKind::Approval)
+                .expect("approval must be listed before gated gather")
+                .id
+                .clone();
+
+            let (gate1, g1_entered, g1_release) = make_gate();
+            let (gate2, g2_entered, g2_release) = make_gate();
+            let (gate3, g3_entered, g3_release) = make_gate();
+            let (gate4, g4_entered, g4_release) = make_gate();
+            let (gate5, g5_entered, g5_release) = make_gate();
+            let (gate6, g6_entered, g6_release) = make_gate();
+            let gates = Arc::new(Mutex::new(VecDeque::from([
+                gate1, gate2, gate3, gate4, gate5, gate6,
+            ])));
+
+            // Phase 1: RegisterSource kicks off Gather #1, which snapshots `self.pending`
+            // (containing `approval_id`) synchronously before spawning and blocks on gate1.
+            // Because `approvals` comes solely from that snapshot, releasing Gather #1 after
+            // `DismissMany` is guaranteed to hold a stale snapshot regardless of SQLite timing.
+            actor
+                .ask(RegisterSource(Arc::new(GatedSource(gates))))
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), g1_entered)
+                .await
+                .expect("gather #1 did not start")
+                .unwrap();
+
+            let outcomes = actor
+                .ask(DismissMany {
+                    target: AttentionTarget {
+                        ids: vec![approval_id.clone()],
+                        filter: None,
+                    },
+                    actor: "user".into(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(outcomes.len(), 1);
+            assert_eq!(outcomes[0].resolution, AttentionResolution::NotRun);
+            let r = tokio::time::timeout(Duration::from_secs(5), approved)
+                .await
+                .expect("approval request did not resolve")
+                .unwrap();
+            assert!(r.dismissed && !r.timed_out);
+            rt.bus.ask(Publish(())).await.unwrap();
+
+            let pending1 = actor.ask(ForceRecheck).enqueue().await.unwrap();
+            let recheck1 = tokio::spawn(async move { pending1.await.unwrap() });
+            let after_dismiss_immediate = actor.ask(ListAttention).await.unwrap();
+            assert!(
+                after_dismiss_immediate.iter().all(|i| i.id != approval_id),
+                "DismissMany must eagerly remove approval from cached list: {after_dismiss_immediate:?}"
+            );
+
+            // Release stale Gather #1; waiting for g2_entered proves Gather #1's
+            // ApplyGather finished while corrective Gather #2 is still held in flight.
+            g1_release.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), g2_entered)
+                .await
+                .expect("corrective gather #2 did not start")
+                .unwrap();
+
+            let after_approval_stale = actor.ask(ListAttention).await.unwrap();
+            assert!(
+                after_approval_stale.iter().all(|i| i.id != approval_id),
+                "stale ApplyGather must not resurrect dismissed approval: {after_approval_stale:?}"
+            );
+            assert!(
+                !recheck1.is_finished(),
+                "ForceRecheck waiter must not resolve from a dropped stale gather"
+            );
+
+            g2_release.send(()).unwrap();
+            let settled1 = tokio::time::timeout(Duration::from_secs(5), recheck1)
+                .await
+                .expect("recheck1 timed out")
+                .unwrap();
+            assert!(
+                settled1.iter().all(|i| i.id != approval_id),
+                "ForceRecheck must resolve without the dismissed approval: {settled1:?}"
+            );
+
+            // Phase 2: GatherTick kicks off Gather #3 (blocks on gate3), then TurnFinished
+            // eagerly adds a `finished:` item to `self.cached`.
+            actor.tell(GatherTick).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), g3_entered)
+                .await
+                .expect("gather #3 did not start")
+                .unwrap();
+
+            let session = runtime::SessionId::new();
+            let turn = runtime::TurnId::new();
+            let expected_id = format!("finished:{session}:{turn}");
+            actor
+                .ask(agent::AgentEvent::TurnFinished {
+                    session,
+                    turn,
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            let immediate = actor.ask(ListAttention).await.unwrap();
+            assert!(
+                immediate.iter().any(|i| i.id == expected_id),
+                "TurnFinished must eagerly patch cached list: {immediate:?}"
+            );
+
+            // Enqueue ForceRecheck directly into the actor's FIFO mailbox before
+            // round-tripping ListAttention so its waiter is guaranteed registered
+            // before gate3 opens.
+            let pending2 = actor.ask(ForceRecheck).enqueue().await.unwrap();
+            let recheck2 = tokio::spawn(async move { pending2.await.unwrap() });
+            let _ = actor.ask(ListAttention).await.unwrap();
+
+            // Release stale Gather #3; waiting for g4_entered proves Gather #3's
+            // ApplyGather finished while corrective Gather #4 is still held in flight.
+            g3_release.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), g4_entered)
+                .await
+                .expect("corrective gather #4 did not start")
+                .unwrap();
+
+            // Direct ListAttention right after stale ApplyGather must still show the patch.
+            let after_stale = actor.ask(ListAttention).await.unwrap();
+            assert!(
+                after_stale.iter().any(|i| i.id == expected_id),
+                "stale ApplyGather must not overwrite eager TurnFinished patch: {after_stale:?}"
+            );
+            assert!(
+                !recheck2.is_finished(),
+                "ForceRecheck waiter must not resolve from a dropped stale gather"
+            );
+
+            // Release Gather #4 and verify ForceRecheck resolves with the fresh snapshot.
+            g4_release.send(()).unwrap();
+            let settled2 = tokio::time::timeout(Duration::from_secs(5), recheck2)
+                .await
+                .expect("recheck2 timed out")
+                .unwrap();
+            assert!(
+                settled2.iter().any(|i| i.id == expected_id),
+                "ForceRecheck must resolve with the finished card: {settled2:?}"
+            );
+
+            // Phase 3: ForceRecheck starts Gather #5 (`gather_pending == false`), then a
+            // hidden-only DismissMany patches `cached` without scheduling a gather.
+            // Dropping stale Gather #5 must still re-gather and resolve recheck3 (no hang).
+            let pending3 = actor.ask(ForceRecheck).enqueue().await.unwrap();
+            let recheck3 = tokio::spawn(async move { pending3.await.unwrap() });
+            tokio::time::timeout(Duration::from_secs(5), g5_entered)
+                .await
+                .expect("gather #5 did not start")
+                .unwrap();
+
+            let outcomes = actor
+                .ask(DismissMany {
+                    target: AttentionTarget {
+                        ids: vec![expected_id.clone()],
+                        filter: None,
+                    },
+                    actor: "user".into(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(outcomes.len(), 1);
+            assert_eq!(outcomes[0].resolution, AttentionResolution::Hidden);
+
+            // Release stale Gather #5 (captured before DismissMany); waiting for g6_entered
+            // proves Gather #5 was dropped and a fresh Gather #6 was spawned in its place.
+            g5_release.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), g6_entered)
+                .await
+                .expect("fresh gather #6 after stale drop did not start")
+                .unwrap();
+
+            let after_dismiss_stale = actor.ask(ListAttention).await.unwrap();
+            assert!(
+                after_dismiss_stale.iter().all(|i| i.id != expected_id),
+                "stale ApplyGather must not resurrect a dismissed item: {after_dismiss_stale:?}"
+            );
+            assert!(
+                !recheck3.is_finished(),
+                "ForceRecheck waiter must wait for the fresh gather #6"
+            );
+
+            g6_release.send(()).unwrap();
+            let settled3 = tokio::time::timeout(Duration::from_secs(5), recheck3)
+                .await
+                .expect("recheck3 must resolve after stale gather drop (no hang)")
+                .unwrap();
+            assert!(
+                settled3.iter().all(|i| i.id != expected_id),
+                "settled post-dismiss list must omit the dismissed item: {settled3:?}"
+            );
+
+            seen_approval.kill();
+            actor.kill();
+            actor.wait_for_shutdown().await;
+            approval.kill();
+            approval.wait_for_shutdown().await;
+            agents.kill();
+            agents.wait_for_shutdown().await;
+        });
+    }
+
+    /// A sustained stream of `cache_gen` bumps landing during every gather must not livelock
+    /// `ForceRecheck` waiters: after `MAX_STALE_GATHER_DROPS` consecutive stale drops, waiters
+    /// resolve from `self.cached` without ever resurrecting dismissed or snoozed items.
+    #[test]
+    fn stale_gather_drops_are_bounded_for_force_recheck() {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use figment::providers::{Format, Yaml};
+        use tokio::sync::oneshot;
+
+        type Gate = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
+        struct GatedSource(Arc<Mutex<VecDeque<Gate>>>);
+
+        #[async_trait::async_trait]
+        impl Source for GatedSource {
+            async fn items(&self) -> Vec<AttentionItem> {
+                let gate = self.0.lock().unwrap().pop_front();
+                if let Some((entered, release)) = gate {
+                    let _ = entered.send(());
+                    let _ = release.await;
+                }
+                Vec::new()
             }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        assert!(
-            calls.load(std::sync::atomic::Ordering::SeqCst) > after_unlock,
-            "SecretRequested must wake Attention immediately"
-        );
-        actor.kill();
-        actor.wait_for_shutdown().await;
+
+        const PATCHES: usize = 5;
+
+        crate::tests::with_engine_lock(async {
+            let _guard = crate::tests::RegistryGuard::new(&[agent::AGENT_ACTOR, ATTENTION_ACTOR]);
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = figment::Figment::new().merge(Yaml::string(
+                "roster:\n  alert_delay_ms: 600000\n  attention:\n    rescore_secs: 3600\n",
+            ));
+            let rt = Runtime::new(cfg, dir.path().to_path_buf());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let store = Store::open(&dir.path().join("roster.sqlite"))
+                .await
+                .unwrap();
+            let actor = Attention::start(&rt, &store).await.unwrap();
+
+            // Seed two finished cards so patch 0 can dismiss one and patch 1 can snooze the
+            // other, proving the bounded fallback never resurrects either.
+            let dismiss_session = runtime::SessionId::new();
+            let dismiss_turn = runtime::TurnId::new();
+            let dismissed_id = format!("finished:{dismiss_session}:{dismiss_turn}");
+            actor
+                .ask(agent::AgentEvent::TurnFinished {
+                    session: dismiss_session,
+                    turn: dismiss_turn,
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            let snooze_session = runtime::SessionId::new();
+            let snooze_turn = runtime::TurnId::new();
+            let snoozed_id = format!("finished:{snooze_session}:{snooze_turn}");
+            actor
+                .ask(agent::AgentEvent::TurnFinished {
+                    session: snooze_session,
+                    turn: snooze_turn,
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            let seeded = tokio::time::timeout(Duration::from_secs(5), actor.ask(ForceRecheck))
+                .await
+                .expect("seed ForceRecheck timed out")
+                .unwrap();
+            assert!(seeded.iter().any(|i| i.id == dismissed_id));
+            assert!(seeded.iter().any(|i| i.id == snoozed_id));
+
+            // Prepare PATCHES + 1 gates: each of the first PATCHES gathers gets a `cache_gen`
+            // bump while open, and the trailing sentinel gather stays blocked while we check
+            // that `ForceRecheck` already resolved via the cap.
+            let mut gates = VecDeque::with_capacity(PATCHES + 1);
+            let mut entered = Vec::with_capacity(PATCHES + 1);
+            let mut release = Vec::with_capacity(PATCHES + 1);
+            for _ in 0..=PATCHES {
+                let (entered_tx, entered_rx) = oneshot::channel();
+                let (release_tx, release_rx) = oneshot::channel();
+                gates.push_back((entered_tx, release_rx));
+                entered.push(entered_rx);
+                release.push(release_tx);
+            }
+            let mut entered = entered.into_iter();
+            let mut release = release.into_iter();
+
+            // RegisterSource starts gather #0 immediately and blocks on gate #0.
+            actor
+                .ask(RegisterSource(Arc::new(GatedSource(Arc::new(Mutex::new(
+                    gates,
+                ))))))
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), entered.next().unwrap())
+                .await
+                .expect("gather #0 did not start")
+                .unwrap();
+
+            // Register a ForceRecheck waiter before releasing gather #0.
+            let pending = actor.ask(ForceRecheck).enqueue().await.unwrap();
+            let recheck = tokio::spawn(async move { pending.await.unwrap() });
+            let _ = actor.ask(ListAttention).await.unwrap();
+
+            let mut added_ids = Vec::new();
+            for i in 0..PATCHES {
+                if i > 0 {
+                    tokio::time::timeout(Duration::from_secs(5), entered.next().unwrap())
+                        .await
+                        .unwrap_or_else(|_| panic!("gather #{i} did not start"))
+                        .unwrap();
+                    if i < usize::from(MAX_STALE_GATHER_DROPS) {
+                        assert!(
+                            !recheck.is_finished(),
+                            "ForceRecheck resolved early after {i} stale drop(s)"
+                        );
+                    }
+                }
+                match i {
+                    0 => {
+                        let out = actor
+                            .ask(DismissMany {
+                                target: AttentionTarget {
+                                    ids: vec![dismissed_id.clone()],
+                                    filter: None,
+                                },
+                                actor: "user".into(),
+                            })
+                            .await
+                            .unwrap();
+                        assert_eq!(out[0].resolution, AttentionResolution::Hidden);
+                    }
+                    1 => {
+                        let out = actor
+                            .ask(SnoozeMany {
+                                target: AttentionTarget {
+                                    ids: vec![snoozed_id.clone()],
+                                    filter: None,
+                                },
+                                until_ms: now_ms().saturating_add(3_600_000),
+                            })
+                            .await
+                            .unwrap();
+                        assert_eq!(out[0].resolution, AttentionResolution::Snoozed);
+                    }
+                    _ => {
+                        let session = runtime::SessionId::new();
+                        let turn = runtime::TurnId::new();
+                        added_ids.push(format!("finished:{session}:{turn}"));
+                        actor
+                            .ask(agent::AgentEvent::TurnFinished {
+                                session,
+                                turn,
+                                stop_reason: "end_turn".into(),
+                                usage: agent::Usage::default(),
+                                context: 0,
+                            })
+                            .await
+                            .unwrap();
+                    }
+                }
+                release.next().unwrap().send(()).unwrap();
+            }
+
+            // Wait for the trailing gather to block on the sentinel gate so all PATCHES stale
+            // `ApplyGather` messages have been handled, while the sentinel gather remains open.
+            tokio::time::timeout(Duration::from_secs(5), entered.next().unwrap())
+                .await
+                .expect("sentinel gather did not start")
+                .unwrap();
+
+            let settled = tokio::time::timeout(Duration::from_secs(2), recheck)
+                .await
+                .expect("ForceRecheck waiter livelocked across consecutive stale gather drops")
+                .unwrap();
+            assert!(
+                settled.iter().all(|i| i.id != dismissed_id),
+                "bounded fallback must not resurrect dismissed item: {settled:?}"
+            );
+            assert!(
+                settled.iter().all(|i| i.id != snoozed_id),
+                "bounded fallback must not resurrect snoozed item: {settled:?}"
+            );
+            assert!(
+                settled.iter().any(|i| i.id == added_ids[0]),
+                "bounded fallback must include patch at drop cap: {settled:?}"
+            );
+
+            let listed = actor.ask(ListAttention).await.unwrap();
+            assert!(listed.iter().all(|i| i.id != dismissed_id));
+            assert!(listed.iter().all(|i| i.id != snoozed_id));
+            for id in &added_ids {
+                assert!(
+                    listed.iter().any(|i| &i.id == id),
+                    "cached list missing {id}: {listed:?}"
+                );
+            }
+
+            // Release the sentinel gate before shutdown.
+            release.next().unwrap().send(()).unwrap();
+            actor.kill();
+            actor.wait_for_shutdown().await;
+            agents.kill();
+            agents.wait_for_shutdown().await;
+        });
     }
 
     /// Unpinned-routine AttentionSink adapter: raising twice for the same file produces
