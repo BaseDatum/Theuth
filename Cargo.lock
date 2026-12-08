@@ -20053,6 +20053,7 @@ dependencies = [
  "hmac 0.13.0",
  "ml-kem",
  "platform",
+ "pqsig",
  "rand 0.10.3",
  "reqwest 0.13.5",
  "rustls",

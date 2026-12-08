@@ -1,0 +1,1108 @@
+//! Update and startup stage slots for remote nodes (STAGE CONTRACT v2).
+//!
+//! While an engine is updating or restarting and unreachable on `/h/{id}`, it posts
+//! signed stage updates here and the owner's devices poll them.
+//!
+//! Slots are keyed by `stage_id = base64url_nopad(sha256(engine_mldsa_pub_bytes))` (43 chars)
+//! using the engine's existing FIPS 204 ML-DSA-65 link-3 identity (`<data_dir>/link/identity.mldsa`).
+//! The relay stays blind to pairings and creates no new keys:
+//!
+//! - `POST /stage/v1/{stage_id}`: authenticates the engine's ML-DSA-65 pubkey against `stage_id`,
+//!   verifies its signature over `theuth/stage/v1\n{stage_id}\n{seq}\n{payload_hash}`, enforces
+//!   monotonic `seq`, stores the latest [`MAX_HISTORY`] records and latest `readers` allowlist,
+//!   and responds `204` (`403` on auth failure, `409` on stale/replayed `seq`, `503` on cap).
+//! - `POST /stage/v1/{stage_id}/read`: checks `at` within ±120 s and verifies the device's
+//!   ML-DSA-65 signature over `theuth/stage-read/v1\n{stage_id}\n{at}` (`403` on failure without
+//!   revealing slot existence), returns `404` when the slot is absent or expired (before checking
+//!   `readers`), returns `403` when `sha256(device_pubkey)` is not in `readers`, or `200` JSON
+//!   with `Cache-Control: no-store`.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use axum::Router;
+use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::header::CACHE_CONTROL;
+use axum::http::{HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+
+/// How long a stage slot lives from its last accepted post (24 hours).
+pub const TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Maximum number of stage records retained per `stage_id` (newest first).
+pub const MAX_HISTORY: usize = 20;
+/// Maximum number of authorized reader hashes per post.
+pub const MAX_READERS: usize = 32;
+/// Maximum HTTP request body size for stage endpoints (32 KiB).
+pub const MAX_BODY_BYTES: usize = 32 * 1024;
+/// Allowed clock skew on read requests (±120 s).
+pub const READ_CLOCK_SKEW_SECS: u64 = 120;
+/// Default cap on simultaneous stage slots; posts past it answer 503.
+pub const DEFAULT_MAX_ENTRIES: usize = 4096;
+/// Default cap on total tracked slot bytes; posts past it answer 503.
+pub const DEFAULT_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// Domain-separation prefix for `POST /stage/v1/{stage_id}` signatures.
+pub const STAGE_POST_TAG: &[u8] = b"theuth/stage/v1\n";
+/// Domain-separation prefix for `POST /stage/v1/{stage_id}/read` signatures.
+pub const STAGE_READ_TAG: &[u8] = b"theuth/stage-read/v1\n";
+
+/// `base64url_nopad(32 bytes)`.
+const HASH_B64_LEN: usize = 43;
+/// Maximum byte length of `version` / `target_version`.
+const MAX_VERSION_LEN: usize = 128;
+/// Maximum byte length of `error`.
+const MAX_ERROR_LEN: usize = 1024;
+
+/// Lifecycle stage reported by an engine during remote update and startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    /// Downloading the target release archive.
+    Downloading,
+    /// Installing the verified release binary.
+    Installing,
+    /// Handing off to the newly installed binary.
+    Restarting,
+    /// Early startup before mesh/sessions/UI-server initialization.
+    Starting,
+    /// RPC server is up and serving requests.
+    Ready,
+    /// Update or startup failed (`error` must be set).
+    Failed,
+}
+
+/// One stage record emitted by an engine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageRec {
+    /// Current lifecycle stage.
+    pub stage: Stage,
+    /// Running engine version.
+    pub version: String,
+    /// Target version when updating, or `null`.
+    pub target_version: Option<String>,
+    /// Failure description; set if and only if `stage == Stage::Failed`.
+    pub error: Option<String>,
+    /// Engine wall-clock timestamp in Unix milliseconds.
+    pub at_ms: u64,
+}
+
+impl StageRec {
+    fn is_valid(&self) -> bool {
+        if self.version.is_empty() || self.version.len() > MAX_VERSION_LEN {
+            return false;
+        }
+        if let Some(target) = self.target_version.as_deref()
+            && (target.is_empty() || target.len() > MAX_VERSION_LEN)
+        {
+            return false;
+        }
+        match self.stage {
+            Stage::Failed => self
+                .error
+                .as_deref()
+                .is_some_and(|e| !e.is_empty() && e.len() <= MAX_ERROR_LEN),
+            _ => self.error.is_none(),
+        }
+    }
+}
+
+/// Request body for `POST /stage/v1/{stage_id}`.
+#[derive(Deserialize)]
+struct PostRequest {
+    v: u8,
+    seq: u64,
+    rec: StageRec,
+    readers: Vec<String>,
+    pubkey: String,
+    sig: String,
+}
+
+/// Request body for `POST /stage/v1/{stage_id}/read`.
+#[derive(Deserialize)]
+struct ReadRequest {
+    device_pubkey: String,
+    at: u64,
+    sig: String,
+}
+
+/// Response body for `POST /stage/v1/{stage_id}/read` (`200 OK`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadResponse {
+    /// The 43-char `stage_id` (`base64url_nopad(sha256(engine_mldsa_pub))`).
+    pub stage_id: String,
+    /// Most recently posted stage record (`history[0]`).
+    pub last: StageRec,
+    /// Stage history, newest first, at most [`MAX_HISTORY`] entries.
+    pub history: Vec<StageRec>,
+    /// Relay Unix timestamp in milliseconds when the slot was last updated.
+    pub updated_ms: u64,
+}
+
+struct Slot {
+    last_seq: u64,
+    history: VecDeque<StageRec>,
+    readers: HashSet<[u8; 32]>,
+    updated_at: Instant,
+    updated_ms: u64,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct Store {
+    slots: HashMap<[u8; 32], Slot>,
+    total_bytes: usize,
+}
+
+impl Store {
+    fn prune_expired(&mut self, ttl: Duration) {
+        self.slots.retain(|_, slot| {
+            if slot.updated_at.elapsed() < ttl {
+                true
+            } else {
+                self.total_bytes = self.total_bytes.saturating_sub(slot.bytes);
+                false
+            }
+        });
+    }
+}
+
+/// Bounded, lazily expired in-memory store for engine stage slots.
+pub struct Stages {
+    store: Mutex<Store>,
+    ttl: Duration,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl Default for Stages {
+    fn default() -> Self {
+        Self {
+            store: Mutex::default(),
+            ttl: TTL,
+            max_entries: DEFAULT_MAX_ENTRIES,
+            max_bytes: DEFAULT_MAX_BYTES,
+        }
+    }
+}
+
+impl Stages {
+    /// Construct a store with custom TTL and entry/byte caps (tests).
+    #[cfg(test)]
+    pub fn with_limits(ttl: Duration, max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            store: Mutex::default(),
+            ttl,
+            max_entries,
+            max_bytes,
+        }
+    }
+
+    fn store(&self) -> std::sync::MutexGuard<'_, Store> {
+        self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The stage routes, merged into `main`'s router.
+pub fn routes(stages: Arc<Stages>) -> Router {
+    Router::new()
+        .route("/stage/v1/{stage_id}", post(post_stage))
+        .route("/stage/v1/{stage_id}/read", post(read_stage))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .with_state(stages)
+}
+
+fn no_store(status: StatusCode, body: impl IntoResponse) -> Response {
+    let mut r = (status, body).into_response();
+    r.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+fn b64url_nopad(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn decode_hash32(s: &str) -> Option<[u8; 32]> {
+    if s.len() != HASH_B64_LEN {
+        return None;
+    }
+    let v = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(s)
+        .ok()?;
+    v.try_into().ok()
+}
+
+fn unix_now_s() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn rec_bytes(rec: &StageRec) -> usize {
+    std::mem::size_of::<StageRec>()
+        + rec.version.len()
+        + rec.target_version.as_ref().map_or(0, String::len)
+        + rec.error.as_ref().map_or(0, String::len)
+}
+
+fn slot_bytes(history: &VecDeque<StageRec>, readers_len: usize) -> usize {
+    32 + std::mem::size_of::<Slot>()
+        + history.iter().map(rec_bytes).sum::<usize>()
+        + readers_len * 32
+}
+
+/// RFC 8785 (JCS) canonical JSON serialization (object keys sorted by UTF-16 code units,
+/// arrays preserve order, compact form).
+fn jcs(v: &serde_json::Value) -> String {
+    use serde_json::Value;
+    fn put(v: &Value, out: &mut String) {
+        match v {
+            Value::Object(m) => {
+                let mut keys: Vec<&String> = m.keys().collect();
+                keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+                out.push('{');
+                for (i, k) in keys.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&Value::String(k.clone()).to_string());
+                    out.push(':');
+                    put(&m[k], out);
+                }
+                out.push('}');
+            }
+            Value::Array(a) => {
+                out.push('[');
+                for (i, x) in a.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    put(x, out);
+                }
+                out.push(']');
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    let mut out = String::new();
+    put(v, &mut out);
+    out
+}
+
+/// `base64url_nopad(sha256(canonical_json({rec, readers})))`.
+pub(crate) fn payload_hash_b64url(rec: &StageRec, readers: &[String]) -> String {
+    let canonical = jcs(&serde_json::json!({
+        "rec": rec,
+        "readers": readers,
+    }));
+    let digest: [u8; 32] = Sha256::digest(canonical.as_bytes()).into();
+    b64url_nopad(&digest)
+}
+
+/// Signing body (following [`STAGE_POST_TAG`]) for `POST /stage/v1/{stage_id}`.
+pub(crate) fn post_signing_body(
+    stage_id: &str,
+    seq: u64,
+    rec: &StageRec,
+    readers: &[String],
+) -> String {
+    let hash = payload_hash_b64url(rec, readers);
+    format!("{stage_id}\n{seq}\n{hash}")
+}
+
+/// Signing body (following [`STAGE_READ_TAG`]) for `POST /stage/v1/{stage_id}/read`.
+pub(crate) fn read_signing_body(stage_id: &str, at: u64) -> String {
+    format!("{stage_id}\n{at}")
+}
+
+async fn post_stage(
+    State(stages): State<Arc<Stages>>,
+    Path(stage_id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(stage_id_bytes) = decode_hash32(&stage_id) else {
+        return no_store(StatusCode::BAD_REQUEST, "malformed stage_id");
+    };
+    let Ok(req) = serde_json::from_slice::<PostRequest>(&body) else {
+        return no_store(StatusCode::BAD_REQUEST, "malformed stage payload");
+    };
+    if req.v != 1 || !req.rec.is_valid() || req.readers.len() > MAX_READERS {
+        return no_store(StatusCode::BAD_REQUEST, "invalid stage payload");
+    }
+    let mut reader_set = HashSet::with_capacity(req.readers.len());
+    for r in &req.readers {
+        let Some(h) = decode_hash32(r) else {
+            return no_store(StatusCode::BAD_REQUEST, "malformed reader hash");
+        };
+        reader_set.insert(h);
+    }
+
+    let Ok(vk) = pqsig::VerifyingKey::from_b64url(&req.pubkey) else {
+        return no_store(StatusCode::FORBIDDEN, "");
+    };
+    if vk.sha256() != stage_id_bytes {
+        return no_store(StatusCode::FORBIDDEN, "");
+    }
+    let Ok(sig) = pqsig::Signature::from_b64url(&req.sig) else {
+        return no_store(StatusCode::FORBIDDEN, "");
+    };
+    let sign_body = post_signing_body(&stage_id, req.seq, &req.rec, &req.readers);
+    if vk
+        .verify_tagged(STAGE_POST_TAG, sign_body.as_bytes(), &sig)
+        .is_err()
+    {
+        return no_store(StatusCode::FORBIDDEN, "");
+    }
+
+    let mut store = stages.store();
+    store.prune_expired(stages.ttl);
+
+    let now_inst = Instant::now();
+    let now_ms = unix_now_ms();
+
+    if let Some(slot) = store.slots.get(&stage_id_bytes) {
+        if req.seq <= slot.last_seq {
+            return no_store(StatusCode::CONFLICT, "stale seq");
+        }
+        let dropped_bytes = if slot.history.len() >= MAX_HISTORY {
+            slot.history.back().map_or(0, rec_bytes)
+        } else {
+            0
+        };
+        let old_slot_bytes = slot.bytes;
+        let new_slot_bytes = old_slot_bytes - dropped_bytes - slot.readers.len() * 32
+            + rec_bytes(&req.rec)
+            + reader_set.len() * 32;
+        let new_total = store
+            .total_bytes
+            .saturating_sub(old_slot_bytes)
+            .saturating_add(new_slot_bytes);
+        if new_total > stages.max_bytes {
+            return no_store(StatusCode::SERVICE_UNAVAILABLE, "busy");
+        }
+        let slot = store
+            .slots
+            .get_mut(&stage_id_bytes)
+            .expect("slot checked present");
+        slot.last_seq = req.seq;
+        slot.history.push_front(req.rec);
+        slot.history.truncate(MAX_HISTORY);
+        slot.readers = reader_set;
+        slot.updated_at = now_inst;
+        slot.updated_ms = now_ms;
+        slot.bytes = new_slot_bytes;
+        debug_assert_eq!(slot.bytes, slot_bytes(&slot.history, slot.readers.len()));
+        store.total_bytes = new_total;
+        no_store(StatusCode::NO_CONTENT, ())
+    } else {
+        if store.slots.len() >= stages.max_entries {
+            return no_store(StatusCode::SERVICE_UNAVAILABLE, "busy");
+        }
+        let mut history = VecDeque::with_capacity(1);
+        history.push_front(req.rec);
+        let bytes = slot_bytes(&history, reader_set.len());
+        let new_total = store.total_bytes.saturating_add(bytes);
+        if new_total > stages.max_bytes {
+            return no_store(StatusCode::SERVICE_UNAVAILABLE, "busy");
+        }
+        store.slots.insert(
+            stage_id_bytes,
+            Slot {
+                last_seq: req.seq,
+                history,
+                readers: reader_set,
+                updated_at: now_inst,
+                updated_ms: now_ms,
+                bytes,
+            },
+        );
+        store.total_bytes = new_total;
+        no_store(StatusCode::NO_CONTENT, ())
+    }
+}
+
+async fn read_stage(
+    State(stages): State<Arc<Stages>>,
+    Path(stage_id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some(stage_id_bytes) = decode_hash32(&stage_id) else {
+        return no_store(StatusCode::BAD_REQUEST, "malformed stage_id");
+    };
+    let Ok(req) = serde_json::from_slice::<ReadRequest>(&body) else {
+        return no_store(StatusCode::BAD_REQUEST, "malformed read payload");
+    };
+
+    if unix_now_s().abs_diff(req.at) > READ_CLOCK_SKEW_SECS {
+        return no_store(StatusCode::FORBIDDEN, "");
+    }
+    let Ok(device_vk) = pqsig::VerifyingKey::from_b64url(&req.device_pubkey) else {
+        return no_store(StatusCode::FORBIDDEN, "");
+    };
+    let Ok(sig) = pqsig::Signature::from_b64url(&req.sig) else {
+        return no_store(StatusCode::FORBIDDEN, "");
+    };
+    let sign_body = read_signing_body(&stage_id, req.at);
+    if device_vk
+        .verify_tagged(STAGE_READ_TAG, sign_body.as_bytes(), &sig)
+        .is_err()
+    {
+        return no_store(StatusCode::FORBIDDEN, "");
+    }
+
+    let mut store = stages.store();
+    let expired = store
+        .slots
+        .get(&stage_id_bytes)
+        .is_some_and(|slot| slot.updated_at.elapsed() >= stages.ttl);
+    if expired {
+        if let Some(removed) = store.slots.remove(&stage_id_bytes) {
+            store.total_bytes = store.total_bytes.saturating_sub(removed.bytes);
+        }
+        return no_store(StatusCode::NOT_FOUND, "");
+    }
+    let Some(slot) = store.slots.get(&stage_id_bytes) else {
+        return no_store(StatusCode::NOT_FOUND, "");
+    };
+
+    if !slot.readers.contains(&device_vk.sha256()) {
+        return no_store(StatusCode::FORBIDDEN, "");
+    }
+
+    let resp = ReadResponse {
+        stage_id,
+        last: slot
+            .history
+            .front()
+            .expect("slot always has at least one record")
+            .clone(),
+        history: slot.history.iter().cloned().collect(),
+        updated_ms: slot.updated_ms,
+    };
+    no_store(StatusCode::OK, axum::Json(resp))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::body::Body;
+    use axum::extract::Request;
+    use axum::http::HeaderMap;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::App;
+    use crate::relay::Relay;
+
+    fn keypair(seed_byte: u8) -> (pqsig::SigningKey, pqsig::VerifyingKey, String) {
+        let sk = pqsig::SigningKey::from_seed(&[seed_byte; pqsig::SEED_LEN]);
+        let vk = sk.verifying_key();
+        let id = b64url_nopad(&vk.sha256());
+        (sk, vk, id)
+    }
+
+    fn default_app() -> App {
+        App {
+            relay: Arc::new(Relay::new(64)),
+            web: None,
+            oauth: Arc::new(crate::oauth_do::DoOauth::new(None)),
+            claims: Arc::default(),
+            proxy_hops: 0,
+            tls: false,
+        }
+    }
+
+    fn router_default() -> Router {
+        crate::build_router(default_app())
+    }
+
+    fn router(stages: Stages) -> Router {
+        crate::build_router_with_stages(default_app(), Arc::new(stages))
+    }
+
+    async fn call_raw(r: &Router, uri: &str, body: Vec<u8>) -> (StatusCode, HeaderMap, String) {
+        let req = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let res = r.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    async fn call_json(
+        r: &Router,
+        uri: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, HeaderMap, String) {
+        call_raw(r, uri, body.to_string().into_bytes()).await
+    }
+
+    fn rec(
+        stage: Stage,
+        version: &str,
+        target: Option<&str>,
+        error: Option<&str>,
+        at_ms: u64,
+    ) -> StageRec {
+        StageRec {
+            stage,
+            version: version.to_owned(),
+            target_version: target.map(str::to_owned),
+            error: error.map(str::to_owned),
+            at_ms,
+        }
+    }
+
+    fn signed_post(
+        engine_sk: &pqsig::SigningKey,
+        stage_id: &str,
+        seq: u64,
+        rec: &StageRec,
+        readers: &[String],
+    ) -> serde_json::Value {
+        let vk = engine_sk.verifying_key();
+        let sign_body = post_signing_body(stage_id, seq, rec, readers);
+        let sig = engine_sk.sign_tagged(STAGE_POST_TAG, sign_body.as_bytes());
+        serde_json::json!({
+            "v": 1,
+            "seq": seq,
+            "rec": rec,
+            "readers": readers,
+            "pubkey": vk.to_b64url(),
+            "sig": sig.to_b64url(),
+        })
+    }
+
+    fn signed_read(device_sk: &pqsig::SigningKey, stage_id: &str, at: u64) -> serde_json::Value {
+        let vk = device_sk.verifying_key();
+        let sign_body = read_signing_body(stage_id, at);
+        let sig = device_sk.sign_tagged(STAGE_READ_TAG, sign_body.as_bytes());
+        serde_json::json!({
+            "device_pubkey": vk.to_b64url(),
+            "at": at,
+            "sig": sig.to_b64url(),
+        })
+    }
+
+    #[tokio::test]
+    async fn post_read_roundtrip_and_history_cap() {
+        let r = router_default();
+        let (eng_sk, _eng_vk, stage_id) = keypair(0x11);
+        let (dev_sk, _dev_vk, dev_id) = keypair(0x22);
+        let (dev2_sk, _dev2_vk, dev2_id) = keypair(0x23);
+        let readers = vec![dev_id.clone()];
+        let post_uri = format!("/stage/v1/{stage_id}");
+        let read_uri = format!("/stage/v1/{stage_id}/read");
+
+        // Verify canonical JSON ordering matches RFC 8785 ({readers, rec:{at_ms,error,stage,target_version,version}}).
+        let sample = rec(Stage::Starting, "2.43.0", Some("2.44.0"), None, 42);
+        let canonical = jcs(&serde_json::json!({ "rec": &sample, "readers": &readers }));
+        assert_eq!(
+            canonical,
+            format!(
+                r#"{{"readers":["{dev_id}"],"rec":{{"at_ms":42,"error":null,"stage":"starting","target_version":"2.44.0","version":"2.43.0"}}}}"#
+            )
+        );
+
+        let stages_cycle = [
+            Stage::Downloading,
+            Stage::Installing,
+            Stage::Restarting,
+            Stage::Starting,
+            Stage::Ready,
+            Stage::Failed,
+        ];
+        // Post 25 updates to prove history is capped at 20 and ordered newest-first.
+        for seq in 1u64..=25 {
+            let st = stages_cycle[(seq as usize - 1) % stages_cycle.len()];
+            let err = (st == Stage::Failed).then_some("checksum mismatch");
+            let entry = rec(
+                st,
+                &format!("2.43.{seq}"),
+                Some("2.44.0"),
+                err,
+                1_700_000_000_000 + seq,
+            );
+            let body = signed_post(&eng_sk, &stage_id, seq, &entry, &readers);
+            let (status, headers, _) = call_json(&r, &post_uri, body).await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+            assert_eq!(
+                headers.get(CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+                Some("no-store")
+            );
+        }
+
+        let (status, headers, body) =
+            call_json(&r, &read_uri, signed_read(&dev_sk, &stage_id, unix_now_s())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let got: ReadResponse = serde_json::from_str(&body).unwrap();
+        assert_eq!(got.stage_id, stage_id);
+        assert_eq!(got.history.len(), MAX_HISTORY);
+        assert_eq!(got.last, got.history[0]);
+        assert_eq!(got.last.version, "2.43.25");
+        assert_eq!(got.history.last().unwrap().version, "2.43.6");
+        assert!(got.updated_ms > 0);
+        // Verify strict newest-first order across all 20 entries.
+        for (idx, item) in got.history.iter().enumerate() {
+            let expected_seq = 25 - idx as u64;
+            assert_eq!(item.version, format!("2.43.{expected_seq}"));
+            assert_eq!(item.at_ms, 1_700_000_000_000 + expected_seq);
+        }
+
+        // Latest post replaces readers set: dev2 gains access and dev1 loses access.
+        let latest = rec(Stage::Ready, "2.44.0", None, None, 1_700_000_000_026);
+        assert_eq!(
+            call_json(
+                &r,
+                &post_uri,
+                signed_post(&eng_sk, &stage_id, 26, &latest, &[dev2_id])
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        let now = unix_now_s();
+        assert_eq!(
+            call_json(&r, &read_uri, signed_read(&dev_sk, &stage_id, now))
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call_json(&r, &read_uri, signed_read(&dev2_sk, &stage_id, now))
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn mismatched_pubkey_or_bad_sig_is_403_and_stores_nothing() {
+        let r = router(Stages::default());
+        let (eng_sk, _eng_vk, stage_id) = keypair(0x31);
+        let (other_sk, _other_vk, _other_id) = keypair(0x32);
+        let (dev_sk, _dev_vk, dev_id) = keypair(0x33);
+        let readers = vec![dev_id];
+        let post_uri = format!("/stage/v1/{stage_id}");
+        let read_uri = format!("/stage/v1/{stage_id}/read");
+        let entry = rec(Stage::Starting, "2.43.0", None, None, 1_700_000_000_000);
+
+        // 1. Pubkey whose sha256 != stage_id (even with a valid signature under other_sk).
+        let wrong_key_body = signed_post(&other_sk, &stage_id, 1, &entry, &readers);
+        assert_eq!(
+            call_json(&r, &post_uri, wrong_key_body).await.0,
+            StatusCode::FORBIDDEN
+        );
+
+        // 2. Right pubkey, tampered signature.
+        let mut bad_sig_body = signed_post(&eng_sk, &stage_id, 1, &entry, &readers);
+        let mut sig_bytes = pqsig::Signature::from_b64url(bad_sig_body["sig"].as_str().unwrap())
+            .unwrap()
+            .to_bytes();
+        sig_bytes[0] ^= 0x01;
+        bad_sig_body["sig"] = serde_json::Value::String(b64url_nopad(&sig_bytes));
+        assert_eq!(
+            call_json(&r, &post_uri, bad_sig_body).await.0,
+            StatusCode::FORBIDDEN
+        );
+
+        // 3. Right pubkey + signature, tampered payload after signing.
+        let mut tampered_rec_body = signed_post(&eng_sk, &stage_id, 1, &entry, &readers);
+        tampered_rec_body["rec"]["version"] = serde_json::Value::String("9.9.9".to_owned());
+        assert_eq!(
+            call_json(&r, &post_uri, tampered_rec_body).await.0,
+            StatusCode::FORBIDDEN
+        );
+
+        // Nothing was stored: reading returns 404.
+        assert_eq!(
+            call_json(&r, &read_uri, signed_read(&dev_sk, &stage_id, unix_now_s()))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_or_replayed_seq_is_409() {
+        let r = router(Stages::default());
+        let (eng_sk, _, stage_id) = keypair(0x41);
+        let (dev_sk, _, dev_id) = keypair(0x42);
+        let readers = vec![dev_id];
+        let post_uri = format!("/stage/v1/{stage_id}");
+        let read_uri = format!("/stage/v1/{stage_id}/read");
+
+        let e5 = rec(Stage::Downloading, "2.43.0", Some("2.44.0"), None, 100);
+        assert_eq!(
+            call_json(
+                &r,
+                &post_uri,
+                signed_post(&eng_sk, &stage_id, 5, &e5, &readers)
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+
+        // Exact replay (seq == 5) -> 409.
+        assert_eq!(
+            call_json(
+                &r,
+                &post_uri,
+                signed_post(&eng_sk, &stage_id, 5, &e5, &readers)
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+
+        // Older seq (seq < 5) -> 409.
+        let e4 = rec(Stage::Starting, "2.43.0", None, None, 101);
+        assert_eq!(
+            call_json(
+                &r,
+                &post_uri,
+                signed_post(&eng_sk, &stage_id, 4, &e4, &readers)
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+
+        // Higher seq (seq > 5) -> 204.
+        let e6 = rec(Stage::Installing, "2.43.0", Some("2.44.0"), None, 102);
+        assert_eq!(
+            call_json(
+                &r,
+                &post_uri,
+                signed_post(&eng_sk, &stage_id, 6, &e6, &readers)
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+
+        let (status, _, body) =
+            call_json(&r, &read_uri, signed_read(&dev_sk, &stage_id, unix_now_s())).await;
+        assert_eq!(status, StatusCode::OK);
+        let got: ReadResponse = serde_json::from_str(&body).unwrap();
+        assert_eq!(got.history.len(), 2);
+        assert_eq!(got.last.stage, Stage::Installing);
+    }
+
+    #[tokio::test]
+    async fn unauthorized_reader_bad_sig_or_stale_at_is_403() {
+        let r = router(Stages::default());
+        let (eng_sk, _, stage_id) = keypair(0x51);
+        let (allowed_sk, _, allowed_id) = keypair(0x52);
+        let (stranger_sk, _, _stranger_id) = keypair(0x53);
+        let post_uri = format!("/stage/v1/{stage_id}");
+        let read_uri = format!("/stage/v1/{stage_id}/read");
+
+        let entry = rec(Stage::Restarting, "2.43.0", Some("2.44.0"), None, 200);
+        assert_eq!(
+            call_json(
+                &r,
+                &post_uri,
+                signed_post(&eng_sk, &stage_id, 1, &entry, &[allowed_id])
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+
+        let now = unix_now_s();
+
+        // 1. Device not in readers -> 403.
+        let (s_stranger, _, b_stranger) =
+            call_json(&r, &read_uri, signed_read(&stranger_sk, &stage_id, now)).await;
+        assert_eq!(s_stranger, StatusCode::FORBIDDEN);
+        assert!(b_stranger.is_empty());
+
+        // 2. Allowed device with tampered signature -> 403 with identical empty body.
+        let mut bad_sig = signed_read(&allowed_sk, &stage_id, now);
+        let mut sig_bytes = pqsig::Signature::from_b64url(bad_sig["sig"].as_str().unwrap())
+            .unwrap()
+            .to_bytes();
+        sig_bytes[0] ^= 0x01;
+        bad_sig["sig"] = serde_json::Value::String(b64url_nopad(&sig_bytes));
+        let (s_badsig, _, b_badsig) = call_json(&r, &read_uri, bad_sig).await;
+        assert_eq!(s_badsig, StatusCode::FORBIDDEN);
+        assert_eq!(b_badsig, b_stranger);
+
+        // 3. Allowed device with stale `at` (past -120 s) -> 403.
+        let (s_old, _, b_old) = call_json(
+            &r,
+            &read_uri,
+            signed_read(
+                &allowed_sk,
+                &stage_id,
+                now.saturating_sub(READ_CLOCK_SKEW_SECS + 5),
+            ),
+        )
+        .await;
+        assert_eq!(s_old, StatusCode::FORBIDDEN);
+        assert_eq!(b_old, b_stranger);
+
+        // 4. Allowed device with future `at` (past +120 s) -> 403.
+        let (s_future, _, b_future) = call_json(
+            &r,
+            &read_uri,
+            signed_read(&allowed_sk, &stage_id, now + READ_CLOCK_SKEW_SECS + 5),
+        )
+        .await;
+        assert_eq!(s_future, StatusCode::FORBIDDEN);
+        assert_eq!(b_future, b_stranger);
+
+        // 5. Allowed device with valid signature & fresh `at` -> 200.
+        assert_eq!(
+            call_json(&r, &read_uri, signed_read(&allowed_sk, &stage_id, now))
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn ttl_expiry_gives_404() {
+        let r = router(Stages::with_limits(
+            Duration::ZERO,
+            DEFAULT_MAX_ENTRIES,
+            DEFAULT_MAX_BYTES,
+        ));
+        let (eng_sk, _, stage_id) = keypair(0x61);
+        let (dev_sk, _, dev_id) = keypair(0x62);
+        let (stranger_sk, _, _) = keypair(0x63);
+        let post_uri = format!("/stage/v1/{stage_id}");
+        let read_uri = format!("/stage/v1/{stage_id}/read");
+
+        let entry = rec(Stage::Ready, "2.44.0", None, None, 300);
+        assert_eq!(
+            call_json(
+                &r,
+                &post_uri,
+                signed_post(&eng_sk, &stage_id, 1, &entry, &[dev_id.clone()])
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+
+        let now = unix_now_s();
+        // Expired slot returns 404 for both authorized reader and non-reader (before reader check).
+        assert_eq!(
+            call_json(&r, &read_uri, signed_read(&dev_sk, &stage_id, now))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            call_json(&r, &read_uri, signed_read(&stranger_sk, &stage_id, now))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+
+        // After expiry, a new post with seq 1 is accepted again.
+        assert_eq!(
+            call_json(
+                &r,
+                &post_uri,
+                signed_post(&eng_sk, &stage_id, 1, &entry, &[dev_id])
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_engine_gives_404() {
+        let r = router(Stages::default());
+        let (_eng_sk, _, stage_id) = keypair(0x71);
+        let (dev_sk, _, _) = keypair(0x72);
+        let read_uri = format!("/stage/v1/{stage_id}/read");
+
+        let (status, headers, body) =
+            call_json(&r, &read_uri, signed_read(&dev_sk, &stage_id, unix_now_s())).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.is_empty());
+        assert_eq!(
+            headers.get(CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+    }
+
+    #[tokio::test]
+    async fn entry_and_byte_caps_give_503() {
+        // 1. Entry cap = 1.
+        let r_entries = router(Stages::with_limits(TTL, 1, DEFAULT_MAX_BYTES));
+        let (eng1_sk, _, id1) = keypair(0x81);
+        let (eng2_sk, _, id2) = keypair(0x82);
+        let (_dev_sk, _, dev_id) = keypair(0x83);
+        let entry = rec(Stage::Starting, "2.43.0", None, None, 400);
+
+        assert_eq!(
+            call_json(
+                &r_entries,
+                &format!("/stage/v1/{id1}"),
+                signed_post(&eng1_sk, &id1, 1, &entry, &[dev_id.clone()])
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        // Second distinct engine hits entry cap -> 503.
+        assert_eq!(
+            call_json(
+                &r_entries,
+                &format!("/stage/v1/{id2}"),
+                signed_post(&eng2_sk, &id2, 1, &entry, &[dev_id.clone()])
+            )
+            .await
+            .0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        // Updating the already-stored engine still succeeds.
+        assert_eq!(
+            call_json(
+                &r_entries,
+                &format!("/stage/v1/{id1}"),
+                signed_post(&eng1_sk, &id1, 2, &entry, &[dev_id.clone()])
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+
+        // 2. Byte cap smaller than one slot -> 503 on insert.
+        let r_bytes = router(Stages::with_limits(TTL, DEFAULT_MAX_ENTRIES, 64));
+        assert_eq!(
+            call_json(
+                &r_bytes,
+                &format!("/stage/v1/{id1}"),
+                signed_post(&eng1_sk, &id1, 1, &entry, &[dev_id.clone()])
+            )
+            .await
+            .0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        // 3. Byte cap that fits one record but rejects a larger second record on update -> 503.
+        let mut h = VecDeque::new();
+        h.push_front(entry.clone());
+        let one_slot_bytes = slot_bytes(&h, 1);
+        let r_grow = router(Stages::with_limits(
+            TTL,
+            DEFAULT_MAX_ENTRIES,
+            one_slot_bytes + 16,
+        ));
+        assert_eq!(
+            call_json(
+                &r_grow,
+                &format!("/stage/v1/{id1}"),
+                signed_post(&eng1_sk, &id1, 1, &entry, &[dev_id.clone()])
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        let big_fail = rec(
+            Stage::Failed,
+            "2.43.0",
+            Some("2.44.0"),
+            Some(&"x".repeat(512)),
+            401,
+        );
+        assert_eq!(
+            call_json(
+                &r_grow,
+                &format!("/stage/v1/{id1}"),
+                signed_post(&eng1_sk, &id1, 2, &big_fail, &[dev_id])
+            )
+            .await
+            .0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[tokio::test]
+    async fn body_over_32kib_and_schema_violations_rejected() {
+        let r = router(Stages::default());
+        let (eng_sk, _, stage_id) = keypair(0x91);
+        let (_, _, dev_id) = keypair(0x92);
+        let post_uri = format!("/stage/v1/{stage_id}");
+
+        // Over 32 KiB -> 413 Payload Too Large.
+        let huge = vec![b' '; MAX_BODY_BYTES + 1];
+        assert_eq!(
+            call_raw(&r, &post_uri, huge).await.0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+
+        // `error` set on non-failed stage -> 400.
+        let bad_non_failed = rec(Stage::Ready, "2.43.0", None, Some("should not be set"), 500);
+        assert_eq!(
+            call_json(
+                &r,
+                &post_uri,
+                signed_post(&eng_sk, &stage_id, 1, &bad_non_failed, &[dev_id.clone()])
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+
+        // `error` missing on `failed` stage -> 400.
+        let bad_failed = rec(Stage::Failed, "2.43.0", None, None, 501);
+        assert_eq!(
+            call_json(
+                &r,
+                &post_uri,
+                signed_post(&eng_sk, &stage_id, 2, &bad_failed, &[dev_id.clone()])
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+
+        // Too many readers (> 32) -> 400.
+        let too_many_readers: Vec<String> = (0..=MAX_READERS).map(|_| dev_id.clone()).collect();
+        let ok_rec = rec(Stage::Starting, "2.43.0", None, None, 502);
+        assert_eq!(
+            call_json(
+                &r,
+                &post_uri,
+                signed_post(&eng_sk, &stage_id, 3, &ok_rec, &too_many_readers)
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+}

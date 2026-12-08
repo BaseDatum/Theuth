@@ -10,6 +10,7 @@ mod oauth_do;
 mod push;
 mod record;
 mod relay;
+mod stage;
 mod web;
 
 use std::net::{IpAddr, SocketAddr};
@@ -198,6 +199,10 @@ fn decode_cookie_secret(raw: Option<&str>) -> anyhow::Result<Option<Vec<u8>>> {
 
 /// Build the main HTTP/WS router for `app`.
 pub(crate) fn build_router(app: App) -> Router {
+    build_router_with_stages(app, Arc::default())
+}
+
+pub(crate) fn build_router_with_stages(app: App, stages: Arc<stage::Stages>) -> Router {
     let has_web = app.web.is_some();
     let mut router = Router::new()
         .route("/h/{id}", get(socket))
@@ -209,7 +214,7 @@ pub(crate) fn build_router(app: App) -> Router {
     if has_web {
         router = router.fallback(web::pages);
     }
-    router.with_state(app)
+    router.with_state(app).merge(stage::routes(stages))
 }
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
