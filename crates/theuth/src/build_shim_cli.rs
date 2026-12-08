@@ -85,7 +85,7 @@ mod tests {
 
         std::fs::write(
             dir.path().join("config.yaml"),
-            "builds:\n  max_concurrent: 2\n  min_free_memory_pct: 30\n",
+            "builds:\n  max_concurrent: 2\n  min_free_memory_pct: 30\n  real_cargo: /opt/rust/bin/cargo\n  real_rustc: /opt/rust/bin/rustc\n",
         )
         .unwrap();
         assert_eq!(
@@ -93,6 +93,8 @@ mod tests {
             BuildsConfig {
                 max_concurrent: 2,
                 min_free_memory_pct: 30,
+                real_cargo: Some(std::path::PathBuf::from("/opt/rust/bin/cargo")),
+                real_rustc: Some(std::path::PathBuf::from("/opt/rust/bin/rustc")),
             }
         );
     }

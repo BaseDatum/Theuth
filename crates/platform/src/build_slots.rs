@@ -65,6 +65,12 @@ pub struct BuildsConfig {
     pub max_concurrent: usize,
     /// Minimum free memory percentage required before granting a new slot (default: 20).
     pub min_free_memory_pct: u8,
+    /// Optional explicit path to the real `cargo` binary, bypassing discovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub real_cargo: Option<PathBuf>,
+    /// Optional explicit path to the real `rustc` binary, bypassing discovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub real_rustc: Option<PathBuf>,
 }
 
 impl Default for BuildsConfig {
@@ -72,11 +78,23 @@ impl Default for BuildsConfig {
         Self {
             max_concurrent: DEFAULT_MAX_CONCURRENT,
             min_free_memory_pct: DEFAULT_MIN_FREE_MEMORY_PCT,
+            real_cargo: None,
+            real_rustc: None,
         }
     }
 }
 
 impl BuildsConfig {
+    /// Configured real binary path for `tool` (`cargo` or `rustc`), if set.
+    #[must_use]
+    pub fn real_binary_for(&self, tool: &str) -> Option<&Path> {
+        match tool_base_name(tool) {
+            "cargo" => self.real_cargo.as_deref(),
+            "rustc" => self.real_rustc.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Apply optional environment overrides ([`ENV_MAX_CONCURRENT`], [`ENV_MIN_FREE_PCT`]).
     #[must_use]
     pub fn with_env_overrides(mut self) -> Self {
@@ -324,6 +342,79 @@ fn is_heavy_rustc(args: &[OsString]) -> bool {
     true
 }
 
+/// Resolve the real executable for `tool` (`cargo` or `rustc`) in priority order:
+/// 1. `configured` (`builds.real_cargo` / `builds.real_rustc`), if set and executable
+///    (supports leading `~/` expansion against `home_dir`).
+/// 2. `<cargo_home>/bin/<tool>` (`$CARGO_HOME/bin/<tool>`), if it exists and is executable.
+/// 3. `<home_dir>/.cargo/bin/<tool>` (`~/.cargo/bin/<tool>`), if it exists and is executable.
+/// 4. First non-shim match on `path_env` via [`find_real_binary`].
+///
+/// In all tiers, skips `shim_dir`, the current executable itself, and any script
+/// carrying [`SHIM_MARKER`].
+#[must_use]
+pub fn resolve_real_binary(
+    tool: &str,
+    configured: Option<&Path>,
+    cargo_home: Option<&Path>,
+    home_dir: Option<&Path>,
+    path_env: &OsStr,
+    shim_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let base = tool_base_name(tool);
+    let canon_shim_dir = shim_dir.and_then(|d| std::fs::canonicalize(d).ok());
+    let canon_self = std::env::current_exe()
+        .ok()
+        .and_then(|p| std::fs::canonicalize(p).ok());
+
+    if let Some(cfg_path) = configured
+        && !cfg_path.as_os_str().is_empty()
+    {
+        let expanded = expand_tilde(cfg_path, home_dir);
+        if is_valid_real_candidate(
+            &expanded,
+            shim_dir,
+            canon_shim_dir.as_deref(),
+            canon_self.as_deref(),
+        ) {
+            return Some(expanded);
+        }
+    }
+
+    if let Some(ch) = cargo_home.filter(|p| !p.as_os_str().is_empty()) {
+        let bin_dir = ch.join("bin");
+        if let Some(found) = first_valid_in_dir(
+            &bin_dir,
+            base,
+            shim_dir,
+            canon_shim_dir.as_deref(),
+            canon_self.as_deref(),
+        ) {
+            return Some(found);
+        }
+    }
+
+    if let Some(home) = home_dir.filter(|p| !p.as_os_str().is_empty()) {
+        let bin_dir = home.join(".cargo").join("bin");
+        if let Some(found) = first_valid_in_dir(
+            &bin_dir,
+            base,
+            shim_dir,
+            canon_shim_dir.as_deref(),
+            canon_self.as_deref(),
+        ) {
+            return Some(found);
+        }
+    }
+
+    find_real_binary_with_canon(
+        base,
+        path_env,
+        shim_dir,
+        canon_shim_dir.as_deref(),
+        canon_self.as_deref(),
+    )
+}
+
 /// Find the next real executable for `tool` on `path_env`, skipping `shim_dir`,
 /// the current executable itself, and any script carrying [`SHIM_MARKER`].
 #[must_use]
@@ -333,37 +424,99 @@ pub fn find_real_binary(tool: &str, path_env: &OsStr, shim_dir: Option<&Path>) -
     let canon_self = std::env::current_exe()
         .ok()
         .and_then(|p| std::fs::canonicalize(p).ok());
+    find_real_binary_with_canon(
+        base,
+        path_env,
+        shim_dir,
+        canon_shim_dir.as_deref(),
+        canon_self.as_deref(),
+    )
+}
 
+fn find_real_binary_with_canon(
+    base: &str,
+    path_env: &OsStr,
+    shim_dir: Option<&Path>,
+    canon_shim_dir: Option<&Path>,
+    canon_self: Option<&Path>,
+) -> Option<PathBuf> {
     for dir in std::env::split_paths(path_env) {
         if dir.as_os_str().is_empty() {
             continue;
         }
-        if let Some(sd) = shim_dir
-            && dir == sd
-        {
-            continue;
-        }
-        if let (Some(csd), Ok(cdir)) = (&canon_shim_dir, std::fs::canonicalize(&dir))
-            && &cdir == csd
-        {
-            continue;
-        }
-        for candidate in candidate_binaries(&dir, base) {
-            if !is_executable_file(&candidate) {
-                continue;
-            }
-            if let (Some(cself), Ok(ccand)) = (&canon_self, std::fs::canonicalize(&candidate))
-                && &ccand == cself
-            {
-                continue;
-            }
-            if is_shim_script(&candidate) {
-                continue;
-            }
-            return Some(candidate);
+        if let Some(found) = first_valid_in_dir(&dir, base, shim_dir, canon_shim_dir, canon_self) {
+            return Some(found);
         }
     }
     None
+}
+
+fn first_valid_in_dir(
+    dir: &Path,
+    base: &str,
+    shim_dir: Option<&Path>,
+    canon_shim_dir: Option<&Path>,
+    canon_self: Option<&Path>,
+) -> Option<PathBuf> {
+    if is_shim_dir_match(dir, shim_dir, canon_shim_dir) {
+        return None;
+    }
+    candidate_binaries(dir, base)
+        .into_iter()
+        .find(|candidate| is_valid_real_candidate(candidate, shim_dir, canon_shim_dir, canon_self))
+}
+
+fn is_shim_dir_match(dir: &Path, shim_dir: Option<&Path>, canon_shim_dir: Option<&Path>) -> bool {
+    if let Some(sd) = shim_dir
+        && dir == sd
+    {
+        return true;
+    }
+    if let (Some(csd), Ok(cdir)) = (canon_shim_dir, std::fs::canonicalize(dir))
+        && cdir == csd
+    {
+        return true;
+    }
+    false
+}
+
+fn is_valid_real_candidate(
+    candidate: &Path,
+    shim_dir: Option<&Path>,
+    canon_shim_dir: Option<&Path>,
+    canon_self: Option<&Path>,
+) -> bool {
+    if let Some(parent) = candidate.parent()
+        && is_shim_dir_match(parent, shim_dir, canon_shim_dir)
+    {
+        return false;
+    }
+    if !is_executable_file(candidate) {
+        return false;
+    }
+    if let (Some(cself), Ok(ccand)) = (canon_self, std::fs::canonicalize(candidate))
+        && ccand == cself
+    {
+        return false;
+    }
+    !is_shim_script(candidate)
+}
+
+fn expand_tilde(path: &Path, home_dir: Option<&Path>) -> PathBuf {
+    let Some(home) = home_dir.filter(|p| !p.as_os_str().is_empty()) else {
+        return path.to_path_buf();
+    };
+    if let Ok(rest) = path.strip_prefix("~") {
+        return home.join(rest);
+    }
+    path.to_path_buf()
+}
+
+fn default_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
 }
 
 fn candidate_binaries(dir: &Path, base: &str) -> Vec<PathBuf> {
@@ -590,8 +743,41 @@ impl Drop for WaiterCleanup {
     }
 }
 
+/// Error returned by [`acquire`] and [`acquire_with`].
+#[derive(Debug)]
+pub enum AcquireError {
+    /// Slot-store filesystem or lock I/O error (e.g. unwritable dir, disk full).
+    StoreIo(io::Error),
+    /// Timed out waiting for a free build slot or memory recovery (`AcquireOptions::timeout`).
+    TimedOut(String),
+}
+
+impl std::fmt::Display for AcquireError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::StoreIo(e) => write!(f, "{e}"),
+            Self::TimedOut(msg) => write!(f, "timed out: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for AcquireError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::StoreIo(e) => Some(e),
+            Self::TimedOut(_) => None,
+        }
+    }
+}
+
+impl From<io::Error> for AcquireError {
+    fn from(err: io::Error) -> Self {
+        Self::StoreIo(err)
+    }
+}
+
 /// Acquire a build slot using the live OS probe and writing status lines to stderr.
-pub fn acquire(opts: AcquireOptions) -> io::Result<SlotGuard> {
+pub fn acquire(opts: AcquireOptions) -> Result<SlotGuard, AcquireError> {
     let mut stderr = io::stderr();
     acquire_with(opts, &OsProbe, &mut stderr)
 }
@@ -601,7 +787,7 @@ pub fn acquire_with(
     opts: AcquireOptions,
     probe: &dyn Probe,
     status_out: &mut dyn Write,
-) -> io::Result<SlotGuard> {
+) -> Result<SlotGuard, AcquireError> {
     std::fs::create_dir_all(&opts.slots_dir)?;
     let max_slots = opts.config.max_concurrent.max(1);
     let pid = std::process::id();
@@ -687,7 +873,7 @@ pub fn acquire_with(
         if let Some(limit) = opts.timeout
             && started.elapsed() >= limit
         {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, wait_msg));
+            return Err(AcquireError::TimedOut(wait_msg));
         }
 
         std::thread::sleep(opts.poll_interval);
@@ -797,6 +983,10 @@ pub struct ShimRunOptions {
     pub shim_dir: Option<PathBuf>,
     /// `PATH` searched for the real `cargo`/`rustc` binary.
     pub path_env: OsString,
+    /// Optional `$CARGO_HOME` checked before `$HOME/.cargo` and `PATH`.
+    pub cargo_home: Option<PathBuf>,
+    /// Optional user home directory (`$HOME`) whose `.cargo/bin` is checked before `PATH`.
+    pub home_dir: Option<PathBuf>,
     /// Existing [`ENV_SLOT_MARKER`] value if already inside a slotted build.
     pub existing_slot_marker: Option<String>,
     /// Build-slot concurrency and memory-gate config.
@@ -821,6 +1011,10 @@ impl ShimRunOptions {
             slots_dir: slots_dir(data_dir),
             shim_dir: Some(shim_dir(data_dir)),
             path_env: std::env::var_os("PATH").unwrap_or_default(),
+            cargo_home: std::env::var_os("CARGO_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            home_dir: default_home_dir(),
             existing_slot_marker: std::env::var(ENV_SLOT_MARKER).ok(),
             config: config.with_env_overrides(),
             label: default_holder_label(),
@@ -849,7 +1043,14 @@ pub fn run_shim_with(
     probe: &dyn Probe,
     status_out: &mut dyn Write,
 ) -> i32 {
-    let Some(real_bin) = find_real_binary(tool, &opts.path_env, opts.shim_dir.as_deref()) else {
+    let Some(real_bin) = resolve_real_binary(
+        tool,
+        opts.config.real_binary_for(tool),
+        opts.cargo_home.as_deref(),
+        opts.home_dir.as_deref(),
+        &opts.path_env,
+        opts.shim_dir.as_deref(),
+    ) else {
         let _ = writeln!(
             status_out,
             "theuth build-slot shim: could not locate real `{tool}` on PATH"
@@ -877,8 +1078,16 @@ pub fn run_shim_with(
     };
     let mut guard = match acquire_with(acquire_opts, probe, status_out) {
         Ok(g) => g,
-        Err(e) => {
-            let _ = writeln!(status_out, "theuth build-slot shim: {e}");
+        Err(AcquireError::StoreIo(e)) => {
+            let _ = writeln!(
+                status_out,
+                "theuth build-slots: slot store unavailable ({e}); running without a slot"
+            );
+            let _ = status_out.flush();
+            return run_passthrough(&real_bin, args, &opts.path_env, opts.allow_exec, status_out);
+        }
+        Err(AcquireError::TimedOut(msg)) => {
+            let _ = writeln!(status_out, "theuth build-slot shim: timed out: {msg}");
             return 1;
         }
     };
@@ -1323,10 +1532,13 @@ SwapFree:              0 kB
                             slots_dir,
                             shim_dir: Some(shim_bin_dir),
                             path_env,
+                            cargo_home: None,
+                            home_dir: None,
                             existing_slot_marker: None,
                             config: BuildsConfig {
                                 max_concurrent: 3,
                                 min_free_memory_pct: 20,
+                                ..BuildsConfig::default()
                             },
                             label: format!("sess-{idx}"),
                             poll_interval: Duration::from_millis(20),
@@ -1353,6 +1565,7 @@ SwapFree:              0 kB
                         config: BuildsConfig {
                             max_concurrent: 3,
                             min_free_memory_pct: 20,
+                            ..BuildsConfig::default()
                         },
                         label: format!("sess-{idx}"),
                         poll_interval: Duration::from_millis(20),
@@ -1468,10 +1681,13 @@ SwapFree:              0 kB
                             slots_dir,
                             shim_dir: Some(shim_bin_dir),
                             path_env,
+                            cargo_home: None,
+                            home_dir: None,
                             existing_slot_marker: None,
                             config: BuildsConfig {
                                 max_concurrent: 3,
                                 min_free_memory_pct: 20,
+                                ..BuildsConfig::default()
                             },
                             label: format!("session-{idx}"),
                             poll_interval: Duration::from_millis(15),
@@ -1498,6 +1714,7 @@ SwapFree:              0 kB
                         config: BuildsConfig {
                             max_concurrent: 3,
                             min_free_memory_pct: 20,
+                            ..BuildsConfig::default()
                         },
                         label: format!("session-{idx}"),
                         poll_interval: Duration::from_millis(15),
@@ -1580,6 +1797,7 @@ SwapFree:              0 kB
                 config: BuildsConfig {
                     max_concurrent: 1,
                     min_free_memory_pct: 20,
+                    ..BuildsConfig::default()
                 },
                 label: "next-waiter".to_owned(),
                 poll_interval: Duration::from_millis(25),
@@ -1648,6 +1866,7 @@ SwapFree:              0 kB
             config: BuildsConfig {
                 max_concurrent: 1,
                 min_free_memory_pct: 20,
+                ..BuildsConfig::default()
             },
             label: "new-acquirer".to_owned(),
             poll_interval: Duration::from_millis(20),
@@ -1683,6 +1902,7 @@ SwapFree:              0 kB
                 config: BuildsConfig {
                     max_concurrent: 3,
                     min_free_memory_pct: 20,
+                    ..BuildsConfig::default()
                 },
                 label: "mem-gated".to_owned(),
                 poll_interval: Duration::from_millis(20),
@@ -1750,10 +1970,13 @@ SwapFree:              0 kB
                 slots_dir: slots_dir.clone(),
                 shim_dir: Some(shim_bin_dir.clone()),
                 path_env: path_env.clone(),
+                cargo_home: None,
+                home_dir: None,
                 existing_slot_marker: None,
                 config: BuildsConfig {
                     max_concurrent: 1,
                     min_free_memory_pct: 20,
+                    ..BuildsConfig::default()
                 },
                 label: "outer-shim".to_owned(),
                 poll_interval: Duration::from_millis(20),
@@ -1779,6 +2002,7 @@ SwapFree:              0 kB
                 config: BuildsConfig {
                     max_concurrent: 1,
                     min_free_memory_pct: 20,
+                    ..BuildsConfig::default()
                 },
                 label: "outer-holder".to_owned(),
                 poll_interval: Duration::from_millis(20),
@@ -1800,10 +2024,13 @@ SwapFree:              0 kB
                 slots_dir: slots_dir.clone(),
                 shim_dir: Some(shim_bin_dir),
                 path_env,
+                cargo_home: None,
+                home_dir: None,
                 existing_slot_marker: Some(outer.slot_id()),
                 config: BuildsConfig {
                     max_concurrent: 1,
                     min_free_memory_pct: 20,
+                    ..BuildsConfig::default()
                 },
                 label: "inner-nested".to_owned(),
                 poll_interval: Duration::from_millis(20),
@@ -1863,6 +2090,7 @@ SwapFree:              0 kB
                 config: BuildsConfig {
                     max_concurrent: 1,
                     min_free_memory_pct: 20,
+                    ..BuildsConfig::default()
                 },
                 label: "busy-holder".to_owned(),
                 poll_interval: Duration::from_millis(20),
@@ -1883,10 +2111,13 @@ SwapFree:              0 kB
                     slots_dir: slots_dir.clone(),
                     shim_dir: Some(shim_bin_dir.clone()),
                     path_env: path_env.clone(),
+                    cargo_home: None,
+                    home_dir: None,
                     existing_slot_marker: None,
                     config: BuildsConfig {
                         max_concurrent: 1,
                         min_free_memory_pct: 20,
+                        ..BuildsConfig::default()
                     },
                     label: "light-caller".to_owned(),
                     poll_interval: Duration::from_millis(20),
@@ -1944,5 +2175,317 @@ SwapFree:              0 kB
         assert!(pct.is_some_and(|p| p <= 100), "got {pct:?}");
         let start = OsProbe.process_start_time(std::process::id());
         assert!(start.is_some_and(|t| t > 0), "got {start:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slot_store_io_error_fails_open_with_warning_and_passes_exit_code() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let real_bin_dir = tmp.path().join("real-bin");
+        let shim_bin_dir = tmp.path().join("shim-bin");
+        std::fs::create_dir_all(&real_bin_dir).unwrap();
+        std::fs::create_dir_all(&shim_bin_dir).unwrap();
+
+        let ran_file = tmp.path().join("ran.log");
+        write_executable(
+            &real_bin_dir,
+            "cargo",
+            &format!(
+                "echo \"$*\" >> '{}'\nexit \"${{2:-0}}\"",
+                ran_file.display()
+            ),
+        );
+
+        let base_path = format!("{}:/usr/bin:/bin", real_bin_dir.display());
+        let path_env = OsString::from(prepend_shim_dir(Some(&base_path), &shim_bin_dir));
+        let (probe, _) = MockProbe::new(80);
+
+        // Case 1: unwritable slots dir (chmod 0500) still runs fake heavy cargo with rc 0.
+        let readonly_slots = tmp.path().join("readonly-slots");
+        std::fs::create_dir_all(&readonly_slots).unwrap();
+        std::fs::set_permissions(&readonly_slots, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let mut out = Vec::new();
+        let code = run_shim_with(
+            "cargo",
+            &[OsString::from("build")],
+            ShimRunOptions {
+                slots_dir: readonly_slots.clone(),
+                shim_dir: Some(shim_bin_dir.clone()),
+                path_env: path_env.clone(),
+                cargo_home: None,
+                home_dir: None,
+                existing_slot_marker: None,
+                config: BuildsConfig::default(),
+                label: "fail-open-chmod".to_owned(),
+                poll_interval: Duration::from_millis(20),
+                status_interval: Duration::from_secs(30),
+                timeout: Some(Duration::from_secs(2)),
+                allow_exec: false,
+            },
+            &probe,
+            &mut out,
+        );
+        // Restore permissions before assertions so tempdir cleanup always succeeds.
+        let _ = std::fs::set_permissions(&readonly_slots, std::fs::Permissions::from_mode(0o700));
+
+        let stderr = String::from_utf8(out).unwrap();
+        assert_eq!(
+            code, 0,
+            "expected rc 0 on unwritable slots dir; stderr: {stderr}"
+        );
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "expected exactly one warning line, got: {lines:?}"
+        );
+        assert!(
+            lines[0].starts_with("theuth build-slots: slot store unavailable (")
+                && lines[0].ends_with("); running without a slot"),
+            "unexpected warning format: {:?}",
+            lines[0]
+        );
+        assert!(
+            std::fs::read_to_string(&ran_file)
+                .unwrap()
+                .contains("build"),
+            "fake cargo should have executed"
+        );
+
+        // Case 2: file where slots dir should be fails open and passes child exit code through.
+        let file_slots = tmp.path().join("slots-is-a-file");
+        std::fs::write(&file_slots, b"not a directory").unwrap();
+
+        let mut out2 = Vec::new();
+        let code2 = run_shim_with(
+            "cargo",
+            &[OsString::from("build"), OsString::from("42")],
+            ShimRunOptions {
+                slots_dir: file_slots,
+                shim_dir: Some(shim_bin_dir),
+                path_env,
+                cargo_home: None,
+                home_dir: None,
+                existing_slot_marker: None,
+                config: BuildsConfig::default(),
+                label: "fail-open-file".to_owned(),
+                poll_interval: Duration::from_millis(20),
+                status_interval: Duration::from_secs(30),
+                timeout: Some(Duration::from_secs(2)),
+                allow_exec: false,
+            },
+            &probe,
+            &mut out2,
+        );
+        let stderr2 = String::from_utf8(out2).unwrap();
+        assert_eq!(
+            code2, 42,
+            "expected child exit code 42 passthrough; stderr: {stderr2}"
+        );
+        let lines2: Vec<&str> = stderr2.lines().collect();
+        assert_eq!(
+            lines2.len(),
+            1,
+            "expected exactly one warning line, got: {lines2:?}"
+        );
+        assert!(
+            lines2[0].starts_with("theuth build-slots: slot store unavailable (")
+                && lines2[0].ends_with("); running without a slot"),
+            "unexpected warning format: {:?}",
+            lines2[0]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn real_cargo_resolution_prefers_config_then_cargo_home_then_home_then_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shim_dir = tmp.path().join("shim");
+        let mbx_dir = tmp.path().join("mbx").join("bin");
+        let cargo_home = tmp.path().join("cargo-home");
+        let cargo_home_bin = cargo_home.join("bin");
+        let fake_home = tmp.path().join("home");
+        let home_cargo_bin = fake_home.join(".cargo").join("bin");
+        let custom_dir = tmp.path().join("custom");
+        std::fs::create_dir_all(&shim_dir).unwrap();
+        std::fs::create_dir_all(&mbx_dir).unwrap();
+        std::fs::create_dir_all(&cargo_home_bin).unwrap();
+        std::fs::create_dir_all(&home_cargo_bin).unwrap();
+        std::fs::create_dir_all(&custom_dir).unwrap();
+
+        let ran_file = tmp.path().join("ran.txt");
+        let mbx_cargo = write_executable(
+            &mbx_dir,
+            "cargo",
+            &format!("printf 'mbx' > '{}'", ran_file.display()),
+        );
+        let cargo_home_cargo = write_executable(
+            &cargo_home_bin,
+            "cargo",
+            &format!("printf 'cargo_home' > '{}'", ran_file.display()),
+        );
+        let cargo_home_rustc = write_executable(&cargo_home_bin, "rustc", "echo cargo-home-rustc");
+        let home_cargo = write_executable(
+            &home_cargo_bin,
+            "cargo",
+            &format!("printf 'home' > '{}'", ran_file.display()),
+        );
+        let configured_cargo = write_executable(
+            &custom_dir,
+            "cargo",
+            &format!("printf 'configured' > '{}'", ran_file.display()),
+        );
+        let configured_rustc = write_executable(&custom_dir, "rustc", "echo configured-rustc");
+
+        let base_path = format!("{}:/usr/bin:/bin", mbx_dir.display());
+        let path_env = OsString::from(prepend_shim_dir(Some(&base_path), &shim_dir));
+
+        // 1. Temp PATH has fake mbx first, temp CARGO_HOME has bin/cargo: CARGO_HOME wins.
+        assert_eq!(
+            resolve_real_binary(
+                "cargo",
+                None,
+                Some(&cargo_home),
+                Some(&fake_home),
+                &path_env,
+                Some(&shim_dir),
+            ),
+            Some(cargo_home_cargo.clone())
+        );
+        assert_eq!(
+            resolve_real_binary(
+                "rustc",
+                None,
+                Some(&cargo_home),
+                Some(&fake_home),
+                &path_env,
+                Some(&shim_dir),
+            ),
+            Some(cargo_home_rustc)
+        );
+
+        // 2. Configured builds.real_cargo / builds.real_rustc wins over CARGO_HOME, HOME, and PATH.
+        assert_eq!(
+            resolve_real_binary(
+                "cargo",
+                Some(&configured_cargo),
+                Some(&cargo_home),
+                Some(&fake_home),
+                &path_env,
+                Some(&shim_dir),
+            ),
+            Some(configured_cargo.clone())
+        );
+        assert_eq!(
+            resolve_real_binary(
+                "rustc",
+                Some(&configured_rustc),
+                Some(&cargo_home),
+                Some(&fake_home),
+                &path_env,
+                Some(&shim_dir),
+            ),
+            Some(configured_rustc)
+        );
+
+        // 3. Non-executable / missing configured key falls through to $CARGO_HOME/bin/cargo.
+        let non_exec = custom_dir.join("not-exec-cargo");
+        std::fs::write(&non_exec, b"#!/bin/sh\nexit 0\n").unwrap();
+        assert_eq!(
+            resolve_real_binary(
+                "cargo",
+                Some(&non_exec),
+                Some(&cargo_home),
+                Some(&fake_home),
+                &path_env,
+                Some(&shim_dir),
+            ),
+            Some(cargo_home_cargo)
+        );
+
+        // 4. Without configured key or CARGO_HOME, ~/.cargo/bin/cargo beats fake mbx on PATH.
+        assert_eq!(
+            resolve_real_binary(
+                "cargo",
+                None,
+                None,
+                Some(&fake_home),
+                &path_env,
+                Some(&shim_dir),
+            ),
+            Some(home_cargo)
+        );
+
+        // 5. With neither configured key, CARGO_HOME, nor ~/.cargo/bin present, PATH walk is unchanged.
+        let empty_home = tmp.path().join("empty-home");
+        std::fs::create_dir_all(&empty_home).unwrap();
+        assert_eq!(
+            resolve_real_binary(
+                "cargo",
+                None,
+                None,
+                Some(&empty_home),
+                &path_env,
+                Some(&shim_dir),
+            ),
+            Some(mbx_cargo)
+        );
+
+        // 6. End-to-end through run_shim_with: CARGO_HOME runs instead of mbx, and configured key wins.
+        let slots_dir = tmp.path().join("slots");
+        let (probe, _) = MockProbe::new(80);
+        let mut out = Vec::new();
+        let rc = run_shim_with(
+            "cargo",
+            &[OsString::from("--version")],
+            ShimRunOptions {
+                slots_dir: slots_dir.clone(),
+                shim_dir: Some(shim_dir.clone()),
+                path_env: path_env.clone(),
+                cargo_home: Some(cargo_home.clone()),
+                home_dir: Some(fake_home.clone()),
+                existing_slot_marker: None,
+                config: BuildsConfig::default(),
+                label: "resolve-cargo-home".to_owned(),
+                poll_interval: Duration::from_millis(20),
+                status_interval: Duration::from_secs(30),
+                timeout: Some(Duration::from_secs(2)),
+                allow_exec: false,
+            },
+            &probe,
+            &mut out,
+        );
+        assert_eq!(rc, 0, "stderr: {}", String::from_utf8_lossy(&out));
+        assert_eq!(std::fs::read_to_string(&ran_file).unwrap(), "cargo_home");
+
+        let mut out2 = Vec::new();
+        let rc2 = run_shim_with(
+            "cargo",
+            &[OsString::from("--version")],
+            ShimRunOptions {
+                slots_dir,
+                shim_dir: Some(shim_dir),
+                path_env,
+                cargo_home: Some(cargo_home),
+                home_dir: Some(fake_home),
+                existing_slot_marker: None,
+                config: BuildsConfig {
+                    real_cargo: Some(configured_cargo),
+                    ..BuildsConfig::default()
+                },
+                label: "resolve-configured".to_owned(),
+                poll_interval: Duration::from_millis(20),
+                status_interval: Duration::from_secs(30),
+                timeout: Some(Duration::from_secs(2)),
+                allow_exec: false,
+            },
+            &probe,
+            &mut out2,
+        );
+        assert_eq!(rc2, 0, "stderr: {}", String::from_utf8_lossy(&out2));
+        assert_eq!(std::fs::read_to_string(&ran_file).unwrap(), "configured");
     }
 }
