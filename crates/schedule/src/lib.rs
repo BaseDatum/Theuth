@@ -391,6 +391,156 @@ pub struct PreflightSchedule {
     pub name: String,
 }
 
+/// `ask` → `Result<ScheduleInfo, String>`: write `engine:` into `<dir>/<name>.md`.
+/// With `engine: None`, pins to the engine serving the call. An unknown engine is `Err`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PinSchedule {
+    /// File stem.
+    pub name: String,
+    /// Target engine id (or `None` to pin to the engine serving the call).
+    #[serde(default)]
+    pub engine: Option<String>,
+}
+
+/// One engine known to this mesh, used for machine-selection refusals and `pin_schedule`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownEngine {
+    /// Mesh engine id (`mesh::EngineId`).
+    pub id: String,
+    /// Display name (`mesh.name`, hostname, or paired peer name).
+    pub name: String,
+    /// `true` for the engine serving the call.
+    pub is_self: bool,
+}
+
+/// Injectable source of known mesh engines (live mesh actor in production, stub in tests).
+pub type EngineLister =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Vec<KnownEngine>> + Send>> + Send + Sync>;
+
+/// Query the live mesh for this engine and every paired peer (same source as `mesh_peers`),
+/// falling back to `mesh::self_id()` / `fallback_self_id` when the mesh actor is not running.
+pub async fn live_known_engines(fallback_self_id: Option<&str>) -> Vec<KnownEngine> {
+    if let Some(m) = mesh::actor()
+        && let Ok(Ok(mp)) = tokio::time::timeout(Duration::from_secs(2), m.ask(mesh::Peers)).await
+    {
+        let mut out = Vec::with_capacity(1 + mp.peers.len());
+        out.push(KnownEngine {
+            id: mp.self_id.0,
+            name: mp.self_name,
+            is_self: true,
+        });
+        for p in mp.peers {
+            out.push(KnownEngine {
+                id: p.id.0,
+                name: p.name,
+                is_self: false,
+            });
+        }
+        return out;
+    }
+    match mesh::self_id().or_else(|| fallback_self_id.map(str::to_owned)) {
+        Some(id) => vec![KnownEngine {
+            id,
+            name: mesh::self_name(),
+            is_self: true,
+        }],
+        None => Vec::new(),
+    }
+}
+
+/// Format one engine choice: `333 (this Mac, <id>)` for self, `P50 (<id>)` for a peer.
+pub fn format_engine_choice(e: &KnownEngine) -> String {
+    let name = e.name.trim();
+    let here = if cfg!(target_os = "macos") {
+        "this Mac"
+    } else {
+        "this machine"
+    };
+    match (e.is_self, name.is_empty()) {
+        (true, false) => format!("{name} ({here}, {})", e.id),
+        (true, true) => format!("{here} ({})", e.id),
+        (false, false) => format!("{name} ({})", e.id),
+        (false, true) => e.id.clone(),
+    }
+}
+
+/// Refusal text when an agent creates or drafts a routine without `engine:`.
+pub fn engine_required_error(engines: &[KnownEngine]) -> String {
+    if engines.is_empty() {
+        return "engine: required — no machines known (check mesh_peers)".to_owned();
+    }
+    let list: Vec<String> = engines.iter().map(format_engine_choice).collect();
+    format!("engine: required — pick one of: {}", list.join(", "))
+}
+
+/// Refusal text when `pin_schedule` names an engine not known to this mesh.
+pub fn unknown_engine_error(requested: &str, engines: &[KnownEngine]) -> String {
+    if engines.is_empty() {
+        return format!("engine: unknown engine `{requested}`");
+    }
+    let list: Vec<String> = engines.iter().map(format_engine_choice).collect();
+    format!(
+        "engine: unknown engine `{requested}` — pick one of: {}",
+        list.join(", ")
+    )
+}
+
+/// Resolve `requested` (engine id, or unique display name) against `engines`.
+pub fn resolve_known_engine(requested: &str, engines: &[KnownEngine]) -> Option<String> {
+    let req = requested.trim();
+    if req.is_empty() {
+        return None;
+    }
+    if let Some(e) = engines.iter().find(|e| e.id == req) {
+        return Some(e.id.clone());
+    }
+    let mut by_name = engines
+        .iter()
+        .filter(|e| !e.name.trim().is_empty() && e.name.trim().eq_ignore_ascii_case(req));
+    let first = by_name.next()?;
+    if by_name.next().is_none() {
+        Some(first.id.clone())
+    } else {
+        None
+    }
+}
+
+/// One Attention item raised for an unpinned routine file (`engine:` absent).
+/// Deduplicated by file (`name`); targeted to `creator` when known, else the owner (`None`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnpinnedAttention {
+    /// Stable dedup id: `routine_unpinned:<name>`.
+    pub id: String,
+    /// Routine file stem.
+    pub name: String,
+    /// Target recipient: the routine's creator/agent when known, or `None` for the owner.
+    pub creator: Option<String>,
+    /// One-line title.
+    pub title: String,
+    /// Human-readable detail.
+    pub detail: String,
+    /// Unix ms when this file was first observed unpinned.
+    pub at_ms: u64,
+}
+
+/// Injectable sink for unpinned-routine Attention items (`schedule` sits below `tasks`/`roster`
+/// in the crate graph, so `roster` or tests register an implementation via [`RegisterAttentionSink`]).
+#[async_trait::async_trait]
+pub trait AttentionSink: Send + Sync {
+    /// Raise (once per unpinned file) an Attention item for an unpinned routine.
+    async fn raise_unpinned(&self, item: UnpinnedAttention);
+    /// Clear the Attention item when the routine is pinned or removed.
+    async fn clear_unpinned(&self, name: &str);
+}
+
+/// `ask` → `()`: register an [`AttentionSink`], replacing any earlier one and replaying
+/// currently unpinned routines once.
+pub struct RegisterAttentionSink(pub Arc<dyn AttentionSink>);
+
+/// `ask` → `Vec<UnpinnedAttention>`: snapshot of currently active unpinned-routine Attention items.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct ListUnpinnedAttention;
+
 /// `ask` → `Vec<validate::Check>`: run preflight on an in-memory spec using the
 /// actor's [`validate::PreflightCtx`].
 pub(crate) struct PreflightSpec(pub file::Spec);
@@ -655,6 +805,10 @@ pub struct ScheduleInfo {
     #[serde(default, rename = "lastPreflightOk")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub last_preflight_ok: Option<bool>,
+    /// `true` when the file has no `engine:` pinned in front matter.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub unpinned: bool,
 }
 
 /// What a history row is (108 §9.3), computed from the row on read.
@@ -1304,6 +1458,10 @@ pub struct Schedule {
     /// Deduplicated per-routine log/notice keys: XTICK `(what, name)` and
     /// preflight `("preflight", "{name}\0{reason}")` (cleared on pass or file edit).
     told: HashSet<(&'static str, String)>,
+    /// Active Attention items for unpinned routine files, deduplicated by file stem.
+    unpinned_attention: BTreeMap<String, UnpinnedAttention>,
+    /// Optional sink notified once per unpinned routine file.
+    attention_sink: Option<Arc<dyn AttentionSink>>,
     /// Stands in for `sensors.check` in tests: `(args, state) -> result`.
     #[cfg(test)]
     fake_sensor: Option<FakeSensor>,
@@ -1313,6 +1471,12 @@ pub struct Schedule {
     /// Overrides the preflight lookup context in tests.
     #[cfg(test)]
     fake_preflight: Option<validate::PreflightCtx>,
+    /// Overrides the local engine id in tests (isolated from process-global `mesh::self_id`).
+    #[cfg(test)]
+    fake_self: Option<String>,
+    /// Overrides the known mesh engines list in tests.
+    #[cfg(test)]
+    fake_engines: Option<EngineLister>,
 }
 
 impl Message<RegisterTaskCreator> for Schedule {
@@ -1357,6 +1521,33 @@ impl Message<ScheduleFor> for Schedule {
             tx.send(name);
         });
         reply
+    }
+}
+
+impl Message<RegisterAttentionSink> for Schedule {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: RegisterAttentionSink,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.attention_sink = Some(m.0.clone());
+        for item in self.unpinned_attention.values().cloned() {
+            m.0.raise_unpinned(item).await;
+        }
+    }
+}
+
+impl Message<ListUnpinnedAttention> for Schedule {
+    type Reply = Vec<UnpinnedAttention>;
+
+    async fn handle(
+        &mut self,
+        _: ListUnpinnedAttention,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.unpinned_attention.values().cloned().collect()
     }
 }
 
@@ -1406,7 +1597,7 @@ impl Schedule {
             }
             entries.insert(name, e);
         }
-        Self {
+        let mut s = Self {
             rt,
             dir,
             store,
@@ -1428,12 +1619,81 @@ impl Schedule {
             me,
             unclaimed: HashMap::new(),
             told: HashSet::new(),
+            unpinned_attention: BTreeMap::new(),
+            attention_sink: None,
             #[cfg(test)]
             fake_sensor: None,
             #[cfg(test)]
             fake_paired: None,
             #[cfg(test)]
             fake_preflight: None,
+            #[cfg(test)]
+            fake_self: None,
+            #[cfg(test)]
+            fake_engines: None,
+        };
+        s.sync_unpinned_attention().await;
+        s
+    }
+
+    /// The engine id serving this actor (`mesh::self_id()`, falling back to `self.me`).
+    fn current_engine(&self) -> Option<String> {
+        #[cfg(test)]
+        if let Some(id) = &self.fake_self {
+            return Some(id.clone());
+        }
+        mesh::self_id().or_else(|| self.me.clone())
+    }
+
+    /// Engines known to this mesh (this engine + paired peers); injectable for tests.
+    async fn known_engines(&self) -> Vec<KnownEngine> {
+        #[cfg(test)]
+        if let Some(f) = &self.fake_engines {
+            return f().await;
+        }
+        let fallback = self.current_engine();
+        live_known_engines(fallback.as_deref()).await
+    }
+
+    /// Reconcile unpinned-routine Attention items: raise once per unpinned file,
+    /// clear once pinned or removed.
+    async fn sync_unpinned_attention(&mut self) {
+        let mut current: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for (name, e) in &self.entries {
+            if let Ok(spec) = &e.spec
+                && spec.engine.is_none()
+            {
+                current.insert(name.clone(), spec.agent.clone());
+            }
+        }
+        let cleared: Vec<String> = self
+            .unpinned_attention
+            .keys()
+            .filter(|name| !current.contains_key(*name))
+            .cloned()
+            .collect();
+        for name in cleared {
+            self.unpinned_attention.remove(&name);
+            if let Some(sink) = self.attention_sink.clone() {
+                sink.clear_unpinned(&name).await;
+            }
+        }
+        for (name, creator) in current {
+            if self.unpinned_attention.contains_key(&name) {
+                continue;
+            }
+            let item = UnpinnedAttention {
+                id: format!("routine_unpinned:{name}"),
+                name: name.clone(),
+                creator,
+                title: format!("Routine `{name}` has no machine pinned"),
+                detail: "error: no machine pinned — pin a machine in Routines or press 'Run on this machine'".to_owned(),
+                at_ms: platform::time::now_ms(),
+            };
+            self.unpinned_attention.insert(name, item.clone());
+            if let Some(sink) = self.attention_sink.clone() {
+                sink.raise_unpinned(item).await;
+            }
         }
     }
 
@@ -2189,6 +2449,7 @@ impl Schedule {
                 tracing::error!(%name, "removal not recorded: {err:#}");
             }
         }
+        self.sync_unpinned_attention().await;
         self.rt.publish(ScheduleEvent::Changed).await;
     }
 
@@ -2373,6 +2634,7 @@ impl Schedule {
                         e.hold_first(now);
                     }
                     self.unclaimed.remove(&name);
+                    self.sync_unpinned_attention().await;
                 }
                 Err(err) => {
                     if self.told.insert(("unwritten", name.clone())) {
@@ -3440,6 +3702,7 @@ impl Schedule {
             agent: spec.and_then(|s| s.agent.clone()),
             project: spec.and_then(|s| s.project.clone()),
             engine: spec.and_then(|s| s.engine.clone()),
+            unpinned: spec.is_some_and(|s| s.engine.is_none()),
             waiting: self.waiting(name, e, now),
             renamed_from: file::renamed_from(
                 name,
@@ -4099,15 +4362,16 @@ impl Message<Get> for Schedule {
     }
 }
 
-impl Message<Put> for Schedule {
-    type Reply = Result<ScheduleInfo, String>;
-
-    async fn handle(&mut self, m: Put, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        let mut f = m.0;
+impl Schedule {
+    async fn put_file(&mut self, mut f: file::ScheduleFile) -> Result<ScheduleInfo, String> {
         let name = f.name.clone();
         if !file::valid_name(&name) {
             return Err("name: [a-z0-9][a-z0-9-]*, at most 40 chars".into());
         }
+        f.engine = f
+            .engine
+            .map(|e| e.trim().to_owned())
+            .filter(|e| !e.is_empty());
         // 185 C8: a create (no `engine:` — an edit sends the stamp it read) over
         // another engine's routine is refused; a legacy file can be either, so it stands.
         if f.engine.is_none()
@@ -4115,9 +4379,14 @@ impl Message<Put> for Schedule {
         {
             return Err(why);
         }
-        // 182 D6: a schedule the editor creates fires on this engine; an edit keeps the stamp.
-        if f.engine.is_none() && !self.entries.contains_key(&name) {
-            f.engine = mesh::self_id();
+        // User create/save without a picked machine defaults to the existing stamp or this engine.
+        if f.engine.is_none() {
+            f.engine = self
+                .entries
+                .get(&name)
+                .and_then(stamp_of)
+                .map(str::to_owned)
+                .or_else(|| self.current_engine());
         }
         // 194 D4b–d: `effort:` against the model it goes with; an edit that changes the model
         // drops one the new model does not take, no model clears it.
@@ -4130,9 +4399,80 @@ impl Message<Put> for Schedule {
         let text = file::render(&f.args());
         file::parse(&name, &text)?;
         file::write_atomic(&self.dir, &name, &text).map_err(|e| e.to_string())?;
-        self.reconcile(ctx.actor_ref()).await;
+        self.rescan(Local::now()).await;
         let e = self.entries.get(&name).ok_or("no such schedule")?;
         Ok(self.info(&name, e).await)
+    }
+
+    async fn pin_schedule(
+        &mut self,
+        name: &str,
+        engine: Option<String>,
+    ) -> Result<ScheduleInfo, String> {
+        if !self.entries.contains_key(name) {
+            return Err("no such schedule".into());
+        }
+        let target = engine.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let resolved = match target {
+            None => self
+                .current_engine()
+                .ok_or_else(|| "engine: no current engine id available".to_owned())?,
+            Some(req) => {
+                let engines = self.known_engines().await;
+                if let Some(id) = resolve_known_engine(req, &engines) {
+                    id
+                } else if self.current_engine().as_deref() == Some(req)
+                    || self.is_paired(req) == Some(true)
+                {
+                    req.to_owned()
+                } else {
+                    return Err(unknown_engine_error(req, &engines));
+                }
+            }
+        };
+        let raw = {
+            let e = self.entries.get(name).ok_or("no such schedule")?;
+            file::set_engine(&e.raw, &resolved)
+        };
+        file::write_atomic(&self.dir, name, &raw).map_err(|err| err.to_string())?;
+        let now = Local::now();
+        if let Some(e) = self.entries.get_mut(name) {
+            e.spec = file::parse(name, &raw);
+            e.raw = raw;
+            e.next = next_of(&e.spec, now, e.last);
+            e.last_preflight_ok = None;
+        }
+        self.clear_preflight_told(name);
+        self.unclaimed.remove(name);
+        self.sync_unpinned_attention().await;
+        let e = self.entries.get(name).ok_or("no such schedule")?;
+        let info = self.info(name, e).await;
+        self.rt.publish(ScheduleEvent::Changed).await;
+        Ok(info)
+    }
+}
+
+impl Message<Put> for Schedule {
+    type Reply = Result<ScheduleInfo, String>;
+
+    async fn handle(&mut self, m: Put, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let info = self.put_file(m.0).await?;
+        let _ = ctx.actor_ref().tell(Tick).await;
+        Ok(info)
+    }
+}
+
+impl Message<PinSchedule> for Schedule {
+    type Reply = Result<ScheduleInfo, String>;
+
+    async fn handle(
+        &mut self,
+        m: PinSchedule,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let info = self.pin_schedule(&m.name, m.engine).await?;
+        let _ = ctx.actor_ref().tell(Tick).await;
+        Ok(info)
     }
 }
 
@@ -9100,5 +9440,445 @@ mod event_dispatch_tests {
         assert_eq!(store.history("daily", 5).await.unwrap().len(), 1);
 
         rt.shutdown.cancel();
+    }
+}
+
+#[cfg(test)]
+mod routine_machine_tests {
+    use std::sync::Mutex;
+
+    use super::fire_tests::actor;
+    use super::*;
+    use ::tools::{Tool, ToolCx};
+
+    fn test_cx(root: &Path) -> ToolCx {
+        ToolCx {
+            session: SessionId::new(),
+            call_id: String::new(),
+            quiet: false,
+            resources: Arc::new(::tools::SessionResources {
+                root: root.to_path_buf(),
+                retention: ::tools::Retention::Durable,
+                generation: 1,
+            }),
+            cancel: ::tools::CancellationToken::new(),
+            promote_after: None,
+        }
+    }
+
+    fn sample_engines() -> Vec<KnownEngine> {
+        vec![
+            KnownEngine {
+                id: "eng-333".into(),
+                name: "333".into(),
+                is_self: true,
+            },
+            KnownEngine {
+                id: "eng-p50".into(),
+                name: "P50".into(),
+                is_self: false,
+            },
+        ]
+    }
+
+    fn lister(engines: Vec<KnownEngine>) -> EngineLister {
+        Arc::new(move || {
+            let e = engines.clone();
+            Box::pin(async move { e })
+        })
+    }
+
+    #[derive(Default)]
+    struct RecordingAttentionSink {
+        raised: Mutex<Vec<UnpinnedAttention>>,
+        cleared: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AttentionSink for RecordingAttentionSink {
+        async fn raise_unpinned(&self, item: UnpinnedAttention) {
+            self.raised.lock().unwrap().push(item);
+        }
+        async fn clear_unpinned(&self, name: &str) {
+            self.cleared.lock().unwrap().push(name.to_owned());
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_schedule_without_engine_is_refused_with_machine_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = Arc::new(agent::sensor::SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        ));
+        let dir = tmp.path().join("schedules");
+        let tool = tools::ScheduleTool {
+            dir: dir.clone(),
+            sensors,
+            preflight_ctx: Some(validate::PreflightCtx::all_ok()),
+            known_engines: Some(lister(sample_engines())),
+        };
+        let args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "agent-watchdog",
+            "every": "5m",
+            "prompt": "check agents"
+        }))
+        .unwrap();
+        let out = tool.call(args, test_cx(tmp.path())).await.unwrap();
+        assert!(
+            out.is_error,
+            "agent schedule() without engine must be refused; got ok: {}",
+            out.content
+        );
+        let here = if cfg!(target_os = "macos") {
+            "this Mac"
+        } else {
+            "this machine"
+        };
+        let expected =
+            format!("engine: required — pick one of: 333 ({here}, eng-333), P50 (eng-p50)");
+        assert_eq!(out.content, expected);
+        assert!(!dir.join("agent-watchdog.md").exists());
+    }
+
+    #[tokio::test]
+    async fn agent_schedule_with_engine_creates_lists_and_names_engine() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = Arc::new(agent::sensor::SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        ));
+        let dir = tmp.path().join("schedules");
+        let tool = tools::ScheduleTool {
+            dir: dir.clone(),
+            sensors,
+            preflight_ctx: Some(validate::PreflightCtx::all_ok()),
+            known_engines: Some(lister(sample_engines())),
+        };
+        let args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "agent-watchdog",
+            "every": "5m",
+            "engine": "eng-333",
+            "prompt": "check agents"
+        }))
+        .unwrap();
+        let out = tool.call(args, test_cx(tmp.path())).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains("eng-333") && out.content.contains("333"),
+            "schedule() result must name the pinned engine: {}",
+            out.content
+        );
+        assert_eq!(
+            out.structured
+                .as_ref()
+                .and_then(|v| v.get("engine"))
+                .and_then(serde_json::Value::as_str),
+            Some("eng-333")
+        );
+        let text = std::fs::read_to_string(dir.join("agent-watchdog.md")).unwrap();
+        assert!(
+            text.contains("engine: eng-333\n"),
+            "written file must stamp engine: eng-333:\n{text}"
+        );
+        // Reconciling into the Schedule actor lists it pinned (unpinned: false).
+        let (s, _) = actor(tmp.path(), &[]).await;
+        let info = s.info("agent-watchdog", &s.entries["agent-watchdog"]).await;
+        assert_eq!(info.engine.as_deref(), Some("eng-333"));
+        assert!(!info.unpinned);
+    }
+
+    #[tokio::test]
+    async fn routine_draft_without_engine_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = agent::sensor::SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        );
+        let engines = sample_engines();
+        let missing: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "draft-job",
+            "every": "10m",
+            "prompt": "check status"
+        }))
+        .unwrap();
+        let err = tools::validate_draft_args_with(&missing, &sensors, &engines).unwrap_err();
+        let here = if cfg!(target_os = "macos") {
+            "this Mac"
+        } else {
+            "this machine"
+        };
+        assert_eq!(
+            err,
+            format!("engine: required — pick one of: 333 ({here}, eng-333), P50 (eng-p50)")
+        );
+
+        let pinned: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "draft-job",
+            "every": "10m",
+            "engine": "eng-p50",
+            "prompt": "check status"
+        }))
+        .unwrap();
+        let spec = tools::validate_draft_args_with(&pinned, &sensors, &engines).unwrap();
+        assert_eq!(spec.engine.as_deref(), Some("eng-p50"));
+    }
+
+    #[tokio::test]
+    async fn user_put_schedule_without_engine_stamps_current_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(dir.path(), &[]).await;
+        s.fake_self = Some("eng-local".into());
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+
+        // Creating with engine: None stamps the current engine.
+        let file = file::ScheduleFile {
+            name: "editor-job".into(),
+            every: Some("10m".into()),
+            enabled: true,
+            approvals: true,
+            engine: None,
+            prompt: "hello".into(),
+            ..Default::default()
+        };
+        let info = sched_ref.ask(Put(file)).await.unwrap();
+        assert_eq!(
+            info.engine.as_deref(),
+            Some("eng-local"),
+            "user put_schedule without engine must stamp current engine"
+        );
+        assert!(!info.unpinned);
+        let on_disk = std::fs::read_to_string(dir.path().join(DIR).join("editor-job.md")).unwrap();
+        assert!(on_disk.contains("engine: eng-local\n"), "{on_disk}");
+
+        // Blank whitespace engine also defaults to the current engine.
+        let file2 = file::ScheduleFile {
+            name: "editor-job-2".into(),
+            every: Some("10m".into()),
+            enabled: true,
+            approvals: true,
+            engine: Some("   ".into()),
+            prompt: "hello".into(),
+            ..Default::default()
+        };
+        let info2 = sched_ref.ask(Put(file2)).await.unwrap();
+        assert_eq!(info2.engine.as_deref(), Some("eng-local"));
+        assert!(!info2.unpinned);
+    }
+
+    #[tokio::test]
+    async fn unpinned_file_appears_in_list_and_status_with_error_no_machine_pinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = actor(
+            dir.path(),
+            &[
+                ("unpinned-job", "---\nevery: 5m\n---\ncheck\n"),
+                (
+                    "pinned-job",
+                    "---\nevery: 5m\nengine: eng-333\n---\ncheck\n",
+                ),
+            ],
+        )
+        .await;
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+        let list = sched_ref.ask(ListSchedules).await.unwrap();
+        let unpinned = list
+            .iter()
+            .find(|i| i.name == "unpinned-job")
+            .expect("unpinned file must be listed");
+        assert!(unpinned.unpinned);
+        assert_eq!(unpinned.engine, None);
+        let json = serde_json::to_value(unpinned).unwrap();
+        assert_eq!(json.get("unpinned"), Some(&serde_json::Value::Bool(true)));
+
+        let pinned = list.iter().find(|i| i.name == "pinned-job").unwrap();
+        assert!(!pinned.unpinned);
+        assert_eq!(pinned.engine.as_deref(), Some("eng-333"));
+
+        let line = tools::status_line(unpinned, Local::now());
+        assert!(
+            line.contains("error: no machine pinned"),
+            "status line must report error: no machine pinned; got: {line}"
+        );
+        assert!(!line.contains("no such schedule"), "{line}");
+
+        let pinned_line = tools::status_line(pinned, Local::now());
+        assert!(
+            !pinned_line.contains("error: no machine pinned"),
+            "pinned routine must not report unpinned error: {pinned_line}"
+        );
+
+        // `schedule_status(name)` and `schedule_status()` both surface the unpinned error.
+        let one = tools::status_for(
+            &sched_ref,
+            tools::ScheduleStatusArgs {
+                name: Some("unpinned-job".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!one.is_error, "{}", one.content);
+        assert!(
+            one.content.contains("error: no machine pinned"),
+            "{}",
+            one.content
+        );
+        assert!(!one.content.contains("no such schedule"), "{}", one.content);
+
+        // Even a newly dropped unpinned file on disk is reconciled rather than "no such schedule".
+        std::fs::write(
+            dir.path().join(DIR).join("late-unpinned.md"),
+            "---\nevery: 5m\n---\nlate\n",
+        )
+        .unwrap();
+        let late = tools::status_for(
+            &sched_ref,
+            tools::ScheduleStatusArgs {
+                name: Some("late-unpinned".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!late.is_error, "{}", late.content);
+        assert!(
+            late.content.contains("error: no machine pinned"),
+            "{}",
+            late.content
+        );
+    }
+
+    #[tokio::test]
+    async fn pin_schedule_pins_current_or_errors_on_unknown() {
+        let has_rpc = rpc::rpc_descriptors()
+            .methods
+            .iter()
+            .any(|d| d.name == "pin_schedule");
+        assert!(has_rpc, "pin_schedule RPC must be registered");
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(
+            dir.path(),
+            &[("unpinned-job", "---\nevery: 5m\n---\ncheck\n")],
+        )
+        .await;
+        s.fake_self = Some("eng-333".into());
+        s.fake_engines = Some(lister(sample_engines()));
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+
+        // Unknown engine is an error and leaves the file unpinned.
+        let err = sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-job".into(),
+                engine: Some("eng-ghost".into()),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("unknown engine `eng-ghost`"),
+            "unexpected unknown-engine error: {err}"
+        );
+        let before = sched_ref.ask(ListSchedules).await.unwrap();
+        assert!(before[0].unpinned);
+
+        // No engine pins to the current engine serving the call.
+        let info = sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-job".into(),
+                engine: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(info.engine.as_deref(), Some("eng-333"));
+        assert!(!info.unpinned);
+        let text = std::fs::read_to_string(dir.path().join(DIR).join("unpinned-job.md")).unwrap();
+        assert!(text.contains("engine: eng-333\n"), "{text}");
+
+        // Explicit known peer engine re-pins to that peer.
+        let repinned = sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-job".into(),
+                engine: Some("eng-p50".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(repinned.engine.as_deref(), Some("eng-p50"));
+        assert!(!repinned.unpinned);
+    }
+
+    #[tokio::test]
+    async fn attention_emits_exactly_one_item_per_unpinned_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(
+            dir.path(),
+            &[
+                (
+                    "unpinned-agent",
+                    "---\nevery: 5m\nagent: desk\n---\ncheck\n",
+                ),
+                ("unpinned-owner", "---\nevery: 5m\n---\ncheck\n"),
+                ("pinned-ok", "---\nevery: 5m\nengine: eng-333\n---\ncheck\n"),
+            ],
+        )
+        .await;
+        s.fake_self = Some("eng-333".into());
+        s.fake_engines = Some(lister(sample_engines()));
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+
+        let sink = Arc::new(RecordingAttentionSink::default());
+        sched_ref
+            .ask(RegisterAttentionSink(sink.clone()))
+            .await
+            .unwrap();
+
+        // Repeated reconciles must NOT emit duplicate Attention items.
+        sched_ref.ask(Reconcile).await.unwrap();
+        sched_ref.ask(Reconcile).await.unwrap();
+
+        let raised = sink.raised.lock().unwrap().clone();
+        assert_eq!(
+            raised.len(),
+            2,
+            "expected exactly one Attention item per unpinned file: {raised:?}"
+        );
+        let by_name: HashMap<String, UnpinnedAttention> =
+            raised.into_iter().map(|i| (i.name.clone(), i)).collect();
+        assert_eq!(by_name["unpinned-agent"].creator.as_deref(), Some("desk"));
+        assert_eq!(by_name["unpinned-owner"].creator, None);
+        assert_eq!(
+            by_name["unpinned-agent"].id,
+            "routine_unpinned:unpinned-agent"
+        );
+        assert_eq!(
+            by_name["unpinned-owner"].id,
+            "routine_unpinned:unpinned-owner"
+        );
+        assert!(!by_name.contains_key("pinned-ok"));
+
+        // Snapshot matches.
+        let active = sched_ref.ask(ListUnpinnedAttention).await.unwrap();
+        assert_eq!(active.len(), 2);
+
+        // Pinning one clears its Attention item and leaves the other.
+        sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-owner".into(),
+                engine: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            sink.cleared.lock().unwrap().as_slice(),
+            &["unpinned-owner".to_owned()]
+        );
+        let active_after = sched_ref.ask(ListUnpinnedAttention).await.unwrap();
+        assert_eq!(active_after.len(), 1);
+        assert_eq!(active_after[0].name, "unpinned-agent");
     }
 }

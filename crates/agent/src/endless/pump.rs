@@ -1336,23 +1336,24 @@ async fn load(state: &State) -> anyhow::Result<()> {
     let drafting = state.live.lock().drafting();
     let cap_chars = state.cfg.read().cap_chars;
     // Derive each message's parts at most once instead of once per unit row.
-    let mut derived: HashMap<i64, HashMap<u16, String>> = HashMap::new();
+    let mut derived: HashMap<i64, HashMap<u16, Unit>> = HashMap::new();
     for r in &rows {
         let msg = by_seq.get(&r.seq).copied();
         let at = msg.and_then(|m| m.at);
-        let text = match msg {
-            Some(m) if drafting && m.excluded => REMOVED.to_owned(),
+        let (text, call_id, attachments) = match msg {
+            Some(m) if drafting && m.excluded => (REMOVED.to_owned(), None, Vec::new()),
             Some(m) => derived
                 .entry(r.seq)
                 .or_insert_with(|| {
                     units::derive_row(m, cap_chars, 0)
                         .into_iter()
-                        .map(|u| (u.part, u.text))
+                        .map(|u| (u.part, u))
                         .collect()
                 })
                 .remove(&r.part)
+                .map(|u| (u.text, u.call_id, u.attachments))
                 .unwrap_or_default(),
-            None => String::new(),
+            None => (String::new(), None, Vec::new()),
         };
         units.push(Unit {
             i: r.i,
@@ -1362,6 +1363,8 @@ async fn load(state: &State) -> anyhow::Result<()> {
             text,
             size: r.size,
             at,
+            call_id,
+            attachments,
         });
         turns.insert(r.i, r.turn);
         last_seq = last_seq.max(r.seq);
@@ -2542,12 +2545,9 @@ fn spawn_build(state: Arc<State>, key: (u8, u64), live: &mut Live, counted: bool
 fn spawn_batch(state: Arc<State>, units: Vec<u64>, live: &mut Live) {
     let first = units[0];
     let last_turn = live.unit_turn(*units.last().expect("a batch has units"));
-    let unit_meta: Vec<(i64, crate::endless::tree::Kind, String)> = units
+    let unit_meta: Vec<compactor::BatchUnit> = units
         .iter()
-        .map(|i| {
-            let u = &live.units[*i as usize];
-            (u.seq, u.kind, u.text.clone())
-        })
+        .map(|i| compactor::BatchUnit::from_unit(&live.units[*i as usize]))
         .collect();
     let earlier = live.earlier(live.unit_turn(first), first);
     let drafting = live.drafting();
@@ -2629,7 +2629,7 @@ fn spawn_batch(state: Arc<State>, units: Vec<u64>, live: &mut Live) {
                     .iter()
                     .enumerate()
                     .filter(|(pos, _)| !trimmed_pos.contains(pos))
-                    .map(|(_, (_, k, t))| (*k, t.clone()))
+                    .map(|(_, u)| (u.kind, u.text.clone()))
                     .collect(),
                 earlier,
                 drafting,
@@ -2657,7 +2657,7 @@ fn spawn_batch(state: Arc<State>, units: Vec<u64>, live: &mut Live) {
             return;
         }
         let step = Step::Batch {
-            units: unit_meta.into_iter().map(|(_, k, t)| (k, t)).collect(),
+            units: unit_meta.into_iter().map(|u| (u.kind, u.text)).collect(),
             earlier,
             drafting,
         };
@@ -3688,11 +3688,11 @@ pub(crate) async fn start_generation(
         };
         let mut trimmed_stubs = HashMap::new();
         if !session_marks.is_empty() {
-            let batch_input: Vec<(i64, crate::endless::tree::Kind, String)> = live
+            let batch_input: Vec<compactor::BatchUnit> = live
                 .units
                 .iter()
                 .take(t_cut as usize)
-                .map(|u| (u.seq, u.kind, u.text.clone()))
+                .map(compactor::BatchUnit::from_unit)
                 .collect();
             let plan = compactor::apply_marks_to_batch(&batch_input, &session_marks);
             for idx in plan.pinned_indices {
@@ -3709,17 +3709,7 @@ pub(crate) async fn start_generation(
                 if let Some(m) = session_marks.iter().rev().find(|m| {
                     m.kind == crate::context_marks::MarkKind::Trim
                         && !m.applied
-                        && match &m.target {
-                            crate::context_marks::MarkTarget::SeqRange { from, to } => {
-                                seq >= *from && seq <= *to
-                            }
-                            crate::context_marks::MarkTarget::CallId(cid) => {
-                                batch_input[idx].2.contains(cid.as_str())
-                            }
-                            crate::context_marks::MarkTarget::Attachment(att) => {
-                                batch_input[idx].2.contains(att.as_str())
-                            }
-                        }
+                        && batch_input[idx].matches_target(&m.target)
                 }) {
                     newly_applied_ids.push(m.id);
                     newly_applied_ranges.push(crate::context_marks::TrimmedRange {
@@ -5389,6 +5379,8 @@ mod tests {
                 text: format!("u{i}"),
                 size: 5,
                 at: None,
+                call_id: None,
+                attachments: Vec::new(),
             });
             live.tree.insert(Node {
                 l: 0,

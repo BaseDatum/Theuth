@@ -6612,8 +6612,21 @@ impl runtime::Plugin for RosterPlugin {
         let limits_tracker = roster_loaded.limits.clone();
         let actor = Roster::spawn_with_mailbox(roster_loaded, runtime::subscriber_mailbox());
         actor.register(ROSTER_ACTOR)?;
-        if let Err(e) = attention::Attention::start(rt, &attention_store).await {
-            tracing::warn!("attention inbox not started: {e:#}");
+        match attention::Attention::start(rt, &attention_store).await {
+            Ok(attn) => {
+                let sink = Arc::new(attention::UnpinnedRoutineSink::new(attn.downgrade()));
+                let _ = attn.tell(attention::RegisterSource(sink.clone())).await;
+                let rt2 = rt.clone();
+                tokio::spawn(async move {
+                    if let Some(sched) = rt2
+                        .lookup_when::<schedule::Schedule>(schedule::SCHEDULE_ACTOR)
+                        .await
+                    {
+                        let _ = sched.ask(schedule::RegisterAttentionSink(sink)).await;
+                    }
+                });
+            }
+            Err(e) => tracing::warn!("attention inbox not started: {e:#}"),
         }
         rt.subscribe::<Roster, agent::AgentEvent>(&actor).await;
         rt.subscribe::<Roster, ::tools::ReminderEvent>(&actor).await;
@@ -13355,5 +13368,263 @@ pub(crate) mod tests {
         async fn handle(&mut self, m: CloseStreamForTest, _: &mut Context<Self, Self::Reply>) {
             self.close_stream(&m.name, m.session, &m.summary).await;
         }
+    }
+
+    /// N1 (close): when a continuing child of an archived parallel stream
+    /// parks its result while the claiming task is `Doing` (so the unclaimed
+    /// check suppresses immediate flush), closing the task with no new
+    /// checkout flushes the parked result once to the owner desk (`s0`) and
+    /// never to the archived stream (`s1`).
+    #[test]
+    fn parked_child_result_flushes_once_to_owner_desk_when_claiming_task_closes() {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
+            let data = tmp("n1-close-flushes-parked-to-owner-desk");
+            std::fs::write(
+                data.join(file::DIR).join("ops.md"),
+                "---\nmemory: log\nstreams: 3\n---\nOps.\n",
+            )
+            .unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            agents
+                .ask(agent::SetCommunication {
+                    session: None,
+                    enabled: true,
+                })
+                .await
+                .unwrap();
+            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
+            let tasks_actor = tasks::actor().expect("tasks up");
+            let r = roster_on(rt.clone(), &data).await;
+            let s0 = r.desks["ops"].session;
+            let shared = r.shared.clone();
+            let roster_actor = Roster::spawn(r);
+            roster_actor.register(ROSTER_ACTOR).unwrap();
+            tasks_actor
+                .ask(tasks::RegisterDeskRouter(Arc::new(Desks(shared))))
+                .await
+                .unwrap();
+
+            let astore = agents.ask(agent::DurableStore).await.unwrap();
+            let s1 = agents
+                .ask(agent::ForkStream {
+                    desk: s0,
+                    label: "s1".into(),
+                })
+                .await
+                .unwrap();
+            let (_, child, _) = agents
+                .ask(agent::supervisor::SpawnChild {
+                    parent: s1,
+                    name: Some("worker".into()),
+                    task: "run".into(),
+                    agent: None,
+                    cwd: None,
+                    model: None,
+                    effort: None,
+                    cap: None,
+                    skills: Vec::new(),
+                    call_id: String::new(),
+                    progress: true,
+                })
+                .await
+                .unwrap();
+
+            // Claim `child` on a Doing task checked out by `s1`.
+            let task = ops_task(&tasks_actor).await;
+            tasks_actor
+                .ask(tasks::CheckoutTask {
+                    id: task.id.clone(),
+                    session: s1.to_string(),
+                    actor: "agent:ops".into(),
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .ask(tasks::NoteDisposition {
+                    id: task.id.clone(),
+                    text: format!("continuing:session:{child}"),
+                    actor: "agent:ops".into(),
+                    session: Some(s1.to_string()),
+                })
+                .await
+                .unwrap();
+
+            // Archive stream `s1` (and fence its checkout as closed stream does).
+            agents
+                .ask(agent::ArchiveSession {
+                    session: s1,
+                    archived: true,
+                })
+                .await
+                .unwrap();
+            tasks_actor
+                .tell(tasks::ReleaseStream(s1.to_string()))
+                .await
+                .unwrap();
+            // Synchronize behind ReleaseStream.
+            let fenced = tasks_actor
+                .ask(tasks::GetTask(task.id.clone()))
+                .await
+                .unwrap();
+            assert!(
+                fenced.checkout.as_ref().is_some_and(|c| c.orphaned),
+                "s1 checkout must be fenced"
+            );
+
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            struct Tap(tokio::sync::mpsc::UnboundedSender<agent::AgentEvent>);
+            impl kameo::Actor for Tap {
+                type Args = Self;
+                type Error = std::convert::Infallible;
+                async fn on_start(
+                    args: Self,
+                    _: kameo::actor::ActorRef<Self>,
+                ) -> Result<Self, Self::Error> {
+                    Ok(args)
+                }
+            }
+            impl Message<agent::AgentEvent> for Tap {
+                type Reply = ();
+                async fn handle(
+                    &mut self,
+                    ev: agent::AgentEvent,
+                    _: &mut Context<Self, Self::Reply>,
+                ) {
+                    let _ = self.0.send(ev);
+                }
+            }
+            let tap_actor = Tap::spawn(Tap(tx));
+            rt.subscribe::<Tap, agent::AgentEvent>(&tap_actor).await;
+
+            // Child finishes while `s1` is archived and task still claims `child`.
+            let report_body = "N1 close-task full parked child report payload";
+            let ct = runtime::TurnId::new();
+            agents
+                .ask(agent::PeerTurnFinished {
+                    session: child,
+                    turn: ct,
+                    scope: None,
+                    text: report_body.into(),
+                    stop_reason: "end_turn".into(),
+                })
+                .await
+                .unwrap();
+            agents
+                .tell(agent::AgentEvent::TurnFinished {
+                    session: child,
+                    turn: ct,
+                    stop_reason: "end_turn".into(),
+                    usage: agent::Usage::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            let _ = agents.ask(agent::ListActivity).await.unwrap();
+            // Tasks hears ContinuingChildFinished, sees task still claims `child`, so does NOT flush yet.
+            tasks_actor
+                .ask(tasks::ContinuingChildFinished {
+                    child: child.to_string(),
+                    summary: Some("summary".into()),
+                })
+                .await
+                .unwrap();
+            let _ = agents.ask(agent::ListActivity).await.unwrap();
+            assert_eq!(
+                astore.parked_exchanges().await.unwrap().len(),
+                1,
+                "parked result must stay parked while claiming task is still Doing"
+            );
+            while let Ok(ev) = rx.try_recv() {
+                if let agent::AgentEvent::TurnStarted { session, text, .. }
+                | agent::AgentEvent::MessageDelivered { session, text, .. } = ev
+                    && text.contains(report_body)
+                {
+                    panic!(
+                        "parked result must not deliver before task closes or reparents (got {session})"
+                    );
+                }
+            }
+
+            // Close the claiming task with NO new checkout: must flush once to owner desk `s0`,
+            // never to archived stream `s1`.
+            tasks_actor
+                .ask(tasks::MoveTask {
+                    id: task.id.clone(),
+                    state: tasks::TaskState::Done,
+                    note: None,
+                    done_because: None,
+                    next: None,
+                    actor: "user".into(),
+                    session: None,
+                })
+                .await
+                .unwrap();
+
+            let mut delivered_to_desk = false;
+            let mut s1_touched = false;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while tokio::time::Instant::now() < deadline {
+                match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                    Ok(Some(
+                        agent::AgentEvent::TurnStarted { session, text, .. }
+                        | agent::AgentEvent::MessageDelivered { session, text, .. },
+                    )) if text.contains(report_body) => {
+                        if session == s0 {
+                            delivered_to_desk = true;
+                            break;
+                        }
+                        if session == s1 {
+                            s1_touched = true;
+                        }
+                    }
+                    Ok(Some(_)) => {}
+                    _ => break,
+                }
+            }
+            assert!(
+                !s1_touched,
+                "archived stream s1 must never receive parked result on task close"
+            );
+            assert!(
+                delivered_to_desk,
+                "closing claiming task with no new checkout must flush parked result to owner desk s0"
+            );
+            assert!(
+                astore.parked_exchanges().await.unwrap().is_empty(),
+                "parked exchange must be cleared after flush"
+            );
+
+            // Verify no second delivery arrives.
+            let _ = agents.ask(agent::ListActivity).await.unwrap();
+            while let Ok(ev) = rx.try_recv() {
+                if let agent::AgentEvent::MessageDelivered { session, text, .. } = ev
+                    && text.contains(report_body)
+                {
+                    panic!("parked result delivered more than once on task close (to {session})");
+                }
+            }
+
+            tap_actor.kill();
+            roster_actor.kill();
+            tasks_actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
     }
 }

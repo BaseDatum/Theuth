@@ -900,10 +900,6 @@ struct Undelivered {
     /// Pre-digest text for `last_delivered` dedup once the retry succeeds (`None` on error).
     raw_text: Option<String>,
     scope: Option<Uuid>,
-    /// True when parked because the parent was an archived parallel stream
-    /// (awaiting `ReparentChild` to a resume holder or `DeliverParkedChildResult`
-    /// fallback if unclaimed), so no `peer_exchanges` row was accepted yet.
-    archived_stream: bool,
 }
 
 /// The request scope a spawned child works for; `cancelled` once
@@ -1962,18 +1958,14 @@ impl Agents {
                             .into_owned()
                     })
                     .unwrap_or_default();
-                entry_cfg
-                    .env
-                    .insert("THEUTH_SESSION_ID".to_owned(), id.to_string());
-                entry_cfg.env.insert(
-                    "THEUTH_DATA_DIR".to_owned(),
-                    abs_data_dir.to_string_lossy().into_owned(),
+                crate::acp_child::apply_acp_child_env(
+                    &mut entry_cfg.env,
+                    id,
+                    &abs_data_dir,
+                    &theuth_bin,
+                    engine,
+                    &parent_env,
                 );
-                entry_cfg.env.insert("THEUTH_BIN".to_owned(), theuth_bin);
-                entry_cfg
-                    .env
-                    .insert("THEUTH_HARNESS".to_owned(), engine.to_owned());
-                entry_cfg.env.insert("THEUTH_PARENT".to_owned(), parent_env);
                 (
                     PendingTransport::Process(Box::new(entry_cfg)),
                     entry.model.clone(),
@@ -2203,6 +2195,10 @@ impl Agents {
                         for (k, v) in overlay_env {
                             entry_cfg.env.insert(k, v);
                         }
+                        platform::build_slots::prepend_shim_to_env_map(
+                            &mut entry_cfg.env,
+                            &self.rt.data_dir,
+                        );
                         if ov.guarded {
                             let Some(wrap) = tools::spawn_wrap::spawn_wrap() else {
                                 anyhow::bail!(
@@ -2250,6 +2246,10 @@ impl Agents {
                             entry_cfg.command = wrapped.program.to_string_lossy().into_owned();
                             entry_cfg.args = wrapped.args;
                             entry_cfg.env = wrapped.env;
+                            platform::build_slots::prepend_shim_to_env_map(
+                                &mut entry_cfg.env,
+                                &self.rt.data_dir,
+                            );
                         }
                     }
                     acp::Transport::Process(entry_cfg.config())
@@ -3704,6 +3704,7 @@ impl Agents {
             }
         }
         self.expire_waits(REASON, |w| !w.generation.live());
+        self.expire_blocking_waits(REASON, |w| !w.generation.live());
         self.network_revoked(subtree, REASON).await;
     }
 
@@ -3885,7 +3886,6 @@ impl Agents {
                             text: delivery_text,
                             raw_text: Some(text),
                             scope,
-                            archived_stream: false,
                         },
                     )
                     .await;
@@ -4112,7 +4112,6 @@ impl Agents {
                             text: text.clone(),
                             raw_text: (!is_error).then_some(text),
                             scope: None,
-                            archived_stream: false,
                         },
                     )
                     .await;
@@ -4194,6 +4193,12 @@ impl Agents {
         let error = self.child_errors.remove(&(child, turn));
         let text = self.turn_text.remove(&(child, turn));
         if stopped_by_parent && stop_reason == "cancelled" {
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::NotRunning,
+                "child was stopped by parent",
+            );
             child_waits::child_result_delivered(self, parent, child).await;
             if let Some(d) = self.child_delivery.get_mut(&child) {
                 d.clear_suppressed();
@@ -4212,6 +4217,12 @@ impl Agents {
                 })
                 .unwrap_or_default();
             tracing::error!(session = %child, %turn, "child turn finished without its PeerTurnFinished result");
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::Idle,
+                "child turn finished without a final result",
+            );
             let msg = if digest.is_empty() {
                 format!(
                     "result of subagent session:{child} (turn {turn}) is missing; inspect its transcript"
@@ -4384,7 +4395,6 @@ impl Agents {
                         text: delivery_text,
                         raw_text: (!is_error).then_some(text),
                         scope,
-                        archived_stream: false,
                     },
                 )
                 .await;
@@ -4408,52 +4418,35 @@ impl Agents {
         turn: TurnId,
         parent: SessionId,
         text: &str,
-        raw_text: Option<&str>,
+        _raw_text: Option<&str>,
         scope: Option<Uuid>,
         cancelled: bool,
         parent_answered: bool,
         retry: bool,
-    ) -> Result<bool, String> {
-        self.deliver_result_inner(
-            child,
-            turn,
-            parent,
-            text,
-            raw_text,
-            scope,
-            cancelled,
-            parent_answered,
-            retry,
-            false,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn deliver_result_inner(
-        &mut self,
-        child: SessionId,
-        turn: TurnId,
-        parent: SessionId,
-        text: &str,
-        raw_text: Option<&str>,
-        scope: Option<Uuid>,
-        cancelled: bool,
-        parent_answered: bool,
-        retry: bool,
-        allow_archived_stream: bool,
     ) -> Result<bool, String> {
         let generation = self.communication.0.write().route(child, parent);
         let Ok(generation) = generation else {
             tracing::info!(session = %child, %parent, "child result not delivered: communication off");
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::Idle,
+                "communication is off",
+            );
             return Ok(false);
         };
-        // Closed/archived parallel stream: park the result before accepting an
-        // exchange on the dead stream so `ReparentChild` can carry and deliver
-        // it to the resume holder (or `DeliverParkedChildResult` can flush it
-        // with the old delivery behaviour when no task claims the child).
-        if !allow_archived_stream
-            && !cancelled
+        let (from_key, to_key) = (format!("session:{child}"), format!("session:{parent}"));
+        let request_id = if retry {
+            format!("result:{turn}:retry")
+        } else {
+            format!("result:{turn}")
+        };
+        // Closed/archived parallel stream: durably record the exchange row in
+        // parked state (`parked = 1`) without enqueueing it, so it survives
+        // restart without waking the archived stream and can be atomically
+        // re-addressed and enqueued once by `ReparentChild` (to a resume
+        // holder) or `DeliverParkedChildResult` (to the owner desk).
+        if !cancelled
             && !parent_answered
             && self
                 .store
@@ -4463,31 +4456,31 @@ impl Agents {
                 .flatten()
                 .is_some_and(|r| r.kind == SessionKind::Stream && r.archived)
         {
-            let list = self.undelivered.entry(parent).or_default();
-            if !list.iter().any(|u| u.child == child && u.turn == turn) {
-                list.push(Undelivered {
-                    child,
-                    turn,
-                    text: text.to_owned(),
-                    raw_text: raw_text.map(str::to_owned),
-                    scope,
-                    archived_stream: true,
-                });
-            }
+            let (receipt, dedup) = self
+                .store
+                .park_exchange(&AcceptExchange {
+                    sender: &from_key,
+                    recipient: &to_key,
+                    sender_session: Some(child),
+                    recipient_session: Some(parent),
+                    request_id: Some(&request_id),
+                    reply_to: None,
+                    request_scope: scope,
+                    generation: generation.revision() as i64,
+                    body: text,
+                })
+                .await
+                .map_err(comm_err)?;
             tracing::info!(
                 session = %child,
                 %parent,
                 %turn,
-                "child result parked for archived stream parent"
+                id = %receipt.id,
+                dedup,
+                "child result durably parked for archived stream parent"
             );
             return Ok(false);
         }
-        let (from_key, to_key) = (format!("session:{child}"), format!("session:{parent}"));
-        let request_id = if retry {
-            format!("result:{turn}:retry")
-        } else {
-            format!("result:{turn}")
-        };
         let receipt = self
             .store
             .accept_exchange(&AcceptExchange {
@@ -4511,6 +4504,12 @@ impl Agents {
         if cancelled {
             // The scope was cancelled while the child ran: its result is
             // recorded, never a continuation of the cancelled request.
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::NotRunning,
+                "child turn was cancelled",
+            );
             self.enqueued.remove(&receipt.id);
             match self.store.fail_exchange(receipt.id, "cancelled").await {
                 Ok(r) => self.peer_changed(&r).await,
@@ -4521,7 +4520,37 @@ impl Agents {
         if parent_answered {
             // The parent already holds this result as the reply to its own
             // request (50 §7): the durable record exists, consumed without a
-            // second turn.
+            // second turn. Pass `take_ownership = false` so a concurrent
+            // `wait_peer` that gets cancelled never flips this exchange back
+            // to `accepted`.
+            self.settle_final_waits(parent, child, receipt.id, text, false);
+            let revision = generation.revision() as i64;
+            if let Ok(Some(r)) = self
+                .store
+                .consume_exchange_direct(receipt.id, parent, revision)
+                .await
+            {
+                self.peer_changed(&r).await;
+            }
+            self.enqueued.remove(&receipt.id);
+            return Ok(false);
+        }
+        // A parent blocked in `wait_peer(child, until=["final"])` takes the
+        // turn-final result directly, matching `send_message{await_reply}`:
+        // mark the exchange `consumed` and skip `enqueue_peer` so no duplicate
+        // `<message>` wakes the parent a second time.
+        //
+        // Crash window (after `consume_exchange_direct`, before `call_finished`):
+        // the `tool_calls` row stays `started`; for a direct `wait_peer` call
+        // (`WaitPeerTool::RISK == Risk::ReadOnly`), `Turn::resume_started`
+        // replans and replays `wait_peer` at boot, where Step 2
+        // (`latest_child_result(..., false)`) returns the `consumed` final once
+        // the child is idle. For a Python-hosted `wait_peer` call,
+        // `resume_python` marks the cell interrupted instead of replaying. If
+        // the parent turn is superseded or the child starts a new turn first,
+        // `deliver_spared_results` does not sweep `consumed` rows; the final
+        // stays readable via `peer_message` or a later idle `wait_peer`.
+        if self.settle_final_waits(parent, child, receipt.id, text, true) {
             let revision = generation.revision() as i64;
             if let Ok(Some(r)) = self
                 .store
@@ -4718,6 +4747,24 @@ impl Agents {
         };
         let revision = generation.revision() as i64;
         if self.settle_wait(&original) {
+            // `send_message{await_reply}` already owns this bound reply; wake
+            // any co-waiting `wait_peer(replied:<request>)` with
+            // `take_ownership = false` so a cancel cannot flip it back.
+            self.settle_reply_waits(requester, child, request, receipt.id, text, false);
+            if let Ok(Some(r)) = self
+                .store
+                .consume_exchange_direct(receipt.id, requester, revision)
+                .await
+            {
+                self.peer_changed(&r).await;
+            }
+            self.enqueued.remove(&receipt.id);
+            self.peer_changed(&original).await;
+            return Some(requester);
+        }
+        // If no `await_reply` waited (or it timed out), a live blocking
+        // `wait_peer(replied:<request>)` claims the bound reply directly.
+        if self.settle_reply_waits(requester, child, request, receipt.id, text, true) {
             if let Ok(Some(r)) = self
                 .store
                 .consume_exchange_direct(receipt.id, requester, revision)
@@ -7011,14 +7058,11 @@ impl Message<ReparentChild> for Agents {
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("unknown child session:{}", m.child))?;
-        if store
+        let new_parent_row = store
             .session(m.new_parent)
             .await
             .map_err(|e| e.to_string())?
-            .is_none()
-        {
-            return Err(format!("unknown new parent session:{}", m.new_parent));
-        }
+            .ok_or_else(|| format!("unknown new parent session:{}", m.new_parent))?;
         let current_parent = self
             .sessions
             .get(&m.child)
@@ -7030,6 +7074,9 @@ impl Message<ReparentChild> for Agents {
             return Ok(false);
         }
         if current_parent == Some(m.new_parent) {
+            if !(new_parent_row.kind == SessionKind::Stream && new_parent_row.archived) {
+                self.deliver_parked_to(m.child, m.new_parent).await;
+            }
             return Ok(true);
         }
         store
@@ -7078,9 +7125,8 @@ impl Message<ReparentChild> for Agents {
                 }
             }
             for u in moved {
-                let retry = !u.archived_stream;
                 match self
-                    .deliver_result_inner(
+                    .deliver_result(
                         u.child,
                         u.turn,
                         m.new_parent,
@@ -7089,8 +7135,7 @@ impl Message<ReparentChild> for Agents {
                         u.scope,
                         false,
                         false,
-                        retry,
-                        false,
+                        true,
                     )
                     .await
                 {
@@ -7104,15 +7149,13 @@ impl Message<ReparentChild> for Agents {
                     }
                     Ok(false) => {}
                     Err(reason) => {
-                        let parked = Undelivered {
-                            archived_stream: false,
-                            ..u
-                        };
-                        self.result_refused(m.new_parent, &reason, true, parked)
-                            .await;
+                        self.result_refused(m.new_parent, &reason, true, u).await;
                     }
                 }
             }
+        }
+        if !(new_parent_row.kind == SessionKind::Stream && new_parent_row.archived) {
+            self.deliver_parked_to(m.child, m.new_parent).await;
         }
         tracing::info!(
             child = %m.child,
@@ -7124,85 +7167,218 @@ impl Message<ReparentChild> for Agents {
     }
 }
 
-/// `tell` / `ask`: deliver any child results parked because `child`'s parent
-/// was an archived parallel stream, when no task claimed `child` as a
-/// continuing child. Restores the pre-park delivery behaviour rather than
-/// dropping results for non-continuing children of archived streams.
+/// `tell` / `ask`: flush any durably parked child results for `child` to the
+/// archived stream's owner desk (never reopening the archived stream), when
+/// no task claims `child` or the claiming task left `Doing` without a new
+/// checkout.
 #[derive(Clone, Copy, Debug)]
 pub struct DeliverParkedChildResult {
     /// Child session whose parked archived-stream results should be delivered.
     pub child: SessionId,
+    /// Optional explicit owner desk session (e.g. from the tasks desk router).
+    /// When `None`, resolved from the archived stream's `stream_of` (falling
+    /// back to the agent's current live desk session if retired).
+    pub owner_desk: Option<SessionId>,
 }
 
 impl Message<DeliverParkedChildResult> for Agents {
     type Reply = ();
 
     async fn handle(&mut self, m: DeliverParkedChildResult, _: &mut Context<Self, Self::Reply>) {
-        let store = self.store_for(m.child);
-        let parent = match self
-            .sessions
-            .get(&m.child)
-            .and_then(|l| l.parent.as_ref().map(|(p, _)| *p))
-        {
-            Some(p) => Some(p),
-            None => store
-                .session(m.child)
+        let store = self.store_for(m.child).clone();
+        let parked = match store.parked_exchanges_for_child(m.child).await {
+            Ok(rows) if !rows.is_empty() => rows,
+            Ok(_) => return,
+            Err(e) => {
+                tracing::error!(child = %m.child, "parked_exchanges_for_child: {e:#}");
+                return;
+            }
+        };
+        let Some(parked_recipient) = PeerAddress::local(&parked[0].receipt.to) else {
+            return;
+        };
+        let Some(target) = self
+            .resolve_owner_desk(&store, parked_recipient, m.owner_desk)
+            .await
+        else {
+            match store
+                .fail_parked_exchanges(m.child, "archived stream has no active owner desk")
+                .await
+            {
+                Ok(receipts) => {
+                    for r in &receipts {
+                        self.peer_changed(r).await;
+                    }
+                }
+                Err(e) => tracing::error!(child = %m.child, "fail_parked_exchanges: {e:#}"),
+            }
+            tracing::warn!(
+                child = %m.child,
+                %parked_recipient,
+                "parked child result failed: archived stream has no active owner desk"
+            );
+            return;
+        };
+        // If `child` is still parented to the archived stream, reparent it to
+        // `target` (the owner desk) so policy routing succeeds even across a
+        // rotated desk and later turns never re-park on the archived stream.
+        if target != parked_recipient {
+            let child_row = store.session(m.child).await.ok().flatten();
+            let current_parent = self
+                .sessions
+                .get(&m.child)
+                .and_then(|l| l.parent.as_ref().map(|(p, _)| *p))
+                .or_else(|| child_row.as_ref().and_then(|r| r.parent));
+            if current_parent == Some(parked_recipient) {
+                if let Err(e) = store.reparent_session(m.child, target).await {
+                    tracing::warn!(child = %m.child, %target, "reparent_session to owner desk failed: {e:#}");
+                } else {
+                    if let Some(live) = self.sessions.get_mut(&m.child) {
+                        let name = live
+                            .parent
+                            .as_ref()
+                            .map(|(_, n)| n.clone())
+                            .or_else(|| child_row.and_then(|r| r.name))
+                            .unwrap_or_default();
+                        live.parent = Some((target, name));
+                    }
+                    self.mirror(target).await;
+                    self.mirror(m.child).await;
+                    if let Err(e) = self.communication.0.write().reparent_child(m.child, target) {
+                        tracing::warn!(
+                            child = %m.child,
+                            %target,
+                            "communication reparent_child to owner desk failed: {e}"
+                        );
+                    }
+                    child_waits::child_result_delivered(self, parked_recipient, m.child).await;
+                }
+            }
+        }
+        self.deliver_parked_to(m.child, target).await;
+    }
+}
+
+impl Agents {
+    /// Resolve the live target session for a parked child result whose original
+    /// recipient was `parked_recipient` (typically an archived `SessionKind::Stream`).
+    /// Never returns an archived stream: resolves the stream's owner desk via
+    /// `hint`, `stream_of`, or the agent's current live desk session.
+    async fn resolve_owner_desk(
+        &self,
+        store: &Store,
+        parked_recipient: SessionId,
+        hint: Option<SessionId>,
+    ) -> Option<SessionId> {
+        if let Some(d) = hint
+            && store
+                .session(d)
                 .await
                 .ok()
                 .flatten()
-                .and_then(|r| r.parent),
-        };
-        let Some(parent) = parent else {
-            return;
-        };
-        let mut flushed = Vec::new();
-        if let Some(list) = self.undelivered.get_mut(&parent) {
-            let mut kept = Vec::new();
-            for u in list.drain(..) {
-                if u.child == m.child && u.archived_stream {
-                    flushed.push(u);
-                } else {
-                    kept.push(u);
-                }
+                .is_some_and(|r| !r.archived && r.kind != SessionKind::Stream)
+        {
+            return Some(d);
+        }
+        let rec_row = store.session(parked_recipient).await.ok().flatten()?;
+        if rec_row.kind == SessionKind::Stream && rec_row.archived {
+            let desk_id = rec_row.stream_of.or(rec_row.parent)?;
+            let desk_row = store.session(desk_id).await.ok().flatten()?;
+            if !desk_row.archived {
+                return Some(desk_id);
             }
-            if kept.is_empty() {
-                self.undelivered.remove(&parent);
-            } else {
-                *list = kept;
+            if let Some(agent_name) = desk_row.desk.as_deref()
+                && let Some(live_id) = store.desk_session(agent_name).await.ok().flatten()
+                && store
+                    .session(live_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|r| !r.archived)
+            {
+                return Some(live_id);
+            }
+            return None;
+        }
+        (!rec_row.archived).then_some(parked_recipient)
+    }
+
+    /// Atomically claim every durably parked child result for `child`,
+    /// re-address it to `target`, and enqueue it once into `target`.
+    async fn deliver_parked_to(&mut self, child: SessionId, target: SessionId) {
+        let store = self.store_for(child).clone();
+        match store.parked_exchanges_for_child(child).await {
+            Ok(rows) if rows.is_empty() => return,
+            Ok(_) => {}
+            Err(e) => {
+                tracing::error!(%child, %target, "parked_exchanges_for_child: {e:#}");
+                return;
             }
         }
-        for u in flushed {
-            match self
-                .deliver_result_inner(
-                    u.child,
-                    u.turn,
-                    parent,
-                    &u.text,
-                    u.raw_text.as_deref(),
-                    u.scope,
-                    false,
-                    false,
-                    false,
-                    true,
-                )
+        self.mirror(target).await;
+        self.mirror(child).await;
+        let generation = match self.communication.0.write().route(child, target) {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::info!(%child, %target, "parked child result not delivered: {e}");
+                return;
+            }
+        };
+        let claimed = match store
+            .claim_parked_exchanges(child, target, generation.revision() as i64)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::error!(%child, %target, "claim_parked_exchanges: {e:#}");
+                return;
+            }
+        };
+        for record in claimed {
+            let id = record.receipt.id;
+            if !self.enqueued.insert(id) {
+                continue;
+            }
+            self.peer_changed(&record.receipt).await;
+            if let Some(owner) = self.remote_owner(target).await {
+                let m = Deliver {
+                    from: child,
+                    to: record.receipt.to.clone(),
+                    text: record.text.clone(),
+                    await_reply: false,
+                    reply_to: record.receipt.reply_to,
+                    request_id: None,
+                    admitted: CancellationToken::new(),
+                };
+                if let Err(e) = self
+                    .forward_peer(
+                        owner,
+                        target,
+                        &m,
+                        record.text,
+                        record.receipt,
+                        generation.clone(),
+                    )
+                    .await
+                {
+                    tracing::warn!(%child, %target, "parked child result not forwarded: {e}");
+                }
+                continue;
+            }
+            if let Err(reason) = self
+                .enqueue_peer(record, generation.clone(), false, false)
                 .await
             {
-                Ok(true) => {
-                    if let Some(raw) = u.raw_text {
-                        self.child_delivery
-                            .entry(u.child)
-                            .or_default()
-                            .last_delivered = Some(raw);
-                    }
+                self.enqueued.remove(&id);
+                match store.fail_exchange(id, &reason).await {
+                    Ok(r) => self.peer_changed(&r).await,
+                    Err(e) => tracing::error!(%id, "fail_exchange: {e:#}"),
                 }
-                Ok(false) => {}
-                Err(reason) => {
-                    let parked = Undelivered {
-                        archived_stream: false,
-                        ..u
-                    };
-                    self.result_refused(parent, &reason, true, parked).await;
-                }
+                self.error(
+                    target,
+                    format!("subagent result from session:{child} not delivered: {reason}"),
+                )
+                .await;
             }
         }
     }
@@ -10148,6 +10324,10 @@ impl Agents {
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "unknown message".to_string())?;
             if self.settle_wait(&original) {
+                // `send_message{await_reply}` already consumed this reply; pass
+                // `take_ownership = false` so a cancelled `wait_peer` cannot
+                // flip it back to `accepted`.
+                self.settle_reply_waits(to, m.from, request, receipt.id, &body, false);
                 let settled = self
                     .store
                     .consume_exchange_direct(receipt.id, to, generation.revision() as i64)
@@ -10166,6 +10346,44 @@ impl Agents {
                     reply,
                 }));
             }
+        }
+        // A caller blocked in `wait_peer(to, until=["replied:<request>"])`
+        // takes the matching reply directly, matching `send_message{await_reply}`:
+        // mark the reply exchange `consumed` and skip `enqueue_peer` so no
+        // duplicate `<message>` wakes the caller a second time.
+        //
+        // Crash window (after `consume_exchange_direct`, before `call_finished`):
+        // `Turn::resume_started` replays the `Risk::ReadOnly` `wait_peer` call
+        // at boot, where Step 1 (`latest_reply_from`, `state IN ('accepted', 'consumed')`)
+        // returns this reply immediately; if the turn is superseded instead, the
+        // row remains readable via `peer_message` or a later `wait_peer`.
+        if let Some(request) = m.reply_to
+            && self.settle_reply_waits(to, m.from, request, receipt.id, &body, true)
+        {
+            if let Some(t) = self.ledger.turn_of(m.from)
+                && self.bound.get(&(m.from, t)) == Some(&request)
+            {
+                self.delivered.insert((m.from, t), to);
+            }
+            let settled = self
+                .store
+                .consume_exchange_direct(receipt.id, to, generation.revision() as i64)
+                .await
+                .map_err(comm_err)?
+                .unwrap_or_else(|| receipt.clone());
+            self.enqueued.remove(&receipt.id);
+            self.peer_changed(&settled).await;
+            if let Ok(Some(original)) = self.store.exchange_receipt(request).await {
+                self.peer_changed(&original).await;
+            }
+            let reply = m
+                .await_reply
+                .then(|| self.wait(m.from, to_key, settled.id, generation))
+                .transpose()?;
+            return Ok(Step::Done(Delivered {
+                receipt: settled,
+                reply,
+            }));
         }
         // 69 P: the recipient lives on another engine — its owner runs the
         // intake; nothing here is woken.
@@ -11414,11 +11632,16 @@ impl Message<AnswerPeerRequest> for Agents {
         if request.from == me {
             // The blocked sender's own request: resolve its wait as the owner,
             // no peer identity forged, the recipient's copy untouched.
-            if !self
+            let awaiting_reply = self
                 .waits
                 .get(&m.reply_to)
                 .is_some_and(|w| w.session == m.session)
-            {
+                || self.activity.blocking_waits.values().any(|w| {
+                    w.caller == m.session
+                        && w.conditions
+                            .contains(&crate::activity::PeerMessageCondition::Replied(m.reply_to))
+                });
+            if !awaiting_reply {
                 return Err("this session is not awaiting a reply to that message".into());
             }
             let text = self.redact(&m.text).into_owned();
@@ -11439,6 +11662,18 @@ impl Message<AnswerPeerRequest> for Agents {
                 })
                 .await;
             self.settle_wait(&original);
+            if let Some(target) = PeerAddress::local(&request.receipt.to)
+                && let Some(reply_text) = original.reply.as_deref()
+            {
+                self.settle_reply_waits(
+                    m.session,
+                    target,
+                    m.reply_to,
+                    original.id,
+                    reply_text,
+                    false,
+                );
+            }
             self.peer_changed(&original).await;
             return Ok(original);
         }
@@ -11504,7 +11739,19 @@ impl Message<AnswerPeerRequest> for Agents {
                 contact: false,
             })
             .await;
-        if self.settle_wait(&original) {
+        let wait_settled = self.settle_wait(&original);
+        let mut taken = wait_settled;
+        if let Some(reply_text) = original.reply.as_deref() {
+            taken |= self.settle_reply_waits(
+                sender,
+                m.session,
+                m.reply_to,
+                reply.id,
+                reply_text,
+                !wait_settled,
+            );
+        }
+        if taken {
             let settled = self
                 .store
                 .consume_exchange_direct(reply.id, sender, generation.revision() as i64)
@@ -14253,6 +14500,15 @@ impl Message<DeleteSession> for Agents {
         self.expire_waits("session deleted", |w| {
             ids.contains(&w.session) || PeerAddress::local(&w.to).is_some_and(|t| ids.contains(&t))
         });
+        self.expire_blocking_waits("session deleted", |w| {
+            ids.contains(&w.caller) || ids.contains(&w.target)
+        });
+        self.activity
+            .consumed_by_call
+            .retain(|(caller, _), _| !ids.contains(caller));
+        for id in &ids {
+            crate::peers::clear_enclosing_calls_for_session(*id);
+        }
         // 178 W8: before the rows go — a parent outside the tree is told once.
         child_waits::child_gone(self, &ids, "was deleted", &ids).await;
         let suppressed_ancestors: Vec<SessionId> = if self.has_suppressed_candidates() {
@@ -34853,7 +35109,7 @@ for line in sys.stdin:
 
             // Multi-byte UTF-8 digest cap check (never panics or exceeds 2 KiB).
             let mut d = ChildDelivery::default();
-            let huge = "🚀日本語—…".repeat(300);
+            let huge = "𐍈日本語—…".repeat(300);
             assert!(huge.len() > INTERIM_DIGEST_MAX_BYTES);
             d.record_suppressed(&huge);
             let digest = d.format_digest();
@@ -37311,9 +37567,9 @@ for line in sys.stdin:
         agents.kill();
     }
 
-    /// B2 (unclaimed fallback): when no task claims a child of an archived
-    /// stream, `DeliverParkedChildResult` flushes its parked result using the
-    /// pre-park delivery behaviour rather than silently dropping it.
+    /// N3 (unclaimed fallback): when no task claims a child of an archived
+    /// stream, `DeliverParkedChildResult` flushes its durably parked result
+    /// once to the stream's owner desk (`desk`), NEVER reopening archived `s1`.
     #[tokio::test]
     async fn archived_stream_unclaimed_child_result_delivers_on_flush() {
         let (_scratch, mut a) = agents_with(true).await;
@@ -37387,21 +37643,232 @@ for line in sys.stdin:
             .await
             .unwrap();
         let _ = agents.ask(ListActivity).await.unwrap();
+        assert_eq!(
+            store.parked_exchanges().await.unwrap().len(),
+            1,
+            "child result must be durably parked before flush"
+        );
+        while rx.try_recv().is_ok() {}
 
-        // Flush because no task claimed `child`.
+        // Flush because no task claimed `child`: must wake `desk`, never archived `s1`.
         agents
-            .ask(DeliverParkedChildResult { child })
+            .ask(DeliverParkedChildResult {
+                child,
+                owner_desk: None,
+            })
             .await
             .unwrap();
 
-        let delivered = tokio::time::timeout(Duration::from_secs(3), async {
-            while let Some(ev) = rx.recv().await {
+        let mut delivered_to_desk = false;
+        let mut s1_reopened = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(
+                    AgentEvent::TurnStarted { session, text, .. }
+                    | AgentEvent::MessageDelivered { session, text, .. },
+                )) if text.contains(report_body) => {
+                    if session == desk {
+                        delivered_to_desk = true;
+                        break;
+                    }
+                    if session == s1 {
+                        s1_reopened = true;
+                    }
+                }
+                Ok(Some(_)) => {}
+                _ => break,
+            }
+        }
+        assert!(
+            !s1_reopened,
+            "DeliverParkedChildResult must never reopen archived stream s1"
+        );
+        assert!(
+            delivered_to_desk,
+            "unclaimed child result on archived stream must flush to owner desk"
+        );
+        assert!(
+            store.parked_exchanges().await.unwrap().is_empty(),
+            "parked row must be claimed on flush"
+        );
+
+        // Calling DeliverParkedChildResult again must not deliver a duplicate or wake s1.
+        agents
+            .ask(DeliverParkedChildResult {
+                child,
+                owner_desk: None,
+            })
+            .await
+            .unwrap();
+        let _ = agents.ask(ListActivity).await.unwrap();
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::TurnStarted {
+                session, ref text, ..
+            }
+            | AgentEvent::MessageDelivered {
+                session, ref text, ..
+            } = ev
+                && text.contains(report_body)
+            {
+                assert_ne!(session, s1, "archived stream s1 must never receive a turn");
+                if matches!(ev, AgentEvent::MessageDelivered { .. }) {
+                    panic!("duplicate delivery on second DeliverParkedChildResult");
+                }
+            }
+        }
+
+        agents.kill();
+    }
+
+    /// N1 (restart durability): a parked child result for an archived parallel
+    /// stream is stored durably in `peer_exchanges` (`parked = 1`), survives
+    /// engine restart + `fail_interrupted` + `deliver_spared_results` without
+    /// waking archived `s1`, and is delivered exactly once to `s2` when a new
+    /// `Agents` on the same store handles `ReparentChild`.
+    #[tokio::test]
+    async fn archived_stream_parked_child_result_survives_restart_and_delivers_on_reparent() {
+        let (scratch, mut a1) = agents_with(true).await;
+        let dir = scratch.path().to_path_buf();
+        let store1 = a1.store.clone();
+        let (desk, _) = a1.session(None, None, None, (None, None)).await.unwrap();
+        store1.set_desk(desk, Some("ops")).await.unwrap();
+        store1
+            .set_session_memory(desk, MemoryMode::Log)
+            .await
+            .unwrap();
+        let agents1 = Agents::spawn(a1);
+        agents1
+            .ask(SetCommunication {
+                session: None,
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        let s1 = agents1
+            .ask(ForkStream {
+                desk,
+                label: "s1".into(),
+            })
+            .await
+            .unwrap();
+        let s2 = agents1
+            .ask(ForkStream {
+                desk,
+                label: "s2".into(),
+            })
+            .await
+            .unwrap();
+        let (_, child, _) = agents1
+            .ask(SpawnChild {
+                parent: s1,
+                name: Some("worker".into()),
+                task: "run".into(),
+                agent: None,
+                cwd: None,
+                model: None,
+                effort: None,
+                cap: None,
+                skills: Vec::new(),
+                call_id: String::new(),
+                progress: true,
+            })
+            .await
+            .unwrap();
+        agents1
+            .ask(ArchiveSession {
+                session: s1,
+                archived: true,
+            })
+            .await
+            .unwrap();
+
+        let report_body = "N1 durable parked report payload surviving engine restart";
+        let ct = TurnId::new();
+        agents1
+            .ask(PeerTurnFinished {
+                session: child,
+                turn: ct,
+                scope: None,
+                text: report_body.into(),
+                stop_reason: "end_turn".into(),
+            })
+            .await
+            .unwrap();
+        agents1
+            .tell(AgentEvent::TurnFinished {
+                session: child,
+                turn: ct,
+                stop_reason: "end_turn".into(),
+                usage: crate::Usage::default(),
+                context: 0,
+            })
+            .await
+            .unwrap();
+        let _ = agents1.ask(ListActivity).await.unwrap();
+
+        // Probe A4: durable `peer_exchanges` row exists after park.
+        let parked_before = store1.parked_exchanges().await.unwrap();
+        assert_eq!(
+            parked_before.len(),
+            1,
+            "parked child result must be durably recorded in peer_exchanges"
+        );
+        assert_eq!(parked_before[0].text, report_body);
+
+        // Simulate engine restart: stop first Agents and build a fresh Agents on the same store.
+        agents1.kill();
+        drop(store1);
+
+        let mut a2 = agents_on(dir, None, true).await;
+        let store2 = a2.store.clone();
+        let mut rx2 = tap(&a2.rt).await;
+        // Run restart accounting and boot spared-result pass on the fresh Agents.
+        store2
+            .fail_interrupted("interrupted_by_restart")
+            .await
+            .unwrap();
+        a2.deliver_spared_results(&[]).await;
+        assert_eq!(
+            store2.parked_exchanges().await.unwrap().len(),
+            1,
+            "parked row must survive fail_interrupted and deliver_spared_results on boot"
+        );
+        while let Ok(ev) = rx2.try_recv() {
+            if let AgentEvent::TurnStarted { session, text, .. }
+            | AgentEvent::MessageDelivered { session, text, .. } = ev
+                && session == s1
+                && text.contains(report_body)
+            {
+                panic!("boot must not deliver parked result to archived stream s1");
+            }
+        }
+
+        let agents2 = Agents::spawn(a2);
+        let moved = agents2
+            .ask(ReparentChild {
+                child,
+                old_parent: Some(s1),
+                new_parent: s2,
+            })
+            .await
+            .unwrap();
+        assert!(moved);
+
+        let delivered_to_s2 = tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(ev) = rx2.recv().await {
                 match ev {
+                    AgentEvent::TurnStarted { session, text, .. }
+                    | AgentEvent::MessageDelivered { session, text, .. }
+                        if session == s2 && text.contains(report_body) =>
+                    {
+                        return true;
+                    }
                     AgentEvent::TurnStarted { session, text, .. }
                     | AgentEvent::MessageDelivered { session, text, .. }
                         if session == s1 && text.contains(report_body) =>
                     {
-                        return true;
+                        panic!("archived stream s1 must never receive parked result");
                     }
                     _ => {}
                 }
@@ -37411,10 +37878,38 @@ for line in sys.stdin:
         .await
         .unwrap_or(false);
         assert!(
-            delivered,
-            "unclaimed child result on archived stream must be delivered rather than dropped"
+            delivered_to_s2,
+            "parked child result must survive restart and arrive at resumed holder s2"
+        );
+        assert!(
+            store2.parked_exchanges().await.unwrap().is_empty(),
+            "parked row must be cleared once delivered to s2"
         );
 
-        agents.kill();
+        // Repeat reparent and fallback flush must deliver nothing extra.
+        let _ = agents2
+            .ask(ReparentChild {
+                child,
+                old_parent: Some(s2),
+                new_parent: s2,
+            })
+            .await;
+        agents2
+            .ask(DeliverParkedChildResult {
+                child,
+                owner_desk: None,
+            })
+            .await
+            .unwrap();
+        let _ = agents2.ask(ListActivity).await.unwrap();
+        while let Ok(ev) = rx2.try_recv() {
+            if let AgentEvent::MessageDelivered { session, text, .. } = ev
+                && text.contains(report_body)
+            {
+                panic!("parked child result delivered more than once after restart (to {session})");
+            }
+        }
+
+        agents2.kill();
     }
 }

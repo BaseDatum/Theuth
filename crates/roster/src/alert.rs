@@ -60,7 +60,7 @@ pub fn class_of(item: &AttentionItem) -> Option<AlertClass> {
         K::Handoff => own("handoff:"),
         K::Secret => own("secret:"),
         K::Ask => own("ask:"),
-        K::Home => own("node:") || own("misplaced:"),
+        K::Home => own("node:") || own("misplaced:") || own("routine_unpinned:"),
         K::ContactFirst => own("contact_first:"),
         K::Resume => own("resume:") && !own("resume:boot:"),
         K::Budget => {
@@ -89,6 +89,9 @@ pub fn why_of(item: &AttentionItem) -> String {
     }
     if item.id.starts_with("knowledge_review:") {
         return "a proposed shared knowledge entry waits for your approval".into();
+    }
+    if item.id.starts_with("routine_unpinned:") {
+        return "a routine has no machine pinned".into();
     }
     let first_line = |s: Option<&str>| {
         s.and_then(|s| s.lines().find(|l| !l.trim().is_empty()))

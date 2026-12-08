@@ -5065,12 +5065,37 @@ impl Turn {
     }
 
     /// Hydrate persisted `trim`/`pin` marks and trimmed ranges once per session actor.
+    ///
+    /// Re-derives in-memory stubs for `Trim` marks already persisted with `applied = 1`
+    /// so a mid-epoch restart (when `Store::frame` reloads raw untouched `messages` rows)
+    /// keeps early-trimmed items stubbed and restores `active_saved_tokens` for metrics
+    /// without mutating raw rows, duplicating `session_trimmed_ranges`, or touching
+    /// pending (`applied = 0`) marks.
     async fn ensure_context_marks_loaded(&mut self) {
         if self.state.context_marks.loaded {
             return;
         }
         match self.shared.store.load_context_marks(self.shared.id).await {
-            Ok(loaded) => {
+            Ok(mut loaded) => {
+                if loaded
+                    .marks
+                    .iter()
+                    .any(|m| m.kind == crate::context_marks::MarkKind::Trim && m.applied)
+                {
+                    let reapplied = crate::context_marks::reapply_applied_marks(
+                        &self.state.history,
+                        &loaded.marks,
+                    );
+                    if reapplied.saved_tokens > 0
+                        || reapplied.history.len() != self.state.history.len()
+                        || !reapplied.trimmed_ranges.is_empty()
+                    {
+                        self.state.history = reapplied.history;
+                        self.since = self.since.min(self.state.history.len());
+                        self.hint_since = self.hint_since.min(self.state.history.len());
+                        loaded.active_saved_tokens = reapplied.saved_tokens;
+                    }
+                }
                 self.state.context_marks = loaded;
             }
             Err(e) => {
@@ -7105,19 +7130,28 @@ impl Turn {
                 .as_ref()
                 .is_some_and(|e| e.take_trim_request(id));
         self.ensure_context_marks_loaded().await;
-        let cut = tail::trim(
+        let should_trim = tail::trim(
             &self.state.history,
             u64::from(low),
             u64::from(high),
             cold || asked,
-        );
+        )
+        .is_some();
         let mut trimmed = false;
-        if cut.is_some() || forced {
+        if should_trim || forced {
             let _ = self
                 .apply_context_marks(crate::context_marks::TrimMode::Boundary)
                 .await;
+            // Compute `keep_from` after `apply_context_marks` coalesces contiguous
+            // whole-trimmed messages into a single stub; using a pre-coalescing index
+            // shifts past the intended tail boundary when earlier messages shrink.
+            let cut = if should_trim {
+                tail::trim(&self.state.history, u64::from(low), u64::from(high), true)
+            } else {
+                None
+            };
             let before = tail::bytes(&self.state.history);
-            let keep_from = cut.map_or(0, |c| c.keep_from).min(self.state.history.len());
+            let keep_from = cut.map_or(0, |c| c.keep_from);
             let pinned_keep = crate::context_marks::pinned_survivors(
                 &self.state.history,
                 keep_from,
@@ -7307,21 +7341,30 @@ impl Turn {
         // while a turn ran): down to the low mark even under the high mark.
         let asked = asked || endless.take_trim_request(id);
         self.ensure_context_marks_loaded().await;
-        let cut = tail::trim(
+        let should_trim = tail::trim(
             &self.state.history,
             u64::from(low),
             u64::from(high),
             cold || asked,
-        );
+        )
+        .is_some();
         let mut trimmed = fresh;
         // 201 R1-3b: rows removed from the context: a new generation now,
         // so the frozen view no longer shows them.
         let regen = !fresh && endless.take_regen_request(id);
-        if cut.is_some() || forced || regen {
+        if should_trim || forced || regen {
             let _ = self
                 .apply_context_marks(crate::context_marks::TrimMode::Boundary)
                 .await;
-            let keep_from = cut.map_or(0, |c| c.keep_from).min(self.state.history.len());
+            // Compute `keep_from` after `apply_context_marks` coalesces contiguous
+            // whole-trimmed messages into a single stub; using a pre-coalescing index
+            // shifts past the intended tail boundary when earlier messages shrink.
+            let cut = if should_trim {
+                tail::trim(&self.state.history, u64::from(low), u64::from(high), true)
+            } else {
+                None
+            };
+            let keep_from = cut.map_or(0, |c| c.keep_from);
             let pinned_keep = crate::context_marks::pinned_survivors(
                 &self.state.history,
                 keep_from,
@@ -10928,6 +10971,7 @@ impl Turn {
             }
         };
         let mut skipped: Vec<bool> = vec![false; calls.len()];
+        let mut kept_in_batch: Vec<bool> = vec![false; calls.len()];
         let outs: Vec<ToolOutput> = calls
             .iter()
             .zip(outputs)
@@ -10937,13 +10981,19 @@ impl Turn {
                     .iter()
                     .find(|r| r.call_id == call.call_id && r.state.is_terminal());
                 match (row, out) {
-                    (Some(r), _) => ToolOutput {
-                        content: r.output.clone().unwrap_or_default(),
-                        is_error: r.is_error,
-                        files: r.files.clone(),
-                        structured: None,
-                    },
-                    (None, Some(out)) => out,
+                    (Some(r), _) => {
+                        kept_in_batch[i] = true;
+                        ToolOutput {
+                            content: r.output.clone().unwrap_or_default(),
+                            is_error: r.is_error,
+                            files: r.files.clone(),
+                            structured: None,
+                        }
+                    }
+                    (None, Some(out)) => {
+                        kept_in_batch[i] = true;
+                        out
+                    }
                     (None, None) => {
                         skipped[i] = true;
                         ToolOutput::err("cancelled by user")
@@ -11114,6 +11164,7 @@ impl Turn {
         // and the turn ends instead of running on an unsaved frame.
         let mut msg = ChatMessage::from(responses);
         let mut changed = None;
+        let batch_stored;
         crash_point(crash::BATCH_BEFORE_MESSAGE);
         match plan.filter(|p| *p != self.state.todos) {
             None => {
@@ -11124,7 +11175,7 @@ impl Turn {
                     .await
                     .map(|(seq, _)| seq);
                 crate::diff_output::strip_message(&mut msg);
-                self.record(msg, r).await;
+                batch_stored = self.record(msg, r).await;
             }
             Some(items) => {
                 let committed = self
@@ -11145,6 +11196,7 @@ impl Turn {
                         self.state.todos = items;
                         self.state.todo_version = snapshot.version;
                         changed = Some(snapshot);
+                        batch_stored = true;
                     }
                     Err(e) => {
                         let e = format!("store: {e:#}");
@@ -11162,6 +11214,8 @@ impl Turn {
                             self.publish(event).await;
                         }
                         self.error(e).await;
+                        self.settle_waited_calls(&calls, &outs, &kept_in_batch, false)
+                            .await;
                         return Round::Stop("error".into());
                     }
                 }
@@ -11195,10 +11249,56 @@ impl Turn {
                 out,
             ));
         }
+        // Settle every `python` and `wait_peer` enclosing call in this batch:
+        // deregister exchanges consumed by calls whose real terminal output was
+        // persisted (`keep = true`), and release exchanges consumed by calls
+        // that were cancelled, skipped, or failed to store (`keep = false`).
+        self.settle_waited_calls(&calls, &outs, &kept_in_batch, batch_stored)
+            .await;
         if cancelled {
             return Round::Stop("cancelled".into());
         }
         Round::Tools
+    }
+
+    /// Settle blocking `wait_peer` exchanges registered under each enclosing
+    /// `python` or `wait_peer` call in the batch, and clear inner-call mappings.
+    async fn settle_waited_calls(
+        &self,
+        calls: &[ToolCall],
+        outs: &[ToolOutput],
+        kept_in_batch: &[bool],
+        batch_stored: bool,
+    ) {
+        let session = self.shared.id;
+        let wait_name = <crate::peers::WaitPeerTool as tools::Tool>::NAME;
+        let relevant: Vec<(String, bool)> = calls
+            .iter()
+            .zip(outs)
+            .zip(kept_in_batch)
+            .filter(|((c, _), _)| c.fn_name == repl::NAME || c.fn_name == wait_name)
+            .map(|((c, out), &kept)| {
+                let keep = kept && batch_stored && !(c.fn_name == wait_name && out.is_error);
+                (c.call_id.clone(), keep)
+            })
+            .collect();
+        if relevant.is_empty() {
+            return;
+        }
+        if let Ok(Some(agents)) = ActorRef::<Agents>::lookup(AGENT_ACTOR) {
+            for (enclosing_call_id, keep) in &relevant {
+                let _ = agents
+                    .tell(crate::activity::SettleWaitedCall {
+                        caller: session,
+                        enclosing_call_id: enclosing_call_id.clone(),
+                        keep: *keep,
+                    })
+                    .await;
+            }
+        }
+        for (enclosing_call_id, _) in &relevant {
+            crate::peers::clear_enclosing_calls(session, enclosing_call_id);
+        }
     }
 
     /// The loop-local `python` tool (08 §3.1): one [`Repl`] per turn, opened on
@@ -19223,5 +19323,348 @@ mod tests {
             .unwrap();
         assert_eq!(t_stream.log_tail_marks(2_000_000).await, (16_000, 48_000));
         assert_eq!(t_desk.log_tail_marks(2_000_000).await, (32_000, 96_000));
+    }
+
+    /// Regression test (Item 1): when several fully-trimmed messages before the
+    /// tail boundary coalesce into one stub, `keep_from` MUST be computed after
+    /// `apply_context_marks` so the kept tail is pinned to the exact intended
+    /// turn boundary rather than shifting past it.
+    #[tokio::test]
+    async fn log_and_endless_tail_keep_from_computed_after_coalescing() {
+        use crate::context_marks::{MarkKind, MarkTarget};
+
+        let dir = crate::test_dir("keep-from-after-coalesce");
+        let db = dir.path().join("sessions.sqlite");
+        let store = Store::open(&db, None).await.unwrap();
+        let log = crate::log_index::LogIndex::open(
+            dir.path().join("log.sqlite"),
+            db,
+            crate::LogConfig::default(),
+        )
+        .await
+        .unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let endless = crate::Endless::new(
+            store.clone(),
+            rt,
+            Client::new().unwrap(),
+            Auth::stub(dir.path()),
+            Arc::new(models::Catalog::load(dir.path())),
+            crate::EndlessConfig::default(),
+            None,
+        );
+
+        let setup_session = |mode: MemoryMode| {
+            let store = store.clone();
+            let log = log.clone();
+            let endless = endless.clone();
+            let dir_path = dir.path().to_path_buf();
+            async move {
+                let id = SessionId::new();
+                store
+                    .create_session(id, "fake/m", None, None, None)
+                    .await
+                    .unwrap();
+                store.set_session_memory(id, mode).await.unwrap();
+                store
+                    .set_endless_tail(
+                        id,
+                        Some(crate::TailOverride {
+                            mode: crate::TailMode::Fixed,
+                            low: 8_000.0,
+                            high: 16_000.0,
+                        }),
+                    )
+                    .await
+                    .unwrap();
+
+                // 4 turns: turns 0 & 1 (seqs s0..=s3) will be whole-trimmed and
+                // coalesced into a single stub; turn 2 (s4, s5) is large (12 KB);
+                // turn 3 (s6, s7) is the small (~2 KB) tail that MUST be kept.
+                let s0 = store.append(id, &ChatMessage::user("t0")).await.unwrap();
+                let _s1 = store
+                    .append(
+                        id,
+                        &ChatMessage::assistant(format!("a0 {}", "x".repeat(6_000))),
+                    )
+                    .await
+                    .unwrap();
+                let _s2 = store.append(id, &ChatMessage::user("t1")).await.unwrap();
+                let s3 = store
+                    .append(
+                        id,
+                        &ChatMessage::assistant(format!("a1 {}", "y".repeat(6_000))),
+                    )
+                    .await
+                    .unwrap();
+                let _s4 = store.append(id, &ChatMessage::user("t2")).await.unwrap();
+                let _s5 = store
+                    .append(
+                        id,
+                        &ChatMessage::assistant(format!("a2 {}", "z".repeat(12_000))),
+                    )
+                    .await
+                    .unwrap();
+                let s6 = store
+                    .append(id, &ChatMessage::user("t3-tail-user"))
+                    .await
+                    .unwrap();
+                let s7 = store
+                    .append(
+                        id,
+                        &ChatMessage::assistant(format!("t3-tail-reply {}", "w".repeat(2_000))),
+                    )
+                    .await
+                    .unwrap();
+
+                store
+                    .add_context_marks(
+                        id,
+                        MarkKind::Trim,
+                        &[MarkTarget::SeqRange { from: s0, to: s3 }],
+                        "old turns",
+                    )
+                    .await
+                    .unwrap();
+
+                let (mut s, _rx) =
+                    gateway_session(&dir_path, store.clone(), id, "http://127.0.0.1:1".into())
+                        .await;
+                s = s.with_log(log).with_endless(endless);
+                let (epoch, head, history) = store.frame(id).await.unwrap();
+                let turn = Turn::new(
+                    s.shared.clone(),
+                    Some(TurnId::new()),
+                    CancellationToken::new(),
+                    SessionState::resume(epoch, head, history),
+                );
+                (id, turn, vec![s6, s7])
+            }
+        };
+
+        // 1) Log mode (`Turn::log_tail`).
+        let (_log_id, mut log_turn, expected_log_tail) = setup_session(MemoryMode::Log).await;
+        let view = log_turn
+            .log_tail(&log, 200_000, false, false)
+            .await
+            .unwrap();
+        assert!(view.trimmed, "log tail should trigger boundary trim");
+        let kept_log_seqs: Vec<i64> = log_turn.state.history.iter().map(|(s, _)| *s).collect();
+        assert_eq!(
+            kept_log_seqs, expected_log_tail,
+            "log_tail must keep exact post-coalescing tail turn"
+        );
+        assert_eq!(view.first_seq, expected_log_tail[0]);
+
+        // 2) Endless mode (`Turn::endless_tail`) with an active generation at first_seq = 0.
+        let (endless_id, mut endless_turn, expected_endless_tail) =
+            setup_session(MemoryMode::Endless).await;
+        endless
+            .attach(
+                endless_id,
+                crate::endless::Attached {
+                    model: Resolved {
+                        id: "fake/m".into(),
+                        genai: "fake::m".into(),
+                        provider: Some("fake".into()),
+                        model: None,
+                    },
+                    effort: None,
+                    agent: "theuth".into(),
+                    store: None,
+                },
+            )
+            .await
+            .unwrap();
+        endless
+            .start_generation(endless_id, Some(0), 64_000, false)
+            .await
+            .unwrap();
+        let view = endless_turn
+            .endless_tail(&endless, 200_000, false)
+            .await
+            .unwrap();
+        assert!(view.trimmed, "endless tail should trigger boundary trim");
+        let kept_endless_seqs: Vec<i64> =
+            endless_turn.state.history.iter().map(|(s, _)| *s).collect();
+        assert_eq!(
+            kept_endless_seqs, expected_endless_tail,
+            "endless_tail must keep exact post-coalescing tail turn"
+        );
+        assert_eq!(view.first_seq, expected_endless_tail[0]);
+    }
+
+    /// Regression test (Item 3): an early-applied trim marks `applied = 1` in SQLite;
+    /// across a mid-epoch restart (rebuilding `SessionState` / `Turn` from the same
+    /// `Store::frame`), the trimmed item MUST remain stubbed, `active_saved_tokens`
+    /// and `call_trim_metrics` MUST stay consistent, raw `messages` rows stay intact,
+    /// and still-pending (`applied = 0`) marks are NOT prematurely applied.
+    #[tokio::test]
+    async fn early_trim_stub_and_metrics_survive_mid_epoch_restart() {
+        use crate::context_marks::TrimMode;
+        use genai::chat::{ToolCall, ToolResponse};
+
+        let dir = crate::test_dir("early-trim-restart");
+        let db = dir.path().join("sessions.sqlite");
+        let store = Store::open(&db, None).await.unwrap();
+        let id = SessionId::new();
+        store
+            .create_session(id, "fake/m", None, None, None)
+            .await
+            .unwrap();
+
+        let big_payload = format!(
+            "RAW_EARLY_TRIM_SENTINEL {} RAW_EARLY_TRIM_TAIL_SENTINEL",
+            "x".repeat(40_000)
+        );
+        let pending_payload = "PENDING_MARK_STAY_UNTOUCHED_ON_RELOAD";
+        let _s0 = store
+            .append(id, &ChatMessage::user("run big command"))
+            .await
+            .unwrap();
+        let _s1 = store
+            .append(
+                id,
+                &ChatMessage::from(vec![ToolCall {
+                    call_id: "call_big".into(),
+                    fn_name: "bash".into(),
+                    fn_arguments: serde_json::json!({"command": "cat big.log"}),
+                    thought_signatures: None,
+                }]),
+            )
+            .await
+            .unwrap();
+        let _s2 = store
+            .append(
+                id,
+                &ChatMessage::from(vec![ToolResponse::new("call_big", &big_payload)]),
+            )
+            .await
+            .unwrap();
+        let s_pending = store
+            .append(id, &ChatMessage::assistant(pending_payload))
+            .await
+            .unwrap();
+
+        let mk_turn = |dir_path: PathBuf, store: Store| async move {
+            let (s, _rx) =
+                gateway_session(&dir_path, store.clone(), id, "http://127.0.0.1:1".into()).await;
+            let (epoch, head, history) = store.frame(id).await.unwrap();
+            Turn::new(
+                s.shared.clone(),
+                Some(TurnId::new()),
+                CancellationToken::new(),
+                SessionState::resume(epoch, head, history),
+            )
+        };
+
+        // 1) Before restart: mark `call_big` and apply an early trim, then add a
+        //    second pending mark that must remain unapplied across reload.
+        let saved_before = {
+            let mut turn1 = mk_turn(dir.path().to_path_buf(), store.clone()).await;
+            let out = turn1
+                .run_context_mark(
+                    crate::context_marks::TRIM,
+                    &serde_json::json!({"items": ["call_big"], "why": "already extracted"}),
+                )
+                .await;
+            assert!(!out.is_error, "{}", out.content);
+
+            let saved = turn1.apply_context_marks(TrimMode::EarlyPayback).await;
+            assert!(saved > 0, "early trim must save tokens");
+            assert_eq!(turn1.state.context_marks.active_saved_tokens, saved);
+
+            let out2 = turn1
+                .run_context_mark(
+                    crate::context_marks::TRIM,
+                    &serde_json::json!({
+                        "items": [format!("seq:{s_pending}")],
+                        "why": "wait for boundary"
+                    }),
+                )
+                .await;
+            assert!(!out2.is_error, "{}", out2.content);
+            saved
+        };
+
+        // Raw SQLite row is still completely intact.
+        let (_, _, raw_history) = store.frame(id).await.unwrap();
+        let raw_tool_text = raw_history
+            .iter()
+            .flat_map(|(_, m)| m.content.iter())
+            .find_map(|p| match p {
+                ContentPart::ToolResponse(r) if r.call_id == "call_big" => Some(r.content.clone()),
+                _ => None,
+            })
+            .expect("raw tool response must exist in store");
+        assert!(raw_tool_text.contains("RAW_EARLY_TRIM_SENTINEL"));
+
+        // 2) Simulate mid-epoch restart: rebuild a fresh Turn from the same Store.
+        let mut turn2 = mk_turn(dir.path().to_path_buf(), store.clone()).await;
+        turn2.ensure_context_marks_loaded().await;
+
+        let reloaded_tool_text = turn2
+            .state
+            .history
+            .iter()
+            .flat_map(|(_, m)| m.content.iter())
+            .find_map(|p| match p {
+                ContentPart::ToolResponse(r) if r.call_id == "call_big" => Some(r.content.clone()),
+                _ => None,
+            })
+            .expect("reloaded tool response must exist");
+        assert!(
+            reloaded_tool_text.starts_with("[trimmed call call_big "),
+            "early-trimmed item must stay stubbed after restart, got: {}",
+            &reloaded_tool_text[..reloaded_tool_text.len().min(120)]
+        );
+        assert!(
+            !reloaded_tool_text.contains("RAW_EARLY_TRIM_TAIL_SENTINEL"),
+            "full raw payload must not return after restart"
+        );
+        assert!(
+            reloaded_tool_text.len() < 512,
+            "stub should be concise, got {} bytes",
+            reloaded_tool_text.len()
+        );
+        assert_eq!(
+            turn2.state.context_marks.active_saved_tokens, saved_before,
+            "active_saved_tokens must stay consistent after restart"
+        );
+
+        // Pending (applied=0) mark must NOT be prematurely applied on reload.
+        let pending_still_raw = turn2
+            .state
+            .history
+            .iter()
+            .any(|(s, m)| *s == s_pending && text_of(&m.content).contains(pending_payload));
+        assert!(
+            pending_still_raw,
+            "unapplied pending mark must remain untouched after restart"
+        );
+
+        // Per-call trim metric recorded after restart reflects the restored savings
+        // and `session_trimmed_ranges` was not duplicated on reload.
+        *turn2.last_round_call_id.lock() = Some("post-restart-call-1".into());
+        let current = Current::new(
+            Resolved {
+                id: "fake/m".into(),
+                genai: "fake::m".into(),
+                provider: Some("fake".into()),
+                model: None,
+            },
+            None,
+            &turn2.shared.client,
+            &turn2.shared.auth,
+        );
+        turn2.record_round_trim_metric(&current, None).await;
+        let metrics = store.call_trim_metrics(id).await.unwrap();
+        assert_eq!(metrics.len(), 1);
+        assert_eq!(
+            metrics[0].tokens_without_marks,
+            metrics[0].tokens_with_marks.saturating_add(saved_before)
+        );
+        let stored_cm = store.load_context_marks(id).await.unwrap();
+        assert_eq!(stored_cm.trimmed_ranges.len(), 1);
     }
 }
