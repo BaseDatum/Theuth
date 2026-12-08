@@ -117,6 +117,17 @@ pub struct TurnReturned {
     pub turn: Option<TurnId>,
 }
 
+/// `tell` (runner `on_stop` → `Agents`): this specific live actor instance has
+/// stopped, so any pending tickets it never consumed are orphaned and any
+/// in-flight turn/maintenance busy state will never send [`TurnReturned`].
+#[derive(Clone, Copy, Debug)]
+pub struct ActorStopped {
+    /// The session whose actor stopped.
+    pub session: SessionId,
+    /// Identity of the stopped actor so stale stops cannot affect a replacement.
+    pub actor_id: kameo::actor::ActorId,
+}
+
 /// `ask` (turn task → `Agents`) → [`YieldDecision`]. Proposed once per
 /// natural stop, before finalization and `TurnFinished`; the task waits for
 /// the reply from its spawned turn, never from a session handler.
@@ -369,12 +380,48 @@ impl Ledger {
         }
     }
 
-    /// A queued steer was withdrawn (`Withdraw` → `Ok`): its ticket is gone
-    /// with it. Unknown ids are a no-op (already consumed or never ticketed).
-    pub fn withdrawn(&mut self, session: SessionId, input: InputId) {
-        if let Some(e) = self.sessions.get_mut(&session) {
-            e.pending.retain(|_, (_, id, _)| *id != Some(input));
+    /// The session's live actor stopped or was unloaded: release any orphaned
+    /// pending tickets that will never reach [`InputConsumed`] (returning them
+    /// so callers can clean up `new_task_tickets` and network work) and clear
+    /// stale busy state (`Busy::Turn`/`Busy::Maintenance`, plus
+    /// `Busy::Delivering` when `clear_delivering` is true). Preserves parent
+    /// ancestry and independent operations.
+    pub fn actor_stopped(
+        &mut self,
+        session: SessionId,
+        clear_delivering: bool,
+    ) -> Vec<InputTicket> {
+        let Some(e) = self.sessions.get_mut(&session) else {
+            return Vec::new();
+        };
+        let epoch = e.epoch;
+        if clear_delivering || !matches!(e.busy, Busy::Delivering(_)) {
+            e.busy = Busy::Idle;
+            e.handed_off = None;
         }
+        std::mem::take(&mut e.pending)
+            .into_keys()
+            .map(|id| InputTicket { id, epoch })
+            .collect()
+    }
+
+    /// A queued steer was withdrawn (`Withdraw` → `Ok`): its ticket is gone
+    /// with it. Returns the removed ticket ids so callers can also clean up
+    /// per-ticket state. Unknown ids are a no-op (already consumed or never ticketed).
+    pub fn withdrawn(&mut self, session: SessionId, input: InputId) -> Vec<u64> {
+        let Some(e) = self.sessions.get_mut(&session) else {
+            return Vec::new();
+        };
+        let mut removed = Vec::new();
+        e.pending.retain(|&ticket_id, (_, id, _)| {
+            if *id == Some(input) {
+                removed.push(ticket_id);
+                false
+            } else {
+                true
+            }
+        });
+        removed
     }
 
     /// [`InputConsumed`]: an external input opens a fresh reminder budget
