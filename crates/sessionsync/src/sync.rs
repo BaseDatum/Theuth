@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use agent::AgentEvent;
 use agent::store::Store;
 use anyhow::Context as _;
-use bytes::{Buf as _, Bytes, BytesMut};
+use bytes::{Buf as _, BytesMut};
 use futures::{SinkExt as _, StreamExt as _};
 use kameo::actor::ActorRef;
 use parking_lot::Mutex;
@@ -8677,7 +8677,7 @@ mod tests {
             err.downcast_ref::<super::Phase>(),
             Some(&super::Phase::Receive)
         );
-        assert!(err.to_string().contains("sha256 mismatch"), "{err:#}");
+        assert!(format!("{err:#}").contains("sha256 mismatch"), "{err:#}");
     }
 
     /// In-process throughput measurement over a bandwidth/buffer-limited test
