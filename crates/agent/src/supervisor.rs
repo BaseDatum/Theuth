@@ -36220,6 +36220,9 @@ for line in sys.stdin:
             );
 
             // Reviving the child later with "Done." delivers cleanly with no stale digest.
+            // `stop_child` unloads idle children; reload via `actor` (same path as `enqueue_peer`).
+            assert!(!a.sessions.contains_key(&child));
+            a.actor(child).await.unwrap();
             a.ledger.retire_op(job.id);
             finish_turn(&mut a, child, "Done.", "end_turn").await;
             let rows = parent_inputs(&a, p).await;
@@ -36241,6 +36244,196 @@ for line in sys.stdin:
             assert!(
                 !a.child_delivery.contains_key(&verbose),
                 "stop_child must drop default-progress child's delivery entry"
+            );
+        }
+
+        /// Verify that stopping an idle or already-unloaded child via the real
+        /// `OwnerStopSubagent` path unloads it, leaves no stale delivery state,
+        /// prevents late phantom results from reaching the parent, and queues
+        /// no wake/delivery to the stopped child.
+        #[tokio::test]
+        async fn owner_stop_of_idle_child_unloads_it_and_clears_delivery_state() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+
+            // Case 1: quiet child (`progress: false`) delivers once, suppresses
+            // an interim turn, goes idle, and is stopped via `owner_stop_subagent`
+            // (which unloads the idle child via `unload_session_only`).
+            let child = quiet_kid(&mut a, p, "worker").await;
+            child_waits::child_spawned(&mut a, p, child, "call-stop-1", None).await;
+
+            finish_turn(&mut a, child, "Done.", "end_turn").await;
+            assert_eq!(parent_inputs(&a, p).await.len(), 1);
+            let job = dummy_op(child, tools::Kind::Command("long job"));
+            a.ledger.admit_op(&job);
+            finish_turn(&mut a, child, "stale interim line", "end_turn").await;
+            assert!(
+                a.child_delivery
+                    .get(&child)
+                    .is_some_and(|d| d.suppressed_count == 1
+                        && d.pending_final.is_some()
+                        && d.last_delivered.as_deref() == Some("Done."))
+            );
+            // Child is idle (no running turn) before stop.
+            assert!(!a.running.contains(&child));
+            assert!(!a.child_turns.contains_key(&child));
+
+            // Stop through the real owner stop path (`OwnerStopSubagent`).
+            let receipt = a
+                .owner_stop_subagent(OwnerStopSubagent {
+                    session: child,
+                    force: false,
+                    kill_jobs: true,
+                })
+                .await
+                .unwrap();
+            assert_eq!(receipt.status, StopChildStatus::AlreadyIdle);
+            assert!(
+                !a.sessions.contains_key(&child),
+                "idle stopped child must be unloaded from live sessions"
+            );
+
+            // (c) No pending delivery / suppressed-final / child_result wait entry on parent.
+            assert!(
+                a.child_delivery.get(&child).is_some_and(|d| !d.progress
+                    && d.suppressed_count == 0
+                    && d.suppressed_tail.is_empty()
+                    && d.pending_final.is_none()
+                    && d.last_delivered.is_none()
+                    && d.new_task_tickets.is_empty()),
+                "owner_stop_subagent must clear suppressed/pending delivery state"
+            );
+            assert!(
+                a.store
+                    .child_waits(crate::store::Scope::Here)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|w| w.target != child.to_string()),
+                "no child_result wait may remain for stopped child"
+            );
+            assert!(
+                !a.undelivered
+                    .get(&p)
+                    .is_some_and(|v| v.iter().any(|u| u.child == child)),
+                "no parent-side undelivered entry may exist for stopped child"
+            );
+            assert!(
+                a.activity
+                    .waits
+                    .keys()
+                    .all(|(caller, target)| *caller != child && *target != child),
+                "no peer activity wait may remain for stopped child"
+            );
+            assert!(
+                a.waits
+                    .values()
+                    .all(|w| w.session != child && w.to != format!("session:{child}")),
+                "no reply wait may remain for stopped child"
+            );
+
+            // (a) Retiring the old op / running suppressed flush / receiving a
+            // later finish_turn for the unloaded child id MUST NOT deliver to parent.
+            a.ledger.retire_op(job.id);
+            a.recheck_suppressed_for(child).await;
+            a.flush_suppressed_idle_at(
+                tokio::time::Instant::now() + SUPPRESSED_IDLE_FLUSH_AFTER * 2,
+            )
+            .await;
+            finish_turn(&mut a, child, "late result after stop", "end_turn").await;
+            assert_eq!(
+                parent_inputs(&a, p).await.len(),
+                1,
+                "later finish/result for stopped unloaded child must NOT be delivered to parent"
+            );
+            assert!(
+                a.turn_text.is_empty(),
+                "turn_text for unloaded child must be drained"
+            );
+
+            // (b) No wake/delivery is queued to the stopped child's session.
+            assert!(
+                a.ledger.pending_for_test(child).is_empty(),
+                "no ledger wake may be queued for stopped child"
+            );
+            assert!(
+                !a.queued.contains_key(&child),
+                "stopped child must not be in queued spawns"
+            );
+            let child_inbox: Vec<_> = a
+                .store
+                .peer_records(child, None, 20)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.receipt.to == format!("session:{child}"))
+                .collect();
+            assert!(
+                child_inbox.is_empty(),
+                "no peer delivery may be queued to stopped child: {child_inbox:?}"
+            );
+
+            // Case 2: child goes idle and is ALREADY unloaded (`unload_session_only`)
+            // before `owner_stop_subagent` runs (with suppressed interim state still held).
+            let pre_unloaded = quiet_kid(&mut a, p, "worker-pre-unloaded").await;
+            child_waits::child_spawned(&mut a, p, pre_unloaded, "call-stop-2", None).await;
+            let job2 = dummy_op(pre_unloaded, tools::Kind::Command("long job 2"));
+            a.ledger.admit_op(&job2);
+            finish_turn(&mut a, pre_unloaded, "suppressed before unload", "end_turn").await;
+            assert!(
+                a.child_delivery
+                    .get(&pre_unloaded)
+                    .is_some_and(|d| d.pending_final.is_some())
+            );
+            assert!(a.unload_session_only(pre_unloaded).await);
+            assert!(!a.sessions.contains_key(&pre_unloaded));
+
+            let receipt2 = a
+                .owner_stop_subagent(OwnerStopSubagent {
+                    session: pre_unloaded,
+                    force: false,
+                    kill_jobs: true,
+                })
+                .await
+                .unwrap();
+            assert_eq!(receipt2.status, StopChildStatus::AlreadyIdle);
+            assert!(
+                a.child_delivery
+                    .get(&pre_unloaded)
+                    .is_some_and(|d| d.pending_final.is_none()
+                        && d.suppressed_count == 0
+                        && d.last_delivered.is_none())
+            );
+            assert!(
+                a.store
+                    .child_waits(crate::store::Scope::Here)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|w| w.target != pre_unloaded.to_string()),
+                "no child_result wait may remain for pre-unloaded stopped child"
+            );
+            a.ledger.retire_op(job2.id);
+            a.recheck_suppressed_for(pre_unloaded).await;
+            finish_turn(&mut a, pre_unloaded, "late result 2", "end_turn").await;
+            assert_eq!(
+                parent_inputs(&a, p).await.len(),
+                1,
+                "later finish/result for pre-unloaded stopped child must NOT be delivered to parent"
+            );
+            assert!(a.ledger.pending_for_test(pre_unloaded).is_empty());
+            assert!(!a.queued.contains_key(&pre_unloaded));
+            let pre_inbox: Vec<_> = a
+                .store
+                .peer_records(pre_unloaded, None, 20)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.receipt.to == format!("session:{pre_unloaded}"))
+                .collect();
+            assert!(
+                pre_inbox.is_empty(),
+                "no peer delivery may be queued to pre-unloaded stopped child: {pre_inbox:?}"
             );
         }
 
