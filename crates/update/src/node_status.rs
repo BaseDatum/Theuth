@@ -284,12 +284,9 @@ pub async fn query_peer_status_via(
                     ),
                 }
             }
-            Err(e) => NodeUpdateStatus::unreachable(
-                peer_id,
-                peer_name_in,
-                known_version_in,
-                e.message(),
-            ),
+            Err(e) => {
+                NodeUpdateStatus::unreachable(peer_id, peer_name_in, known_version_in, e.message())
+            }
         }
     };
 

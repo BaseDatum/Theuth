@@ -667,7 +667,11 @@ async fn node_update_status_unreachable_peer_returns_unreachable_state_not_error
 
     #[async_trait::async_trait]
     impl Transport for MockTransport {
-        async fn open(&self, peer: &PeerId, _alpn: &str) -> anyhow::Result<Box<dyn replica::ByteStream>> {
+        async fn open(
+            &self,
+            peer: &PeerId,
+            _alpn: &str,
+        ) -> anyhow::Result<Box<dyn replica::ByteStream>> {
             match self.modes.get(&peer.0).map(String::as_str) {
                 Some("hang") => {
                     tokio::time::sleep(Duration::from_secs(60)).await;
@@ -707,7 +711,10 @@ async fn node_update_status_unreachable_peer_returns_unreachable_state_not_error
             }
         }
 
-        async fn accept(&self, _alpn: &str) -> anyhow::Result<(PeerId, Box<dyn replica::ByteStream>)> {
+        async fn accept(
+            &self,
+            _alpn: &str,
+        ) -> anyhow::Result<(PeerId, Box<dyn replica::ByteStream>)> {
             anyhow::bail!("unused")
         }
 
