@@ -222,6 +222,7 @@ fn pause_all_stops_native_and_acp_subagents() {
                 cap: None,
                 skills: Vec::new(),
                 call_id: String::new(),
+                progress: true,
             })
             .await
             .unwrap();
@@ -2133,6 +2134,7 @@ fn pause_all_resume_tree_during_global_pause_holds_work_until_global_resume() {
                 cap: None,
                 skills: Vec::new(),
                 call_id: String::new(),
+                progress: true,
             })
             .await
             .unwrap();
@@ -3491,6 +3493,7 @@ fn pause_all_gate_start_child_turn_8080() {
                 cap: None,
                 skills: Vec::new(),
                 call_id: String::new(),
+                progress: true,
             })
             .await
             .unwrap();
@@ -4357,6 +4360,7 @@ fn round5_owner_tree_spawns_native_and_acp_subagents_and_results_return_while_pa
                 cwd: None,
                 skills: Vec::new(),
                 call_id: "c-native-child".into(),
+                progress: true,
             })
             .await
             .unwrap();
@@ -4379,6 +4383,7 @@ fn round5_owner_tree_spawns_native_and_acp_subagents_and_results_return_while_pa
                 cwd: None,
                 skills: Vec::new(),
                 call_id: "c-acp-child".into(),
+                progress: true,
             })
             .await
             .unwrap();
@@ -4663,6 +4668,7 @@ fn round5_cross_tree_peer_held_while_within_tree_peer_flows() {
                 cwd: None,
                 skills: Vec::new(),
                 call_id: "c-peer-child".into(),
+                progress: true,
             })
             .await
             .unwrap();
@@ -4826,6 +4832,7 @@ fn round5_non_owner_child_initial_assignment_external_does_not_run_while_paused(
                 cwd: None,
                 skills: Vec::new(),
                 call_id: "c-held-child".into(),
+                progress: true,
             })
             .await
             .unwrap();

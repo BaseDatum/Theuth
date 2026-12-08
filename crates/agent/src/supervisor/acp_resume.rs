@@ -133,10 +133,26 @@ impl Agents {
         );
         candidates.extend(acp_open.into_iter().filter(|(_, c)| seen.insert(*c)));
         match self.store.child_waits(Scope::Here).await {
-            Ok(waits) => candidates.extend(waits.into_iter().filter_map(|w| {
-                let child = w.target.parse::<SessionId>().ok()?;
-                seen.insert(child).then_some((Some(w.session), child))
-            })),
+            Ok(waits) => {
+                for w in waits {
+                    let Ok(child) = w.target.parse::<SessionId>() else {
+                        continue;
+                    };
+                    if seen.contains(&child) {
+                        continue;
+                    }
+                    // Quiet children (N1): an idle child whose last turn already
+                    // ended (suppressed while waiting on pending work) keeps its
+                    // `child_result` wait row across a restart. Its ACP journal
+                    // has no open turn (otherwise it was already in `acp_open`
+                    // above) and `last_stop` is set — do not treat it as mid-turn.
+                    if matches!(self.store.last_stop(child).await, Ok(Some(_))) {
+                        continue;
+                    }
+                    seen.insert(child);
+                    candidates.push((Some(w.session), child));
+                }
+            }
             Err(e) => tracing::error!("109: child_waits: {e:#}"),
         }
         let since =

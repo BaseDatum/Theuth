@@ -112,10 +112,11 @@ impl Tool for TaskDraftTool {
         if args.tasks.iter().any(|d| d.priority.is_some())
             && let Some(tasks_actor) = tasks::actor()
         {
+            let session = cx.session.to_string();
             let me = tasks_actor
-                .ask(tasks::tools::CallerOf(cx.session.to_string()))
+                .ask(tasks::tools::CallerOf(session.clone()))
                 .await
-                .unwrap_or_else(|_| "user".to_owned());
+                .unwrap_or_else(|_| format!("unknown:{session}"));
             if let Err(e) = validate_draft_priorities(&tasks_actor, &args.tasks, &me).await {
                 return Ok(ToolOutput::err(format!("task_draft: {e}")));
             }
@@ -217,7 +218,11 @@ async fn validate_draft_priorities(
         }
         let owner = match d.owner.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(s) => tasks::Owner::parse_flexible(s)?,
-            None => actor.parse::<tasks::Owner>().unwrap_or(tasks::Owner::User),
+            None => actor.parse::<tasks::Owner>().map_err(|_| {
+                format!(
+                    "caller `{actor}` is not a task owner; pass `owner` explicitly (`agent:<name>` or `user`)"
+                )
+            })?,
         };
         match tasks_actor
             .ask(tasks::CheckCreatePriority {

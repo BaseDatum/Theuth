@@ -1639,7 +1639,7 @@ mod tests {
         let Command::Component(effect) = rx.try_recv().unwrap() else { panic!() };
         assert!(matches!(effect.request::<Request>(), Some(Request::Browse { conn, cursor: None, deleted: false }) if conn == "prod"));
         let entry = ExtEntry { r#ref: "aws/prod/app/token".into(), name: "app/token".into(), kind: "string".into(), keys: vec![],
-            location: "eu-west-1".into(), versions: vec![], recoverable_until: None };
+            location: "eu-west-1".into(), versions: vec![], recoverable_until: None, org_id: None, collection_ids: vec![] };
         model.components.get_mut::<Secrets>().unwrap().menu = Some(Menu::Browse { conn: "prod".into(), back: 0, cursor: 0, entries: vec![entry], next: None, deleted: false });
         assert!(model.components.get::<Secrets>().unwrap().secrets_rows()[0].ends_with("reveal in the desktop app"));
         key(&mut model, KeyCode::Char('y'));
@@ -1841,7 +1841,7 @@ mod tests {
         key(&mut model, KeyCode::Char('t'));
         assert!(matches!(sent().request::<Request>(), Some(Request::Browse { deleted: true, .. })));
         let gone = ExtEntry { r#ref: "bw/personal/2f1c".into(), name: "GitHub".into(), kind: "login".into(), keys: vec![],
-            location: "Personal".into(), versions: vec![], recoverable_until: Some("2026-12-25T00:00:00Z".into()) };
+            location: "Personal".into(), versions: vec![], recoverable_until: Some("2026-12-25T00:00:00Z".into()), org_id: None, collection_ids: vec![] };
         crate::model::tests::component_reply(&mut model, "secrets", Msg::Browsed("personal".into(), true, None, Ok(ListPage { entries: vec![gone], next: None })));
         assert!(model.components.get::<Secrets>().unwrap().secrets_title().contains("deleted   r restore"));
         key(&mut model, KeyCode::Char('r'));
@@ -1857,7 +1857,7 @@ mod tests {
         model.components.register(Secrets::default()).unwrap();
         model.mount_components(&tx);
         let entry = ExtEntry { r#ref: "bw/personal/2f1c".into(), name: "GitHub".into(), kind: "login".into(), keys: vec!["password".into(), "username".into()],
-            location: "Personal".into(), versions: vec![], recoverable_until: None };
+            location: "Personal".into(), versions: vec![], recoverable_until: None, org_id: None, collection_ids: vec![] };
         let s = model.components.get_mut::<Secrets>().unwrap();
         s.connections = vec![conn("personal", "bw", ConnStatus::Ready)];
         s.menu = Some(Menu::Browse { conn: "personal".into(), back: 0, cursor: 0, entries: vec![entry], next: None, deleted: false });

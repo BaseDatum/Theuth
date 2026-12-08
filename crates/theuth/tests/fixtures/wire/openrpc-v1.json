@@ -34100,7 +34100,7 @@
           },
           "collection": {
             "default": null,
-            "description": "Bitwarden: collection name.",
+            "description": "Bitwarden: collection name or id.",
             "type": [
               "string",
               "null"
@@ -34180,7 +34180,7 @@
           },
           "org": {
             "default": null,
-            "description": "Bitwarden: organisation name.",
+            "description": "Bitwarden: organisation name or id.",
             "type": [
               "string",
               "null"
@@ -35367,7 +35367,7 @@
           },
           "collection": {
             "default": null,
-            "description": "Bitwarden: collection name.",
+            "description": "Bitwarden: collection name or id.",
             "type": [
               "string",
               "null"
@@ -35447,7 +35447,7 @@
           },
           "org": {
             "default": null,
-            "description": "Bitwarden: organisation name.",
+            "description": "Bitwarden: organisation name or id.",
             "type": [
               "string",
               "null"
@@ -37842,7 +37842,7 @@
           },
           "collection": {
             "default": null,
-            "description": "Bitwarden: collection name.",
+            "description": "Bitwarden: collection name or id.",
             "type": [
               "string",
               "null"
@@ -37922,7 +37922,7 @@
           },
           "org": {
             "default": null,
-            "description": "Bitwarden: organisation name.",
+            "description": "Bitwarden: organisation name or id.",
             "type": [
               "string",
               "null"
@@ -38659,7 +38659,7 @@
           },
           "collection": {
             "default": null,
-            "description": "Bitwarden: collection name.",
+            "description": "Bitwarden: collection name or id.",
             "type": [
               "string",
               "null"
@@ -38739,7 +38739,7 @@
           },
           "org": {
             "default": null,
-            "description": "Bitwarden: organisation name.",
+            "description": "Bitwarden: organisation name or id.",
             "type": [
               "string",
               "null"
@@ -159156,7 +159156,7 @@
         "properties": {
           "collection": {
             "default": null,
-            "description": "Bitwarden: collection name.",
+            "description": "Bitwarden: collection name or id.",
             "type": [
               "string",
               "null"
@@ -159228,7 +159228,7 @@
           },
           "org": {
             "default": null,
-            "description": "Bitwarden: organisation name.",
+            "description": "Bitwarden: organisation name or id.",
             "type": [
               "string",
               "null"
@@ -159786,7 +159786,7 @@
           },
           "collection": {
             "default": null,
-            "description": "Bitwarden: collection name.",
+            "description": "Bitwarden: collection name or id.",
             "type": [
               "string",
               "null"
@@ -159866,7 +159866,7 @@
           },
           "org": {
             "default": null,
-            "description": "Bitwarden: organisation name.",
+            "description": "Bitwarden: organisation name or id.",
             "type": [
               "string",
               "null"
@@ -159924,6 +159924,13 @@
       "method.secrets.output.ExtEntry": {
         "description": "One external entry's metadata. Never a value.",
         "properties": {
+          "collection_ids": {
+            "description": "Bitwarden: the item's collection ids (UUIDs); empty for personal items and other backends.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "keys": {
             "description": "AWS JSON keys (names only, from a value fetch the user approved, else empty) /\nBitwarden: `password`, `username`, `totp`, `notes`, `field:<name>`.",
             "items": {
@@ -159942,6 +159949,13 @@
           "name": {
             "description": "AWS name / Bitwarden item name.",
             "type": "string"
+          },
+          "org_id": {
+            "description": "Bitwarden: the item's organisation id (UUID); `None` for personal items and other backends.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "recoverable_until": {
             "default": null,
@@ -161427,7 +161441,7 @@
           },
           "collection": {
             "default": null,
-            "description": "Bitwarden: collection name.",
+            "description": "Bitwarden: collection name or id.",
             "type": [
               "string",
               "null"
@@ -161507,7 +161521,7 @@
           },
           "org": {
             "default": null,
-            "description": "Bitwarden: organisation name.",
+            "description": "Bitwarden: organisation name or id.",
             "type": [
               "string",
               "null"
@@ -161554,6 +161568,13 @@
       "method.secrets.receiver.ExtEntry": {
         "description": "One external entry's metadata. Never a value.",
         "properties": {
+          "collection_ids": {
+            "description": "Bitwarden: the item's collection ids (UUIDs); empty for personal items and other backends.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "keys": {
             "description": "AWS JSON keys (names only, from a value fetch the user approved, else empty) /\nBitwarden: `password`, `username`, `totp`, `notes`, `field:<name>`.",
             "items": {
@@ -161572,6 +161593,13 @@
           "name": {
             "description": "AWS name / Bitwarden item name.",
             "type": "string"
+          },
+          "org_id": {
+            "description": "Bitwarden: the item's organisation id (UUID); `None` for personal items and other backends.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "recoverable_until": {
             "default": null,

@@ -1112,19 +1112,23 @@ impl Ledger {
     }
 
     /// The cross-task write cap (67 §7.3, 99 WRITE-CAP-LINE): a hired agent's
-    /// session changing a task outside its reporting line spends one of
-    /// `cross_task_write_cap` distinct tasks within the window. theuth's
-    /// desk, the user's own sessions and everything either spawns are
-    /// uncapped (D1).
-    async fn charge(&self, session: Option<&str>, t: &Task) -> R<()> {
+    /// session (or an unresolved / non-owner session) changing a task outside
+    /// its reporting line spends one of `cross_task_write_cap` distinct tasks
+    /// within the window. theuth's desk, the user's own sessions and `system`
+    /// are uncapped (D1).
+    async fn charge(&self, actor: &str, session: Option<&str>, t: &Task) -> R<()> {
         let Some(session) = session else {
             return Ok(());
         };
-        let Some(agent) = self.capped_agent(session) else {
+        if is_user(actor)
+            || actor == "system"
+            || actor.strip_prefix("agent:") == Some(UNCAPPED_AGENT)
+        {
             return Ok(());
-        };
+        }
+        let agent = self.capped_agent(session);
         let mine = t.checkout.as_ref().is_some_and(|c| c.session == session)
-            || self.in_line(&agent, &t.owner);
+            || agent.as_deref().is_some_and(|a| self.in_line(a, &t.owner));
         if mine {
             return Ok(());
         }
@@ -1144,10 +1148,14 @@ impl Ledger {
         } else {
             format!("in the last {}", window_text(window_secs))
         };
+        let scope = match agent {
+            Some(a) => format!("outside {a}'s reporting line"),
+            None => format!("as non-owner caller `{actor}`"),
+        };
         Err(format!(
-            "tasks.cross_task_write_cap: this session has written to {} tasks outside {agent}'s \
-             reporting line {when}; the cap is {cap}. Wait for older writes to age out, delegate \
-             with task_create, or ask the owner's manager to make the change.",
+            "tasks.cross_task_write_cap: this session has written to {} tasks {scope} {when}; \
+             the cap is {cap}. Wait for older writes to age out, delegate with task_create, \
+             or ask the owner's manager to make the change.",
             c.used
         ))
     }
@@ -2101,7 +2109,7 @@ impl Ledger {
     ) -> R<Task> {
         let mut t = self.load(id).await?;
         self.check_home(actor, &t)?;
-        self.charge(session, &t).await?;
+        self.charge(actor, session, &t).await?;
         self.check_epoch(session, &t).await?;
         let before = t.clone();
         if let Some(desired) = patch.priority {
@@ -2176,7 +2184,7 @@ impl Ledger {
                 Some(b.clone())
             }
             (Some(TaskState::Done), None) if t.state != TaskState::Done => {
-                if actor.starts_with("agent:") {
+                if !is_user(actor) && actor != "system" {
                     return Err("done needs done_because: criteria_met | intent_met | follow_ups_filed{tasks}".into());
                 }
                 Some(DoneBecause::IntentMet)
@@ -2568,7 +2576,7 @@ impl Ledger {
         if why.is_empty() {
             return Err("reassign says why (the fit)".into());
         }
-        self.charge(session, &t).await?;
+        self.charge(actor, session, &t).await?;
         self.check_epoch(session, &t).await?;
         let before = t.clone();
         t.owner = to.clone();
@@ -2667,7 +2675,7 @@ impl Ledger {
                 ));
             }
             if !how.check_only {
-                self.charge(how.session, &t).await?;
+                self.charge(actor, how.session, &t).await?;
             }
         }
         if to != self.engine && !reachable.is_some_and(|r| r.contains(to)) {
@@ -3120,7 +3128,12 @@ impl Ledger {
     ) -> R<(String, Owner)> {
         let manager = match actor.strip_prefix("agent:") {
             Some(a) => self.manager_of(a),
-            None => return Err("you are the top of the line; decide it".into()),
+            None if is_user(actor) => return Err("you are the top of the line; decide it".into()),
+            None => {
+                return Err(format!(
+                    "only an agent can escalate a decision (caller: {actor})"
+                ));
+            }
         };
         let t = self.load(id).await?;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
@@ -3324,7 +3337,12 @@ impl Ledger {
             .map_err(db)?
             .into_iter()
             .filter(|t| !matches!(t.state, TaskState::Done | TaskState::Cancelled))
-            .filter(|t| agent.is_none_or(|a| self.in_line(a, &t.owner)))
+            .filter(|t| {
+                is_user(actor)
+                    || actor == "system"
+                    || agent == Some(UNCAPPED_AGENT)
+                    || agent.is_some_and(|a| self.in_line(a, &t.owner))
+            })
             .collect();
         let ids: Vec<TaskId> = mine.iter().map(|t| t.id.clone()).collect();
         let mut out = Vec::new();
@@ -4788,13 +4806,19 @@ fn format_event_diff(before: Option<&str>, after: Option<&str>) -> String {
 }
 
 impl Ledger {
-    /// Whether `actor` may read `t`: the user, `system`, and `agent:theuth` see everything;
-    /// any other agent sees tasks owned by or reviewed by itself or by any agent that reports
-    /// (transitively) to it via `DeskRouter::manager_of`.
+    /// Whether `actor` may read `t`: the user, `system`, `agent:theuth`, and scheduled
+    /// routines (`schedule:<name>`) see everything; any other agent sees tasks owned by or
+    /// reviewed by itself or by any agent that reports (transitively) to it via
+    /// `DeskRouter::manager_of`.
+    ///
+    /// Schedule routines read the whole board; they never write as `schedule:<name>` — all
+    /// write and authority checks stay fail-closed.
     pub fn can_see(&self, actor: &str, t: &Task) -> bool {
         if is_user(actor)
             || actor == "system"
             || actor.strip_prefix("agent:") == Some(UNCAPPED_AGENT)
+            // Schedule routines read the whole board; they never write as `schedule:<name>`.
+            || actor.starts_with("schedule:")
         {
             return true;
         }
@@ -5055,6 +5079,10 @@ pub(crate) mod tests {
         pub streams: Mutex<HashMap<String, usize>>,
         /// 238 D8: stream session → canonical desk session id.
         pub stream_desks: Mutex<HashMap<String, String>>,
+        /// Sessions positively marked as owner interactive chat roots.
+        pub owner_sessions: Mutex<HashSet<String>>,
+        /// Schedule-run sessions without `agent:` → schedule name.
+        pub schedule_sessions: Mutex<HashMap<String, String>>,
     }
 
     #[async_trait::async_trait]
@@ -5077,6 +5105,16 @@ pub(crate) mod tests {
         }
         fn agent_for(&self, session: &str) -> Option<String> {
             self.sessions.get(session).cloned()
+        }
+        async fn is_owner_chat(&self, session: &str) -> Option<bool> {
+            self.owner_sessions
+                .lock()
+                .unwrap()
+                .contains(session)
+                .then_some(true)
+        }
+        async fn schedule_for(&self, session: &str) -> Option<String> {
+            self.schedule_sessions.lock().unwrap().get(session).cloned()
         }
         fn agents(&self) -> Vec<String> {
             let mut v: Vec<String> = self.managers.keys().cloned().collect();
@@ -12910,6 +12948,414 @@ pub(crate) mod tests {
         assert!(
             r.ledger.dispatch().await.unwrap().is_empty(),
             "held wake must not deliver a second time"
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_caller_is_subject_to_cross_task_write_cap() {
+        let mut r = rig().await;
+        r.ledger.cfg.cross_task_write_cap = 1;
+        let a = r.task("agent:lead").await;
+        let b = r.task("agent:lead").await;
+        retitle(&mut r, &a, "unknown:s-ghost", "s-ghost")
+            .await
+            .unwrap();
+        let e = retitle(&mut r, &b, "unknown:s-ghost", "s-ghost")
+            .await
+            .unwrap_err();
+        assert!(e.starts_with("tasks.cross_task_write_cap"), "{e}");
+        assert!(e.contains("as non-owner caller `unknown:s-ghost`"), "{e}");
+        // owner (`user`) remains uncapped across the same tasks
+        retitle(&mut r, &a, "user", "s-user").await.unwrap();
+        retitle(&mut r, &b, "user", "s-user").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unknown_caller_does_not_see_all_waiting_on_user_items() {
+        let mut r = rig().await;
+        let (_t, decision) = escalated_to_user(&mut r, false).await;
+        let user_waiting = r.ledger.waiting_on_user("user").await.unwrap();
+        assert_eq!(user_waiting.len(), 1);
+        assert_eq!(user_waiting[0].key, decision);
+        assert!(
+            r.ledger
+                .waiting_on_user("unknown:s-ghost")
+                .await
+                .unwrap()
+                .is_empty(),
+            "unresolved caller must not see waiting_on_user items"
+        );
+        assert!(
+            r.ledger
+                .waiting_on_user("schedule:nightly")
+                .await
+                .unwrap()
+                .is_empty(),
+            "schedule caller must not see waiting_on_user items"
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_caller_escalate_is_rejected_as_non_agent() {
+        let mut r = rig().await;
+        let t = r.task("agent:lead").await;
+        let user_err = r
+            .ledger
+            .escalate(&t.id, packet::Ask::new("?"), "user", None)
+            .await
+            .unwrap_err();
+        assert_eq!(user_err, "you are the top of the line; decide it");
+        let unk_err = r
+            .ledger
+            .escalate(&t.id, packet::Ask::new("?"), "unknown:s-ghost", None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            unk_err,
+            "only an agent can escalate a decision (caller: unknown:s-ghost)"
+        );
+        let sched_err = r
+            .ledger
+            .escalate(&t.id, packet::Ask::new("?"), "schedule:nightly", None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            sched_err,
+            "only an agent can escalate a decision (caller: schedule:nightly)"
+        );
+    }
+
+    #[tokio::test]
+    async fn schedule_caller_can_see_agent_and_user_tasks() {
+        let mut r = rig().await;
+        let agent_task = r.task("agent:ops").await;
+        let user_task = r.task("user").await;
+        assert!(
+            r.ledger.can_see("schedule:x", &agent_task),
+            "schedule caller must see agent-owned task"
+        );
+        assert!(
+            r.ledger.can_see("schedule:x", &user_task),
+            "schedule caller must see user-owned task"
+        );
+        // Unresolved callers remain fail-closed.
+        assert!(
+            !r.ledger.can_see("unknown:s-ghost", &agent_task),
+            "unknown caller must not see agent-owned task"
+        );
+        assert!(
+            !r.ledger.can_see("unknown:s-ghost", &user_task),
+            "unknown caller must not see user-owned task"
+        );
+    }
+
+    #[tokio::test]
+    async fn schedule_caller_list_visible_returns_all_owners() {
+        let mut r = rig().await;
+        let t_ops = r.task("agent:ops").await;
+        let t_lead = r.task("agent:lead").await;
+        let t_user = r.task("user").await;
+        r.ledger
+            .checkout(&t_ops.id, "s-ops", "agent:ops")
+            .await
+            .unwrap();
+
+        let page = r
+            .ledger
+            .list_visible(
+                &TaskListQuery {
+                    limit: 50,
+                    ..Default::default()
+                },
+                "schedule:x",
+            )
+            .await
+            .unwrap();
+        let ids: HashSet<String> = page.tasks.iter().map(|t| t.id.0.clone()).collect();
+        assert_eq!(
+            ids,
+            set(&[&t_ops.id.0, &t_lead.id.0, &t_user.id.0]),
+            "schedule caller must see every task across owners"
+        );
+
+        // Matches the owner's agent-watchdog query: `task_list(state="doing")`.
+        let doing = r
+            .ledger
+            .list_visible(
+                &TaskListQuery {
+                    state: Some(vec![TaskState::Doing]),
+                    limit: 50,
+                    ..Default::default()
+                },
+                "schedule:agent-watchdog",
+            )
+            .await
+            .unwrap();
+        assert_eq!(doing.tasks.len(), 1);
+        assert_eq!(doing.tasks[0].id, t_ops.id);
+
+        // Unresolved callers still see zero rows.
+        let unknown = r
+            .ledger
+            .list_visible(
+                &TaskListQuery {
+                    limit: 50,
+                    ..Default::default()
+                },
+                "unknown:s-ghost",
+            )
+            .await
+            .unwrap();
+        assert!(unknown.tasks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn schedule_caller_events_visible_reads_task_and_project() {
+        let r = rig().await;
+        let t_ops = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "ops work".into(),
+                    brief: "b".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: Some("alpha".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                },
+                "user",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let t_user = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "user work".into(),
+                    brief: "b".into(),
+                    owner: Owner::User,
+                    reviewer: None,
+                    parent: None,
+                    project: Some("alpha".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                },
+                "user",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+
+        // Per-task `events_visible` goes through `can_see`.
+        let by_task = r
+            .ledger
+            .events_visible(
+                &TaskEventsQuery {
+                    task: Some(t_ops.id.clone()),
+                    limit: 50,
+                    ..Default::default()
+                },
+                "schedule:x",
+            )
+            .await
+            .unwrap();
+        assert!(
+            !by_task.events.is_empty(),
+            "schedule caller must read task events for agent-owned task"
+        );
+        assert!(by_task.events.iter().all(|e| e.task_id == t_ops.id.0));
+
+        // Per-project `events_visible` filters tasks through `can_see`.
+        let by_project = r
+            .ledger
+            .events_visible(
+                &TaskEventsQuery {
+                    project: Some("alpha".into()),
+                    limit: 50,
+                    ..Default::default()
+                },
+                "schedule:x",
+            )
+            .await
+            .unwrap();
+        let seen_tasks: HashSet<String> = by_project
+            .events
+            .iter()
+            .map(|e| e.task_id.clone())
+            .collect();
+        assert_eq!(
+            seen_tasks,
+            set(&[&t_ops.id.0, &t_user.id.0]),
+            "schedule caller must read project events across all owners"
+        );
+    }
+
+    #[tokio::test]
+    async fn schedule_caller_writes_stay_fail_closed() {
+        let mut r = rig().await;
+        r.ledger.cfg.cross_task_write_cap = 1;
+
+        // 1. create: priority is refused for `schedule:x`.
+        let create_err = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Backlog,
+                    title: "urgent by schedule".into(),
+                    brief: "b".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: None,
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: Some(Priority::Urgent),
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                },
+                "schedule:x",
+                Some("s-sched"),
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(create_err, "only the user or a desk may set priority");
+
+        // 2. move_to: user-only shortcut (backlog -> done) and owner/reviewer moves are refused.
+        let backlog = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Backlog,
+                    title: "queued".into(),
+                    brief: "b".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: Some(Owner::User),
+                    parent: None,
+                    project: None,
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                },
+                "user",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let move_backlog_err = r
+            .ledger
+            .move_to(
+                &backlog.id,
+                TaskState::Done,
+                None,
+                None,
+                None,
+                "schedule:x",
+                Some("s-sched"),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            move_backlog_err.contains("is not allowed"),
+            "unexpected move error: {move_backlog_err}"
+        );
+
+        let doing = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&doing.id, "s-ops", "agent:ops")
+            .await
+            .unwrap();
+        let move_review_err = r
+            .ledger
+            .move_to(
+                &doing.id,
+                TaskState::Review,
+                None,
+                None,
+                None,
+                "schedule:x",
+                Some("s-sched"),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            move_review_err.contains("review is the owner's"),
+            "unexpected move_to(Review) error: {move_review_err}"
+        );
+
+        // 3. update: priority is refused, and cross-task write cap still binds.
+        let upd_prio_err = r
+            .ledger
+            .update(
+                &backlog.id,
+                TaskPatch {
+                    priority: Some(Priority::High),
+                    ..Default::default()
+                },
+                "schedule:x",
+                Some("s-sched"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(upd_prio_err, "only the user or a desk may set priority");
+
+        let extra = r.task("agent:lead").await;
+        retitle(&mut r, &backlog, "schedule:x", "s-sched")
+            .await
+            .unwrap();
+        let cap_err = retitle(&mut r, &extra, "schedule:x", "s-sched")
+            .await
+            .unwrap_err();
+        assert!(
+            cap_err.starts_with("tasks.cross_task_write_cap"),
+            "{cap_err}"
+        );
+        assert!(
+            cap_err.contains("as non-owner caller `schedule:x`"),
+            "{cap_err}"
+        );
+
+        // 4. checkout: unconditionally refused for non-owner `schedule:x`.
+        let checkout_err = r
+            .ledger
+            .checkout(&extra.id, "s-sched", "schedule:x")
+            .await
+            .unwrap_err();
+        assert!(
+            checkout_err.contains("not the owner"),
+            "unexpected checkout error: {checkout_err}"
         );
     }
 }
