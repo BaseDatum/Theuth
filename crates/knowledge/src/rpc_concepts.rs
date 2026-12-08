@@ -4,8 +4,8 @@ use jsonrpsee::proc_macros::rpc;
 use knowledge::rpc_support::knowledge;
 use knowledge::search::HistoricalConcept;
 use knowledge::{
-    Change, Concept, Delete, History, HistoryOf, Hit, Meta, Put, PutConcept, Restore, Revision,
-    RevisionOf, Source, SyncNow, Write,
+    Approve, Change, Concept, Delete, History, HistoryOf, Hit, Meta, Put, PutConcept, Restore,
+    Revision, RevisionOf, Source, SyncNow, Write,
 };
 use rpc_core::{Server, send};
 
@@ -67,6 +67,10 @@ pub trait KnowledgeConceptsApi {
     /// Rewrite `id` from `commit` (default: the commit before its latest change).
     #[method(name = "knowledge_restore")]
     async fn knowledge_restore(&self, id: String, commit: Option<String>) -> RpcResult<Change>;
+    /// Approve a proposed shared procedure or warning as the owner, making it
+    /// live for `<knowledge>` hints across agents.
+    #[method(name = "knowledge_approve")]
+    async fn knowledge_approve(&self, id: String) -> RpcResult<Meta>;
 }
 
 #[async_trait]
@@ -161,6 +165,10 @@ impl KnowledgeConceptsApiServer for Server {
 
     async fn knowledge_restore(&self, id: String, commit: Option<String>) -> RpcResult<Change> {
         send(&knowledge()?, Restore { id, commit }).await
+    }
+
+    async fn knowledge_approve(&self, id: String) -> RpcResult<Meta> {
+        send(&knowledge()?, Approve { id }).await
     }
 }
 

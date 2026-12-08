@@ -378,6 +378,7 @@
   "invite_node",
   "job_history",
   "job_log",
+  "knowledge_approve",
   "knowledge_delete",
   "knowledge_get",
   "knowledge_harvest",

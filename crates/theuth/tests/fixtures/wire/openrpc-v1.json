@@ -126095,6 +126095,11 @@
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
             "type": "string"
+          },
+          {
+            "const": "proposed",
+            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
+            "type": "string"
           }
         ]
       },
@@ -126319,6 +126324,13 @@
       "method.knowledge.output.Meta": {
         "description": "A concept's frontmatter as the harness reads it (10 §2.2).",
         "properties": {
+          "approved_by": {
+            "description": "Frontmatter `approved_by`: who approved a shared `procedure` or\n`warning` (`user` or `agent:<manager>`). Serialised only when set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "consolidated_at": {
             "description": "Frontmatter `consolidated_at` (136 D5): RFC 3339 of dreaming's last\nwrite. Identity (`source`, `timestamp`) is never restamped by dreaming;\nthis is the only trace of its touch. Serialised only when set.",
             "type": [
@@ -126558,6 +126570,11 @@
           {
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
+            "type": "string"
+          },
+          {
+            "const": "proposed",
+            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
             "type": "string"
           }
         ]
@@ -126811,6 +126828,13 @@
       "method.knowledge.receiver.Meta": {
         "description": "A concept's frontmatter as the harness reads it (10 §2.2).",
         "properties": {
+          "approved_by": {
+            "description": "Frontmatter `approved_by`: who approved a shared `procedure` or\n`warning` (`user` or `agent:<manager>`). Serialised only when set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "consolidated_at": {
             "description": "Frontmatter `consolidated_at` (136 D5): RFC 3339 of dreaming's last\nwrite. Identity (`source`, `timestamp`) is never restamped by dreaming;\nthis is the only trace of its touch. Serialised only when set.",
             "type": [
@@ -127037,6 +127061,11 @@
           {
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
+            "type": "string"
+          },
+          {
+            "const": "proposed",
+            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
             "type": "string"
           }
         ]
@@ -149532,6 +149561,13 @@
       "method.rpc_2dcompose.output.Meta": {
         "description": "A concept's frontmatter as the harness reads it (10 §2.2).",
         "properties": {
+          "approved_by": {
+            "description": "Frontmatter `approved_by`: who approved a shared `procedure` or\n`warning` (`user` or `agent:<manager>`). Serialised only when set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "consolidated_at": {
             "description": "Frontmatter `consolidated_at` (136 D5): RFC 3339 of dreaming's last\nwrite. Identity (`source`, `timestamp`) is never restamped by dreaming;\nthis is the only trace of its touch. Serialised only when set.",
             "type": [
@@ -150840,6 +150876,11 @@
           {
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
+            "type": "string"
+          },
+          {
+            "const": "proposed",
+            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
             "type": "string"
           }
         ]
@@ -152741,6 +152782,13 @@
       "method.rpc_2dcompose.receiver.Meta": {
         "description": "A concept's frontmatter as the harness reads it (10 §2.2).",
         "properties": {
+          "approved_by": {
+            "description": "Frontmatter `approved_by`: who approved a shared `procedure` or\n`warning` (`user` or `agent:<manager>`). Serialised only when set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "consolidated_at": {
             "description": "Frontmatter `consolidated_at` (136 D5): RFC 3339 of dreaming's last\nwrite. Identity (`source`, `timestamp`) is never restamped by dreaming;\nthis is the only trace of its touch. Serialised only when set.",
             "type": [
@@ -154020,6 +154068,11 @@
           {
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
+            "type": "string"
+          },
+          {
+            "const": "proposed",
+            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
             "type": "string"
           }
         ]
@@ -188564,6 +188617,32 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "knowledge_approve",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.knowledge.output.Meta"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.knowledge.receiver.Meta"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "knowledge"
     },
     {
       "name": "knowledge_delete",

@@ -11,6 +11,47 @@ use sqlx::sqlite::{
 
 use crate::types::{AgentFile, Episode};
 
+/// One pending shared knowledge (`procedure`/`warning`) approval review row in
+/// `knowledge_proposals`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnowledgeProposalRow {
+    /// Concept id (`procedures/foo`).
+    pub concept_id: String,
+    /// Concept owner (`agent:<name>` or `user`).
+    pub owner: String,
+    /// Reviewer (`agent:<manager>` or `user`).
+    pub reviewer: String,
+    /// Review task id filed in `tasks` (or a bare uuid when tasks was down).
+    pub task_id: String,
+    /// Concept title at proposal time.
+    pub title: String,
+    /// Concept type (`procedure` or `warning`).
+    pub type_: String,
+    /// Target visibility (`team` or `shared`).
+    pub visibility: String,
+    /// ms since epoch when the proposal was filed.
+    pub created_ms: u64,
+}
+
+type KnowledgeProposalDbRow = (String, String, String, String, String, String, String, i64);
+
+impl From<KnowledgeProposalDbRow> for KnowledgeProposalRow {
+    fn from(
+        (concept_id, owner, reviewer, task_id, title, type_, visibility, created_ms): KnowledgeProposalDbRow,
+    ) -> Self {
+        Self {
+            concept_id,
+            owner,
+            reviewer,
+            task_id,
+            title,
+            type_,
+            visibility,
+            created_ms: created_ms.max(0) as u64,
+        }
+    }
+}
+
 /// Handle to `<data_dir>/roster.sqlite`. Cheap to clone.
 #[derive(Clone)]
 pub struct Store {
@@ -249,6 +290,100 @@ impl Store {
                 .fetch_optional(&self.pool)
                 .await?;
         Ok(r.map(|(id,)| id))
+    }
+
+    /// Record a pending shared knowledge approval review (replaces any stale row
+    /// for the same `concept_id`).
+    pub async fn insert_knowledge_proposal(
+        &self,
+        row: &KnowledgeProposalRow,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO knowledge_proposals \
+             (concept_id, owner, reviewer, task_id, title, type_, visibility, created_ms) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(concept_id) DO UPDATE SET \
+             owner = excluded.owner, reviewer = excluded.reviewer, task_id = excluded.task_id, \
+             title = excluded.title, type_ = excluded.type_, visibility = excluded.visibility, \
+             created_ms = excluded.created_ms",
+        )
+        .bind(&row.concept_id)
+        .bind(&row.owner)
+        .bind(&row.reviewer)
+        .bind(&row.task_id)
+        .bind(&row.title)
+        .bind(&row.type_)
+        .bind(&row.visibility)
+        .bind(row.created_ms as i64)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Look up an existing pending knowledge review by `concept_id`.
+    pub async fn get_knowledge_proposal(
+        &self,
+        concept_id: &str,
+    ) -> anyhow::Result<Option<KnowledgeProposalRow>> {
+        let r: Option<KnowledgeProposalDbRow> = sqlx::query_as(
+            "SELECT concept_id, owner, reviewer, task_id, title, type_, visibility, created_ms \
+             FROM knowledge_proposals WHERE concept_id = ?",
+        )
+        .bind(concept_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(r.map(Into::into))
+    }
+
+    /// Refresh title/type/visibility of an existing pending proposal without
+    /// replacing its task or timestamp.
+    pub async fn update_knowledge_proposal_meta(
+        &self,
+        concept_id: &str,
+        title: &str,
+        type_: &str,
+        visibility: &str,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "UPDATE knowledge_proposals SET title = ?, type_ = ?, visibility = ? \
+             WHERE concept_id = ?",
+        )
+        .bind(title)
+        .bind(type_)
+        .bind(visibility)
+        .bind(concept_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Approved, withdrawn, or deleted: remove the row and return it if present.
+    pub async fn delete_knowledge_proposal(
+        &self,
+        concept_id: &str,
+    ) -> anyhow::Result<Option<KnowledgeProposalRow>> {
+        let r: Option<KnowledgeProposalDbRow> = sqlx::query_as(
+            "DELETE FROM knowledge_proposals WHERE concept_id = ? \
+             RETURNING concept_id, owner, reviewer, task_id, title, type_, visibility, created_ms",
+        )
+        .bind(concept_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(r.map(Into::into))
+    }
+
+    /// Every pending knowledge review routed to the owner (`reviewer = 'user'`),
+    /// oldest first, for [`crate::attention`].
+    pub async fn list_owner_knowledge_proposals(
+        pool: &SqlitePool,
+    ) -> anyhow::Result<Vec<KnowledgeProposalRow>> {
+        let rows: Vec<KnowledgeProposalDbRow> = sqlx::query_as(
+            "SELECT concept_id, owner, reviewer, task_id, title, type_, visibility, created_ms \
+             FROM knowledge_proposals WHERE reviewer = 'user' ORDER BY created_ms",
+        )
+        .fetch_all(pool)
+        .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
     }
 
     /// 67 §6.4: `delta` more spent by `agent` on this `engine` in `month`.
