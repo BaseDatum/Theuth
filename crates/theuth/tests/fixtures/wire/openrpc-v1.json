@@ -2048,6 +2048,42 @@
             "type": "object"
           },
           {
+            "description": "The owner's master kill switch changed, on this engine or another engine of the mesh.\nGlobal, no session; sent to every connection whatever its session filter.",
+            "properties": {
+              "paused": {
+                "description": "Every agent is paused.",
+                "type": "boolean"
+              },
+              "set_by": {
+                "description": "Name of the engine the switch was flipped on; `None` while not paused.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "since_ms": {
+                "description": "When it was paused (Unix ms); `None` while not paused.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "PauseAllChanged",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "paused",
+              "since_ms",
+              "set_by"
+            ],
+            "type": "object"
+          },
+          {
             "description": "An external harness (ACP child, design doc 06 §8.2) reported the LLM\nmodel its session runs on — at connect, or when it switched\nmid-session. `TurnStarted.model` stays the harness name.",
             "properties": {
               "model": {
@@ -5592,6 +5628,40 @@
             "required": [
               "type",
               "models"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The owner's master kill switch changed, on this engine or another engine of the mesh.\nGlobal, no session; sent to every connection whatever its session filter.",
+            "properties": {
+              "paused": {
+                "description": "Every agent is paused.",
+                "type": "boolean"
+              },
+              "set_by": {
+                "description": "Name of the engine the switch was flipped on; `None` while not paused.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "since_ms": {
+                "description": "When it was paused (Unix ms); `None` while not paused.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "PauseAllChanged",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "paused"
             ],
             "type": "object"
           },
@@ -59342,6 +59412,37 @@
         ],
         "type": "object"
       },
+      "method.agent.output.PauseAll": {
+        "description": "Wire and persisted state of the mesh-wide master kill switch (`pause_all`).\n\nWhile `paused` is `false`, `since_ms` and `set_by` are always `None`.",
+        "properties": {
+          "paused": {
+            "description": "Whether the master kill switch is active.",
+            "type": "boolean"
+          },
+          "set_by": {
+            "description": "Display name of the engine where `pause_all` was flipped; `None` while not paused.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since_ms": {
+            "description": "Unix epoch milliseconds when `pause_all` was turned on; `None` while not paused.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "paused",
+          "since_ms",
+          "set_by"
+        ],
+        "type": "object"
+      },
       "method.agent.output.PeerActivity": {
         "description": "Liveness detail for one directory row (62 §0.7): state, times and counts,\nnever content.",
         "properties": {
@@ -72754,6 +72855,35 @@
           "candidates",
           "truncated",
           "platform"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.PauseAll": {
+        "description": "Wire and persisted state of the mesh-wide master kill switch (`pause_all`).\n\nWhile `paused` is `false`, `since_ms` and `set_by` are always `None`.",
+        "properties": {
+          "paused": {
+            "description": "Whether the master kill switch is active.",
+            "type": "boolean"
+          },
+          "set_by": {
+            "description": "Display name of the engine where `pause_all` was flipped; `None` while not paused.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since_ms": {
+            "description": "Unix epoch milliseconds when `pause_all` was turned on; `None` while not paused.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "paused"
         ],
         "type": "object"
       },
@@ -125965,6 +126095,11 @@
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
             "type": "string"
+          },
+          {
+            "const": "proposed",
+            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
+            "type": "string"
           }
         ]
       },
@@ -126189,6 +126324,13 @@
       "method.knowledge.output.Meta": {
         "description": "A concept's frontmatter as the harness reads it (10 §2.2).",
         "properties": {
+          "approved_by": {
+            "description": "Frontmatter `approved_by`: who approved a shared `procedure` or\n`warning` (`user` or `agent:<manager>`). Serialised only when set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "consolidated_at": {
             "description": "Frontmatter `consolidated_at` (136 D5): RFC 3339 of dreaming's last\nwrite. Identity (`source`, `timestamp`) is never restamped by dreaming;\nthis is the only trace of its touch. Serialised only when set.",
             "type": [
@@ -126428,6 +126570,11 @@
           {
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
+            "type": "string"
+          },
+          {
+            "const": "proposed",
+            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
             "type": "string"
           }
         ]
@@ -126681,6 +126828,13 @@
       "method.knowledge.receiver.Meta": {
         "description": "A concept's frontmatter as the harness reads it (10 §2.2).",
         "properties": {
+          "approved_by": {
+            "description": "Frontmatter `approved_by`: who approved a shared `procedure` or\n`warning` (`user` or `agent:<manager>`). Serialised only when set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "consolidated_at": {
             "description": "Frontmatter `consolidated_at` (136 D5): RFC 3339 of dreaming's last\nwrite. Identity (`source`, `timestamp`) is never restamped by dreaming;\nthis is the only trace of its touch. Serialised only when set.",
             "type": [
@@ -126907,6 +127061,11 @@
           {
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
+            "type": "string"
+          },
+          {
+            "const": "proposed",
+            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
             "type": "string"
           }
         ]
@@ -149402,6 +149561,13 @@
       "method.rpc_2dcompose.output.Meta": {
         "description": "A concept's frontmatter as the harness reads it (10 §2.2).",
         "properties": {
+          "approved_by": {
+            "description": "Frontmatter `approved_by`: who approved a shared `procedure` or\n`warning` (`user` or `agent:<manager>`). Serialised only when set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "consolidated_at": {
             "description": "Frontmatter `consolidated_at` (136 D5): RFC 3339 of dreaming's last\nwrite. Identity (`source`, `timestamp`) is never restamped by dreaming;\nthis is the only trace of its touch. Serialised only when set.",
             "type": [
@@ -150710,6 +150876,11 @@
           {
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
+            "type": "string"
+          },
+          {
+            "const": "proposed",
+            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
             "type": "string"
           }
         ]
@@ -152611,6 +152782,13 @@
       "method.rpc_2dcompose.receiver.Meta": {
         "description": "A concept's frontmatter as the harness reads it (10 §2.2).",
         "properties": {
+          "approved_by": {
+            "description": "Frontmatter `approved_by`: who approved a shared `procedure` or\n`warning` (`user` or `agent:<manager>`). Serialised only when set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "consolidated_at": {
             "description": "Frontmatter `consolidated_at` (136 D5): RFC 3339 of dreaming's last\nwrite. Identity (`source`, `timestamp`) is never restamped by dreaming;\nthis is the only trace of its touch. Serialised only when set.",
             "type": [
@@ -153890,6 +154068,11 @@
           {
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
+            "type": "string"
+          },
+          {
+            "const": "proposed",
+            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
             "type": "string"
           }
         ]
@@ -188436,6 +188619,32 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "knowledge_approve",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.knowledge.output.Meta"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.knowledge.receiver.Meta"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "knowledge"
+    },
+    {
       "name": "knowledge_delete",
       "paramStructure": "by-position",
       "params": [
@@ -193869,6 +194078,49 @@
         },
         "x-theuth-receiverSchema": {
           "$ref": "#/components/schemas/method.agent.receiver.PathCompletion"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "pause_all_get",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.PauseAll"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.PauseAll"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "pause_all_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "paused",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.PauseAll"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.PauseAll"
         }
       },
       "x-theuth-audience": "owner",

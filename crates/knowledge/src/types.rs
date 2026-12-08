@@ -58,6 +58,15 @@ pub struct AgentScope {
     pub line: BTreeSet<String>,
 }
 
+/// Concept types that require manager or owner approval before being hinted to
+/// other agents when shared (`team` or `shared`).
+pub fn requires_approval_type(type_: &str) -> bool {
+    matches!(
+        type_.trim().to_ascii_lowercase().as_str(),
+        "procedure" | "warning"
+    )
+}
+
 impl AgentScope {
     /// May a session of this scope read an item? `None` scope reads everything.
     pub fn sees(scope: Option<&Self>, owner: &str, visibility: Visibility) -> bool {
@@ -74,10 +83,41 @@ impl AgentScope {
         }
     }
 
+    /// May a session of this scope receive this concept as a `<knowledge>` hint?
+    /// Enforces visibility and the proposal review gate: a `Status::Proposed`
+    /// concept is hinted only to its author, never to any other session until
+    /// approved.
+    pub fn may_hint(
+        scope: Option<&Self>,
+        owner: &str,
+        visibility: Visibility,
+        status: Status,
+    ) -> bool {
+        if !Self::sees(scope, owner, visibility) {
+            return false;
+        }
+        match status {
+            Status::Fresh | Status::Tidy => true,
+            Status::Proposed => scope.map_or(USER_OWNER, |s| s.owner.as_str()) == owner,
+            Status::Merged | Status::Archived | Status::Stale | Status::Retired => false,
+        }
+    }
+
     /// May a session of this scope change an item's visibility? The owner or
     /// its reporting line (67 §9); `None` scope may.
     pub fn may_share(scope: Option<&Self>, owner: &str) -> bool {
         scope.is_none_or(|s| s.owner == owner || s.line.contains(owner))
+    }
+
+    /// May a session of this scope approve a concept (or edit an approved
+    /// shared procedure/warning without reverting it to `proposed`)?
+    /// Allowed only for the author's direct roster manager (`reports_to`) or
+    /// the owner/user (`scope.is_none()`).
+    pub fn may_approve(scope: Option<&Self>, manager: Option<&str>) -> bool {
+        match scope {
+            None => true,
+            Some(s) => manager.is_some_and(|m| s.owner == m),
+        }
     }
 }
 
@@ -92,6 +132,54 @@ pub trait Scoper: Send + std::marker::Sync {
     /// Resolve a known ordinary session to `None`, an isolated agent to its
     /// name, or fail closed when its identity or bundle is unavailable.
     async fn bundle_for(&self, session: SessionId) -> Result<Option<String>, String>;
+
+    /// The direct manager (`reports_to`) of `owner` (`agent:<name>` form),
+    /// returning `Some("agent:<manager>")` for an agent manager (not `theuth`),
+    /// or `None` when the owner reports to `theuth` / `user` or is unknown (so
+    /// the owner is the reviewer).
+    fn manager_for(&self, _owner: &str) -> Option<String> {
+        None
+    }
+}
+
+/// Details of a shared `procedure` or `warning` concept awaiting manager or
+/// owner review.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnowledgeProposal {
+    /// Concept id (`procedures/foo`).
+    pub id: String,
+    /// Concept type (`procedure` or `warning`).
+    pub type_: String,
+    /// Concept title.
+    pub title: String,
+    /// Concept description.
+    pub description: String,
+    /// Concept owner (`agent:<name>` or `user`).
+    pub owner: String,
+    /// Target visibility (`team` or `shared`).
+    pub visibility: Visibility,
+    /// Who triggered the proposal (`agent:<name>` — the author or an editor).
+    pub by: String,
+    /// Author's direct roster manager (`agent:<manager>`), or `None` when the
+    /// owner is the reviewer.
+    pub manager: Option<String>,
+    /// `true` when an already-approved concept was reverted to `proposed` by an edit.
+    pub reverted: bool,
+}
+
+/// Notifies the roster/owner when a shared `procedure` or `warning` needs
+/// approval or is resolved. Installed once by the roster plugin with
+/// [`crate::RegisterReviewNotifier`].
+#[async_trait::async_trait]
+pub trait ReviewNotifier: Send + std::marker::Sync {
+    /// A concept landed in `status: proposed` (new share or reverted edit).
+    /// Implementations must deduplicate by `proposal.id` so repeated edits
+    /// before approval produce at most one wake/review item.
+    async fn proposed(&self, proposal: KnowledgeProposal);
+
+    /// A proposed concept was approved, withdrawn to `private`, changed away
+    /// from procedure/warning, or deleted; close any open review item for `id`.
+    async fn resolved(&self, id: &str, outcome: &str);
 }
 
 /// Who wrote a concept (frontmatter `source`; absent for hand-written files).
@@ -181,6 +269,9 @@ pub enum Status {
     Stale,
     /// Left the hint shelf for good (a warning whose trigger is gone).
     Retired,
+    /// Shared procedure/warning written or edited by a non-manager agent,
+    /// awaiting manager or owner approval before being hinted to other agents.
+    Proposed,
 }
 
 impl Status {
@@ -193,6 +284,7 @@ impl Status {
             Self::Archived => "archived",
             Self::Stale => "stale",
             Self::Retired => "retired",
+            Self::Proposed => "proposed",
         }
     }
 
@@ -205,6 +297,7 @@ impl Status {
             "archived" => Self::Archived,
             "stale" => Self::Stale,
             "retired" => Self::Retired,
+            "proposed" => Self::Proposed,
             _ => return None,
         })
     }
@@ -314,6 +407,11 @@ pub struct Meta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub consolidated_at: Option<String>,
+    /// Frontmatter `approved_by`: who approved a shared `procedure` or
+    /// `warning` (`user` or `agent:<manager>`). Serialised only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub approved_by: Option<String>,
 }
 
 impl Default for Meta {
@@ -341,6 +439,7 @@ impl Default for Meta {
             superseded_by: None,
             merged_into: None,
             consolidated_at: None,
+            approved_by: None,
         }
     }
 }

@@ -1408,8 +1408,8 @@ mod tests {
         assert!(none.contains("Nothing searched"));
     }
 
-    /// Serialize tests in this module that touch the process-global kameo actor registry.
-    static ACTOR_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    /// Serialize tests in this crate that touch the process-global kameo actor registry.
+    use crate::ACTOR_TEST_LOCK;
 
     /// The tool as the agent loop reaches it: through the registry started by
     /// the tools plugin (policy, hiding, literal args), registered by

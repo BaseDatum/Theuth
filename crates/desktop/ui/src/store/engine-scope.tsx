@@ -24,6 +24,7 @@ import { type ApprovalGroupApi, createApprovalGroups } from './approval-groups-c
 import { type ConnectionApi, createConnection } from './connection'
 import { type ElementFormsApi, createElementForms } from './element-forms'
 import { type SecretBatchApi, createSecretBatches } from './secret-batch-core'
+import { createPauseAll, type PauseAllApi } from './pause-all'
 import { type SessionsApi, createSessions } from './sessions'
 
 /** One engine's stores and query cache. */
@@ -41,6 +42,8 @@ export type Stores = {
   /** 209 §4.10: the form cards of `browser_show_element`. */
   elementForms: ElementFormsApi
   connection: ConnectionApi
+  /** The owner's master kill switch for this engine (`store/pause-all.ts`). */
+  pauseAll: PauseAllApi
   qc: QueryClient
   /** Transient search state: remembered categories, last view, origin of a search-opened screen (49 §7). */
   search: SearchApi
@@ -54,6 +57,7 @@ const scopes = new Map<string, Stores>()
 export function scope(id: string): Stores {
   let st = scopes.get(id)
   if (!st) {
+    const connection = createConnection()
     st = {
       id,
       sessions: createSessions(),
@@ -64,7 +68,8 @@ export function scope(id: string): Stores {
       approvalExplain: createApprovalExplain(),
       approvalGroups: createApprovalGroups(),
       elementForms: createElementForms(),
-      connection: createConnection(),
+      connection,
+      pauseAll: createPauseAll(connection),
       search: createSearchState(),
       qc: new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: (count, error) => !(error instanceof UnsupportedCapability || error instanceof RpcError && error.code === -32601) && count < 1 } } }),
       attached: null,

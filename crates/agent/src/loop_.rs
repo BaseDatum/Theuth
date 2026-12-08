@@ -217,9 +217,43 @@ pub struct Input {
     /// when a running turn ends before draining it) instead of parking in
     /// memory-only `Session.quiet`.
     pub persist_when_idle: bool,
+    /// `pause_all`: the owner's user message(s) were already appended to the
+    /// transcript while paused; open one turn without writing a duplicate row.
+    pub already_persisted: bool,
+    /// Round 5 (`pause_all`): structured authorization from the supervisor that
+    /// this input is owner-origin or within an owner-driven tree and may start
+    /// a turn while `pause_all` is ON (checked alongside `rt.is_owner_driven`).
+    pub allow_paused: bool,
     /// Engine-side provenance (`User`, `Wake`, `Harness`); `None` means unknown
     /// and falls back to the text check.
     pub origin: Option<crate::InputOrigin>,
+}
+
+/// `tell`: [`UserInput`] authorized by the supervisor to run while `pause_all`
+/// is ON (structured owner-origin input or in-tree owner-driven brief/result).
+/// Raw [`UserInput`] tells always carry `allow_paused = false`.
+pub(crate) struct AllowedUserInput(pub UserInput);
+
+/// `ask`: [`PeerInput`] authorized by the supervisor to run while `pause_all`
+/// is ON (sender and recipient are in the SAME owner-driven tree).
+/// Raw [`PeerInput`] asks always carry `allow_paused = false`.
+pub(crate) struct AllowedPeerInput(pub PeerInput);
+
+/// `tell`: record an owner user message that was already persisted to the
+/// transcript while `pause_all` is ON into the live actor's in-memory history
+/// without starting a turn.
+pub(crate) struct RecordPausedUser {
+    pub(crate) seq: i64,
+    pub(crate) msg: ChatMessage,
+}
+
+/// `tell`: start one turn on resume for owner message(s) that were persisted
+/// to the transcript while `pause_all` was ON (`already_persisted = true`).
+pub(crate) struct StartPausedTurn {
+    pub(crate) id: Option<InputId>,
+    pub(crate) text: String,
+    pub(crate) channel: Option<crate::ChannelOrigin>,
+    pub(crate) ticket: Option<InputTicket>,
 }
 
 /// `tell` (137 R1-D1): the blocks the next opener of this session carries
@@ -998,6 +1032,9 @@ pub struct Session {
     /// 171 §9.3 (W-m): quiet harness results ([`QuietInput`]) waiting for the next turn,
     /// in arrival order. In memory only.
     quiet: Vec<Queued>,
+    /// Change B (`pause_all`): watcher task armed when `start_turn` holds inputs
+    /// back while paused; tells `DrainPaused` once `pause_all` flips OFF.
+    pause_all_waiter: Option<tokio::task::AbortHandle>,
 }
 
 impl Actor for Session {
@@ -1026,6 +1063,9 @@ impl Actor for Session {
         _: ActorStopReason,
     ) -> Result<(), Infallible> {
         self.shared.closed.cancel();
+        if let Some(h) = self.pause_all_waiter.take() {
+            h.abort();
+        }
         let detached = |s: &mut SessionState| {
             [
                 s.title_task.take(),
@@ -1404,6 +1444,7 @@ impl Session {
             gated: false,
             opener_context: Vec::new(),
             quiet: Vec::new(),
+            pause_all_waiter: None,
         }
     }
 
@@ -1760,6 +1801,8 @@ impl Session {
             advisory: None,
             passive: true,
             persist_when_idle: true,
+            already_persisted: false,
+            allow_paused: false,
             origin: Some(crate::InputOrigin::Harness),
         };
         self.shared
@@ -1820,6 +1863,50 @@ impl Session {
         }
     }
 
+    /// Change B (`pause_all` safety net): whether `inputs` must be held without
+    /// starting a turn because `pause_all` is ON and this session is not an
+    /// owner-driven session receiving an authorized owner-origin / in-tree input.
+    fn should_hold_turn_while_paused(&self, inputs: &[Queued]) -> bool {
+        if !self.shared.rt.is_paused_all() {
+            return false;
+        }
+        let allowed = self.shared.rt.is_owner_driven(self.shared.id)
+            && inputs.iter().any(|(_, i)| i.allow_paused);
+        !allowed
+    }
+
+    /// Push held `inputs` back to the front of `shared.steer`, preserving exact order.
+    fn requeue_front(&self, mut inputs: Vec<Queued>) {
+        let mut q = self.shared.steer.lock().unwrap_or_else(|p| p.into_inner());
+        inputs.append(&mut *q);
+        *q = inputs;
+    }
+
+    /// Arm a single watcher on `rt.pause_all_gate()` so held inputs drain once
+    /// `pause_all` turns OFF.
+    fn arm_pause_all_waiter(&mut self, me: &ActorRef<Self>) {
+        if self.pause_all_waiter.is_some() {
+            return;
+        }
+        let mut rx = self.shared.rt.pause_all_gate().subscribe();
+        let me = me.downgrade();
+        let handle = tokio::spawn(async move {
+            loop {
+                if !rx.borrow().paused {
+                    break;
+                }
+                if rx.changed().await.is_err() {
+                    return;
+                }
+            }
+            if let Some(me) = me.upgrade() {
+                let _ = me.tell(DrainPaused).await;
+            }
+        })
+        .abort_handle();
+        self.pause_all_waiter = Some(handle);
+    }
+
     /// Claim the state and start a turn over `inputs`, whose first entry fixes
     /// the turn's scope. Inputs are consumed here until one enters the frame,
     /// so `TurnStarted` can carry its seq (design doc 29 §4.2); the rest are
@@ -1828,6 +1915,13 @@ impl Session {
     /// straight back: no model call, no `TurnStarted`. `true` whenever the
     /// state is owned afterwards (a turn started, or one was already running).
     async fn start_turn(&mut self, inputs: Vec<Queued>, me: &ActorRef<Self>) -> bool {
+        // Change B (`pause_all` actor safety net): BEFORE claim()/take_input,
+        // hold non-owner / non-in-tree turns while paused, preserving input order.
+        if self.should_hold_turn_while_paused(&inputs) {
+            self.requeue_front(inputs);
+            self.arm_pause_all_waiter(me);
+            return false;
+        }
         // 47 §5.2: a resumed actor starts with an unread plan.
         // ponytail: version 0 also means "never had a plan", so such a session
         // re-reads one indexed row per turn start; keep a loaded flag if that shows.
@@ -2191,10 +2285,8 @@ impl Message<OpenerContext> for Session {
     }
 }
 
-impl Message<UserInput> for Session {
-    type Reply = ();
-
-    async fn handle(
+impl Session {
+    async fn handle_user_input(
         &mut self,
         UserInput {
             id,
@@ -2206,7 +2298,8 @@ impl Message<UserInput> for Session {
             defer,
             origin,
         }: UserInput,
-        ctx: &mut Context<Self, Self::Reply>,
+        allow_paused: bool,
+        ctx: &mut Context<Self, ()>,
     ) {
         if ticket.is_some() {
             self.unpark_run(&text);
@@ -2224,9 +2317,17 @@ impl Message<UserInput> for Session {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            already_persisted: false,
+            allow_paused,
             origin,
         };
-        if self.inflight.is_none() {
+        let queue_empty = self
+            .shared
+            .steer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
+        if self.inflight.is_none() && (allow_paused || queue_empty) {
             let me = ctx.actor_ref().clone();
             self.start_turn(vec![(id, input)], &me).await;
             return;
@@ -2243,8 +2344,137 @@ impl Message<UserInput> for Session {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push((id, input));
+        if self.inflight.is_none() && self.shared.rt.is_paused_all() {
+            let me = ctx.actor_ref().clone();
+            self.arm_pause_all_waiter(&me);
+        }
         if let Some(event) = event {
             self.shared.rt.publish(event).await;
+        }
+    }
+}
+
+impl Message<UserInput> for Session {
+    type Reply = ();
+
+    async fn handle(&mut self, u: UserInput, ctx: &mut Context<Self, Self::Reply>) {
+        self.handle_user_input(u, false, ctx).await;
+    }
+}
+
+impl Message<AllowedUserInput> for Session {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        AllowedUserInput(u): AllowedUserInput,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) {
+        self.handle_user_input(u, true, ctx).await;
+    }
+}
+
+/// Internal `tell` fired when `pause_all` flips OFF so any inputs held by
+/// `Session::start_turn` drain in exact arrival order.
+struct DrainPaused;
+
+impl Message<DrainPaused> for Session {
+    type Reply = ();
+
+    async fn handle(&mut self, _: DrainPaused, ctx: &mut Context<Self, Self::Reply>) {
+        self.pause_all_waiter = None;
+        if self.inflight.is_some() {
+            return;
+        }
+        if self.shared.rt.is_paused_all() {
+            let has_queued = !self
+                .shared
+                .steer
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty();
+            if has_queued {
+                let me = ctx.actor_ref().clone();
+                self.arm_pause_all_waiter(&me);
+            }
+            return;
+        }
+        let me = ctx.actor_ref().clone();
+        self.drain_queued_batches(&me, false).await;
+    }
+}
+
+impl Message<RecordPausedUser> for Session {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        RecordPausedUser { seq, msg }: RecordPausedUser,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        if let Some(state) = self.state.as_mut()
+            && !state.history.iter().any(|(s, _)| *s == seq)
+        {
+            state.history.push((seq, msg));
+            if let Some(ls) = state.log_state.as_ref() {
+                *self.shared.log_live.write() = LogLiveSnapshot::from_state(ls, &state.history);
+            }
+        }
+    }
+}
+
+impl Message<StartPausedTurn> for Session {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        StartPausedTurn {
+            id,
+            text,
+            channel,
+            ticket,
+        }: StartPausedTurn,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) {
+        if ticket.is_some() {
+            self.unpark_run(&text);
+        }
+        let input = Input {
+            text,
+            channel,
+            files: Vec::new(),
+            context: std::mem::take(&mut self.opener_context),
+            replay: None,
+            ticket,
+            scope: None,
+            peer: None,
+            defer: false,
+            advisory: None,
+            passive: false,
+            persist_when_idle: false,
+            already_persisted: true,
+            allow_paused: false,
+            origin: Some(crate::InputOrigin::User),
+        };
+        let queue_empty = self
+            .shared
+            .steer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
+        if self.inflight.is_none() && queue_empty {
+            let me = ctx.actor_ref().clone();
+            self.start_turn(vec![(id, input)], &me).await;
+            return;
+        }
+        self.shared
+            .steer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((id, input));
+        if self.inflight.is_none() && self.shared.rt.is_paused_all() {
+            let me = ctx.actor_ref().clone();
+            self.arm_pause_all_waiter(&me);
         }
     }
 }
@@ -2281,6 +2511,8 @@ impl Message<QuietInput> for Session {
             advisory: None,
             passive: self.inflight.is_some(),
             persist_when_idle: false,
+            already_persisted: false,
+            allow_paused: false,
             origin: Some(crate::InputOrigin::Harness),
         };
         if input.passive {
@@ -2404,10 +2636,13 @@ impl Message<Resume> for Session {
     }
 }
 
-impl Message<PeerInput> for Session {
-    type Reply = Result<(), String>;
-
-    async fn handle(&mut self, m: PeerInput, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+impl Session {
+    async fn handle_peer_input(
+        &mut self,
+        m: PeerInput,
+        allow_paused: bool,
+        ctx: &mut Context<Self, Result<(), String>>,
+    ) -> Result<(), String> {
         if m.record.session != self.shared.id {
             return Err(format!(
                 "exchange {} is addressed to {}, not this session",
@@ -2435,21 +2670,53 @@ impl Message<PeerInput> for Session {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            already_persisted: false,
+            allow_paused,
             origin: Some(crate::InputOrigin::Harness),
         };
-        if self.inflight.is_none() {
+        let queue_empty = self
+            .shared
+            .steer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
+        if self.inflight.is_none() && (allow_paused || queue_empty) {
             let me = ctx.actor_ref().clone();
             self.start_turn(vec![(None, input)], &me).await;
         } else {
             // Steered into the running turn at its next batch when its scope
-            // admits it, else waits for its own turn (`TurnDone`).
+            // admits it, else waits for its own turn (`TurnDone` / `DrainPaused`).
             self.shared
                 .steer
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .push((None, input));
+            if self.inflight.is_none() && self.shared.rt.is_paused_all() {
+                let me = ctx.actor_ref().clone();
+                self.arm_pause_all_waiter(&me);
+            }
         }
         Ok(())
+    }
+}
+
+impl Message<PeerInput> for Session {
+    type Reply = Result<(), String>;
+
+    async fn handle(&mut self, m: PeerInput, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.handle_peer_input(m, false, ctx).await
+    }
+}
+
+impl Message<AllowedPeerInput> for Session {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        AllowedPeerInput(m): AllowedPeerInput,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.handle_peer_input(m, true, ctx).await
     }
 }
 
@@ -2874,6 +3141,10 @@ impl Message<RestartTurn> for Session {
         m: RestartTurn,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        let owner_driven = self.shared.rt.is_owner_driven(self.shared.id);
+        if self.shared.rt.is_paused_all() && !owner_driven {
+            return Err(runtime::PAUSED_ERROR.into());
+        }
         if !self.idle() {
             return Err("turn in flight".into());
         }
@@ -2898,6 +3169,8 @@ impl Message<RestartTurn> for Session {
                 advisory: None,
                 passive: false,
                 persist_when_idle: false,
+                already_persisted: false,
+                allow_paused: owner_driven,
                 origin: Some(crate::InputOrigin::User),
             },
             None => {
@@ -2926,6 +3199,8 @@ impl Message<RestartTurn> for Session {
                     advisory: None,
                     passive: false,
                     persist_when_idle: false,
+                    already_persisted: false,
+                    allow_paused: owner_driven,
                     origin: None,
                 }
             }
@@ -2950,6 +3225,9 @@ impl Message<CancelTurn> for Session {
             c.cancel();
         }
         if m.drain_queue {
+            if let Some(h) = self.pause_all_waiter.take() {
+                h.abort();
+            }
             self.drop_queued(|_| true, "stopped by parent", true).await;
         } else if self.inflight.is_some() {
             // 125 §4.10: the user's Stop preserves queued advisor steers as
@@ -3013,6 +3291,20 @@ impl Message<SteerAdvisory> for Session {
     type Reply = ();
 
     async fn handle(&mut self, m: SteerAdvisory, ctx: &mut Context<Self, Self::Reply>) {
+        if self.shared.rt.is_paused_all() {
+            if let Some(ticket) = m.ticket {
+                continuation::notify(InputDropped {
+                    session: self.shared.id,
+                    ticket,
+                })
+                .await;
+            }
+            tracing::debug!(
+                session = %self.shared.id,
+                "pause_all: refusing SteerAdvisory while engine is paused"
+            );
+            return;
+        }
         let blocker = m
             .advisory
             .notes
@@ -3079,8 +3371,32 @@ fn advisory_input(
         advisory: Some(advisory),
         passive,
         persist_when_idle: false,
+        already_persisted: false,
+        allow_paused: false,
         origin: Some(crate::InputOrigin::Harness),
     }
+}
+
+/// Side-call policy while `pause_all` is engaged (round 5):
+/// - **RUN** inside an owner-driven tree (waited on by the owner's active turn):
+///   `Round`, `Compaction` (manual + auto-compaction), `Harvest`, `Vision`,
+///   `ApprovalExplain`, `Escalate` (local decision / `knowledge_peek` tier-2), `Endless`.
+/// - **HOLD / REFUSE** even inside an owner-driven tree (background side calls):
+///   `Title` (auto-title — owner sees default/untitled name until resume),
+///   `Consult` (advisor — owner sees no background advisor nudges until resume),
+///   `Dream`, `Autoresearch`, `CodeMap`, `CellNudge`, `Polish`.
+#[inline]
+pub(crate) fn side_call_allowed_while_paused(kind: CallKind) -> bool {
+    matches!(
+        kind,
+        CallKind::Round
+            | CallKind::Compaction
+            | CallKind::Harvest
+            | CallKind::Vision
+            | CallKind::ApprovalExplain
+            | CallKind::Escalate
+            | CallKind::Endless
+    )
 }
 
 /// 57 §2 `SideCall`: resolve the role here (the session's own model is only
@@ -3095,6 +3411,14 @@ impl Message<crate::SideCall> for Session {
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
+        let allowed_while_paused = self.shared.rt.is_owner_driven(self.shared.id)
+            && side_call_allowed_while_paused(m.kind);
+        if self.shared.rt.is_paused_all() && !allowed_while_paused {
+            if let Some(tx) = tx {
+                tx.send(Err(runtime::PAUSED_ERROR.to_owned()));
+            }
+            return reply;
+        }
         let model = self.shared.role_model(&m.role);
         let side = self.shared.side(self.entered.flatten());
         tokio::spawn(async move {
@@ -3130,6 +3454,12 @@ impl Message<crate::approval_explain::ExplainSideCall> for Session {
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
+        if self.shared.rt.is_paused_all() && !self.shared.rt.is_owner_driven(self.shared.id) {
+            if let Some(tx) = tx {
+                tx.send(Err(runtime::PAUSED_ERROR.to_owned()));
+            }
+            return reply;
+        }
         let model = self.shared.role_model(&crate::ModelRole::Approval);
         let side = self.shared.side(self.entered.flatten());
         tokio::spawn(async move {
@@ -3533,6 +3863,10 @@ impl Message<CompactNow> for Session {
     async fn handle(&mut self, m: CompactNow, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
+        if self.shared.rt.is_paused_all() && !self.shared.rt.is_owner_driven(self.shared.id) {
+            tx.send(Err(runtime::PAUSED_ERROR.into()));
+            return reply;
+        }
         let Some(state) = self.claim().await.filter(|_| self.inflight.is_none()) else {
             // 201 (P5): an endless chat trims at its next turn boundary.
             if let Some(e) = self.shared.endless.as_ref().filter(|e| {
@@ -3608,6 +3942,10 @@ impl Message<HarvestNow> for Session {
     async fn handle(&mut self, _: HarvestNow, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
+        if self.shared.rt.is_paused_all() && !self.shared.rt.is_owner_driven(self.shared.id) {
+            tx.send(Err(runtime::PAUSED_ERROR.into()));
+            return reply;
+        }
         let Some(state) = self.claim().await.filter(|_| self.inflight.is_none()) else {
             tx.send(Err("turn in flight".into()));
             return reply;
@@ -3680,13 +4018,23 @@ impl Message<TurnDone> for Session {
             .await;
         }
         let me = ctx.actor_ref().clone();
+        self.drain_queued_batches(&me, true).await;
+    }
+}
+
+impl Session {
+    /// Drain queued batches from `shared.steer` until a turn starts, the queue
+    /// empties, or `start_turn` holds the batch back while `pause_all` is ON.
+    async fn drain_queued_batches(&mut self, me: &ActorRef<Self>, publish_settled: bool) {
         loop {
             let Some(batch) = self.next_batch() else {
                 // 48 §3.3: one coalesced notification per handback (turn, `/compact`,
                 // harvest) so clients reconcile live cards with persisted identities.
                 // With queued input the next turn starts at once: clients see it
                 // busy through `TurnStarted`, and its own handback notifies later.
-                self.publish_revision("settled").await;
+                if publish_settled {
+                    self.publish_revision("settled").await;
+                }
                 return;
             };
             // 125 §4.10: passive-only leftovers (asides, preserved steers)
@@ -3722,7 +4070,15 @@ impl Message<TurnDone> for Session {
             if remaining.is_empty() {
                 continue;
             }
-            if self.start_turn(remaining, &me).await {
+            if self.start_turn(remaining, me).await {
+                return;
+            }
+            if self.pause_all_waiter.is_some() {
+                // `start_turn` held the batch back while `pause_all` is ON;
+                // stop draining until `DrainPaused` wakes us on resume.
+                if publish_settled {
+                    self.publish_revision("settled").await;
+                }
                 return;
             }
         }
@@ -8339,6 +8695,11 @@ impl Turn {
             }
         }
         loop {
+            let allowed_while_paused = side_call_allowed_while_paused(kind)
+                && self.shared.rt.is_owner_driven(self.shared.id);
+            if self.shared.rt.is_paused_all() && !allowed_while_paused {
+                return Err(Abort::Model(runtime::PAUSED_ERROR.to_owned()));
+            }
             let reserved = Reserved::open(
                 &self.shared.store,
                 &self.shared.rt,
@@ -8453,7 +8814,9 @@ impl Turn {
                     continue;
                 }
             }
-            if !matches!(compact::classify(&e), compact::Failure::Transient) {
+            if runtime::is_paused_error(&e)
+                || !matches!(compact::classify(&e), compact::Failure::Transient)
+            {
                 return Err(Abort::Model(e));
             }
             if !text.is_empty() || calls {
@@ -8536,9 +8899,14 @@ impl Turn {
         } else {
             opts
         };
-        let open = current
-            .backend
-            .stream(&current.model, req, &opts, conversation);
+        let owner_session = side_call_allowed_while_paused(kind).then_some(self.shared.id);
+        let open = current.backend.stream_with_owner(
+            &current.model,
+            req,
+            &opts,
+            conversation,
+            owner_session,
+        );
         let mut stream = tokio::select! {
             _ = self.cancel.cancelled() => return Err(self.aborted()),
             r = open => r.map_err(Abort::Model)?,
@@ -8798,6 +9166,30 @@ impl Turn {
         } else {
             None
         };
+        if input.already_persisted {
+            if let Some(turn) = self.turn
+                && let Err(e) = self
+                    .shared
+                    .store
+                    .input_accepted(self.shared.id, turn, None, "user")
+                    .await
+            {
+                tracing::warn!(session = %self.shared.id, "pause_all input_accepted: {e:#}");
+            }
+            if let Some(seq) = self.state.history.last().map(|(s, _)| *s) {
+                self.first_seq.get_or_insert(seq);
+            }
+            if let (Some(ticket), Some(turn)) = (ticket, self.turn) {
+                self.control_epoch.get_or_insert(ticket.epoch);
+                continuation::notify(InputConsumed {
+                    session: self.shared.id,
+                    id: ticket.id,
+                    turn,
+                })
+                .await;
+            }
+            return true;
+        }
         let msg = match input.replay.take() {
             Some(m) => m,
             // 125 §5.4 / 238 Round-3 fix A: an advisory row or passive stream note
@@ -15475,6 +15867,8 @@ mod tests {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            already_persisted: false,
+            allow_paused: false,
             origin: Some(crate::InputOrigin::Harness),
         }
     }
@@ -15493,6 +15887,8 @@ mod tests {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            already_persisted: false,
+            allow_paused: false,
             origin: None,
         }
     }
@@ -18309,6 +18705,8 @@ mod tests {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            already_persisted: false,
+            allow_paused: false,
             origin: None,
         })
         .await;
@@ -18615,6 +19013,8 @@ mod tests {
                     advisory: None,
                     passive: true,
                     persist_when_idle: false,
+                    already_persisted: false,
+                    allow_paused: false,
                     origin: Some(crate::InputOrigin::Harness),
                 },
             )

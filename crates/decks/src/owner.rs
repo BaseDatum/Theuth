@@ -1030,6 +1030,9 @@ impl DeckOwner {
 
     async fn run(mut self, mut rx: mpsc::Receiver<OwnerCmd>) {
         let mut deleted = false;
+        let mut pause_watch = self.shared.runtime.pause_all_watch();
+        let mut was_paused = pause_watch.borrow().paused;
+        let mut held_tick_while_paused = false;
         loop {
             match self.next_wake {
                 Some(deadline) => {
@@ -1043,24 +1046,61 @@ impl DeckOwner {
                                 CmdFlow::Deleted => { deleted = true; break; }
                             }
                         }
+                        changed = pause_watch.changed() => {
+                            if changed.is_err() { continue }
+                            let now_paused = pause_watch.borrow_and_update().paused;
+                            if !was_paused && now_paused {
+                                self.shared.cancel_token(&self.deck_id);
+                            } else if was_paused && !now_paused {
+                                self.shared.rotate_cancel_token(&self.deck_id);
+                                if held_tick_while_paused {
+                                    held_tick_while_paused = false;
+                                    self.handle_tick().await;
+                                }
+                            }
+                            was_paused = now_paused;
+                        }
                         _ = tokio::time::sleep_until(deadline) => {
                             self.clear_next_wake();
                             if self.shared.is_deleted(&self.deck_id) {
                                 deleted = true;
                                 break;
                             }
-                            self.handle_tick().await;
+                            if self.shared.runtime.is_paused_all() {
+                                held_tick_while_paused = true;
+                            } else {
+                                self.handle_tick().await;
+                            }
                         }
                     }
                 }
                 None => {
-                    let Some(cmd) = rx.recv().await else { break };
-                    match self.handle_cmd(cmd).await {
-                        CmdFlow::Continue => {}
-                        CmdFlow::Stop => break,
-                        CmdFlow::Deleted => {
-                            deleted = true;
-                            break;
+                    tokio::select! {
+                        biased;
+                        cmd = rx.recv() => {
+                            let Some(cmd) = cmd else { break };
+                            match self.handle_cmd(cmd).await {
+                                CmdFlow::Continue => {}
+                                CmdFlow::Stop => break,
+                                CmdFlow::Deleted => {
+                                    deleted = true;
+                                    break;
+                                }
+                            }
+                        }
+                        changed = pause_watch.changed() => {
+                            if changed.is_err() { continue }
+                            let now_paused = pause_watch.borrow_and_update().paused;
+                            if !was_paused && now_paused {
+                                self.shared.cancel_token(&self.deck_id);
+                            } else if was_paused && !now_paused {
+                                self.shared.rotate_cancel_token(&self.deck_id);
+                                if held_tick_while_paused {
+                                    held_tick_while_paused = false;
+                                    self.handle_tick().await;
+                                }
+                            }
+                            was_paused = now_paused;
                         }
                     }
                 }
@@ -1728,6 +1768,9 @@ impl DeckOwner {
             }
             return Some(err);
         };
+        if self.shared.runtime.is_paused_all() {
+            return Some(DECK_TURN_CANCELLED.to_owned());
+        }
         let res = checkout.run_step(&turn_cx, &cancel, &mut |_| {}).await;
         if cancel.is_cancelled() {
             // Interrupted mid-turn (e.g., owner revoked trust): drop dirty checkout and avoid

@@ -457,6 +457,9 @@ pub struct Ledger {
     /// 214 D3: every committed change goes here as a [`TaskChanged`]; the
     /// plugin publishes it on the bus. `None` = nobody listens.
     pub changed: Option<tokio::sync::mpsc::UnboundedSender<TaskChanged>>,
+    /// Master kill switch (`pause_all`): while paused, every wake is held
+    /// unclaimed in SQLite without back-off and dispatched once on resume.
+    pub pause_all: Option<runtime::PauseAllGate>,
     /// Per-task model-call cost rollup provider (`None` = skip cost rollup).
     pub cost: Option<Arc<dyn crate::cost::CostProvider>>,
     /// Per-owner done-peer token cache (N1) and error-log rate limiter (N5).
@@ -710,6 +713,7 @@ impl Ledger {
             misplaced: HashSet::new(),
             released_continuing_children: Vec::new(),
             changed: None,
+            pause_all: None,
             cost: None,
             cost_cache: std::sync::Mutex::new(crate::cost::CostCache::default()),
         }
@@ -892,9 +896,12 @@ impl Ledger {
             .map_or(Owner::User, Owner::Agent)
     }
 
-    /// 179 D3: the roster says `agent` is paused.
+    /// 179 D3 + `pause_all`: the engine is globally paused, or the roster says `agent` is paused.
     fn paused(&self, agent: &str) -> bool {
-        self.router.as_ref().is_some_and(|r| r.is_paused(agent))
+        self.pause_all
+            .as_ref()
+            .is_some_and(runtime::PauseAllGate::is_paused)
+            || self.router.as_ref().is_some_and(|r| r.is_paused(agent))
     }
 
     // ---- events, thread, wakes -------------------------------------------
@@ -13349,6 +13356,52 @@ pub(crate) mod tests {
         assert_eq!(
             r.ledger.take_released_continuing_children(),
             vec![("child-blk".into(), Owner::Agent("ops".into()))]
+        );
+    }
+
+    /// Item 4: a held desk wake while `pause_all` is ON is not dispatched until
+    /// resume, and is delivered exactly once after resume (coalescing duplicates).
+    #[tokio::test]
+    async fn pause_all_holds_desk_wake_and_delivers_once_after_resume() {
+        let mut r = rig().await;
+        let dir = tempfile::tempdir().unwrap();
+        let gate = runtime::PauseAllGate::load(dir.path());
+        r.ledger.pause_all = Some(gate.clone());
+
+        // Engage pause_all before raising desk wakes.
+        gate.set(runtime::PauseAll::active(1_000, "test-engine"))
+            .unwrap();
+
+        let t = r.task("agent:ops").await;
+        r.tick(1_000);
+        r.ledger
+            .comment(&t.id, "extra comment while paused", false, "user", None)
+            .await
+            .unwrap();
+
+        // While paused: ZERO wakes are dispatched.
+        assert!(
+            r.ledger.dispatch().await.unwrap().is_empty(),
+            "no wake may be dispatched while pause_all is ON"
+        );
+
+        // Resume: held wake is delivered ONCE (with comments coalesced).
+        gate.set(runtime::PauseAll::inactive()).unwrap();
+        let d = r.ledger.dispatch().await.unwrap();
+        assert_eq!(d.len(), 1, "expected exactly 1 wake delivery after resume");
+        assert_eq!(d[0].wake.agent, "ops");
+        assert_eq!(d[0].wake.reason, WakeReason::Assigned);
+        assert!(
+            d[0].comments
+                .iter()
+                .any(|c| c.text == "extra comment while paused"),
+            "coalesced wake should carry comment added while paused"
+        );
+        r.ledger.delivered(&d[0].wake, None).await.unwrap();
+        r.ledger.finish_wake(&d[0].wake).await.unwrap();
+        assert!(
+            r.ledger.dispatch().await.unwrap().is_empty(),
+            "held wake must not deliver a second time"
         );
     }
 
