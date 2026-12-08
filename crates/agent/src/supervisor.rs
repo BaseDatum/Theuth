@@ -37145,13 +37145,8 @@ for line in sys.stdin:
 
             // (c) No pending delivery / suppressed-final / child_result wait entry on parent.
             assert!(
-                a.child_delivery.get(&child).is_some_and(|d| !d.progress
-                    && d.suppressed_count == 0
-                    && d.suppressed_tail.is_empty()
-                    && d.pending_final.is_none()
-                    && d.last_delivered.is_none()
-                    && d.new_task_tickets.is_empty()),
-                "owner_stop_subagent must clear suppressed/pending delivery state"
+                !a.child_delivery.contains_key(&child),
+                "owner_stop_subagent must remove default quiet child's delivery entry"
             );
             assert!(
                 a.store
@@ -37248,11 +37243,8 @@ for line in sys.stdin:
                 .unwrap();
             assert_eq!(receipt2.status, StopChildStatus::AlreadyIdle);
             assert!(
-                a.child_delivery
-                    .get(&pre_unloaded)
-                    .is_some_and(|d| d.pending_final.is_none()
-                        && d.suppressed_count == 0
-                        && d.last_delivered.is_none())
+                !a.child_delivery.contains_key(&pre_unloaded),
+                "owner_stop_subagent must remove pre-unloaded default quiet child's delivery entry"
             );
             assert!(
                 a.store
