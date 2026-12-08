@@ -1806,6 +1806,7 @@ fn scene_to_fallback_model(scene: &Scene3d) -> Model {
                 },
                 materials: Vec::new(),
                 face_materials: None,
+                brep: None,
             });
         }
     }
@@ -1823,6 +1824,7 @@ fn scene_to_fallback_model(scene: &Scene3d) -> Model {
             material: Material::default(),
             materials: Vec::new(),
             face_materials: None,
+            brep: None,
         });
     }
 

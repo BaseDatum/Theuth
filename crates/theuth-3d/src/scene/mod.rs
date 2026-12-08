@@ -246,6 +246,11 @@ impl Model {
         self.parts.iter().map(|p| p.name.as_str()).collect()
     }
 
+    /// Returns `true` when at least one part carries analytic B-Rep surface metadata.
+    pub fn has_brep(&self) -> bool {
+        self.parts.iter().any(Part::has_brep)
+    }
+
     /// Return a cloned [`Model`] containing only the named part, if present.
     pub fn filter_part(&self, name: &str) -> Option<Self> {
         let part = self.parts.iter().find(|p| p.name == name)?.clone();
@@ -257,6 +262,99 @@ impl Model {
             source: self.source.clone(),
         })
     }
+}
+
+/// Kernel-agnostic analytic surface primitive aligned with ISO 10303-21 (STEP AP214).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AnalyticSurface {
+    /// Planar surface `dot(normal, p - origin) = 0`.
+    Plane {
+        /// Point on the plane `[x, y, z]`.
+        origin: [f64; 3],
+        /// Outward unit normal vector `[nx, ny, nz]`.
+        normal: [f64; 3],
+        /// Reference direction in the plane `[rx, ry, rz]`.
+        ref_dir: [f64; 3],
+    },
+    /// Right circular cylinder around `(origin, axis)`.
+    Cylinder {
+        /// Point on the cylinder axis `[x, y, z]`.
+        origin: [f64; 3],
+        /// Unit cylinder axis direction `[ax, ay, az]`.
+        axis: [f64; 3],
+        /// Reference direction orthogonal to `axis` `[rx, ry, rz]`.
+        ref_dir: [f64; 3],
+        /// Cylinder radius in model units.
+        radius: f64,
+    },
+    /// Right circular cone around `(origin, axis)`.
+    Cone {
+        /// Origin point on the cone axis at `base_radius` `[x, y, z]`.
+        origin: [f64; 3],
+        /// Unit cone axis direction `[ax, ay, az]`.
+        axis: [f64; 3],
+        /// Reference direction orthogonal to `axis` `[rx, ry, rz]`.
+        ref_dir: [f64; 3],
+        /// Radius at `origin` in model units.
+        base_radius: f64,
+        /// Half-apex angle in radians.
+        semi_angle: f64,
+    },
+    /// Sphere centered at `center`.
+    Sphere {
+        /// Sphere center `[x, y, z]`.
+        center: [f64; 3],
+        /// Polar axis direction `[ax, ay, az]`.
+        axis: [f64; 3],
+        /// Equatorial reference direction `[rx, ry, rz]`.
+        ref_dir: [f64; 3],
+        /// Sphere radius in model units.
+        radius: f64,
+    },
+    /// Torus centered at `center` with revolution `axis`.
+    Torus {
+        /// Torus center `[x, y, z]`.
+        center: [f64; 3],
+        /// Revolution axis direction `[ax, ay, az]`.
+        axis: [f64; 3],
+        /// Equatorial reference direction `[rx, ry, rz]`.
+        ref_dir: [f64; 3],
+        /// Distance from `center` to tube centerline in model units.
+        major_radius: f64,
+        /// Tube cross-section radius in model units.
+        minor_radius: f64,
+    },
+}
+
+/// Reference from a B-Rep witness face to an [`AnalyticSurface`] entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurfaceRef {
+    /// Index into [`PartBrep::surfaces`].
+    pub id: u32,
+    /// `true` when the outward solid normal agrees with the surface's canonical normal.
+    pub same_sense: bool,
+}
+
+/// One polyhedral witness face carrying optional analytic surface provenance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrepFace {
+    /// Ordered vertex indices into [`PartBrep::verts`].
+    pub verts: Vec<usize>,
+    /// Material index into the owning [`Part`]'s material palette.
+    pub mat_id: u16,
+    /// Optional analytic surface reference for exact B-Rep STEP lifting.
+    pub surface: Option<SurfaceRef>,
+}
+
+/// Exact double-precision polyhedral witness and analytic surfaces for B-Rep STEP export.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartBrep {
+    /// Double-precision vertex positions `[x, y, z]`.
+    pub verts: Vec<[f64; 3]>,
+    /// Polyhedral faces with analytic surface tags.
+    pub faces: Vec<BrepFace>,
+    /// Analytic surface table referenced by [`BrepFace::surface`].
+    pub surfaces: Vec<AnalyticSurface>,
 }
 
 /// One named triangulated part of a [`Model`] (contract §2).
@@ -279,9 +377,15 @@ pub struct Part {
     pub materials: Vec<Material>,
     /// Optional per-triangle material index into [`Self::materials`] (`len == indices.len() / 3`).
     pub face_materials: Option<Vec<u16>>,
+    /// Optional exact analytic B-Rep witness preserved for B-Rep STEP export.
+    pub brep: Option<PartBrep>,
 }
 
 impl Part {
+    /// Returns `true` when this part carries analytic B-Rep surface metadata.
+    pub fn has_brep(&self) -> bool {
+        self.brep.is_some()
+    }
     /// Effective material palette for this part (never empty).
     pub fn material_palette(&self) -> &[Material] {
         if self.materials.is_empty() {

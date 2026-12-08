@@ -49,10 +49,14 @@ pub struct EvalOpts {
     pub max_faces_per_part: usize,
     /// Initial coordinate unit for the scene.
     pub unit: Unit,
+    /// Whether `unit` was explicitly specified by the caller (otherwise imported STEP units win).
+    pub unit_explicit: bool,
     /// Refuse non-manifold / invalid solids when `true`.
     pub strict_manifold: bool,
     /// Optional base GLB bytes pre-registered as `"base.glb"` in the sandboxed asset table.
     pub base_glb: Option<Vec<u8>>,
+    /// Optional base STEP (`.step`/`.stp`) bytes imported via `forma-cad` into the initial scene.
+    pub base_step: Option<Vec<u8>>,
 }
 
 impl Default for EvalOpts {
@@ -61,8 +65,10 @@ impl Default for EvalOpts {
             max_statements: DEFAULT_MAX_STATEMENTS,
             max_faces_per_part: DEFAULT_MAX_FACES_PER_PART,
             unit: Unit::Metre,
+            unit_explicit: false,
             strict_manifold: false,
             base_glb: None,
+            base_step: None,
         }
     }
 }

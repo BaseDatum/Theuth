@@ -271,6 +271,7 @@ fn obj_export_writes_vt_vn_usemtl_and_plain_part_unchanged() {
             material: Material::default(),
             materials: Vec::new(),
             face_materials: None,
+            brep: None,
         }],
         unit: Unit::Metre,
         bbox: BBox {
