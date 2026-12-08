@@ -63,7 +63,7 @@ async fn stored_title(h: &Harness) -> String {
 
 #[test]
 fn set_status_state_events_guards_and_nudges() {
-    crate::with_test_registry(scenarios());
+    crate::with_test_registry(Box::pin(scenarios()));
 }
 
 async fn scenarios() {
@@ -71,14 +71,23 @@ async fn scenarios() {
     let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
     tools::registry::start(&reg_rt).await.unwrap();
 
-    direct_call_sets_state_events_and_title().await;
-    user_named_session_keeps_its_title().await;
-    title_model_is_held_by_either_guard().await;
-    suggestions_only_for_interactive_root_chats().await;
-    nudge_cadence().await;
-    status_tool_off().await;
+    // Each scenario's future is boxed inside its own function so debug builds
+    // do not stack every sub-scenario temporary in `scenarios`'s poll frame.
+    type Scenario = std::pin::Pin<Box<dyn Future<Output = ()>>>;
+    let scenarios: [fn() -> Scenario; 6] = [
+        || Box::pin(direct_call_sets_state_events_and_title()),
+        || Box::pin(user_named_session_keeps_its_title()),
+        || Box::pin(title_model_is_held_by_either_guard()),
+        || Box::pin(suggestions_only_for_interactive_root_chats()),
+        || Box::pin(nudge_cadence()),
+        || Box::pin(status_tool_off()),
+    ];
+    for scenario in scenarios {
+        scenario().await;
+    }
     if let Some(pool) = worker_pool().await {
-        cell_call_updates_the_turn(pool).await;
+        let cell: fn(Arc<Pool>) -> Scenario = |pool| Box::pin(cell_call_updates_the_turn(pool));
+        cell(pool).await;
     }
 }
 
