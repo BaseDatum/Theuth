@@ -1963,6 +1963,70 @@ impl Store {
         Ok(Some(r))
     }
 
+    /// Read `(sender, generation)` for an exchange currently in direct-`consumed`
+    /// state (`state = 'consumed' AND history_seq IS NULL`) belonging to
+    /// `recipient`, without mutating the row. Used by `release_waited_message`
+    /// to verify route and policy revision before flipping `consumed -> accepted`.
+    pub async fn direct_consumed_exchange_route(
+        &self,
+        id: Uuid,
+        recipient: SessionId,
+    ) -> anyhow::Result<Option<(String, i64)>> {
+        let row: Option<(String, i64)> = sqlx::query_as(
+            "SELECT sender, generation FROM peer_exchanges \
+             WHERE id = ? AND recipient_session = ? AND state = 'consumed' AND history_seq IS NULL",
+        )
+        .bind(id.to_string())
+        .bind(recipient.to_string())
+        .fetch_optional(&self.read)
+        .await?;
+        Ok(row)
+    }
+
+    /// Release an exchange that was marked `consumed` directly (with
+    /// `history_seq IS NULL`, e.g. for a blocking `wait_peer` that was then
+    /// cancelled or dropped before the model could read it), flipping it back
+    /// to `accepted` so it can be delivered as normal `<message>` intake.
+    /// Returns `Ok(None)` when the row does not exist, belongs to another
+    /// recipient, or is not in direct-`consumed` state (idempotent).
+    pub async fn release_consumed_exchange(
+        &self,
+        id: Uuid,
+        recipient: SessionId,
+    ) -> anyhow::Result<Option<(PeerRecord, i64)>> {
+        let ids = id.to_string();
+        let mut tx = self.begin_write().await?;
+        let Some(row) = exchange_in(&mut tx, &ids).await? else {
+            return Ok(None);
+        };
+        if row.recipient_session.as_deref() != Some(recipient.to_string().as_str()) {
+            return Ok(None);
+        }
+        if row.state()? != PeerMessageState::Consumed || row.history_seq.is_some() {
+            return Ok(None);
+        }
+        let n = sqlx::query(
+            "UPDATE peer_exchanges SET state = 'accepted', updated_at = ? \
+             WHERE id = ? AND state = 'consumed' AND history_seq IS NULL",
+        )
+        .bind(now())
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if n != 1 {
+            return Ok(None);
+        }
+        let row = exchange_in(&mut tx, &ids)
+            .await?
+            .ok_or(CommError::NotFound)?;
+        let generation = row.generation;
+        let mut record = PeerRecord::try_from(row)?;
+        tx.commit().await?;
+        record.files = self.exchange_cards(&ids).await?;
+        Ok(Some((record, generation)))
+    }
+
     /// A participant's own sent or received record (50 §5.2 `peer_message`);
     /// `None` for anything `caller` did not send or receive.
     pub async fn peer_record(
@@ -2054,6 +2118,76 @@ impl Store {
         .fetch_all(&self.read)
         .await?;
         rows.into_iter().map(PeerRecord::try_from).collect()
+    }
+
+    /// Latest turn-final result exchange (`request_id LIKE 'result:%'`) from
+    /// `child` to `parent`, together with its stored admission `generation`.
+    /// When `accepted_only` is true, only unconsumed (`accepted`) results are
+    /// matched; otherwise both `accepted` and `consumed` results are matched.
+    pub async fn latest_child_result(
+        &self,
+        child: SessionId,
+        parent: SessionId,
+        accepted_only: bool,
+    ) -> anyhow::Result<Option<(PeerRecord, i64)>> {
+        let sql = if accepted_only {
+            concat!(
+                "SELECT ",
+                exchange_cols!(),
+                " FROM peer_exchanges \
+                 WHERE sender_session = ?1 AND recipient_session = ?2 \
+                 AND request_id LIKE 'result:%' AND state = 'accepted' \
+                 ORDER BY accepted_seq DESC LIMIT 1"
+            )
+        } else {
+            concat!(
+                "SELECT ",
+                exchange_cols!(),
+                " FROM peer_exchanges \
+                 WHERE sender_session = ?1 AND recipient_session = ?2 \
+                 AND request_id LIKE 'result:%' AND state IN ('accepted', 'consumed') \
+                 ORDER BY accepted_seq DESC LIMIT 1"
+            )
+        };
+        let row: Option<ExchangeRow> = sqlx::query_as(sql)
+            .bind(child.to_string())
+            .bind(parent.to_string())
+            .fetch_optional(&self.read)
+            .await?;
+        row.map(|r| {
+            let generation = r.generation;
+            Ok((PeerRecord::try_from(r)?, generation))
+        })
+        .transpose()
+    }
+
+    /// Latest reply exchange from `from` to `recipient` whose `reply_to` equals
+    /// `reply_to` (`accepted` or `consumed`), together with its stored
+    /// admission `generation`.
+    pub async fn latest_reply_from(
+        &self,
+        from: SessionId,
+        recipient: SessionId,
+        reply_to: Uuid,
+    ) -> anyhow::Result<Option<(PeerRecord, i64)>> {
+        let row: Option<ExchangeRow> = sqlx::query_as(concat!(
+            "SELECT ",
+            exchange_cols!(),
+            " FROM peer_exchanges \
+             WHERE sender_session = ?1 AND recipient_session = ?2 \
+             AND reply_to = ?3 AND state IN ('accepted', 'consumed') \
+             ORDER BY accepted_seq DESC LIMIT 1"
+        ))
+        .bind(from.to_string())
+        .bind(recipient.to_string())
+        .bind(reply_to.to_string())
+        .fetch_optional(&self.read)
+        .await?;
+        row.map(|r| {
+            let generation = r.generation;
+            Ok((PeerRecord::try_from(r)?, generation))
+        })
+        .transpose()
     }
 
     /// Every exchange linked into `recipient`'s history, as `(history_seq,
@@ -4760,5 +4894,89 @@ mod tests {
             "the local row survives"
         );
         assert!(!i.exchanges.iter().any(|x| x.id == local.id));
+    }
+
+    #[tokio::test]
+    async fn release_consumed_exchange_flips_direct_consumed_and_ignores_history_consumed() {
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            let (store, a, _dir) = fresh().await;
+            let b = SessionId::new();
+            store
+                .create_session(b, "m", Some(a), Some("b"), None)
+                .await
+                .unwrap();
+            let from_b = format!("session:{b}");
+            let to_a = format!("session:{a}");
+
+            // 1. Direct-consumed exchange (history_seq IS NULL) flips back to `accepted`.
+            let direct = store
+                .accept_exchange(&accept(&from_b, &to_a, Some(b), Some(a), "direct final"))
+                .await
+                .unwrap();
+            store
+                .consume_exchange_direct(direct.id, a, 1)
+                .await
+                .unwrap()
+                .expect("consumed directly");
+            assert!(store.pending_exchanges(a, 10).await.unwrap().is_empty());
+
+            // Wrong recipient is ignored.
+            assert!(
+                store
+                    .release_consumed_exchange(direct.id, b)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            // Right recipient flips `consumed` -> `accepted`.
+            let (rec, row_gen) = store
+                .release_consumed_exchange(direct.id, a)
+                .await
+                .unwrap()
+                .expect("direct-consumed exchange should release");
+            assert_eq!(rec.receipt.id, direct.id);
+            assert_eq!(rec.receipt.state, PeerMessageState::Accepted);
+            assert_eq!(row_gen, 1);
+            assert_eq!(store.pending_exchanges(a, 10).await.unwrap().len(), 1);
+            // Idempotent: releasing again returns None.
+            assert!(
+                store
+                    .release_consumed_exchange(direct.id, a)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+
+            // 2. History-consumed exchange (history_seq IS NOT NULL) is NOT touched.
+            let hist = store
+                .accept_exchange(&accept(&from_b, &to_a, Some(b), Some(a), "history msg"))
+                .await
+                .unwrap();
+            store
+                .consume_exchange(hist.id, a, 1, ChatMessage::user("history msg"))
+                .await
+                .unwrap()
+                .expect("consumed into history");
+            assert!(
+                store
+                    .release_consumed_exchange(hist.id, a)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                store
+                    .exchange_receipt(hist.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                PeerMessageState::Consumed
+            );
+        })
+        .await
+        .expect(
+            "release_consumed_exchange_flips_direct_consumed_and_ignores_history_consumed timed out",
+        );
     }
 }

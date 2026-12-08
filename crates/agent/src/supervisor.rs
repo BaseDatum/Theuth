@@ -3708,6 +3708,7 @@ impl Agents {
             }
         }
         self.expire_waits(REASON, |w| !w.generation.live());
+        self.expire_blocking_waits(REASON, |w| !w.generation.live());
         self.network_revoked(subtree, REASON).await;
     }
 
@@ -4198,6 +4199,12 @@ impl Agents {
         let error = self.child_errors.remove(&(child, turn));
         let text = self.turn_text.remove(&(child, turn));
         if stopped_by_parent && stop_reason == "cancelled" {
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::NotRunning,
+                "child was stopped by parent",
+            );
             child_waits::child_result_delivered(self, parent, child).await;
             if let Some(d) = self.child_delivery.get_mut(&child) {
                 d.clear_suppressed();
@@ -4216,6 +4223,12 @@ impl Agents {
                 })
                 .unwrap_or_default();
             tracing::error!(session = %child, %turn, "child turn finished without its PeerTurnFinished result");
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::Idle,
+                "child turn finished without a final result",
+            );
             let msg = if digest.is_empty() {
                 format!(
                     "result of subagent session:{child} (turn {turn}) is missing; inspect its transcript"
@@ -4450,6 +4463,12 @@ impl Agents {
         let generation = self.communication.0.write().route(child, parent);
         let Ok(generation) = generation else {
             tracing::info!(session = %child, %parent, "child result not delivered: communication off");
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::Idle,
+                "communication is off",
+            );
             return Ok(false);
         };
         // Closed/archived parallel stream: park the result before accepting an
@@ -4515,6 +4534,12 @@ impl Agents {
         if cancelled {
             // The scope was cancelled while the child ran: its result is
             // recorded, never a continuation of the cancelled request.
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::NotRunning,
+                "child turn was cancelled",
+            );
             self.enqueued.remove(&receipt.id);
             match self.store.fail_exchange(receipt.id, "cancelled").await {
                 Ok(r) => self.peer_changed(&r).await,
@@ -4525,7 +4550,37 @@ impl Agents {
         if parent_answered {
             // The parent already holds this result as the reply to its own
             // request (50 §7): the durable record exists, consumed without a
-            // second turn.
+            // second turn. Pass `take_ownership = false` so a concurrent
+            // `wait_peer` that gets cancelled never flips this exchange back
+            // to `accepted`.
+            self.settle_final_waits(parent, child, receipt.id, text, false);
+            let revision = generation.revision() as i64;
+            if let Ok(Some(r)) = self
+                .store
+                .consume_exchange_direct(receipt.id, parent, revision)
+                .await
+            {
+                self.peer_changed(&r).await;
+            }
+            self.enqueued.remove(&receipt.id);
+            return Ok(false);
+        }
+        // A parent blocked in `wait_peer(child, until=["final"])` takes the
+        // turn-final result directly, matching `send_message{await_reply}`:
+        // mark the exchange `consumed` and skip `enqueue_peer` so no duplicate
+        // `<message>` wakes the parent a second time.
+        //
+        // Crash window (after `consume_exchange_direct`, before `call_finished`):
+        // the `tool_calls` row stays `started`; for a direct `wait_peer` call
+        // (`WaitPeerTool::RISK == Risk::ReadOnly`), `Turn::resume_started`
+        // replans and replays `wait_peer` at boot, where Step 2
+        // (`latest_child_result(..., false)`) returns the `consumed` final once
+        // the child is idle. For a Python-hosted `wait_peer` call,
+        // `resume_python` marks the cell interrupted instead of replaying. If
+        // the parent turn is superseded or the child starts a new turn first,
+        // `deliver_spared_results` does not sweep `consumed` rows; the final
+        // stays readable via `peer_message` or a later idle `wait_peer`.
+        if self.settle_final_waits(parent, child, receipt.id, text, true) {
             let revision = generation.revision() as i64;
             if let Ok(Some(r)) = self
                 .store
@@ -4722,6 +4777,24 @@ impl Agents {
         };
         let revision = generation.revision() as i64;
         if self.settle_wait(&original) {
+            // `send_message{await_reply}` already owns this bound reply; wake
+            // any co-waiting `wait_peer(replied:<request>)` with
+            // `take_ownership = false` so a cancel cannot flip it back.
+            self.settle_reply_waits(requester, child, request, receipt.id, text, false);
+            if let Ok(Some(r)) = self
+                .store
+                .consume_exchange_direct(receipt.id, requester, revision)
+                .await
+            {
+                self.peer_changed(&r).await;
+            }
+            self.enqueued.remove(&receipt.id);
+            self.peer_changed(&original).await;
+            return Some(requester);
+        }
+        // If no `await_reply` waited (or it timed out), a live blocking
+        // `wait_peer(replied:<request>)` claims the bound reply directly.
+        if self.settle_reply_waits(requester, child, request, receipt.id, text, true) {
             if let Ok(Some(r)) = self
                 .store
                 .consume_exchange_direct(receipt.id, requester, revision)
@@ -10152,6 +10225,10 @@ impl Agents {
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "unknown message".to_string())?;
             if self.settle_wait(&original) {
+                // `send_message{await_reply}` already consumed this reply; pass
+                // `take_ownership = false` so a cancelled `wait_peer` cannot
+                // flip it back to `accepted`.
+                self.settle_reply_waits(to, m.from, request, receipt.id, &body, false);
                 let settled = self
                     .store
                     .consume_exchange_direct(receipt.id, to, generation.revision() as i64)
@@ -10170,6 +10247,44 @@ impl Agents {
                     reply,
                 }));
             }
+        }
+        // A caller blocked in `wait_peer(to, until=["replied:<request>"])`
+        // takes the matching reply directly, matching `send_message{await_reply}`:
+        // mark the reply exchange `consumed` and skip `enqueue_peer` so no
+        // duplicate `<message>` wakes the caller a second time.
+        //
+        // Crash window (after `consume_exchange_direct`, before `call_finished`):
+        // `Turn::resume_started` replays the `Risk::ReadOnly` `wait_peer` call
+        // at boot, where Step 1 (`latest_reply_from`, `state IN ('accepted', 'consumed')`)
+        // returns this reply immediately; if the turn is superseded instead, the
+        // row remains readable via `peer_message` or a later `wait_peer`.
+        if let Some(request) = m.reply_to
+            && self.settle_reply_waits(to, m.from, request, receipt.id, &body, true)
+        {
+            if let Some(t) = self.ledger.turn_of(m.from)
+                && self.bound.get(&(m.from, t)) == Some(&request)
+            {
+                self.delivered.insert((m.from, t), to);
+            }
+            let settled = self
+                .store
+                .consume_exchange_direct(receipt.id, to, generation.revision() as i64)
+                .await
+                .map_err(comm_err)?
+                .unwrap_or_else(|| receipt.clone());
+            self.enqueued.remove(&receipt.id);
+            self.peer_changed(&settled).await;
+            if let Ok(Some(original)) = self.store.exchange_receipt(request).await {
+                self.peer_changed(&original).await;
+            }
+            let reply = m
+                .await_reply
+                .then(|| self.wait(m.from, to_key, settled.id, generation))
+                .transpose()?;
+            return Ok(Step::Done(Delivered {
+                receipt: settled,
+                reply,
+            }));
         }
         // 69 P: the recipient lives on another engine — its owner runs the
         // intake; nothing here is woken.
@@ -11418,11 +11533,16 @@ impl Message<AnswerPeerRequest> for Agents {
         if request.from == me {
             // The blocked sender's own request: resolve its wait as the owner,
             // no peer identity forged, the recipient's copy untouched.
-            if !self
+            let awaiting_reply = self
                 .waits
                 .get(&m.reply_to)
                 .is_some_and(|w| w.session == m.session)
-            {
+                || self.activity.blocking_waits.values().any(|w| {
+                    w.caller == m.session
+                        && w.conditions
+                            .contains(&crate::activity::PeerMessageCondition::Replied(m.reply_to))
+                });
+            if !awaiting_reply {
                 return Err("this session is not awaiting a reply to that message".into());
             }
             let text = self.redact(&m.text).into_owned();
@@ -11443,6 +11563,18 @@ impl Message<AnswerPeerRequest> for Agents {
                 })
                 .await;
             self.settle_wait(&original);
+            if let Some(target) = PeerAddress::local(&request.receipt.to)
+                && let Some(reply_text) = original.reply.as_deref()
+            {
+                self.settle_reply_waits(
+                    m.session,
+                    target,
+                    m.reply_to,
+                    original.id,
+                    reply_text,
+                    false,
+                );
+            }
             self.peer_changed(&original).await;
             return Ok(original);
         }
@@ -11508,7 +11640,19 @@ impl Message<AnswerPeerRequest> for Agents {
                 contact: false,
             })
             .await;
-        if self.settle_wait(&original) {
+        let wait_settled = self.settle_wait(&original);
+        let mut taken = wait_settled;
+        if let Some(reply_text) = original.reply.as_deref() {
+            taken |= self.settle_reply_waits(
+                sender,
+                m.session,
+                m.reply_to,
+                reply.id,
+                reply_text,
+                !wait_settled,
+            );
+        }
+        if taken {
             let settled = self
                 .store
                 .consume_exchange_direct(reply.id, sender, generation.revision() as i64)
@@ -14257,6 +14401,15 @@ impl Message<DeleteSession> for Agents {
         self.expire_waits("session deleted", |w| {
             ids.contains(&w.session) || PeerAddress::local(&w.to).is_some_and(|t| ids.contains(&t))
         });
+        self.expire_blocking_waits("session deleted", |w| {
+            ids.contains(&w.caller) || ids.contains(&w.target)
+        });
+        self.activity
+            .consumed_by_call
+            .retain(|(caller, _), _| !ids.contains(caller));
+        for id in &ids {
+            crate::peers::clear_enclosing_calls_for_session(*id);
+        }
         // 178 W8: before the rows go — a parent outside the tree is told once.
         child_waits::child_gone(self, &ids, "was deleted", &ids).await;
         let suppressed_ancestors: Vec<SessionId> = if self.has_suppressed_candidates() {
