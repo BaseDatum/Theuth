@@ -3964,9 +3964,12 @@ impl Agents {
     }
 
     /// Backstop: flush any idle child that has held a suppressed turn-end for
-    /// at least `self.suppressed_idle_flush_after` with no turn running since.
+    /// at least `self.suppressed_idle_flush_after` with no turn running since
+    /// and no queued input pending. Flushes leaves before ancestors so a
+    /// grandchild waking its parent adds a pending ticket before the parent is
+    /// evaluated on the same tick.
     async fn flush_suppressed_idle_at(&mut self, now: tokio::time::Instant) {
-        let due: Vec<SessionId> = self
+        let mut due: Vec<(usize, SessionId)> = self
             .child_delivery
             .iter()
             .filter_map(|(&child, d)| {
@@ -3974,12 +3977,17 @@ impl Agents {
                 let elapsed = now.saturating_duration_since(cand.suppressed_at);
                 (elapsed >= self.suppressed_idle_flush_after
                     && self.ledger.is_idle(child)
+                    && self.ledger.pending_count(child) == 0
                     && !self.running.contains(&child))
-                .then_some(child)
+                .then(|| (self.ledger.subtree(child).len(), child))
             })
             .collect();
-        for child in due {
-            if self.ledger.is_idle(child) && !self.running.contains(&child) {
+        due.sort_by_key(|(subtree_len, _)| *subtree_len);
+        for (_, child) in due {
+            if self.ledger.is_idle(child)
+                && self.ledger.pending_count(child) == 0
+                && !self.running.contains(&child)
+            {
                 self.deliver_suppressed_candidate(child).await;
             }
         }
@@ -6468,7 +6476,12 @@ impl Message<Withdraw> for Agents {
         };
         if r.is_ok() {
             // The queued input left the loop with its ticket: nothing is owed.
-            self.ledger.withdrawn(m.session, m.id);
+            let removed = self.ledger.withdrawn(m.session, m.id);
+            if let Some(d) = self.child_delivery.get_mut(&m.session) {
+                for ticket_id in removed {
+                    d.clear_new_task_ticket(ticket_id);
+                }
+            }
             self.recheck_suppressed_for(m.session).await;
         }
         r

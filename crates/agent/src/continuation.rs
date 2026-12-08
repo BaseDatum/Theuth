@@ -397,11 +397,22 @@ impl Ledger {
     }
 
     /// A queued steer was withdrawn (`Withdraw` → `Ok`): its ticket is gone
-    /// with it. Unknown ids are a no-op (already consumed or never ticketed).
-    pub fn withdrawn(&mut self, session: SessionId, input: InputId) {
-        if let Some(e) = self.sessions.get_mut(&session) {
-            e.pending.retain(|_, (_, id, _)| *id != Some(input));
-        }
+    /// with it. Returns the removed ticket ids so callers can also clean up
+    /// per-ticket state. Unknown ids are a no-op (already consumed or never ticketed).
+    pub fn withdrawn(&mut self, session: SessionId, input: InputId) -> Vec<u64> {
+        let Some(e) = self.sessions.get_mut(&session) else {
+            return Vec::new();
+        };
+        let mut removed = Vec::new();
+        e.pending.retain(|&ticket_id, (_, id, _)| {
+            if *id == Some(input) {
+                removed.push(ticket_id);
+                false
+            } else {
+                true
+            }
+        });
+        removed
     }
 
     /// [`InputConsumed`]: an external input opens a fresh reminder budget
