@@ -454,7 +454,7 @@ fn run_engine_thread(
     });
 }
 
-/// Boot the slim iOS runtime and all 13 iOS plugins, returning the running [`Runtime`].
+/// Boot the slim iOS runtime and all 14 iOS plugins, returning the running [`Runtime`].
 async fn boot_engine(
     state: &EngineState,
     app: AppHandle,
@@ -462,6 +462,7 @@ async fn boot_engine(
     device_name: Arc<str>,
 ) -> anyhow::Result<Runtime> {
     std::fs::create_dir_all(&data_dir)?;
+    install_builtin_skills(&data_dir)?;
     let token_path = data_dir.join("token");
     let token = load_or_create_token(&token_path)?;
 
@@ -492,6 +493,7 @@ async fn boot_engine(
         Box::new(scrape::ScrapePlugin),
         Box::new(routes::RoutesPlugin),
         Box::new(artifact::ArtifactPlugin),
+        Box::new(theuth_3d::ThreeDPlugin),
         Box::new(app::AppPlugin),
         Box::new(search_providers::SearchProvidersPlugin),
         Box::new(agent::AgentPlugin),
@@ -565,6 +567,18 @@ async fn boot_engine(
     let _ = state.status_tx.send(BootStatus::Ready(conn.clone()));
     tracing::info!(url = %conn.url, "ios-engine ready");
     Ok(rt)
+}
+
+/// Write binary-owned system skills into `<data_dir>/skills/`, refreshing stale copies on boot
+/// (mirrors `first_run` in `crates/theuth/src/main.rs`).
+fn install_builtin_skills(data_dir: &Path) -> std::io::Result<()> {
+    let skills = data_dir.join("skills");
+    std::fs::create_dir_all(&skills)?;
+    let path = skills.join("forma.md");
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(theuth_3d::FORMA_SKILL) {
+        std::fs::write(path, theuth_3d::FORMA_SKILL)?;
+    }
+    Ok(())
 }
 
 /// Read an existing token at `path`, or generate 32 random hex-encoded bytes with mode 0600.
@@ -3053,5 +3067,35 @@ mod tests {
         assert!(rendered.contains("exited 0"));
         assert!(rendered.contains("cmd #2"));
         assert!(rendered.contains("test result: ok. 42 passed"));
+    }
+
+    #[test]
+    fn install_builtin_skills_writes_and_refreshes_forma_skill() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "theuth-ios-forma-skill-{}-{unique}",
+            std::process::id(),
+        ));
+        install_builtin_skills(&dir).expect("install forma.md");
+        let forma_path = agent::skills::dir(&dir).join("forma.md");
+        assert_eq!(
+            std::fs::read_to_string(&forma_path).unwrap(),
+            theuth_3d::FORMA_SKILL
+        );
+        let indexed = agent::skills::index(&agent::skills::dir(&dir));
+        assert!(
+            indexed.iter().any(|s| s.name == "forma"),
+            "forma skill must be indexed"
+        );
+        std::fs::write(&forma_path, "stale").unwrap();
+        install_builtin_skills(&dir).expect("refresh stale forma.md");
+        assert_eq!(
+            std::fs::read_to_string(&forma_path).unwrap(),
+            theuth_3d::FORMA_SKILL
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

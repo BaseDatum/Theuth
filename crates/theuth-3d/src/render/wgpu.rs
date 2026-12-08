@@ -239,6 +239,36 @@ enum GpuSlot {
 static GPU_SLOT: OnceLock<Mutex<GpuSlot>> = OnceLock::new();
 static DEVICE_INIT_COUNT: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+enum ForcedGpuFailure {
+    NoAdapter,
+    DeviceError,
+    Panic,
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORCED_GPU_FAILURE: std::cell::Cell<Option<ForcedGpuFailure>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn force_no_adapter_env() -> bool {
+    std::env::var("THEUTH_3D_FORCE_NO_ADAPTER")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
+}
+
+fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic payload".to_owned()
+    }
+}
+
 /// Number of times this process has initialized a headless wgpu device.
 pub fn gpu_device_init_count() -> usize {
     DEVICE_INIT_COUNT.load(Ordering::Acquire)
@@ -256,6 +286,13 @@ pub fn gpu_adapter_name() -> Option<String> {
 }
 
 fn ensure_gpu_locked(slot: &mut GpuSlot) -> Result<(), String> {
+    ensure_gpu_locked_with(slot, create_gpu_context)
+}
+
+fn ensure_gpu_locked_with(
+    slot: &mut GpuSlot,
+    init: impl FnOnce() -> Result<GpuContext, String>,
+) -> Result<(), String> {
     match slot {
         GpuSlot::Ready(ctx) => {
             if ctx.lost.load(Ordering::Acquire) {
@@ -264,13 +301,26 @@ fn ensure_gpu_locked(slot: &mut GpuSlot) -> Result<(), String> {
             Ok(())
         }
         GpuSlot::Unavailable(reason) => Err(reason.clone()),
-        GpuSlot::Uninitialized => match create_gpu_context() {
-            Ok(ctx) => {
+        GpuSlot::Uninitialized => match catch_unwind(AssertUnwindSafe(init)) {
+            Ok(Ok(ctx)) => {
                 DEVICE_INIT_COUNT.fetch_add(1, Ordering::AcqRel);
                 *slot = GpuSlot::Ready(ctx);
                 Ok(())
             }
-            Err(reason) => {
+            Ok(Err(reason)) => {
+                *slot = GpuSlot::Unavailable(reason.clone());
+                Err(reason)
+            }
+            Err(payload) => {
+                let reason = format!(
+                    "GPU initialization panicked: {}",
+                    panic_payload_message(payload)
+                );
+                tracing::warn!(
+                    target: "theuth_3d",
+                    reason = %reason,
+                    "offscreen wgpu init panicked; falling back to CPU renderer"
+                );
                 *slot = GpuSlot::Unavailable(reason.clone());
                 Err(reason)
             }
@@ -279,8 +329,13 @@ fn ensure_gpu_locked(slot: &mut GpuSlot) -> Result<(), String> {
 }
 
 fn create_gpu_context() -> Result<GpuContext, String> {
+    #[cfg(target_os = "ios")]
+    let backends = wgpu::Backends::METAL;
+    #[cfg(not(target_os = "ios"))]
+    let backends = wgpu::Backends::METAL | wgpu::Backends::VULKAN;
+
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::METAL | wgpu::Backends::VULKAN,
+        backends,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
 
@@ -296,11 +351,17 @@ fn create_gpu_context() -> Result<GpuContext, String> {
     let info = adapter.get_info();
     let adapter_name = format!("{} ({:?})", info.name, info.backend);
 
+    #[cfg(target_os = "ios")]
+    let required_limits =
+        wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
+    #[cfg(not(target_os = "ios"))]
+    let required_limits = wgpu::Limits::default();
+
     let (device, queue) =
         futures::executor::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("theuth-3d-offscreen"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
+            required_limits,
             ..Default::default()
         }))
         .map_err(|e| format!("GPU device creation failed: {e}"))?;
@@ -558,8 +619,12 @@ pub fn render_model_png(model: &Model, opts: RenderOpts) -> Result<Png, KernelEr
         _pad: 0.0,
     };
 
-    match render_geometry_gpu(&geom, uniforms, palette.background, size, size) {
-        Ok(rgba) => {
+    let gpu_res = catch_unwind(AssertUnwindSafe(|| {
+        render_geometry_gpu(&geom, uniforms, palette.background, size, size)
+    }));
+
+    match gpu_res {
+        Ok(Ok(rgba)) => {
             let bytes = encode_rgba_png(&rgba, size, size)?;
             Ok(Png {
                 bytes,
@@ -568,7 +633,33 @@ pub fn render_model_png(model: &Model, opts: RenderOpts) -> Result<Png, KernelEr
                 notes: Vec::new(),
             })
         }
-        Err(_err) => {
+        Ok(Err(reason)) => {
+            tracing::warn!(
+                target: "theuth_3d",
+                reason = %reason,
+                "wgpu model render unavailable; using CPU fallback"
+            );
+            let mut fallback = cpu::render_model_png(
+                model,
+                RenderOpts {
+                    size,
+                    view: CpuView::Iso,
+                    ..opts
+                },
+            )?;
+            let note = if reason.contains("lost") {
+                "GPU device lost: fell back to CPU renderer; labels omitted"
+            } else {
+                "no GPU adapter: labels omitted"
+            };
+            fallback.notes.push(note.to_owned());
+            Ok(fallback)
+        }
+        Err(_panic) => {
+            tracing::warn!(
+                target: "theuth_3d",
+                "wgpu model render panicked; using CPU fallback"
+            );
             let mut fallback = cpu::render_model_png(
                 model,
                 RenderOpts {
@@ -579,7 +670,7 @@ pub fn render_model_png(model: &Model, opts: RenderOpts) -> Result<Png, KernelEr
             )?;
             fallback
                 .notes
-                .push("no GPU adapter: labels omitted".to_owned());
+                .push("GPU device lost: fell back to CPU renderer; labels omitted".to_owned());
             Ok(fallback)
         }
     }
@@ -686,6 +777,22 @@ fn render_geometry_gpu(
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>, String> {
+    #[cfg(test)]
+    if let Some(failure) = FORCED_GPU_FAILURE.with(std::cell::Cell::get) {
+        match failure {
+            ForcedGpuFailure::NoAdapter => {
+                return Err("no GPU adapter (forced in test)".to_owned());
+            }
+            ForcedGpuFailure::DeviceError => {
+                return Err("GPU device creation failed (forced in test)".to_owned());
+            }
+            ForcedGpuFailure::Panic => panic!("simulated wgpu panic in test"),
+        }
+    }
+    if force_no_adapter_env() {
+        return Err("no GPU adapter (THEUTH_3D_FORCE_NO_ADAPTER)".to_owned());
+    }
+
     let mutex = GPU_SLOT.get_or_init(|| Mutex::new(GpuSlot::Uninitialized));
     let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
     ensure_gpu_locked(&mut guard)?;
@@ -1998,5 +2105,123 @@ fn normalize3_f32(v: [f32; 3]) -> [f32; 3] {
         scale3_f32(v, 1.0 / l)
     } else {
         [1.0, 0.0, 0.0]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{Dialect, EvalOpts, FormaKernel, Kernel};
+
+    struct ForceFailureGuard;
+
+    impl ForceFailureGuard {
+        fn set(mode: ForcedGpuFailure) -> Self {
+            FORCED_GPU_FAILURE.with(|cell| cell.set(Some(mode)));
+            Self
+        }
+    }
+
+    impl Drop for ForceFailureGuard {
+        fn drop(&mut self) {
+            FORCED_GPU_FAILURE.with(|cell| cell.set(None));
+        }
+    }
+
+    fn bracket_model() -> Model {
+        let kernel = FormaKernel::new();
+        kernel
+            .eval(
+                "units(\"mm\")\nbracket = box(80, 40, 8, z0=0) | cut(cyl(5, 20, at=(0, 0, 4)))",
+                Dialect::Pipe,
+                &EvalOpts::default(),
+            )
+            .expect("evaluate bracket")
+    }
+
+    fn assert_valid_png(png: &Png, expected_size: u32) {
+        assert_eq!((png.width, png.height), (expected_size, expected_size));
+        assert!(png.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let decoder = png::Decoder::new(std::io::Cursor::new(&png.bytes));
+        let mut reader = decoder.read_info().expect("valid PNG header");
+        let mut buf = vec![0u8; reader.output_buffer_size().expect("buffer size")];
+        let info = reader.next_frame(&mut buf).expect("decode PNG frame");
+        assert_eq!((info.width, info.height), (expected_size, expected_size));
+        assert!(info.buffer_size() > 0);
+    }
+
+    #[test]
+    fn hero_model_render_falls_back_to_cpu_on_no_adapter() {
+        let model = bracket_model();
+        let _guard = ForceFailureGuard::set(ForcedGpuFailure::NoAdapter);
+        let png = render_model_png(
+            &model,
+            RenderOpts {
+                size: 256,
+                view: CpuView::Iso,
+                ..RenderOpts::default()
+            },
+        )
+        .expect("no-adapter hero render must fall back to CPU");
+        assert_valid_png(&png, 256);
+        assert!(
+            png.notes.iter().any(|n| n.contains("no GPU adapter")),
+            "expected no-adapter fallback note, got {:?}",
+            png.notes
+        );
+    }
+
+    #[test]
+    fn hero_model_render_falls_back_to_cpu_on_device_error() {
+        let model = bracket_model();
+        let _guard = ForceFailureGuard::set(ForcedGpuFailure::DeviceError);
+        let png = render_model_png(
+            &model,
+            RenderOpts {
+                size: 256,
+                view: CpuView::Iso,
+                ..RenderOpts::default()
+            },
+        )
+        .expect("device-error hero render must fall back to CPU");
+        assert_valid_png(&png, 256);
+        assert!(
+            png.notes.iter().any(|n| n.contains("no GPU adapter")),
+            "expected fallback note, got {:?}",
+            png.notes
+        );
+    }
+
+    #[test]
+    fn hero_model_render_falls_back_to_cpu_on_wgpu_panic() {
+        let model = bracket_model();
+        let _guard = ForceFailureGuard::set(ForcedGpuFailure::Panic);
+        let png = render_model_png(
+            &model,
+            RenderOpts {
+                size: 256,
+                view: CpuView::Iso,
+                ..RenderOpts::default()
+            },
+        )
+        .expect("wgpu panic during hero render must fall back to CPU without crashing");
+        assert_valid_png(&png, 256);
+        assert!(
+            png.notes.iter().any(|n| n.contains("CPU renderer")),
+            "expected CPU fallback note, got {:?}",
+            png.notes
+        );
+    }
+
+    #[test]
+    fn ensure_gpu_locked_marks_slot_unavailable_on_init_panic() {
+        let mut slot = GpuSlot::Uninitialized;
+        let err = ensure_gpu_locked_with(&mut slot, || panic!("simulated adapter init panic"))
+            .expect_err("panicking init must return Err");
+        assert!(err.contains("simulated adapter init panic"), "got: {err}");
+        assert!(
+            matches!(slot, GpuSlot::Unavailable(_)),
+            "slot must transition to Unavailable after init panic"
+        );
     }
 }
