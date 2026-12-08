@@ -608,8 +608,7 @@ impl SessionLoadout {
                     .intersect(child.mcp_scope_for_tool(t), &never_mcp)
             };
             let group = builtins::category_of(t);
-            let native_already_included =
-                groups.get(group).copied() == Some(GroupState::Included);
+            let native_already_included = groups.get(group).copied() == Some(GroupState::Included);
             let need_native_extra = native_ok && !native_already_included;
             let need_mcp_extra = match &mcp_scope {
                 McpToolScope::None => false,

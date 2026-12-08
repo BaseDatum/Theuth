@@ -2034,8 +2034,7 @@ impl Roster {
                         "desk loadout resolution failed, failing closed to base floor: {e}"
                     );
                     if subject == ::tools::SessionSubject::Scoped {
-                        let closed =
-                            ::tools::SessionLoadout::fail_closed(&f.never, frozen_at_ms);
+                        let closed = ::tools::SessionLoadout::fail_closed(&f.never, frozen_at_ms);
                         if let Err(install_err) = agents
                             .ask(agent::InstallSessionLoadout {
                                 session,
@@ -14724,8 +14723,11 @@ pub(crate) mod tests {
             // Malformed profile YAML on disk referenced by `bad-prof.md` which also has `never:`.
             let prof_dir = data.join(::tools::profiles::PROFILES_DIR);
             std::fs::create_dir_all(&prof_dir).unwrap();
-            std::fs::write(prof_dir.join("broken.yaml"), "groups: [not: a: valid: map\n")
-                .unwrap();
+            std::fs::write(
+                prof_dir.join("broken.yaml"),
+                "groups: [not: a: valid: map\n",
+            )
+            .unwrap();
             std::fs::write(
                 data.join(file::DIR).join("bad-prof.md"),
                 "---\nprofiles:\n  - broken\nnever:\n  - shell\n  - mcp:github\n---\nBroken profile desk.\n",
@@ -14780,7 +14782,9 @@ pub(crate) mod tests {
                 .unwrap();
             assert!(
                 read_out.is_error
-                    && read_out.content.contains("disabled by this session's profile"),
+                    && read_out
+                        .content
+                        .contains("disabled by this session's profile"),
                 "non-base tool must be refused on fail-closed desk, got: {}",
                 read_out.content
             );

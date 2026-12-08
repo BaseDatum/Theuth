@@ -1400,7 +1400,10 @@ mod tests {
                 .await
                 .unwrap();
             assert!(
-                read_out.is_error && read_out.content.contains("disabled by this session's profile"),
+                read_out.is_error
+                    && read_out
+                        .content
+                        .contains("disabled by this session's profile"),
                 "non-base tool must be refused when loadout_json is corrupt, got: {}",
                 read_out.content
             );
@@ -1478,11 +1481,10 @@ mod tests {
             let session = opened.session;
 
             // 1. Live ToolRegistry and GetSessionLoadout both hold the frozen narrow loadout.
-            let reg_loadout = reg
-                .ask(tools::GetLoadout(session))
-                .await
-                .unwrap()
-                .expect("private scoped session must have its loadout installed in ToolRegistry");
+            let reg_loadout =
+                reg.ask(tools::GetLoadout(session)).await.unwrap().expect(
+                    "private scoped session must have its loadout installed in ToolRegistry",
+                );
             assert!(!reg_loadout.is_everything);
             assert_eq!(reg_loadout.effective_group_state("files"), GroupState::Off);
 
@@ -1505,7 +1507,10 @@ mod tests {
                 .await
                 .unwrap();
             assert!(
-                read_out.is_error && read_out.content.contains("disabled by this session's profile"),
+                read_out.is_error
+                    && read_out
+                        .content
+                        .contains("disabled by this session's profile"),
                 "off-group tool must be refused on private scoped session, got: {}",
                 read_out.content
             );
