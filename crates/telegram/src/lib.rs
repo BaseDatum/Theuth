@@ -677,37 +677,8 @@ impl runtime::Plugin for TelegramPlugin {
             rt.subscribe::<Telegram, secrets::SecretsEvent>(&actor)
                 .await;
             // The token lives in the vault (37 §3.6); the actor connects when it arrives.
-            let mut vault_rx = secrets::watch(&rt).await;
-            let (vault, waiting_unseal) = match vault_rx.borrow_and_update().clone() {
-                secrets::VaultState::Unsealed(v) => (Some(v), false),
-                secrets::VaultState::Sealed => {
-                    tracing::info!("telegram: vault sealed; waiting for unseal");
-                    (None, true)
-                }
-                secrets::VaultState::Unavailable => {
-                    tracing::warn!(
-                        "telegram: secrets vault unavailable; starting without the bot token"
-                    );
-                    (None, false)
-                }
-            };
-            let token = token_from(vault.as_ref());
-            if token.is_none() {
-                if !waiting_unseal {
-                    tracing::warn!(
-                        "telegram: secret `{SECRET_TOKEN}` not set (Settings › Channels, or t --telegram-setup); the channel starts when it is"
-                    );
-                }
-                rt.publish(TelegramEvent::Unconfigured).await;
-            }
-            let _ = actor.tell(TokenRead(token)).await;
-            if waiting_unseal {
-                tokio::spawn(watch_vault_unseal(
-                    vault_rx,
-                    actor.clone(),
-                    rt.shutdown.clone(),
-                ));
-            }
+            let vault_rx = secrets::watch(&rt).await;
+            let _watcher = boot_from_vault(vault_rx, actor.clone(), rt.clone()).await;
 
             // First use of the registry (00 §4, 12 §2).
             let Some(reg) = rt
@@ -731,18 +702,58 @@ fn telegram_actor() -> Option<ActorRef<Telegram>> {
     ActorRef::<Telegram>::lookup(TELEGRAM_ACTOR).ok().flatten()
 }
 
+/// Apply the initial vault state to `actor`. While the vault is sealed, keep
+/// the actor in `Starting` without publishing `Unconfigured`, and spawn
+/// [`watch_vault_unseal`] to finish startup once the vault opens (or becomes
+/// unavailable).
+async fn boot_from_vault(
+    mut vault_rx: tokio::sync::watch::Receiver<secrets::VaultState>,
+    actor: ActorRef<Telegram>,
+    rt: runtime::Runtime,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let (vault, waiting_unseal) = match vault_rx.borrow_and_update().clone() {
+        secrets::VaultState::Unsealed(v) => (Some(v), false),
+        secrets::VaultState::Sealed => {
+            tracing::info!("telegram: vault sealed; waiting for unseal");
+            (None, true)
+        }
+        secrets::VaultState::Unavailable => {
+            tracing::warn!("telegram: secrets vault unavailable; starting without the bot token");
+            (None, false)
+        }
+    };
+    if waiting_unseal {
+        return Some(tokio::spawn(watch_vault_unseal(vault_rx, actor, rt)));
+    }
+    let token = token_from(vault.as_ref());
+    if token.is_none() {
+        tracing::warn!(
+            "telegram: secret `{SECRET_TOKEN}` not set (Settings › Channels, or t --telegram-setup); the channel starts when it is"
+        );
+        rt.publish(TelegramEvent::Unconfigured).await;
+    }
+    let _ = actor.tell(TokenRead(token)).await;
+    None
+}
+
 /// Park on `vault_rx` until the sealed vault opens (or `shutdown` fires), then read
 /// `telegram_bot` from the vault and deliver [`TokenRead`] to `actor` so it hot-starts.
+/// Publishes [`TelegramEvent::Unconfigured`] only if the vault unseals without a token
+/// or becomes unavailable.
 pub(crate) async fn watch_vault_unseal(
     mut vault_rx: tokio::sync::watch::Receiver<secrets::VaultState>,
     actor: ActorRef<Telegram>,
-    shutdown: tokio_util::sync::CancellationToken,
+    rt: runtime::Runtime,
 ) {
     let vault = tokio::select! {
-        () = shutdown.cancelled() => return,
+        () = rt.shutdown.cancelled() => return,
         v = secrets::wait_unsealed(&mut vault_rx) => match v {
             Some(v) => v,
-            None => return,
+            None => {
+                rt.publish(TelegramEvent::Unconfigured).await;
+                let _ = actor.tell(TokenRead(None)).await;
+                return;
+            }
         },
     };
     let token = token_from(Some(&vault));
@@ -750,6 +761,7 @@ pub(crate) async fn watch_vault_unseal(
         tracing::warn!(
             "telegram: secret `{SECRET_TOKEN}` not set (Settings › Channels, or t --telegram-setup); the channel starts when it is"
         );
+        rt.publish(TelegramEvent::Unconfigured).await;
     }
     let _ = actor.tell(TokenRead(token)).await;
     tracing::info!("telegram: vault unsealed; credentials loaded");
@@ -1132,7 +1144,7 @@ mod tests {
         let watcher = tokio::spawn(watch_vault_unseal(
             gate.subscribe(),
             actor.clone(),
-            rt.shutdown.clone(),
+            rt.clone(),
         ));
         tokio::task::yield_now().await;
         assert!(
@@ -1154,5 +1166,220 @@ mod tests {
             "channel started from delayed-unseal vault token"
         );
         rt.shutdown.cancel();
+    }
+
+    #[derive(kameo::Actor)]
+    struct EventSink(Arc<std::sync::Mutex<Vec<TelegramEvent>>>);
+
+    impl Message<TelegramEvent> for EventSink {
+        type Reply = ();
+
+        async fn handle(&mut self, ev: TelegramEvent, _: &mut Context<Self, ()>) {
+            self.0.lock().unwrap().push(ev);
+        }
+    }
+
+    async fn wait_events(
+        events: &Arc<std::sync::Mutex<Vec<TelegramEvent>>>,
+        pred: impl Fn(&[TelegramEvent]) -> bool,
+    ) -> Vec<TelegramEvent> {
+        for _ in 0..50 {
+            let snap = events.lock().unwrap().clone();
+            if pred(&snap) {
+                return snap;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        events.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn telegram_waiting_on_unseal_is_not_unconfigured() {
+        const PW: &str = "correct-horse-battery-staple";
+
+        // 1) Sealed vault with NO token: while sealed, no Unconfigured is published and Status
+        //    is Starting (not Unconfigured); after unseal, Unconfigured is published and Status
+        //    becomes Unconfigured.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            {
+                let gate = secrets::seal::Gate::boot_with(
+                    dir.path(),
+                    secrets::KeyStore::File,
+                    &NoKeychain,
+                )
+                .await
+                .unwrap();
+                gate.add_password(secrets::Zeroizing::new(PW.into()))
+                    .await
+                    .unwrap();
+            }
+            let gate =
+                secrets::seal::Gate::boot_with(dir.path(), secrets::KeyStore::Auto, &NoKeychain)
+                    .await
+                    .unwrap();
+            assert!(gate.is_sealed());
+
+            let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = EventSink::spawn_with_mailbox(
+                EventSink(Arc::clone(&events)),
+                runtime::subscriber_mailbox(),
+            );
+            rt.subscribe::<EventSink, TelegramEvent>(&sink).await;
+
+            let actor = Telegram::spawn_with_mailbox(
+                Telegram::starting(TelegramConfig::default(), rt.clone(), true),
+                runtime::subscriber_mailbox(),
+            );
+            let watcher = boot_from_vault(gate.subscribe(), actor.clone(), rt.clone())
+                .await
+                .expect("sealed boot spawns unseal watcher");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+
+            assert!(
+                !events
+                    .lock()
+                    .unwrap()
+                    .contains(&TelegramEvent::Unconfigured),
+                "must not publish Unconfigured while waiting on sealed vault: {:?}",
+                events.lock().unwrap()
+            );
+            assert_eq!(
+                actor.ask(Status).await.unwrap().state,
+                Some(TelegramEvent::Starting),
+                "status stays Starting while waiting on sealed vault"
+            );
+
+            // Unseal with no token → Unconfigured is now published and reported by Status.
+            gate.unseal_password(secrets::Zeroizing::new(PW.into()))
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), watcher)
+                .await
+                .expect("watcher finished after unseal")
+                .unwrap();
+            let got = wait_events(&events, |ev| ev.contains(&TelegramEvent::Unconfigured)).await;
+            assert!(
+                got.contains(&TelegramEvent::Unconfigured),
+                "expected Unconfigured after unseal without token, got {got:?}"
+            );
+            assert_eq!(
+                actor.ask(Status).await.unwrap().state,
+                Some(TelegramEvent::Unconfigured),
+            );
+            rt.shutdown.cancel();
+        }
+
+        // 2) Sealed vault WITH `telegram_bot`: while sealed, no Unconfigured; after unseal,
+        //    no Unconfigured and channel starts.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            {
+                let gate = secrets::seal::Gate::boot_with(
+                    dir.path(),
+                    secrets::KeyStore::File,
+                    &NoKeychain,
+                )
+                .await
+                .unwrap();
+                gate.require()
+                    .unwrap()
+                    .set(SECRET_TOKEN, "42:delayed-bot-token", None, "test")
+                    .await
+                    .unwrap();
+                gate.add_password(secrets::Zeroizing::new(PW.into()))
+                    .await
+                    .unwrap();
+            }
+            let gate =
+                secrets::seal::Gate::boot_with(dir.path(), secrets::KeyStore::Auto, &NoKeychain)
+                    .await
+                    .unwrap();
+            assert!(gate.is_sealed());
+
+            let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = EventSink::spawn_with_mailbox(
+                EventSink(Arc::clone(&events)),
+                runtime::subscriber_mailbox(),
+            );
+            rt.subscribe::<EventSink, TelegramEvent>(&sink).await;
+
+            let server = wiremock::MockServer::start().await;
+            let host = server.uri();
+            let mut tg = Telegram::starting(TelegramConfig::default(), rt.clone(), true);
+            tg.start =
+                Arc::new(move |cfg, token, rt| channel::spawn_at(cfg, token, rt, Some(&host)));
+            let actor = Telegram::spawn_with_mailbox(tg, runtime::subscriber_mailbox());
+
+            let watcher = boot_from_vault(gate.subscribe(), actor.clone(), rt.clone())
+                .await
+                .expect("sealed boot spawns unseal watcher");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert!(
+                !events
+                    .lock()
+                    .unwrap()
+                    .contains(&TelegramEvent::Unconfigured),
+                "must not publish Unconfigured while waiting on sealed vault"
+            );
+            assert_eq!(
+                actor.ask(Status).await.unwrap().state,
+                Some(TelegramEvent::Starting),
+            );
+
+            gate.unseal_password(secrets::Zeroizing::new(PW.into()))
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), watcher)
+                .await
+                .expect("watcher finished after unseal")
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert!(
+                !events
+                    .lock()
+                    .unwrap()
+                    .contains(&TelegramEvent::Unconfigured),
+                "must not publish Unconfigured after unseal with token"
+            );
+            let s = actor.ask(Status).await.unwrap().state;
+            assert!(
+                !matches!(
+                    s,
+                    Some(TelegramEvent::Unconfigured | TelegramEvent::Starting)
+                ),
+                "channel should have started after unseal, got state {s:?}"
+            );
+            rt.shutdown.cancel();
+        }
+
+        // 3) Vault Unavailable: Unconfigured as before.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = EventSink::spawn_with_mailbox(
+                EventSink(Arc::clone(&events)),
+                runtime::subscriber_mailbox(),
+            );
+            rt.subscribe::<EventSink, TelegramEvent>(&sink).await;
+
+            let (_tx, rx) = tokio::sync::watch::channel(secrets::VaultState::Unavailable);
+            let actor = Telegram::spawn_with_mailbox(
+                Telegram::starting(TelegramConfig::default(), rt.clone(), true),
+                runtime::subscriber_mailbox(),
+            );
+            let watcher = boot_from_vault(rx, actor.clone(), rt.clone()).await;
+            assert!(watcher.is_none());
+            let got = wait_events(&events, |ev| ev.contains(&TelegramEvent::Unconfigured)).await;
+            assert!(got.contains(&TelegramEvent::Unconfigured));
+            assert_eq!(
+                actor.ask(Status).await.unwrap().state,
+                Some(TelegramEvent::Unconfigured),
+            );
+            rt.shutdown.cancel();
+        }
     }
 }

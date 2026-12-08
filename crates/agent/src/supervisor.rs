@@ -18355,14 +18355,234 @@ impl Message<VaultUnsealed> for Agents {
 
     async fn handle(&mut self, _: VaultUnsealed, _: &mut Context<Self, ()>) {
         self.reload_catalog().await;
-        if let Some(id) = self.cfg.title_model.as_deref() {
-            let mut slot = self.title_model.write().unwrap_or_else(|e| e.into_inner());
-            if slot.is_none()
-                && let Ok(r) = self.catalog.resolve(id, &*self.configured)
-            {
-                *slot = Some(r);
-            }
+        self.backfill_role_models();
+    }
+}
+
+/// Read `[voice]`'s polish model/effort/enabled settings identically on every platform.
+fn voice_polish_config(rt: &Runtime) -> (Option<String>, Option<String>, bool) {
+    #[cfg(not(target_os = "ios"))]
+    {
+        rt.section::<voice::VoiceConfig>("voice")
+            .map_or((None, None, true), |v| {
+                (v.polish_model, v.polish_effort, v.polish_enabled)
+            })
+    }
+    #[cfg(target_os = "ios")]
+    {
+        fn default_true() -> bool {
+            true
         }
+        #[derive(serde::Deserialize)]
+        struct VoicePolish {
+            #[serde(default)]
+            polish_model: Option<String>,
+            #[serde(default)]
+            polish_effort: Option<String>,
+            #[serde(default = "default_true")]
+            polish_enabled: bool,
+        }
+        rt.section::<VoicePolish>("voice")
+            .map_or((None, None, true), |v| {
+                (v.polish_model, v.polish_effort, v.polish_enabled)
+            })
+    }
+}
+
+/// Every configured role model resolved once against a catalog and auth predicate.
+/// Shared by boot and late vault unseal so no role can drift between the two.
+struct ResolvedRoleModels {
+    title: Option<Resolved>,
+    polish: Option<Resolved>,
+    subagent: Option<Resolved>,
+    vision: Option<Resolved>,
+    vision_error: Option<String>,
+    escalate: Option<Resolved>,
+    approval: Option<Resolved>,
+    knowledge_harvester: Option<Resolved>,
+}
+
+/// Resolve all configured role models using the exact boot rules.
+fn resolve_role_models(
+    catalog: &Catalog,
+    configured: &dyn Fn(&str) -> bool,
+    cfg: &AgentConfig,
+    voice_polish_model: Option<&str>,
+    log_failures: bool,
+) -> ResolvedRoleModels {
+    // Unresolvable → warn and fall back to the session model rather than fail every title.
+    let title = cfg.title_model.as_deref().and_then(|id| {
+        catalog
+            .resolve(id, configured)
+            .map_err(|e| {
+                if log_failures {
+                    tracing::warn!("agent.title_model: {e}");
+                }
+            })
+            .ok()
+    });
+    // 153 §9.2: the polish slot lives under `voice.`, read the same way; unresolvable → warn, chain falls through.
+    let polish = voice_polish_model.and_then(|id| {
+        catalog
+            .resolve(id, configured)
+            .map_err(|e| {
+                if log_failures {
+                    tracing::warn!("voice.polish_model: {e}");
+                }
+            })
+            .ok()
+    });
+    let subagent = cfg.subagents.model.as_deref().and_then(|id| {
+        catalog
+            .resolve(id, configured)
+            .map_err(|e| {
+                if log_failures {
+                    tracing::warn!("agent.subagents.model: {e}");
+                }
+            })
+            .ok()
+    });
+    // 52 §3.1: id/capability are validated like the setter does, but a valid
+    // selection whose credentials went away stays selected and fails at use.
+    // An invalid one disables only the fallback; the file is left alone and
+    // the reason is kept for the API (`Agents::vision_error`).
+    let (vision, vision_error) = match cfg.vision_model.as_deref() {
+        None => (None, None),
+        Some(id) => match vision_candidate(catalog, configured, id) {
+            Ok(r) => (Some(r), None),
+            Err(e) => {
+                let e = format!("agent.vision_model: {e}; vision fallback is off");
+                if log_failures {
+                    tracing::error!("{e}");
+                }
+                (None, Some(e))
+            }
+        },
+    };
+    // 57 §0.9: same leniency as the title model it inherits from.
+    let escalate = cfg.escalate_model.as_deref().and_then(|id| {
+        escalate_candidate(catalog, configured, id)
+            .map_err(|e| {
+                if log_failures {
+                    tracing::warn!("agent.escalate_model: {e}; tier 2 inherits the title model");
+                }
+            })
+            .ok()
+    });
+    // 239: same leniency as escalate_model / title_model.
+    let approval = cfg.approval_model.as_deref().and_then(|id| {
+        escalate_candidate(catalog, configured, id)
+            .map_err(|e| {
+                if log_failures {
+                    tracing::warn!(
+                        "agent.approval_model: {e}; approval explainer inherits the title model"
+                    );
+                }
+            })
+            .ok()
+    });
+    // Same leniency as the title model: an unresolvable id harvests with the session's model.
+    let knowledge_harvester = cfg.knowledge_harvester_model.as_deref().and_then(|id| {
+        catalog
+            .resolve(id, configured)
+            .map_err(|e| {
+                if log_failures {
+                    tracing::warn!(
+                        "agent.knowledge_harvester_model: {e}; harvests use the session's model"
+                    );
+                }
+            })
+            .ok()
+    });
+    ResolvedRoleModels {
+        title,
+        polish,
+        subagent,
+        vision,
+        vision_error,
+        escalate,
+        approval,
+        knowledge_harvester,
+    }
+}
+
+/// Fill `slot` with `fresh` if currently `None`, or if it only fell through to a
+/// bare pass-through (`provider: None, model: None`) for `configured_id` while
+/// its provider was sealed and now resolves to a configured provider. Never
+/// overwrites a role that already resolved. Returns `true` when `slot` changed.
+fn backfill_role_slot(
+    slot: &RwLock<Option<Resolved>>,
+    configured_id: Option<&str>,
+    fresh: Option<Resolved>,
+) -> bool {
+    let Some(fresh) = fresh else {
+        return false;
+    };
+    let mut guard = slot.write().unwrap_or_else(|e| e.into_inner());
+    let replace = match guard.as_ref() {
+        None => true,
+        Some(cur) => {
+            cur.provider.is_none()
+                && cur.model.is_none()
+                && fresh.provider.is_some()
+                && configured_id.is_some_and(|id| cur.id == id)
+        }
+    };
+    if replace {
+        *guard = Some(fresh);
+        true
+    } else {
+        false
+    }
+}
+
+impl Agents {
+    /// Re-resolve every role model via [`resolve_role_models`] and backfill any
+    /// slot that was `None` (or unresolved bare pass-through) while sealed.
+    fn backfill_role_models(&mut self) {
+        let (voice_polish_model, _, _) = voice_polish_config(&self.rt);
+        let ResolvedRoleModels {
+            title,
+            polish,
+            subagent,
+            vision,
+            vision_error: _,
+            escalate,
+            approval,
+            knowledge_harvester,
+        } = resolve_role_models(
+            &self.catalog,
+            &*self.configured,
+            &self.cfg,
+            voice_polish_model.as_deref(),
+            false,
+        );
+        backfill_role_slot(&self.title_model, self.cfg.title_model.as_deref(), title);
+        backfill_role_slot(&self.polish_model, voice_polish_model.as_deref(), polish);
+        backfill_role_slot(
+            &self.subagent_model,
+            self.cfg.subagents.model.as_deref(),
+            subagent,
+        );
+        if backfill_role_slot(&self.vision_model, self.cfg.vision_model.as_deref(), vision) {
+            self.vision_error = None;
+            crate::vision::fallback_changed();
+        }
+        backfill_role_slot(
+            &self.escalate_model,
+            self.cfg.escalate_model.as_deref(),
+            escalate,
+        );
+        backfill_role_slot(
+            &self.approval_model,
+            self.cfg.approval_model.as_deref(),
+            approval,
+        );
+        backfill_role_slot(
+            &self.knowledge_harvester_model,
+            self.cfg.knowledge_harvester_model.as_deref(),
+            knowledge_harvester,
+        );
     }
 }
 
@@ -18840,95 +19060,23 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
     }
     let catalog = Arc::new(load_catalog(&rt.data_dir, &auth));
     let configured = configured(auth.clone());
-    // Unresolvable → warn and fall back to the session model rather than fail every title.
-    let title_model = cfg.title_model.as_deref().and_then(|id| {
-        catalog
-            .resolve(id, &*configured)
-            .map_err(|e| tracing::warn!("agent.title_model: {e}"))
-            .ok()
-    });
-    #[cfg(not(target_os = "ios"))]
-    let (voice_polish_model, voice_polish_effort, voice_polish_enabled) = rt
-        .section::<voice::VoiceConfig>("voice")
-        .map_or((None, None, true), |v| {
-            (v.polish_model, v.polish_effort, v.polish_enabled)
-        });
-    #[cfg(target_os = "ios")]
-    let (voice_polish_model, voice_polish_effort, voice_polish_enabled) = {
-        fn default_true() -> bool {
-            true
-        }
-        #[derive(serde::Deserialize)]
-        struct VoicePolish {
-            #[serde(default)]
-            polish_model: Option<String>,
-            #[serde(default)]
-            polish_effort: Option<String>,
-            #[serde(default = "default_true")]
-            polish_enabled: bool,
-        }
-        rt.section::<VoicePolish>("voice")
-            .map_or((None, None, true), |v| {
-                (v.polish_model, v.polish_effort, v.polish_enabled)
-            })
-    };
-    // 153 §9.2: the polish slot lives under `voice.`, read the same way; unresolvable → warn, chain falls through.
-    let polish_model = voice_polish_model.and_then(|id| {
-        catalog
-            .resolve(&id, &*configured)
-            .map_err(|e| tracing::warn!("voice.polish_model: {e}"))
-            .ok()
-    });
-    let subagent_model = cfg.subagents.model.as_deref().and_then(|id| {
-        catalog
-            .resolve(id, &*configured)
-            .map_err(|e| tracing::warn!("agent.subagents.model: {e}"))
-            .ok()
-    });
-    // 52 §3.1: id/capability are validated like the setter does, but a valid
-    // selection whose credentials went away stays selected and fails at use.
-    // An invalid one disables only the fallback; the file is left alone and
-    // the reason is kept for the API (`Agents::vision_error`).
-    let (vision_model, vision_error) = match cfg.vision_model.as_deref() {
-        None => (None, None),
-        Some(id) => match vision_candidate(&catalog, &*configured, id) {
-            Ok(r) => (Some(r), None),
-            Err(e) => {
-                let e = format!("agent.vision_model: {e}; vision fallback is off");
-                tracing::error!("{e}");
-                (None, Some(e))
-            }
-        },
-    };
-    // 57 §0.9: same leniency as the title model it inherits from.
-    let escalate_model = cfg.escalate_model.as_deref().and_then(|id| {
-        escalate_candidate(&catalog, &*configured, id)
-            .map_err(|e| {
-                tracing::warn!("agent.escalate_model: {e}; tier 2 inherits the title model")
-            })
-            .ok()
-    });
-    // 239: same leniency as escalate_model / title_model.
-    let approval_model = cfg.approval_model.as_deref().and_then(|id| {
-        escalate_candidate(&catalog, &*configured, id)
-            .map_err(|e| {
-                tracing::warn!(
-                    "agent.approval_model: {e}; approval explainer inherits the title model"
-                )
-            })
-            .ok()
-    });
-    // Same leniency as the title model: an unresolvable id harvests with the session's model.
-    let knowledge_harvester_model = cfg.knowledge_harvester_model.as_deref().and_then(|id| {
-        catalog
-            .resolve(id, &*configured)
-            .map_err(|e| {
-                tracing::warn!(
-                    "agent.knowledge_harvester_model: {e}; harvests use the session's model"
-                )
-            })
-            .ok()
-    });
+    let (voice_polish_model, voice_polish_effort, voice_polish_enabled) = voice_polish_config(rt);
+    let ResolvedRoleModels {
+        title: title_model,
+        polish: polish_model,
+        subagent: subagent_model,
+        vision: vision_model,
+        vision_error,
+        escalate: escalate_model,
+        approval: approval_model,
+        knowledge_harvester: knowledge_harvester_model,
+    } = resolve_role_models(
+        &catalog,
+        &*configured,
+        &cfg,
+        voice_polish_model.as_deref(),
+        true,
+    );
     // 194: the side-call roles' own efforts; one its model does not take is dropped at call time.
     let role_efforts = crate::loop_::RoleEfforts {
         title: cfg.title_effort.clone(),
@@ -40804,6 +40952,347 @@ for line in sys.stdin:
             "model list includes openai after delayed unseal"
         );
         agents_actor.kill();
+    }
+
+    /// Late vault unseal re-resolves every configured role model (title, polish,
+    /// subagent, vision, escalate, approval, knowledge_harvester) that was `None`
+    /// while sealed, clears `vision_error`, and never overwrites a role that
+    /// already resolved before unseal.
+    #[tokio::test]
+    async fn late_unseal_backfills_every_role_model() {
+        const PW: &str = "correct-horse-battery-staple";
+        const MODEL_BARE: &str = "vault-only-eye";
+        const MODEL_FULL: &str = "mygw/vault-only-eye";
+
+        let scratch = crate::test_dir("late-unseal-roles");
+        let data_dir = scratch.path().to_path_buf();
+
+        // Populate a password-sealed vault with a custom gateway key `mygw`
+        // (no env fallback) and a catalog entry serving `vault-only-eye` with image support.
+        {
+            let gate =
+                secrets::seal::Gate::boot_with(&data_dir, secrets::KeyStore::File, &NoTestKeychain)
+                    .await
+                    .unwrap();
+            let v = gate.require().unwrap();
+            v.set("mygw", "gw-secret-key", None, "test").await.unwrap();
+            std::fs::write(
+                data_dir.join("providers.yaml"),
+                "mygw:\n  base_url: https://gw.example/v1/\n",
+            )
+            .unwrap();
+            let models_json = serde_json::json!({
+                "mygw": {
+                    "id": "mygw",
+                    "name": "My Vault Gateway",
+                    "models": {
+                        MODEL_BARE: {
+                            "id": MODEL_BARE,
+                            "name": MODEL_BARE,
+                            "limit": { "context": 100_000, "output": 4_096 },
+                            "image": true
+                        }
+                    }
+                },
+                "already": {
+                    "id": "already",
+                    "name": "Already Resolved",
+                    "models": {
+                        "preset": {
+                            "id": "preset",
+                            "name": "preset",
+                            "limit": { "context": 100_000, "output": 4_096 },
+                            "image": true
+                        }
+                    }
+                }
+            });
+            std::fs::write(data_dir.join("models.json"), models_json.to_string()).unwrap();
+            gate.add_password(secrets::Zeroizing::new(PW.into()))
+                .await
+                .unwrap();
+        }
+
+        // Re-boot sealed: `mygw` is NOT configured while the vault is sealed.
+        let gate =
+            secrets::seal::Gate::boot_with(&data_dir, secrets::KeyStore::Auto, &NoTestKeychain)
+                .await
+                .unwrap();
+        assert!(gate.is_sealed());
+
+        // Build `Runtime` with `[voice] polish_model = "vault-only-eye"` and every
+        // `AgentConfig` role pointing at `vault-only-eye`.
+        let fig = figment::Figment::new().merge(figment::providers::Serialized::defaults(
+            serde_json::json!({
+                "voice": { "polish_model": MODEL_BARE }
+            }),
+        ));
+        let rt = Runtime::new(fig, data_dir.clone());
+        let mut a = bare_agents(rt, None, false).await;
+        a.configured = configured(a.auth.clone());
+        a.catalog = Arc::new(load_catalog(&data_dir, &a.auth));
+        assert!(
+            !(a.configured)("mygw"),
+            "mygw has no env fallback and vault is sealed"
+        );
+
+        let mut cfg = (*a.cfg).clone();
+        cfg.title_model = Some(MODEL_BARE.into());
+        cfg.subagents.model = Some(MODEL_BARE.into());
+        cfg.vision_model = Some(MODEL_BARE.into());
+        cfg.escalate_model = Some(MODEL_BARE.into());
+        cfg.approval_model = Some(MODEL_BARE.into());
+        cfg.knowledge_harvester_model = Some(MODEL_BARE.into());
+        a.cfg = Arc::new(cfg);
+
+        // Verify what the shared boot helper produces while sealed: strict roles
+        // resolve to None (with vision_error set), and bare-resolve roles have no provider.
+        let (voice_polish_model, _, _) = voice_polish_config(&a.rt);
+        let sealed_boot = resolve_role_models(
+            &a.catalog,
+            &*a.configured,
+            &a.cfg,
+            voice_polish_model.as_deref(),
+            false,
+        );
+        assert!(sealed_boot.vision.is_none());
+        assert!(sealed_boot.vision_error.is_some());
+        assert!(sealed_boot.escalate.is_none());
+        assert!(sealed_boot.approval.is_none());
+        assert!(sealed_boot.title.as_ref().unwrap().provider.is_none());
+        assert!(sealed_boot.polish.as_ref().unwrap().provider.is_none());
+        assert!(sealed_boot.subagent.as_ref().unwrap().provider.is_none());
+        assert!(
+            sealed_boot
+                .knowledge_harvester
+                .as_ref()
+                .unwrap()
+                .provider
+                .is_none()
+        );
+
+        // Start the Agents actor while sealed with all 7 role slots `None` (and
+        // `vision_error` populated from the sealed boot attempt).
+        a.vision_error = sealed_boot.vision_error;
+        let auth = a.auth.clone();
+        let agents_actor = Agents::spawn(a);
+
+        // Assert every role is None while sealed.
+        assert!(agents_actor.ask(GetTitleModel).await.unwrap().is_none());
+        assert!(agents_actor.ask(GetPolishModel).await.unwrap().is_none());
+        assert!(agents_actor.ask(GetSubagentModel).await.unwrap().is_none());
+        assert!(agents_actor.ask(GetVisionModel).await.unwrap().is_none());
+        assert!(
+            agents_actor
+                .ask(GetEscalateModel)
+                .await
+                .unwrap()
+                .model
+                .is_none()
+        );
+        assert!(
+            agents_actor
+                .ask(crate::GetApprovalModel)
+                .await
+                .unwrap()
+                .model
+                .is_none()
+        );
+        assert!(
+            agents_actor
+                .ask(crate::GetKnowledgeHarvesterModel)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let watcher = tokio::spawn(watch_vault_unseal(
+            gate.subscribe(),
+            auth.clone(),
+            data_dir.clone(),
+            shutdown.clone(),
+            Some(agents_actor.clone()),
+        ));
+        tokio::task::yield_now().await;
+        assert!(!watcher.is_finished(), "watcher parks while sealed");
+
+        // Unseal: VaultUnsealed reloads catalog & backfills every role model.
+        gate.unseal_password(secrets::Zeroizing::new(PW.into()))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), watcher)
+            .await
+            .expect("watcher woke on unseal")
+            .unwrap();
+
+        assert_eq!(
+            agents_actor.ask(GetTitleModel).await.unwrap().map(|m| m.id),
+            Some(MODEL_FULL.to_owned()),
+            "title_model backfilled on unseal"
+        );
+        assert_eq!(
+            agents_actor
+                .ask(GetPolishModel)
+                .await
+                .unwrap()
+                .map(|m| m.id),
+            Some(MODEL_FULL.to_owned()),
+            "polish_model backfilled on unseal"
+        );
+        assert_eq!(
+            agents_actor
+                .ask(GetSubagentModel)
+                .await
+                .unwrap()
+                .map(|m| m.id),
+            Some(MODEL_FULL.to_owned()),
+            "subagent_model backfilled on unseal"
+        );
+        assert_eq!(
+            agents_actor
+                .ask(GetVisionModel)
+                .await
+                .unwrap()
+                .map(|m| m.id),
+            Some(MODEL_FULL.to_owned()),
+            "vision_model backfilled on unseal"
+        );
+        assert_eq!(
+            agents_actor
+                .ask(GetEscalateModel)
+                .await
+                .unwrap()
+                .model
+                .map(|m| m.id),
+            Some(MODEL_FULL.to_owned()),
+            "escalate_model backfilled on unseal"
+        );
+        assert_eq!(
+            agents_actor
+                .ask(crate::GetApprovalModel)
+                .await
+                .unwrap()
+                .model
+                .map(|m| m.id),
+            Some(MODEL_FULL.to_owned()),
+            "approval_model backfilled on unseal"
+        );
+        assert_eq!(
+            agents_actor
+                .ask(crate::GetKnowledgeHarvesterModel)
+                .await
+                .unwrap()
+                .map(|m| m.id),
+            Some(MODEL_FULL.to_owned()),
+            "knowledge_harvester_model backfilled on unseal"
+        );
+        agents_actor.kill();
+
+        // Also verify: (a) a sealed-boot bare pass-through upgrades to the
+        // configured provider on unseal, and (b) a role that already resolved
+        // before unseal is never overwritten.
+        let fig = figment::Figment::new().merge(figment::providers::Serialized::defaults(
+            serde_json::json!({
+                "voice": { "polish_model": MODEL_BARE }
+            }),
+        ));
+        let rt = Runtime::new(fig, data_dir.clone());
+        let mut b = bare_agents(rt, None, false).await;
+        b.configured = configured(b.auth.clone());
+        b.catalog = Arc::new(load_catalog(&data_dir, &b.auth));
+        let mut cfg = (*b.cfg).clone();
+        cfg.title_model = Some(MODEL_BARE.into());
+        cfg.subagents.model = Some(MODEL_BARE.into());
+        cfg.vision_model = Some(MODEL_BARE.into());
+        cfg.escalate_model = Some(MODEL_BARE.into());
+        cfg.approval_model = Some(MODEL_BARE.into());
+        cfg.knowledge_harvester_model = Some(MODEL_BARE.into());
+        b.cfg = Arc::new(cfg);
+
+        // Simulate boot while sealed: bare pass-through in title/polish/subagent/harvester,
+        // None in vision/escalate/approval, PLUS a pre-resolved model in subagent_model.
+        let sealed =
+            resolve_role_models(&b.catalog, &*b.configured, &b.cfg, Some(MODEL_BARE), false);
+        *b.title_model.write().unwrap() = sealed.title;
+        *b.polish_model.write().unwrap() = sealed.polish;
+        *b.subagent_model.write().unwrap() =
+            Some(b.catalog.resolve("already/preset", &|_| true).unwrap());
+        *b.vision_model.write().unwrap() = sealed.vision;
+        b.vision_error = sealed.vision_error;
+        *b.escalate_model.write().unwrap() = sealed.escalate;
+        *b.approval_model.write().unwrap() = sealed.approval;
+        *b.knowledge_harvester_model.write().unwrap() = sealed.knowledge_harvester;
+
+        // Apply the already-unsealed vault & trigger backfill.
+        b.auth.apply_vault(&data_dir, gate.require().unwrap());
+        b.reload_catalog().await;
+        b.backfill_role_models();
+
+        assert_eq!(
+            b.title_model
+                .read()
+                .unwrap()
+                .as_ref()
+                .map(|r| r.id.as_str()),
+            Some(MODEL_FULL),
+            "bare pass-through title_model upgraded after unseal"
+        );
+        assert_eq!(
+            b.polish_model
+                .read()
+                .unwrap()
+                .as_ref()
+                .map(|r| r.id.as_str()),
+            Some(MODEL_FULL),
+            "bare pass-through polish_model upgraded after unseal"
+        );
+        assert_eq!(
+            b.subagent_model
+                .read()
+                .unwrap()
+                .as_ref()
+                .map(|r| r.id.as_str()),
+            Some("already/preset"),
+            "already-resolved subagent_model must not be overwritten"
+        );
+        assert_eq!(
+            b.vision_model
+                .read()
+                .unwrap()
+                .as_ref()
+                .map(|r| r.id.as_str()),
+            Some(MODEL_FULL),
+        );
+        assert!(
+            b.vision_error.is_none(),
+            "vision_error cleared after backfill"
+        );
+        assert_eq!(
+            b.escalate_model
+                .read()
+                .unwrap()
+                .as_ref()
+                .map(|r| r.id.as_str()),
+            Some(MODEL_FULL),
+        );
+        assert_eq!(
+            b.approval_model
+                .read()
+                .unwrap()
+                .as_ref()
+                .map(|r| r.id.as_str()),
+            Some(MODEL_FULL),
+        );
+        assert_eq!(
+            b.knowledge_harvester_model
+                .read()
+                .unwrap()
+                .as_ref()
+                .map(|r| r.id.as_str()),
+            Some(MODEL_FULL),
+        );
+        b.store.close().await;
     }
 
     /// A poll-counting wrapper proving a waiting task is genuinely parked (never polled again
