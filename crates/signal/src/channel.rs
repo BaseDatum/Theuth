@@ -1460,6 +1460,7 @@ impl Channel {
                         priority: None,
                         blockers: vec![],
                         accent: None,
+                        why: None,
                     },
                     created_by: "user".into(),
                     session: None,

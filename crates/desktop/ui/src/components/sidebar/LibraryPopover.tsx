@@ -49,12 +49,13 @@ import { inLens, lastProject, useActiveLens } from '@/lib/lens'
 import { notify as toast } from '@/lib/notify'
 import { type DragPayload, type DropPlacement, usePanes } from '@/lib/panes'
 import { canPopout, openPopout, type PopoutTarget } from '@/lib/popout'
+import { useLiveUserTerminals } from '@/lib/liveTerminals'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
 import type { DocSummary } from '@/rpc/bindings/method.agent.output'
 import { supports } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
-import { terminalKey, terminalName, terminalPath, useUserTerminals, type UserTerminal } from '@/store/terminals'
+import { terminalKey, terminalName, terminalPath, type UserTerminal } from '@/store/terminals'
 import { ago } from './AgentTree'
 import {
   createUserTerminal,
@@ -62,6 +63,7 @@ import {
   type TerminalNode,
   terminalNodes,
 } from './CreateTerminal'
+import { usePinnedDeckOpen } from './Decks'
 import { CLOSE_DELAY, POPOVER_CAP } from './Rail'
 import {
   currentPaneTarget,
@@ -545,7 +547,7 @@ export function LibraryPopoverBody({
   const notesQuery = useNotes(open && canNote)
   const boardsQuery = useWhiteboards(500, open && canBoard)
   const decksQuery = useDecksList(50, open && canDeck)
-  const userTerminals = useUserTerminals((s) => s.terminals)
+  const userTerminals = useLiveUserTerminals(api, open && canTerminal)
   const { data: mesh } = useMesh()
   const nodes = useMemo(() => terminalNodes(mesh), [mesh])
   const localNode = nodes[0]!
@@ -1064,7 +1066,8 @@ function useLibraryLanding() {
 
 function useLibrarySectionActive() {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  return sectionOf(pathname) === 'library'
+  const pinnedDeckOpen = usePinnedDeckOpen()
+  return sectionOf(pathname) === 'library' && !pinnedDeckOpen
 }
 
 function useDragHideClose(open: boolean, close: () => void) {

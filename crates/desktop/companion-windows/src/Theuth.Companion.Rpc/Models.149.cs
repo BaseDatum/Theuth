@@ -35,6 +35,8 @@ public sealed record SessionSummary
     [JsonRequired] public string Id { get; init; } = "";
     public DateTimeOffset? CreatedAt { get; init; }
     public DateTimeOffset? UpdatedAt { get; init; }
+    /// <summary>a2b8 stage 2: when the last turn finished (<c>finished_at</c>, lib.rs:3854); the Mac ages a row from it first.</summary>
+    public DateTimeOffset? FinishedAt { get; init; }
     [JsonRequired] public string Title { get; init; } = "";
     public ValueList<string> Tags { get; init; } = new();
     public string Model { get; init; } = "";

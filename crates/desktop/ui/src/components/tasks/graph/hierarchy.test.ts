@@ -17,6 +17,8 @@ const task = (n: number, over: Partial<Task> = {}): Task => ({
   blocks: [],
   brief: '',
   checkout: null,
+  cost: null,
+  cost_flag: null,
   created_by: 'agent:hans',
   created_ms: clock++,
   done_when: null,

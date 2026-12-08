@@ -1109,6 +1109,8 @@ mod tests {
                     changed: None,
                 }],
                 recoverable_until: None,
+                org_id: None,
+                collection_ids: Vec::new(),
             })
         }
         async fn get(&self, r: &ExtRef) -> Result<(Zeroizing<String>, ExtVersion), ExtError> {

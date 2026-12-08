@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'vitest'
+import { LINE_PX, PAD_X, PAD_Y, SUB_PX, textWidth, wrapLabel } from '@/lib/diagram/elk'
+import { drawnLines } from './drawn-text.testutil'
 import type { DiagramTokens } from '@/lib/diagram-theme'
 import { fixedLayout } from '@/lib/graph-layout'
 import { dropDangling, type StateMachineData, StateMachineSvg, stateMachineText, structuralHash, toElk, transitionText } from './StateMachine'
@@ -62,4 +64,20 @@ test('the text twin equals the Rust lowering (w100 golden)', () => {
   expect(transitionText({ guard: 'b' })).toBe('[b]')
   const golden = readFileSync(new URL('tests/golden/valid-state-machine-w100.txt', RUST), 'utf8')
   expect(`${stateMachineText(fixture('valid-state-machine'))}\n`).toBe(golden)
+})
+
+test('an overlong sub wraps and the box covers every drawn line (label + sub, in the fonts they are drawn in)', () => {
+  const p = { states: [{ id: 'a', label: 'Review', sub: 'waiting for the approver to sign the long form off today and tomorrow, then archive it somewhere safe and keep going' }, { id: 'b', label: 'Done', sub: 'x'.repeat(70) }], transitions: [{ from: 'a', to: 'b' }] } as unknown as StateMachineData
+  const layout = fixedLayout(toElk(p))
+  const html = renderToStaticMarkup(createElement(StateMachineSvg, { props: p, layout, tokens: TOKENS, markerId: 'sm' }))
+  for (const s of p.states) {
+    const box = layout.nodes.find((n) => n.id === s.id)!
+    const lines = drawnLines(html, s.id)
+    const sub = lines.slice(wrapLabel(s.label).length)
+    expect(sub.length).toBeGreaterThanOrEqual(2)
+    expect(box.h).toBeGreaterThanOrEqual(lines.length * LINE_PX + 2 * PAD_Y)
+    for (const l of lines) expect(Math.abs(l.y - (box.y + box.h / 2))).toBeLessThanOrEqual(box.h / 2 - LINE_PX / 2 + 0.5)
+    for (const l of sub) expect(textWidth(l.text, SUB_PX, true) + 2 * PAD_X).toBeLessThanOrEqual(box.w)
+    for (const l of lines) expect(l.x).toBe(box.x + box.w / 2)
+  }
 })

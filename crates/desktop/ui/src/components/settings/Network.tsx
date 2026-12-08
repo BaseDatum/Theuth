@@ -35,7 +35,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { notify as toast } from '@/lib/notify'
-import { BOOTSTRAPPING_HINT, bootstrappingLabel, isPeerBootstrapping, usePeerSync } from '@/lib/peer-sync'
+import { BOOTSTRAPPING_HINT, bootstrappingLabel, isPeerBootstrapping, peerSyncBadge, snapshotLine, snapshotPercent, upgradeRequired, usePeerSync } from '@/lib/peer-sync'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
 import { LOCAL } from '@/link/engines'
@@ -178,13 +178,18 @@ export function relayChip(r: RelayState | null | undefined): { text: string; ok:
   return { text: `Relay · ${host} · ${r.error ?? 'not connected'}`, ok: false }
 }
 
-/** 183 §6.7 path chip: `LAN 2 ms`, `Relay 41 ms`, `offline 3h`, or `Syncing mesh history…` while bootstrapping; `online` from an engine too old to name its path. */
+/**
+ * 183 §6.7 path chip: `LAN 2 ms`, `Relay 41 ms`, `offline 3h`, or `Syncing mesh history…` while bootstrapping; `online` from an engine too old to name its path.
+ * A snapshot state (`peerSyncBadge`) wins over bootstrapping: `Copying history… 62%`, `Snapshot failed`, `Upgrade required` (dot `bad`).
+ */
 export function pathChip(
   p: Pick<Peer, 'reachable' | 'path' | 'rtt_ms' | 'last_seen_ms'>,
   now = Date.now(),
   sync?: PeerSync,
-): { text: string; dot: 'lan' | 'relay' | 'sync' | 'off' } {
+): { text: string; dot: 'lan' | 'relay' | 'sync' | 'bad' | 'off' } {
   if (!p.reachable) return { text: p.last_seen_ms > 0 ? `offline ${age(p.last_seen_ms, now)}` : 'offline', dot: 'off' }
+  const badge = peerSyncBadge(sync)
+  if (badge) return { text: badge.text, dot: badge.tone === 'bad' ? 'bad' : 'sync' }
   if (isPeerBootstrapping(sync)) return { text: bootstrappingLabel(sync), dot: 'sync' }
   const rtt = p.rtt_ms !== null ? ` ${p.rtt_ms} ms` : ''
   if (p.path === 'relay') return { text: `Relay${rtt}`, dot: 'relay' }
@@ -196,14 +201,62 @@ function PathChip({ peer, sync }: { peer: Peer; sync?: PeerSync }) {
   const dot = {
     lan: 'bg-success',
     relay: 'bg-warning',
-    sync: 'bg-warning animate-pulse',
+    sync: 'bg-warning animate-pulse motion-reduce:animate-none',
+    bad: 'bg-danger',
     off: 'ring-1 ring-fg-tertiary ring-inset',
   }[c.dot]
+  const title = c.dot === 'sync' ? BOOTSTRAPPING_HINT : c.dot === 'bad' ? (upgradeRequired(sync) ?? undefined) : undefined
   return (
-    <Chip tone={c.dot === 'sync' ? 'warn' : 'plain'} title={c.dot === 'sync' ? BOOTSTRAPPING_HINT : undefined}>
+    <Chip tone={c.dot === 'sync' ? 'warn' : c.dot === 'bad' ? 'bad' : 'plain'} title={title}>
       <span className={cn('size-1.5 rounded-full', dot)} aria-hidden="true" />
       {c.text}
     </Chip>
+  )
+}
+
+/**
+ * Under a peer's row: the engine's upgrade text, or the snapshot copy's bar and numbers (running), where it stopped
+ * (failed), or one quiet line (done). A running copy to an unreachable peer is stale and shows nothing.
+ */
+function PeerSnapshot({ peer, sync }: { peer: Peer; sync?: PeerSync }) {
+  const upgrade = upgradeRequired(sync)
+  if (upgrade) {
+    return (
+      <p data-upgrade-required={peer.id} className="min-w-0 border-l-2 border-danger-border pl-2 text-xs break-words text-fg-secondary">
+        {upgrade}
+      </p>
+    )
+  }
+  const state = sync?.snapshot?.state
+  if (!state || (state === 'running' && !peer.reachable)) return null
+  const line = snapshotLine(sync, Date.now())
+  if (!line) return null
+  const pct = snapshotPercent(sync)
+  return (
+    <div data-snapshot={peer.id} data-snapshot-state={state} className="flex min-w-0 flex-col gap-1">
+      {state === 'running' && (
+        <div
+          role="progressbar"
+          aria-label={pct === null ? `Snapshot copy to ${peer.name} (total unknown)` : `Snapshot copy to ${peer.name}`}
+          aria-valuemin={pct === null ? undefined : 0}
+          aria-valuemax={pct === null ? undefined : 100}
+          aria-valuenow={pct ?? undefined}
+          className="h-1.5 w-full overflow-hidden rounded-full bg-layer-3"
+        >
+          <div
+            className={cn(
+              'h-full rounded-full bg-warning',
+              pct === null ? 'w-1/3 animate-indeterminate motion-reduce:w-full motion-reduce:animate-none motion-reduce:opacity-40' : 'transition-[width] motion-reduce:transition-none',
+            )}
+            style={pct === null ? undefined : { width: `${pct}%` }}
+          />
+        </div>
+      )}
+      <div className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-xs text-fg-tertiary tabular-nums">
+        <span className="min-w-0 break-words">{line.left}</span>
+        {line.right && <span className="min-w-0 break-words">{line.right}</span>}
+      </div>
+    </div>
   )
 }
 
@@ -696,7 +749,9 @@ function Machines({
                   {renaming === p.id ? (
                     <RenameInput value={p.name} label="Machine name" onSave={(name) => rename.mutate({ id: p.id, name })} onDone={() => setRenaming(null)} />
                   ) : (
-                    p.name
+                    <span className="min-w-0 max-w-full truncate" title={p.name}>
+                      {p.name}
+                    </span>
                   )}
                   {isHub && HUB}
                   <PathChip peer={p} sync={byPeer.get(p.id)} />
@@ -816,6 +871,7 @@ function Machines({
                 </DropdownMenu>
               </div>
             </div>
+            <PeerSnapshot peer={p} sync={byPeer.get(p.id)} />
             {updateError && (
               <p
                 data-update-error={p.id}

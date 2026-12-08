@@ -22,6 +22,7 @@ import type { Task } from "@/rpc/bindings/method.roster.output"
 import type { TaskState } from "@/rpc/bindings/method.roster.output"
 import { AttachmentCount } from './Attachments'
 import { NewTaskSheet } from './NewTaskSheet'
+import { CostChip, CostFlag } from './TaskCost'
 import { type BoardView, applyBaseFilters, applyFilters, recallBoard, recallBoardScroll, rememberBoard, rememberBoardScroll, resolveView, takeOpenedTask } from './boardMemory'
 import { TaskList } from './TaskList'
 import { QueueBar, QueueList, useQueue, useQueueOpen } from './Queue'
@@ -37,6 +38,13 @@ const route = getRouteApi('/tasks/')
 // Radix Select refuses '' as a value: `any` stands for no filter, `all` for every project, labels get a prefix.
 const ANY = 'any'
 const ALL = 'all'
+// The two machine pickers: `machine` filters on a task's HOME (the machine that keeps and edits it, `Task.home`), `engine` on
+// where its work session RUNS (`Task.where`, the machine the agent works on). One word for both: machine.
+const HOMED_ON = 'Homed on'
+const RUNNING_ON = 'Running on'
+const HOMED_ON_HINT = 'Tasks that live on this machine: where the task is kept and edited'
+const RUNNING_ON_HINT = 'Tasks whose agent session is working on this machine right now'
+const MACHINE_HINT = 'Homed on: where a task lives. Running on: the machine its agent is working it on.'
 
 /** A card drag in flight: the task, the pointer, the column under it, and the source card's way out (Escape). */
 type Drag = { task: Task; x: number; y: number; over: TaskState | null; cancel(): void }
@@ -103,6 +111,8 @@ export function Board() {
   }
   const dragging = drag !== null
   const scroller = useRef<HTMLDivElement>(null)
+  // The list view scrolls vertically in the pane around the board's container: its virtual rows read that element.
+  const [pane, setPane] = useState<HTMLDivElement | null>(null)
   useEffect(() => {
     if (!dragging) return
     // Escape ends the gesture at its source, which releases capture and the finger's touchmove blocker too.
@@ -185,6 +195,7 @@ export function Board() {
   // 118: coming back, show where the user was — the card they opened (scrolled into view, ringed for a moment) or,
   // without one on this board, the horizontal position they left. Once per mount, on the first render with columns.
   const [returned, setReturned] = useState<string | null>(null)
+  const listed = useMemo(() => (visible ? listOrder(visible, search.cancelled === true) : []), [visible, search.cancelled])
   const placed = useRef(false)
   const loaded = tasks.data !== undefined
   useLayoutEffect(() => {
@@ -192,9 +203,11 @@ export function Board() {
     if (!loaded || placed.current || !el) return
     placed.current = true
     const id = takeOpenedTask()
-    const card = id ? Array.from(el.querySelectorAll<HTMLElement>('[data-task-id]')).find((c) => c.dataset.taskId === id) : undefined
-    if (card && id) {
-      card.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    // The list virtualises its rows: its task may be out of the DOM, and the list scrolls it in itself.
+    const inList = !!id && view === 'list' && !!visible?.some((t) => t.id === id)
+    const card = id && !inList ? Array.from(el.querySelectorAll<HTMLElement>('[data-task-id]')).find((c) => c.dataset.taskId === id) : undefined
+    if (id && (card || inList)) {
+      card?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
       setReturned(id)
     } else {
       el.scrollLeft = recallBoardScroll()
@@ -242,9 +255,10 @@ export function Board() {
           </Button>
         )}
         {!phone && <ShowOnly search={shownSearch} choices={choices} onChange={set} inline={false} />}
+        {/* Two machine filters that read alike but filter different things; both say what, in the same word (machine). */}
         <Select value={search.machine ?? ANY} onValueChange={(v) => set({ machine: v === ANY ? undefined : v })}>
-          <SelectTrigger size="sm" className="w-36" aria-label="Machine">
-            <SelectValue placeholder="Machine" />
+          <SelectTrigger size="sm" className={phone ? 'h-11 w-full' : 'w-52'} aria-label={HOMED_ON} title={HOMED_ON_HINT}>
+            <SelectValue placeholder={`${HOMED_ON}: any machine`}>{`${HOMED_ON}: ${search.machine === undefined ? 'any machine' : (engines(mesh.data).find((e) => e.id === search.machine)?.name ?? 'unknown machine')}`}</SelectValue>
           </SelectTrigger>
           <SelectContent>
             <SelectItem value={ANY}>Any machine</SelectItem>
@@ -257,19 +271,20 @@ export function Board() {
           </SelectContent>
         </Select>
         <Select value={search.engine ?? ANY} onValueChange={(v) => set({ engine: v === ANY ? undefined : v })}>
-          <SelectTrigger size="sm" className="w-44" aria-label="Work session on">
-            <SelectValue placeholder="Work session on" />
+          <SelectTrigger size="sm" className={phone ? 'h-11 w-full' : 'w-56'} aria-label={RUNNING_ON} title={RUNNING_ON_HINT}>
+            <SelectValue placeholder={`${RUNNING_ON}: any machine`}>{`${RUNNING_ON}: ${search.engine ?? 'any machine'}`}</SelectValue>
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value={ANY}>Work session: any node</SelectItem>
+            <SelectItem value={ANY}>Any machine</SelectItem>
             {nodesOf(mesh.data).map((n) => (
               <SelectItem key={n.name} value={n.name}>
                 {n.name}
-                {n.here && <span className="text-fg-tertiary"> · this node</span>}
+                {n.here && <span className="text-fg-tertiary"> · this machine</span>}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
+        {phone && <p className="basis-full text-xs text-fg-tertiary">{MACHINE_HINT}</p>}
         <Label className="flex items-center gap-2 text-[13px] text-fg-secondary">
           <Switch checked={search.cancelled === true} onCheckedChange={(v) => set({ cancelled: v || undefined })} />
           Cancelled
@@ -312,7 +327,7 @@ export function Board() {
        */}
       <Collapsible open={queueOpen} onOpenChange={setQueueOpen} className="flex min-h-0 flex-1 flex-col">
         <QueueBar items={queue} />
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <div ref={setPane} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
           {queue.total > 0 && (
             <CollapsibleContent className="shrink-0">
               <QueueList items={queue} />
@@ -331,7 +346,15 @@ export function Board() {
             )}
             {tasks.isError && <p className="p-6 text-center text-sm text-fg-tertiary">{tasks.error.message}</p>}
             {visible && view === 'list' && (
-              <TaskList tasks={listOrder(visible, search.cancelled === true)} parentTitles={hierarchy.titles} mesh={mesh.data} returned={returned} />
+              <TaskList
+                tasks={listed}
+                parentTitles={hierarchy.titles}
+                kids={hierarchy.kids}
+                mesh={mesh.data}
+                returned={returned}
+                onMove={(t, state) => move.mutate({ id: t.id, state })}
+                scrollEl={pane}
+              />
             )}
             {visible && view === 'board' && (
               <div className="flex h-full snap-x gap-3 p-3">
@@ -485,6 +508,8 @@ export function TaskCard({
               {children.done}/{children.total}
             </span>
           )}
+          <CostFlag task={t} />
+          <CostChip task={t} className="max-w-full whitespace-normal" />
           <span className="ml-auto text-fg-tertiary tabular-nums">{age(t.updated_ms)}</span>
         </div>
         {(t.blockers.length > 0 || kids) && (

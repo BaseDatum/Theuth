@@ -40,6 +40,7 @@ pub fn hire_task(file: &AgentFile, proposed_by: &str, manager: tasks::Owner) -> 
         priority: None,
         blockers: vec![],
         accent: None,
+        why: None,
     }
 }
 

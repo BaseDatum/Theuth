@@ -7,6 +7,7 @@ import { notify as toast } from '@/lib/notify'
 import { isDesktop, openExternal } from '@/lib/platform'
 import { useConnection } from '@/store/connection'
 import { cn } from 'cn'
+import { safeChromeStyle } from '@/components/ui/safe-chrome'
 
 export type ImageLightboxProps = {
   open: boolean
@@ -394,12 +395,7 @@ export function ImageLightbox({ open, src: initialSrc, resolveSrc, name, caption
       aria-label={label}
       data-image-lightbox
       className="note-lightbox-backdrop fixed inset-0 z-50 flex flex-col bg-black/75 backdrop-blur-md"
-      style={{
-        paddingTop: 'var(--safe-top)',
-        paddingRight: 'var(--safe-right)',
-        paddingBottom: 'var(--safe-bottom)',
-        paddingLeft: 'var(--safe-left)',
-      }}
+      style={safeChromeStyle(undefined, undefined)}
       onClick={(e) => {
         if (suppressBackdropClick.current) return
         if (e.target === e.currentTarget || e.target === stageRef.current) onClose()

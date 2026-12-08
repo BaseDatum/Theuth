@@ -9,11 +9,12 @@ import {
 } from '@/components/sidebar/CreateTerminal'
 import { keys as taskKeys } from '@/components/tasks/queries'
 import { toRef } from '@/lib/attach'
+import { useLiveUserTerminals } from '@/lib/liveTerminals'
 import { notify as toast } from '@/lib/notify'
 import { openPopout } from '@/lib/popout'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { supports } from '@/rpc/discovery'
-import { terminalKey, useUserTerminals, type UserTerminal } from '@/store/terminals'
+import { terminalKey, type UserTerminal } from '@/store/terminals'
 import type { LibraryRow, LibrarySource, LibrarySourceContext, LibrarySourceResult } from '../librarySources'
 import { EMPTY_ROWS, LIBRARY_QUERY_OPTIONS } from './helpers'
 
@@ -45,7 +46,7 @@ export const terminalsSource: LibrarySource = {
     const hasMeshQuery = useQuerySupport(['mesh_status'])
     const canTerminals = supports(ctx.discovery, nodeTerminalRequirements)
     const canMesh = canTerminals && hasMeshQuery
-    const userTerminals = useUserTerminals((s) => s.terminals)
+    const userTerminals = useLiveUserTerminals(ctx.api, canTerminals)
     const [launchingNode, setLaunchingNode] = useState<string | null>(null)
 
     // Mesh launch nodes are fetched lazily only when the `terminal` chip/token is explicitly active.

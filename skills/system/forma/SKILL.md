@@ -66,6 +66,48 @@ viz = await scene3d_build(
 )
 ```
 
+### Inspect-and-Gate Loop (After Every `model_eval` / `model_render`)
+
+Run this 4-step check after every build before handing over:
+
+1. **Render:** `model_eval(render=True)` attaches a 2×2 `quad` contact sheet. Follow up with `model_render(artifact=..., view=..., size=1024)` for the views that matter (`front`/`back`/`left`/`right`/`top` for alignment, `hero` for perspective shading, `part="<name>"` to isolate a sub-part; keep `size <= 1024` so the PNG attaches for visual inspection).
+2. **Measure:** Read `res["observation"]` from `model_eval` — each part prints `WT=ok|BAD NM=<n> B=<n> ... bbox=[...]..[...] size=[sx,sy,sz]` in the script's declared `units(...)`, plus any `section(part, z)` / `clearance(a, b)` queries (`model_render` returns `observation=None`). For a dimensioned 3-view drawing, run `model_export(artifact=..., format="svg")`.
+3. **Check:** Compare `size`/`bbox` and query distances against the user's request with tolerance, check `WT=ok NM=0 B=0` and `res["notes"]` (self-intersection, micro-sliver, or clamp warnings), and visually inspect the attached render(s) for seams, gaps, collisions, missing features, and framing.
+4. **Gate:** Apply the rubric below. **PASS** → hand over (`show` / `Model3D`). **WARN** → hand over and name the issue explicitly. **FAIL** → fix the script, re-run `model_eval`, and re-inspect first.
+
+#### Handover Quality Rubric
+
+| Criterion | PASS | WARN | FAIL (fix first) |
+|---|---|---|---|
+| **Dimensions** | Within `±1%` or `±0.5 mm` (whichever is larger) of requested sizes in `observation` (`size`/`bbox`) or `svg` blueprint | Off by `> 1%` (and `> 0.5 mm`) up to `±5%` | Off by `> 5%` or wrong units |
+| **Watertight & seams** | `WT=ok NM=0 B=0`, no self-intersection/sliver warnings in `notes`, no visible seams or gaps in render | Minor micro-sliver `notes` warning on a visual-only model with no visible seam | `WT=BAD`, `NM > 0`, `B > 0`, self-intersection warning in `notes`, or visible seam/gap/coplanar z-fighting |
+| **Part alignment** | Mates and offsets match request (`clearance(...)` / `bbox` within tolerance) and look flush/clear in ortho views | Non-functional cosmetic offset `<= 2%` (or `<= 1 mm`), no collision | Unintended overlap/collision, floating gap, or misaligned holes/axes |
+| **Requested features** | Every requested part, cutout, hole count, and feature is present | Cosmetic detail simplified within Forma's non-goals (e.g. `bevel` chamfer instead of B-rep fillet) | Any requested part, cutout, or feature missing or wrong count |
+| **Render readability** | Model framed cleanly in `quad`/`hero`, key features and holes legible without clipping or silhouette ambiguity | Slightly tight crop or low contrast on a secondary angle, primary features clear | Clipped, occluded, blank, or unreadable render |
+
+#### Worked Catch: Unit Slip on an 80 mm Bracket
+
+User request: *"80 × 40 × 8 mm mounting bracket with a Ø10 mm center through-hole."*
+
+1. **First pass (unit slip — cm numbers under `units("mm")`):**
+   ```python
+   res = await model_eval(
+       script='units("mm")\nbracket = box(8, 4, 0.8, z0=0) | cut(cyl(0.5, 2, at=(0, 0, 0.4)))',
+       strict=True, title="bracket",
+   )
+   ```
+   `res["observation"]` prints `- bracket: ... WT=ok NM=0 B=0 ... bbox=[-4.00,-2.00,0.00]..[4.00,2.00,0.80] size=[8.00,4.00,0.80]`.
+2. **Inspect & grade:** Mesh is watertight and the `quad` preview looks proportional, but `size` is `8 × 4 × 0.8 mm` instead of `80 × 40 × 8 mm` (−90%, far beyond `±5%`) → **FAIL (Dimensions)**. Fix before handing over.
+3. **Fix & re-render:**
+   ```python
+   res = await model_eval(
+       script='units("mm")\nbracket = box(80, 40, 8, z0=0) | cut(cyl(5, 20, at=(0, 0, 4)))',
+       strict=True, title="bracket",
+   )
+   hero = await model_render(artifact=res["artifact"]["id"], view="hero", size=1024)
+   ```
+   `res["observation"]` now reports `WT=ok NM=0 B=0 ... size=[80.00,40.00,8.00]` (0% error), `res["notes"]` is empty, and both `quad` and `hero` renders show a clean Ø10 mm through-hole with no seams → **PASS** → hand over via `show(path=res["artifact"]["path"], title="80x40x8 mm mounting bracket")`.
+
 ---
 
 ## 3. Forma-Pipe Language Cheat-Sheet

@@ -49,6 +49,15 @@ pub trait BoardsApi {
     /// Flip an agent's `paused:` line; paused agents receive no wakes (67 §6.4).
     #[method(name = "agent_pause")]
     async fn agent_pause(&self, name: String, paused: bool) -> RpcResult<()>;
+    /// Lift an agent's active rate-limit breach: clears the breach, resets the breached
+    /// rolling 60-minute window(s), and resumes the agent if paused. Works for `theuth`
+    /// (clears breach & resets window) and `session:<uuid>` (exempt owner chat) too.
+    #[method(name = "agent_limit_lift")]
+    async fn agent_limit_lift(
+        &self,
+        name: String,
+        limit: Option<roster::LimitKind>,
+    ) -> RpcResult<()>;
     /// Approve a proposed agent: clears `proposed_by`, unpauses (67 §6.5).
     #[method(name = "agent_approve", with_extensions)]
     async fn agent_approve(&self, name: String) -> RpcResult<()>;
@@ -194,6 +203,14 @@ impl BoardsApiServer for Server {
 
     async fn agent_pause(&self, name: String, paused: bool) -> RpcResult<()> {
         send(&roster_actor()?, roster::PauseAgent { name, paused }).await
+    }
+
+    async fn agent_limit_lift(
+        &self,
+        name: String,
+        limit: Option<roster::LimitKind>,
+    ) -> RpcResult<()> {
+        send(&roster_actor()?, roster::LiftAgentLimits { name, limit }).await
     }
 
     async fn agent_approve(&self, ext: &Extensions, name: String) -> RpcResult<()> {

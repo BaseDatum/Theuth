@@ -55,17 +55,23 @@ internal sealed partial class RailPillsWindow : ToolWindow
     private RailPills pills = RailPills.Empty;
     private Panel? micSlot;
     private Border? inboxPill;
+    private readonly Dictionary<RailPillKind, Border> pillViews = new(); // the live capsules: the hover highlight repaints them in place
+    private RailPillKind? hoveredPill;
+    private RailPillKind? activePill;
     private TextBlock? badge; // the gold count beneath the wordmark (N1)
     private bool lastRecording;
+    private RailDotWindow? dotWindow; // 0578: the collapsed dot's per-pixel-alpha window (the regioned circle is the fallback)
 
-    public RailPillsWindow(Store store, RailPresence presence, string side, bool visible = true)
+    public RailPillsWindow(Store store, RailPresence presence, string side, bool visible = true, RailCollapsedShape shape = RailCollapsedShape.Sliver)
         : base("theuth rail", WINDOW_EX_STYLE.WS_EX_NOACTIVATE | WINDOW_EX_STYLE.WS_EX_LAYERED | WINDOW_EX_STYLE.WS_EX_TRANSPARENT,
                excludeFromCapture: !Flags.Shareable)
     {
+        UseChrome(RailWindowChrome.Rail); // 01a24f60-3bfd: no DWM border, no rounded corners, no non-client frame
         this.store = store;
         suspended = !visible;
         Presence = presence;
-        Side = side == "left" ? "left" : "right";
+        Side = CompanionSettings.EffectiveRailSide(side); // pills are on whenever this window shows, so Top is available
+        CollapsedShape = RailGeometry.EffectiveShape(shape, separatePills: true);
         animate = SystemEffects.AnimationsOn;
         root = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top, Background = Theme.Transparent };
         AutomationProperties.SetAutomationId(root, "rail");
@@ -107,6 +113,14 @@ internal sealed partial class RailPillsWindow : ToolWindow
 
     public string Side { get; private set; }
 
+    /// <summary>Settings › Rail › Collapsed shape (sliver | dot), used by both collapsing presences.</summary>
+    public RailCollapsedShape CollapsedShape { get; private set; }
+
+    private RailDock Dock => RailDockText.FromRaw(Side);
+
+    /// <summary>The anchor a panel opens from, for a pill rectangle (physical px): beside a left/right rail, below a top one.</summary>
+    public PanelAnchor AnchorFor(RECT pillRect) => new(PanelAnchorKind.Rail, pillRect, Side == "left", Side == "top");
+
     private bool suspended;
 
     /// <summary>149 §3.8 escape hatch (recheck N4): Settings › Rail › Separate pills turned off — hide the pills and stop their poll (the strip takes over).</summary>
@@ -118,6 +132,7 @@ internal sealed partial class RailPillsWindow : ToolWindow
         quietTimer?.Stop();
         quietTimer = null;
         HideWindow();
+        dotWindow?.Hide();
         Log.Write("rail pills suspended (strip on)");
     }
 
@@ -139,6 +154,14 @@ internal sealed partial class RailPillsWindow : ToolWindow
     public bool Collapsed => collapsed;
 
     public RailPills Pills => pills;
+
+    /// <summary>The pill whose panel is open stays highlighted like a hovered one (Mac <c>activeItem</c>); null = none.</summary>
+    public void SetActivePill(RailPillKind? kind)
+    {
+        if (activePill == kind) return;
+        activePill = kind;
+        ApplyHighlights(root.ActualTheme);
+    }
 
     /// <summary>The last foreground window that is not the companion's (the hand-back target, the panel's "previous").</summary>
     public HWND LastForeign { get; private set; }
@@ -173,10 +196,11 @@ internal sealed partial class RailPillsWindow : ToolWindow
     public int DotCount => dotViews.Count;
 
     /// <summary>Settings › Rail changed (W3): apply live.</summary>
-    public void Apply(RailPresence presence, string side)
+    public void Apply(RailPresence presence, string side, RailCollapsedShape shape = RailCollapsedShape.Sliver)
     {
         Presence = presence;
-        Side = side == "left" ? "left" : "right";
+        Side = CompanionSettings.EffectiveRailSide(side);
+        CollapsedShape = RailGeometry.EffectiveShape(shape, separatePills: true);
         quietTimer?.Stop();
         quietTimer = null;
         if (collapsed && (presence == RailPresence.Expanded || (presence == RailPresence.SliverWhenQuiet && !store.Rail.Quiet))) SetCollapsed(false);
@@ -226,41 +250,55 @@ internal sealed partial class RailPillsWindow : ToolWindow
         micSlot = null;
         inboxPill = null;
         badge = null;
+        pillViews.Clear();
         rectsDirty = true;
         pills = DerivePills();
         lastRecording = pills.Recording;
         if (collapsed)
         {
             root.Margin = new Thickness(0);
-            var sliver = new Border
-            {
-                Width = SliverWidth, Height = SliverHeight, CornerRadius = new CornerRadius(4), Background = Theme.Brush(NativeLook.TextTertiary, theme),
-                HorizontalAlignment = Side == "left" ? HorizontalAlignment.Left : HorizontalAlignment.Right,
-            };
-            AutomationProperties.SetAutomationId(sliver, "rail-sliver");
+            // One neutral fill for both shapes (RailGeometry.CollapsedFill); the dot is a 12 epx circle centred in its 24 epx hover region.
+            var vis = RailGeometry.CollapsedVisualSize(CollapsedShape, Dock);
+            var win = RailGeometry.CollapsedWindowSize(CollapsedShape, Dock);
+            var fill = Theme.Brush(RailGeometry.CollapsedFill(CollapsedShape), theme);
+            double scale = Scale;
+            var dotPx = RailSurface.DotPx(scale); // the pure placement: the window, the region and this drawing share it
+            double bleed = RailSurface.BleedAt(scale);
+            var gridSize = CollapsedShape == RailCollapsedShape.Dot ? new RailSize(dotPx.Window / scale, dotPx.Window / scale) : win;
+            FrameworkElement neutral = CollapsedShape == RailCollapsedShape.Dot
+                ? new Microsoft.UI.Xaml.Shapes.Ellipse { Width = dotPx.Diameter / scale + 2 * bleed, Height = dotPx.Diameter / scale + 2 * bleed, Fill = fill, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(dotPx.Left / scale - bleed, dotPx.Top / scale - bleed, 0, 0) }
+                : new Border { Width = vis.Width, Height = vis.Height, CornerRadius = new CornerRadius(0), Background = fill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var sliver = new Grid { Width = gridSize.Width, Height = gridSize.Height, Background = Theme.Transparent };
+            sliver.Children.Add(neutral);
+            AutomationProperties.SetAutomationId(sliver, CollapsedShape == RailCollapsedShape.Dot ? "rail-dot" : "rail-sliver");
             AutomationProperties.SetName(sliver, "theuth rail, quiet");
             root.Children.Add(sliver);
             hits.Add((sliver, "sliver"));
             return;
         }
         root.Margin = new Thickness(0);
-        var stack = new StackPanel { Spacing = RailPillsModel.Gap, Margin = new Thickness(Margin), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top };
+        var stack = new StackPanel { Orientation = Dock.IsHorizontal() ? Orientation.Horizontal : Orientation.Vertical, Spacing = RailPillsModel.Gap, Margin = new Thickness(Margin), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top };
         stack.Children.Add(InboxPill(theme));
         stack.Children.Add(AgentsPill(theme));
         stack.Children.Add(ActionsPill(theme));
         stack.Children.Add(MorePill(theme));
         root.Children.Add(stack);
+        ApplyHighlights(theme);
     }
 
-    private Border Pill(ElementTheme theme, double height, string id, string name)
+    /// <summary>One capsule: <paramref name="length"/> along the dock axis (height in a vertical rail, width under Top), 52 epx across.</summary>
+    private Border Pill(ElementTheme theme, double length, string id, string name, RailPillKind kind)
     {
+        bool h = Dock.IsHorizontal();
+        double bleed = RailSurface.BleedAt(Scale); // 0578: the capsule is drawn this much past the window region, so GDI's hard edge never cuts its anti-aliased rim
         var b = new Border
         {
-            Width = RailPillsModel.PillWidth, Height = height, CornerRadius = new CornerRadius(RailPillsModel.Radius),
-            Background = Theme.Brush(NativeLook.SolidBackgroundBase, theme), BorderBrush = Theme.Brush(NativeLook.CardStroke, theme), BorderThickness = new Thickness(1),
+            Width = (h ? length : RailPillsModel.PillWidth) + 2 * bleed, Height = (h ? RailPillsModel.PillWidth : length) + 2 * bleed, Margin = new Thickness(-bleed), CornerRadius = new CornerRadius(RailPillsModel.Radius + bleed),
+            Background = Theme.Brush(NativeLook.SolidBackgroundBase, theme), BorderBrush = Theme.Brush(NativeLook.CardStroke, theme), BorderThickness = new Thickness(1 + bleed), BackgroundSizing = BackgroundSizing.OuterBorderEdge, // the hairline is composited over the fill, not over the window's black; // the hairline stays 1 epx inside the region; the bleed ring is clipped
         };
         AutomationProperties.SetAutomationId(b, id);
         AutomationProperties.SetName(b, name);
+        pillViews[kind] = b;
         return b;
     }
 
@@ -280,7 +318,7 @@ internal sealed partial class RailPillsWindow : ToolWindow
 
     private Border InboxPill(ElementTheme theme)
     {
-        var pill = Pill(theme, RailPillsModel.PillWidth, "pill-inbox", RailPillsModel.Describe(RailPillKind.Inbox, pills));
+        var pill = Pill(theme, RailPillsModel.PillWidth, "pill-inbox", RailPillsModel.Describe(RailPillKind.Inbox, pills), RailPillKind.Inbox);
         var grid = new Grid();
         // §3.1: "the wordmark with the gold count beneath" — both inside the capsule (149 recheck N1: a corner badge was cut by the
         // screen edge). With a count the wordmark rises to make room; without, it sits centred.
@@ -291,12 +329,12 @@ internal sealed partial class RailPillsWindow : ToolWindow
         word.HorizontalAlignment = HorizontalAlignment.Center;
         if (!pills.Connected) word.Opacity = 0.45;
         column.Children.Add(word);
-        if (pills.InboxGold)
+        if (RailItems.State(RailPillKind.Inbox, pills, null, null).BadgeText is { } badgeText) // the item badge: the count, "99+" above 99
         {
             var n = pills.InboxCount;
             var count = new TextBlock
             {
-                Text = n > 99 ? "99+" : $"{n}", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Theme.Brush(NativeLook.AccentText, theme), // R1: the count is text
+                Text = badgeText, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Theme.Brush(NativeLook.AccentText, theme), // R1: the count is text
                 HorizontalAlignment = HorizontalAlignment.Center, TextAlignment = TextAlignment.Center,
             };
             AutomationProperties.SetAutomationId(count, "needs-you-count");
@@ -327,7 +365,8 @@ internal sealed partial class RailPillsWindow : ToolWindow
     private Border AgentsPill(ElementTheme theme)
     {
         int n = pills.Dots.Count;
-        var pill = Pill(theme, RailPillsModel.AgentsPillHeight(n, pills.Overflow), "pill-agents", RailPillsModel.Describe(RailPillKind.Agents, pills));
+        bool horiz = Dock.IsHorizontal();
+        var pill = Pill(theme, RailPillsModel.AgentsPillLength(Dock, n, pills.Overflow), "pill-agents", RailPillsModel.Describe(RailPillKind.Agents, pills), RailPillKind.Agents);
         if (n == 0)
         {
             // Keeps its shape with no agents (§3.1); a press still opens the (empty) agents panel.
@@ -338,11 +377,11 @@ internal sealed partial class RailPillsWindow : ToolWindow
                 CancelDeferredHandBack();
                 AgentsClicked?.Invoke(ScreenRectOf(pill));
             };
-            pill.Child = empty;
+            pill.Child = WithRunningDot(empty, pill);
             hits.Add((pill, RailPillKind.Agents));
             return pill;
         }
-        var col = new StackPanel { Spacing = RailPillsModel.DotGap, Padding = new Thickness(0, RailPillsModel.DotPad, 0, RailPillsModel.DotPad), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top };
+        var col = new StackPanel { Orientation = horiz ? Orientation.Horizontal : Orientation.Vertical, Spacing = RailPillsModel.DotGap, Padding = horiz ? new Thickness(RailPillsModel.DotPad, 0, RailPillsModel.DotPad, 0) : new Thickness(0, RailPillsModel.DotPad, 0, RailPillsModel.DotPad), HorizontalAlignment = horiz ? HorizontalAlignment.Left : HorizontalAlignment.Center, VerticalAlignment = horiz ? VerticalAlignment.Center : VerticalAlignment.Top };
         int i = 0;
         foreach (var d in pills.Dots)
         {
@@ -357,9 +396,18 @@ internal sealed partial class RailPillsWindow : ToolWindow
                 scale.ScaleY = RailPillsModel.HoverScale;
             }
             var b = Flat(glyph, $"dot-{i}", d.Detail, RailPillsModel.DotSize, RailPillsModel.DotSize);
-            b.Margin = new Thickness(0, -RailPillsModel.DotGap / 2, 0, -RailPillsModel.DotGap / 2); // a taller hit target than the 12 epx dot
-            b.Height = RailPillsModel.DotSize + RailPillsModel.DotGap;
-            b.Width = RailPillsModel.PillWidth - 8;
+            if (horiz)
+            {
+                b.Margin = new Thickness(-RailPillsModel.DotGap / 2, 0, -RailPillsModel.DotGap / 2, 0); // the same taller hit target, along x
+                b.Width = RailPillsModel.DotSize + RailPillsModel.DotGap;
+                b.Height = RailPillsModel.PillWidth - 8;
+            }
+            else
+            {
+                b.Margin = new Thickness(0, -RailPillsModel.DotGap / 2, 0, -RailPillsModel.DotGap / 2); // a taller hit target than the 12 epx dot
+                b.Height = RailPillsModel.DotSize + RailPillsModel.DotGap;
+                b.Width = RailPillsModel.PillWidth - 8;
+            }
             var dot = d;
             b.PointerEntered += (_, _) => HoverDot(dot.Id, dot.Session, scale, true);
             b.PointerExited += (_, _) => HoverDot(dot.Id, dot.Session, scale, false);
@@ -377,12 +425,32 @@ internal sealed partial class RailPillsWindow : ToolWindow
             col.Children.Add(new TextBlock
             {
                 Text = $"+{pills.Overflow}", FontSize = 12, Foreground = Theme.Brush(NativeLook.TextSecondary, theme),
-                HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, -6, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                Margin = horiz ? new Thickness(-6, 0, 0, 0) : new Thickness(0, -6, 0, 0),
             });
         }
-        pill.Child = col;
+        pill.Child = WithRunningDot(col, pill);
         hits.Add((pill, RailPillKind.Agents));
         return pill;
+    }
+
+    /// <summary>The agents pill's running dot (the Mac's item dot): a 6 epx success disc in the pill's top-right corner while any agent works.</summary>
+    private UIElement WithRunningDot(UIElement content, Border pill)
+    {
+        if (!RailItems.State(RailPillKind.Agents, pills, null, null).RunningDot) return content;
+        var theme = root.ActualTheme;
+        var dot = new Microsoft.UI.Xaml.Shapes.Ellipse
+        {
+            Width = RailItems.RunningDotSize, Height = RailItems.RunningDotSize, Fill = Theme.Brush(NativeLook.Success, theme),
+            Stroke = Theme.Brush(NativeLook.SolidBackgroundBase, theme), StrokeThickness = 1.5, HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 5, 5, 0), IsHitTestVisible = false,
+        };
+        AutomationProperties.SetAutomationId(dot, "pill-agents-running");
+        AutomationProperties.SetName(dot, "an agent is working");
+        var grid = new Grid();
+        grid.Children.Add(content);
+        grid.Children.Add(dot);
+        return grid;
     }
 
     private void HoverDot(string id, string? session, ScaleTransform scale, bool on)
@@ -411,10 +479,11 @@ internal sealed partial class RailPillsWindow : ToolWindow
 
     private Border ActionsPill(ElementTheme theme)
     {
-        var pill = Pill(theme, RailPillsModel.PillWidth, "pill-actions", RailPillsModel.Describe(RailPillKind.Actions, pills));
+        bool horiz = Dock.IsHorizontal();
+        var pill = Pill(theme, horiz ? RailPillsModel.ActionsLength : RailPillsModel.PillWidth, "pill-actions", RailPillsModel.Describe(RailPillKind.Actions, pills), RailPillKind.Actions);
         // ask · mic · point stacked in a 52 epx capsule: three 16 epx targets, the mic in the middle.
-        var col = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-        var ask = Flat(Theme.Icon("\uE70F", theme, NativeLook.TextSecondary, 12), "act-ask", "Ask theuth", 44, 16); // Edit (E70F): "ask"
+        var col = new StackPanel { Orientation = horiz ? Orientation.Horizontal : Orientation.Vertical, Spacing = 0, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+        var ask = Flat(Theme.Icon("\uE70F", theme, NativeLook.TextSecondary, 12), "act-ask", "Ask theuth", horiz ? 28 : 44, horiz ? 44 : 16); // Edit (E70F): "ask"
         ask.Click += (_, _) =>
         {
             CancelDeferredHandBack();
@@ -425,7 +494,7 @@ internal sealed partial class RailPillsWindow : ToolWindow
         if (speaking) micSlot.Children.Add(Theme.Icon("\uE767", theme, NativeLook.AccentText, 12));
         else if (pills.Recording) micSlot.Children.Add(PillGlyphs.LevelBars(pills.Levels, 18, 3, theme));
         else micSlot.Children.Add(Theme.Icon(NativeLook.Glyph.Microphone, theme, NativeLook.TextSecondary, 12));
-        var mic = Flat(micSlot, speaking ? "act-speaking" : "act-mic", speaking ? "Speaking — click to stop" : pills.Recording ? "Listening" : "Talk to theuth", 44, 18);
+        var mic = Flat(micSlot, speaking ? "act-speaking" : "act-mic", speaking ? "Speaking — click to stop" : pills.Recording ? "Listening" : "Talk to theuth", 44, horiz ? 44 : 18);
         mic.Click += (_, _) =>
         {
             CancelDeferredHandBack();
@@ -436,7 +505,7 @@ internal sealed partial class RailPillsWindow : ToolWindow
             }
             AskClicked?.Invoke(ScreenRectOf(pill));
         };
-        var point = Flat(Theme.Icon(NativeLook.Glyph.Camera, theme, NativeLook.TextSecondary, 12), "act-point", "Point and say", 44, 16);
+        var point = Flat(Theme.Icon(NativeLook.Glyph.Camera, theme, NativeLook.TextSecondary, 12), "act-point", "Point and say", horiz ? 28 : 44, horiz ? 44 : 16);
         point.Click += (_, _) => PointClicked?.Invoke();
         col.Children.Add(ask);
         col.Children.Add(mic);
@@ -451,13 +520,35 @@ internal sealed partial class RailPillsWindow : ToolWindow
 
     private Border MorePill(ElementTheme theme)
     {
-        var pill = Pill(theme, RailPillsModel.MoreHeight, "pill-more", "More");
+        var pill = Pill(theme, RailPillsModel.MoreHeight, "pill-more", "More", RailPillKind.More);
         var dots = Theme.Icon(NativeLook.Glyph.More, theme, NativeLook.TextSecondary, 12); // More (E712), not a "···" character
-        var b = Flat(dots, "pill-more-button", "More", RailPillsModel.PillWidth, RailPillsModel.MoreHeight);
-        b.Click += (_, _) =>
+        FrameworkElement face = dots;
+        if (RailStatus.SettingsDotVisible(store.Connection))
+        {
+            // Mac RailPills.swift:137: the settings item carries a red dot while the engine is not open. The More pill is Windows' status/settings
+            // entry (the status menu with Settings…), so the dot sits under its glyph.
+            var grid = new Grid();
+            grid.Children.Add(dots);
+            var dot = new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 5, Height = 5, Fill = Theme.Brush(NativeLook.Critical, theme), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 3) };
+            var state = store.Connection.ToString().ToLowerInvariant();
+            AutomationProperties.SetAutomationId(dot, "pill-more-dot");
+            AutomationProperties.SetName(dot, $"engine: {state}");
+            grid.Children.Add(dot);
+            face = grid;
+        }
+        var b = Flat(face, "pill-more-button", "More", Dock.IsHorizontal() ? RailPillsModel.MoreHeight : RailPillsModel.PillWidth, Dock.IsHorizontal() ? RailPillsModel.PillWidth : RailPillsModel.MoreHeight);
+        void OpenMenu()
         {
             var r = ScreenRectOf(pill);
-            MoreClicked?.Invoke(new System.Drawing.Point(Side == "left" ? r.right : r.left, r.top));
+            var at = RailGeometry.MenuAnchor(Dock, new RailRect(r.left, r.top, r.right - r.left, r.bottom - r.top)); // beside a side rail, below a top one
+            MoreClicked?.Invoke(new System.Drawing.Point((int)Math.Round(at.X), (int)Math.Round(at.Y)));
+        }
+        b.Click += (_, _) => OpenMenu();
+        // Mac RailPills.swift:156: a right-click on the settings item opens the status menu (here, as on a left click, the same menu).
+        b.RightTapped += (_, e) =>
+        {
+            e.Handled = true;
+            OpenMenu();
         };
         pill.Child = b;
         hits.Add((pill, RailPillKind.More));
@@ -471,41 +562,67 @@ internal sealed partial class RailPillsWindow : ToolWindow
         double wEpx, hEpx;
         if (collapsed)
         {
-            wEpx = SliverWidth;
-            hEpx = SliverHeight;
+            var win = RailGeometry.CollapsedWindowSize(CollapsedShape, Dock);
+            wEpx = win.Width;
+            hEpx = win.Height;
         }
         else
         {
-            wEpx = RailPillsModel.WindowWidth;
-            hEpx = RailPillsModel.StackHeight(pills.Dots.Count, pills.Overflow) + 2 * Margin;
+            var stack = RailPillsModel.StackSize(Dock, pills.Dots.Count, pills.Overflow);
+            wEpx = stack.Width + 2 * Margin;
+            hEpx = stack.Height + 2 * Margin;
         }
         var wa = DisplayArea.Primary.WorkArea;
-        int w = Math.Max(1, (int)Math.Round(wEpx * scale));
+        int w = Math.Min(wa.Width, Math.Max(1, (int)Math.Round(wEpx * scale)));
         int h = Math.Min(wa.Height, Math.Max(1, (int)Math.Round(hEpx * scale)));
-        int x = Side == "left" ? wa.X : wa.X + wa.Width - w;
-        int y = wa.Y + (wa.Height - h) / 2;
+        if (collapsed && CollapsedShape == RailCollapsedShape.Dot) w = h = RailSurface.DotPx(scale).Window; // the circle centred to the device pixel
+        var frame = RailGeometry.WindowFrame(new RailRect(wa.X, wa.Y, wa.Width, wa.Height), Dock, new RailSize(w, h));
+        int x = (int)Math.Floor(frame.X), y = (int)Math.Floor(frame.Y);
         Place(new RectInt32(x, y, w, h));
-        ApplyShape(scale);
+        bool dotDrawn = UpdateDot(x, y, scale);
+        ApplyShape(scale, dotDrawn);
         rectsDirty = true;
     }
 
     /// <summary>The window region: every pill capsule; the sliver when collapsed.</summary>
-    private void ApplyShape(double scale)
+    /// <summary>The collapsed dot is drawn by <see cref="RailDotWindow"/> (anti-aliased, per-pixel alpha) at the rail window's rect; any other state hides it. False when it could not be drawn.</summary>
+    private bool UpdateDot(int x, int y, double scale)
     {
+        if (!collapsed || CollapsedShape != RailCollapsedShape.Dot || suspended)
+        {
+            dotWindow?.Hide();
+            return false;
+        }
+        dotWindow ??= new RailDotWindow(ExcludedFromCapture);
+        var c = Theme.ColorOf(RailGeometry.CollapsedFill(CollapsedShape), root.ActualTheme);
+        // opaque, as before: the token's colour over black (878787 in dark mode), so the dot is visible on a light page as well as a dark one
+        bool ok = dotWindow.Show(x, y, RailSurface.DotPx(scale), 255, (byte)(c.R * c.A / 255), (byte)(c.G * c.A / 255), (byte)(c.B * c.A / 255));
+        if (!ok) Log.Write("rail pills: the dot window could not be drawn; the regioned circle stays");
+        return ok;
+    }
+
+    private void ApplyShape(double scale, bool dotDrawn)
+    {
+        if (dotDrawn)
+        {
+            if (!Shape.Empty(Hwnd)) Log.Write($"rail pills: SetWindowRgn (empty) failed {Win32.LastError()}"); // the dot's own window draws it; this one only owns the hover rectangle
+            return;
+        }
         var blobs = new List<Shape.Blob>();
         int P(double v) => (int)Math.Round(v * scale);
         if (collapsed)
         {
-            blobs.Add(new Shape.Blob(0, 0, P(SliverWidth), P(SliverHeight), P(SliverWidth / 2)));
+            var win = RailGeometry.CollapsedWindowSize(CollapsedShape, Dock);
+            // The sliver is a 4 epx strip (a full-round capsule). The dot is only its 12 epx circle (RailGeometry.CollapsedRegion), so no square surrounds it;
+            // the 24 epx hover square is still the window, and the cursor poll (not the region) expands it.
+            
+            if (CollapsedShape == RailCollapsedShape.Dot) { var d = RailSurface.DotPx(scale); blobs.Add(new Shape.Blob(d.Left, d.Top, d.Left + d.Diameter - 1, d.Top + d.Diameter - 1, 0, Ellipse: true)); }
+            else blobs.Add(new Shape.Blob(0, 0, P(win.Width), P(win.Height), P(Math.Min(win.Width, win.Height) / 2)));
         }
         else
         {
-            int left = P(Margin), right = P(Margin + RailPillsModel.PillWidth);
-            foreach (var s in RailPillsModel.Layout(pills.Dots.Count, pills.Overflow))
-            {
-                int top = P(Margin + s.Top), bottom = P(Margin + s.Top + s.Height);
-                blobs.Add(new Shape.Blob(left, top, right, bottom, P(RailPillsModel.Radius))); // the count sits inside the inbox capsule (N1)
-            }
+            foreach (var r in RailPillsModel.Slots(Dock, pills.Dots.Count, pills.Overflow))
+                { var d = RailSurface.ToDevice(new RailRect(Margin + r.X, Margin + r.Y, r.Width, r.Height), scale); blobs.Add(new Shape.Blob(d.Left, d.Top, d.Right - 1, d.Bottom - 1, P(RailPillsModel.Radius))); } // the count sits inside the inbox capsule (N1)
         }
         if (!Shape.Set(Hwnd, blobs)) Log.Write($"rail pills: SetWindowRgn failed {Win32.LastError()}");
     }
@@ -602,6 +719,36 @@ internal sealed partial class RailPillsWindow : ToolWindow
         return pill;
     }
 
+    /// <summary>The pill under the cursor, whatever sits in it (a dot or a glyph wins <see cref="HitAt"/>; the highlight belongs to the pill).</summary>
+    private RailPillKind? PillAt(System.Drawing.Point c)
+    {
+        var wr = ScreenRect;
+        foreach (var (rel, tag) in rects)
+        {
+            if (tag is not RailPillKind k) continue;
+            var r = new RECT { left = wr.left + rel.left, top = wr.top + rel.top, right = wr.left + rel.right, bottom = wr.top + rel.bottom };
+            if (Win32.Contains(r, c)) return k;
+        }
+        return null;
+    }
+
+    /// <summary>Paints each capsule: the pill colour, or the ink at 11 % over it while hovered (or its panel is open) — decided by <see cref="RailItems.State"/>.</summary>
+    private void ApplyHighlights(ElementTheme theme)
+    {
+        var baseColor = Theme.ColorOf(NativeLook.SolidBackgroundBase, theme);
+        var ink = Theme.ColorOf(NativeLook.TextPrimary, theme);
+        foreach (var (kind, pill) in pillViews)
+        {
+            if (!RailItems.State(kind, pills, hoveredPill, activePill).Highlighted)
+            {
+                pill.Background = Theme.Brush(NativeLook.SolidBackgroundBase, theme);
+                continue;
+            }
+            var (r, g, b) = RailItems.HighlightFill((baseColor.R, baseColor.G, baseColor.B), (ink.R, ink.G, ink.B));
+            pill.Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, r, g, b));
+        }
+    }
+
     /// <summary>A press that opens a panel keeps the activation; everything else hands the foreground back (W6).</summary>
     private static bool OpensPanel(object? hit) => hit is AgentDot || hit is RailPillKind.Inbox || hit is RailPillKind.Agents || (hit is string s && s == "ask");
 
@@ -632,6 +779,11 @@ internal sealed partial class RailPillsWindow : ToolWindow
             else
             {
                 ScheduleCollapse(afterHover: true);
+                if (hoveredPill is not null)
+                {
+                    hoveredPill = null;
+                    ApplyHighlights(root.ActualTheme);
+                }
                 if (hoveredDot is not null)
                 {
                     hoveredDot = null;
@@ -640,6 +792,12 @@ internal sealed partial class RailPillsWindow : ToolWindow
             }
         }
         if (rectsDirty) ComputeRects();
+        var pillUnder = inside && !collapsed ? PillAt(c) : null;
+        if (pillUnder != hoveredPill)
+        {
+            hoveredPill = pillUnder;
+            ApplyHighlights(root.ActualTheme);
+        }
         bool over = inside && HitAt(c) is not null;
         bool wantTransparent = !over;
         if (wantTransparent != transparentNow)
@@ -716,9 +874,20 @@ internal sealed partial class RailPillsWindow : ToolWindow
     /// <summary>The shell's WM_CLOSE goes to the host window; a close of the rail itself is ignored.</summary>
     protected override void OnCloseRequested() { }
 
+    /// <summary>01a24f80-0578: a scale change moves the window rect and the region with it (epx × the new scale).</summary>
+    protected override void OnDpiChanged() => RailDpi.Relayout(Render, Layout); // 01a250a3-e715: Render too, or the XAML bleed (BleedAt(Scale)) stays at the old scale
+
+    protected override void OnClosingForGood()
+    {
+        dotWindow?.Dispose();
+        dotWindow = null;
+    }
+
     public void Stop()
     {
         poll.Stop();
+        dotWindow?.Dispose();
+        dotWindow = null;
         quietTimer?.Stop();
         store.PropertyChanged -= OnStoreChanged;
         store.DictationChanged -= OnDictation;

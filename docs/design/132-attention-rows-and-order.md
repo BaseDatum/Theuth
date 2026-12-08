@@ -80,7 +80,7 @@ pub async fn waiting_on_user(&mut self, actor: &str) -> R<Vec<Waiting>>;
 // escalate(): before writing, if the task has a pending `decision:` packet with `by == actor` addressed to the user → Err(ALREADY_WAITING).
 // task_move(): `next: Option<u32>` — valid only when state == done from review and the review packet has options; writes
 //   `**next** (<n+1>) <label>` to the thread and wakes the owner with WakeReason::Answer; out-of-range → error naming the count.
-// create()/patch(): `priority` from a non-user actor → Err("priority is the user's to set; say why in task_note and the user decides").
+// create()/patch(): superseded by 01a24e0d (desk priority): desks may set priority; an owner-set priority wins and a desk cannot override it.
 // dispatch(): among an agent's unclaimed, non-backed-off wakes pick by (rank desc, Answer|BlockersResolved first, oldest first).
 
 // tools.rs — new tool

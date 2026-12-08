@@ -1213,13 +1213,14 @@ pub fn validate_child_narrows_parent(
                             parent.name
                         )));
                     }
-                } else if !parent_path_grants.is_empty() && looks_like_credential_path(glob) {
-                    if !path_glob_covered_by_parent(glob, want_write, &parent_path_grants) {
-                        return Err(StoreError::Invalid(format!(
-                            "cannot widen credential path grant `{glob}`: not present in parent `{}`",
-                            parent.name
-                        )));
-                    }
+                } else if !parent_path_grants.is_empty()
+                    && looks_like_credential_path(glob)
+                    && !path_glob_covered_by_parent(glob, want_write, &parent_path_grants)
+                {
+                    return Err(StoreError::Invalid(format!(
+                        "cannot widen credential path grant `{glob}`: not present in parent `{}`",
+                        parent.name
+                    )));
                 }
             }
             Primitive::Host { rule } => {

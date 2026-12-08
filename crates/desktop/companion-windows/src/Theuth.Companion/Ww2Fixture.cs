@@ -19,7 +19,17 @@ internal static class Ww2Fixture
     public const string DoneSession = "fx-done-session";
     public const string ApprovalSession = "fx-approval-session";
 
-    public static IReadOnlyList<AttentionItem> Items() => new[]
+    /// <summary><c>--ww2-fixture-inbox N</c> (a24c): N extra session-less items, so the inbox badge can be shown past 99 ("99+"); 0 = none.</summary>
+    private static int ExtraInbox { get; } = Environment.GetCommandLineArgs() is { } a && Array.IndexOf(a, "--ww2-fixture-inbox") is var i and >= 0 && i + 1 < a.Length
+        && int.TryParse(a[i + 1], out var n) ? Math.Clamp(n, 0, 500) : 0;
+
+    public static IReadOnlyList<AttentionItem> Items() => Base().Concat(Enumerable.Range(1, ExtraInbox).Select(n => new AttentionItem
+    {
+        Id = $"decision:fx-extra-{n}", Kind = AttentionKind.Decision, Title = $"Extra fixture item {n}", AtMs = Ms(10 + n), WaitingSinceMs = Ms(10 + n),
+        Agent = "fx-extra", Summary = "Fixture filler for the inbox badge.",
+    })).ToList();
+
+    private static IReadOnlyList<AttentionItem> Base() => new[]
     {
         new AttentionItem
         {

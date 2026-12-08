@@ -6,10 +6,19 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::types::{AgentFile, AgentName, Budget, RunsIn};
+use crate::types::{AgentFile, AgentLimits, AgentName, Budget, RunsIn};
 
 /// Directory under `data_dir` holding the agent files.
 pub const DIR: &str = "agents";
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct LimitsFrontMatter {
+    max_live_children: Option<f64>,
+    max_live_children_agent: Option<f64>,
+    max_spawns_per_hour: Option<f64>,
+    max_model_calls_per_hour: Option<f64>,
+}
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +51,7 @@ struct FrontMatter {
     /// so fractional values return a clear validation error.
     streams: Option<f64>,
     suggestions: Option<bool>,
+    limits: Option<LimitsFrontMatter>,
 }
 
 /// Parse one file's text as the agent `name`. `Err` is the user-facing reason
@@ -145,6 +155,33 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
         Some(v) if v.is_finite() && v.fract() == 0.0 && (1.0..=8.0).contains(&v) => v as u8,
         Some(v) => return Err(format!("streams: expected 1..=8, got {v}")),
     };
+    let pos_whole = |key: &str, v: Option<f64>| -> Result<Option<u32>, String> {
+        let Some(v) = v else { return Ok(None) };
+        if !v.is_finite() || v.fract() != 0.0 || v < 1.0 || v > f64::from(u32::MAX) {
+            return Err(format!(
+                "limits.{key}: expected a whole number >= 1, got {v}"
+            ));
+        }
+        Ok(Some(v as u32))
+    };
+    let limits = match fm.limits {
+        None => None,
+        Some(l) => {
+            let parsed = AgentLimits {
+                max_live_children: pos_whole("max_live_children", l.max_live_children)?,
+                max_live_children_agent: pos_whole(
+                    "max_live_children_agent",
+                    l.max_live_children_agent,
+                )?,
+                max_spawns_per_hour: pos_whole("max_spawns_per_hour", l.max_spawns_per_hour)?,
+                max_model_calls_per_hour: pos_whole(
+                    "max_model_calls_per_hour",
+                    l.max_model_calls_per_hour,
+                )?,
+            };
+            (!parsed.is_empty()).then_some(parsed)
+        }
+    };
     Ok(AgentFile {
         title: trimmed(fm.title).unwrap_or_else(|| name.as_str().to_owned()),
         name,
@@ -176,6 +213,7 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
         memory_effort: trimmed(fm.memory_effort),
         streams,
         suggestions: fm.suggestions.unwrap_or(false),
+        limits,
         body: body.to_owned(),
     })
 }
@@ -196,14 +234,14 @@ pub fn render(f: &AgentFile) -> String {
     if f.reports_to != AgentName::DEFAULT {
         s.push_str(&format!("reports_to: {}\n", f.reports_to.trim()));
     }
-    if let Some(m) = &f.model {
-        s.push_str(&format!("model: {}\n", m.trim()));
+    if let Some(m) = f.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        s.push_str(&format!("model: {m}\n"));
     }
-    if let Some(e) = &f.effort {
-        s.push_str(&format!("effort: {}\n", e.trim()));
+    if let Some(e) = f.effort.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+        s.push_str(&format!("effort: {e}\n"));
     }
-    if let Some(t) = &f.tools {
-        s.push_str(&format!("tools: {}\n", t.trim()));
+    if let Some(t) = f.tools.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        s.push_str(&format!("tools: {t}\n"));
     }
     if let Some(m) = &f.mcp {
         s.push_str(&format!("mcp: [{}]\n", m.join(", ")));
@@ -211,14 +249,24 @@ pub fn render(f: &AgentFile) -> String {
     if f.budget != Budget::None {
         s.push_str(&format!("budget: {}\n", f.budget));
     }
-    if let Some(c) = &f.capabilities {
-        s.push_str(&format!("capabilities: {}\n", yaml_str(c.trim())));
+    if let Some(c) = f
+        .capabilities
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+    {
+        s.push_str(&format!("capabilities: {}\n", yaml_str(c)));
     }
     if f.paused {
         s.push_str("paused: true\n");
     }
-    if let Some(p) = &f.proposed_by {
-        s.push_str(&format!("proposed_by: {}\n", p.trim()));
+    if let Some(p) = f
+        .proposed_by
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        s.push_str(&format!("proposed_by: {p}\n"));
     }
     if !f.runs_in.is_any() {
         s.push_str(&format!("runs_in: {}\n", f.runs_in));
@@ -250,17 +298,42 @@ pub fn render(f: &AgentFile) -> String {
     if let Some(p) = f.profile {
         s.push_str(&format!("profile: {p}\n"));
     }
-    if let Some(m) = &f.memory_model {
-        s.push_str(&format!("memory_model: {}\n", m.trim()));
+    if let Some(m) = f
+        .memory_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        s.push_str(&format!("memory_model: {m}\n"));
     }
-    if let Some(e) = &f.memory_effort {
-        s.push_str(&format!("memory_effort: {}\n", yaml_str(e.trim())));
+    if let Some(e) = f
+        .memory_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
+        s.push_str(&format!("memory_effort: {}\n", yaml_str(e)));
     }
     if f.streams > 1 {
         s.push_str(&format!("streams: {}\n", f.streams));
     }
     if f.suggestions {
         s.push_str("suggestions: true\n");
+    }
+    if let Some(l) = f.limits.as_ref().filter(|l| !l.is_empty()) {
+        s.push_str("limits:\n");
+        if let Some(n) = l.max_live_children {
+            s.push_str(&format!("  max_live_children: {n}\n"));
+        }
+        if let Some(n) = l.max_live_children_agent {
+            s.push_str(&format!("  max_live_children_agent: {n}\n"));
+        }
+        if let Some(n) = l.max_spawns_per_hour {
+            s.push_str(&format!("  max_spawns_per_hour: {n}\n"));
+        }
+        if let Some(n) = l.max_model_calls_per_hour {
+            s.push_str(&format!("  max_model_calls_per_hour: {n}\n"));
+        }
     }
     if !s.is_empty() {
         s.insert_str(0, "---\n");
@@ -364,6 +437,7 @@ pub fn default_agent(data_dir: &Path, model: Option<String>) -> AgentFile {
         memory_effort: None,
         streams: 1,
         suggestions: true,
+        limits: None,
         body: body.to_owned(),
     }
 }
@@ -527,6 +601,13 @@ pub fn apply_theuth_overrides(f: &mut AgentFile, o: &crate::config::TheuthOverri
     if let Some(s) = o.suggestions {
         f.suggestions = s;
     }
+    if let Some(l) = &o.limits {
+        match l.validate() {
+            Ok(()) if !l.is_empty() => f.limits = Some(l.clone()),
+            Ok(()) => f.limits = None,
+            Err(e) => tracing::warn!("roster.theuth.{e}; ignoring"),
+        }
+    }
 }
 
 /// Validate the runtime fields of a `theuth` [`AgentFile`] (same rules as
@@ -615,6 +696,13 @@ pub fn validate_theuth_runtime(f: &AgentFile) -> Result<crate::config::TheuthOve
     } else {
         None
     };
+    let limits = match f.limits.as_ref().filter(|l| !l.is_empty()) {
+        Some(l) => {
+            l.validate()?;
+            Some(l.clone())
+        }
+        None => None,
+    };
     Ok(crate::config::TheuthOverrides {
         tools,
         mcp,
@@ -632,6 +720,7 @@ pub fn validate_theuth_runtime(f: &AgentFile) -> Result<crate::config::TheuthOve
         tail_high_share: f.tail_high_share,
         profile: f.profile.map(|p| p.to_string()),
         suggestions: (!f.suggestions).then_some(false),
+        limits,
     })
 }
 
@@ -899,6 +988,12 @@ mod tests {
             memory_effort: Some("8000".into()),
             streams: 3,
             suggestions: true,
+            limits: Some(AgentLimits {
+                max_live_children: Some(4),
+                max_live_children_agent: Some(10),
+                max_spawns_per_hour: Some(8),
+                max_model_calls_per_hour: Some(90),
+            }),
             body: "You are Ops.\n\nYour charter is production.".into(),
         };
         assert_eq!(parse("ops", &render(&f)).unwrap(), f);
@@ -951,6 +1046,12 @@ mod tests {
             memory_effort: Some("8000".into()),
             streams: 3,
             suggestions: true,
+            limits: Some(AgentLimits {
+                max_live_children: Some(4),
+                max_live_children_agent: Some(10),
+                max_spawns_per_hour: Some(8),
+                max_model_calls_per_hour: Some(90),
+            }),
             body: "You are Ops.\n\nYour charter is production.".into(),
         };
         let hired_json = serde_json::to_string(&hired).unwrap();
@@ -1099,5 +1200,30 @@ mod tests {
         root_json.as_object_mut().unwrap().remove("suggestions");
         let root_de: AgentFile = serde_json::from_value(root_json).unwrap();
         assert!(root_de.suggestions);
+    }
+
+    #[test]
+    fn render_skips_empty_optional_string_fields() {
+        let mut f = parse("ops", "Ops.").unwrap();
+        f.model = Some(String::new());
+        f.effort = Some("   ".into());
+        f.tools = Some(String::new());
+        f.capabilities = Some(" \t ".into());
+        f.proposed_by = Some(String::new());
+        f.memory_model = Some(String::new());
+        f.memory_effort = Some(" ".into());
+        let rendered = render(&f);
+        assert_eq!(rendered, "Ops.\n");
+        for key in [
+            "model:",
+            "effort:",
+            "tools:",
+            "capabilities:",
+            "proposed_by:",
+            "memory_model:",
+            "memory_effort:",
+        ] {
+            assert!(!rendered.contains(key), "unexpected {key} in:\n{rendered}");
+        }
     }
 }

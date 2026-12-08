@@ -289,6 +289,8 @@ impl AwsBackend {
             ),
             versions: versions(stages, changed),
             recoverable_until: deleted.and_then(restorable_until),
+            org_id: None,
+            collection_ids: Vec::new(),
         }
     }
 

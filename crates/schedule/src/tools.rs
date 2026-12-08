@@ -193,8 +193,33 @@ impl ScheduleTool {
         {
             return checks;
         }
-        let ctx = validate::PreflightCtx::live().with_sensors(self.sensors.clone());
+        let ctx = self.fallback_preflight_ctx();
         validate::preflight(spec, &ctx).await
+    }
+
+    /// Fallback preflight context used when the [`crate::Schedule`] actor is not running
+    /// or unreachable.
+    ///
+    /// Matches [`crate::Schedule::preflight_ctx`] on:
+    /// - `sensors`: uses `self.sensors`.
+    /// - `engine`: uses the shared [`crate::gate_engine_known`] predicate with
+    ///   `mesh::self_id().or_else(|| self.dir.parent().and_then(mesh::stored_self_id))`
+    ///   and live `mesh::is_hub()` / `mesh::is_paired()`.
+    /// - `agent`: [`validate::PreflightCtx::live`] consults `LIVE_TASK_CREATOR` when the
+    ///   tasks plugin has already registered it via [`crate::RegisterTaskCreator`].
+    ///
+    /// What this fallback skips when the actor is down:
+    /// - An un-registered `TaskCreator`: if `Schedule` never started (so `RegisterTaskCreator`
+    ///   was never delivered), `LIVE_TASK_CREATOR` is unset and `agent` falls back to
+    ///   `"theuth"` or `<data_dir>/agents/<agent>.md` instead of querying the tasks roster.
+    /// - Actor-cached `self.hub`: reads live `mesh::is_hub()` directly rather than the
+    ///   actor's last-tick `hub` snapshot.
+    fn fallback_preflight_ctx(&self) -> validate::PreflightCtx {
+        let me = mesh::self_id().or_else(|| self.dir.parent().and_then(mesh::stored_self_id));
+        let hub = mesh::is_hub();
+        validate::PreflightCtx::live()
+            .with_sensors(self.sensors.clone())
+            .with_engine(crate::gate_engine_known(me, hub, mesh::is_paired))
     }
 
     async fn known_engines(&self) -> Vec<crate::KnownEngine> {
@@ -367,8 +392,14 @@ impl Tool for ScheduleTool {
         }
         // 40 §1.12: resolve the sensor (and CPython), dry-run twice, probe; refuse
         // on `Err` — nothing is written. `subject=` from the payload titles the session.
-        let mut verdict = match &spec.sensor {
-            Some(_) => match validate::dry_run_with_subject(&spec, &self.sensors).await {
+        // Preflight runs once inside the dry run (only after sensor validation succeeds)
+        // and is reused below so a watcher save does not preflight twice.
+        let verdict = match &spec.sensor {
+            Some(_) => match validate::dry_run_with_subject_preflight(&spec, &self.sensors, || {
+                self.preflight_checks(&spec)
+            })
+            .await
+            {
                 Ok(v) => Some(v),
                 Err(e) => return Ok(ToolOutput::err(e)),
             },
@@ -379,10 +410,10 @@ impl Tool for ScheduleTool {
         if let Some(actor) = &live_actor {
             let _ = actor.ask(crate::Reconcile).await;
         }
-        let checks = self.preflight_checks(&spec).await;
-        if let Some((v, _)) = &mut verdict {
-            v.checks = checks.clone();
-        }
+        let checks = match &verdict {
+            Some((v, _)) => v.checks.clone(),
+            None => self.preflight_checks(&spec).await,
+        };
 
         let now = Local::now();
         let next = spec.when.next(now, None);
@@ -776,6 +807,7 @@ mod tests {
     /// before anything reaches the schedules directory.
     #[tokio::test]
     async fn failing_dry_run_writes_no_file() {
+        let _lock = crate::fire_tests::REGISTRY_TEST_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
         let sensors = Arc::new(SensorRunner::new(
             tmp.path().to_path_buf(),
@@ -925,6 +957,7 @@ mod tests {
 
     #[tokio::test]
     async fn schedule_tool_accepts_and_validates_on_event() {
+        let _lock = crate::fire_tests::REGISTRY_TEST_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
         let sensors = Arc::new(SensorRunner::new(
             tmp.path().to_path_buf(),
@@ -1078,6 +1111,292 @@ mod tests {
         assert!(
             !out.content.contains("warning:"),
             "all-ok save must not warn: {}",
+            out.content
+        );
+    }
+
+    struct RegisteredSchedule {
+        actor: ActorRef<crate::Schedule>,
+    }
+
+    impl Drop for RegisteredSchedule {
+        fn drop(&mut self) {
+            self.actor.kill();
+            let mut actors = kameo::registry::ACTOR_REGISTRY
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            actors.remove(crate::SCHEDULE_ACTOR);
+        }
+    }
+
+    struct LiveTaskCreatorGuard {
+        prev: Option<Arc<dyn crate::TaskCreator>>,
+    }
+
+    impl Drop for LiveTaskCreatorGuard {
+        fn drop(&mut self) {
+            validate::swap_live_task_creator(self.prev.take());
+        }
+    }
+
+    struct CountingTaskCreator {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        exists: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::TaskCreator for CountingTaskCreator {
+        async fn create_for_schedule(
+            &self,
+            _: &str,
+            _: u64,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> anyhow::Result<String> {
+            Ok("t-1".into())
+        }
+
+        async fn close_for_schedule(&self, _: &str, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn agent_exists(&self, _: &str) -> bool {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.exists
+        }
+    }
+
+    /// Production path: `ScheduleTool::preflight_checks` sends `PreflightSpec` to
+    /// the registered `SCHEDULE_ACTOR` when `preflight_ctx` override is `None`.
+    #[tokio::test]
+    async fn schedule_tool_uses_actor_preflight_spec_without_override() {
+        use kameo::actor::Spawn as _;
+        let _lock = crate::fire_tests::REGISTRY_TEST_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut s, _) = crate::fire_tests::actor(tmp.path(), &[]).await;
+        s.fake_preflight = Some(
+            validate::PreflightCtx::all_ok().with_model(|m| Err(format!("actor rejected `{m}`"))),
+        );
+        let actor = crate::Schedule::spawn(s);
+        actor.register(crate::SCHEDULE_ACTOR).unwrap();
+        let _reg = RegisteredSchedule { actor };
+
+        let sensors = Arc::new(SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        ));
+        let dir = tmp.path().join("schedules");
+        let tool = ScheduleTool {
+            dir: dir.clone(),
+            sensors,
+            preflight_ctx: None,
+            known_engines: None,
+        };
+        let cx = ToolCx {
+            session: runtime::SessionId::new(),
+            call_id: String::new(),
+            quiet: false,
+            resources: Arc::new(tools::SessionResources {
+                root: tmp.path().to_path_buf(),
+                retention: tools::Retention::Durable,
+                generation: 1,
+            }),
+            cancel: tools::CancellationToken::new(),
+            promote_after: None,
+        };
+        let args: ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "actor-path-job",
+            "cron": "0 9 * * 1-5",
+            "model": "nope/none",
+            "engine": "eng-333",
+            "prompt": "morning brief"
+        }))
+        .unwrap();
+        let out = tool.call(args, cx).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(dir.join("actor-path-job.md").exists());
+        assert!(
+            out.content
+                .contains("warning: pre-flight failed — model: actor rejected `nope/none`"),
+            "expected actor PreflightSpec reason, got: {}",
+            out.content
+        );
+        let checks = out
+            .structured
+            .as_ref()
+            .and_then(|v| v.get("checks"))
+            .and_then(|v| v.as_array())
+            .expect("structured checks");
+        let model = checks
+            .iter()
+            .find(|c| c.get("item").and_then(|i| i.as_str()) == Some("model"))
+            .expect("model check");
+        assert_eq!(model.get("ok").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(
+            model.get("reason").and_then(|v| v.as_str()),
+            Some("actor rejected `nope/none`")
+        );
+    }
+
+    /// Saving a watcher runs preflight once (not once inside `dry_run_with_subject`
+    /// and again in `ScheduleTool::call`).
+    #[tokio::test]
+    async fn schedule_tool_watcher_runs_preflight_once_per_save() {
+        use kameo::actor::Spawn as _;
+        let _lock = crate::fire_tests::REGISTRY_TEST_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = Arc::new(SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        ));
+        sensors.install_builtins().unwrap();
+        std::fs::write(
+            sensors.sensors_dir().join("ping.py"),
+            "# needs: cpython\nasync def check(state, args):\n    return {\"fire\": True, \"payload\": \"subject=PR#1\\np=1\", \"state\": {}, \"next\": None}\n",
+        )
+        .unwrap();
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let creator: Arc<dyn crate::TaskCreator> = Arc::new(CountingTaskCreator {
+            calls: calls.clone(),
+            exists: false,
+        });
+        let prev = validate::swap_live_task_creator(None);
+        let _creator_guard = LiveTaskCreatorGuard { prev };
+
+        let (s, _) = crate::fire_tests::actor(tmp.path(), &[]).await;
+        let actor = crate::Schedule::spawn(s);
+        actor
+            .ask(crate::RegisterTaskCreator(creator))
+            .await
+            .unwrap();
+        actor.register(crate::SCHEDULE_ACTOR).unwrap();
+        let _reg = RegisteredSchedule { actor };
+
+        let dir = tmp.path().join("schedules");
+        let tool = ScheduleTool {
+            dir: dir.clone(),
+            sensors,
+            preflight_ctx: None,
+            known_engines: None,
+        };
+        let cx = ToolCx {
+            session: runtime::SessionId::new(),
+            call_id: String::new(),
+            quiet: false,
+            resources: Arc::new(tools::SessionResources {
+                root: tmp.path().to_path_buf(),
+                retention: tools::Retention::Durable,
+                generation: 1,
+            }),
+            cancel: tools::CancellationToken::new(),
+            promote_after: None,
+        };
+        let args: ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "watch-once",
+            "every": "60s",
+            "when": "ping.py",
+            "max_runs": 3,
+            "agent": "missing-agent",
+            "engine": "eng-333",
+            "prompt": "check the PR"
+        }))
+        .unwrap();
+        let out = tool.call(args, cx).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(dir.join("watch-once.md").exists());
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "watcher save must run preflight once, not twice"
+        );
+        assert!(
+            out.content
+                .contains("preflight failed — agent: unknown agent `missing-agent`"),
+            "watcher render must include failed preflight check: {}",
+            out.content
+        );
+        assert!(
+            out.content
+                .contains("warning: pre-flight failed — agent: unknown agent `missing-agent`"),
+            "watcher tool reply must include warning: {}",
+            out.content
+        );
+    }
+
+    /// Fallback ctx shares `gate_engine_known` with `Schedule::preflight_ctx` and
+    /// runs cleanly when the `Schedule` actor is down.
+    #[tokio::test]
+    async fn schedule_tool_fallback_ctx_uses_gate_engine_rule() {
+        let hub_engine = crate::gate_engine_known(Some("me".into()), true, |_| Some(false));
+        assert!(
+            hub_engine("retired-node"),
+            "hub lease holder accepts unpaired engine stamp (falls back to firing on hub)"
+        );
+
+        let non_hub = crate::gate_engine_known(Some("me".into()), false, |_| Some(false));
+        assert!(non_hub("me"), "own engine id is always accepted");
+        assert!(
+            !non_hub("retired-node"),
+            "non-hub rejects known-unpaired engine stamp"
+        );
+
+        let unbound = crate::gate_engine_known(None, false, |_| None);
+        assert!(
+            unbound("other-node"),
+            "unbound mesh treats pairing as unknown"
+        );
+
+        // Exercise the actor-down fallback path end-to-end with no override.
+        let _lock = crate::fire_tests::REGISTRY_TEST_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = Arc::new(SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        ));
+        let dir = tmp.path().join("schedules");
+        let tool = ScheduleTool {
+            dir: dir.clone(),
+            sensors,
+            preflight_ctx: None,
+            known_engines: None,
+        };
+        let cx = ToolCx {
+            session: runtime::SessionId::new(),
+            call_id: String::new(),
+            quiet: false,
+            resources: Arc::new(tools::SessionResources {
+                root: tmp.path().to_path_buf(),
+                retention: tools::Retention::Durable,
+                generation: 1,
+            }),
+            cancel: tools::CancellationToken::new(),
+            promote_after: None,
+        };
+        let args: ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "fallback-job",
+            "cron": "0 9 * * 1-5",
+            "cwd": "/does/not/exist/theuth-fallback-test",
+            "engine": "eng-333",
+            "prompt": "morning brief"
+        }))
+        .unwrap();
+        let out = tool.call(args, cx).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(dir.join("fallback-job.md").exists());
+        assert!(
+            out.content.contains(
+                "warning: pre-flight failed — cwd: not a directory: /does/not/exist/theuth-fallback-test"
+            ),
+            "fallback ctx must run preflight checks: {}",
             out.content
         );
     }

@@ -264,9 +264,9 @@ pub enum Location {
     },
     /// Bitwarden Password Manager.
     Bw {
-        /// The organisation; `None` = the personal vault.
+        /// The organisation (name or UUID); `None` = the personal vault.
         org: Option<OrgId>,
-        /// Organisation collections (org items only).
+        /// Organisation collections (names or UUIDs; org items only).
         collections: Vec<CollectionId>,
         /// The folder; `None` = no folder.
         folder: Option<FolderId>,
@@ -283,12 +283,12 @@ pub enum Location {
     },
 }
 
-/// A Bitwarden organisation id (UUID text).
+/// A Bitwarden organisation name or id (UUID text; resolved to an id by the Bitwarden backend).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct OrgId(pub String);
 
-/// A Bitwarden collection id (UUID text).
+/// A Bitwarden collection name or id (UUID text; resolved to an id by the Bitwarden backend).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct CollectionId(pub String);
@@ -360,6 +360,12 @@ pub struct ExtEntry {
     /// works (AWS purge date / Bitwarden trash). `None` for a live entry.
     #[serde(default)]
     pub recoverable_until: Option<String>,
+    /// Bitwarden: the item's organisation id (UUID); `None` for personal items and other backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
+    /// Bitwarden: the item's collection ids (UUIDs); empty for personal items and other backends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collection_ids: Vec<String>,
 }
 
 /// [`ExternalBackend::list`]'s query.

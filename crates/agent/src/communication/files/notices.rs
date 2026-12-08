@@ -251,6 +251,7 @@ impl Agents {
                 None,
                 InputOrigin::Automatic,
                 Delivery::NextTurn,
+                Some(crate::InputOrigin::Harness),
             )
             .await
         {
