@@ -162,6 +162,15 @@ pub struct SessionLoadout {
     /// Single tools explicitly included (in addition to [`BASE_TOOLS`] and `Included` groups).
     #[serde(default)]
     pub extra_tools: BTreeSet<String>,
+    /// Per-tool MCP server restriction from subagent intersection: when a tool name is present
+    /// here, `extra_tools` authorizes it as an MCP tool only for servers in the mapped set
+    /// (empty set means native-only, never MCP).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_tool_mcp_servers: BTreeMap<String, BTreeSet<String>>,
+    /// Tools in `extra_tools` authorized only as MCP tools (never as native tools), produced
+    /// during subagent intersection when the parent allows the tool only via an MCP server.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub mcp_only_extra_tools: BTreeSet<String>,
     /// Non-base single tools explicitly forbidden via `never:`.
     #[serde(default)]
     pub never_tools: BTreeSet<String>,
@@ -207,6 +216,8 @@ impl SessionLoadout {
             profiles: Vec::new(),
             groups,
             extra_tools: BTreeSet::new(),
+            extra_tool_mcp_servers: BTreeMap::new(),
+            mcp_only_extra_tools: BTreeSet::new(),
             never_tools: BTreeSet::new(),
             never_groups: BTreeSet::new(),
             all_skills: true,
@@ -281,7 +292,7 @@ impl SessionLoadout {
         if self.never_tools.contains(tool_name) {
             return false;
         }
-        if self.extra_tools.contains(tool_name) {
+        if self.extra_tools.contains(tool_name) && !self.mcp_only_extra_tools.contains(tool_name) {
             return true;
         }
         let group = builtins::category_of(tool_name);
@@ -344,7 +355,14 @@ impl SessionLoadout {
             return false;
         }
         if self.extra_tools.contains(tool_name) {
-            return true;
+            match self.extra_tool_mcp_servers.get(tool_name) {
+                Some(allowed_servers) => {
+                    if allowed_servers.contains(&bare) {
+                        return true;
+                    }
+                }
+                None => return true,
+            }
         }
         self.is_mcp_server_callable(server)
     }
@@ -454,27 +472,6 @@ impl SessionLoadout {
             .collect();
         never_tools.retain(|t| !is_base_tool(t));
 
-        // Single tools: allowed only if BOTH parent and child allow that tool.
-        let mut extra_tools = BTreeSet::new();
-        for t in self.extra_tools.union(&child.extra_tools) {
-            if is_base_tool(t) || never_tools.contains(t) {
-                continue;
-            }
-            let parent_ok = self.is_everything
-                || self.extra_tools.contains(t)
-                || self.is_native_tool_callable(t);
-            let child_ok = child.is_everything
-                || child.extra_tools.contains(t)
-                || child.is_native_tool_callable(t);
-            if parent_ok && child_ok {
-                // Skip if the tool's native group is already Included in the intersection.
-                let group = builtins::category_of(t);
-                if groups.get(group).copied() != Some(GroupState::Included) {
-                    extra_tools.insert(t.clone());
-                }
-            }
-        }
-
         let p_all_skills = self.is_everything || self.all_skills;
         let c_all_skills = child.is_everything || child.all_skills;
         let (all_skills, skills) = match (p_all_skills, c_all_skills) {
@@ -511,6 +508,65 @@ impl SessionLoadout {
             mcp_servers.remove(m);
         }
 
+        // Single tools: allowed only if BOTH parent and child allow that tool.
+        // MCP names are judged via `is_mcp_tool_callable` / parent MCP scope, never via
+        // `is_native_tool_callable` falling back to `other`.
+        let mut extra_tools = BTreeSet::new();
+        let mut extra_tool_mcp_servers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut mcp_only_extra_tools = BTreeSet::new();
+        for t in self.extra_tools.union(&child.extra_tools) {
+            if is_base_tool(t) || never_tools.contains(t) {
+                continue;
+            }
+            if let Some(server) = parse_mcp_prefixed_server(t) {
+                let bare = normalize_mcp_bare(server);
+                if self.is_mcp_tool_callable(&bare, t)
+                    && child.is_mcp_tool_callable(&bare, t)
+                    && !never_all_mcp
+                    && !never_mcp.contains(&bare)
+                    && !(all_mcp || mcp_servers.contains(&bare))
+                {
+                    extra_tools.insert(t.clone());
+                    extra_tool_mcp_servers.insert(t.clone(), BTreeSet::from([bare]));
+                    mcp_only_extra_tools.insert(t.clone());
+                }
+                continue;
+            }
+            let native_ok = self.is_native_tool_callable(t) && child.is_native_tool_callable(t);
+            let mcp_scope = if never_all_mcp {
+                McpToolScope::None
+            } else {
+                self.mcp_scope_for_tool(t)
+                    .intersect(child.mcp_scope_for_tool(t), &never_mcp)
+            };
+            let group = builtins::category_of(t);
+            let native_already_included =
+                groups.get(group).copied() == Some(GroupState::Included);
+            let need_native_extra = native_ok && !native_already_included;
+            let need_mcp_extra = match &mcp_scope {
+                McpToolScope::None => false,
+                McpToolScope::All => !all_mcp,
+                McpToolScope::Servers(s) => {
+                    !all_mcp && s.iter().any(|srv| !mcp_servers.contains(srv))
+                }
+            };
+            if need_native_extra || need_mcp_extra {
+                extra_tools.insert(t.clone());
+                if !native_ok {
+                    mcp_only_extra_tools.insert(t.clone());
+                }
+                match mcp_scope {
+                    McpToolScope::None => {
+                        extra_tool_mcp_servers.insert(t.clone(), BTreeSet::new());
+                    }
+                    McpToolScope::Servers(s) => {
+                        extra_tool_mcp_servers.insert(t.clone(), s);
+                    }
+                    McpToolScope::All => {}
+                }
+            }
+        }
+
         // Preserve audit trail of never_groups cleanly.
         never_groups.retain(|g| builtins::category(g).is_some());
 
@@ -519,6 +575,8 @@ impl SessionLoadout {
             profiles: child.profiles.clone(),
             groups,
             extra_tools,
+            extra_tool_mcp_servers,
+            mcp_only_extra_tools,
             never_tools,
             never_groups,
             all_skills,
@@ -529,6 +587,75 @@ impl SessionLoadout {
             never_all_mcp,
             loaded_on_request: Vec::new(),
             frozen_at_ms,
+        }
+    }
+
+    /// MCP servers on which `tool_name` is callable under this loadout (before applying
+    /// a combined `never_mcp` set).
+    fn mcp_scope_for_tool(&self, tool_name: &str) -> McpToolScope {
+        if self.is_everything {
+            return McpToolScope::All;
+        }
+        if self.never_all_mcp || self.never_tools.contains(tool_name) {
+            return McpToolScope::None;
+        }
+        if self.all_mcp {
+            return McpToolScope::All;
+        }
+        if self.extra_tools.contains(tool_name) {
+            match self.extra_tool_mcp_servers.get(tool_name) {
+                None => return McpToolScope::All,
+                Some(restricted) => {
+                    let servers: BTreeSet<String> = self
+                        .mcp_servers
+                        .union(restricted)
+                        .filter(|s| !self.never_mcp.contains(*s))
+                        .cloned()
+                        .collect();
+                    return if servers.is_empty() {
+                        McpToolScope::None
+                    } else {
+                        McpToolScope::Servers(servers)
+                    };
+                }
+            }
+        }
+        let servers: BTreeSet<String> = self
+            .mcp_servers
+            .iter()
+            .filter(|s| !self.never_mcp.contains(*s))
+            .cloned()
+            .collect();
+        if servers.is_empty() {
+            McpToolScope::None
+        } else {
+            McpToolScope::Servers(servers)
+        }
+    }
+}
+
+/// Set of MCP servers that permit a given single tool name during [`SessionLoadout::intersect`].
+enum McpToolScope {
+    None,
+    Servers(BTreeSet<String>),
+    All,
+}
+
+impl McpToolScope {
+    fn intersect(self, other: Self, never_mcp: &BTreeSet<String>) -> Self {
+        let mut servers = match (self, other) {
+            (Self::None, _) | (_, Self::None) => return Self::None,
+            (Self::All, Self::All) => return Self::All,
+            (Self::All, Self::Servers(s)) | (Self::Servers(s), Self::All) => s,
+            (Self::Servers(a), Self::Servers(b)) => a.intersection(&b).cloned().collect(),
+        };
+        for m in never_mcp {
+            servers.remove(m);
+        }
+        if servers.is_empty() {
+            Self::None
+        } else {
+            Self::Servers(servers)
         }
     }
 }
@@ -951,6 +1078,8 @@ pub fn resolve_profiles(
         profiles: profile_names,
         groups,
         extra_tools,
+        extra_tool_mcp_servers: BTreeMap::new(),
+        mcp_only_extra_tools: BTreeSet::new(),
         never_tools,
         never_groups,
         all_skills,
@@ -1247,5 +1376,76 @@ mod tests {
             !wildcard_never.extra_tools.contains("linear__create_ticket"),
             "prefixed MCP tool should be stripped from extra_tools under never: [mcp:*]"
         );
+    }
+
+    #[test]
+    fn subagent_intersect_refuses_mcp_extra_tools_when_parent_mcp_empty() {
+        // Parent has `other: included` and `mcp: []` (no MCP access at all).
+        let parent_profile = Profile {
+            name: "parent".into(),
+            description: None,
+            groups: BTreeMap::from([("other".into(), GroupState::Included)]),
+            skills: vec![],
+            mcp: vec![],
+            tools: vec![],
+        };
+        let parent = resolve_profiles(&[parent_profile], &[], &[], 1_000).unwrap();
+        assert_eq!(parent.effective_group_state("other"), GroupState::Included);
+        assert!(!parent.is_mcp_server_callable("github"));
+
+        // Child has `other: off` and tries to pull in MCP tools via `tools_extra`
+        // (both `<server>__<tool>` prefixed and bare MCP tool names).
+        let child_profile = Profile {
+            name: "child".into(),
+            description: None,
+            groups: BTreeMap::new(),
+            skills: vec![],
+            mcp: vec![],
+            tools: vec![],
+        };
+        let child = resolve_profiles(
+            &[child_profile],
+            &["github__create_issue".into(), "list_issues".into()],
+            &[],
+            1_000,
+        )
+        .unwrap();
+
+        let effective = parent.intersect(&child, 2_000);
+        assert!(
+            !effective.is_mcp_tool_callable("github", "github__create_issue"),
+            "prefixed MCP tool in child tools_extra must be refused when parent has mcp: []"
+        );
+        assert!(
+            !effective.is_mcp_tool_callable("github", "list_issues"),
+            "bare MCP tool in child tools_extra must be refused when parent has mcp: []"
+        );
+        assert!(
+            effective
+                .mcp_tool_refusal("github", "list_issues")
+                .is_some(),
+            "mcp_tool_refusal must return a reason"
+        );
+
+        // When parent allows `mcp: ["github"]` (and NOT `slack`), child's single MCP tool
+        // in tools_extra is allowed on `github` and refused on `slack`.
+        let parent_gh = resolve_profiles(
+            &[Profile {
+                name: "parent-gh".into(),
+                description: None,
+                groups: BTreeMap::from([("other".into(), GroupState::Included)]),
+                skills: vec![],
+                mcp: vec!["mcp:github".into()],
+                tools: vec![],
+            }],
+            &[],
+            &[],
+            1_000,
+        )
+        .unwrap();
+        let eff_gh = parent_gh.intersect(&child, 2_000);
+        assert!(eff_gh.is_mcp_tool_callable("github", "github__create_issue"));
+        assert!(eff_gh.is_mcp_tool_callable("github", "list_issues"));
+        assert!(!eff_gh.is_mcp_tool_callable("slack", "list_issues"));
     }
 }
