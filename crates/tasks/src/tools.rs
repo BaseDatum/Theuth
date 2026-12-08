@@ -4406,6 +4406,7 @@ mod task_list_events_tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,

@@ -1417,6 +1417,14 @@ mod tests {
             std::sync::Arc::new(platform::time::now_ms),
             "test-engine".into(),
         );
+        let session = runtime::SessionId::new();
+        let router = std::sync::Arc::new(crate::ledger::tests::MemRouter::default());
+        router
+            .owner_sessions
+            .lock()
+            .unwrap()
+            .insert(session.to_string());
+        ledger.router = Some(router);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ItemChanged>();
         ledger.item_changed = Some(tx);
         let actor = crate::Tasks::spawn(crate::Tasks {
@@ -1433,7 +1441,6 @@ mod tests {
         crate::tools::register(&reg).await;
         let server = rpc_core::Server::new(rt);
         let ext = jsonrpsee::Extensions::new();
-        let session = runtime::SessionId::new();
 
         // 1) RPC round trip: item_create, item_update, item_list, item_get.
         let rpc_a = server
