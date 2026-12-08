@@ -157095,6 +157095,11 @@
               "null"
             ]
           },
+          "unpinned": {
+            "default": false,
+            "description": "`true` when the file has no `engine:` pinned in front matter.",
+            "type": "boolean"
+          },
           "until": {
             "description": "`until:` — the stop check (33 §3.1).",
             "type": [
@@ -157157,7 +157162,8 @@
           "run_timeout",
           "created",
           "last_check",
-          "lastPreflightOk"
+          "lastPreflightOk",
+          "unpinned"
         ],
         "type": "object"
       },
@@ -158044,6 +158050,11 @@
               "string",
               "null"
             ]
+          },
+          "unpinned": {
+            "default": false,
+            "description": "`true` when the file has no `engine:` pinned in front matter.",
+            "type": "boolean"
           },
           "until": {
             "description": "`until:` — the stop check (33 §3.1).",
@@ -193801,6 +193812,43 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "pin_schedule",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.schedule.output.ScheduleInfo"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.schedule.receiver.ScheduleInfo"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "schedule"
     },
     {
       "name": "pin_session",
