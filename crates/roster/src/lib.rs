@@ -13092,6 +13092,7 @@ pub(crate) mod tests {
                     scope: None,
                     text: report_body.into(),
                     stop_reason: "end_turn".into(),
+                    tools: Vec::new(),
                 })
                 .await
                 .unwrap();
