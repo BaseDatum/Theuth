@@ -174,8 +174,10 @@ fn should_install_parts(
         && remote_ne_current
 }
 
+type ParsedSemver<'a> = ((u64, u64, u64), Option<&'a str>);
+
 /// Parse `major.minor.patch` with optional leading `v`, `-prerelease`, and `+build`.
-fn parse_semver(raw: &str) -> Option<((u64, u64, u64), Option<&str>)> {
+fn parse_semver(raw: &str) -> Option<ParsedSemver<'_>> {
     let trimmed = raw.trim();
     let trimmed = trimmed
         .strip_prefix('v')
@@ -1879,8 +1881,9 @@ mod tests {
             .unwrap()
             .unwrap();
 
+        type StagedPayload = Arc<Mutex<Option<(TestCandidate, Vec<u8>)>>>;
         let events: Arc<Mutex<Vec<UpdateStageEvent>>> = Arc::new(Mutex::new(Vec::new()));
-        let staged: Arc<Mutex<Option<(TestCandidate, Vec<u8>)>>> = Arc::new(Mutex::new(None));
+        let staged: StagedPayload = Arc::new(Mutex::new(None));
 
         let events_sink = Arc::clone(&events);
         let staged_sink = Arc::clone(&staged);

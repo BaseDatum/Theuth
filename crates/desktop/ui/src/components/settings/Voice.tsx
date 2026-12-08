@@ -13,6 +13,7 @@ import { Empty, Row, Section, useAction } from '@/components/settings/shared'
 import { Button } from '@/components/ui/button'
 import { pcmSamples, playPcm } from '@/components/ui/DictionarySuggestion'
 import { Input } from '@/components/ui/input'
+import { VoiceBench } from '@/components/settings/VoiceBench'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { ago } from '@/lib/codemap/map'
@@ -215,6 +216,7 @@ export function Dictation() {
           </Button>
         </Row>
       </Section>
+      <VoiceBench />
       <Section title="Shaping">
         <Row label="Shape dictated text" description="Off delivers the speech model's text exactly as heard on every surface: no spoken punctuation, numbers, dictionary terms or end phrases.">
           <Switch aria-label="Shape dictated text" checked={shaping} disabled={!settings.isSuccess || setShapeEnabled.isPending} onCheckedChange={(v) => setShapeEnabled.mutate(v)} />

@@ -28,9 +28,14 @@ beforeEach(async () => {
   store = createWhiteboardStore({ mode: 'draw', tool: 'pen', colour: 'red', width: 2.8 })
   root = createRoot(el)
   await act(async () => root.render(h(Canvas, { ref: canvas, provider: { doc } as never, store, host: HOST })))
+  // The Pencil's 200 ms idle hide is a real setTimeout, and `hover` waits real animation frames before the test reads the
+  // dot: on a loaded machine the wait outlasts 200 ms and the timer hides the dot first. So the idle clock is faked for
+  // every test (it fires only when a test advances it); animation frames stay real.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   act(() => root.unmount())
   el.remove()
   document.body.innerHTML = ''
@@ -94,16 +99,11 @@ describe('Pencil hover preview', () => {
     await hover('pen', 300, 250)
     await act(async () => el.querySelector('.wb-canvas')!.dispatchEvent(new MouseEvent('pointerleave')))
     expect(dot().hidden).toBe(true)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }) // the idle clock; animation frames stay real
-    try {
-      await hover('pen', 320, 250)
-      expect(dot().hidden).toBe(false)
-      act(() => vi.advanceTimersByTime(HOVER_IDLE_MS - 1))
-      expect(dot().hidden).toBe(false)
-      act(() => vi.advanceTimersByTime(1))
-    } finally {
-      vi.useRealTimers()
-    }
+    await hover('pen', 320, 250)
+    expect(dot().hidden).toBe(false)
+    act(() => vi.advanceTimersByTime(HOVER_IDLE_MS - 1))
+    expect(dot().hidden).toBe(false)
+    act(() => vi.advanceTimersByTime(1))
     expect(dot().hidden).toBe(true)
   })
 

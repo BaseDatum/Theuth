@@ -5890,6 +5890,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn placeholder_in_literal_args_neither_raises_the_gate_nor_expands() {
+        let _secrets = crate::secrets::test_secrets_read();
         let reg = registry(vec![Arc::new(Echo), Arc::new(Literal)], None);
         let session = SessionId::new();
         let with = |name: &str| ToolCall {
@@ -5957,6 +5958,7 @@ pub(crate) mod tests {
     /// parallel registry tests never observe or mutate each other's jobs actor.
     #[tokio::test]
     async fn slow_call_is_promoted_to_a_job() {
+        let _secrets = crate::secrets::test_secrets_read();
         let fx = jobs::tests::fixture(Duration::from_secs(1), Duration::from_secs(5)).await;
         let (tool, _) = sleeper(true);
         let reg = ToolRegistry::spawn(ToolRegistry {
@@ -6003,6 +6005,7 @@ pub(crate) mod tests {
     /// whatever `promote_after` says.
     #[tokio::test]
     async fn unpromotable_call_is_awaited() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (tool, _) = sleeper(false);
         let reg = registry(vec![tool], None);
         let session = SessionId::new();
@@ -6022,6 +6025,7 @@ pub(crate) mod tests {
     /// session — the body sees it and returns — and touches no other session.
     #[tokio::test]
     async fn cancel_calls_fires_inflight_tokens() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (tool, entered) = sleeper(true);
         let reg = registry(vec![tool], None);
         let (session, other) = (SessionId::new(), SessionId::new());
@@ -6068,6 +6072,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn invocation_is_admitted_first_and_outlives_a_dropped_ask() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::activity::test_sink::{Seen, drained, spawn};
         let (ledger, sink, seen) = spawn(None);
         let release = Arc::new(tokio::sync::Notify::new());
@@ -6128,6 +6133,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn rejected_or_lost_supervisor_fails_closed_without_running() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::activity::test_sink::spawn;
         let ran_under = Arc::new(std::sync::Mutex::new(None));
         let tool = || -> DynTool {
@@ -6161,6 +6167,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn registration_adopts_a_running_untracked_invocation() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::activity::test_sink::{Seen, drained, spawn};
         let release = Arc::new(tokio::sync::Notify::new());
         let ran_under = Arc::new(std::sync::Mutex::new(None));
@@ -6215,6 +6222,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn hidden_tools_are_per_session_and_inherited() {
+        let _secrets = crate::secrets::test_secrets_read();
         let reg = registry(vec![Arc::new(Echo)], None);
         let (parent, child, other) = (SessionId::new(), SessionId::new(), SessionId::new());
         reg.tell(SetParent {
@@ -6265,6 +6273,7 @@ pub(crate) mod tests {
     /// each change moves [`HiddenEpoch`], and showing the server again restores its tools.
     #[tokio::test]
     async fn a_hidden_server_hides_its_tools_registered_now_or_later() {
+        let _secrets = crate::secrets::test_secrets_read();
         let reg = registry_with(
             vec![Arc::new(Echo), Arc::new(FilesMcp("search", Risk::ReadOnly))],
             None,
@@ -6334,6 +6343,7 @@ pub(crate) mod tests {
     /// tool whose name would fall in the category is untouched.
     #[tokio::test]
     async fn builtins_category_key_hides_natives_now_and_later_not_mcp() {
+        let _secrets = crate::secrets::test_secrets_read();
         let reg = registry(
             vec![
                 Arc::new(Echo),
@@ -6427,6 +6437,7 @@ pub(crate) mod tests {
     /// and a call says the tool is turned off.
     #[tokio::test]
     async fn builtins_harness_wide_set_hides_for_every_session_and_bumps_epoch() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (reg, dir) = switchable(vec![
             Arc::new(Echo),
             Arc::new(fs::ReadFile),
@@ -6576,6 +6587,7 @@ pub(crate) mod tests {
     /// for both.
     #[tokio::test]
     async fn builtins_harness_invoke_skips_only_the_switch() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (reg, dir) = switchable(vec![Arc::new(DocRead)]);
         let s = SessionId::new();
         switch(&reg, &["cat:documents"], true).await.unwrap();
@@ -6732,6 +6744,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn category_hide_covers_native_and_mcp_but_not_harness_invoke() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (reg, dir) = switchable(vec![
             Arc::new(DocRead),
             Arc::new(FilesMcp("search", Risk::ReadOnly)),
@@ -7026,6 +7039,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn native_tool_category_override_moves_tool_and_can_return_to_default() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (reg, dir) = switchable(vec![Arc::new(DocRead)]);
         category_command!(
             &reg,
@@ -7169,6 +7183,7 @@ pub(crate) mod tests {
     /// untouched; clearing the cap restores everything.
     #[tokio::test]
     async fn cap_hides_and_denies_tools_above_it_down_the_tree() {
+        let _secrets = crate::secrets::test_secrets_read();
         let allow = Policy {
             read_only: PolicyAction::Allow,
             mutating: PolicyAction::Allow,
@@ -7277,6 +7292,7 @@ pub(crate) mod tests {
     /// risk caps so a `read_only`-capped parent can still stop its children.
     #[tokio::test]
     async fn stop_subagent_is_cap_exempt() {
+        let _secrets = crate::secrets::test_secrets_read();
         struct FakeStopSubagent;
         #[async_trait::async_trait]
         impl Tool for FakeStopSubagent {
@@ -7357,6 +7373,7 @@ pub(crate) mod tests {
     /// `ReadOnly` and run.
     #[tokio::test]
     async fn credentialed_call_is_raised_to_mutating_and_a_read_only_cap_denies_it() {
+        let _secrets = crate::secrets::test_secrets_read();
         let policy = Policy {
             read_only: PolicyAction::Allow,
             mutating: PolicyAction::Ask,
@@ -7431,6 +7448,7 @@ pub(crate) mod tests {
     /// `read_only` neither sees it nor may call it.
     #[tokio::test]
     async fn approved_by_card_skips_the_prompt_but_not_the_cap() {
+        let _secrets = crate::secrets::test_secrets_read();
         let policy = Policy {
             read_only: PolicyAction::Allow,
             mutating: PolicyAction::Ask,
@@ -7549,6 +7567,7 @@ pub(crate) mod tests {
     /// global switch, and `ApprovalsState.pin` is the session's own pin.
     #[tokio::test]
     async fn session_pin_beats_the_global_switch_and_children_inherit_it() {
+        let _secrets = crate::secrets::test_secrets_read();
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (parent, child, other) = (SessionId::new(), SessionId::new(), SessionId::new());
         for global in [true, false] {
@@ -7621,6 +7640,7 @@ pub(crate) mod tests {
     /// 183 §4.5: a cap still denies a session pinned `on`; `Deny` is never rewritten.
     #[tokio::test]
     async fn pin_never_rewrites_a_cap_denial() {
+        let _secrets = crate::secrets::test_secrets_read();
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let reg = registry(vec![Arc::new(Wipe(runs))], None);
         let session = SessionId::new();
@@ -7640,6 +7660,7 @@ pub(crate) mod tests {
     /// pin without writing it back; the global write touches no row.
     #[tokio::test]
     async fn session_pin_is_journaled_and_restore_is_not() {
+        let _secrets = crate::secrets::test_secrets_read();
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let log = Arc::new(PinLog(Mutex::default()));
         let reg = ToolRegistry::spawn(ToolRegistry {
@@ -7681,6 +7702,7 @@ pub(crate) mod tests {
     /// without a prompt and is refused a destructive one.
     #[tokio::test]
     async fn cap_holds_for_a_session_with_approvals_off() {
+        let _secrets = crate::secrets::test_secrets_read();
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let reg = registry(
             vec![
@@ -7736,6 +7758,7 @@ pub(crate) mod tests {
     /// child the owner started keeps its tools (one the turn spawns gets its own `SetCap`).
     #[tokio::test]
     async fn turn_cap_refuses_above_it_and_never_replaces_the_session_cap() {
+        let _secrets = crate::secrets::test_secrets_read();
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let reg = registry(
             vec![
@@ -7860,6 +7883,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn communication_tools_are_disabled_until_installed_and_when_off() {
+        let _secrets = crate::secrets::test_secrets_read();
         let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let allow = Policy {
             mutating: PolicyAction::Allow,
@@ -7973,6 +7997,7 @@ pub(crate) mod tests {
     /// D5): no tool exists for the session and its subagents, the session's own or the turn's.
     #[tokio::test]
     async fn contact_sessions_see_only_their_allowlist() {
+        let _secrets = crate::secrets::test_secrets_read();
         let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let allow = Policy {
             mutating: PolicyAction::Allow,
@@ -8129,6 +8154,7 @@ pub(crate) mod tests {
     /// scope is treated as restricted. Full shares keep the LAN (Sky's ruling, 20:28).
     #[tokio::test]
     async fn restricted_contact_states_stay_off_the_local_network() {
+        let _secrets = crate::secrets::test_secrets_read();
         struct Probe;
         #[async_trait::async_trait]
         impl Tool for Probe {
@@ -8207,6 +8233,7 @@ pub(crate) mod tests {
     /// `read_url`, not an MCP tool under its `mcp:<server>/<tool>` key).
     #[tokio::test]
     async fn a_non_empty_allowlist_is_installed_empty() {
+        let _secrets = crate::secrets::test_secrets_read();
         let reg = registry_with(
             vec![
                 Arc::new(ReadUrl),
@@ -8276,6 +8303,7 @@ pub(crate) mod tests {
     /// which hides `crawl` altogether, so the bound is the second line behind it.
     #[tokio::test]
     async fn a_contact_crawl_is_bounded_per_call() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (inbox, owner) = (SessionId::new(), SessionId::new());
         let reg = ToolRegistry::spawn(ToolRegistry {
             allow_only: HashMap::from([(inbox, HashSet::from(["crawl".to_owned()]))]),
@@ -8344,6 +8372,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn approved_call_is_refused_when_its_generation_was_revoked_meanwhile() {
+        let _secrets = crate::secrets::test_secrets_read();
         let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
         let approval = Approval::spawn(Approval::new(rt.clone(), Duration::from_secs(5)));
         let sw = Switch::new(true);
@@ -8436,6 +8465,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn press_answers_ask_for_destructive_and_secret_calls_but_not_deny() {
+        let _secrets = crate::secrets::test_secrets_read();
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let reg = registry(vec![Arc::new(Wipe(runs.clone())), Arc::new(Echo)], None);
         let session = SessionId::new();
@@ -8518,6 +8548,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn automatic_ask_needs_approval_and_never_prompts_or_runs() {
+        let _secrets = crate::secrets::test_secrets_read();
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let reg = registry(vec![Arc::new(Wipe(runs.clone()))], None);
         let session = SessionId::new();
@@ -8567,6 +8598,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn stale_binding_bad_args_or_foreign_activation_never_dispatch() {
+        let _secrets = crate::secrets::test_secrets_read();
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let reg = registry(vec![Arc::new(Wipe(runs.clone()))], None);
         let session = SessionId::new();
@@ -8700,6 +8732,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn concurrent_model_call_still_asks_while_a_press_runs() {
+        let _secrets = crate::secrets::test_secrets_read();
         let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
         let approval = Approval::spawn(Approval::new(rt, Duration::from_millis(20)));
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -8786,6 +8819,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn lifecycle_barrier_waits_for_expected_and_collects_acks() {
+        let _secrets = crate::secrets::test_secrets_read();
         let reg = registry(vec![Arc::new(Root)], None);
         reg.ask(ExpectParticipants(vec!["x", "y"])).await.unwrap();
         let Err(kameo::error::SendError::HandlerError(missing)) = reg.ask(ParticipantsReady).await
@@ -8936,6 +8970,7 @@ pub(crate) mod tests {
     /// tells the model so, distinct from a denial or a timeout.
     #[tokio::test]
     async fn dismissed_approval_is_not_run() {
+        let _secrets = crate::secrets::test_secrets_read();
         let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
         let approval = Approval::spawn(Approval::new(rt.clone(), Duration::from_secs(5)));
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -8968,6 +9003,7 @@ pub(crate) mod tests {
     /// the agent comes back marked `dismissed`, not as a bare deny.
     #[tokio::test]
     async fn dismissed_external_approval_is_marked_dismissed() {
+        let _secrets = crate::secrets::test_secrets_read();
         let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
         let approval = Approval::spawn(Approval::new(rt.clone(), Duration::from_secs(5)));
         let reg = registry_with(Vec::new(), None, Policy::default(), Some(approval.clone()));
@@ -9052,6 +9088,7 @@ pub(crate) mod tests {
     /// refused and only the human's runs it. A plain tool under the same switches never asks.
     #[tokio::test]
     async fn human_only_asks_with_approvals_off_and_the_double_cannot_answer() {
+        let _secrets = crate::secrets::test_secrets_read();
         let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
         let approval = Approval::spawn(Approval::new(rt.clone(), Duration::from_secs(5)));
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -9102,6 +9139,7 @@ pub(crate) mod tests {
     /// and an `ask` raises a human-only card the double cannot answer.
     #[tokio::test]
     async fn invoke_human_only_follows_policy_and_asks_human_only() {
+        let _secrets = crate::secrets::test_secrets_read();
         let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
         let approval = Approval::spawn(Approval::new(rt.clone(), Duration::from_secs(5)));
         let policy = |read_only| Policy {
@@ -9217,6 +9255,7 @@ pub(crate) mod tests {
     /// never runs the call; a failed preview raises no card.
     #[tokio::test]
     async fn approval_preview_fills_the_card_and_binds_the_call() {
+        let _secrets = crate::secrets::test_secrets_read();
         for decision in [Decision::Allow, Decision::Deny] {
             let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
             let approval = Approval::spawn(Approval::new(rt.clone(), Duration::from_secs(5)));
@@ -9258,6 +9297,7 @@ pub(crate) mod tests {
     /// its `Ask`; a session bound to a non-owner thread, and its subagents, are refused.
     #[tokio::test]
     async fn human_only_refuses_deny_app_press_and_non_owner_threads() {
+        let _secrets = crate::secrets::test_secrets_read();
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let deny = Policy {
             read_only: PolicyAction::Allow,
@@ -9346,6 +9386,7 @@ pub(crate) mod tests {
     /// owner-only.
     #[tokio::test]
     async fn human_only_is_decided_per_call() {
+        let _secrets = crate::secrets::test_secrets_read();
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let all_allow = Policy {
             read_only: PolicyAction::Allow,
@@ -9471,6 +9512,7 @@ pub(crate) mod tests {
     /// runs it. An unmarked tool under the same switches never asks.
     #[tokio::test]
     async fn always_ask_global_entry_asks_with_approvals_off() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (reg, cards) = always_ask_registry(
             vec![Arc::new(Echo), Arc::new(Touch)],
             &["echo"],
@@ -9532,6 +9574,7 @@ pub(crate) mod tests {
     /// an entry naming the tool, or the chat's pin on, asks; the entry says why.
     #[test]
     fn approvals_off_with_no_pin_asks_only_for_always_ask_entries() {
+        let _secrets = crate::secrets::test_secrets_read();
         let mut reg = owner_registry();
         let s = SessionId::new();
         let args = serde_json::json!({ "command": "rm -rf build" });
@@ -9609,6 +9652,7 @@ pub(crate) mod tests {
     /// unreadable chat list asks for `Mutating` and above only.
     #[test]
     fn always_ask_names_the_mandatory_gate() {
+        let _secrets = crate::secrets::test_secrets_read();
         let mut reg = owner_registry();
         let s = SessionId::new();
         let secret = AlwaysAskWhy::Entries {
@@ -9652,6 +9696,7 @@ pub(crate) mod tests {
     /// marked connections that still make a secret-consuming tool ask (`shell` reads only).
     #[tokio::test]
     async fn builtins_list_reports_effective_action_and_secret_asks() {
+        let _secrets = crate::secrets::test_secrets_read();
         let reg = ToolRegistry::spawn(owner_registry());
         let cats = reg.ask(ListBuiltins(None)).await.unwrap();
         let tool = |name: &str| {
@@ -9686,6 +9731,7 @@ pub(crate) mod tests {
     /// the asking.
     #[tokio::test]
     async fn always_ask_session_entry_is_inherited() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (reg, cards) =
             always_ask_registry(vec![Arc::new(Echo)], &[], PathBuf::new(), Decision::Deny).await;
         let (parent, child) = (SessionId::new(), SessionId::new());
@@ -9746,6 +9792,7 @@ pub(crate) mod tests {
     /// cap's `Deny` still wins over always ask.
     #[tokio::test]
     async fn always_ask_matches_mcp_server_and_cap_still_denies() {
+        let _secrets = crate::secrets::test_secrets_read();
         let reg = ToolRegistry::spawn(ToolRegistry {
             policy: ALL_ALLOW,
             approvals: false,
@@ -9789,6 +9836,7 @@ pub(crate) mod tests {
     /// contract's reason, for the session and its subagents.
     #[tokio::test]
     async fn always_ask_denies_when_the_owner_is_absent() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (reg, cards) = always_ask_registry(
             vec![Arc::new(Echo)],
             &["echo"],
@@ -9824,6 +9872,7 @@ pub(crate) mod tests {
     /// human's answer.
     #[tokio::test]
     async fn always_ask_app_press_raises_a_card() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (reg, cards) = always_ask_registry(
             vec![Arc::new(Echo)],
             &["echo"],
@@ -9931,6 +9980,7 @@ pub(crate) mod tests {
     /// and nothing marked; another file in the data dir does not.
     #[tokio::test]
     async fn always_ask_guards_config_file_writes() {
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = scratch_dir();
         let config_path = dir.join("config.yaml");
         std::fs::write(&config_path, "tools: {}\n").unwrap();
@@ -10008,6 +10058,7 @@ pub(crate) mod tests {
     /// server (which could shed `mcp:<server>` marks) is always ask there; with none it is not.
     #[tokio::test]
     async fn mcp_admin_tools_ask_while_any_entry_applies() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (reg, _cards) =
             always_ask_registry(vec![Arc::new(AddMcp)], &[], PathBuf::new(), Decision::Deny).await;
         let (parent, child, other) = (SessionId::new(), SessionId::new(), SessionId::new());
@@ -10051,6 +10102,7 @@ pub(crate) mod tests {
     /// successful restore lifts it.
     #[tokio::test]
     async fn unreadable_always_ask_row_fails_closed_until_restored() {
+        let _secrets = crate::secrets::test_secrets_read();
         let (reg, _cards) = always_ask_registry(
             vec![Arc::new(Echo), Arc::new(Touch)],
             &[],
@@ -10522,6 +10574,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn deck_internal_state_and_nonexistent_parent_traversal_refused() {
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = scratch_dir();
         let config_path = dir.join("config.yaml");
         std::fs::write(&config_path, "tools:\n  approvals: false\n").unwrap();
@@ -10637,6 +10690,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn mcp_tool_cannot_overwrite_native_and_relocates_to_prefixed() {
+        let _secrets = crate::secrets::test_secrets_read();
         let reg = registry(vec![Arc::new(NativeDirectApp)], None);
         reg.ask(RegisterTool(Arc::new(FakeMcpTool {
             server: "windows-build-b",
@@ -10682,6 +10736,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn native_tool_displaces_bare_mcp_tool_to_prefixed() {
+        let _secrets = crate::secrets::test_secrets_read();
         let reg = registry(Vec::new(), None);
         reg.ask(RegisterTool(Arc::new(FakeMcpTool {
             server: "windows-build-b",
@@ -11416,6 +11471,7 @@ pub(crate) mod tests {
 
     #[test]
     fn env_policy_effective_and_always_with_approvals_off() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::spawn_wrap::{GuardPathGrant, PerEnvOverlay, SessionOverlay};
 
         let mut r = build(vec![Arc::new(Echo)], None);
@@ -11599,6 +11655,7 @@ pub(crate) mod tests {
 
     #[test]
     fn per_call_attribution_mcp_paths_hosts_env_tools_and_strictest_multi_env() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::spawn_wrap::{GuardPathGrant, PerEnvOverlay, SessionOverlay};
 
         struct FakeMcpTool {
@@ -11817,6 +11874,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn per_call_unknown_env_name_errors_listing_active_envs() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::spawn_wrap::{PerEnvOverlay, SessionOverlay};
 
         let rt = Runtime::new(Default::default(), std::env::temp_dir());
@@ -11874,6 +11932,7 @@ pub(crate) mod tests {
 
     #[test]
     fn paused_archived_env_refuses_every_tool_with_exact_message() {
+        let _secrets = crate::secrets::test_secrets_read();
         let mut r = build(vec![], None);
         r.approvals = false;
         let session = SessionId::new();
@@ -11905,6 +11964,7 @@ pub(crate) mod tests {
 
     #[test]
     fn l6_allow_pattern_waives_shell_regardless_of_static_risk_unless_destructive_verb() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::spawn_wrap::{PerEnvOverlay, SessionOverlay};
 
         let mut r = build(vec![], None);
@@ -12257,6 +12317,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn guarded_h1_file_tools_deny_ungranted_and_allow_granted() {
+        let _secrets = crate::secrets::test_secrets_read();
         let tmp = tempfile::tempdir().unwrap();
         let allowed_dir = tmp.path().join("allowed");
         let denied_dir = tmp.path().join("denied");
@@ -12370,6 +12431,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn guarded_h1_grep_and_glob_filter_results_outside_grants() {
+        let _secrets = crate::secrets::test_secrets_read();
         let tmp = tempfile::tempdir().unwrap();
         let allowed_dir = tmp.path().join("allowed");
         let denied_dir = tmp.path().join("denied");
@@ -12444,6 +12506,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn guarded_h2_network_tools_enforced_against_host_rules() {
+        let _secrets = crate::secrets::test_secrets_read();
         let reg = no_prompt_registry(vec![
             NamedStubTool::native("http_request", Risk::ReadOnly),
             NamedStubTool::native("read_url", Risk::ReadOnly),
@@ -12579,6 +12642,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn guarded_h3_mcp_listing_shows_only_env_granted_servers() {
+        let _secrets = crate::secrets::test_secrets_read();
         let reg = no_prompt_registry(vec![
             NamedStubTool::mcp("k8s_pods", "kubernetes"),
             NamedStubTool::mcp("gh_issues", "github"),
@@ -12632,6 +12696,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn guarded_h4_host_automation_and_remote_spawns_denied_unless_opted_in() {
+        let _secrets = crate::secrets::test_secrets_read();
         let reg = no_prompt_registry(vec![
             NamedStubTool::native("computer_screenshot", Risk::ReadOnly),
             NamedStubTool::native("applescript", Risk::Destructive),

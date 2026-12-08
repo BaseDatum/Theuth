@@ -144454,7 +144454,7 @@
         "type": "object"
       },
       "method.roster.output.TaskCost": {
-        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).\n\nBecause attribution is computed per task from each task's own checkout\nwindows, a single session holding overlapping checkouts on multiple `doing`\ntasks attributes calls (and child sessions spawned) inside the overlap to\nevery overlapping task — summing `TaskCost` across tasks double-counts those\nshared calls.",
         "properties": {
           "calls": {
             "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
@@ -147125,7 +147125,7 @@
         "type": "object"
       },
       "method.roster.receiver.TaskCost": {
-        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).\n\nBecause attribution is computed per task from each task's own checkout\nwindows, a single session holding overlapping checkouts on multiple `doing`\ntasks attributes calls (and child sessions spawned) inside the overlap to\nevery overlapping task — summing `TaskCost` across tasks double-counts those\nshared calls.",
         "properties": {
           "calls": {
             "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
@@ -166514,6 +166514,26 @@
         ],
         "type": "object"
       },
+      "method.talk.input.VoiceBenchComponentId": {
+        "description": "Which speech component a benchmark row measures.",
+        "oneOf": [
+          {
+            "const": "tts",
+            "description": "Text-to-speech (Pocket TTS).",
+            "type": "string"
+          },
+          {
+            "const": "stt-stream",
+            "description": "Streaming speech-to-text (Nemotron).",
+            "type": "string"
+          },
+          {
+            "const": "stt-utterance",
+            "description": "Whole-utterance speech-to-text (Parakeet TDT, ONNX or MLX).",
+            "type": "string"
+          }
+        ]
+      },
       "method.talk.output.Active": {
         "description": "The one live talk, as [`TalkStatus`] reports it.",
         "properties": {
@@ -167700,6 +167720,258 @@
           "last_ms"
         ],
         "type": "object"
+      },
+      "method.talk.output.VoiceBenchComponent": {
+        "description": "Benchmark result for one speech component.",
+        "properties": {
+          "detail": {
+            "description": "Extra context: missing file/path details, timeout notice, or runtime note.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.VoiceBenchComponentId"
+              }
+            ],
+            "description": "Component identifier."
+          },
+          "label": {
+            "description": "Human-readable component label.",
+            "type": "string"
+          },
+          "rtf": {
+            "description": "Real-time factor (wall time ÷ audio duration); `null` when missing or timed out.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "switch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.VoiceBenchSwitch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Switch recommendation; `null` for `fast`, `missing`, and `ok` when no cheaper local fix exists."
+          },
+          "tier": {
+            "description": "Active model/backend tier measured.",
+            "type": "string"
+          },
+          "ttfaMs": {
+            "description": "Time to first audio (TTS), time to first text (streaming STT), or whole-clip latency\n(whole-utterance STT) in milliseconds; `null` when missing or timed out.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "verdict": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.VoiceBenchVerdict"
+              }
+            ],
+            "description": "Threshold verdict."
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "tier",
+          "rtf",
+          "ttfaMs",
+          "verdict",
+          "switch"
+        ],
+        "type": "object"
+      },
+      "method.talk.output.VoiceBenchComponentId": {
+        "description": "Which speech component a benchmark row measures.",
+        "oneOf": [
+          {
+            "const": "tts",
+            "description": "Text-to-speech (Pocket TTS).",
+            "type": "string"
+          },
+          {
+            "const": "stt-stream",
+            "description": "Streaming speech-to-text (Nemotron).",
+            "type": "string"
+          },
+          {
+            "const": "stt-utterance",
+            "description": "Whole-utterance speech-to-text (Parakeet TDT, ONNX or MLX).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.output.VoiceBenchMachine": {
+        "description": "Machine metadata captured alongside a benchmark run.",
+        "properties": {
+          "accelerator": {
+            "description": "`models::accelerator::Accelerator::name` (`auto`, `cpu`, `webgpu`, `directml`, `cuda`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable host platform label.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "accelerator",
+          "label"
+        ],
+        "type": "object"
+      },
+      "method.talk.output.VoiceBenchRun": {
+        "description": "Complete output of one speech benchmark run (stored and returned over RPC).",
+        "properties": {
+          "atMs": {
+            "description": "Unix timestamp in milliseconds when the run finished.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "components": {
+            "description": "Per-component benchmark results.",
+            "items": {
+              "$ref": "#/components/schemas/method.talk.output.VoiceBenchComponent"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.VoiceBenchMachine"
+              }
+            ],
+            "description": "Machine and accelerator description."
+          },
+          "summary": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.VoiceBenchSummary"
+              }
+            ],
+            "description": "Overall verdict and summary text."
+          }
+        },
+        "required": [
+          "atMs",
+          "machine",
+          "components",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "method.talk.output.VoiceBenchSummary": {
+        "description": "Aggregate verdict across all components in a benchmark run.",
+        "properties": {
+          "ok": {
+            "description": "`true` when every measured component is `fast` or `ok` (none `slow`, none `missing`).",
+            "type": "boolean"
+          },
+          "text": {
+            "description": "Same summary text printed on the CLI `verdict:` line.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.talk.output.VoiceBenchSwitch": {
+        "description": "Concrete recommendation for improving a non-fast component.",
+        "properties": {
+          "cloudSettings": {
+            "description": "Desktop Settings route/anchor when `kind` is [`VoiceBenchSwitchKind::Cloud`].",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.VoiceBenchSwitchKind"
+              }
+            ],
+            "description": "Recommendation category."
+          },
+          "text": {
+            "description": "Exact config key / setting instruction to act on.",
+            "type": "string"
+          },
+          "tier": {
+            "description": "Target tier name when `kind` is [`VoiceBenchSwitchKind::SmallerTier`].",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.talk.output.VoiceBenchSwitchKind": {
+        "description": "Kind of switch recommended when a component is not `fast`.",
+        "oneOf": [
+          {
+            "const": "mlx",
+            "description": "Switch to the Apple-silicon MLX backend.",
+            "type": "string"
+          },
+          {
+            "const": "smaller-tier",
+            "description": "Switch to a smaller local model tier.",
+            "type": "string"
+          },
+          {
+            "const": "cloud",
+            "description": "Configure a cloud speech provider in desktop Settings.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.output.VoiceBenchVerdict": {
+        "description": "Performance verdict for one speech component.",
+        "oneOf": [
+          {
+            "const": "fast",
+            "description": "RTF ≤ [`FAST_MAX_RTF`] and within the component's TTFA budget.",
+            "type": "string"
+          },
+          {
+            "const": "ok",
+            "description": "Not `fast`, but RTF ≤ [`OK_MAX_RTF`] (keeps up with realtime).",
+            "type": "string"
+          },
+          {
+            "const": "slow",
+            "description": "Slower than realtime (RTF > [`OK_MAX_RTF`]), timed out, or failed during inference.",
+            "type": "string"
+          },
+          {
+            "const": "missing",
+            "description": "Model checkpoint or required runtime library is absent.",
+            "type": "string"
+          }
+        ]
       },
       "method.talk.output.VoiceSettings": {
         "description": "The `voice_settings` reply (153 F1): the user-facing `voice.*` keys as the engine\nholds them now (every setter has a reader; clients remember nothing).",
@@ -168994,6 +169266,255 @@
         ],
         "type": "object"
       },
+      "method.talk.receiver.VoiceBenchComponent": {
+        "description": "Benchmark result for one speech component.",
+        "properties": {
+          "detail": {
+            "description": "Extra context: missing file/path details, timeout notice, or runtime note.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchComponentId"
+              }
+            ],
+            "description": "Component identifier."
+          },
+          "label": {
+            "description": "Human-readable component label.",
+            "type": "string"
+          },
+          "rtf": {
+            "description": "Real-time factor (wall time ÷ audio duration); `null` when missing or timed out.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "switch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchSwitch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Switch recommendation; `null` for `fast`, `missing`, and `ok` when no cheaper local fix exists."
+          },
+          "tier": {
+            "description": "Active model/backend tier measured.",
+            "type": "string"
+          },
+          "ttfaMs": {
+            "description": "Time to first audio (TTS), time to first text (streaming STT), or whole-clip latency\n(whole-utterance STT) in milliseconds; `null` when missing or timed out.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "verdict": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchVerdict"
+              }
+            ],
+            "description": "Threshold verdict."
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "tier",
+          "verdict"
+        ],
+        "type": "object"
+      },
+      "method.talk.receiver.VoiceBenchComponentId": {
+        "description": "Which speech component a benchmark row measures.",
+        "oneOf": [
+          {
+            "const": "tts",
+            "description": "Text-to-speech (Pocket TTS).",
+            "type": "string"
+          },
+          {
+            "const": "stt-stream",
+            "description": "Streaming speech-to-text (Nemotron).",
+            "type": "string"
+          },
+          {
+            "const": "stt-utterance",
+            "description": "Whole-utterance speech-to-text (Parakeet TDT, ONNX or MLX).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.receiver.VoiceBenchMachine": {
+        "description": "Machine metadata captured alongside a benchmark run.",
+        "properties": {
+          "accelerator": {
+            "description": "`models::accelerator::Accelerator::name` (`auto`, `cpu`, `webgpu`, `directml`, `cuda`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Human-readable host platform label.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "accelerator",
+          "label"
+        ],
+        "type": "object"
+      },
+      "method.talk.receiver.VoiceBenchRun": {
+        "description": "Complete output of one speech benchmark run (stored and returned over RPC).",
+        "properties": {
+          "atMs": {
+            "description": "Unix timestamp in milliseconds when the run finished.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "components": {
+            "description": "Per-component benchmark results.",
+            "items": {
+              "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchComponent"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchMachine"
+              }
+            ],
+            "description": "Machine and accelerator description."
+          },
+          "summary": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchSummary"
+              }
+            ],
+            "description": "Overall verdict and summary text."
+          }
+        },
+        "required": [
+          "atMs",
+          "machine",
+          "components",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "method.talk.receiver.VoiceBenchSummary": {
+        "description": "Aggregate verdict across all components in a benchmark run.",
+        "properties": {
+          "ok": {
+            "description": "`true` when every measured component is `fast` or `ok` (none `slow`, none `missing`).",
+            "type": "boolean"
+          },
+          "text": {
+            "description": "Same summary text printed on the CLI `verdict:` line.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.talk.receiver.VoiceBenchSwitch": {
+        "description": "Concrete recommendation for improving a non-fast component.",
+        "properties": {
+          "cloudSettings": {
+            "description": "Desktop Settings route/anchor when `kind` is [`VoiceBenchSwitchKind::Cloud`].",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchSwitchKind"
+              }
+            ],
+            "description": "Recommendation category."
+          },
+          "text": {
+            "description": "Exact config key / setting instruction to act on.",
+            "type": "string"
+          },
+          "tier": {
+            "description": "Target tier name when `kind` is [`VoiceBenchSwitchKind::SmallerTier`].",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.talk.receiver.VoiceBenchSwitchKind": {
+        "description": "Kind of switch recommended when a component is not `fast`.",
+        "oneOf": [
+          {
+            "const": "mlx",
+            "description": "Switch to the Apple-silicon MLX backend.",
+            "type": "string"
+          },
+          {
+            "const": "smaller-tier",
+            "description": "Switch to a smaller local model tier.",
+            "type": "string"
+          },
+          {
+            "const": "cloud",
+            "description": "Configure a cloud speech provider in desktop Settings.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.receiver.VoiceBenchVerdict": {
+        "description": "Performance verdict for one speech component.",
+        "oneOf": [
+          {
+            "const": "fast",
+            "description": "RTF ≤ [`FAST_MAX_RTF`] and within the component's TTFA budget.",
+            "type": "string"
+          },
+          {
+            "const": "ok",
+            "description": "Not `fast`, but RTF ≤ [`OK_MAX_RTF`] (keeps up with realtime).",
+            "type": "string"
+          },
+          {
+            "const": "slow",
+            "description": "Slower than realtime (RTF > [`OK_MAX_RTF`]), timed out, or failed during inference.",
+            "type": "string"
+          },
+          {
+            "const": "missing",
+            "description": "Model checkpoint or required runtime library is absent.",
+            "type": "string"
+          }
+        ]
+      },
       "method.talk.receiver.VoiceSettings": {
         "description": "The `voice_settings` reply (153 F1): the user-facing `voice.*` keys as the engine\nholds them now (every setter has a reader; clients remember nothing).",
         "properties": {
@@ -169822,7 +170343,7 @@
         "type": "object"
       },
       "method.tasks.output.TaskCost": {
-        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).\n\nBecause attribution is computed per task from each task's own checkout\nwindows, a single session holding overlapping checkouts on multiple `doing`\ntasks attributes calls (and child sessions spawned) inside the overlap to\nevery overlapping task — summing `TaskCost` across tasks double-counts those\nshared calls.",
         "properties": {
           "calls": {
             "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
@@ -170453,7 +170974,7 @@
         "type": "object"
       },
       "method.tasks.receiver.TaskCost": {
-        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).",
+        "description": "Rolled-up model-call cost over every session attributed to a task.\n\nCheckout sessions contribute only calls whose `created_at` falls inside one\nof the task's checkout windows; child sessions spawned in-window and their\ntransitive descendants contribute whole-session totals. Token sums count\n`input_tokens + output_tokens` (excluding `cache_read_tokens` and\n`cache_write_tokens`).\n\nBecause attribution is computed per task from each task's own checkout\nwindows, a single session holding overlapping checkouts on multiple `doing`\ntasks attributes calls (and child sessions spawned) inside the overlap to\nevery overlapping task — summing `TaskCost` across tasks double-counts those\nshared calls.",
         "properties": {
           "calls": {
             "description": "Total model calls across attributed sessions (counts settled, failed, pending, and unresolved rows; excludes `not_dispatched`).",
@@ -205530,6 +206051,69 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "voice_bench",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "components",
+          "required": false,
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/method.talk.input.VoiceBenchComponentId"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.talk.output.VoiceBenchRun"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchRun"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "talk"
+    },
+    {
+      "name": "voice_bench_last",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/method.talk.output.VoiceBenchRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "x-theuth-receiverSchema": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/method.talk.receiver.VoiceBenchRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "talk"
     },
     {
       "name": "voice_mlx_download",

@@ -8,6 +8,8 @@ import { act, createElement, type ComponentProps, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { openNewChat } from '@/components/chat/NewChatPane'
+import { applyOptimisticDeckPin, decksKey } from '@/components/decks/useDeckLive'
+import type { DeckSummary } from '@/components/decks/types'
 import { openNewTaskModal } from '@/components/tasks/TaskModal'
 import { SidebarProvider, useSidebar } from '@/components/ui/sidebar'
 import { isDraft, tileLeaf, usePanes } from '@/lib/panes'
@@ -873,4 +875,160 @@ test('on iPad (>=768px, coarse pointer): SidebarRowActions pane buttons remain r
   } finally {
     restoreMedia()
   }
+})
+
+const pinnedDeck = (id: string, title: string, pin: DeckSummary['pin'], state: DeckSummary['state'] = 'stopped'): DeckSummary => ({
+  id,
+  title,
+  description: '',
+  section_count: 1,
+  session_id: `s-${id}`,
+  state,
+  stale: false,
+  pin,
+  updated_ms: 1_700_000_000_000,
+})
+const seedDecks = (qc: QueryClient) =>
+  qc.setQueryData(['decks', 50], [
+    pinnedDeck('d-second', 'Release Radar', { icon: 'rocket', color: 'faience', label: null, order: 1 }),
+    pinnedDeck('d-first', 'Ops Pulse', { icon: 'flame', color: 'ochre', label: 'Ops', order: 0 }, 'streaming'),
+    pinnedDeck('d-unpinned', 'Scratchpad', null),
+  ])
+
+test('pinned decks get one row each right after Library, in pin order, with their icon, colour and label; none pinned adds nothing', async () => {
+  await mount({ seed: seedDecks })
+  const labels = [...document.querySelectorAll<HTMLElement>('[data-sidebar="content"] [data-sidebar="menu-item"]')].map((el) => el.textContent?.trim() ?? '')
+  const lib = labels.findIndex((t) => t.startsWith('Library'))
+  expect(labels.slice(lib, lib + 4).map((t) => t.replace(/^(Library|Vault).*/, '$1'))).toEqual(['Library', 'Ops', 'Release Radar', 'Vault'])
+  expect(labels.some((t) => t.startsWith('Scratchpad'))).toBe(false)
+  const ops = document.querySelector<HTMLElement>('[data-pinned-deck-row="d-first"]')!
+  const link = ops.querySelector('a')!
+  expect(link.getAttribute('href')).toBe('/decks/d-first')
+  expect(link.getAttribute('aria-label')).toBe('Ops')
+  expect(link.querySelector('svg')!.getAttribute('class')).toMatch(/\blucide-flame\b.*\btext-project-ochre\b|\btext-project-ochre\b.*\blucide-flame\b/)
+  expect(link.querySelector('[data-pinned-deck-dot="live"]')).not.toBeNull()
+  const radar = document.querySelector<HTMLElement>('[data-pinned-deck-row="d-second"]')!
+  expect(radar.querySelector('svg')!.getAttribute('class')).toMatch(/\blucide-rocket\b/)
+  expect(radar.querySelector('svg')!.getAttribute('class')).toMatch(/\btext-project-faience\b/)
+  expect(radar.querySelector('[data-pinned-deck-dot]')).toBeNull()
+  // Not hidden in the Library popover.
+  expect(document.body.querySelector('[data-library-popover]')).toBeNull()
+
+  await unmount()
+  await mount()
+  expect(document.querySelector('[data-pinned-deck-row]')).toBeNull()
+})
+
+test('the open deck\'s row is the active one; opening: plain click follows the link, the pane button splits beside, shift-click opens a window', async () => {
+  const ws = tiling(['a'])
+  usePanes.getState().select('a')
+  mockEnv.pathname = '/decks/d-second'
+  await mount({ seed: seedDecks })
+  let ops = document.querySelector<HTMLElement>('[data-pinned-deck-row="d-first"]')!
+  const radar = document.querySelector<HTMLElement>('[data-pinned-deck-row="d-second"]')!
+  expect(radar.querySelector('a')!.getAttribute('aria-current')).toBe('page')
+  expect(radar.querySelector('[data-sidebar="menu-button"]')!.getAttribute('data-active')).toBe('true')
+  expect(ops.querySelector('a')!.getAttribute('aria-current')).toBeNull()
+  expect(ops.querySelector('[data-sidebar="menu-button"]')!.getAttribute('data-active')).toBe('false')
+  // The Library row is not also lit while a pinned deck is the open page, but still is on an unpinned deck.
+  const libraryActive = () => row('Library').item.querySelector('[data-sidebar="menu-button"]')!.getAttribute('data-active')
+  expect(libraryActive()).toBe('false')
+  await unmount()
+  mockEnv.pathname = '/decks/d-unpinned'
+  await mount({ seed: seedDecks })
+  expect(libraryActive()).toBe('true')
+  expect(document.querySelector('[data-pinned-deck-row] [data-active="true"]')).toBeNull()
+  await unmount()
+  mockEnv.pathname = '/decks/d-second'
+  await mount({ seed: seedDecks })
+  ops = document.querySelector<HTMLElement>('[data-pinned-deck-row="d-first"]')!
+
+  // Plain click is left to the link (not prevented); jsdom must not navigate, so cancel after React has seen it.
+  let prevented: boolean | undefined
+  const sink = (e: Event) => { prevented = e.defaultPrevented; e.preventDefault() }
+  document.addEventListener('click', sink)
+  try {
+    await click(ops.querySelector('a')!)
+  } finally {
+    document.removeEventListener('click', sink)
+  }
+  expect(prevented).toBe(false)
+  expect(openPopout).not.toHaveBeenCalled()
+
+  await act(async () => ops.querySelector('a')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })))
+  expect(openPopout).toHaveBeenCalledExactlyOnceWith({ kind: 'deck', deck: 'd-first', title: 'Ops' })
+
+  await click(ops.querySelector<HTMLButtonElement>('button[aria-label="Open Ops in new pane"]')!)
+  const leaf = tileLeaf(tileId('view', '', '/decks/d-first'))
+  expect(usePanes.getState().leaves).toContain(leaf)
+  expect(ws.view(leaf)!.panelId).not.toBe(ws.view('a')!.panelId)
+})
+
+test('collapsed rail: one icon per pinned deck after Library, in pin order, with icon, colour, hover label, active state and open actions', async () => {
+  const ws = tiling(['a'])
+  usePanes.getState().select('a')
+  mockEnv.pathname = '/decks/d-first'
+  await mount({ open: false, seed: seedDecks })
+  const navLabels = [
+    ...document.querySelectorAll<HTMLElement>('nav[aria-label="Sidebar"] > a[aria-label], nav[aria-label="Sidebar"] > button[aria-label]'),
+  ].map((el) => el.getAttribute('aria-label'))
+  const lib = navLabels.indexOf('Library')
+  expect(navLabels.slice(lib, lib + 4)).toEqual(['Library', 'Ops', 'Release Radar', 'Vault'])
+  const ops = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[data-pinned-deck-rail="d-first"]')!
+  const radar = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[data-pinned-deck-rail="d-second"]')!
+  expect(ops.getAttribute('href')).toBe('/decks/d-first')
+  expect(ops.querySelector('svg')!.getAttribute('class')).toMatch(/\blucide-flame\b/)
+  expect(ops.querySelector('svg')!.getAttribute('class')).toMatch(/\btext-project-ochre\b/)
+  expect(ops.querySelector('[data-pinned-deck-dot="live"]')).not.toBeNull()
+  expect(radar.querySelector('svg')!.getAttribute('class')).toMatch(/\btext-project-faience\b/)
+  expect(ops.getAttribute('data-active')).toBe('true')
+  expect(ops.getAttribute('aria-current')).toBe('page')
+  expect(radar.getAttribute('data-active')).toBeNull()
+  expect(document.querySelector('nav[aria-label="Sidebar"] > button[aria-label="Library"]')!.getAttribute('data-active')).toBeNull()
+
+  // Hover shows the deck's label with pane / window actions.
+  const ptr = (type: string) => Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true }), { pointerId: 1, pointerType: 'mouse' })
+  await act(async () => {
+    radar.dispatchEvent(ptr('pointerover'))
+    radar.dispatchEvent(ptr('pointerenter'))
+  })
+  const tip = document.body.querySelector('[data-rail-tip="Release Radar"]')!
+  expect(tip).not.toBeNull()
+  expect(tip.textContent).toContain('Release Radar')
+  await click(tip.querySelector<HTMLButtonElement>('button[aria-label="Open Release Radar in new window"]')!)
+  expect(openPopout).toHaveBeenCalledExactlyOnceWith({ kind: 'deck', deck: 'd-second', title: 'Release Radar' })
+  await act(async () => {
+    radar.dispatchEvent(ptr('pointerover'))
+    radar.dispatchEvent(ptr('pointerenter'))
+  })
+  await click(document.body.querySelector<HTMLButtonElement>('[data-rail-tip="Release Radar"] button[aria-label="Open Release Radar in new pane"]')!)
+  const leaf = tileLeaf(tileId('view', '', '/decks/d-second'))
+  expect(usePanes.getState().leaves).toContain(leaf)
+  expect(ws.view(leaf)!.panelId).not.toBe(ws.view('a')!.panelId)
+})
+
+test('pinning a deck adds its row and unpinning removes it at once, in the expanded sidebar and the rail', async () => {
+  const apply = (params: Parameters<typeof applyOptimisticDeckPin>[1]) =>
+    act(async () => {
+      client.setQueriesData({ queryKey: decksKey }, (rows) => applyOptimisticDeckPin(rows, params))
+      await new Promise((r) => setTimeout(r, 0)) // react-query notifies observers on a macrotask
+    })
+  const rows = () => [...document.querySelectorAll('[data-pinned-deck-row]')].map((el) => el.getAttribute('data-pinned-deck-row'))
+  const rail = () => [...document.querySelectorAll('[data-pinned-deck-rail]')].map((el) => el.getAttribute('data-pinned-deck-rail'))
+
+  await mount({ seed: seedDecks })
+  expect(rows()).toEqual(['d-first', 'd-second'])
+  await apply({ deck_id: 'd-first', pinned: false })
+  expect(rows()).toEqual(['d-second'])
+  await apply({ deck_id: 'd-unpinned', pinned: true, icon: 'star' })
+  expect(rows()).toEqual(['d-second', 'd-unpinned'])
+  expect(document.querySelector('[data-pinned-deck-row="d-unpinned"] svg')!.getAttribute('class')).toMatch(/\blucide-star\b/)
+
+  await unmount()
+  await mount({ open: false, seed: seedDecks })
+  expect(rail()).toEqual(['d-first', 'd-second'])
+  await apply({ deck_id: 'd-second', pinned: false })
+  expect(rail()).toEqual(['d-first'])
+  await apply({ deck_id: 'd-first', pinned: false })
+  expect(rail()).toEqual([])
 })
