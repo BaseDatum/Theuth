@@ -55,9 +55,10 @@ impl runtime::Plugin for ThreeDPlugin {
         artifact::snapshot::register_model3d_renderer(Arc::new(
             move |source_json, width_css_px, app, scale| {
                 let scene = spec::parse(source_json.as_bytes()).map_err(|e| e.to_string())?;
-                let size = width_css_px
-                    .saturating_mul(scale.clamp(1, 3))
-                    .clamp(limits::MIN_PREVIEW_SIZE, 1568.min(limits::HARD_MAX_PREVIEW_SIZE));
+                let size = width_css_px.saturating_mul(scale.clamp(1, 3)).clamp(
+                    limits::MIN_PREVIEW_SIZE,
+                    1568.min(limits::HARD_MAX_PREVIEW_SIZE),
+                );
                 let appearance = match app {
                     artifact::preview::Appearance::Dark => Appearance::Dark,
                     artifact::preview::Appearance::Light => Appearance::Light,

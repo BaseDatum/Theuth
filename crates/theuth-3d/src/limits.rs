@@ -79,7 +79,9 @@ const ACTIVE_KERNEL_LIMITS: KernelLimitTable = IOS_KERNEL_LIMITS;
 const ACTIVE_KERNEL_LIMITS: KernelLimitTable = DESKTOP_KERNEL_LIMITS;
 
 const _: () = {
-    assert!(IOS_KERNEL_LIMITS.default_max_statements <= DESKTOP_KERNEL_LIMITS.default_max_statements);
+    assert!(
+        IOS_KERNEL_LIMITS.default_max_statements <= DESKTOP_KERNEL_LIMITS.default_max_statements
+    );
     assert!(IOS_KERNEL_LIMITS.hard_max_statements <= DESKTOP_KERNEL_LIMITS.hard_max_statements);
     assert!(
         IOS_KERNEL_LIMITS.default_max_faces_per_part
@@ -395,51 +397,65 @@ mod tests {
 
     #[test]
     fn ios_limits_are_no_looser_than_desktop() {
-        assert!(
-            IOS_KERNEL_LIMITS.default_max_statements
-                <= DESKTOP_KERNEL_LIMITS.default_max_statements
-        );
-        assert!(IOS_KERNEL_LIMITS.hard_max_statements <= DESKTOP_KERNEL_LIMITS.hard_max_statements);
-        assert!(
-            IOS_KERNEL_LIMITS.default_max_faces_per_part
-                <= DESKTOP_KERNEL_LIMITS.default_max_faces_per_part
-        );
-        assert!(
-            IOS_KERNEL_LIMITS.hard_max_faces_per_part
-                <= DESKTOP_KERNEL_LIMITS.hard_max_faces_per_part
-        );
-        assert!(IOS_KERNEL_LIMITS.default_max_zombies <= DESKTOP_KERNEL_LIMITS.default_max_zombies);
-        assert!(IOS_KERNEL_LIMITS.hard_max_zombies <= DESKTOP_KERNEL_LIMITS.hard_max_zombies);
-        assert!(IOS_KERNEL_LIMITS.default_concurrent <= DESKTOP_KERNEL_LIMITS.default_concurrent);
-        assert!(IOS_KERNEL_LIMITS.hard_max_concurrent <= DESKTOP_KERNEL_LIMITS.hard_max_concurrent);
-        assert!(
-            IOS_KERNEL_LIMITS.default_glb_max_bytes <= DESKTOP_KERNEL_LIMITS.default_glb_max_bytes
-        );
-        assert!(
-            IOS_KERNEL_LIMITS.hard_max_glb_max_bytes
-                <= DESKTOP_KERNEL_LIMITS.hard_max_glb_max_bytes
-        );
-        assert!(
-            IOS_KERNEL_LIMITS.default_png_max_bytes <= DESKTOP_KERNEL_LIMITS.default_png_max_bytes
-        );
-        assert!(
-            IOS_KERNEL_LIMITS.hard_max_png_max_bytes
-                <= DESKTOP_KERNEL_LIMITS.hard_max_png_max_bytes
-        );
-        assert!(
-            IOS_KERNEL_LIMITS.default_preview_size <= DESKTOP_KERNEL_LIMITS.default_preview_size
-        );
-        assert!(
-            IOS_KERNEL_LIMITS.hard_max_preview_size <= DESKTOP_KERNEL_LIMITS.hard_max_preview_size
-        );
-        assert!(IOS_KERNEL_LIMITS.default_preview_size >= MIN_PREVIEW_SIZE);
-        assert!(IOS_KERNEL_LIMITS.hard_max_preview_size >= 1024);
-        assert!(IOS_SCENE_LIMITS.max_points <= DESKTOP_SCENE_LIMITS.max_points);
-        assert!(IOS_SCENE_LIMITS.max_segments <= DESKTOP_SCENE_LIMITS.max_segments);
-        assert!(IOS_SCENE_LIMITS.max_triangles <= DESKTOP_SCENE_LIMITS.max_triangles);
-        assert!(IOS_SCENE_LIMITS.max_surface <= DESKTOP_SCENE_LIMITS.max_surface);
-        assert!(IOS_SCENE_LIMITS.max_nodes <= DESKTOP_SCENE_LIMITS.max_nodes);
-        assert!(IOS_SCENE_LIMITS.max_edges <= DESKTOP_SCENE_LIMITS.max_edges);
-        assert!(IOS_SCENE_LIMITS.max_bars <= DESKTOP_SCENE_LIMITS.max_bars);
+        const {
+            assert!(
+                IOS_KERNEL_LIMITS.default_max_statements
+                    <= DESKTOP_KERNEL_LIMITS.default_max_statements
+            );
+            assert!(
+                IOS_KERNEL_LIMITS.hard_max_statements <= DESKTOP_KERNEL_LIMITS.hard_max_statements
+            );
+            assert!(
+                IOS_KERNEL_LIMITS.default_max_faces_per_part
+                    <= DESKTOP_KERNEL_LIMITS.default_max_faces_per_part
+            );
+            assert!(
+                IOS_KERNEL_LIMITS.hard_max_faces_per_part
+                    <= DESKTOP_KERNEL_LIMITS.hard_max_faces_per_part
+            );
+            assert!(
+                IOS_KERNEL_LIMITS.default_max_zombies <= DESKTOP_KERNEL_LIMITS.default_max_zombies
+            );
+            assert!(IOS_KERNEL_LIMITS.hard_max_zombies <= DESKTOP_KERNEL_LIMITS.hard_max_zombies);
+            assert!(
+                IOS_KERNEL_LIMITS.default_concurrent <= DESKTOP_KERNEL_LIMITS.default_concurrent
+            );
+            assert!(
+                IOS_KERNEL_LIMITS.hard_max_concurrent <= DESKTOP_KERNEL_LIMITS.hard_max_concurrent
+            );
+            assert!(
+                IOS_KERNEL_LIMITS.default_glb_max_bytes
+                    <= DESKTOP_KERNEL_LIMITS.default_glb_max_bytes
+            );
+            assert!(
+                IOS_KERNEL_LIMITS.hard_max_glb_max_bytes
+                    <= DESKTOP_KERNEL_LIMITS.hard_max_glb_max_bytes
+            );
+            assert!(
+                IOS_KERNEL_LIMITS.default_png_max_bytes
+                    <= DESKTOP_KERNEL_LIMITS.default_png_max_bytes
+            );
+            assert!(
+                IOS_KERNEL_LIMITS.hard_max_png_max_bytes
+                    <= DESKTOP_KERNEL_LIMITS.hard_max_png_max_bytes
+            );
+            assert!(
+                IOS_KERNEL_LIMITS.default_preview_size
+                    <= DESKTOP_KERNEL_LIMITS.default_preview_size
+            );
+            assert!(
+                IOS_KERNEL_LIMITS.hard_max_preview_size
+                    <= DESKTOP_KERNEL_LIMITS.hard_max_preview_size
+            );
+            assert!(IOS_KERNEL_LIMITS.default_preview_size >= MIN_PREVIEW_SIZE);
+            assert!(IOS_KERNEL_LIMITS.hard_max_preview_size >= 1024);
+            assert!(IOS_SCENE_LIMITS.max_points <= DESKTOP_SCENE_LIMITS.max_points);
+            assert!(IOS_SCENE_LIMITS.max_segments <= DESKTOP_SCENE_LIMITS.max_segments);
+            assert!(IOS_SCENE_LIMITS.max_triangles <= DESKTOP_SCENE_LIMITS.max_triangles);
+            assert!(IOS_SCENE_LIMITS.max_surface <= DESKTOP_SCENE_LIMITS.max_surface);
+            assert!(IOS_SCENE_LIMITS.max_nodes <= DESKTOP_SCENE_LIMITS.max_nodes);
+            assert!(IOS_SCENE_LIMITS.max_edges <= DESKTOP_SCENE_LIMITS.max_edges);
+            assert!(IOS_SCENE_LIMITS.max_bars <= DESKTOP_SCENE_LIMITS.max_bars);
+        }
     }
 }

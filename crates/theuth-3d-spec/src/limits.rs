@@ -98,12 +98,14 @@ mod tests {
 
     #[test]
     fn ios_scene_limits_are_no_looser_than_desktop() {
-        assert!(IOS_SCENE_LIMITS.max_points <= DESKTOP_SCENE_LIMITS.max_points);
-        assert!(IOS_SCENE_LIMITS.max_segments <= DESKTOP_SCENE_LIMITS.max_segments);
-        assert!(IOS_SCENE_LIMITS.max_triangles <= DESKTOP_SCENE_LIMITS.max_triangles);
-        assert!(IOS_SCENE_LIMITS.max_surface <= DESKTOP_SCENE_LIMITS.max_surface);
-        assert!(IOS_SCENE_LIMITS.max_nodes <= DESKTOP_SCENE_LIMITS.max_nodes);
-        assert!(IOS_SCENE_LIMITS.max_edges <= DESKTOP_SCENE_LIMITS.max_edges);
-        assert!(IOS_SCENE_LIMITS.max_bars <= DESKTOP_SCENE_LIMITS.max_bars);
+        const {
+            assert!(IOS_SCENE_LIMITS.max_points <= DESKTOP_SCENE_LIMITS.max_points);
+            assert!(IOS_SCENE_LIMITS.max_segments <= DESKTOP_SCENE_LIMITS.max_segments);
+            assert!(IOS_SCENE_LIMITS.max_triangles <= DESKTOP_SCENE_LIMITS.max_triangles);
+            assert!(IOS_SCENE_LIMITS.max_surface <= DESKTOP_SCENE_LIMITS.max_surface);
+            assert!(IOS_SCENE_LIMITS.max_nodes <= DESKTOP_SCENE_LIMITS.max_nodes);
+            assert!(IOS_SCENE_LIMITS.max_edges <= DESKTOP_SCENE_LIMITS.max_edges);
+            assert!(IOS_SCENE_LIMITS.max_bars <= DESKTOP_SCENE_LIMITS.max_bars);
+        }
     }
 }
