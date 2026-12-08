@@ -33,7 +33,7 @@ Favorites are a property of the **engine**, not of a device: every device attach
 
 ## 5. Gates
 
-- Rust: `cargo fmt -p agent -p rpc -p tui`; `cargo clippy -p agent -p rpc -p tui --all-targets -- -D warnings`; `cargo test -p agent` (new: set/unset persists the flow sequence and dedups, unknown id rejected, event published, config round-trip), `cargo test -p rpc`, `cargo test -p tui` (new: favorites rows first, Tab toggles, current-not-duplicated, marker columns); `just ts-desktop` (BUILD_SLOTS=1) then `cargo test -p nodes` (methods.json).
+- Rust: `cargo fmt -p agent -p rpc -p tui`; `cargo clippy -p agent -p rpc -p tui --all-targets -- -D warnings`; `cargo test -p agent` (new: set/unset persists the flow sequence and dedups, unknown id rejected, event published, config round-trip), `cargo test -p rpc`, `cargo test -p tui` (new: favorites rows first, Tab toggles, current-not-duplicated, marker columns); `just ts-desktop` then `cargo test -p nodes` (methods.json).
 - Desktop: `bun run check` 0 errors; scoped vitest (`src/lib src/components/chat src/components/meeting src/components/routines src/components/agents src/components/settings src/store`); full `bun run test`.
 
 ## 6. Out of scope

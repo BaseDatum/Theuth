@@ -394,8 +394,8 @@ Layout follows the approved mock (`costs-mock.html`); theme tokens only (no hard
 
 ## 9. Gates
 - ENG/LIM: `mbx test -p agent -p rpc` (same `-p` set for `--no-run` and the run), `mbx clippy -p agent -p rpc --all-targets`, `cargo fmt -p agent -p rpc`; ENG also the bindings export.
-- UI: `bun run check` (tsc), `CI=1 bunx vitest run src/lib/costs src/components/costs src/components/hud` then the full `CI=1 bun run test` under `BUILD_SLOTS=1`, `bunx vite build` (heavy pool).
-- Z: all of the above on the merged tree + `mbx check --workspace` once (`BUILD_SLOTS=1`), then the live proof.
+- UI: `bun run check` (tsc), `CI=1 bunx vitest run src/lib/costs src/components/costs src/components/hud` then the full `CI=1 bun run test`, `bunx vite build` (heavy pool).
+- Z: all of the above on the merged tree + `mbx check --workspace` once, then the live proof.
 
 ## 10. Live proof (Z)
 Scratch engine (own data dir under /tmp, own ports) started from the merged build with a **copy** of Sky's `~/.theuth/sessions.sqlite` (and `roster.sqlite`, `autoresearch.sqlite` if present) — never the live files, never `secrets.vault`. Vite dev server against it; headless Chrome at 1280×900 and 390×844, soot and bone. Steps, each PASS/FAIL with a screenshot: HUD SPEND button visible and opens `/costs` with no spinner; numbers match §3.4; range presets / custom range / drag-zoom / granularity; every group-by; each filter chip + cross-filter click; previous-period overlay; limits panel states (configured / not configured / unavailable); sessions table → opens a session; ledger paging (scroll 3 pages, no spinner); cold reload paints from IndexedDB before the engine answers (throttle the socket to prove it); a live call on the scratch engine (one cheap chat on a haiku model, < $0.05) appears within 15 s on the page and on the HUD; interaction timings (React profiler or `performance.now()` around a filter change) < 16 ms on the real cube.

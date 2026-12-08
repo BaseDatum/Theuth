@@ -1186,19 +1186,17 @@ status `Text`, picker lead row), `src/lib.rs` (`run_commands` arms, `forward!` u
 
 ## 11. Tests and gates
 
-Every gate goes through the shared semaphore (knowledge
-`procedures/theuth-shared-macbook-build-coordination-2026-10-07`): `export CARGO_BUILD_JOBS=4`, one
-build at a time per worker, own `CARGO_TARGET_DIR` per worktree, crate-level only; the closer's
-workspace-class runs take `BUILD_SLOTS=1`.
+Crate-level gates only per worker (`export CARGO_BUILD_JOBS=4`, one build at a time per worker,
+own `CARGO_TARGET_DIR` per worktree); the closer alone runs workspace-class gates.
 
 **C** — `crates/agent/src/store/advisor.rs` tests: link upsert/delete round-trip; `rows_since` returns
 Advisory rows with metadata; `append_advisory` opens no turn (`turn_openers`); `list_sessions`/
 `descendants` hide `kind = advisor` unless asked; search queries exclude advisor rows; migration
 applies on a 0033 database. `crates/rpc`: `export_bindings` emits the ten types and six methods.
 ```
-BUILD_LABEL=125-C /Users/Sky.Moore/.theuth/bin/build-lock cargo test -p agent --lib store::
-BUILD_LABEL=125-C /Users/Sky.Moore/.theuth/bin/build-lock cargo test -p rpc
-BUILD_LABEL=125-C BUILD_SLOTS=1 /Users/Sky.Moore/.theuth/bin/build-lock just ts-desktop
+cargo test -p agent --lib store::
+cargo test -p rpc
+just ts-desktop
 ```
 
 **W1** — `advisor/tests.rs` + `loop_/advisor_tests.rs` (fake provider `fake_openai`, `loop_.rs:8373-8402`,
@@ -1217,31 +1215,31 @@ output-only override pattern, is quarantined — silent first, warning card seco
 `list_agents`, `list_sessions`, the `Roster` line and `search` never show the advisor; (12) after a
 simulated restart the link reloads, the cursor re-seeds and the first update carries the preface.
 ```
-BUILD_LABEL=125-W1 /Users/Sky.Moore/.theuth/bin/build-lock cargo test -p agent --lib advisor:: loop_::advisor_tests
-BUILD_LABEL=125-W1 /Users/Sky.Moore/.theuth/bin/build-lock cargo test -p agent
-BUILD_LABEL=125-W1 /Users/Sky.Moore/.theuth/bin/build-lock cargo clippy -p agent --all-targets -- -D warnings
+cargo test -p agent --lib advisor:: loop_::advisor_tests
+cargo test -p agent
+cargo clippy -p agent --all-targets -- -D warnings
 ```
 
 **W2** — the ten tests of §7.6.
 ```
-BUILD_LABEL=125-W2 /Users/Sky.Moore/.theuth/bin/build-lock cargo test -p tui
-BUILD_LABEL=125-W2 /Users/Sky.Moore/.theuth/bin/build-lock cargo clippy -p tui --all-targets -- -D warnings
+cargo test -p tui
+cargo clippy -p tui --all-targets -- -D warnings
 ```
 
 **W3** — the five vitest files of §8.6 (bounds, reducer idempotence, no-echo rule, collapse, tone map,
 exclusions) plus `rpc/api.test.ts`.
 ```
-cd crates/desktop/ui && BUILD_LABEL=125-W3 /Users/Sky.Moore/.theuth/bin/build-lock bun run check
-cd crates/desktop/ui && BUILD_LABEL=125-W3 /Users/Sky.Moore/.theuth/bin/build-lock bunx vitest run src/store src/lib src/components/chat src/components/settings src/rpc
+cd crates/desktop/ui && bun run check
+cd crates/desktop/ui && bunx vitest run src/store src/lib src/components/chat src/components/settings src/rpc
 ```
 
 **Closer** — the only workspace-class gates of the design:
 ```
-BUILD_LABEL=125-closer BUILD_SLOTS=1 /Users/Sky.Moore/.theuth/bin/build-lock cargo check --workspace --all-targets
-BUILD_LABEL=125-closer BUILD_SLOTS=1 /Users/Sky.Moore/.theuth/bin/build-lock just ts-desktop
-BUILD_LABEL=125-closer /Users/Sky.Moore/.theuth/bin/build-lock cargo test -p slack -p telegram -p signal
-BUILD_LABEL=125-closer /Users/Sky.Moore/.theuth/bin/build-lock cargo test -p agent -p rpc -p tui
-cd crates/desktop/ui && BUILD_LABEL=125-closer BUILD_SLOTS=1 /Users/Sky.Moore/.theuth/bin/build-lock bun run test
+cargo check --workspace --all-targets
+just ts-desktop
+cargo test -p slack -p telegram -p signal
+cargo test -p agent -p rpc -p tui
+cd crates/desktop/ui && bun run test
 ```
 
 ## 12. Waves and seams
@@ -1832,8 +1830,8 @@ assembly. `DEFAULT_CONFIG`'s commented `advisor:` block gains the key.
 
 ### R1.9 Tests and gates
 
-Crate-level only, under the shared build protocol of §11 (`build-lock`, `CARGO_BUILD_JOBS=4`, own
-`CARGO_TARGET_DIR`); the closer alone runs workspace-class gates with `BUILD_SLOTS=1`.
+Crate-level only (`CARGO_BUILD_JOBS=4`, own `CARGO_TARGET_DIR`); the closer alone runs
+workspace-class gates.
 
 **C** — `AGENT/lib.rs` serde tests: an `Advisory` JSON without `kind` parses as `Review`; a
 `Consultation` round-trips with its `question`; `AdvisorStatus` JSON without `consults`/`warning`
@@ -1845,10 +1843,10 @@ first and stops at `ROOT_HOPS`. `RT/side_call.rs`: `CallKind::Consult` round-tri
 emits `AdvisoryKind`, `AdvisorConsultCounts`, the widened `AdvisorSeverity`, and `methods.json` gains
 `set_advisor_max_consults`.
 ```
-BUILD_LABEL=125R1-C /Users/Sky.Moore/.theuth/bin/build-lock cargo test -p runtime side_call
-BUILD_LABEL=125R1-C /Users/Sky.Moore/.theuth/bin/build-lock cargo test -p agent --lib store:: advisor::consult
-BUILD_LABEL=125R1-C /Users/Sky.Moore/.theuth/bin/build-lock cargo test -p rpc
-BUILD_LABEL=125R1-C BUILD_SLOTS=1 /Users/Sky.Moore/.theuth/bin/build-lock just ts-desktop
+cargo test -p runtime side_call
+cargo test -p agent --lib store:: advisor::consult
+cargo test -p rpc
+just ts-desktop
 ```
 
 **W1** — `AGENT/advisor/tests.rs` + `AGENT/loop_/advisor_tests.rs` (fake provider and `Sink` as §11
@@ -1877,9 +1875,9 @@ specs, after `ADVISORY_PARAGRAPH` and before `## Guidance` (the `AGENT/frame.rs:
 (14) `tests/no_emoji.rs` of `crates/tui` passes over the new agent strings (it scans `agent` and `rpc`
 too, §7.4).
 ```
-BUILD_LABEL=125R1-W1 /Users/Sky.Moore/.theuth/bin/build-lock cargo test -p agent --lib advisor:: loop_::advisor_tests
-BUILD_LABEL=125R1-W1 /Users/Sky.Moore/.theuth/bin/build-lock cargo test -p agent
-BUILD_LABEL=125R1-W1 /Users/Sky.Moore/.theuth/bin/build-lock cargo clippy -p agent --all-targets -- -D warnings
+cargo test -p agent --lib advisor:: loop_::advisor_tests
+cargo test -p agent
+cargo clippy -p agent --all-targets -- -D warnings
 ```
 
 **W2** — `TUI/model.rs` tests beside `:18503`: `advisor_status_prints_five_lines`,
@@ -1888,8 +1886,8 @@ BUILD_LABEL=125R1-W1 /Users/Sky.Moore/.theuth/bin/build-lock cargo clippy -p age
 `pairing_warning_prints_once_per_link`; `TUI/ui.rs`: the consultation card is tight at any width (the
 `:2425` pattern); `tests/no_emoji.rs` unchanged and green.
 ```
-BUILD_LABEL=125R1-W2 /Users/Sky.Moore/.theuth/bin/build-lock cargo test -p tui
-BUILD_LABEL=125R1-W2 /Users/Sky.Moore/.theuth/bin/build-lock cargo clippy -p tui --all-targets -- -D warnings
+cargo test -p tui
+cargo clippy -p tui --all-targets -- -D warnings
 ```
 
 **W3** — vitest: `store/advisor.test.ts` (an `AdvisoryAdded` with `kind: consultation` yields one entry
@@ -1900,8 +1898,8 @@ with `question`; idempotent on `seq`; the masked row arrives through history as 
 per turn` options map to 0/2/6/12 and call `set_advisor_max_consults`), `rpc/api.test.ts` green against
 the regenerated `methods.json`.
 ```
-cd crates/desktop/ui && BUILD_LABEL=125R1-W3 /Users/Sky.Moore/.theuth/bin/build-lock bun run check
-cd crates/desktop/ui && BUILD_LABEL=125R1-W3 /Users/Sky.Moore/.theuth/bin/build-lock bunx vitest run src/store src/lib src/components/chat src/components/settings src/rpc
+cd crates/desktop/ui && bun run check
+cd crates/desktop/ui && bunx vitest run src/store src/lib src/components/chat src/components/settings src/rpc
 ```
 
 **Closer** — gates as §11's closer block (workspace check, `just ts-desktop`, `cargo test -p agent -p

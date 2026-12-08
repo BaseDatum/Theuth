@@ -245,12 +245,11 @@ both.
 ## 4. Merge rules
 
 1. Both workers branch from this commit (`feat/145-int`). Each owns a worktree and a `CARGO_TARGET_DIR` under
-   `~/Develop/theuth-145-target/<name>`; one build at a time per worker; crate-level gates only, through
-   `BUILD_LABEL=145-<W> ~/.theuth/bin/build-lock`, `CARGO_BUILD_JOBS=4 nice -n 10`.
+   `~/Develop/theuth-145-target/<name>`; one build at a time per worker; crate-level gates only,
+   `CARGO_BUILD_JOBS=4 nice -n 10`.
 2. W2 lands first (W1 depends on `SetTalk`). The orchestrator merges W2 into `feat/145-int`, then W1, regenerates
    bindings (`just ts-desktop`), runs tsc/vite/vitest for `crates/desktop/ui`, `cargo test -p talk -p agent -p
-   tools`, `cargo clippy -p talk -p agent -p tools`, then one `cargo check --workspace --all-targets` behind
-   `BUILD_SLOTS=1` and the `/tmp/theuth-build.lock` mkdir lock, after the 144 session's.
+   tools`, `cargo clippy -p talk -p agent -p tools`, then one `cargo check --workspace --all-targets`.
 3. Fold `origin/main` before landing; land with `merge --no-ff -F msgfile`; push origin and basedatum.
 4. A worker's `DONE <W> <sha>` message is ≤ 30 lines: files, tests added/passing, deviations from §2.
 
