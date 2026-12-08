@@ -10,6 +10,7 @@ import { errorText, useAction } from '@/components/settings/shared'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { routed } from '@/lib/owner'
+import { PauseAllBanner } from './PauseAllBanner'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { formatAt, fullAt } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -256,6 +257,8 @@ function AnswerForm({ session, id, contact, onDone }: { session: string; id: str
         if (ready) send.mutate(text.trim())
       }}
     >
+      {/* This box is not the Composer: the master switch's banner stands above it the same way. */}
+      <PauseAllBanner />
       <Textarea
         aria-label={`Answer request ${id} on behalf of this chat`}
         placeholder="Answer sent to the sender as a message from this chat, recorded as answered by you."
