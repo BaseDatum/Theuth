@@ -2470,7 +2470,8 @@ impl Agents {
                 })
                 .await;
         }
-        let (pin, _) = match self.store.session_settings(id).await {
+        let store = self.store_for(id).clone();
+        let (pin, _) = match store.session_settings(id).await {
             Ok(Some(s)) => s,
             Ok(None) => return,
             Err(e) => {
@@ -2483,16 +2484,17 @@ impl Agents {
             let _ = reg.ask(RestoreApprovals { session: id, pin }).await;
             // Empty too, for the same reason; a list that does not parse
             // leaves the registry as it is.
-            match self.store.session_hidden(id).await {
+            match store.session_hidden(id).await {
                 Ok(tools) => {
                     let _ = reg.ask(RestoreHidden { session: id, tools }).await;
                 }
                 Err(e) => tracing::error!(session = %id, "hidden tools: {e:#}"),
             }
             // 245: restore the session's frozen profile loadout (never re-resolving from disk).
+            // Uses `store_for(id)` so private `:memory:` sessions also restore their loadout.
             // Corrupt `loadout_json` fails CLOSED to base floor + owner-visible session error,
             // never silently open to Everything.
-            match self.store.session_loadout(id).await {
+            match store.session_loadout(id).await {
                 Ok(loadout) => {
                     let _ = reg
                         .ask(tools::SetLoadout {
@@ -2532,7 +2534,7 @@ impl Agents {
             // parent) has neither its entries nor its own parent link in the
             // registry: restore both from the stored chain so the child
             // inherits them from its first call. A spawned one did this itself.
-            match self.store.ancestors(id).await {
+            match store.ancestors(id).await {
                 Ok(chain) => {
                     for (i, &a) in chain.iter().enumerate() {
                         if self.sessions.contains_key(&a) {
@@ -2544,7 +2546,7 @@ impl Agents {
                                 .await;
                         }
                         self.restore_always_ask(reg, a).await;
-                        match self.store.session_loadout(a).await {
+                        match store.session_loadout(a).await {
                             Ok(Some(loadout)) => {
                                 let _ = reg
                                     .ask(tools::SetLoadout {
@@ -2632,7 +2634,7 @@ impl Agents {
     /// the session (and its subagents) "every `Mutating`-or-above call asks"
     /// until a later restore reads it: unknown entries fail closed.
     async fn restore_always_ask(&self, reg: &ActorRef<ToolRegistry>, id: SessionId) {
-        match self.store.session_always_ask(id).await {
+        match self.store_for(id).session_always_ask(id).await {
             Ok(names) => {
                 let _ = reg.ask(RestoreAlwaysAsk { session: id, names }).await;
             }
@@ -20222,14 +20224,24 @@ impl Message<CreateSession> for Agents {
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        // Before the actor attaches (below): it reads the mode and initial environments
-        // from this private store (defaults resolve against the durable store, joint review #5).
+        if m.options.system {
+            store
+                .set_kind(root, SessionKind::System)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        // Before the actor attaches (below): it reads the mode, frozen loadout, and initial
+        // environments from this private store (defaults resolve against the durable store, joint review #5).
         if memory == MemoryMode::Endless {
             store
                 .set_session_memory(root, memory)
                 .await
                 .map_err(|e| e.to_string())?;
         }
+        store
+            .save_session_loadout(root, &initial_loadout)
+            .await
+            .map_err(|e| e.to_string())?;
         let env_workspace = if m.options.system {
             None
         } else {
@@ -20278,15 +20290,10 @@ impl Message<CreateSession> for Agents {
     }
 }
 
-impl Message<crate::IsOwnerChat> for Agents {
-    type Reply = bool;
-
-    async fn handle(
-        &mut self,
-        m: crate::IsOwnerChat,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let id = m.0;
+impl Agents {
+    /// Whether `id` is an owner chat (durable OR private root owner chat).
+    /// Matches [`Message<crate::IsOwnerChat>`].
+    async fn is_owner_chat_session(&self, id: SessionId) -> bool {
         if self.closing.contains(&id) || self.network.is_inbox(id) {
             return false;
         }
@@ -20303,6 +20310,18 @@ impl Message<crate::IsOwnerChat> for Agents {
             return p.store.is_private_owner_chat(id).await.unwrap_or(false);
         }
         self.store.is_owner_chat(id).await.unwrap_or(false)
+    }
+}
+
+impl Message<crate::IsOwnerChat> for Agents {
+    type Reply = bool;
+
+    async fn handle(
+        &mut self,
+        m: crate::IsOwnerChat,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.is_owner_chat_session(m.0).await
     }
 }
 
@@ -20466,7 +20485,7 @@ impl Message<InstallSessionLoadout> for Agents {
             }
             Some(row) => {
                 let is_root_theuth = row.parent.is_none() && row.desk.as_deref() == Some("theuth");
-                let is_owner_chat = store.is_owner_chat(m.session).await.unwrap_or(false);
+                let is_owner_chat = self.is_owner_chat_session(m.session).await;
                 if (is_root_theuth || is_owner_chat) && !m.loadout.is_everything {
                     return Err(if is_root_theuth {
                         "root theuth desk always resolves to Everything; narrower profiles are refused"
@@ -20532,9 +20551,9 @@ impl Message<RestartWithProfiles> for Agents {
             .ok_or_else(|| format!("unknown session {}", m.session))?;
         let now_ms = chrono::Utc::now().timestamp_millis();
 
-        // 245 Ruling 5: root `theuth` desk and owner chats ALWAYS resolve to Everything.
+        // 245 Ruling 5: root `theuth` desk and owner chats (durable or private) ALWAYS resolve to Everything.
         let is_root_theuth = row.parent.is_none() && row.desk.as_deref() == Some("theuth");
-        let is_owner_chat = store.is_owner_chat(m.session).await.unwrap_or(false);
+        let is_owner_chat = self.is_owner_chat_session(m.session).await;
         let subject = if is_root_theuth {
             tools::SessionSubject::RootTheuth
         } else if is_owner_chat {

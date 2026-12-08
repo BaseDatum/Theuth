@@ -1429,4 +1429,203 @@ mod tests {
             );
         });
     }
+
+    #[test]
+    fn private_scoped_session_gets_frozen_loadout_and_refuses_off_tools() {
+        crate::with_test_registry(async {
+            let dir = crate::test_dir("profiles-private-scoped");
+            put_profile(
+                dir.path(),
+                Profile {
+                    name: "minimal".into(),
+                    description: Some("Base floor only".into()),
+                    groups: BTreeMap::new(),
+                    skills: vec![],
+                    mcp: vec![],
+                    tools: vec![],
+                },
+            )
+            .unwrap();
+
+            let fig = figment::Figment::new()
+                .merge(("tools.approvals", false))
+                .merge(("tools.login_path", false));
+            let rt = runtime::Runtime::new(fig, dir.path().to_path_buf());
+            let reg = tools::registry::start(&rt).await.unwrap();
+            for tool in [
+                stub("read_file", Risk::ReadOnly, true),
+                stub("search_web", Risk::ReadOnly, true),
+            ] {
+                reg.ask(RegisterTool(tool)).await.unwrap();
+            }
+
+            let agents =
+                crate::Agents::spawn(crate::supervisor::bare_agents(rt.clone(), None, false).await);
+            let peer_closed = tokio_util::sync::CancellationToken::new();
+            let opened = agents
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions {
+                        retention: crate::Retention::Private,
+                        view: Some("v-private-scoped".into()),
+                        system: true,
+                        profiles: Some(vec!["minimal".into()]),
+                        ..Default::default()
+                    },
+                    peer: Some((1, peer_closed)),
+                })
+                .await
+                .unwrap();
+            let session = opened.session;
+
+            // 1. Live ToolRegistry and GetSessionLoadout both hold the frozen narrow loadout.
+            let reg_loadout = reg
+                .ask(tools::GetLoadout(session))
+                .await
+                .unwrap()
+                .expect("private scoped session must have its loadout installed in ToolRegistry");
+            assert!(!reg_loadout.is_everything);
+            assert_eq!(reg_loadout.effective_group_state("files"), GroupState::Off);
+
+            let info = agents
+                .ask(crate::GetSessionLoadout { session })
+                .await
+                .unwrap();
+            assert!(!info.loadout.is_everything);
+            assert_eq!(info.loadout.profiles, vec!["minimal".to_owned()]);
+
+            // 2. Off-group tool refused at dispatch; base floor tool allowed.
+            let read_out = reg
+                .ask(Invoke(ToolCall {
+                    id: "c-priv-read".into(),
+                    name: "read_file".into(),
+                    args: serde_json::json!({}),
+                    session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                read_out.is_error && read_out.content.contains("disabled by this session's profile"),
+                "off-group tool must be refused on private scoped session, got: {}",
+                read_out.content
+            );
+            let base_out = reg
+                .ask(Invoke(ToolCall {
+                    id: "c-priv-base".into(),
+                    name: "search_web".into(),
+                    args: serde_json::json!({}),
+                    session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(!base_out.is_error);
+        });
+    }
+
+    #[test]
+    fn private_owner_chat_refuses_narrowing() {
+        crate::with_test_registry(async {
+            let dir = crate::test_dir("profiles-private-owner");
+            put_profile(
+                dir.path(),
+                Profile {
+                    name: "narrow".into(),
+                    description: Some("Narrow profile".into()),
+                    groups: BTreeMap::from([("files".into(), GroupState::Included)]),
+                    skills: vec![],
+                    mcp: vec![],
+                    tools: vec![],
+                },
+            )
+            .unwrap();
+
+            let fig = figment::Figment::new()
+                .merge(("tools.approvals", false))
+                .merge(("tools.login_path", false));
+            let rt = runtime::Runtime::new(fig, dir.path().to_path_buf());
+            let _reg = tools::registry::start(&rt).await.unwrap();
+
+            let agents =
+                crate::Agents::spawn(crate::supervisor::bare_agents(rt.clone(), None, false).await);
+
+            // 1. CreateSession for private owner chat with profiles -> REFUSED.
+            let create_err = agents
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions {
+                        retention: crate::Retention::Private,
+                        view: Some("v-priv-owner-1".into()),
+                        profiles: Some(vec!["narrow".into()]),
+                        ..Default::default()
+                    },
+                    peer: Some((10, tokio_util::sync::CancellationToken::new())),
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                create_err.to_string().contains("Everything"),
+                "private owner chat CreateSession with profiles must be refused, got: {create_err}"
+            );
+
+            // 2. Open a normal private owner chat (resolves to Everything).
+            let peer_closed = tokio_util::sync::CancellationToken::new();
+            let private_owner = agents
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions {
+                        retention: crate::Retention::Private,
+                        view: Some("v-priv-owner-2".into()),
+                        ..Default::default()
+                    },
+                    peer: Some((11, peer_closed)),
+                })
+                .await
+                .unwrap()
+                .session;
+            let info = agents
+                .ask(crate::GetSessionLoadout {
+                    session: private_owner,
+                })
+                .await
+                .unwrap();
+            assert!(info.loadout.is_everything);
+
+            // 3. InstallSessionLoadout with a narrower loadout on private owner chat -> REFUSED.
+            let narrow_loadout = resolve_for_subject(
+                dir.path(),
+                SessionSubject::Scoped,
+                Some(&["narrow".into()]),
+                &[],
+                &[],
+                1_000,
+            )
+            .unwrap();
+            let install_err = agents
+                .ask(crate::InstallSessionLoadout {
+                    session: private_owner,
+                    loadout: narrow_loadout,
+                    only_if_absent: false,
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                install_err.to_string().contains("owner chat"),
+                "InstallSessionLoadout must refuse narrowing a private owner chat, got: {install_err}"
+            );
+
+            // 4. RestartWithProfiles on private owner chat -> REFUSED.
+            let restart_err = agents
+                .ask(crate::RestartWithProfiles {
+                    session: private_owner,
+                    profiles: vec!["narrow".into()],
+                    tools_extra: vec![],
+                    never: vec![],
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                restart_err.to_string().contains("owner chat"),
+                "RestartWithProfiles must refuse narrowing a private owner chat, got: {restart_err}"
+            );
+        });
+    }
 }
