@@ -20,6 +20,7 @@ const task = (id: string, over: Partial<Task> = {}): Task => ({
   harness: null,
   home: null,
   id,
+  item: null,
   next_wake_after_ms: null,
   no_progress_count: 0,
   owner: { type: 'user' },

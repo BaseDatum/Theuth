@@ -673,6 +673,14 @@
           ],
           "default": null
         },
+        "item": {
+          "description": "`item` equals this item id.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "here": {
           "description": "182 D3: only tasks this engine works (homed here; a legacy row while\nit holds the lease) — `task_inbox`.",
           "type": "boolean",
@@ -1542,6 +1550,14 @@
             "null"
           ],
           "default": null
+        },
+        "item": {
+          "description": "Item id (or `\"Upkeep\"` to auto-create/use the project's built-in Upkeep item; `\"\"` /\n`\"none\"` explicitly detaches even when `parent` belongs to an item). When omitted, a\nchild task inherits its parent's item.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
@@ -1925,6 +1941,14 @@
         },
         "why": {
           "description": "Optional short reason for changing `priority` (recorded in the task thread).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "item": {
+          "description": "Move task to this item id (or `\"Upkeep\"` for the project's built-in Upkeep item; `\"\"` /\n`\"none\"` clears it). Moving records an event on both items; when the last open task\nleaves, the source item closes as done (Upkeep never closes).",
           "type": [
             "string",
             "null"
