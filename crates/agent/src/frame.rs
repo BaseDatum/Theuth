@@ -693,6 +693,39 @@ pub fn baseline_dated(
     dated: bool,
     cwd: &Path,
 ) -> String {
+    baseline_dated_with_skills(
+        data_dir,
+        identity,
+        peer_line,
+        plugin_blocks,
+        subagent_model,
+        subagent_effort,
+        attended,
+        advised,
+        consult,
+        dated,
+        cwd,
+        None,
+    )
+}
+
+/// Like [`baseline_dated`], optionally narrowing the skills index and `always` skill bodies
+/// through a frozen [`tools::SessionLoadout`] (design 245).
+#[allow(clippy::too_many_arguments)]
+pub fn baseline_dated_with_skills(
+    data_dir: &Path,
+    identity: Option<&str>,
+    peer_line: &str,
+    plugin_blocks: &str,
+    subagent_model: Option<&str>,
+    subagent_effort: Option<&str>,
+    attended: bool,
+    advised: bool,
+    consult: bool,
+    dated: bool,
+    cwd: &Path,
+    loadout: Option<&tools::SessionLoadout>,
+) -> String {
     let cwd = cwd.display();
     let state = crate::prompt_sections::load_state(data_dir);
     let (persona, standing) = match identity {
@@ -737,7 +770,12 @@ pub fn baseline_dated(
         (None, None) => {}
     }
     let skills_dir = skills::dir(data_dir);
-    let skills = skills::index(&skills_dir);
+    let mut skills = skills::index(&skills_dir);
+    if let Some(l) = loadout
+        && !l.is_everything
+    {
+        skills.retain(|s| l.is_skill_allowed(&s.name));
+    }
     let guidance = if state.is_disabled("core.guidance") {
         String::new()
     } else {

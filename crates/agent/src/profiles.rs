@@ -1,0 +1,1334 @@
+//! 245: Agent-side profiles engine — `load_group` loop-local tool, real-request
+//! token measurement for `profiles_list`, and wire DTOs for profile RPCs.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use genai::chat::ChatRequest;
+use runtime::SessionId;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use tools::profiles::{GroupState, Profile, SessionLoadout, on_request_menu, resolve_profiles};
+use tools::{Risk, ToolSource, ToolSpec};
+
+use crate::loop_::{direct_specs, direct_tool, prompt_blocks};
+use crate::{frame, prompt_sections, repl, skills, tokens};
+
+/// Name of the loop-local tool that loads an `on_request` group into the current session.
+pub const LOAD_GROUP_NAME: &str = "load_group";
+
+/// Arguments of the loop-local `load_group` tool.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct LoadGroupArgs {
+    /// Name of the on-request tool group to load (e.g. `"browser"` or `"sandbox"`).
+    pub name: String,
+}
+
+/// [`ToolSpec`] for the loop-local `load_group` tool.
+#[must_use]
+pub fn load_group_spec() -> ToolSpec {
+    ToolSpec {
+        name: LOAD_GROUP_NAME.to_owned(),
+        description: "Load an on-request tool group listed in `## On-request tool groups` into this \
+                      session so its tools become callable and described for the rest of the session."
+            .to_owned(),
+        schema: serde_json::to_value(schemars::schema_for!(LoadGroupArgs)).unwrap_or_default(),
+        risk: Risk::ReadOnly,
+        direct: true,
+        returns: "str".to_owned(),
+    }
+}
+
+/// Logged event row for an on-request group load in a session (`session_loadout_events`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SessionLoadoutEvent {
+    /// Monotonic event row id in SQLite.
+    pub id: i64,
+    /// Canonical builtin group id that was loaded.
+    pub group_name: String,
+    /// Event kind (e.g. `"load_group"`).
+    pub event_kind: String,
+    /// Unix timestamp in milliseconds when the load occurred.
+    pub loaded_at_ms: i64,
+    /// Optional detail string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Wire reply of `profiles_list`: one profile's resolved groups, prompt sections, skills,
+/// and token size MEASURED from an actually assembled request (`ChatRequest`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, kameo::Reply)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ProfileSummary {
+    /// Profile name (`<data_dir>/profiles/<name>.yaml`).
+    pub name: String,
+    /// Optional profile description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Resolved state of every canonical builtin group (`included` | `on_request` | `off`).
+    pub groups: BTreeMap<String, GroupState>,
+    /// Extra single tools explicitly included by this profile.
+    #[serde(default)]
+    pub tools: Vec<String>,
+    /// Allowed MCP server ids (`mcp:<server>` or `*`).
+    #[serde(default)]
+    pub mcp: Vec<String>,
+    /// Resolved skills included in the skills index for this profile.
+    #[serde(default)]
+    pub skills: Vec<String>,
+    /// Prompt section ids included in the assembled system prompt for this profile.
+    #[serde(default)]
+    pub prompt_sections: Vec<String>,
+    /// Exact serialized bytes of the assembled `ChatRequest` (`system` + `tools[]`).
+    pub measured_bytes: usize,
+    /// Measured token count from that assembled `ChatRequest` via `tokens::estimate`.
+    pub token_size: u64,
+    /// Model id whose bytes-per-token ratio was used for `token_size`.
+    pub token_model: String,
+}
+
+/// Wire reply of `session_loadout`: the session's effective frozen loadout plus its logged
+/// on-request group loads with timestamps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, kameo::Reply)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SessionLoadoutInfo {
+    /// Session id.
+    pub session: SessionId,
+    /// Effective frozen loadout (including any `loaded_on_request` entries).
+    pub loadout: SessionLoadout,
+    /// Logged loadout events persisted in the session event store.
+    #[serde(default)]
+    pub events: Vec<SessionLoadoutEvent>,
+}
+
+/// Wire reply of `session_restart_with_profiles`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, kameo::Reply)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct RestartWithProfilesResult {
+    /// Ended (archived) previous session id.
+    pub old_session: SessionId,
+    /// Newly started session id with the resolved frozen loadout.
+    pub new_session: SessionId,
+    /// Frozen loadout installed on `new_session`.
+    pub loadout: SessionLoadout,
+}
+
+/// Execute a `load_group(name)` tool call for `session`: updates the session's active loadout
+/// in `registry`, persists the updated loadout and writes a logged event in `store` (never
+/// modifying the profile YAML file on disk), and returns the newly loaded group's tool signatures.
+pub async fn execute_load_group(
+    registry: &kameo::actor::ActorRef<tools::ToolRegistry>,
+    store: &crate::store::Store,
+    session: SessionId,
+    args: &serde_json::Value,
+) -> tools::ToolOutput {
+    let parsed: LoadGroupArgs = match serde_json::from_value(args.clone()) {
+        Ok(a) => a,
+        Err(e) => return tools::ToolOutput::err(format!("{LOAD_GROUP_NAME}: bad arguments: {e}")),
+    };
+    let loaded_at_ms = chrono::Utc::now().timestamp_millis();
+    let res = match registry
+        .ask(tools::LoadGroup {
+            session,
+            group: parsed.name,
+            loaded_at_ms,
+        })
+        .await
+    {
+        Ok(r) => r,
+        Err(kameo::error::SendError::HandlerError(msg)) => return tools::ToolOutput::err(msg),
+        Err(e) => return tools::ToolOutput::err(format!("{LOAD_GROUP_NAME}: registry error: {e}")),
+    };
+    match res.outcome {
+        tools::LoadGroupOutcome::AlreadyLoaded { group } => {
+            tools::ToolOutput::ok(format!("group `{group}` is already loaded in this session"))
+        }
+        tools::LoadGroupOutcome::Loaded(ev) => {
+            if let Err(e) = store.save_session_loadout(session, &res.loadout).await {
+                tracing::warn!(%session, group = %ev.group, "save_session_loadout: {e:#}");
+            }
+            if let Err(e) = store
+                .record_loadout_event(session, &ev.group, "load_group", ev.loaded_at_ms, None)
+                .await
+            {
+                tracing::warn!(%session, group = %ev.group, "record_loadout_event: {e:#}");
+            }
+            tracing::info!(
+                %session,
+                group = %ev.group,
+                loaded_at_ms = ev.loaded_at_ms,
+                "profile on-request group loaded"
+            );
+            let specs = registry
+                .ask(tools::ListTools(Some(session)))
+                .await
+                .unwrap_or_default();
+            let loaded_specs: Vec<&ToolSpec> = specs
+                .iter()
+                .filter(|s| tools::category_of(&s.name) == ev.group)
+                .collect();
+            let mut out = format!(
+                "Loaded tool group `{}` ({} tool(s)) into this session (not persisted to profile):",
+                ev.group,
+                loaded_specs.len()
+            );
+            for s in loaded_specs {
+                out.push('\n');
+                out.push_str(&repl::signature(s));
+            }
+            tools::ToolOutput::ok(out)
+        }
+    }
+}
+
+/// Output of assembling a real [`ChatRequest`] for a given [`SessionLoadout`].
+pub struct AssembledProfileRequest {
+    /// Assembled `ChatRequest` containing the exact system prompt and direct tool schemas.
+    pub request: ChatRequest,
+    /// Prompt section ids included in the assembled system prompt.
+    pub prompt_sections: Vec<String>,
+    /// Skill names included in the assembled skills index.
+    pub skills: Vec<String>,
+    /// Exact text + tool schema bytes (`tokens::request_size(&request).0`).
+    pub measured_bytes: usize,
+    /// Exact token estimate (`tokens::estimate(model, &request)`).
+    pub token_size: u64,
+}
+
+/// Filter a `(ToolSpec, ToolSource)` catalog through `loadout`, returning only the tools
+/// callable under `loadout`.
+#[must_use]
+pub fn filter_catalog(
+    catalog: &[(ToolSpec, ToolSource)],
+    loadout: &SessionLoadout,
+) -> Vec<ToolSpec> {
+    let mut specs: Vec<ToolSpec> = catalog
+        .iter()
+        .filter(|(spec, source)| {
+            if loadout.is_everything {
+                return true;
+            }
+            match source {
+                ToolSource::Native { .. } => loadout.is_native_tool_callable(&spec.name),
+                ToolSource::Mcp { server, .. } => loadout.is_mcp_tool_callable(server, &spec.name),
+                ToolSource::Plugin { name, .. } => {
+                    loadout.is_mcp_tool_callable(&tools::mcp::plugin_server_key(name), &spec.name)
+                }
+            }
+        })
+        .map(|(spec, _)| spec.clone())
+        .collect();
+    specs.sort_by(|a, b| a.name.cmp(&b.name));
+    specs
+}
+
+/// Assemble a real [`ChatRequest`] (system prompt + direct tool JSON schemas) for `loadout`
+/// using the exact same prompt-building and token-estimation machinery as `Turn::rebase`,
+/// and measure its exact bytes and token count via [`tokens::estimate`].
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_profile_request(
+    data_dir: &Path,
+    loadout: &SessionLoadout,
+    catalog: &[(ToolSpec, ToolSource)],
+    mut plugin_prompts: Vec<(&'static str, String)>,
+    runtime_only: bool,
+    status_tool: bool,
+    has_pool: bool,
+    model: &str,
+) -> AssembledProfileRequest {
+    let hidden_groups = loadout.hidden_groups();
+    let context_marks_on = !hidden_groups.contains("context");
+    let specs = filter_catalog(catalog, loadout);
+
+    let prompt_state = prompt_sections::load_state(data_dir);
+    prompt_sections::apply_plugin_state(&mut plugin_prompts, &prompt_state);
+
+    // Track which prompt sections are actually present in the assembled prompt.
+    let mut sections: Vec<String> = Vec::new();
+    if !prompt_state.is_disabled("core.header") {
+        sections.push("core.header".to_owned());
+    }
+    if !prompt_state.is_disabled(prompt_sections::STANDING_ID) {
+        let standing = std::fs::read_to_string(data_dir.join("prompt.md")).unwrap_or_default();
+        if !standing.trim().is_empty() {
+            sections.push(prompt_sections::STANDING_ID.to_owned());
+        }
+    }
+    if !prompt_state.is_disabled("core.guidance") {
+        sections.push("core.guidance".to_owned());
+    }
+    for (plugin, text) in &plugin_prompts {
+        if prompt_sections::plugin_prompt_visible(plugin, &hidden_groups) && !text.trim().is_empty()
+        {
+            sections.push(format!("plugin.{plugin}"));
+        }
+    }
+
+    let blocks = prompt_blocks(plugin_prompts, None, true, &hidden_groups);
+
+    // Compute resolved skills matching this loadout.
+    let skills_dir = skills::dir(data_dir);
+    let resolved_skills: Vec<String> = skills::index(&skills_dir)
+        .into_iter()
+        .filter(|s| loadout.is_skill_allowed(&s.name))
+        .map(|s| s.name)
+        .collect();
+
+    let mut system = frame::baseline_dated_with_skills(
+        data_dir,
+        None,
+        "",
+        &blocks,
+        None,
+        None,
+        true,
+        false,
+        false,
+        false,
+        data_dir,
+        Some(loadout),
+    );
+
+    if status_tool {
+        let status_prompt = prompt_state.resolve("core.status", crate::status::PROMPT);
+        if !status_prompt.trim().is_empty() {
+            system.push('\n');
+            system.push_str(status_prompt);
+            sections.push("core.status".to_owned());
+        }
+    }
+
+    if has_pool {
+        let runtime_header = if prompt_state.is_disabled("core.runtime") {
+            Some("")
+        } else {
+            prompt_state
+                .overrides
+                .get("core.runtime")
+                .map(String::as_str)
+        };
+        let runtime_block = repl::prompt_block_with_header(&specs, runtime_only, runtime_header);
+        if !runtime_block.is_empty() {
+            system.push_str("\n\n");
+            system.push_str(&runtime_block);
+            sections.push("core.runtime".to_owned());
+        }
+    }
+
+    let menu = on_request_menu(loadout);
+    if !menu.is_empty() {
+        system.push_str("\n\n");
+        system.push_str(&menu);
+        sections.push("core.on_request_menu".to_owned());
+    }
+
+    if context_marks_on {
+        let trim_doc = prompt_state.resolve("core.context_trim", crate::context_marks::PROMPT);
+        if !trim_doc.trim().is_empty() {
+            system.push_str("\n\n");
+            system.push_str(trim_doc);
+            sections.push("core.context_trim".to_owned());
+        }
+    }
+
+    let mut direct = direct_specs(
+        specs,
+        has_pool,
+        runtime_only,
+        !hidden_groups.contains("subagents"),
+        None,
+        status_tool,
+        context_marks_on,
+    );
+    if loadout.has_on_request_groups() {
+        direct.push(load_group_spec());
+        direct.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+
+    let tools_wire: Vec<genai::chat::Tool> = direct.into_iter().map(direct_tool).collect();
+    let request = ChatRequest::default()
+        .with_system(system)
+        .with_tools(tools_wire);
+    let (measured_bytes, _flat) = tokens::request_size(&request);
+    let token_size = tokens::estimate(model, &request);
+
+    AssembledProfileRequest {
+        request,
+        prompt_sections: sections,
+        skills: resolved_skills,
+        measured_bytes,
+        token_size,
+    }
+}
+
+/// Resolve `profile` and measure it from an actually assembled request (`profiles_list`).
+#[allow(clippy::too_many_arguments)]
+pub fn summarize_profile(
+    data_dir: &Path,
+    profile: &Profile,
+    catalog: &[(ToolSpec, ToolSource)],
+    plugin_prompts: Vec<(&'static str, String)>,
+    runtime_only: bool,
+    status_tool: bool,
+    has_pool: bool,
+    model: &str,
+) -> Result<ProfileSummary, String> {
+    let loadout = resolve_profiles(std::slice::from_ref(profile), &[], &[], 0)?;
+    let assembled = assemble_profile_request(
+        data_dir,
+        &loadout,
+        catalog,
+        plugin_prompts,
+        runtime_only,
+        status_tool,
+        has_pool,
+        model,
+    );
+    let mcp = if loadout.all_mcp {
+        vec!["*".to_owned()]
+    } else {
+        loadout
+            .mcp_servers
+            .iter()
+            .map(|s| tools::profiles::normalize_mcp_id(s))
+            .collect()
+    };
+    let tools_list: Vec<String> = loadout.extra_tools.iter().cloned().collect();
+    Ok(ProfileSummary {
+        name: profile.name.clone(),
+        description: profile.description.clone(),
+        groups: loadout.groups,
+        tools: tools_list,
+        mcp,
+        skills: assembled.skills,
+        prompt_sections: assembled.prompt_sections,
+        measured_bytes: assembled.measured_bytes,
+        token_size: assembled.token_size,
+        token_model: model.to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kameo::actor::Spawn as _;
+    use runtime::Runtime;
+    use tools::profiles::{delete_profile, load_profile, put_profile, resolve_for_subject};
+    use tools::{
+        GetLoadout, Invoke, ListTools, RegisterTool, Risk, SessionSubject, SetCap, SetLoadout,
+        ToolCall, ToolCx, ToolOutput,
+    };
+
+    struct StubTool {
+        name: &'static str,
+        risk: Risk,
+        direct: bool,
+        schema: serde_json::Value,
+    }
+
+    impl tools::ErasedTool for StubTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.name.to_owned(),
+                description: format!("Stub description for {}", self.name),
+                schema: self.schema.clone(),
+                risk: self.risk,
+                direct: self.direct,
+                returns: "str".to_owned(),
+            }
+        }
+        fn source(&self) -> ToolSource {
+            ToolSource::Native {
+                version: "test".to_owned(),
+            }
+        }
+        fn origin(&self) -> String {
+            "test".to_owned()
+        }
+        fn consumes_secrets(&self) -> bool {
+            false
+        }
+        fn promotable(&self) -> bool {
+            false
+        }
+        fn call(
+            &self,
+            _args: serde_json::Value,
+            _cx: ToolCx,
+        ) -> futures::future::BoxFuture<'_, anyhow::Result<ToolOutput>> {
+            let name = self.name;
+            Box::pin(async move { Ok(ToolOutput::ok(format!("ran:{name}"))) })
+        }
+    }
+
+    fn stub(name: &'static str, risk: Risk, direct: bool) -> tools::DynTool {
+        std::sync::Arc::new(StubTool {
+            name,
+            risk,
+            direct,
+            schema: serde_json::json!({
+                "type": "object",
+                "properties": { "input": { "type": "string" } }
+            }),
+        })
+    }
+
+    #[test]
+    fn off_group_absent_from_request_and_refused_at_dispatch() {
+        crate::with_test_registry(async {
+            let dir = crate::test_dir("profiles-off-dispatch");
+            let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let reg = tools::registry::start(&rt).await.unwrap();
+            // Register representative native tools across groups.
+            for t in [
+                stub("browser_open", Risk::Mutating, false),
+                stub("add_skill", Risk::Mutating, false),
+                stub("http_request", Risk::Mutating, false),
+                stub("search_web", Risk::ReadOnly, false),
+                stub("knowledge_get", Risk::ReadOnly, false),
+                stub("knowledge_put", Risk::Mutating, false),
+            ] {
+                reg.ask(RegisterTool(t)).await.unwrap();
+            }
+            let session = SessionId::new();
+            // Turn approvals off so an allowed ReadOnly/Mutating stub runs without hanging on a card.
+            let _ = reg
+                .ask(tools::SetApprovals {
+                    session: Some(session),
+                    enabled: false,
+                    clear: false,
+                })
+                .await;
+
+            let profile = Profile {
+                name: "files-only".into(),
+                description: None,
+                groups: BTreeMap::from([("files".into(), GroupState::Included)]),
+                skills: vec![],
+                mcp: vec![],
+                tools: vec![],
+            };
+            let loadout = resolve_profiles(&[profile], &[], &[], 1_000).unwrap();
+            reg.ask(SetLoadout {
+                session,
+                loadout: Some(loadout.clone()),
+            })
+            .await
+            .unwrap();
+
+            // 1. Assembled request omits off groups' tools AND plugin prompt blocks.
+            let catalog = reg.ask(tools::ListToolCatalog).await.unwrap();
+            let plugin_prompts = vec![
+                ("sandbox", "SANDBOX_PROMPT_BLOCK".to_owned()),
+                ("tools", "SETUP_PROMPT_BLOCK".to_owned()),
+                ("web", "WEB_PROMPT_BLOCK".to_owned()),
+                ("knowledge", "KNOWLEDGE_PROMPT_BLOCK".to_owned()),
+            ];
+            let assembled = assemble_profile_request(
+                dir.path(),
+                &loadout,
+                &catalog,
+                plugin_prompts,
+                true,
+                true,
+                true,
+                "anthropic/claude-sonnet-4-6",
+            );
+            let sys = assembled.request.system.as_deref().unwrap_or("");
+            let tools_json = serde_json::to_string(&assembled.request.tools).unwrap();
+            for off_tool in ["browser_open", "add_skill", "http_request", "knowledge_put"] {
+                assert!(
+                    !sys.contains(off_tool),
+                    "{off_tool} leaked into system prompt"
+                );
+                assert!(
+                    !tools_json.contains(off_tool),
+                    "{off_tool} leaked into request tools[]"
+                );
+            }
+            assert!(!sys.contains("SANDBOX_PROMPT_BLOCK"));
+            assert!(!sys.contains("SETUP_PROMPT_BLOCK"));
+            assert!(!sys.contains("WEB_PROMPT_BLOCK"));
+            assert!(!sys.contains("KNOWLEDGE_PROMPT_BLOCK"));
+            // Included group & base floor tools ARE present.
+            assert!(sys.contains("read_file"));
+            assert!(sys.contains("search_web"));
+            assert!(sys.contains("knowledge_get"));
+
+            // 2. Calling off tools is REFUSED AT DISPATCH (not only hidden).
+            for off_tool in ["browser_open", "add_skill", "http_request", "knowledge_put"] {
+                let out = reg
+                    .ask(Invoke(ToolCall {
+                        id: format!("c-{off_tool}"),
+                        name: off_tool.into(),
+                        args: serde_json::json!({}),
+                        session,
+                        quiet: true,
+                    }))
+                    .await
+                    .unwrap();
+                assert!(out.is_error, "{off_tool} must be refused at dispatch");
+                assert!(
+                    out.content.contains("disabled by this session's profile"),
+                    "expected profile refusal for {off_tool}, got: {}",
+                    out.content
+                );
+            }
+
+            // Base floor tools remain callable.
+            for ok_tool in ["search_web", "knowledge_get"] {
+                let out = reg
+                    .ask(Invoke(ToolCall {
+                        id: format!("c-{ok_tool}"),
+                        name: ok_tool.into(),
+                        args: serde_json::json!({}),
+                        session,
+                        quiet: true,
+                    }))
+                    .await
+                    .unwrap();
+                assert!(!out.is_error, "base tool {ok_tool} failed: {}", out.content);
+            }
+
+            // Ruling 9: profiles only narrow; risk cap still applies on top of Included `files`.
+            reg.ask(SetCap {
+                session,
+                cap: Some(Risk::ReadOnly),
+            })
+            .await
+            .unwrap();
+            let listed = reg.ask(ListTools(Some(session))).await.unwrap();
+            assert!(listed.iter().any(|s| s.name == "read_file"));
+            assert!(!listed.iter().any(|s| s.name == "write_file"));
+        });
+    }
+
+    #[test]
+    fn on_request_group_is_one_line_menu_loads_and_logs() {
+        crate::with_test_registry(async {
+            let dir = crate::test_dir("profiles-on-request");
+            let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let reg = tools::registry::start(&rt).await.unwrap();
+            reg.ask(RegisterTool(stub("browser_open", Risk::ReadOnly, false)))
+                .await
+                .unwrap();
+
+            let store = crate::store::Store::open(&dir.path().join("sessions.sqlite"), None)
+                .await
+                .unwrap();
+            let session = SessionId::new();
+            store
+                .create_session(session, "anthropic/claude-sonnet-4-6", None, None, None)
+                .await
+                .unwrap();
+            let _ = reg
+                .ask(tools::SetApprovals {
+                    session: Some(session),
+                    enabled: false,
+                    clear: false,
+                })
+                .await;
+
+            // Save profile to disk so we can verify `load_group` does NOT persist back to YAML.
+            reg.ask(RegisterTool(stub("sandbox_list", Risk::ReadOnly, false)))
+                .await
+                .unwrap();
+            let profile = Profile {
+                name: "lazy-sandbox".into(),
+                description: None,
+                groups: BTreeMap::from([
+                    ("files".into(), GroupState::Included),
+                    ("sandbox".into(), GroupState::OnRequest),
+                ]),
+                skills: vec![],
+                mcp: vec![],
+                tools: vec![],
+            };
+            put_profile(dir.path(), profile.clone()).unwrap();
+            let loadout = resolve_for_subject(
+                dir.path(),
+                SessionSubject::Scoped,
+                Some(&["lazy-sandbox".into()]),
+                &[],
+                &[],
+                1_000,
+            )
+            .unwrap();
+            store.save_session_loadout(session, &loadout).await.unwrap();
+            reg.ask(SetLoadout {
+                session,
+                loadout: Some(loadout.clone()),
+            })
+            .await
+            .unwrap();
+
+            // Before `load_group`: `sandbox_list` is NOT described; ONE menu line is shown; `load_group` tool offered.
+            let catalog = reg.ask(tools::ListToolCatalog).await.unwrap();
+            let assembled = assemble_profile_request(
+                dir.path(),
+                &loadout,
+                &catalog,
+                vec![("sandbox", "SANDBOX_FULL_GUIDE".to_owned())],
+                true,
+                true,
+                true,
+                "anthropic/claude-sonnet-4-6",
+            );
+            let sys = assembled.request.system.as_deref().unwrap_or("");
+            assert!(!sys.contains("sandbox_list"));
+            assert!(!sys.contains("SANDBOX_FULL_GUIDE"));
+            assert!(sys.contains("## On-request tool groups"));
+            let menu_lines: Vec<&str> = sys
+                .lines()
+                .filter(|l| l.starts_with("- sandbox:"))
+                .collect();
+            assert_eq!(
+                menu_lines.len(),
+                1,
+                "expected exactly ONE menu line for sandbox"
+            );
+            assert!(
+                assembled
+                    .request
+                    .tools
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t.name.as_str() == LOAD_GROUP_NAME),
+                "load_group tool must be offered"
+            );
+
+            // Calling `sandbox_list` before `load_group` is refused.
+            let before = reg
+                .ask(Invoke(ToolCall {
+                    id: "c1".into(),
+                    name: "sandbox_list".into(),
+                    args: serde_json::json!({}),
+                    session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(before.is_error);
+            assert!(before.content.contains("load_group"));
+
+            // Call `load_group("sandbox")`.
+            let load_out = execute_load_group(
+                &reg,
+                &store,
+                session,
+                &serde_json::json!({ "name": "sandbox" }),
+            )
+            .await;
+            assert!(
+                !load_out.is_error,
+                "load_group failed: {}",
+                load_out.content
+            );
+            assert!(load_out.content.contains("sandbox_list"));
+
+            // Logged event written to SQLite event store AND recorded on frozen loadout with timestamp.
+            let events = store.session_loadout_events(session).await.unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].group_name, "sandbox");
+            assert_eq!(events[0].event_kind, "load_group");
+            assert!(events[0].loaded_at_ms > 0);
+
+            let live_loadout = reg.ask(GetLoadout(session)).await.unwrap().unwrap();
+            assert_eq!(live_loadout.loaded_on_request.len(), 1);
+            assert_eq!(live_loadout.loaded_on_request[0].group, "sandbox");
+            assert_eq!(
+                live_loadout.effective_group_state("sandbox"),
+                GroupState::Included
+            );
+
+            // Calling `sandbox_list` now SUCCEEDS!
+            let after = reg
+                .ask(Invoke(ToolCall {
+                    id: "c2".into(),
+                    name: "sandbox_list".into(),
+                    args: serde_json::json!({}),
+                    session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                !after.is_error,
+                "sandbox_list should work after load_group: {}",
+                after.content
+            );
+
+            // Profile file on disk is NOT mutated.
+            let on_disk = load_profile(dir.path(), "lazy-sandbox").unwrap();
+            assert_eq!(on_disk.groups.get("sandbox"), Some(&GroupState::OnRequest));
+            let _ = delete_profile(dir.path(), "lazy-sandbox");
+        });
+    }
+
+    #[test]
+    fn subagent_loadout_never_exceeds_parent() {
+        crate::with_test_registry(async {
+            let dir = crate::test_dir("profiles-subagent-intersect");
+            let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let reg = tools::registry::start(&rt).await.unwrap();
+            reg.ask(RegisterTool(stub("browser_open", Risk::ReadOnly, false)))
+                .await
+                .unwrap();
+            reg.ask(RegisterTool(stub("sandbox_list", Risk::ReadOnly, false)))
+                .await
+                .unwrap();
+
+            let parent_profile = Profile {
+                name: "parent-p".into(),
+                description: None,
+                groups: BTreeMap::from([
+                    ("files".into(), GroupState::Included),
+                    ("browser".into(), GroupState::OnRequest),
+                    ("sandbox".into(), GroupState::Off),
+                ]),
+                skills: vec!["rust".into()],
+                mcp: vec!["mcp:github".into()],
+                tools: vec![],
+            };
+            let child_wide_profile = Profile {
+                name: "child-wide".into(),
+                description: None,
+                groups: BTreeMap::from([
+                    ("files".into(), GroupState::Included),
+                    ("browser".into(), GroupState::Included),
+                    ("sandbox".into(), GroupState::Included),
+                ]),
+                skills: vec!["rust".into(), "k8s".into()],
+                mcp: vec!["mcp:github".into(), "mcp:prod".into()],
+                tools: vec![],
+            };
+            let parent_loadout = resolve_profiles(&[parent_profile], &[], &[], 1_000).unwrap();
+            let child_req = resolve_profiles(&[child_wide_profile], &[], &[], 2_000).unwrap();
+
+            let effective_child = parent_loadout.intersect(&child_req, 2_000);
+            assert_eq!(
+                effective_child.effective_group_state("files"),
+                GroupState::Included
+            );
+            assert_eq!(
+                effective_child.effective_group_state("browser"),
+                GroupState::OnRequest,
+                "child cannot widen parent's on_request to included"
+            );
+            assert_eq!(
+                effective_child.effective_group_state("sandbox"),
+                GroupState::Off,
+                "child cannot widen parent's off to included"
+            );
+            assert!(effective_child.is_skill_allowed("rust"));
+            assert!(!effective_child.is_skill_allowed("k8s"));
+            assert!(effective_child.is_mcp_server_callable("github"));
+            assert!(!effective_child.is_mcp_server_callable("prod"));
+
+            // Also verify live enforcement through `Agents::InstallSessionLoadout` on a real child session.
+            let agents =
+                crate::Agents::spawn(crate::supervisor::bare_agents(rt.clone(), None, false).await);
+            let parent = agents
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions {
+                        system: true,
+                        ..Default::default()
+                    },
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            agents
+                .ask(crate::InstallSessionLoadout {
+                    session: parent,
+                    loadout: parent_loadout,
+                    only_if_absent: false,
+                })
+                .await
+                .unwrap();
+
+            let store = agents.ask(crate::DurableStore).await.unwrap();
+            let child = SessionId::new();
+            store
+                .create_session(
+                    child,
+                    "anthropic/claude-sonnet-4-6",
+                    Some(parent),
+                    Some("sub"),
+                    None,
+                )
+                .await
+                .unwrap();
+            let installed = agents
+                .ask(crate::InstallSessionLoadout {
+                    session: child,
+                    loadout: child_req,
+                    only_if_absent: false,
+                })
+                .await
+                .unwrap();
+            assert_eq!(installed.effective_group_state("sandbox"), GroupState::Off);
+            assert_eq!(
+                installed.effective_group_state("browser"),
+                GroupState::OnRequest
+            );
+
+            let out = reg
+                .ask(Invoke(ToolCall {
+                    id: "c-sub-sandbox".into(),
+                    name: "sandbox_list".into(),
+                    args: serde_json::json!({}),
+                    session: child,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(out.is_error, "subagent must not invoke parent's off group");
+        });
+    }
+
+    #[test]
+    fn root_and_owner_chat_always_everything_narrower_refused() {
+        crate::with_test_registry(async {
+            let dir = crate::test_dir("profiles-root-owner");
+            let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let _reg = tools::registry::start(&rt).await.unwrap();
+
+            put_profile(
+                dir.path(),
+                Profile {
+                    name: "narrow".into(),
+                    description: None,
+                    groups: BTreeMap::from([("files".into(), GroupState::Included)]),
+                    skills: vec![],
+                    mcp: vec![],
+                    tools: vec![],
+                },
+            )
+            .unwrap();
+
+            // Direct subject guard checks.
+            assert!(
+                resolve_for_subject(
+                    dir.path(),
+                    SessionSubject::RootTheuth,
+                    Some(&["narrow".into()]),
+                    &[],
+                    &[],
+                    1_000,
+                )
+                .is_err()
+            );
+            assert!(
+                resolve_for_subject(
+                    dir.path(),
+                    SessionSubject::OwnerChat,
+                    Some(&["narrow".into()]),
+                    &[],
+                    &[],
+                    1_000,
+                )
+                .is_err()
+            );
+            assert!(
+                resolve_for_subject(
+                    dir.path(),
+                    SessionSubject::RootTheuth,
+                    None,
+                    &[],
+                    &[],
+                    1_000,
+                )
+                .unwrap()
+                .is_everything
+            );
+            assert!(
+                resolve_for_subject(dir.path(), SessionSubject::OwnerChat, None, &[], &[], 1_000,)
+                    .unwrap()
+                    .is_everything
+            );
+
+            // Live supervisor checks for owner chat AND root `theuth` desk.
+            let agents =
+                crate::Agents::spawn(crate::supervisor::bare_agents(rt.clone(), None, false).await);
+            // 1. CreateSession for owner chat with narrower profile -> REFUSED.
+            let err = agents
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions {
+                        profiles: Some(vec!["narrow".into()]),
+                        ..Default::default()
+                    },
+                    peer: None,
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("Everything"),
+                "expected clear Everything refusal, got: {err}"
+            );
+
+            // 2. Normal owner chat resolves to Everything, and RestartWithProfiles is REFUSED.
+            let owner_chat = agents
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            let info = agents
+                .ask(crate::GetSessionLoadout {
+                    session: owner_chat,
+                })
+                .await
+                .unwrap();
+            assert!(info.loadout.is_everything);
+
+            let restart_owner_err = agents
+                .ask(crate::RestartWithProfiles {
+                    session: owner_chat,
+                    profiles: vec!["narrow".into()],
+                    tools_extra: vec![],
+                    never: vec![],
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                restart_owner_err.to_string().contains("owner chat"),
+                "expected owner chat refusal, got: {restart_owner_err}"
+            );
+
+            // 3. Root `theuth` desk (`parent == None, desk == Some("theuth")`): RestartWithProfiles REFUSED.
+            let store = agents.ask(crate::DurableStore).await.unwrap();
+            let theuth_desk = SessionId::new();
+            store
+                .create_session(theuth_desk, "anthropic/claude-sonnet-4-6", None, None, None)
+                .await
+                .unwrap();
+            store.set_desk(theuth_desk, Some("theuth")).await.unwrap();
+            let restart_theuth_err = agents
+                .ask(crate::RestartWithProfiles {
+                    session: theuth_desk,
+                    profiles: vec!["narrow".into()],
+                    tools_extra: vec![],
+                    never: vec![],
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                restart_theuth_err.to_string().contains("root theuth desk"),
+                "expected root theuth refusal, got: {restart_theuth_err}"
+            );
+        });
+    }
+
+    #[test]
+    fn mid_session_profile_change_applies_next_session() {
+        crate::with_test_registry(async {
+            let dir = crate::test_dir("profiles-freeze-next");
+            let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let reg = tools::registry::start(&rt).await.unwrap();
+            reg.ask(RegisterTool(stub("sandbox_list", Risk::ReadOnly, false)))
+                .await
+                .unwrap();
+            reg.ask(RegisterTool(stub("browser_open", Risk::ReadOnly, false)))
+                .await
+                .unwrap();
+
+            // Write v1 profile: sandbox ON, browser OFF.
+            put_profile(
+                dir.path(),
+                Profile {
+                    name: "worker".into(),
+                    description: None,
+                    groups: BTreeMap::from([("sandbox".into(), GroupState::Included)]),
+                    skills: vec![],
+                    mcp: vec![],
+                    tools: vec![],
+                },
+            )
+            .unwrap();
+
+            let agents =
+                crate::Agents::spawn(crate::supervisor::bare_agents(rt.clone(), None, false).await);
+            let s1 = agents
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions {
+                        system: true,
+                        profiles: Some(vec!["worker".into()]),
+                        ..Default::default()
+                    },
+                    peer: None,
+                })
+                .await
+                .unwrap()
+                .session;
+            let _ = reg
+                .ask(tools::SetApprovals {
+                    session: Some(s1),
+                    enabled: false,
+                    clear: false,
+                })
+                .await;
+
+            // Session 1 sees sandbox ON, browser OFF.
+            let l1 = agents
+                .ask(crate::GetSessionLoadout { session: s1 })
+                .await
+                .unwrap()
+                .loadout;
+            assert_eq!(l1.effective_group_state("sandbox"), GroupState::Included);
+            assert_eq!(l1.effective_group_state("browser"), GroupState::Off);
+
+            // Edit `worker.yaml` mid-session: flip to browser ON, sandbox OFF!
+            put_profile(
+                dir.path(),
+                Profile {
+                    name: "worker".into(),
+                    description: None,
+                    groups: BTreeMap::from([("browser".into(), GroupState::Included)]),
+                    skills: vec![],
+                    mcp: vec![],
+                    tools: vec![],
+                },
+            )
+            .unwrap();
+
+            // Session 1 MUST STILL have its frozen v1 loadout!
+            let l1_after = agents
+                .ask(crate::GetSessionLoadout { session: s1 })
+                .await
+                .unwrap()
+                .loadout;
+            assert_eq!(
+                l1_after.effective_group_state("sandbox"),
+                GroupState::Included
+            );
+            assert_eq!(l1_after.effective_group_state("browser"), GroupState::Off);
+            let out_s1_sandbox = reg
+                .ask(Invoke(ToolCall {
+                    id: "c-s1".into(),
+                    name: "sandbox_list".into(),
+                    args: serde_json::json!({}),
+                    session: s1,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(!out_s1_sandbox.is_error);
+
+            // Restart with `worker` -> Session 2 gets v2 (browser ON, sandbox OFF), Session 1 archived!
+            let restarted = agents
+                .ask(crate::RestartWithProfiles {
+                    session: s1,
+                    profiles: vec!["worker".into()],
+                    tools_extra: vec![],
+                    never: vec![],
+                })
+                .await
+                .unwrap();
+            assert_eq!(restarted.old_session, s1);
+            assert_ne!(restarted.new_session, s1);
+            assert_eq!(
+                restarted.loadout.effective_group_state("browser"),
+                GroupState::Included
+            );
+            assert_eq!(
+                restarted.loadout.effective_group_state("sandbox"),
+                GroupState::Off
+            );
+            let _ = reg
+                .ask(tools::SetApprovals {
+                    session: Some(restarted.new_session),
+                    enabled: false,
+                    clear: false,
+                })
+                .await;
+            let out_s2_browser = reg
+                .ask(Invoke(ToolCall {
+                    id: "c-s2-b".into(),
+                    name: "browser_open".into(),
+                    args: serde_json::json!({}),
+                    session: restarted.new_session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(!out_s2_browser.is_error);
+            let out_s2_sandbox = reg
+                .ask(Invoke(ToolCall {
+                    id: "c-s2-s".into(),
+                    name: "sandbox_list".into(),
+                    args: serde_json::json!({}),
+                    session: restarted.new_session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(out_s2_sandbox.is_error);
+        });
+    }
+
+    #[test]
+    fn profiles_list_token_size_measured_from_assembled_request() {
+        let dir = crate::test_dir("profiles-token-measure");
+        let model = "anthropic/claude-sonnet-4-6";
+
+        let minimal = Profile {
+            name: "minimal".into(),
+            description: None,
+            groups: BTreeMap::new(),
+            skills: vec![],
+            mcp: vec![],
+            tools: vec![],
+        };
+        let with_files = Profile {
+            name: "with-files".into(),
+            description: None,
+            groups: BTreeMap::from([("files".into(), GroupState::Included)]),
+            skills: vec![],
+            mcp: vec![],
+            tools: vec![],
+        };
+
+        let small_spec = ToolSpec {
+            name: "read_file".into(),
+            description: "Read a file.".into(),
+            schema: serde_json::json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } }
+            }),
+            risk: Risk::ReadOnly,
+            direct: true,
+            returns: "str".to_owned(),
+        };
+        let small_catalog = vec![(
+            small_spec.clone(),
+            ToolSource::Native {
+                version: "test".to_owned(),
+            },
+        )];
+
+        let sum_min_small = summarize_profile(
+            dir.path(),
+            &minimal,
+            &small_catalog,
+            vec![],
+            true,
+            true,
+            true,
+            model,
+        )
+        .unwrap();
+        let sum_files_small = summarize_profile(
+            dir.path(),
+            &with_files,
+            &small_catalog,
+            vec![],
+            true,
+            true,
+            true,
+            model,
+        )
+        .unwrap();
+
+        // Exact match with the independently assembled ChatRequest's `tokens::estimate`.
+        let loadout_files =
+            resolve_profiles(std::slice::from_ref(&with_files), &[], &[], 0).unwrap();
+        let assembled_small = assemble_profile_request(
+            dir.path(),
+            &loadout_files,
+            &small_catalog,
+            vec![],
+            true,
+            true,
+            true,
+            model,
+        );
+        assert_eq!(
+            sum_files_small.token_size,
+            tokens::estimate(model, &assembled_small.request)
+        );
+        assert!(
+            sum_files_small.token_size > sum_min_small.token_size,
+            "profile including files must measure more tokens than minimal"
+        );
+
+        // Grow the `files` tool's schema substantially and verify `with_files.token_size` grows
+        // while `minimal.token_size` (where `files` is off) stays identical!
+        let mut big_props = serde_json::Map::new();
+        for i in 0..40 {
+            big_props.insert(
+                format!("extra_parameter_field_{i:02}"),
+                serde_json::json!({
+                    "type": "string",
+                    "description": "Long schema documentation describing this parameter in full detail for real token measurement."
+                }),
+            );
+        }
+        let big_spec = ToolSpec {
+            schema: serde_json::json!({
+                "type": "object",
+                "properties": big_props
+            }),
+            ..small_spec
+        };
+        let big_catalog = vec![(
+            big_spec,
+            ToolSource::Native {
+                version: "test".to_owned(),
+            },
+        )];
+
+        let sum_min_big = summarize_profile(
+            dir.path(),
+            &minimal,
+            &big_catalog,
+            vec![],
+            true,
+            true,
+            true,
+            model,
+        )
+        .unwrap();
+        let sum_files_big = summarize_profile(
+            dir.path(),
+            &with_files,
+            &big_catalog,
+            vec![],
+            true,
+            true,
+            true,
+            model,
+        )
+        .unwrap();
+        let assembled_big = assemble_profile_request(
+            dir.path(),
+            &loadout_files,
+            &big_catalog,
+            vec![],
+            true,
+            true,
+            true,
+            model,
+        );
+
+        assert_eq!(
+            sum_files_big.token_size,
+            tokens::estimate(model, &assembled_big.request)
+        );
+        assert!(
+            sum_files_big.token_size > sum_files_small.token_size + 200,
+            "growing files tool schema must increase measured token_size ({} vs {})",
+            sum_files_big.token_size,
+            sum_files_small.token_size
+        );
+        assert_eq!(
+            sum_min_big.token_size, sum_min_small.token_size,
+            "off group's schema growth must not affect minimal profile token_size"
+        );
+    }
+}

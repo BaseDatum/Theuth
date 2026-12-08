@@ -64,6 +64,7 @@ pub mod communication;
 pub mod contact_files;
 pub mod contacts;
 pub mod context_marks;
+pub mod loadouts;
 pub mod dreaming;
 pub mod durability;
 pub mod endless;
