@@ -176,6 +176,12 @@ pub fn entry_line(e: &ExtEntry) -> String {
     if !e.location.is_empty() {
         parts.push(e.location.clone());
     }
+    if let Some(org_id) = &e.org_id {
+        parts.push(format!("org_id: {org_id}"));
+    }
+    if !e.collection_ids.is_empty() {
+        parts.push(format!("collection_ids: {}", e.collection_ids.join(", ")));
+    }
     if !e.keys.is_empty() {
         parts.push(format!("keys: {}", e.keys.join(", ")));
     }
@@ -873,6 +879,8 @@ mod tests {
                     location: "eu-west-1".into(),
                     versions: vec![version(*v)],
                     recoverable_until: None,
+                    org_id: None,
+                    collection_ids: Vec::new(),
                 })
                 .collect();
             entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -892,6 +900,8 @@ mod tests {
                 location: "eu-west-1".into(),
                 versions: vec![version(*v)],
                 recoverable_until: None,
+                org_id: None,
+                collection_ids: Vec::new(),
             })
         }
         async fn get(&self, r: &ExtRef) -> Result<(Zeroizing<String>, ExtVersion), ExtError> {
@@ -1468,5 +1478,54 @@ mod tests {
                 .expect("secret_external_import registered");
             assert_eq!(spec.risk, Risk::Mutating);
         });
+    }
+
+    #[test]
+    fn entry_line_and_json_expose_org_and_collection_ids() {
+        let org_id = "11111111-1111-1111-1111-111111111111";
+        let col_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        let org_entry = ExtEntry {
+            r#ref: "bw/work/22222222-2222-2222-2222-222222222222".into(),
+            name: "Prod DB".into(),
+            kind: "login".into(),
+            keys: vec!["password".into()],
+            location: "Institutional Cash Distributors / sre".into(),
+            versions: vec![ExtVersion {
+                id: "2026-10-30T12:00:00Z".into(),
+                stages: vec![],
+                changed: Some("2026-10-30T12:00:00Z".into()),
+            }],
+            recoverable_until: None,
+            org_id: Some(org_id.into()),
+            collection_ids: vec![col_id.into()],
+        };
+        let line = entry_line(&org_entry);
+        assert!(
+            line.contains("Institutional Cash Distributors / sre"),
+            "{line}"
+        );
+        assert!(line.contains(&format!("org_id: {org_id}")), "{line}");
+        assert!(
+            line.contains(&format!("collection_ids: {col_id}")),
+            "{line}"
+        );
+
+        let json = serde_json::to_value(&org_entry).unwrap();
+        assert_eq!(json["org_id"], org_id);
+        assert_eq!(json["collection_ids"], serde_json::json!([col_id]));
+
+        // Personal/AWS entries omit optional org_id / collection_ids from JSON and text.
+        let personal = ExtEntry {
+            org_id: None,
+            collection_ids: vec![],
+            location: "personal".into(),
+            ..org_entry
+        };
+        let personal_line = entry_line(&personal);
+        assert!(!personal_line.contains("org_id"), "{personal_line}");
+        assert!(!personal_line.contains("collection_ids"), "{personal_line}");
+        let personal_json = serde_json::to_value(&personal).unwrap();
+        assert!(personal_json.get("org_id").is_none());
+        assert!(personal_json.get("collection_ids").is_none());
     }
 }

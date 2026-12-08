@@ -279,10 +279,10 @@ pub struct Destination {
     /// AWS: `string` (one field) | `json` (every field).
     #[serde(default)]
     pub format: Option<AwsFormat>,
-    /// Bitwarden: organisation name.
+    /// Bitwarden: organisation name or id.
     #[serde(default)]
     pub org: Option<String>,
-    /// Bitwarden: collection name.
+    /// Bitwarden: collection name or id.
     #[serde(default)]
     pub collection: Option<String>,
     /// Bitwarden: folder name.

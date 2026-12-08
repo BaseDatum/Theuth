@@ -3603,6 +3603,14 @@ pub struct NewRootSession {
     pub scope: PeerScope,
 }
 
+/// `ask` → `bool`: whether `session` is positively an owner's own interactive
+/// root chat (durable `scope = 'owner'` or private root, no parent, no desk,
+/// not a stream, attended, not a contact inbox, not a remote-parent proxy,
+/// and `kind` is `chat` or `ask`). Fails closed (`false`) on unknown sessions
+/// or store errors.
+#[derive(Clone, Copy, Debug)]
+pub struct IsOwnerChat(pub SessionId);
+
 /// `ask` → `Result<(), String>`: set or clear (`None`) the project label of
 /// the root above `session` (design doc 51 §3). Normalized here: no control
 /// characters, trimmed, 1–128 bytes. Publishes `SessionMetadataChanged`
