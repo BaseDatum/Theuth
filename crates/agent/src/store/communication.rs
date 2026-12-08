@@ -393,8 +393,8 @@ pub struct TaskPage {
 macro_rules! exchange_cols {
     () => {
         "id, sender, recipient, sender_session, recipient_session, session, \
-         reply_to, request_scope, generation, body, state, reply, task_id, error, history_seq, \
-         answered_by, created_at, contact_mode"
+         reply_to, request_scope, generation, body, state, parked, reply, task_id, error, \
+         history_seq, answered_by, created_at, contact_mode"
     };
 }
 
@@ -411,6 +411,7 @@ struct ExchangeRow {
     generation: i64,
     body: String,
     state: String,
+    parked: bool,
     reply: Option<String>,
     task_id: Option<String>,
     error: Option<String>,
@@ -845,7 +846,7 @@ async fn finish_in(
         anyhow::bail!(CommError::Terminal);
     }
     let n = sqlx::query(
-        "UPDATE peer_exchanges SET state = ?, task_id = COALESCE(?, task_id), \
+        "UPDATE peer_exchanges SET state = ?, parked = 0, task_id = COALESCE(?, task_id), \
          error = COALESCE(?, error), updated_at = ? WHERE id = ? AND state = ?",
     )
     .bind(to.as_str())
@@ -876,7 +877,7 @@ async fn suppress_in(
     let rows: Vec<ExchangeRow> = match subtree {
         None => {
             sqlx::query_as(concat!(
-                "UPDATE peer_exchanges SET state = 'suppressed', error = ?, updated_at = ? \
+                "UPDATE peer_exchanges SET state = 'suppressed', parked = 0, error = ?, updated_at = ? \
                  WHERE state = 'accepted' RETURNING ",
                 exchange_cols!()
             ))
@@ -890,7 +891,7 @@ async fn suppress_in(
                 "WITH RECURSIVE tree(id) AS ( \
                      SELECT id FROM sessions WHERE id = ?1 \
                      UNION ALL SELECT s.id FROM sessions s JOIN tree t ON s.parent = t.id) \
-                 UPDATE peer_exchanges SET state = 'suppressed', error = ?2, updated_at = ?3 \
+                 UPDATE peer_exchanges SET state = 'suppressed', parked = 0, error = ?2, updated_at = ?3 \
                  WHERE state = 'accepted' AND (sender_session IN tree OR recipient_session IN tree) \
                  RETURNING ",
                 exchange_cols!()
@@ -913,7 +914,7 @@ async fn fail_scope_in(
     reason: &str,
 ) -> anyhow::Result<()> {
     sqlx::query(
-        "UPDATE peer_exchanges SET state = 'failed', error = ?, updated_at = ? \
+        "UPDATE peer_exchanges SET state = 'failed', parked = 0, error = ?, updated_at = ? \
          WHERE request_scope = ? AND state = 'accepted'",
     )
     .bind(reason)
@@ -1346,6 +1347,237 @@ impl Store {
         Ok(receipt)
     }
 
+    /// Durably park a child result addressed to an archived parallel stream:
+    /// records the `peer_exchanges` row with `state = 'accepted'` and `parked = 1`
+    /// without enqueueing it, so it survives restart without being delivered to
+    /// the archived stream and can be atomically re-addressed via
+    /// [`Self::claim_parked_exchanges`] on `ReparentChild` or owner-desk flush.
+    /// Returns `(receipt, dedup_hit)`.
+    pub async fn park_exchange(
+        &self,
+        a: &AcceptExchange<'_>,
+    ) -> anyhow::Result<(PeerReceipt, bool)> {
+        bounded("sender", a.sender, EXTERNAL_ID_MAX)?;
+        bounded("recipient", a.recipient, EXTERNAL_ID_MAX)?;
+        if a.body.len() > PEER_TEXT_MAX {
+            anyhow::bail!(CommError::TooLarge);
+        }
+        let owner = a
+            .recipient_session
+            .or(a.sender_session)
+            .ok_or_else(|| CommError::Invalid("no local participant".into()))?;
+        let id = Uuid::now_v7();
+        let id_s = id.to_string();
+        let request_id = match a.request_id {
+            Some(r) => {
+                bounded("request_id", r, EXTERNAL_ID_MAX)?;
+                r
+            }
+            None => id_s.as_str(),
+        };
+        let fp = fingerprint(a.recipient, a.body, a.reply_to);
+
+        let mut tx = self.begin_write().await?;
+        let existing: Option<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT id, body, reply_to FROM peer_exchanges WHERE sender = ? AND request_id = ?",
+        )
+        .bind(a.sender)
+        .bind(request_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((eid, ebody, ereply_to)) = existing {
+            if ebody != a.body || parse_opt(ereply_to.as_deref())? != a.reply_to {
+                anyhow::bail!(CommError::Conflict);
+            }
+            let row = exchange_in(&mut tx, &eid)
+                .await?
+                .ok_or(CommError::NotFound)?;
+            let receipt = row.receipt()?;
+            tx.commit().await?;
+            return Ok((receipt, true));
+        }
+
+        if !session_exists(&mut tx, &owner.to_string()).await? {
+            anyhow::bail!(CommError::NotFound);
+        }
+
+        if let Some(recipient) = a.recipient_session {
+            let (n, bytes): (i64, i64) = sqlx::query_as(
+                "SELECT COUNT(*), COALESCE(SUM(length(CAST(body AS BLOB))), 0) FROM peer_exchanges \
+                 WHERE recipient_session = ? AND state = 'accepted'",
+            )
+            .bind(recipient.to_string())
+            .fetch_one(&mut *tx)
+            .await?;
+            if n >= PENDING_PER_RECIPIENT as i64
+                || bytes + a.body.len() as i64 > PENDING_BYTES_PER_RECIPIENT
+            {
+                anyhow::bail!(CommError::Busy);
+            }
+            let (n, bytes): (i64, i64) = sqlx::query_as(
+                "SELECT COUNT(*), COALESCE(SUM(length(CAST(body AS BLOB))), 0) FROM peer_exchanges \
+                 WHERE recipient_session IS NOT NULL AND state = 'accepted'",
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            if n >= PENDING_PER_HARNESS as i64
+                || bytes + a.body.len() as i64 > PENDING_BYTES_PER_HARNESS
+            {
+                anyhow::bail!(CommError::Busy);
+            }
+        }
+
+        let ts = now();
+        sqlx::query(
+            "INSERT INTO peer_exchanges (id, sender, recipient, sender_session, recipient_session, session, \
+             request_id, fingerprint, reply_to, request_scope, generation, body, state, parked, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'accepted', 1, ?, ?)",
+        )
+        .bind(&id_s)
+        .bind(a.sender)
+        .bind(a.recipient)
+        .bind(a.sender_session.map(|s| s.to_string()))
+        .bind(a.recipient_session.map(|s| s.to_string()))
+        .bind(owner.to_string())
+        .bind(request_id)
+        .bind(&fp)
+        .bind(a.reply_to.map(|r| r.to_string()))
+        .bind(a.request_scope.map(|r| r.to_string()))
+        .bind(a.generation)
+        .bind(a.body)
+        .bind(&ts)
+        .bind(&ts)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok((
+            PeerReceipt {
+                id,
+                to: a.recipient.to_owned(),
+                state: PeerMessageState::Accepted,
+                reply_to: a.reply_to,
+                reply: None,
+                task_id: None,
+                error: None,
+                answered_by: None,
+            },
+            false,
+        ))
+    }
+
+    /// Atomically claim and re-address every durably parked child result from
+    /// `child` to `new_recipient` under `generation` (`parked: 1 → 0`),
+    /// returning the updated records in acceptance order. Runs inside one write
+    /// transaction so concurrent reparent/flush calls deliver each row at most once.
+    pub async fn claim_parked_exchanges(
+        &self,
+        child: SessionId,
+        new_recipient: SessionId,
+        generation: i64,
+    ) -> anyhow::Result<Vec<PeerRecord>> {
+        let mut tx = self.begin_write().await?;
+        let new_sid = new_recipient.to_string();
+        if !session_exists(&mut tx, &new_sid).await? {
+            anyhow::bail!(CommError::NotFound);
+        }
+        let rows: Vec<ExchangeRow> = sqlx::query_as(concat!(
+            "SELECT ",
+            exchange_cols!(),
+            " FROM peer_exchanges \
+             WHERE sender_session = ? AND state = 'accepted' AND parked = 1 \
+             ORDER BY accepted_seq"
+        ))
+        .bind(child.to_string())
+        .fetch_all(&mut *tx)
+        .await?;
+        if rows.is_empty() {
+            tx.commit().await?;
+            return Ok(Vec::new());
+        }
+        let to_key = format!("session:{new_recipient}");
+        let ts = now();
+        let mut claimed = Vec::with_capacity(rows.len());
+        for row in rows {
+            let reply_to = parse_opt(row.reply_to.as_deref())?;
+            let fp = fingerprint(&to_key, &row.body, reply_to);
+            let n = sqlx::query(
+                "UPDATE peer_exchanges \
+                 SET recipient = ?, recipient_session = ?, session = ?, fingerprint = ?, \
+                     generation = ?, parked = 0, updated_at = ? \
+                 WHERE id = ? AND state = 'accepted' AND parked = 1",
+            )
+            .bind(&to_key)
+            .bind(&new_sid)
+            .bind(&new_sid)
+            .bind(&fp)
+            .bind(generation)
+            .bind(&ts)
+            .bind(&row.id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if n == 1
+                && let Some(updated) = exchange_in(&mut tx, &row.id).await?
+            {
+                claimed.push(PeerRecord::try_from(updated)?);
+            }
+        }
+        tx.commit().await?;
+        Ok(claimed)
+    }
+
+    /// Fail every durably parked child result from `child` (e.g. when its
+    /// archived stream has no live owner desk to receive a fallback flush).
+    pub async fn fail_parked_exchanges(
+        &self,
+        child: SessionId,
+        error: &str,
+    ) -> anyhow::Result<Vec<PeerReceipt>> {
+        let mut tx = self.begin_write().await?;
+        let rows: Vec<ExchangeRow> = sqlx::query_as(concat!(
+            "UPDATE peer_exchanges SET state = 'failed', error = ?, parked = 0, updated_at = ? \
+             WHERE sender_session = ? AND state = 'accepted' AND parked = 1 RETURNING ",
+            exchange_cols!()
+        ))
+        .bind(error)
+        .bind(now())
+        .bind(child.to_string())
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        rows.iter().map(ExchangeRow::receipt).collect()
+    }
+
+    /// All durably parked child results across the store in acceptance order.
+    pub async fn parked_exchanges(&self) -> anyhow::Result<Vec<PeerRecord>> {
+        let rows: Vec<ExchangeRow> = sqlx::query_as(concat!(
+            "SELECT ",
+            exchange_cols!(),
+            " FROM peer_exchanges WHERE state = 'accepted' AND parked = 1 ORDER BY accepted_seq"
+        ))
+        .fetch_all(&self.read)
+        .await?;
+        rows.into_iter().map(PeerRecord::try_from).collect()
+    }
+
+    /// Durably parked child results from `child` in acceptance order.
+    pub async fn parked_exchanges_for_child(
+        &self,
+        child: SessionId,
+    ) -> anyhow::Result<Vec<PeerRecord>> {
+        let rows: Vec<ExchangeRow> = sqlx::query_as(concat!(
+            "SELECT ",
+            exchange_cols!(),
+            " FROM peer_exchanges \
+             WHERE sender_session = ? AND state = 'accepted' AND parked = 1 \
+             ORDER BY accepted_seq"
+        ))
+        .bind(child.to_string())
+        .fetch_all(&self.read)
+        .await?;
+        rows.into_iter().map(PeerRecord::try_from).collect()
+    }
+
     /// Consume `id` into `recipient`'s history: append `message` through the
     /// normal append path, record its typed provenance on the row
     /// (`messages.peer`, replicated with it) and link its seq, atomically. `Ok(None)` when there
@@ -1368,7 +1600,7 @@ impl Store {
         if row.recipient_session.as_deref() != Some(sid.as_str()) {
             anyhow::bail!(CommError::NotFound);
         }
-        if row.history_seq.is_some() || row.state()? != PeerMessageState::Accepted {
+        if row.history_seq.is_some() || row.parked || row.state()? != PeerMessageState::Accepted {
             return Ok(None);
         }
         if row.generation != generation {
@@ -1379,7 +1611,7 @@ impl Store {
         peer_in(&mut tx, &sid, seq, &origin).await?;
         let n = sqlx::query(
             "UPDATE peer_exchanges SET state = 'consumed', history_seq = ?, updated_at = ? \
-             WHERE id = ? AND state = 'accepted' AND history_seq IS NULL",
+             WHERE id = ? AND state = 'accepted' AND parked = 0 AND history_seq IS NULL",
         )
         .bind(seq)
         .bind(now())
@@ -1403,7 +1635,7 @@ impl Store {
         let mut tx = self.begin_write().await?;
         let n = sqlx::query(
             "UPDATE peer_exchanges SET generation = ?, updated_at = ? \
-             WHERE id = ? AND state = 'accepted' AND history_seq IS NULL",
+             WHERE id = ? AND state = 'accepted' AND parked = 0 AND history_seq IS NULL",
         )
         .bind(generation)
         .bind(now())
@@ -1941,7 +2173,7 @@ impl Store {
         if row.recipient_session.as_deref() != Some(recipient.to_string().as_str()) {
             anyhow::bail!(CommError::NotFound);
         }
-        if row.state()? != PeerMessageState::Accepted {
+        if row.parked || row.state()? != PeerMessageState::Accepted {
             return Ok(None);
         }
         if row.generation != generation {
@@ -1949,7 +2181,7 @@ impl Store {
         }
         sqlx::query(
             "UPDATE peer_exchanges SET state = 'consumed', updated_at = ? \
-             WHERE id = ? AND state = 'accepted'",
+             WHERE id = ? AND state = 'accepted' AND parked = 0",
         )
         .bind(now())
         .bind(&ids)
@@ -2095,7 +2327,8 @@ impl Store {
             "SELECT ",
             exchange_cols!(),
             " FROM peer_exchanges \
-             WHERE recipient_session = ? AND state = 'accepted' ORDER BY accepted_seq LIMIT ?"
+             WHERE recipient_session = ? AND state = 'accepted' AND parked = 0 \
+             ORDER BY accepted_seq LIMIT ?"
         ))
         .bind(recipient.to_string())
         .bind(i64::from(limit))
@@ -2107,12 +2340,15 @@ impl Store {
     /// 109 W3 (§7.2): the child results [`Self::fail_interrupted`] spared —
     /// `accepted` rows from a `session:*` sender with a `result:` request id
     /// — in acceptance order, for the boot pass that delivers them.
+    /// Durably parked rows (`parked = 1`) are excluded so boot never delivers
+    /// them to an archived stream parent.
     pub async fn spared_child_results(&self) -> anyhow::Result<Vec<PeerRecord>> {
         let rows: Vec<ExchangeRow> = sqlx::query_as(concat!(
             "SELECT ",
             exchange_cols!(),
             " FROM peer_exchanges \
-             WHERE state = 'accepted' AND sender LIKE 'session:%' AND request_id LIKE 'result:%' \
+             WHERE state = 'accepted' AND parked = 0 AND sender LIKE 'session:%' \
+               AND request_id LIKE 'result:%' \
              ORDER BY accepted_seq"
         ))
         .fetch_all(&self.read)
@@ -2341,7 +2577,7 @@ impl Store {
         let ts = now();
         let rows: Vec<ExchangeRow> = sqlx::query_as(concat!(
             "UPDATE peer_exchanges SET state = 'failed', error = ?, updated_at = ? \
-             WHERE state = 'accepted' \
+             WHERE state = 'accepted' AND parked = 0 \
                AND NOT (sender LIKE 'session:%' AND request_id LIKE 'result:%') \
                AND (recipient_session IS NULL \
                     OR recipient_session NOT IN (SELECT value FROM json_each(?))) RETURNING ",
