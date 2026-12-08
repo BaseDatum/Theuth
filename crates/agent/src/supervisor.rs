@@ -55,8 +55,8 @@ use crate::context::{
     ContextSnapshot, ContextTarget, save_blob,
 };
 use crate::continuation::{
-    DecideYield, InputConsumed, InputDropped, InputOrigin, InputTicket, Ledger, SessionUnknown,
-    TurnEntered, TurnReturned, YieldDecision,
+    ActorStopped, DecideYield, InputConsumed, InputDropped, InputOrigin, InputTicket, Ledger,
+    SessionUnknown, TurnEntered, TurnReturned, YieldDecision,
 };
 use crate::endless::{
     Attached, Endless, EndlessConfig, MemoryMode, SessionMemory, SetMode, UnitFilter, ViewLine,
@@ -491,6 +491,14 @@ pub const OBSERVED: &str = "watch-only: the harness runs this subagent; open or 
 pub const OBSERVED_PEER: &str = "watch-only harness subagent — message its parent";
 
 impl LiveActor {
+    fn id(&self) -> kameo::actor::ActorId {
+        match self {
+            Self::Native(a) => a.id(),
+            #[cfg(not(target_os = "ios"))]
+            Self::Acp(a) => a.id(),
+        }
+    }
+
     fn is_alive(&self) -> bool {
         match self {
             Self::Native(a) => a.is_alive(),
@@ -12406,7 +12414,55 @@ impl Message<TeardownEnvSession> for Agents {
     }
 }
 
+impl Message<ActorStopped> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: ActorStopped, _: &mut Context<Self, Self::Reply>) {
+        // Only act if this exact stopped actor is still the live entry for
+        // `m.session` — if `unload_session` / `session_drained` already removed
+        // it (and released its ledger state) or a newer actor replaced it,
+        // ignore. Keep the `self.sessions` entry so any in-flight `TurnFinished`
+        // on the event bus can still resolve its parent link.
+        let Some(parent) = self
+            .sessions
+            .get(&m.session)
+            .filter(|l| l.actor.id() == m.actor_id)
+            .map(|l| l.parent.as_ref().map(|(p, _)| *p))
+        else {
+            return;
+        };
+        self.release_stopped_actor_ledger(m.session, false).await;
+        if self.ledger.is_idle(m.session) {
+            self.running.remove(&m.session);
+            self.running_turn_seq.remove(&m.session);
+            if let Some(timer) = self.child_turns.remove(&m.session).and_then(|ct| ct.timer) {
+                timer.abort();
+            }
+            self.recheck_suppressed_for(m.session).await;
+            if let Some(p) = parent {
+                self.recheck_suppressed_for(p).await;
+            }
+        }
+    }
+}
+
 impl Agents {
+    /// Release orphaned pending tickets (and stale busy state) for a stopped
+    /// or unloaded actor before running [`Self::recheck_suppressed_for`].
+    pub(super) async fn release_stopped_actor_ledger(
+        &mut self,
+        session: SessionId,
+        clear_delivering: bool,
+    ) {
+        let orphaned = self.ledger.actor_stopped(session, clear_delivering);
+        for ticket in orphaned {
+            if let Some(d) = self.child_delivery.get_mut(&session) {
+                d.clear_new_task_ticket(ticket.id);
+            }
+            self.network_input_dropped(ticket).await;
+        }
+    }
+
     /// As `DeleteSession` stops an actor (68 §4.2): cancel the turn, stop
     /// gracefully (139 D19: the cancel is processed, never dropped), forget
     /// the live entry; rows and peer state stay. A demoted turn's
@@ -12428,6 +12484,7 @@ impl Agents {
         }
         crate::durability::run_clock::stop_session(session);
         self.endless.detach(session);
+        self.release_stopped_actor_ledger(session, true).await;
         self.recheck_suppressed_for(session).await;
         if let Some(p) = parent {
             self.recheck_suppressed_for(p).await;
@@ -36814,6 +36871,50 @@ for line in sys.stdin:
             assert!(
                 waits.iter().any(|w| w.target == worker_a.to_string()),
                 "worker_a's child_result wait must stay open while wait_peer is active: {waits:?}"
+            );
+        }
+
+        /// Actor unloaded between enqueue and `InputConsumed` must release its
+        /// orphaned pending ticket (and stale busy state) so immediate settle
+        /// flush (`recheck_suppressed_for`) delivers the suppressed final.
+        #[tokio::test]
+        async fn probe_r3_unload_between_enqueue_and_consume_blocks_settle_flush() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+            let child = quiet_kid(&mut a, p, "worker").await;
+            child_waits::child_spawned(&mut a, p, child, "call-probe-unload", None).await;
+
+            let job = dummy_op(child, tools::Kind::Command("cargo build"));
+            a.ledger.admit_op(&job);
+            finish_turn(&mut a, child, "suppressed before unload", "end_turn").await;
+            assert!(parent_inputs(&a, p).await.is_empty());
+
+            // Enqueue external follow-up (admits pending ticket + inserts new_task_tickets).
+            let ext_id = InputId::new();
+            a.input(
+                child,
+                Some(ext_id),
+                "follow-up before actor unload".into(),
+                Vec::new(),
+                None,
+                InputOrigin::External,
+                Delivery::NextTurn,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(a.ledger.pending_for_test(child).len(), 1);
+
+            // Actor is unloaded before InputConsumed / InputDropped arrives.
+            assert!(a.unload_session(child).await);
+
+            // Pending job settles -> parent MUST receive suppressed final immediately on settle!
+            a.handle_settle(Settle::Finished { op: job.id }).await;
+            let rows = parent_inputs(&a, p).await;
+            assert_eq!(
+                rows.len(),
+                1,
+                "unloaded actor's orphaned pending ticket must not block settle flush: {rows:?}"
             );
         }
     }

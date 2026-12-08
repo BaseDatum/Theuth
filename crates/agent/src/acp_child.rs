@@ -36,7 +36,8 @@ use uuid::Uuid;
 use crate::activity::{ActivityConfig, ChildActivity, ChildStalled, ChildUpdate};
 use crate::communication::{PeerConsumed, PeerTurnFinished};
 use crate::continuation::{
-    self, InputConsumed, InputDropped, InputTicket, SessionUnknown, TurnEntered, TurnReturned,
+    self, ActorStopped, InputConsumed, InputDropped, InputTicket, SessionUnknown, TurnEntered,
+    TurnReturned,
 };
 use crate::cost::{MeterUpdate, Money, TokenTotals};
 use crate::durability::handoff;
@@ -2174,7 +2175,7 @@ impl Actor for AcpChild {
 
     async fn on_stop(
         &mut self,
-        _: WeakActorRef<Self>,
+        actor_ref: WeakActorRef<Self>,
         _: ActorStopReason,
     ) -> Result<(), Infallible> {
         self.close_harness();
@@ -2183,6 +2184,11 @@ impl Actor for AcpChild {
         }
         // 141 D11: the harness that ran the watch-only children is gone.
         self.observed_lost().await;
+        continuation::notify(ActorStopped {
+            session: self.id,
+            actor_id: actor_ref.id(),
+        })
+        .await;
         Ok(())
     }
 }

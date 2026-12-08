@@ -70,8 +70,8 @@ use crate::context::{
     ContextBreakdown, ContextHistory, ContextRemoval, ContextSnapshot, ContextTarget,
 };
 use crate::continuation::{
-    self, DecideYield, InputConsumed, InputDropped, InputTicket, TurnEntered, TurnReturned,
-    YieldDecision,
+    self, ActorStopped, DecideYield, InputConsumed, InputDropped, InputTicket, TurnEntered,
+    TurnReturned, YieldDecision,
 };
 use crate::cost::{CallId, CallKind, CallStatus, CostObservation, Money};
 use crate::durability::{
@@ -1022,7 +1022,7 @@ impl Actor for Session {
     /// home, joined.
     async fn on_stop(
         &mut self,
-        _: WeakActorRef<Self>,
+        actor_ref: WeakActorRef<Self>,
         _: ActorStopReason,
     ) -> Result<(), Infallible> {
         self.shared.closed.cancel();
@@ -1037,6 +1037,11 @@ impl Actor for Session {
             task.abort();
             let _ = task.await;
         }
+        continuation::notify(ActorStopped {
+            session: self.shared.id,
+            actor_id: actor_ref.id(),
+        })
+        .await;
         Ok(())
     }
 }
