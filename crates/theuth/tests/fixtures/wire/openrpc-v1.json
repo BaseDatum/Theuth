@@ -62258,6 +62258,17 @@
             "description": "Whether all skills are visible in the skills index.",
             "type": "boolean"
           },
+          "extra_tool_mcp_servers": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "description": "Per-tool MCP server restriction from subagent intersection: when a tool name is present\nhere, `extra_tools` authorizes it as an MCP tool only for servers in the mapped set\n(empty set means native-only, never MCP).",
+            "type": "object"
+          },
           "extra_tools": {
             "default": [],
             "description": "Single tools explicitly included (in addition to [`BASE_TOOLS`] and `Included` groups).",
@@ -62292,6 +62303,14 @@
             },
             "type": "array"
           },
+          "mcp_only_extra_tools": {
+            "description": "Tools in `extra_tools` authorized only as MCP tools (never as native tools), produced\nduring subagent intersection when the parent allows the tool only via an MCP server.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
           "mcp_servers": {
             "default": [],
             "description": "Specific MCP server names (without `mcp:` prefix) allowed when `all_mcp == false`.",
@@ -62300,6 +62319,11 @@
             },
             "type": "array",
             "uniqueItems": true
+          },
+          "never_all_mcp": {
+            "default": false,
+            "description": "Whether all MCP servers and MCP tools are unconditionally forbidden via `never: [\"mcp:*\"]`.",
+            "type": "boolean"
           },
           "never_groups": {
             "default": [],
@@ -62358,6 +62382,7 @@
           "all_mcp",
           "mcp_servers",
           "never_mcp",
+          "never_all_mcp",
           "loaded_on_request",
           "frozen_at_ms"
         ],
@@ -76015,6 +76040,17 @@
             "description": "Whether all skills are visible in the skills index.",
             "type": "boolean"
           },
+          "extra_tool_mcp_servers": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "description": "Per-tool MCP server restriction from subagent intersection: when a tool name is present\nhere, `extra_tools` authorizes it as an MCP tool only for servers in the mapped set\n(empty set means native-only, never MCP).",
+            "type": "object"
+          },
           "extra_tools": {
             "default": [],
             "description": "Single tools explicitly included (in addition to [`BASE_TOOLS`] and `Included` groups).",
@@ -76049,6 +76085,14 @@
             },
             "type": "array"
           },
+          "mcp_only_extra_tools": {
+            "description": "Tools in `extra_tools` authorized only as MCP tools (never as native tools), produced\nduring subagent intersection when the parent allows the tool only via an MCP server.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
           "mcp_servers": {
             "default": [],
             "description": "Specific MCP server names (without `mcp:` prefix) allowed when `all_mcp == false`.",
@@ -76057,6 +76101,11 @@
             },
             "type": "array",
             "uniqueItems": true
+          },
+          "never_all_mcp": {
+            "default": false,
+            "description": "Whether all MCP servers and MCP tools are unconditionally forbidden via `never: [\"mcp:*\"]`.",
+            "type": "boolean"
           },
           "never_groups": {
             "default": [],
