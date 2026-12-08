@@ -98,6 +98,58 @@ use crate::{
     clock, compact, skills, spill, status, todo,
 };
 
+/// Deterministic 64-bit FNV-1a hash of a JSON value (key-order independent for objects),
+/// used to detect consecutive identical `(tool_name, args_hash)` tool calls.
+#[must_use]
+pub fn hash_json_value(v: &serde_json::Value) -> u64 {
+    fn feed_bytes(h: &mut u64, bytes: &[u8]) {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    fn feed(h: &mut u64, v: &serde_json::Value) {
+        match v {
+            serde_json::Value::Null => feed_bytes(h, b"N"),
+            serde_json::Value::Bool(b) => feed_bytes(h, if *b { b"T" } else { b"F" }),
+            serde_json::Value::Number(n) => {
+                feed_bytes(h, b"#");
+                let s = n.to_string();
+                feed_bytes(h, &(s.len() as u64).to_le_bytes());
+                feed_bytes(h, s.as_bytes());
+            }
+            serde_json::Value::String(s) => {
+                feed_bytes(h, b"S");
+                feed_bytes(h, &(s.len() as u64).to_le_bytes());
+                feed_bytes(h, s.as_bytes());
+            }
+            serde_json::Value::Array(arr) => {
+                feed_bytes(h, b"[");
+                feed_bytes(h, &(arr.len() as u64).to_le_bytes());
+                for item in arr {
+                    feed(h, item);
+                }
+                feed_bytes(h, b"]");
+            }
+            serde_json::Value::Object(map) => {
+                feed_bytes(h, b"{");
+                let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+                keys.sort_unstable();
+                feed_bytes(h, &(keys.len() as u64).to_le_bytes());
+                for k in keys {
+                    feed_bytes(h, &(k.len() as u64).to_le_bytes());
+                    feed_bytes(h, k.as_bytes());
+                    feed(h, &map[k]);
+                }
+                feed_bytes(h, b"}");
+            }
+        }
+    }
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    feed(&mut h, v);
+    h
+}
+
 /// Characters of tool output shown in [`AgentEvent::ToolCallFinished`] (and
 /// stored for an ACP child's tool result, 06 §3.6).
 pub(crate) const DISPLAY_OUTPUT_CHARS: usize = 2000;
@@ -8273,7 +8325,7 @@ impl Turn {
         let budget = self.shared.budget.read().clone();
         // Per-agent limits: count and enforce max_model_calls_per_hour before opening a provider call.
         let limit_gate = self.shared.limit_gate.read().clone();
-        if let Some(gate) = limit_gate {
+        let limit_lineage = if let Some(gate) = &limit_gate {
             let mut lineage = self
                 .shared
                 .store
@@ -8291,7 +8343,10 @@ impl Turn {
             {
                 return Err(Abort::Model(reason));
             }
-        }
+            Some(lineage)
+        } else {
+            None
+        };
         loop {
             let reserved = Reserved::open(
                 &self.shared.store,
@@ -8349,6 +8404,20 @@ impl Turn {
                 *self.last_round_call_id.lock() = reserved.id().map(str::to_owned);
             }
             reserved.settle(status, usage, &current.model).await;
+            if let (Some(gate), Some(lineage), Some(u)) = (&limit_gate, &limit_lineage, usage) {
+                let total_tokens = u
+                    .prompt_tokens
+                    .and_then(|n| u64::try_from(n).ok())
+                    .unwrap_or(0)
+                    .saturating_add(
+                        u.completion_tokens
+                            .and_then(|n| u64::try_from(n).ok())
+                            .unwrap_or(0),
+                    );
+                if total_tokens > 0 {
+                    gate.record_model_usage(self.shared.id, lineage, total_tokens);
+                }
+            }
             let e = match r {
                 Ok(end) => return Ok(end),
                 Err(Abort::Model(e)) => e,
@@ -10951,6 +11020,34 @@ impl Turn {
                 }
             })
             .collect();
+        // Feed per-agent team health counters (tool_errors and repeated identical tool calls).
+        let tool_limit_gate = self.shared.limit_gate.read().clone();
+        if let Some(gate) = tool_limit_gate {
+            let mut lineage = self
+                .shared
+                .store
+                .lineage(session)
+                .await
+                .map(|l| l.chain)
+                .unwrap_or_else(|_| vec![session]);
+            if let Some(desk) = self.shared.stream_of
+                && !lineage.contains(&desk)
+            {
+                lineage.push(desk);
+            }
+            for (i, (call, out)) in calls.iter().zip(&outs).enumerate() {
+                if skipped[i] {
+                    continue;
+                }
+                gate.record_tool_result(
+                    session,
+                    &lineage,
+                    &call.fn_name,
+                    hash_json_value(&call.fn_arguments),
+                    out.is_error,
+                );
+            }
+        }
         // 36 §4.3: the (name, args) of an error result seen twice in a row this turn.
         let mut repeat: Option<String> = None;
         let mut failed = false;

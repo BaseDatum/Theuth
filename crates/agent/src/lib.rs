@@ -351,13 +351,13 @@ pub use lifecycle::{
     SessionOpen,
 };
 pub use log_index::{LogConfig, LogIndex, LogIndexState, LogIndexStatus, LogNotice, LogSink};
-pub use loop_::SUBAGENT_COMPACT_AT;
+pub use loop_::{SUBAGENT_COMPACT_AT, hash_json_value};
 pub use models::LimitSource;
 pub use supervisor::{
     ActivityOf, AgentLimitGate, Agents, Broadcast, DeliverParkedChildResult, Identity,
     IdentitySource, InboxPersona, InstallIdentitySource, InstallLimitGate, LimitDecision,
-    ListActivity, LiveChildInfo, ReparentChild, SessionLineage, SuspendForBackground,
-    ThawFromBackground, suspend_engine, suspended, thaw_engine,
+    ListActivity, ListLiveChildren, LiveChildInfo, ReparentChild, SessionLineage,
+    SuspendForBackground, ThawFromBackground, suspend_engine, suspended, thaw_engine,
 };
 #[cfg(not(target_os = "ios"))]
 pub use supervisor::{RegisterNode, UnregisterNode};

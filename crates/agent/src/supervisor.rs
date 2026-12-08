@@ -1098,6 +1098,38 @@ pub trait AgentLimitGate: Send + Sync {
 
     /// Check before a turn issues a provider model call for `session` (`lineage[0] == session`).
     async fn check_model_call(&self, session: SessionId, lineage: &[SessionId]) -> LimitDecision;
+
+    /// Record settled token usage for a completed model call in `session` (`lineage[0] == session`).
+    fn record_model_usage(&self, _session: SessionId, _lineage: &[SessionId], _tokens: u64) {}
+
+    /// Record one completed tool call in `session` (`lineage[0] == session`), with a deterministic
+    /// hash of the tool's JSON arguments and whether the tool returned an error.
+    fn record_tool_result(
+        &self,
+        _session: SessionId,
+        _lineage: &[SessionId],
+        _tool_name: &str,
+        _args_hash: u64,
+        _is_error: bool,
+    ) {
+    }
+}
+
+/// `ask` → `Vec<LiveChildInfo>`: all currently live (unfinished) non-stream subagent child sessions
+/// on this engine (each tagged with its direct `parent` and ancestry `lineage`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ListLiveChildren;
+
+impl Message<ListLiveChildren> for Agents {
+    type Reply = Vec<LiveChildInfo>;
+
+    async fn handle(
+        &mut self,
+        _: ListLiveChildren,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.all_live_children_opt(None).await
+    }
 }
 
 /// `ask` → `Vec<SessionId>`: `[session, parent, …, root]` from live sessions and the store.
@@ -1227,6 +1259,10 @@ impl Agents {
     /// each tagged with its direct `parent` and ancestry `lineage` so the limit gate can
     /// enforce both per-session (`max_live_children`) and agent-wide (`max_live_children_agent`) caps.
     pub(crate) async fn all_live_children(&self, parent_hint: SessionId) -> Vec<LiveChildInfo> {
+        self.all_live_children_opt(Some(parent_hint)).await
+    }
+
+    async fn all_live_children_opt(&self, parent_hint: Option<SessionId>) -> Vec<LiveChildInfo> {
         let mut raw: Vec<(SessionId, SessionId, Option<String>)> = Vec::new();
         let mut seen: HashSet<SessionId> = HashSet::new();
         for (&id, l) in &self.sessions {
@@ -1252,11 +1288,16 @@ impl Agents {
         // counting a stored `child_result` wait only when its target is in flight on
         // this engine (ignoring stale rows left across restart or spared delivery).
         let primary = self.store.child_waits(crate::store::Scope::Here).await;
-        let hint_store = self.store_for(parent_hint);
-        let extra = if std::ptr::eq(&self.store, hint_store) {
-            None
-        } else {
-            Some(hint_store.child_waits(crate::store::Scope::Here).await)
+        let extra = match parent_hint {
+            Some(hint) => {
+                let hint_store = self.store_for(hint);
+                if std::ptr::eq(&self.store, hint_store) {
+                    None
+                } else {
+                    Some(hint_store.child_waits(crate::store::Scope::Here).await)
+                }
+            }
+            None => None,
         };
         for waits in [primary].into_iter().chain(extra).flatten() {
             for w in waits {
@@ -30176,7 +30217,9 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn set_model_on_a_node_child_is_sent_to_the_node_and_recorded() {
-        fn model_select(current: &str) -> Vec<agent_client_protocol::v1::schema::SessionConfigOption> {
+        fn model_select(
+            current: &str,
+        ) -> Vec<agent_client_protocol::v1::schema::SessionConfigOption> {
             serde_json::from_value(serde_json::json!([{
                 "id": "model", "name": "Model", "category": "model", "type": "select",
                 "currentValue": current,
@@ -30206,7 +30249,13 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(
-            store.session(e1).await.unwrap().unwrap().harness_model.as_deref(),
+            store
+                .session(e1)
+                .await
+                .unwrap()
+                .unwrap()
+                .harness_model
+                .as_deref(),
             Some("anthropic/claude-opus-5-5"),
             "the node's own model select is the child's model"
         );
@@ -30225,10 +30274,16 @@ pub(crate) mod tests {
                 }
             });
             let (id, key, value) = fake.set_option().await;
-            assert_eq!((key.as_str(), value.as_str()), ("model", new), "what the node received");
+            assert_eq!(
+                (key.as_str(), value.as_str()),
+                ("model", new),
+                "what the node received"
+            );
             fake.respond(
                 &id,
-                agent_client_protocol::v1::schema::SetSessionConfigOptionResponse::new(model_select(new)),
+                agent_client_protocol::v1::schema::SetSessionConfigOptionResponse::new(
+                    model_select(new),
+                ),
             );
             let info = ask.await.unwrap().expect("the node accepted it");
             assert_eq!(info.id, new);
@@ -30237,10 +30292,17 @@ pub(crate) mod tests {
                 |e| matches!(e, AgentEvent::HarnessModelChanged { session, .. } if *session == e1),
             )
             .await;
-            assert!(matches!(&e, AgentEvent::HarnessModelChanged { model, .. } if model == new), "{e:?}");
+            assert!(
+                matches!(&e, AgentEvent::HarnessModelChanged { model, .. } if model == new),
+                "{e:?}"
+            );
             let row = store.session(e1).await.unwrap().unwrap();
             assert_eq!(row.harness_model.as_deref(), Some(new));
-            assert_eq!(row.agent.as_deref(), Some("box"), "the node name stays in `agent`");
+            assert_eq!(
+                row.agent.as_deref(),
+                Some("box"),
+                "the node name stays in `agent`"
+            );
         }
 
         // A node that refuses is not pretended to have switched.
@@ -30259,9 +30321,18 @@ pub(crate) mod tests {
         let (id, _, _) = fake.set_option().await;
         fake.send(serde_json::json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "no key for anthropic on box"}}));
         let err = ask.await.unwrap().expect_err("the refusal comes back");
-        assert!(format!("{err:?}").contains("no key for anthropic on box"), "{err:?}");
+        assert!(
+            format!("{err:?}").contains("no key for anthropic on box"),
+            "{err:?}"
+        );
         assert_eq!(
-            store.session(e1).await.unwrap().unwrap().harness_model.as_deref(),
+            store
+                .session(e1)
+                .await
+                .unwrap()
+                .unwrap()
+                .harness_model
+                .as_deref(),
             Some("node-only/model-x"),
             "a refused switch leaves the row as it was"
         );

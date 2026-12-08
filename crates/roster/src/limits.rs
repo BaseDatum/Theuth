@@ -209,7 +209,11 @@ impl LimitTracker {
         (listing.join(", "), extra)
     }
 
-    fn child_belongs_to_agent(shared: &Shared, child: &LiveChildInfo, agent: &str) -> bool {
+    pub(crate) fn child_belongs_to_agent(
+        shared: &Shared,
+        child: &LiveChildInfo,
+        agent: &str,
+    ) -> bool {
         if !child.lineage.is_empty() {
             child
                 .lineage
@@ -512,16 +516,49 @@ impl LimitTracker {
     }
 }
 
+/// Check whether a live child belongs to `agent` via its lineage or direct parent.
+pub(crate) fn child_belongs_to_agent(shared: &Shared, child: &LiveChildInfo, agent: &str) -> bool {
+    LimitTracker::child_belongs_to_agent(shared, child, agent)
+}
+
 /// [`AgentLimitGate`] implementation wired by `RosterPlugin::start` into `agent::Agents`.
 pub struct RosterLimitGate {
     shared: Arc<Shared>,
     tracker: Arc<LimitTracker>,
+    health: Option<(
+        Arc<crate::health::TeamHealth>,
+        crate::config::TeamHealthConfig,
+    )>,
 }
 
 impl RosterLimitGate {
     /// Construct a limit gate backed by the roster's shared read model and tracker.
     pub fn new(shared: Arc<Shared>, tracker: Arc<LimitTracker>) -> Self {
-        Self { shared, tracker }
+        Self {
+            shared,
+            tracker,
+            health: None,
+        }
+    }
+
+    /// Attach the shared [`crate::health::TeamHealth`] tracker so every spawn, model call,
+    /// token usage settlement, and tool result feeds per-agent health counters.
+    #[must_use]
+    pub fn with_health(
+        mut self,
+        health: Arc<crate::health::TeamHealth>,
+        cfg: crate::config::TeamHealthConfig,
+    ) -> Self {
+        self.health = Some((health, cfg));
+        self
+    }
+
+    fn notify_health() {
+        if let Some(roster) = crate::actor() {
+            tokio::spawn(async move {
+                let _ = roster.tell(crate::CheckTeamHealth).await;
+            });
+        }
     }
 
     async fn trigger_pause(name: String, reason: String) {
@@ -565,10 +602,32 @@ impl AgentLimitGate for RosterLimitGate {
         lineage: &[SessionId],
         live_children: &[LiveChildInfo],
     ) -> LimitDecision {
-        match self
-            .tracker
-            .check_spawn_at(&self.shared, parent, lineage, live_children, now_ms())
-        {
+        let now = now_ms();
+        let outcome =
+            self.tracker
+                .check_spawn_at(&self.shared, parent, lineage, live_children, now);
+        if let Some((health, cfg)) = &self.health {
+            let allowed = matches!(
+                outcome,
+                SpawnOutcome::Allow | SpawnOutcome::AllowExemptBreach { .. }
+            );
+            if allowed {
+                // Record the spawn now; `record_spawned_child` attaches the allocated child id
+                // and triggers `CheckTeamHealth` so the wake carries the child session id too.
+                let _ = health.record_spawn_at(&self.shared, cfg, parent, lineage, None, now);
+            }
+            if health.should_check_live_children(
+                &self.shared,
+                cfg,
+                lineage,
+                live_children,
+                allowed,
+                now,
+            ) {
+                Self::notify_health();
+            }
+        }
+        match outcome {
             SpawnOutcome::Allow => LimitDecision::Allow,
             SpawnOutcome::AllowExemptBreach { new_breach } => {
                 if new_breach.is_some() {
@@ -595,13 +654,24 @@ impl AgentLimitGate for RosterLimitGate {
     fn record_spawned_child(&self, lineage: &[SessionId], child: SessionId) {
         self.tracker
             .record_spawned_child(&self.shared, lineage, child);
+        if let Some((health, cfg)) = &self.health
+            && health.record_spawned_child(&self.shared, cfg, lineage, child, now_ms())
+        {
+            Self::notify_health();
+        }
     }
 
     async fn check_model_call(&self, session: SessionId, lineage: &[SessionId]) -> LimitDecision {
-        match self
+        let now = now_ms();
+        let outcome = self
             .tracker
-            .check_model_call_at(&self.shared, session, lineage, now_ms())
+            .check_model_call_at(&self.shared, session, lineage, now);
+        if let Some((health, cfg)) = &self.health
+            && health.record_model_call_at(&self.shared, cfg, session, lineage, now)
         {
+            Self::notify_health();
+        }
+        match outcome {
             ModelCallOutcome::Allow => LimitDecision::Allow,
             ModelCallOutcome::AllowExemptBreach { new_breach } => {
                 if new_breach.is_some() {
@@ -622,6 +692,38 @@ impl AgentLimitGate for RosterLimitGate {
                 }
                 LimitDecision::Refuse(reason)
             }
+        }
+    }
+
+    fn record_model_usage(&self, session: SessionId, lineage: &[SessionId], tokens: u64) {
+        if let Some((health, cfg)) = &self.health
+            && health.record_tokens_at(&self.shared, cfg, session, lineage, tokens, now_ms())
+        {
+            Self::notify_health();
+        }
+    }
+
+    fn record_tool_result(
+        &self,
+        session: SessionId,
+        lineage: &[SessionId],
+        tool_name: &str,
+        args_hash: u64,
+        is_error: bool,
+    ) {
+        if let Some((health, cfg)) = &self.health
+            && health.record_tool_result_at(
+                &self.shared,
+                cfg,
+                session,
+                lineage,
+                tool_name,
+                args_hash,
+                is_error,
+                now_ms(),
+            )
+        {
+            Self::notify_health();
         }
     }
 }

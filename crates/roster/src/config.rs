@@ -36,6 +36,46 @@ pub struct RosterConfig {
     pub alert_delay_ms: u64,
     /// 207: `roster.attention` — the flat list's score weights and timers.
     pub attention: AttentionConfig,
+    /// `roster.team_health` — engine-built per-agent health anomaly thresholds.
+    pub team_health: TeamHealthConfig,
+}
+
+/// `roster.team_health:` — deterministic anomaly thresholds for manager desk wakes.
+/// Every key has a default; setting a threshold to `0` disables that rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TeamHealthConfig {
+    /// Trailing-hour `spawn_subagent` count threshold (default `10`).
+    pub spawns: u32,
+    /// Current live subagent children threshold (default `6`).
+    pub live_children: u32,
+    /// Trailing-hour model call count threshold (default `300`).
+    pub model_calls: u32,
+    /// Trailing-hour total token threshold (default `3_000_000`).
+    pub tokens: u64,
+    /// Trailing-hour tool error count threshold (default `30`).
+    pub tool_errors: u32,
+    /// Count of stale `doing` tasks threshold (default `1`).
+    pub stale_doing: u32,
+    /// Consecutive identical `(tool_name, args_hash)` calls in one session threshold (default `8`).
+    pub repeated_calls: u32,
+    /// Seconds without a progress note or event before a `doing` task counts as stale (default `10_800` = 3 hours).
+    pub stale_doing_secs: u64,
+}
+
+impl Default for TeamHealthConfig {
+    fn default() -> Self {
+        Self {
+            spawns: 10,
+            live_children: 6,
+            model_calls: 300,
+            tokens: 3_000_000,
+            tool_errors: 30,
+            stale_doing: 1,
+            repeated_calls: 8,
+            stale_doing_secs: 3 * 60 * 60,
+        }
+    }
 }
 
 /// Runtime overrides for the built-in `theuth` root agent under `roster.theuth`
@@ -93,6 +133,7 @@ impl Default for RosterConfig {
             theuth: TheuthOverrides::default(),
             alert_delay_ms: 2000,
             attention: AttentionConfig::default(),
+            team_health: TeamHealthConfig::default(),
         }
     }
 }

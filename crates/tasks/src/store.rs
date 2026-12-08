@@ -13,8 +13,8 @@ use sqlx::sqlite::{
 
 use crate::packet::Packet;
 use crate::types::{
-    Checkout, Owner, Priority, Task, TaskEvent, TaskFilter, TaskId, TaskState, Wake, WakeComment,
-    WakeReason,
+    Checkout, Owner, Priority, StaleDoingTask, Task, TaskEvent, TaskFilter, TaskId, TaskState,
+    Wake, WakeComment, WakeReason,
 };
 
 /// Origin stamped into every `hlc`: the mesh engine id once known, else `local`.
@@ -124,6 +124,7 @@ fn reason_of(s: &str) -> WakeReason {
         "reassigned" => WakeReason::Reassigned,
         "blockers_resolved" => WakeReason::BlockersResolved,
         "children_completed" => WakeReason::ChildrenCompleted,
+        "anomaly" => WakeReason::Anomaly,
         _ => WakeReason::Assigned,
     }
 }
@@ -519,8 +520,25 @@ impl Store {
         reason: WakeReason,
         now_ms: u64,
     ) -> anyhow::Result<Wake> {
+        self.raise_with_body(agent, task, reason, None, None, now_ms)
+            .await
+    }
+
+    /// Like [`Self::raise`], with an optional custom coalescing `key_override` and
+    /// optional `body` payload (used for task-less engine wakes such as `anomaly`).
+    pub async fn raise_with_body(
+        &self,
+        agent: &str,
+        task: Option<&TaskId>,
+        reason: WakeReason,
+        key_override: Option<&str>,
+        body: Option<&str>,
+        now_ms: u64,
+    ) -> anyhow::Result<Wake> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let coalesced_key = if let Some(tid) = task {
+        let coalesced_key = if key_override.is_none()
+            && let Some(tid) = task
+        {
             let unclaimed: Vec<(String, String, i64)> = sqlx::query_as(
                 "SELECT id, reason, count FROM wakes \
                  WHERE agent = ? AND task = ? AND claimed_by IS NULL \
@@ -660,11 +678,13 @@ impl Store {
         let key = match coalesced_key {
             Some(k) => k,
             None => {
-                let key = Wake::key_of(agent, task, reason);
+                let key = key_override
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| Wake::key_of(agent, task, reason));
                 sqlx::query(
-                    "INSERT INTO wakes (id, agent, task, reason, key, count, claimed_by, created_ms, hlc) \
-                     VALUES (?, ?, ?, ?, ?, 1, NULL, ?, ?) \
-                     ON CONFLICT(key) DO UPDATE SET count = count + 1, claimed_by = NULL, hlc = excluded.hlc",
+                    "INSERT INTO wakes (id, agent, task, reason, key, count, claimed_by, created_ms, hlc, body) \
+                     VALUES (?, ?, ?, ?, ?, 1, NULL, ?, ?, ?) \
+                     ON CONFLICT(key) DO UPDATE SET count = count + 1, claimed_by = NULL, hlc = excluded.hlc, body = COALESCE(excluded.body, wakes.body)",
                 )
                 .bind(uuid::Uuid::now_v7().to_string())
                 .bind(agent)
@@ -673,6 +693,7 @@ impl Store {
                 .bind(&key)
                 .bind(now_ms as i64)
                 .bind(hlc(now_ms))
+                .bind(body)
                 .execute(&mut *tx)
                 .await?;
                 key
@@ -687,9 +708,10 @@ impl Store {
             i64,
             Option<String>,
             i64,
+            Option<String>,
         );
         let row: Option<R> = sqlx::query_as(
-            "SELECT id, agent, task, reason, key, count, claimed_by, created_ms FROM wakes \
+            "SELECT id, agent, task, reason, key, count, claimed_by, created_ms, body FROM wakes \
              WHERE key = ? ORDER BY created_ms, id LIMIT 1",
         )
         .bind(&key)
@@ -697,7 +719,7 @@ impl Store {
         .await?;
         tx.commit().await?;
         row.map(
-            |(id, agent, task, reason, key, count, claimed_by, created_ms)| Wake {
+            |(id, agent, task, reason, key, count, claimed_by, created_ms, body)| Wake {
                 id,
                 agent,
                 task: task.map(TaskId),
@@ -706,6 +728,7 @@ impl Store {
                 count: count as u32,
                 claimed_by,
                 created_ms: created_ms as u64,
+                body,
             },
         )
         .ok_or_else(|| anyhow::anyhow!("wake vanished"))
@@ -722,9 +745,10 @@ impl Store {
             i64,
             Option<String>,
             i64,
+            Option<String>,
         );
         let rows: Vec<R> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT id, agent, task, reason, key, count, claimed_by, created_ms FROM wakes \
+            "SELECT id, agent, task, reason, key, count, claimed_by, created_ms, body FROM wakes \
              WHERE {cond} ORDER BY created_ms, id"
         )))
         .bind(arg)
@@ -733,7 +757,7 @@ impl Store {
         Ok(rows
             .into_iter()
             .map(
-                |(id, agent, task, reason, key, count, claimed_by, created_ms)| Wake {
+                |(id, agent, task, reason, key, count, claimed_by, created_ms, body)| Wake {
                     id,
                     agent,
                     task: task.map(TaskId),
@@ -742,9 +766,62 @@ impl Store {
                     count: count as u32,
                     claimed_by,
                     created_ms: created_ms as u64,
+                    body,
                 },
             )
             .collect())
+    }
+
+    /// `doing` tasks owned by an agent whose last progress note or task event is
+    /// at least `stale_ms` old at `now_ms`, keyed by bare agent name.
+    pub async fn stale_doing(
+        &self,
+        now_ms: u64,
+        stale_ms: u64,
+    ) -> anyhow::Result<HashMap<String, Vec<StaleDoingTask>>> {
+        let doing = self
+            .list(&TaskFilter {
+                state: Some(vec![TaskState::Doing]),
+                ..Default::default()
+            })
+            .await?;
+        if doing.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let max_events: HashMap<String, u64> = sqlx::query_as::<_, (String, i64)>(
+            "SELECT task, MAX(at_ms) FROM task_events \
+             WHERE task IN (SELECT id FROM tasks WHERE state = 'doing') \
+             GROUP BY task",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|(task, at)| (task, at.max(0) as u64))
+        .collect();
+        let mut out: HashMap<String, Vec<StaleDoingTask>> = HashMap::new();
+        for t in doing {
+            let Owner::Agent(agent) = t.owner else {
+                continue;
+            };
+            let progress_ms = t.checkout.as_ref().map_or(0, |c| c.progress_at_ms);
+            let event_ms = max_events.get(&t.id.0).copied().unwrap_or(0);
+            let last_activity = progress_ms.max(event_ms);
+            let baseline = if last_activity > 0 {
+                last_activity
+            } else {
+                t.updated_ms.max(t.created_ms)
+            };
+            if now_ms.saturating_sub(baseline) >= stale_ms {
+                out.entry(agent).or_default().push(StaleDoingTask {
+                    id: t.id,
+                    session: t.checkout.map(|c| c.session),
+                });
+            }
+        }
+        for tasks in out.values_mut() {
+            tasks.sort_by(|a, b| a.id.0.cmp(&b.id.0));
+        }
+        Ok(out)
     }
 
     /// Every wake, oldest first.
@@ -1716,6 +1793,115 @@ mod tests {
             matching2.iter().map(|w| w.count).sum::<u32>(),
             16,
             "expected total summed count == 16, got: {matching2:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn anomaly_wake_body_and_stale_doing_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = super::Store::open(&dir.path().join("tasks.sqlite"))
+            .await
+            .unwrap();
+        let w = s
+            .raise_with_body(
+                "eng-lead",
+                None,
+                super::WakeReason::Anomaly,
+                Some("eng-lead||anomaly|looper|spawns"),
+                Some("rule: spawns, value: 12, threshold: 10"),
+                10_000,
+            )
+            .await
+            .unwrap();
+        assert_eq!(w.reason, super::WakeReason::Anomaly);
+        assert_eq!(w.reason.as_str(), "anomaly");
+        assert_eq!(
+            w.body.as_deref(),
+            Some("rule: spawns, value: 12, threshold: 10")
+        );
+        let loaded = s.wakes().await.unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].reason, super::WakeReason::Anomaly);
+        assert_eq!(loaded[0].body, w.body);
+
+        // Stale doing check: one stale doing task (3h+ old), one fresh doing task, one todo task.
+        let t0 = 100_000_000_u64;
+        let stale_ms = 3 * 60 * 60 * 1000;
+        let mk = |id: &str, state: super::TaskState, progress_at_ms: u64| super::Task {
+            id: super::TaskId(id.into()),
+            title: id.into(),
+            brief: String::new(),
+            owner: super::Owner::Agent("backend-b".into()),
+            state,
+            reviewer: None,
+            blockers: vec![],
+            resolved_blockers: vec![],
+            blocks: vec![],
+            parent: None,
+            project: None,
+            where_: None,
+            harness: None,
+            external: vec![],
+            thread: None,
+            checkout: Some(super::Checkout {
+                session: format!("sess-{id}"),
+                engine: "local".into(),
+                epoch: 1,
+                progress_at_ms,
+                orphaned: false,
+                taken: false,
+            }),
+            schedule: None,
+            created_by: "user".into(),
+            created_ms: t0,
+            updated_ms: t0,
+            no_progress_count: 0,
+            next_wake_after_ms: None,
+            done_when: None,
+            attachments: vec![],
+            priority: super::Priority::Medium,
+            home: None,
+            cost: None,
+            cost_flag: None,
+            accent: None,
+        };
+        let t_stale = mk("t-stale", super::TaskState::Doing, t0);
+        let t_fresh = mk("t-fresh", super::TaskState::Doing, t0 + stale_ms - 1_000);
+        let t_todo = mk("t-todo", super::TaskState::Todo, t0);
+        s.put(&t_stale).await.unwrap();
+        s.put(&t_fresh).await.unwrap();
+        s.put(&t_todo).await.unwrap();
+
+        let res = s
+            .stale_doing(t0 + stale_ms + 1_000, stale_ms)
+            .await
+            .unwrap();
+        let list = res.get("backend-b").expect("backend-b stale list");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id.0, "t-stale");
+        assert_eq!(list[0].session.as_deref(), Some("sess-t-stale"));
+
+        // Adding a recent event on t-stale clears it from stale_doing.
+        s.add_event(
+            &t_stale.id,
+            &super::TaskEvent {
+                at_ms: t0 + stale_ms,
+                actor: "agent:backend-b".into(),
+                session: Some("sess-t-stale".into()),
+                field: "note".into(),
+                before: None,
+                after: Some("progress".into()),
+            },
+        )
+        .await
+        .unwrap();
+        let res2 = s
+            .stale_doing(t0 + stale_ms + 1_000, stale_ms)
+            .await
+            .unwrap();
+        assert!(
+            res2.is_empty(),
+            "recent event must clear stale_doing: {res2:?}"
         );
     }
 }
