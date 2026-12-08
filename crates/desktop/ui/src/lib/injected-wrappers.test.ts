@@ -96,7 +96,7 @@ const HISTORY_ROWS: Record<string, string> = {
 }
 
 test('183: every wrapper a peer exchange\'s row is written with unwraps on its peer card: the words only, never a tag', () => {
-  // The String builders `impl Message<PeerInput>` calls (loop_.rs, acp_child.rs): what a peer-origin row can hold.
+  // The String builders `impl Message<PeerInput>` and its `handle_peer_input` helper call (loop_.rs, acp_child.rs): what a peer-origin row can hold.
   const loop = readFileSync(join(ROOT, 'crates/agent/src/loop_.rs'), 'utf8')
   const strings = new Set([...loop.matchAll(/\bfn ([a-z_]+)\([^{]*?\)\s*->\s*String\s*\{/g)].map((m) => m[1] as string))
   const called = new Set<string>()
@@ -104,7 +104,13 @@ test('183: every wrapper a peer exchange\'s row is written with unwraps on its p
     const s = readFileSync(join(ROOT, f), 'utf8')
     const at = s.indexOf('impl Message<PeerInput> for')
     expect(at, f).toBeGreaterThan(0)
-    for (const m of s.slice(at, s.indexOf('\nimpl', at + 1)).matchAll(/\b([a-z_]+)\(/g)) if (strings.has(m[1] as string)) called.add(m[1] as string)
+    const at2 = s.indexOf('async fn handle_peer_input(')
+    expect(at2, f).toBeGreaterThan(0)
+    const rest = s.slice(at2)
+    const end2 = rest.search(/\n(?:    (?:\}\n|async fn|fn|pub)|\})/)
+    const blocks = [s.slice(at, s.indexOf('\nimpl', at + 1)), end2 > 0 ? rest.slice(0, end2) : rest]
+    for (const block of blocks)
+      for (const m of block.matchAll(/\b([a-z_]+)\(/g)) if (strings.has(m[1] as string)) called.add(m[1] as string)
   }
   expect([...called].sort(), 'a new builder writes peer rows: add a sample to PEER_ROWS and unwrap it in reduce.ts peerBody').toEqual(Object.keys(PEER_ROWS).sort())
   const peer = { id: 'm1', from: 'contact:studio:bob', reply_to: null, scope: null, contact_mode: null }
