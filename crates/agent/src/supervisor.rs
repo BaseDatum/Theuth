@@ -4307,6 +4307,7 @@ impl Agents {
                 suppressed_at: now,
                 timer,
             });
+            child_waits::ensure_suppressed_wait(self, parent, child).await;
             tracing::debug!(
                 session = %child,
                 %turn,
@@ -36610,6 +36611,101 @@ for line in sys.stdin:
                 "cancelling a boot-rearmed reminder on an idle suppressed child must wake parent; rows={rows:?}, waits={waits:?}"
             );
             assert!(waits.is_empty(), "child_result wait must close: {waits:?}");
+        }
+
+        /// Follow-up task (`send_message`) to a previously delivered child
+        /// persists a `child_result` wait when suppressed on pending work so
+        /// boot reconciliation delivers it after a restart.
+        #[cfg(not(target_os = "ios"))]
+        #[tokio::test]
+        async fn probe_r3_followup_suppressed_restart_strands_parent() {
+            let scratch = crate::test_dir("quiet-probe-r3-followup-restart");
+            let dir = scratch.path().to_path_buf();
+            let mut a1 = agents_on(dir.clone(), Some("b"), true).await;
+            let (p, _) = in_turn(&mut a1).await;
+            let child = quiet_kid(&mut a1, p, "worker").await;
+            child_waits::child_spawned(&mut a1, p, child, "call-probe-fu", None).await;
+
+            // Turn 1 delivers normally -> clears `child_result` wait.
+            let t1 = TurnId::new();
+            a1.store
+                .append_final(
+                    child,
+                    t1,
+                    &genai::chat::ChatMessage::assistant("task 1 done"),
+                    None,
+                    "end_turn",
+                )
+                .await
+                .unwrap();
+            child_turn(&mut a1, child, t1, true);
+            a1.turn_text.insert((child, t1), "task 1 done".into());
+            a1.child_finished(child, t1, "end_turn").await;
+            assert_eq!(parent_inputs(&a1, p).await.len(), 1);
+            assert!(
+                a1.store
+                    .child_waits(crate::store::Scope::Here)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+
+            // Parent sends follow-up task -> Turn 2 suppressed on in-memory op.
+            let _ = a1
+                .deliver_step(
+                    Deliver {
+                        from: p,
+                        to: format!("session:{child}"),
+                        text: "now do task 2".into(),
+                        await_reply: false,
+                        reply_to: None,
+                        request_id: None,
+                        admitted: CancellationToken::new(),
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+            for (id, _) in a1.ledger.pending_for_test(child) {
+                a1.ledger.consumed(InputConsumed {
+                    session: child,
+                    id,
+                    turn: TurnId::new(),
+                });
+            }
+            let op = dummy_op(child, tools::Kind::Command("in-memory task2 op"));
+            a1.ledger.admit_op(&op);
+            let t2 = TurnId::new();
+            a1.store
+                .append_final(
+                    child,
+                    t2,
+                    &genai::chat::ChatMessage::assistant("task 2 suppressed findings"),
+                    None,
+                    "end_turn",
+                )
+                .await
+                .unwrap();
+            child_turn(&mut a1, child, t2, true);
+            a1.turn_text
+                .insert((child, t2), "task 2 suppressed findings".into());
+            a1.child_finished(child, t2, "end_turn").await;
+            assert_eq!(parent_inputs(&a1, p).await.len(), 1);
+            drop(a1);
+
+            // Restart -> Turn 2's suppressed final MUST be reconciled to parent.
+            let a2 = agents_on(dir.clone(), Some("b"), true).await;
+            let store2 = a2.store.clone();
+            let agents2 = Agents::spawn(a2);
+            agents2.ask(ActivityRegistered).await.unwrap();
+
+            let mut rows = store2.peer_records(p, None, 20).await.unwrap();
+            rows.retain(|r| r.receipt.to == format!("session:{p}"));
+            assert_eq!(
+                rows.len(),
+                2,
+                "follow-up suppressed final lost across restart (no child_waits row): {rows:?}"
+            );
         }
     }
 

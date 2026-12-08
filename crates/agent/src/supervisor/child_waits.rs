@@ -44,6 +44,43 @@ pub async fn child_spawned(
     }
 }
 
+/// Ensure a durable `waits(child_result)` row exists for `(parent, child)` when
+/// a quiet child suppresses an interim turn-end — including follow-up tasks
+/// whose original spawn wait was cleared on an earlier delivery. No-op if a
+/// `child_result` wait for `(parent, child)` already exists.
+pub async fn ensure_suppressed_wait(agents: &mut Agents, parent: SessionId, child: SessionId) {
+    let target = child.to_string();
+    if waits_of(agents, parent)
+        .await
+        .iter()
+        .any(|w| w.target == target)
+    {
+        return;
+    }
+    let agent = agents
+        .store
+        .session(child)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|r| r.agent);
+    let row = WaitRow {
+        session: parent,
+        tool_call_id: format!("suppressed:{child}"),
+        kind: WaitKind::ChildResult,
+        target,
+        deadline: None,
+        payload: json!({ "agent": agent }),
+    };
+    if let Err(e) = agents.store.wait_put(&row).await {
+        tracing::warn!(
+            session = %parent,
+            %child,
+            "quiet children: suppressed child_result wait not written: {e:#}"
+        );
+    }
+}
+
 /// `child`'s `result:` exchange was consumed by `parent` (`hand_off`): the
 /// row `target = child` is cleared.
 pub async fn child_result_delivered(agents: &mut Agents, parent: SessionId, child: SessionId) {
