@@ -6,9 +6,9 @@ import type { MeshStatus } from "@/rpc/bindings/method.nodes.output"
 import type { Task } from "@/rpc/bindings/method.roster.output"
 import { THEUTH, age, ownerText } from './helpers'
 
-/** Routine editor's Machine select: this machine, each paired peer; `current` (a stamped engine nobody knows) stays selectable as `machine unknown`. */
-export function routineMachines(mesh: Mesh, current?: string | null): { value: string; label: string }[] {
-  const rows = engines(mesh).map((e) => ({ value: e.id, label: e.here ? `${e.name} (this machine)` : e.name }))
+/** Routine editor's Runs on select: this machine (`here` is the words in its parentheses: `this Mac`, `this Mac, default`), each paired peer; `current` (a stamped engine nobody knows) stays selectable as `machine unknown`. */
+export function routineMachines(mesh: Mesh, current?: string | null, here = 'this machine'): { value: string; label: string }[] {
+  const rows = engines(mesh).map((e) => ({ value: e.id, label: e.here ? `${e.name} (${here})` : e.name }))
   return current && mesh && !rows.some((r) => r.value === current) ? [...rows, { value: current, label: 'machine unknown' }] : rows
 }
 

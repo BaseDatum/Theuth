@@ -102,8 +102,13 @@ const files: ScheduleFile[] = [
     run_timeout: '30m',
     prompt: 'Turn on one more `strict` flag in tsconfig and fix every error it raises.\nOne flag per run; commit when `bun run check` is green.',
   }),
+  // The owner's rule: a routine created with no machine pinned does not run and says so (`pin_schedule` pins it).
+  receiveComponent("method.schedule.output.ScheduleFile", { ...base, name: 'weekly-report', cron: '0 8 * * 1', prompt: 'Write the weekly report from the merged PRs and send it to the channel.' }),
   receiveComponent("method.schedule.output.ScheduleFile", { ...base, name: 'broken-one', cron: 'nope', prompt: 'x' }),
 ]
+
+/** Fixture rows whose file has no `engine:` (the engine's `unpinned`); `pin_schedule` takes a name out. */
+const unpinned = new Set(['weekly-report'])
 
 const extra: Record<string, Partial<ScheduleInfo>> = {
   'morning-brief': { next: ahead(14 * H), last: ago(10 * H), last_result: 'end_turn', session: 'ses-brief', runs: 0, last_preflight_ok: true } as Partial<ScheduleInfo>,
@@ -150,6 +155,8 @@ function infoOf(f: ScheduleFile): ScheduleInfo {
     run_timeout: f.run_timeout,
     created: f.created,
     sensor: f.when?.split(' ')[0] ?? null,
+    engine: f.engine,
+    unpinned: unpinned.has(f.name),
     ...extra[f.name],
   })
 }
@@ -272,15 +279,29 @@ export function routinesFixture(api: Api): Api {
       const f = files.find((x) => x.name === name)
       return f ? wait(f) : Promise.reject(new Error('no such schedule'))
     },
-    put_schedule: (input) => {
+    put_schedule: async (input) => {
       const file = receiveComponent('method.schedule.output.ScheduleFile', input)
-      if (!/^[a-z0-9][a-z0-9-]*$/.test(file.name) || file.name.length > 40) return Promise.reject(new Error('name: [a-z0-9][a-z0-9-]*, at most 40 chars'))
-      if (file.when !== null && file.until === null && file.max_runs === null && file.expires === null) return Promise.reject(new Error('when: needs a stop (until, max_runs or expires)'))
-      if (!file.prompt.trim()) return Promise.reject(new Error('empty prompt'))
+      if (!/^[a-z0-9][a-z0-9-]*$/.test(file.name) || file.name.length > 40) throw new Error('name: [a-z0-9][a-z0-9-]*, at most 40 chars')
+      if (file.when !== null && file.until === null && file.max_runs === null && file.expires === null) throw new Error('when: needs a stop (until, max_runs or expires)')
+      if (!file.prompt.trim()) throw new Error('empty prompt')
+      // The engine stamps itself when the file names no machine.
+      if (file.engine === null) file.engine = (await api.mesh_status()).self_id
+      unpinned.delete(file.name)
       const i = files.findIndex((x) => x.name === file.name)
       if (i >= 0) files[i] = file
       else files.push(file)
       return wait(infoOf(file))
+    },
+    pin_schedule: async (name, engine) => {
+      const f = files.find((x) => x.name === name)
+      if (!f) throw new Error('no such schedule')
+      const mesh = await api.mesh_status()
+      const known = [{ id: mesh.self_id, name: mesh.self_name }, ...mesh.peers.map((p) => ({ id: p.id, name: p.name }))]
+      const target = engine?.trim() || mesh.self_id
+      if (!known.some((k) => k.id === target)) throw new Error(`engine: unknown engine \`${target}\` — pick one of: ${known.map((k) => k.name).join(', ')}`)
+      f.engine = target
+      unpinned.delete(name)
+      return wait(infoOf(f))
     },
     delete_schedule: (name) => {
       files.splice(

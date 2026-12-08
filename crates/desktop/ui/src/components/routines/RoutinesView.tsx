@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils'
 import type { ControlOp } from '@/rpc/bindings/method.autoresearch.input'
 import type { ScheduleInfo } from "@/rpc/bindings/method.schedule.output"
 import type { SensorInfo } from "@/rpc/bindings/method.schedule.output"
+import { RunHereButton, UnpinnedBadge } from './machine'
 import { PreflightBadge, checksOf, preflightFailed, testToastText } from './preflight'
 import { type Kind, type Result, fromInfo, kindOf, lastCheckText, relative, resultKind, resultLabel, routineNotes, runCount, sentence, sortRoutines } from './helpers'
 import { machineUnknown } from '@/components/tasks/home'
@@ -125,7 +126,7 @@ export function StopChip({ s }: { s: ScheduleInfo }) {
   )
 }
 
-/** Chips shared by the list row and the detail header: last result, running, not-hub, agent, project, approvals off. */
+/** Chips shared by the list row and the detail header: last result, running, no machine pinned, not-hub, agent, project, approvals off. */
 export function RoutineChips({ s, notHub }: { s: ScheduleInfo; notHub: boolean }) {
   const result = resultKind(s.last_result)
   const unknown = machineUnknown(s.engine, useMesh().data)
@@ -141,6 +142,7 @@ export function RoutineChips({ s, notHub }: { s: ScheduleInfo; notHub: boolean }
           {resultLabel(s.last_result)}
         </Badge>
       )}
+      {s.unpinned && <UnpinnedBadge />}
       {unknown && s.enabled && (
         <Badge variant="outline" className="font-normal text-warning" title="Made on a machine that is not paired here; it fires on the hub">
           machine unknown
@@ -264,6 +266,7 @@ function RoutineRow({ s, all, sensors }: { s: ScheduleInfo; all: readonly Schedu
         </Link>
       )}
       <div className="flex flex-wrap items-center gap-2">
+        {s.unpinned && <RunHereButton name={s.name} />}
         <Button variant="outline" size="xs" disabled={fire.isPending || control.isPending || s.error !== null || s.running} onClick={() => (study !== null ? control.mutate({ op: 'run_once' }) : fire.mutate(s.name))}>
           <Play /> Run now
         </Button>
