@@ -551,10 +551,12 @@ mod desktop {
             })
             .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
             .on_window_event(|window, event| match event {
-                // Main and island hide on close (tray app); a popout is just a window and goes away.
+                // Main and island hide on close (tray app); a popout, and a web view's sign-in pop-up, are just windows and go away.
                 // AppKit's Close All (`closeAll:`) lands here too, one CloseRequested per window; it has no key (see `menu_tile`).
                 WindowEvent::CloseRequested { api, .. } => {
-                    if window.label().starts_with(commands::POPOUT_PREFIX) {
+                    if window.label().starts_with(commands::POPOUT_PREFIX)
+                        || crate::web_rules::popup::is_popup(window.label())
+                    {
                         return;
                     }
                     api.prevent_close();
