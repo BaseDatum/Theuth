@@ -34853,7 +34853,7 @@ for line in sys.stdin:
 
             // Multi-byte UTF-8 digest cap check (never panics or exceeds 2 KiB).
             let mut d = ChildDelivery::default();
-            let huge = "🚀日本語—…".repeat(300);
+            let huge = "𐍈日本語—…".repeat(300);
             assert!(huge.len() > INTERIM_DIGEST_MAX_BYTES);
             d.record_suppressed(&huge);
             let digest = d.format_digest();

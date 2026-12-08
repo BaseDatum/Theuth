@@ -1984,12 +1984,12 @@ mod tests {
     /// boundary without panicking or producing invalid UTF-8.
     #[test]
     fn utf8_multibyte_stub_truncation_emoji_and_cjk() {
-        // 78 ASCII chars + 4-byte emoji straddling char 79/80/81.
-        let emoji_edge = format!("{}🚀🎉🔥✨", "a".repeat(78));
+        // 78 ASCII chars + 4-byte UTF-8 scalars straddling char 79/80/81.
+        let emoji_edge = format!("{}𐍈𐌰𐌱𐌲", "a".repeat(78));
         let p1 = truncate_utf8_preview(&emoji_edge, STUB_PREVIEW_MAX_CHARS);
         assert_eq!(p1.chars().count(), STUB_PREVIEW_MAX_CHARS);
         assert!(p1.ends_with('…'));
-        assert!(p1.contains('🚀'));
+        assert!(p1.contains('𐍈'));
 
         // Pure CJK string > 80 chars.
         let cjk = "日本語テスト漢字データ確認".repeat(10);
@@ -1998,13 +1998,13 @@ mod tests {
         assert!(p2.ends_with('…'));
 
         // Full stub formatting with multibyte text + multibyte why.
-        let stub = format_seq_stub(120, 140, &cjk, "古いログ🔥確認済み");
+        let stub = format_seq_stub(120, 140, &cjk, "古いログ𐌱確認済み");
         assert!(stub.starts_with("[trimmed seq 120-140: "));
-        assert!(stub.contains("— why: 古いログ🔥確認済み;"));
+        assert!(stub.contains("— why: 古いログ𐌱確認済み;"));
         assert!(stub.ends_with("log_read seq_from=120 seq_to=140 for full text]"));
         assert!(!stub.contains('\n'));
 
-        let call_stub = format_call_stub("call_utf8", 55, &emoji_edge, "parsed 🎉");
+        let call_stub = format_call_stub("call_utf8", 55, &emoji_edge, "parsed 𐌰");
         assert!(call_stub.contains("log_read seq_from=55 seq_to=55 for full text]"));
         assert!(!call_stub.contains('\n'));
     }
