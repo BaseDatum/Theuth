@@ -33,6 +33,25 @@ pub struct KnowledgeProposalRow {
     pub created_ms: u64,
 }
 
+type KnowledgeProposalDbRow = (String, String, String, String, String, String, String, i64);
+
+impl From<KnowledgeProposalDbRow> for KnowledgeProposalRow {
+    fn from(
+        (concept_id, owner, reviewer, task_id, title, type_, visibility, created_ms): KnowledgeProposalDbRow,
+    ) -> Self {
+        Self {
+            concept_id,
+            owner,
+            reviewer,
+            task_id,
+            title,
+            type_,
+            visibility,
+            created_ms: created_ms.max(0) as u64,
+        }
+    }
+}
+
 /// Handle to `<data_dir>/roster.sqlite`. Cheap to clone.
 #[derive(Clone)]
 pub struct Store {
@@ -306,28 +325,14 @@ impl Store {
         &self,
         concept_id: &str,
     ) -> anyhow::Result<Option<KnowledgeProposalRow>> {
-        let r: Option<(String, String, String, String, String, String, String, i64)> =
-            sqlx::query_as(
-                "SELECT concept_id, owner, reviewer, task_id, title, type_, visibility, created_ms \
-                 FROM knowledge_proposals WHERE concept_id = ?",
-            )
-            .bind(concept_id)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(r.map(
-            |(concept_id, owner, reviewer, task_id, title, type_, visibility, created_ms)| {
-                KnowledgeProposalRow {
-                    concept_id,
-                    owner,
-                    reviewer,
-                    task_id,
-                    title,
-                    type_,
-                    visibility,
-                    created_ms: created_ms.max(0) as u64,
-                }
-            },
-        ))
+        let r: Option<KnowledgeProposalDbRow> = sqlx::query_as(
+            "SELECT concept_id, owner, reviewer, task_id, title, type_, visibility, created_ms \
+             FROM knowledge_proposals WHERE concept_id = ?",
+        )
+        .bind(concept_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(r.map(Into::into))
     }
 
     /// Refresh title/type/visibility of an existing pending proposal without
@@ -357,28 +362,14 @@ impl Store {
         &self,
         concept_id: &str,
     ) -> anyhow::Result<Option<KnowledgeProposalRow>> {
-        let r: Option<(String, String, String, String, String, String, String, i64)> =
-            sqlx::query_as(
-                "DELETE FROM knowledge_proposals WHERE concept_id = ? \
-                 RETURNING concept_id, owner, reviewer, task_id, title, type_, visibility, created_ms",
-            )
-            .bind(concept_id)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(r.map(
-            |(concept_id, owner, reviewer, task_id, title, type_, visibility, created_ms)| {
-                KnowledgeProposalRow {
-                    concept_id,
-                    owner,
-                    reviewer,
-                    task_id,
-                    title,
-                    type_,
-                    visibility,
-                    created_ms: created_ms.max(0) as u64,
-                }
-            },
-        ))
+        let r: Option<KnowledgeProposalDbRow> = sqlx::query_as(
+            "DELETE FROM knowledge_proposals WHERE concept_id = ? \
+             RETURNING concept_id, owner, reviewer, task_id, title, type_, visibility, created_ms",
+        )
+        .bind(concept_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(r.map(Into::into))
     }
 
     /// Every pending knowledge review routed to the owner (`reviewer = 'user'`),
@@ -386,30 +377,13 @@ impl Store {
     pub async fn list_owner_knowledge_proposals(
         pool: &SqlitePool,
     ) -> anyhow::Result<Vec<KnowledgeProposalRow>> {
-        let rows: Vec<(String, String, String, String, String, String, String, i64)> =
-            sqlx::query_as(
-                "SELECT concept_id, owner, reviewer, task_id, title, type_, visibility, created_ms \
-                 FROM knowledge_proposals WHERE reviewer = 'user' ORDER BY created_ms",
-            )
-            .fetch_all(pool)
-            .await?;
-        Ok(rows
-            .into_iter()
-            .map(
-                |(concept_id, owner, reviewer, task_id, title, type_, visibility, created_ms)| {
-                    KnowledgeProposalRow {
-                        concept_id,
-                        owner,
-                        reviewer,
-                        task_id,
-                        title,
-                        type_,
-                        visibility,
-                        created_ms: created_ms.max(0) as u64,
-                    }
-                },
-            )
-            .collect())
+        let rows: Vec<KnowledgeProposalDbRow> = sqlx::query_as(
+            "SELECT concept_id, owner, reviewer, task_id, title, type_, visibility, created_ms \
+             FROM knowledge_proposals WHERE reviewer = 'user' ORDER BY created_ms",
+        )
+        .fetch_all(pool)
+        .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
     }
 
     /// 67 §6.4: `delta` more spent by `agent` on this `engine` in `month`.

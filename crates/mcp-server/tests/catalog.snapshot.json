@@ -1380,6 +1380,11 @@
               "description": "Left the hint shelf for good (a warning whose trigger is gone).",
               "type": "string",
               "const": "retired"
+            },
+            {
+              "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
+              "type": "string",
+              "const": "proposed"
             }
           ]
         }
@@ -1524,6 +1529,14 @@
         },
         "accent": {
           "description": "Accent colour: a name from [`ACCENTS`]; `\"\"` or `\"none\"` clears it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "why": {
+          "description": "Optional short reason for setting `priority` (recorded in the task thread).",
           "type": [
             "string",
             "null"
@@ -1904,6 +1917,14 @@
         },
         "accent": {
           "description": "Accent colour: a name from [`ACCENTS`]; `\"\"` or `\"none\"` clears it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "why": {
+          "description": "Optional short reason for changing `priority` (recorded in the task thread).",
           "type": [
             "string",
             "null"
