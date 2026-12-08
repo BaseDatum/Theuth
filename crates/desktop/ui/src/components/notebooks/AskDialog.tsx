@@ -5,6 +5,7 @@ import { useMutation } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { type KeyboardEvent, useEffect, useMemo, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
+import { PauseAllBanner } from '@/components/chat/PauseAllBanner'
 import { useNotebooks } from '@/components/notebooks/useNotebooks'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -73,6 +74,8 @@ export function AskDialog({ open, onOpenChange, current = null, question: initia
             </label>
           ))}
         </fieldset>
+        {/* Not the Composer: the master switch's banner stands above this box the same way (the question starts a research session). */}
+        <PauseAllBanner />
         <Textarea autoFocus aria-label="Question" placeholder="What do you want to know?" value={question} onChange={(e) => setQuestion(e.target.value)} onKeyDown={onKeyDown} rows={3} />
         {/* the mobile-zoom scan reads two lines: the small font below belongs to the label, not to this field */}
         <label className="flex items-center gap-2 text-sm">

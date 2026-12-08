@@ -760,7 +760,8 @@ pub struct DecideLabelTool(pub Arc<Decide>);
 #[async_trait::async_trait]
 impl Tool for DecideLabelTool {
     const NAME: &'static str = "decide_label";
-    const RISK: Risk = Risk::ReadOnly;
+    // Mutating (design 244): writes a training label for a captured row into the sorter dataset.
+    const RISK: Risk = Risk::Mutating;
     const RETURNS: &'static str = "dict";
     const CONSUMES_SECRETS: bool = false;
     type Args = DecideLabelArgs;
@@ -1501,5 +1502,20 @@ mod tests {
                 "{row:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn decide_label_risk_is_mutating_in_registry() {
+        let r = rig(Duration::from_millis(50), false, |_| {}).await;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(Default::default(), dir.path().to_path_buf());
+        let reg = tools::registry::start(&rt).await.unwrap();
+        register(&reg, Arc::clone(&r.decide)).await;
+        let specs = reg.ask(tools::ListTools(None)).await.unwrap();
+        let spec = specs
+            .iter()
+            .find(|s| s.name == "decide_label")
+            .expect("decide_label registered");
+        assert_eq!(spec.risk, Risk::Mutating);
     }
 }

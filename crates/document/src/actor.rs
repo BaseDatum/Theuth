@@ -389,6 +389,9 @@ pub struct DocumentActor {
     pub(crate) wb: crate::wb::engine::WbState,
     /// `theuth/docsync/1` live broadcast handle, attached once docsync starts.
     pub(crate) docsync: Option<crate::docsync::DocSyncHandle>,
+    /// Closed-doc `meta.pin` cache keyed by on-disk `(snapshot.yjs, updates.log)` identity so
+    /// `ListPinnedDecks` avoids re-decoding unchanged closed Deck documents.
+    pub(crate) deck_pin_cache: HashMap<DocId, (store::DiskIdentity, crate::deck::DeckPinState)>,
 }
 
 impl kameo::Actor for DocumentActor {
@@ -428,6 +431,7 @@ impl DocumentActor {
             me: None,
             wb: Default::default(),
             docsync: None,
+            deck_pin_cache: HashMap::new(),
         }
     }
 
@@ -1060,6 +1064,7 @@ impl DocumentActor {
             }
         }
         if let Some(o) = self.open.remove(doc) {
+            self.deck_pin_cache.remove(doc);
             if !o.meta.kind.is_pure_yjs() {
                 self.helper.close(doc).log("close");
             }
@@ -1117,6 +1122,7 @@ impl DocumentActor {
     pub(crate) async fn delete_doc(&mut self, doc: &DocId) -> Result<(), String> {
         self.drop_claim(doc);
         self.homes.remove(doc);
+        self.deck_pin_cache.remove(doc);
         let changed =
             match self.open.remove(doc) {
                 Some(o) => {
@@ -3221,6 +3227,7 @@ impl DocumentActor {
             ) {
                 self.pending_homes.remove(id);
                 self.homes.remove(id);
+                self.deck_pin_cache.remove(id);
                 if let Ok(m) = self.store.read_meta(id) {
                     self.rt.publish(DocumentChanged::of(&m, false)).await;
                 }

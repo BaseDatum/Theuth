@@ -1045,6 +1045,26 @@ impl Store {
         })?;
         self.meta_set("hub_force", &json).await
     }
+
+    /// Read the replicated `mesh_meta["pause_all"]` master kill-switch state, if set.
+    pub async fn pause_all_get(&self) -> anyhow::Result<Option<runtime::PauseAll>> {
+        let Some(raw) = self.meta_get("pause_all").await? else {
+            return Ok(None);
+        };
+        match serde_json::from_str::<runtime::PauseAll>(&raw) {
+            Ok(state) => Ok(Some(state.normalized())),
+            Err(e) => {
+                tracing::debug!("mesh: malformed pause_all meta: {e}");
+                Ok(None)
+            }
+        }
+    }
+
+    /// Write the replicated `mesh_meta["pause_all"]` master kill-switch state (LWW by HLC).
+    pub async fn pause_all_set(&self, state: &runtime::PauseAll) -> anyhow::Result<()> {
+        let json = serde_json::to_string(&state.clone().normalized())?;
+        self.meta_set("pause_all", &json).await
+    }
 }
 
 #[derive(Clone, Debug)]

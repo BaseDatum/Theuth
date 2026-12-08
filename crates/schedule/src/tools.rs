@@ -58,6 +58,8 @@ pub async fn register(reg: &ActorRef<ToolRegistry>, dir: PathBuf, sensors: Arc<S
             sensors,
             #[cfg(test)]
             preflight_ctx: None,
+            #[cfg(test)]
+            known_engines: None,
         })))
         .await;
     let _ = reg.ask(RegisterTool(Arc::new(ScheduleDoneTool))).await;
@@ -138,6 +140,9 @@ pub struct ScheduleArgs {
     pub agent: Option<String>,
     /// The project label of that task; only with `agent`.
     pub project: Option<String>,
+    /// Machine (engine id from `mesh_peers`) this routine runs on. Required for agent-created routines.
+    #[serde(default)]
+    pub engine: Option<String>,
     /// Watcher (40 §2): `<file>.py key=value …` — "requires `every`; exclusive with `cron` / `at`; first token a `.py` file in the sensors directory; then `key=value` tokens (`"quoted with spaces"` allowed), keys `[a-z][a-z0-9_]*`; `cwd` is not an accepted key". Needs a stop: until, max_runs or expires.
     pub when: Option<String>,
     /// 40 §2: "`on_change` (default) / `while_true` / `once`; requires `when`".
@@ -172,6 +177,9 @@ pub struct ScheduleTool {
     /// Optional preflight context override for unit tests.
     #[cfg(test)]
     pub(crate) preflight_ctx: Option<validate::PreflightCtx>,
+    /// Optional known-engines lister override for unit tests.
+    #[cfg(test)]
+    pub(crate) known_engines: Option<crate::EngineLister>,
 }
 
 impl ScheduleTool {
@@ -213,6 +221,61 @@ impl ScheduleTool {
             .with_sensors(self.sensors.clone())
             .with_engine(crate::gate_engine_known(me, hub, mesh::is_paired))
     }
+
+    async fn known_engines(&self) -> Vec<crate::KnownEngine> {
+        #[cfg(test)]
+        if let Some(f) = &self.known_engines {
+            return f().await;
+        }
+        crate::live_known_engines(None).await
+    }
+}
+
+/// Validate that an agent-created routine or `routine_draft` specifies `engine:`.
+///
+/// Returns `Ok(engine_id)` or `Err("engine: required — pick one of: …")`.
+pub async fn require_engine(engine: Option<&str>) -> Result<String, String> {
+    let engines = crate::live_known_engines(None).await;
+    require_engine_from(engine, &engines)
+}
+
+/// Pure form of [`require_engine`] using an explicit engine list (injectable for tests).
+pub fn require_engine_from(
+    engine: Option<&str>,
+    engines: &[crate::KnownEngine],
+) -> Result<String, String> {
+    let Some(raw) = engine.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err(crate::engine_required_error(engines));
+    };
+    Ok(crate::resolve_known_engine(raw, engines).unwrap_or_else(|| raw.to_owned()))
+}
+
+/// Validate `ScheduleArgs` for `routine_draft` against `sensors` and `engines`:
+/// requires `engine:` (refusing with the known machine list), validates name, parses,
+/// and resolves any watcher sensor.
+pub fn validate_draft_args_with(
+    a: &ScheduleArgs,
+    sensors: &SensorRunner,
+    engines: &[crate::KnownEngine],
+) -> Result<file::Spec, String> {
+    if !file::valid_name(&a.name) {
+        return Err("name: [a-z0-9][a-z0-9-]*, at most 40 chars".into());
+    }
+    let engine = require_engine_from(a.engine.as_deref(), engines)?;
+    let spec = file::parse(&a.name, &render_args_on(a, Some(&engine)))?;
+    if let Some(s) = &spec.sensor {
+        sensors.resolve(&s.file).map_err(|e| e.to_string())?;
+    }
+    Ok(spec)
+}
+
+/// Format an engine id for tool output: includes the machine name when known.
+fn format_engine_label(id: &str, engines: &[crate::KnownEngine]) -> String {
+    engines
+        .iter()
+        .find(|e| e.id == id)
+        .map(crate::format_engine_choice)
+        .unwrap_or_else(|| id.to_owned())
 }
 
 /// The file text `schedule` writes for `a` (108 §8.1 shares it with
@@ -220,7 +283,9 @@ impl ScheduleTool {
 /// non-default (a plain file keeps them so `<key>: needs when:` still
 /// surfaces); `created: now` anchors `expires` on every write of a `when:` file.
 pub fn render_args(a: &ScheduleArgs) -> String {
-    render_args_on(a, mesh::self_id().as_deref())
+    let explicit = a.engine.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let self_id = mesh::self_id();
+    render_args_on(a, explicit.or(self_id.as_deref()))
 }
 
 /// [`render_args`] stamped `engine:` with `engine` (182 S8: a replaced file
@@ -287,11 +352,12 @@ impl Tool for ScheduleTool {
     fn description(&self) -> String {
         "Create or replace a scheduled prompt: a file in the schedules directory that fires on a clock \
          (cron in local time, an interval, or once at an instant) and runs the prompt unattended in its \
-         own session. With `until` or `max_runs` it is a loop that runs again until done. Returns the \
-         next fire time. A name already used by a routine that runs on another machine is refused \
-         (\"a routine named <x> already runs on <machine>; choose another name\"): pick a new name, never \
-         overwrite it. `effort` sets the run model's reasoning effort (with `model`). Read, list and delete \
-         schedules with the file tools."
+         own session. With `until` or `max_runs` it is a loop that runs again until done. Requires \
+         `engine` (a machine id from `mesh_peers`) so the routine is always pinned to a machine. Returns \
+         the pinned engine and next fire time. A name already used by a routine that runs on another \
+         machine is refused (\"a routine named <x> already runs on <machine>; choose another name\"): \
+         pick a new name, never overwrite it. `effort` sets the run model's reasoning effort (with `model`). \
+         Read, list and delete schedules with the file tools."
             .into()
     }
 
@@ -301,18 +367,16 @@ impl Tool for ScheduleTool {
                 "name: [a-z0-9][a-z0-9-]*, at most 40 chars",
             ));
         }
+        let engines = self.known_engines().await;
+        let engine = match require_engine_from(a.engine.as_deref(), &engines) {
+            Ok(e) => e,
+            Err(why) => return Ok(ToolOutput::err(why)),
+        };
         // 185 C8: never over another machine's routine (an unclaimed legacy one included).
         if let Some(why) = name_in_use(&a.name, true).await {
             return Ok(ToolOutput::err(why));
         }
-        // 182 S8: replacing a schedule keeps the engine it fires on (a legacy file stays unstamped).
-        let old = std::fs::read_to_string(self.dir.join(format!("{}.md", a.name)))
-            .ok()
-            .and_then(|t| file::parse(&a.name, &t).ok());
-        let text = match old {
-            Some(old) => render_args_on(&a, old.engine.as_deref()),
-            None => render_args(&a),
-        };
+        let text = render_args_on(&a, Some(&engine));
         let spec = match file::parse(&a.name, &text) {
             Ok(s) => s,
             Err(e) => return Ok(ToolOutput::err(e)),
@@ -342,6 +406,10 @@ impl Tool for ScheduleTool {
             None => None,
         };
         let path = file::write_atomic(&self.dir, &a.name, &text)?;
+        let live_actor = actor();
+        if let Some(actor) = &live_actor {
+            let _ = actor.ask(crate::Reconcile).await;
+        }
         let checks = match &verdict {
             Some((v, _)) => v.checks.clone(),
             None => self.preflight_checks(&spec).await,
@@ -362,6 +430,9 @@ impl Tool for ScheduleTool {
             spec.when_text,
             spec.describe()
         );
+        if let Some(eng) = &spec.engine {
+            content.push_str(&format!(" · engine {}", format_engine_label(eng, &engines)));
+        }
         if let Some(u) = &spec.until {
             content.push_str(&format!(" · until: {u}"));
         }
@@ -381,11 +452,9 @@ impl Tool for ScheduleTool {
             ));
         }
         if let Some((v, subject)) = &verdict {
-            // 40 §1.12: bind the session now. The actor learns of the file from
-            // its own reconcile; ask for one so the entry exists before the bind.
-            match actor() {
+            // 40 §1.12: bind the session now (reconcile already ran above).
+            match &live_actor {
                 Some(actor) => {
-                    let _ = actor.ask(crate::Reconcile).await;
                     // A handler `Err` is lifted into `SendError::HandlerError`, which displays as it.
                     match actor
                         .ask(crate::BindSession {
@@ -412,6 +481,7 @@ impl Tool for ScheduleTool {
             structured: Some(serde_json::json!({
                 "name": spec.name,
                 "path": path,
+                "engine": spec.engine,
                 "next": next.filter(|_| spec.enabled).map(|t| t.to_rfc3339()),
                 "until": spec.until,
                 "max_runs": spec.max_runs,
@@ -438,9 +508,9 @@ pub struct ScheduleDoneTool;
 #[async_trait::async_trait]
 impl Tool for ScheduleDoneTool {
     const NAME: &'static str = "schedule_done";
-    // ReadOnly (33 §5.1): it only ever prevents action, and must work from an
-    // unattended run whose approvals would time out to deny.
-    const RISK: Risk = Risk::ReadOnly;
+    // Destructive (design 244): ends the calling loop and irreversibly removes its schedule
+    // file from disk (`Schedule::end` calls `fs::remove_file`).
+    const RISK: Risk = Risk::Destructive;
     type Args = ScheduleDoneArgs;
 
     fn description(&self) -> String {
@@ -494,95 +564,108 @@ impl Tool for ScheduleStatusTool {
         let Some(actor) = actor() else {
             return Ok(ToolOutput::err("schedule is not running"));
         };
-        let list = actor
-            .ask(crate::ListSchedules)
-            .await
-            .map_err(|e| anyhow::anyhow!("schedule actor: {e}"))?;
-        let now = Local::now();
-        let Some(name) = a.name else {
-            if list.is_empty() {
-                return Ok(ToolOutput::ok("no schedules"));
-            }
-            let lines: Vec<String> = list.iter().map(|s| status_line(s, now)).collect();
-            return Ok(ToolOutput {
-                structured: Some(serde_json::to_value(&list)?),
-                ..ToolOutput::ok(lines.join("\n"))
-            });
-        };
-        let s = list.into_iter().find(|s| s.name == name);
-        let history = actor
-            .ask(crate::History {
-                name: name.clone(),
-                limit: 10,
-            })
-            .await
-            .map_err(|e| anyhow::anyhow!("schedule actor: {e}"))?;
-        // A loop that ended removed its file (33 §3.3); its history is still
-        // the answer to "how did it go".
-        let mut out = match &s {
-            Some(s) => {
-                let mut out = status_line(s, now);
-                if let Some(u) = &s.until {
-                    out.push_str(&format!("\nuntil: {u}"));
-                }
-                if !s.approvals {
-                    out.push_str("\napprovals off");
-                }
-                if let Some(c) = &s.cwd {
-                    out.push_str(&format!("\ncwd: {}", c.display()));
-                }
-                // 40 §6: the watcher's last sensor check, on its own line too.
-                if let Some(c) = &s.last_check {
-                    out.push_str(&format!("\nlast check: {}", last_check(c)));
-                }
-                out
-            }
-            None if history.is_empty() => return Ok(ToolOutput::err("no such schedule")),
-            None => format!(
-                "{name} · no file (ended or removed) · last: {}",
-                history
-                    .first()
-                    .and_then(|r| r.result.as_deref())
-                    .unwrap_or("—")
-            ),
-        };
-        for r in &history {
-            let took = r
-                .finished_at
-                .map_or_else(|| "running".to_owned(), |f| rel(f - r.fired_at));
-            let first: String = r
-                .report
-                .as_deref()
-                .and_then(|t| t.lines().find(|l| !l.trim().is_empty()))
-                .map(|l| l.trim().chars().take(120).collect())
-                .unwrap_or_default();
-            out.push_str(&format!(
-                "\nfired {} · took {took} · {}",
-                r.fired_at.format("%d %b %H:%M"),
-                r.result.as_deref().unwrap_or("—"),
-            ));
-            if !first.is_empty() {
-                out.push_str(&format!(" · {first}"));
-            }
-        }
-        if let Some(report) = history
-            .iter()
-            .find_map(|r| r.report.as_deref().filter(|t| !t.trim().is_empty()))
-        {
-            out.push_str(&format!("\nlast report:\n{}", report.trim()));
-        }
-        Ok(ToolOutput {
-            structured: Some(serde_json::json!({ "schedule": s, "history": history })),
-            ..ToolOutput::ok(out)
-        })
+        status_for(&actor, a).await
     }
+}
+
+pub(crate) async fn status_for(
+    actor: &ActorRef<crate::Schedule>,
+    a: ScheduleStatusArgs,
+) -> anyhow::Result<ToolOutput> {
+    let list = actor
+        .ask(crate::ListSchedules)
+        .await
+        .map_err(|e| anyhow::anyhow!("schedule actor: {e}"))?;
+    let now = Local::now();
+    let Some(name) = a.name else {
+        if list.is_empty() {
+            return Ok(ToolOutput::ok("no schedules"));
+        }
+        let lines: Vec<String> = list.iter().map(|s| status_line(s, now)).collect();
+        return Ok(ToolOutput {
+            structured: Some(serde_json::to_value(&list)?),
+            ..ToolOutput::ok(lines.join("\n"))
+        });
+    };
+    let mut s = list.into_iter().find(|s| s.name == name);
+    if s.is_none() {
+        let _ = actor.ask(crate::Reconcile).await;
+        if let Ok(refreshed) = actor.ask(crate::ListSchedules).await {
+            s = refreshed.into_iter().find(|s| s.name == name);
+        }
+    }
+    let history = actor
+        .ask(crate::History {
+            name: name.clone(),
+            limit: 10,
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("schedule actor: {e}"))?;
+    // A loop that ended removed its file (33 §3.3); its history is still
+    // the answer to "how did it go".
+    let mut out = match &s {
+        Some(s) => {
+            let mut out = status_line(s, now);
+            if let Some(u) = &s.until {
+                out.push_str(&format!("\nuntil: {u}"));
+            }
+            if !s.approvals {
+                out.push_str("\napprovals off");
+            }
+            if let Some(c) = &s.cwd {
+                out.push_str(&format!("\ncwd: {}", c.display()));
+            }
+            // 40 §6: the watcher's last sensor check, on its own line too.
+            if let Some(c) = &s.last_check {
+                out.push_str(&format!("\nlast check: {}", last_check(c)));
+            }
+            out
+        }
+        None if history.is_empty() => return Ok(ToolOutput::err("no such schedule")),
+        None => format!(
+            "{name} · no file (ended or removed) · last: {}",
+            history
+                .first()
+                .and_then(|r| r.result.as_deref())
+                .unwrap_or("—")
+        ),
+    };
+    for r in &history {
+        let took = r
+            .finished_at
+            .map_or_else(|| "running".to_owned(), |f| rel(f - r.fired_at));
+        let first: String = r
+            .report
+            .as_deref()
+            .and_then(|t| t.lines().find(|l| !l.trim().is_empty()))
+            .map(|l| l.trim().chars().take(120).collect())
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "\nfired {} · took {took} · {}",
+            r.fired_at.format("%d %b %H:%M"),
+            r.result.as_deref().unwrap_or("—"),
+        ));
+        if !first.is_empty() {
+            out.push_str(&format!(" · {first}"));
+        }
+    }
+    if let Some(report) = history
+        .iter()
+        .find_map(|r| r.report.as_deref().filter(|t| !t.trim().is_empty()))
+    {
+        out.push_str(&format!("\nlast report:\n{}", report.trim()));
+    }
+    Ok(ToolOutput {
+        structured: Some(serde_json::json!({ "schedule": s, "history": history })),
+        ..ToolOutput::ok(out)
+    })
 }
 
 /// One `schedule_status` line (33 §5.1): `name · when · next … · runs 14/200 ·
 /// running 3m · last: end_turn`, then ` · error: …` or ` · disabled` as applicable.
 /// A watcher's `last:` is its last sensor check (40 §6): the run rows it
 /// shares with `last_result` are gate rows, so `last_check` is authoritative.
-fn status_line(s: &ScheduleInfo, now: DateTime<Local>) -> String {
+pub(crate) fn status_line(s: &ScheduleInfo, now: DateTime<Local>) -> String {
     let next = s
         .next
         .map_or_else(|| "—".to_owned(), |t| format!("in {}", rel(t - now)));
@@ -606,6 +689,8 @@ fn status_line(s: &ScheduleInfo, now: DateTime<Local>) -> String {
     );
     if let Some(e) = &s.error {
         line.push_str(&format!(" · error: {e}"));
+    } else if s.unpinned {
+        line.push_str(" · error: no machine pinned");
     }
     if !s.enabled {
         line.push_str(" · disabled");
@@ -735,6 +820,7 @@ mod tests {
             dir: dir.clone(),
             sensors,
             preflight_ctx: None,
+            known_engines: None,
         };
         let cx = ToolCx {
             session: runtime::SessionId::new(),
@@ -750,7 +836,7 @@ mod tests {
         };
         let args: ScheduleArgs = serde_json::from_value(serde_json::json!({
             "name": "w", "prompt": "say hi", "every": "60s", "when": "missing.py", "max_runs": 3,
-            "enabled": true
+            "enabled": true, "engine": "eng-333"
         }))
         .unwrap();
         let out = tool.call(args, cx).await.unwrap();
@@ -884,6 +970,7 @@ mod tests {
             dir: dir.clone(),
             sensors,
             preflight_ctx: None,
+            known_engines: None,
         };
         let cx = || ToolCx {
             session: runtime::SessionId::new(),
@@ -902,6 +989,7 @@ mod tests {
         let bad: ScheduleArgs = serde_json::from_value(serde_json::json!({
             "name": "bad-hook",
             "on": { "event": "github-theuth" },
+            "engine": "eng-333",
             "prompt": "handle it"
         }))
         .unwrap();
@@ -928,6 +1016,7 @@ mod tests {
             "cooldown": "30s",
             "mode": "queue",
             "memory": "continue",
+            "engine": "eng-333",
             "prompt": "Review the PR."
         }))
         .unwrap();
@@ -976,12 +1065,14 @@ mod tests {
                     .with_model(|m| Err(format!("unknown model `{m}`")))
                     .with_cwd(|_| false),
             ),
+            known_engines: None,
         };
         let bad_args: ScheduleArgs = serde_json::from_value(serde_json::json!({
             "name": "warn-job",
             "cron": "0 9 * * 1-5",
             "model": "nope/none",
             "cwd": "/does/not/exist",
+            "engine": "eng-333",
             "prompt": "morning brief"
         }))
         .unwrap();
@@ -1005,10 +1096,12 @@ mod tests {
             dir: dir.clone(),
             sensors,
             preflight_ctx: Some(validate::PreflightCtx::all_ok()),
+            known_engines: None,
         };
         let ok_args: ScheduleArgs = serde_json::from_value(serde_json::json!({
             "name": "clean-job",
             "cron": "0 9 * * 1-5",
+            "engine": "eng-333",
             "prompt": "morning brief"
         }))
         .unwrap();
@@ -1101,6 +1194,7 @@ mod tests {
             dir: dir.clone(),
             sensors,
             preflight_ctx: None,
+            known_engines: None,
         };
         let cx = ToolCx {
             session: runtime::SessionId::new(),
@@ -1118,6 +1212,7 @@ mod tests {
             "name": "actor-path-job",
             "cron": "0 9 * * 1-5",
             "model": "nope/none",
+            "engine": "eng-333",
             "prompt": "morning brief"
         }))
         .unwrap();
@@ -1189,6 +1284,7 @@ mod tests {
             dir: dir.clone(),
             sensors,
             preflight_ctx: None,
+            known_engines: None,
         };
         let cx = ToolCx {
             session: runtime::SessionId::new(),
@@ -1208,6 +1304,7 @@ mod tests {
             "when": "ping.py",
             "max_runs": 3,
             "agent": "missing-agent",
+            "engine": "eng-333",
             "prompt": "check the PR"
         }))
         .unwrap();
@@ -1270,6 +1367,7 @@ mod tests {
             dir: dir.clone(),
             sensors,
             preflight_ctx: None,
+            known_engines: None,
         };
         let cx = ToolCx {
             session: runtime::SessionId::new(),
@@ -1287,6 +1385,7 @@ mod tests {
             "name": "fallback-job",
             "cron": "0 9 * * 1-5",
             "cwd": "/does/not/exist/theuth-fallback-test",
+            "engine": "eng-333",
             "prompt": "morning brief"
         }))
         .unwrap();
@@ -1300,5 +1399,22 @@ mod tests {
             "fallback ctx must run preflight checks: {}",
             out.content
         );
+    }
+
+    #[tokio::test]
+    async fn schedule_done_risk_is_destructive_in_registry() {
+        let _lock = crate::fire_tests::REGISTRY_TEST_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(Default::default(), tmp.path().to_path_buf());
+        let reg = tools::registry::start(&rt).await.unwrap();
+        reg.ask(RegisterTool(Arc::new(ScheduleDoneTool)))
+            .await
+            .unwrap();
+        let specs = reg.ask(tools::ListTools(None)).await.unwrap();
+        let spec = specs
+            .iter()
+            .find(|s| s.name == "schedule_done")
+            .expect("schedule_done registered");
+        assert_eq!(spec.risk, Risk::Destructive);
     }
 }

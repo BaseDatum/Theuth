@@ -638,6 +638,22 @@ pub struct KillSession {
     pub session: SessionId,
 }
 
+/// `ask` → `Vec<u32>`: engine-wide master kill switch (`pause_all`) for jobs
+/// and reminders.
+///
+/// - `paused: true`: sends `SIGSTOP` to every live agent-started job/PTY process
+///   group (NEVER owner terminals), records the exact stopped PGIDs, and holds
+///   every pending reminder timer without dropping its row. Returns the stopped
+///   PGIDs.
+/// - `paused: false`: sends `SIGCONT` to the exact recorded PGIDs and re-arms
+///   all held reminders (due ones fire once immediately). Returns the resumed
+///   PGIDs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PauseAllJobs {
+    /// Target state (`true` = pause, `false` = resume).
+    pub paused: bool,
+}
+
 /// Why a job is reported `lost` (139 §7.1): the banner / `lost_page` /
 /// `<job_result exit="lost">` wording keys on it (W3 renders it).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1497,6 +1513,9 @@ pub struct Jobs {
     /// 232: terminal history recorder configuration (`terminals.history`).
     #[cfg(not(target_os = "ios"))]
     pub(crate) history_config: crate::terminal_history::TerminalHistoryConfig,
+    /// Process groups (`pgid`) that `pause_all` sent `SIGSTOP` to and must `SIGCONT`
+    /// on resume. Only agent-started jobs/PTYs are ever added — never owner terminals.
+    pub(crate) paused_all_pgids: std::collections::BTreeSet<u32>,
 }
 
 impl Drop for Jobs {
@@ -1550,6 +1569,7 @@ impl Jobs {
             pty_thresholds: crate::PtyThresholds::from_config(&crate::ToolsConfig::default()),
             #[cfg(not(target_os = "ios"))]
             history_config: crate::terminal_history::TerminalHistoryConfig::default(),
+            paused_all_pgids: std::collections::BTreeSet::new(),
         }
     }
 
@@ -2604,6 +2624,96 @@ impl Message<KillEnvJobs> for Jobs {
     }
 }
 
+impl Message<PauseAllJobs> for Jobs {
+    type Reply = Vec<u32>;
+
+    async fn handle(
+        &mut self,
+        m: PauseAllJobs,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if m.paused {
+            self.pause_all_reminders();
+            #[cfg(unix)]
+            {
+                // SAFETY: `getpgrp` has no preconditions and returns this process's pgrp.
+                let my_pgid = unsafe { libc::getpgrp() };
+                let owners = lock(&self.ownership).owners.clone();
+                let mut candidates = std::collections::BTreeSet::new();
+                for (session, sj) in &self.sessions {
+                    // Round 5: jobs/PTYs started by owner-driven sessions run while paused.
+                    if self.rt.is_owner_driven(*session) {
+                        continue;
+                    }
+                    for job in &sj.jobs {
+                        if job.exit.is_some() {
+                            continue;
+                        }
+                        // Belt-and-suspenders: never signal anything whose opener is Owner.
+                        if owners.get(&job.id.0) == Some(&crate::pty::TerminalOpener::Owner) {
+                            continue;
+                        }
+                        for tree in lock(&job.pgids).iter() {
+                            let pgid = tree.id();
+                            if pgid > 1 && pgid as libc::pid_t != my_pgid {
+                                candidates.insert(pgid);
+                            }
+                        }
+                        #[cfg(not(target_os = "ios"))]
+                        if let Some(pty) = &job.pty
+                            && let Some(fg) = crate::pty::foreground_pgrp(pty)
+                            && fg > 1
+                            && fg != my_pgid
+                        {
+                            candidates.insert(fg as u32);
+                        }
+                    }
+                }
+                let mut stopped = Vec::new();
+                for pgid in candidates {
+                    if self.paused_all_pgids.contains(&pgid) {
+                        continue;
+                    }
+                    // SAFETY: `pgid` is a positive process group id > 1, distinct from our
+                    // own process group, belonging to a live agent job we spawned.
+                    let rc = unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGSTOP) };
+                    if rc == 0 {
+                        self.paused_all_pgids.insert(pgid);
+                        stopped.push(pgid);
+                    } else {
+                        let err = std::io::Error::last_os_error();
+                        if err.raw_os_error() != Some(libc::ESRCH) {
+                            tracing::warn!(pgid, "pause_all: SIGSTOP failed: {err}");
+                        }
+                    }
+                }
+                stopped
+            }
+            #[cfg(not(unix))]
+            {
+                Vec::new()
+            }
+        } else {
+            let resumed: Vec<u32> = std::mem::take(&mut self.paused_all_pgids)
+                .into_iter()
+                .collect();
+            #[cfg(unix)]
+            for &pgid in &resumed {
+                // SAFETY: `pgid` was recorded when this actor sent it `SIGSTOP`.
+                let rc = unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGCONT) };
+                if rc != 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() != Some(libc::ESRCH) {
+                        tracing::warn!(pgid, "pause_all: SIGCONT failed: {err}");
+                    }
+                }
+            }
+            self.resume_all_reminders(ctx.actor_ref().clone());
+            resumed
+        }
+    }
+}
+
 impl Message<CloseSessions> for Jobs {
     type Reply = DelegatedReply<CloseAck>;
 
@@ -2625,6 +2735,9 @@ impl Message<CloseSessions> for Jobs {
                     // As `CancelJob`: the task reports `Killed` and settles;
                     // the kill here only makes sure nothing survives a task
                     // that is never polled again.
+                    for tree in lock(&job.pgids).iter() {
+                        self.paused_all_pgids.remove(&tree.id());
+                    }
                     job.cancel.fire(CancelOrigin::Shutdown);
                     kill(&job.pgids);
                     tasks.push((job.id, job.task));
@@ -2774,6 +2887,9 @@ impl Jobs {
             }
             for job in &mut sj.jobs {
                 if job.exit.is_none() {
+                    for tree in lock(&job.pgids).iter() {
+                        self.paused_all_pgids.remove(&tree.id());
+                    }
                     kill(&job.pgids);
                     if only.is_some() {
                         // 139 §7.1: a transfer kill is a known outcome — the

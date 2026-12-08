@@ -645,7 +645,8 @@ fn strip_exit_code(content: &str) -> &str {
 #[async_trait::async_trait]
 impl Tool for SecretCaptureTool {
     const NAME: &'static str = "secret_capture";
-    const RISK: Risk = Risk::ReadOnly;
+    // Mutating (design 244): writes a new secret or version into the encrypted local vault.
+    const RISK: Risk = Risk::Mutating;
     type Args = CaptureArgs;
 
     fn description(&self) -> String {
@@ -773,7 +774,8 @@ pub struct SecretRestoreTool(pub Arc<Vault>);
 #[async_trait::async_trait]
 impl Tool for SecretRestoreTool {
     const NAME: &'static str = "secret_restore";
-    const RISK: Risk = Risk::ReadOnly;
+    // Mutating (design 244): updates the active version in the local vault (reversible; versions kept).
+    const RISK: Risk = Risk::Mutating;
     type Args = RestoreArgs;
 
     fn description(&self) -> String {
@@ -1482,6 +1484,30 @@ mod capture_tests {
                 );
                 assert!(vault.get("CAPTURED", 0).is_none());
             }
+        });
+    }
+
+    #[test]
+    fn secret_capture_and_restore_risk_is_mutating_in_registry() {
+        crate::connections::tests::serial(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (_tool, vault, _calls, reg, _rt) = setup(dir.path(), "ok").await;
+            reg.ask(RegisterTool(Arc::new(SecretCaptureTool(vault.clone()))))
+                .await
+                .unwrap();
+            reg.ask(RegisterTool(Arc::new(SecretRestoreTool(vault))))
+                .await
+                .unwrap();
+            let specs = reg.ask(tools::ListTools(None)).await.unwrap();
+            let risk = |name: &str| {
+                specs
+                    .iter()
+                    .find(|s| s.name == name)
+                    .unwrap_or_else(|| panic!("missing tool {name}"))
+                    .risk
+            };
+            assert_eq!(risk("secret_capture"), Risk::Mutating);
+            assert_eq!(risk("secret_restore"), Risk::Mutating);
         });
     }
 }

@@ -109,12 +109,12 @@ impl SkillsApiServer for Server {
         let files = forward::resolve_files(ext, &self.rt.data_dir, files).await?;
         ask::<Agents, _>(
             agent::AGENT_ACTOR,
-            UseSkill {
+            agent::OwnerUseSkill(UseSkill {
                 session: Some(session),
                 names: vec![name],
                 args,
                 files,
-            },
+            }),
         )
         .await
     }
@@ -145,12 +145,12 @@ impl SkillsApiServer for Server {
         let files = forward::resolve_files(ext, &self.rt.data_dir, files).await?;
         ask::<Agents, _>(
             agent::AGENT_ACTOR,
-            UseSkill {
+            agent::OwnerUseSkill(UseSkill {
                 session: Some(session),
                 names,
                 args,
                 files,
-            },
+            }),
         )
         .await
     }

@@ -11,8 +11,10 @@ import { workspaceColorClass } from '@/lib/panes'
 import { cn } from '@/lib/utils'
 import { formatRate } from '@/store/event-rate'
 import type { Notice } from '@/store/notices'
+import { usePauseAll } from '@/store/pause-all'
 import { isDown, secondsUntil } from './model'
 import { NoticeList, useMarkReadWhile } from './NoticeHistory'
+import { PauseAllStatus } from './PauseAll'
 import { StatusDot, closeNotice, useEngineStatus, useShownNotice, useStatusClock } from './parts'
 
 function openSpaceSwitcher(): void {
@@ -52,6 +54,9 @@ function EngineLine({ defaultOpen }: { defaultOpen: boolean }) {
   useStatusClock()
   const s = useEngineStatus()
   const { notice, leaving } = useShownNotice()
+  const pause = usePauseAll()
+  // The chip stands where the rate text did.
+  const paused = pause.available && pause.paused && !pause.unknown
   const now = Date.now()
   const rate = `${s.state === 'open' ? formatRate(s.rate) : '–'} ev/s`
   const offline = isDown(s.state)
@@ -63,11 +68,12 @@ function EngineLine({ defaultOpen }: { defaultOpen: boolean }) {
       label={
         <>
           <StatusDot dot={s.dot} small />
-          <Text leaving={leaving && !!notice}>{notice ? notice.text : idle}</Text>
+          {(notice || offline || !paused) && <Text leaving={leaving && !!notice}>{notice ? notice.text : idle}</Text>}
         </>
       }
       extra={
         <>
+          <PauseAllStatus phone />
           <PhoneSpacePill />
           <PublicSharePill compact />
         </>

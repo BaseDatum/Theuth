@@ -106,7 +106,9 @@ pub struct ListAttention;
 pub struct SetConfig(pub DoubleConfig);
 
 /// Group descriptor submitted to the double for group-level prediction (design doc 239 §5.2).
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ApprovalGroupDescriptor {
     /// Stable group id (`group:<root>:<tool>:<risk>:<seq>`).
@@ -834,11 +836,9 @@ impl Double {
             }
             Payload::Ask(a) => {
                 let ok = match pred.index {
-                    Some(i) => {
-                        agent::answer_ask_by(a.id, labels::ask_answers(i), Answerer::Double)
-                            .await
-                            .unwrap_or(false)
-                    }
+                    Some(i) => agent::answer_ask_by(a.id, labels::ask_answers(i), Answerer::Double)
+                        .await
+                        .unwrap_or(false),
                     None => false,
                 };
                 (ok, None, Vec::new())
@@ -1785,6 +1785,17 @@ mod tests {
         }
     }
 
+    /// Barrier message: since `Double` handles messages sequentially, an `ask(Sync)`
+    /// completes only after any in-flight event handler (`put_label`, `rescore`, `reladder`)
+    /// has finished writing to the store.
+    struct Sync;
+
+    impl Message<Sync> for Double {
+        type Reply = ();
+
+        async fn handle(&mut self, _: Sync, _: &mut Context<Self, ()>) {}
+    }
+
     struct Harness {
         rt: Runtime,
         store: Store,
@@ -1794,6 +1805,24 @@ mod tests {
         _probe_actor: ActorRef<ProbeActor>,
         _dir: tempfile::TempDir,
         _guard: tokio::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Drop for Harness {
+        fn drop(&mut self) {
+            // Runs before `_guard` drops: if a test panicked before `stop()`, kill the
+            // actors and clear kameo's process-global registry so its dropped tokio runtime
+            // (which aborts tasks without running `on_stop` / `unregister_actor`) cannot
+            // cascade into `NameAlreadyRegistered` for later tests.
+            self.double.kill();
+            self.approval.kill();
+            self._probe_actor.kill();
+            self.rt.bus.kill();
+            let mut reg = kameo::registry::ACTOR_REGISTRY
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            reg.remove(DOUBLE_ACTOR);
+            reg.remove(tools::APPROVAL_ACTOR);
+        }
     }
 
     impl Harness {
@@ -1810,7 +1839,9 @@ mod tests {
                 },
                 ..Default::default()
             };
-            // A test that panicked before `stop` leaves its actors registered: clear them.
+            // A test that panicked before `stop` (or inside `Harness::new`) may leave
+            // actors in kameo's process-global registry: kill any live stale actor and
+            // remove orphaned names whose tokio runtime dropped without `unregister_actor`.
             if let Ok(Some(stale)) = ActorRef::<Approval>::lookup(tools::APPROVAL_ACTOR) {
                 stale.kill();
                 stale.wait_for_shutdown().await;
@@ -1818,6 +1849,13 @@ mod tests {
             if let Ok(Some(stale)) = ActorRef::<Double>::lookup(DOUBLE_ACTOR) {
                 stale.kill();
                 stale.wait_for_shutdown().await;
+            }
+            {
+                let mut reg = kameo::registry::ACTOR_REGISTRY
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                reg.remove(tools::APPROVAL_ACTOR);
+                reg.remove(DOUBLE_ACTOR);
             }
             let approval = Approval::spawn(Approval::new(rt.clone(), Duration::from_secs(30)));
             approval.register(tools::APPROVAL_ACTOR).unwrap();
@@ -1837,6 +1875,37 @@ mod tests {
                 _dir: dir,
                 _guard: guard,
             }
+        }
+
+        /// Wait until any in-flight message handler on `Double` has completed.
+        async fn sync(&self) {
+            self.double.ask(Sync).await.unwrap();
+        }
+
+        /// The example's labels once at least `n` exist and `Double` has finished the
+        /// handler that wrote them (including `rescore` and `reladder`).
+        async fn labels_when(&self, example_id: &str, n: usize) -> Vec<crate::store::LabelRow> {
+            for _ in 0..200 {
+                let l = self.store.labels(example_id).await.unwrap_or_default();
+                if l.len() >= n {
+                    self.sync().await;
+                    return self.store.labels(example_id).await.unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("labels for {example_id} not written in 5 s");
+        }
+
+        /// The example row for a card once it exists and `Double` has finished handling it.
+        async fn example_when(&self, question_id: &str) -> ExampleRow {
+            for _ in 0..200 {
+                if let Ok(Some(e)) = self.store.example_for_question(question_id).await {
+                    self.sync().await;
+                    return e;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("example for {question_id} not written in 5 s");
         }
 
         /// Seed a class at `rung` (cap 2) so the ladder acts on the next card.
@@ -1966,7 +2035,7 @@ mod tests {
                 .unwrap()
         );
         wait_for(|| (!h.probe.resolved.lock().is_empty()).then_some(())).await;
-        let labels = labels_when(&h.store, &ex.id, 1).await;
+        let labels = h.labels_when(&ex.id, 1).await;
         assert_eq!(labels[0].source, LabelSource::Direct);
         assert_eq!(labels[0].choice, DENY);
         assert_eq!(labels[0].weight, 1.0);
@@ -1994,29 +2063,6 @@ mod tests {
         assert_eq!(d.examples[0].outcome, Outcome::Wrong);
         assert_eq!(d.curve.len(), 1);
         h.stop().await;
-    }
-
-    /// The example's labels once at least `n` exist.
-    async fn labels_when(store: &Store, example_id: &str, n: usize) -> Vec<crate::store::LabelRow> {
-        for _ in 0..200 {
-            let l = store.labels(example_id).await.unwrap_or_default();
-            if l.len() >= n {
-                return l;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        panic!("labels for {example_id} not written in 5 s");
-    }
-
-    /// The example row for a card once it exists.
-    async fn example_when(store: &Store, question_id: &str) -> ExampleRow {
-        for _ in 0..200 {
-            if let Ok(Some(e)) = store.example_for_question(question_id).await {
-                return e;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        panic!("example for {question_id} not written in 5 s");
     }
 
     /// L2 on a read-only class: the grace runs, expires, the double answers through
@@ -2150,7 +2196,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let labels = labels_when(&h.store, &ex.id, 1).await;
+        let labels = h.labels_when(&ex.id, 1).await;
         assert_eq!(labels[0].source, LabelSource::Override);
         assert_eq!(labels[0].weight, 3.0);
         let class = h
@@ -2184,7 +2230,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let labels = labels_when(&h.store, &ex2.id, 1).await;
+        let labels = h.labels_when(&ex2.id, 1).await;
         assert_eq!(labels[0].source, LabelSource::Direct);
         h.stop().await;
     }
@@ -2230,7 +2276,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let labels = labels_when(&h.store, &ex.id, 1).await;
+        let labels = h.labels_when(&ex.id, 1).await;
         assert_eq!(labels[0].source, LabelSource::Timeout);
         assert_eq!(labels[0].weight, 0.25);
         let preds = h.store.predictions(&ex.id).await.unwrap();
@@ -2317,7 +2363,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let labels = labels_when(&h.store, &ex.id, 1).await;
+        let labels = h.labels_when(&ex.id, 1).await;
         assert_eq!(labels[0].choice, "Start now");
         assert_eq!(labels[0].source, LabelSource::Direct);
         // Freeform: example + no prediction.
@@ -2328,7 +2374,7 @@ mod tests {
             questions: vec![q(&[])],
         })
         .await;
-        let ex = example_when(&h.store, &free.0.to_string()).await;
+        let ex = h.example_when(&free.0.to_string()).await;
         assert_eq!(ex.class, "ask:freeform:root");
         assert!(h.store.predictions(&ex.id).await.unwrap().is_empty());
         assert_eq!(h.probe.predicted.lock().len(), 1);
@@ -2360,7 +2406,7 @@ mod tests {
             reason: None,
         })
         .await;
-        let ex = example_when(&h.store, &id.0.to_string()).await;
+        let ex = h.example_when(&id.0.to_string()).await;
         let ask_id = tools::AskId(uuid::Uuid::now_v7());
         h.rt.publish(AskRequested {
             id: ask_id,
@@ -2395,8 +2441,9 @@ mod tests {
             left_to_agent: false,
         })
         .await;
-        let ask_ex = example_when(&h.store, &ask_id.0.to_string()).await;
+        let ask_ex = h.example_when(&ask_id.0.to_string()).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
+        h.sync().await;
         assert!(h.store.labels(&ex.id).await.unwrap().is_empty());
         assert!(h.store.labels(&ask_ex.id).await.unwrap().is_empty());
         h.stop().await;
@@ -2466,14 +2513,14 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        labels_when(&h.store, &ex.id, 1).await;
+        h.labels_when(&ex.id, 1).await;
         h.rt.publish(AgentEvent::ContextChanged {
             session: s,
             revision: "2".into(),
             reason: "rewind".into(),
         })
         .await;
-        let labels = labels_when(&h.store, &ex.id, 2).await;
+        let labels = h.labels_when(&ex.id, 2).await;
         let hs = labels
             .iter()
             .find(|l| l.source == LabelSource::HindsightRewind)
@@ -2504,7 +2551,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        labels_when(&h.store, &ex2.id, 1).await;
+        h.labels_when(&ex2.id, 1).await;
         h.rt.publish(AgentEvent::TurnFinished {
             session: s,
             turn: runtime::TurnId::new(),
@@ -2513,7 +2560,7 @@ mod tests {
             context: 0,
         })
         .await;
-        let labels = labels_when(&h.store, &ex2.id, 2).await;
+        let labels = h.labels_when(&ex2.id, 2).await;
         let hi = labels
             .iter()
             .find(|l| l.source == LabelSource::HindsightInterrupt)
@@ -2544,6 +2591,7 @@ mod tests {
         );
         wait_for(|| (!h.probe.resolved.lock().is_empty()).then_some(())).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
+        h.sync().await;
         let ex = h
             .store
             .example_for_question(&id.0.to_string())
@@ -2618,7 +2666,13 @@ mod tests {
                 .await
                 .unwrap()
         );
-        wait_for(|| (!h.probe.resolved.lock().is_empty()).then_some(())).await;
+        let ex = h
+            .store
+            .example_for_question(&id.0.to_string())
+            .await
+            .unwrap()
+            .unwrap();
+        h.labels_when(&ex.id, 1).await;
         let before = h.probe.predicted.lock().len();
         h.double.tell(Republish).await.unwrap();
         let ev = wait_for(|| {
@@ -2745,10 +2799,18 @@ mod tests {
 
         // Raise 2 normal mutating approvals + 1 always_ask + 1 secret_read
         let ok1 = h
-            .raise(s, "shell", serde_json::json!({"command": "cargo test -p tools"}))
+            .raise(
+                s,
+                "shell",
+                serde_json::json!({"command": "cargo test -p tools"}),
+            )
             .await;
         let ok2 = h
-            .raise(s, "shell", serde_json::json!({"command": "cargo test -p agent"}))
+            .raise(
+                s,
+                "shell",
+                serde_json::json!({"command": "cargo test -p agent"}),
+            )
             .await;
         h.approval
             .tell(RequestApproval {
@@ -2861,5 +2923,16 @@ mod tests {
         assert_eq!(row.rung, 0);
 
         h.stop().await;
+    }
+
+    /// Dropping a `Harness` without calling `stop()` (as happens when a test panics)
+    /// must not leave `APPROVAL_ACTOR` or `DOUBLE_ACTOR` orphaned in kameo's global
+    /// registry to cascade into `NameAlreadyRegistered` for later tests.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dropped_harness_does_not_leak_actor_names() {
+        let h = Harness::new(oracle(0.8), 30).await;
+        drop(h);
+        let h2 = Harness::new(oracle(0.8), 30).await;
+        h2.stop().await;
     }
 }

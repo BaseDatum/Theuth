@@ -225,6 +225,10 @@ fn builder<R: Runtime>(
     let opener = app.clone();
     let last_open = Mutex::new(None::<Instant>);
     let builder = WebviewBuilder::new(label, WebviewUrl::External(url))
+        // Tauri's native file-drop handler swallows in-page HTML5 drops (e.g. dropping an image
+        // onto a GitHub issue comment box); `main` disables it in tauri.conf.json and pop-outs in
+        // `commands.rs`.
+        .disable_drag_drop_handler()
         .initialization_script(LINKS_SCRIPT)
         .on_navigation(move |url| navigation_allowed(url, fence.as_ref()))
         // `target=_blank` / `window.open`: the system browser, never a window of ours.

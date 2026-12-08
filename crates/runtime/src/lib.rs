@@ -16,7 +16,9 @@ use tokio_util::sync::CancellationToken;
 pub use kameo;
 pub use kameo_actors;
 
+pub mod pause_all;
 pub mod side_call;
+pub use pause_all::{PAUSED_ERROR, PauseAll, PauseAllGate, is_paused_error};
 pub use side_call::{CallKind, ModelRole, SideCall, SideCallable, SideReply};
 
 type Extensions =
@@ -41,6 +43,8 @@ pub struct Runtime {
     /// finished starting, so [`Runtime::lookup_when`] stops polling for absent
     /// actors.
     plugins_started: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
+    /// Per-engine master kill switch (`pause_all`) gate, loaded from `<data_dir>/pause_all.json`.
+    pause_all: PauseAllGate,
 }
 
 impl Runtime {
@@ -54,6 +58,7 @@ impl Runtime {
             subscriber_mailbox(),
         );
         let (plugins_started, _) = tokio::sync::watch::channel(false);
+        let pause_all = PauseAllGate::load(&data_dir);
         Self {
             bus,
             config,
@@ -62,7 +67,40 @@ impl Runtime {
             scope: None,
             extensions: Default::default(),
             plugins_started: std::sync::Arc::new(plugins_started),
+            pause_all,
         }
+    }
+
+    /// Lock-free check: is the engine-wide master kill switch (`pause_all`) engaged?
+    #[inline]
+    #[must_use]
+    pub fn is_paused_all(&self) -> bool {
+        self.pause_all.is_paused()
+    }
+
+    /// Whether `session` belongs to an owner-driven tree while `pause_all` is active.
+    #[inline]
+    #[must_use]
+    pub fn is_owner_driven(&self, session: SessionId) -> bool {
+        self.pause_all.is_owner_driven(session)
+    }
+
+    /// Snapshot of the engine's current [`PauseAll`] state.
+    #[must_use]
+    pub fn pause_all_state(&self) -> PauseAll {
+        self.pause_all.state()
+    }
+
+    /// Cloneable handle to the engine's [`PauseAllGate`].
+    #[must_use]
+    pub fn pause_all_gate(&self) -> PauseAllGate {
+        self.pause_all.clone()
+    }
+
+    /// Subscribe to live [`PauseAll`] transitions on this runtime.
+    #[must_use]
+    pub fn pause_all_watch(&self) -> tokio::sync::watch::Receiver<PauseAll> {
+        self.pause_all.subscribe()
     }
 
     /// Signal that every plugin's [`Plugin::start`] has finished and no further

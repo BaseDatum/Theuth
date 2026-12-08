@@ -522,6 +522,11 @@ pub enum Failure {
 /// `status: 4..`, `status code 4..` and `http 4..`) or an auth/schema word;
 /// the rest is transient. Same heuristic as grok `session_compact.rs:145-217`.
 pub fn classify(err: &str) -> Failure {
+    // Master kill switch (`pause_all`): fail fast without retry across every
+    // caller (Turn::call, vision, backend, endless pump).
+    if runtime::is_paused_error(err) {
+        return Failure::Deterministic;
+    }
     // read-file-images: "this model takes no images" is the same answer next
     // time whatever its status (llama.cpp and Ollama send a 500).
     if crate::vision::refuses_images_strongly(err) {

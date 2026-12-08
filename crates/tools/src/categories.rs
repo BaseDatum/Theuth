@@ -57,12 +57,12 @@ pub const DEFAULT_CATEGORIES: &[DefaultCategoryDef] = &[
     DefaultCategoryDef {
         id: "interface",
         label: "Interface",
-        description: "Interactive apps, previews, tiles and visual output",
+        description: "Interactive apps, decks, 3D modeling, previews, tiles and visual output",
     },
     DefaultCategoryDef {
         id: "documentation",
         label: "Documentation",
-        description: "Documents, notebooks and their sources",
+        description: "Documents, whiteboards, notebooks and their sources",
     },
     DefaultCategoryDef {
         id: "knowledge",
@@ -77,7 +77,7 @@ pub const DEFAULT_CATEGORIES: &[DefaultCategoryDef] = &[
     DefaultCategoryDef {
         id: "agents",
         label: "Agents",
-        description: "Subagents, peers, tasks and escalations",
+        description: "Subagents, peers, roster, tasks and escalations",
     },
     DefaultCategoryDef {
         id: "meetings",
@@ -92,34 +92,39 @@ pub const DEFAULT_CATEGORIES: &[DefaultCategoryDef] = &[
     DefaultCategoryDef {
         id: "harness",
         label: "Harness",
-        description: "Skills, MCP setup, schedules, reminders, decisions and dreaming",
+        description: "Skills, MCP setup, plugins, environments, webhooks, shares, schedules, decisions and dreaming",
     },
 ];
+
+/// The default high-level category of a builtin `cat:` group id (design 244).
+pub fn default_category_for_group(group_id: &str) -> &'static str {
+    match group_id {
+        "files" | "shell" | "code" => "engineering",
+        "sandbox" => "sandbox",
+        "autoresearch" => "autoresearch",
+        "web" | "browser" => "web",
+        "computer" => "computer",
+        "display" | "apps" | "svg-image" | "media" | "decks" | "3d" => "interface",
+        "documents" | "whiteboards" => "documentation",
+        "knowledge" => "knowledge",
+        "channels" => "comms",
+        "subagents" | "peers" | "roster" | "tasks" => "agents",
+        "meetings" => "meetings",
+        "secrets" => "secrets",
+        "interaction" | "schedules" | "decisions" | "dreaming" | "skills-read" | "setup"
+        | "plugins" | "environments" | "webhooks" | "shares" | "context" | "other" => "harness",
+        _ => "harness",
+    }
+}
 
 /// The default high-level category of a registered native tool.
 pub fn default_category_for_builtin(tool_name: &str) -> &'static str {
     match tool_name {
         "message_user" => return "comms",
         "ask_user" => return "harness",
-        "web_views" => return "interface",
         _ => {}
     }
-    match crate::builtins::category_of(tool_name) {
-        "files" | "shell" | "code" => "engineering",
-        "sandbox" => "sandbox",
-        "autoresearch" => "autoresearch",
-        "web" | "browser" => "web",
-        "computer" => "computer",
-        "output" => "interface",
-        "documents" => "documentation",
-        "knowledge" => "knowledge",
-        "channels" => "comms",
-        "agents" | "tasks" => "agents",
-        "meetings" => "meetings",
-        "secrets" => "secrets",
-        "setup" | "schedules" | "decisions" | "dreaming" | "other" => "harness",
-        _ => "harness",
-    }
+    default_category_for_group(crate::builtins::category_of(tool_name))
 }
 
 /// The built-in high-level category with this id.
@@ -290,8 +295,17 @@ mod tests {
             ("sandbox", "sandbox_create", "sandbox"),
             ("knowledge", "knowledge_search", "knowledge"),
             ("documents", "doc_read", "documentation"),
-            ("output", "show", "interface"),
-            ("agents", "spawn_subagent", "agents"),
+            ("display", "show", "interface"),
+            ("apps", "app", "interface"),
+            ("svg-image", "svg_build", "interface"),
+            ("media", "media_control", "interface"),
+            ("interaction", "ask_user", "harness"),
+            ("decks", "deck_list", "interface"),
+            ("whiteboards", "wb_create", "documentation"),
+            ("3d", "model_eval", "interface"),
+            ("subagents", "spawn_subagent", "agents"),
+            ("peers", "send_message", "agents"),
+            ("roster", "agents_list", "agents"),
             ("tasks", "task_create", "agents"),
             ("schedules", "schedule", "harness"),
             ("autoresearch", "experiment_run", "autoresearch"),
@@ -299,21 +313,37 @@ mod tests {
             ("secrets", "secret_get", "secrets"),
             ("decisions", "decide", "harness"),
             ("dreaming", "dreaming_replay", "harness"),
-            ("setup", "load_skill", "harness"),
+            ("skills-read", "load_skill", "harness"),
+            ("setup", "add_mcp_server", "harness"),
+            ("plugins", "plugin_list", "harness"),
+            ("environments", "env_list", "harness"),
+            ("webhooks", "event_log", "harness"),
+            ("shares", "share_list", "harness"),
             ("channels", "signal_status", "comms"),
+            ("context", "trim", "harness"),
             ("other", "unclassified_tool", "harness"),
         ];
         assert_eq!(CATEGORIES.len(), probes.len());
         for group in CATEGORIES {
-            assert!(probes.iter().any(|(id, _, _)| *id == group.id));
+            assert!(
+                probes.iter().any(|(id, _, _)| *id == group.id),
+                "missing probe for group {}",
+                group.id
+            );
         }
         for (group, tool, expected) in probes {
             assert_eq!(crate::builtins::category_of(tool), group, "{tool}");
             assert_eq!(default_category_for_builtin(tool), expected, "{group}");
+            assert_eq!(default_category_for_group(group), expected, "{group}");
         }
         assert_eq!(default_category_for_builtin("message_user"), "comms");
         assert_eq!(default_category_for_builtin("ask_user"), "harness");
         assert_eq!(default_category_for_builtin("web_views"), "interface");
+        assert_eq!(default_category_for_builtin("show_time"), "interface");
+        assert_eq!(default_category_for_builtin("download_file"), "web");
+        assert_eq!(default_category_for_builtin("show_deck"), "interface");
+        assert_eq!(default_category_for_builtin("scene3d_build"), "interface");
+        assert_eq!(default_category_for_builtin("wb_place"), "documentation");
     }
 
     #[test]

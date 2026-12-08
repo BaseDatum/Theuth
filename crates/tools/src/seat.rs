@@ -250,6 +250,28 @@ pub(crate) fn is_deck_state(dirs: &[PathBuf], path: &Path) -> bool {
         .any(|d| path_starts_with(path, &d.join("decks")))
 }
 
+/// 244: the directories under `<data_dir>` guarded against writes when the `setup`
+/// tool group is off for a session (alongside `<data_dir>/config.yaml`).
+pub(crate) const SETUP_PROTECTED_DIRS: &[&str] = &[
+    "mcp",
+    "skills",
+    "agents",
+    "schedules",
+    "prompts",
+    "environments",
+];
+
+/// 244: whether canonical `path` targets `<data_dir>/config.yaml` or anything under
+/// `<data_dir>/{mcp,skills,agents,schedules,prompts,environments}/`.
+pub(crate) fn is_setup_state(dirs: &[PathBuf], path: &Path) -> bool {
+    dirs.iter().any(|d| {
+        path_starts_with(path, &d.join("config.yaml"))
+            || SETUP_PROTECTED_DIRS
+                .iter()
+                .any(|sub| path_starts_with(path, &d.join(sub)))
+    })
+}
+
 /// A canonical `path` is a cell record: under `<data dir>/cells/` (the cells
 /// crate's dir) or a kernel job's log under `<data dir>/jobs/`.
 fn held(dirs: &[PathBuf], path: &Path) -> bool {

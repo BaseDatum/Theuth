@@ -55,7 +55,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tools::{
-    HiddenEpoch, Invoke, ListPrompts, ListTools, REGISTRY_ACTOR, Risk, SessionResources,
+    HiddenEpoch, HiddenGroups, Invoke, ListPrompts, ListTools, REGISTRY_ACTOR, Risk,
+    SessionResources,
     ToolOutput, ToolRegistry, ToolSpec,
 };
 use uuid::Uuid;
@@ -97,6 +98,58 @@ use crate::{
     QueuedInput, SessionKind, SetAdvisorOn, SurfaceConfig, Toolset, Usage, VisionStage, attach,
     clock, compact, skills, spill, status, todo,
 };
+
+/// Deterministic 64-bit FNV-1a hash of a JSON value (key-order independent for objects),
+/// used to detect consecutive identical `(tool_name, args_hash)` tool calls.
+#[must_use]
+pub fn hash_json_value(v: &serde_json::Value) -> u64 {
+    fn feed_bytes(h: &mut u64, bytes: &[u8]) {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    fn feed(h: &mut u64, v: &serde_json::Value) {
+        match v {
+            serde_json::Value::Null => feed_bytes(h, b"N"),
+            serde_json::Value::Bool(b) => feed_bytes(h, if *b { b"T" } else { b"F" }),
+            serde_json::Value::Number(n) => {
+                feed_bytes(h, b"#");
+                let s = n.to_string();
+                feed_bytes(h, &(s.len() as u64).to_le_bytes());
+                feed_bytes(h, s.as_bytes());
+            }
+            serde_json::Value::String(s) => {
+                feed_bytes(h, b"S");
+                feed_bytes(h, &(s.len() as u64).to_le_bytes());
+                feed_bytes(h, s.as_bytes());
+            }
+            serde_json::Value::Array(arr) => {
+                feed_bytes(h, b"[");
+                feed_bytes(h, &(arr.len() as u64).to_le_bytes());
+                for item in arr {
+                    feed(h, item);
+                }
+                feed_bytes(h, b"]");
+            }
+            serde_json::Value::Object(map) => {
+                feed_bytes(h, b"{");
+                let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+                keys.sort_unstable();
+                feed_bytes(h, &(keys.len() as u64).to_le_bytes());
+                for k in keys {
+                    feed_bytes(h, &(k.len() as u64).to_le_bytes());
+                    feed_bytes(h, k.as_bytes());
+                    feed(h, &map[k]);
+                }
+                feed_bytes(h, b"}");
+            }
+        }
+    }
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    feed(&mut h, v);
+    h
+}
 
 /// Characters of tool output shown in [`AgentEvent::ToolCallFinished`] (and
 /// stored for an ACP child's tool result, 06 §3.6).
@@ -217,9 +270,43 @@ pub struct Input {
     /// when a running turn ends before draining it) instead of parking in
     /// memory-only `Session.quiet`.
     pub persist_when_idle: bool,
+    /// `pause_all`: the owner's user message(s) were already appended to the
+    /// transcript while paused; open one turn without writing a duplicate row.
+    pub already_persisted: bool,
+    /// Round 5 (`pause_all`): structured authorization from the supervisor that
+    /// this input is owner-origin or within an owner-driven tree and may start
+    /// a turn while `pause_all` is ON (checked alongside `rt.is_owner_driven`).
+    pub allow_paused: bool,
     /// Engine-side provenance (`User`, `Wake`, `Harness`); `None` means unknown
     /// and falls back to the text check.
     pub origin: Option<crate::InputOrigin>,
+}
+
+/// `tell`: [`UserInput`] authorized by the supervisor to run while `pause_all`
+/// is ON (structured owner-origin input or in-tree owner-driven brief/result).
+/// Raw [`UserInput`] tells always carry `allow_paused = false`.
+pub(crate) struct AllowedUserInput(pub UserInput);
+
+/// `ask`: [`PeerInput`] authorized by the supervisor to run while `pause_all`
+/// is ON (sender and recipient are in the SAME owner-driven tree).
+/// Raw [`PeerInput`] asks always carry `allow_paused = false`.
+pub(crate) struct AllowedPeerInput(pub PeerInput);
+
+/// `tell`: record an owner user message that was already persisted to the
+/// transcript while `pause_all` is ON into the live actor's in-memory history
+/// without starting a turn.
+pub(crate) struct RecordPausedUser {
+    pub(crate) seq: i64,
+    pub(crate) msg: ChatMessage,
+}
+
+/// `tell`: start one turn on resume for owner message(s) that were persisted
+/// to the transcript while `pause_all` was ON (`already_persisted = true`).
+pub(crate) struct StartPausedTurn {
+    pub(crate) id: Option<InputId>,
+    pub(crate) text: String,
+    pub(crate) channel: Option<crate::ChannelOrigin>,
+    pub(crate) ticket: Option<InputTicket>,
 }
 
 /// `tell` (137 R1-D1): the blocks the next opener of this session carries
@@ -998,6 +1085,9 @@ pub struct Session {
     /// 171 §9.3 (W-m): quiet harness results ([`QuietInput`]) waiting for the next turn,
     /// in arrival order. In memory only.
     quiet: Vec<Queued>,
+    /// Change B (`pause_all`): watcher task armed when `start_turn` holds inputs
+    /// back while paused; tells `DrainPaused` once `pause_all` flips OFF.
+    pause_all_waiter: Option<tokio::task::AbortHandle>,
 }
 
 impl Actor for Session {
@@ -1026,6 +1116,9 @@ impl Actor for Session {
         _: ActorStopReason,
     ) -> Result<(), Infallible> {
         self.shared.closed.cancel();
+        if let Some(h) = self.pause_all_waiter.take() {
+            h.abort();
+        }
         let detached = |s: &mut SessionState| {
             [
                 s.title_task.take(),
@@ -1409,6 +1502,7 @@ impl Session {
             gated: false,
             opener_context: Vec::new(),
             quiet: Vec::new(),
+            pause_all_waiter: None,
         }
     }
 
@@ -1765,6 +1859,8 @@ impl Session {
             advisory: None,
             passive: true,
             persist_when_idle: true,
+            already_persisted: false,
+            allow_paused: false,
             origin: Some(crate::InputOrigin::Harness),
         };
         self.shared
@@ -1825,6 +1921,50 @@ impl Session {
         }
     }
 
+    /// Change B (`pause_all` safety net): whether `inputs` must be held without
+    /// starting a turn because `pause_all` is ON and this session is not an
+    /// owner-driven session receiving an authorized owner-origin / in-tree input.
+    fn should_hold_turn_while_paused(&self, inputs: &[Queued]) -> bool {
+        if !self.shared.rt.is_paused_all() {
+            return false;
+        }
+        let allowed = self.shared.rt.is_owner_driven(self.shared.id)
+            && inputs.iter().any(|(_, i)| i.allow_paused);
+        !allowed
+    }
+
+    /// Push held `inputs` back to the front of `shared.steer`, preserving exact order.
+    fn requeue_front(&self, mut inputs: Vec<Queued>) {
+        let mut q = self.shared.steer.lock().unwrap_or_else(|p| p.into_inner());
+        inputs.append(&mut *q);
+        *q = inputs;
+    }
+
+    /// Arm a single watcher on `rt.pause_all_gate()` so held inputs drain once
+    /// `pause_all` turns OFF.
+    fn arm_pause_all_waiter(&mut self, me: &ActorRef<Self>) {
+        if self.pause_all_waiter.is_some() {
+            return;
+        }
+        let mut rx = self.shared.rt.pause_all_gate().subscribe();
+        let me = me.downgrade();
+        let handle = tokio::spawn(async move {
+            loop {
+                if !rx.borrow().paused {
+                    break;
+                }
+                if rx.changed().await.is_err() {
+                    return;
+                }
+            }
+            if let Some(me) = me.upgrade() {
+                let _ = me.tell(DrainPaused).await;
+            }
+        })
+        .abort_handle();
+        self.pause_all_waiter = Some(handle);
+    }
+
     /// Claim the state and start a turn over `inputs`, whose first entry fixes
     /// the turn's scope. Inputs are consumed here until one enters the frame,
     /// so `TurnStarted` can carry its seq (design doc 29 §4.2); the rest are
@@ -1833,6 +1973,13 @@ impl Session {
     /// straight back: no model call, no `TurnStarted`. `true` whenever the
     /// state is owned afterwards (a turn started, or one was already running).
     async fn start_turn(&mut self, inputs: Vec<Queued>, me: &ActorRef<Self>) -> bool {
+        // Change B (`pause_all` actor safety net): BEFORE claim()/take_input,
+        // hold non-owner / non-in-tree turns while paused, preserving input order.
+        if self.should_hold_turn_while_paused(&inputs) {
+            self.requeue_front(inputs);
+            self.arm_pause_all_waiter(me);
+            return false;
+        }
         // 47 §5.2: a resumed actor starts with an unread plan.
         // ponytail: version 0 also means "never had a plan", so such a session
         // re-reads one indexed row per turn start; keep a loaded flag if that shows.
@@ -2196,10 +2343,8 @@ impl Message<OpenerContext> for Session {
     }
 }
 
-impl Message<UserInput> for Session {
-    type Reply = ();
-
-    async fn handle(
+impl Session {
+    async fn handle_user_input(
         &mut self,
         UserInput {
             id,
@@ -2211,7 +2356,8 @@ impl Message<UserInput> for Session {
             defer,
             origin,
         }: UserInput,
-        ctx: &mut Context<Self, Self::Reply>,
+        allow_paused: bool,
+        ctx: &mut Context<Self, ()>,
     ) {
         if ticket.is_some() {
             self.unpark_run(&text);
@@ -2229,9 +2375,17 @@ impl Message<UserInput> for Session {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            already_persisted: false,
+            allow_paused,
             origin,
         };
-        if self.inflight.is_none() {
+        let queue_empty = self
+            .shared
+            .steer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
+        if self.inflight.is_none() && (allow_paused || queue_empty) {
             let me = ctx.actor_ref().clone();
             self.start_turn(vec![(id, input)], &me).await;
             return;
@@ -2248,8 +2402,137 @@ impl Message<UserInput> for Session {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push((id, input));
+        if self.inflight.is_none() && self.shared.rt.is_paused_all() {
+            let me = ctx.actor_ref().clone();
+            self.arm_pause_all_waiter(&me);
+        }
         if let Some(event) = event {
             self.shared.rt.publish(event).await;
+        }
+    }
+}
+
+impl Message<UserInput> for Session {
+    type Reply = ();
+
+    async fn handle(&mut self, u: UserInput, ctx: &mut Context<Self, Self::Reply>) {
+        self.handle_user_input(u, false, ctx).await;
+    }
+}
+
+impl Message<AllowedUserInput> for Session {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        AllowedUserInput(u): AllowedUserInput,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) {
+        self.handle_user_input(u, true, ctx).await;
+    }
+}
+
+/// Internal `tell` fired when `pause_all` flips OFF so any inputs held by
+/// `Session::start_turn` drain in exact arrival order.
+struct DrainPaused;
+
+impl Message<DrainPaused> for Session {
+    type Reply = ();
+
+    async fn handle(&mut self, _: DrainPaused, ctx: &mut Context<Self, Self::Reply>) {
+        self.pause_all_waiter = None;
+        if self.inflight.is_some() {
+            return;
+        }
+        if self.shared.rt.is_paused_all() {
+            let has_queued = !self
+                .shared
+                .steer
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty();
+            if has_queued {
+                let me = ctx.actor_ref().clone();
+                self.arm_pause_all_waiter(&me);
+            }
+            return;
+        }
+        let me = ctx.actor_ref().clone();
+        self.drain_queued_batches(&me, false).await;
+    }
+}
+
+impl Message<RecordPausedUser> for Session {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        RecordPausedUser { seq, msg }: RecordPausedUser,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        if let Some(state) = self.state.as_mut()
+            && !state.history.iter().any(|(s, _)| *s == seq)
+        {
+            state.history.push((seq, msg));
+            if let Some(ls) = state.log_state.as_ref() {
+                *self.shared.log_live.write() = LogLiveSnapshot::from_state(ls, &state.history);
+            }
+        }
+    }
+}
+
+impl Message<StartPausedTurn> for Session {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        StartPausedTurn {
+            id,
+            text,
+            channel,
+            ticket,
+        }: StartPausedTurn,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) {
+        if ticket.is_some() {
+            self.unpark_run(&text);
+        }
+        let input = Input {
+            text,
+            channel,
+            files: Vec::new(),
+            context: std::mem::take(&mut self.opener_context),
+            replay: None,
+            ticket,
+            scope: None,
+            peer: None,
+            defer: false,
+            advisory: None,
+            passive: false,
+            persist_when_idle: false,
+            already_persisted: true,
+            allow_paused: false,
+            origin: Some(crate::InputOrigin::User),
+        };
+        let queue_empty = self
+            .shared
+            .steer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
+        if self.inflight.is_none() && queue_empty {
+            let me = ctx.actor_ref().clone();
+            self.start_turn(vec![(id, input)], &me).await;
+            return;
+        }
+        self.shared
+            .steer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((id, input));
+        if self.inflight.is_none() && self.shared.rt.is_paused_all() {
+            let me = ctx.actor_ref().clone();
+            self.arm_pause_all_waiter(&me);
         }
     }
 }
@@ -2286,6 +2569,8 @@ impl Message<QuietInput> for Session {
             advisory: None,
             passive: self.inflight.is_some(),
             persist_when_idle: false,
+            already_persisted: false,
+            allow_paused: false,
             origin: Some(crate::InputOrigin::Harness),
         };
         if input.passive {
@@ -2409,10 +2694,13 @@ impl Message<Resume> for Session {
     }
 }
 
-impl Message<PeerInput> for Session {
-    type Reply = Result<(), String>;
-
-    async fn handle(&mut self, m: PeerInput, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+impl Session {
+    async fn handle_peer_input(
+        &mut self,
+        m: PeerInput,
+        allow_paused: bool,
+        ctx: &mut Context<Self, Result<(), String>>,
+    ) -> Result<(), String> {
         if m.record.session != self.shared.id {
             return Err(format!(
                 "exchange {} is addressed to {}, not this session",
@@ -2440,21 +2728,53 @@ impl Message<PeerInput> for Session {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            already_persisted: false,
+            allow_paused,
             origin: Some(crate::InputOrigin::Harness),
         };
-        if self.inflight.is_none() {
+        let queue_empty = self
+            .shared
+            .steer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
+        if self.inflight.is_none() && (allow_paused || queue_empty) {
             let me = ctx.actor_ref().clone();
             self.start_turn(vec![(None, input)], &me).await;
         } else {
             // Steered into the running turn at its next batch when its scope
-            // admits it, else waits for its own turn (`TurnDone`).
+            // admits it, else waits for its own turn (`TurnDone` / `DrainPaused`).
             self.shared
                 .steer
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .push((None, input));
+            if self.inflight.is_none() && self.shared.rt.is_paused_all() {
+                let me = ctx.actor_ref().clone();
+                self.arm_pause_all_waiter(&me);
+            }
         }
         Ok(())
+    }
+}
+
+impl Message<PeerInput> for Session {
+    type Reply = Result<(), String>;
+
+    async fn handle(&mut self, m: PeerInput, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.handle_peer_input(m, false, ctx).await
+    }
+}
+
+impl Message<AllowedPeerInput> for Session {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        AllowedPeerInput(m): AllowedPeerInput,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.handle_peer_input(m, true, ctx).await
     }
 }
 
@@ -2879,6 +3199,10 @@ impl Message<RestartTurn> for Session {
         m: RestartTurn,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        let owner_driven = self.shared.rt.is_owner_driven(self.shared.id);
+        if self.shared.rt.is_paused_all() && !owner_driven {
+            return Err(runtime::PAUSED_ERROR.into());
+        }
         if !self.idle() {
             return Err("turn in flight".into());
         }
@@ -2903,6 +3227,8 @@ impl Message<RestartTurn> for Session {
                 advisory: None,
                 passive: false,
                 persist_when_idle: false,
+                already_persisted: false,
+                allow_paused: owner_driven,
                 origin: Some(crate::InputOrigin::User),
             },
             None => {
@@ -2931,6 +3257,8 @@ impl Message<RestartTurn> for Session {
                     advisory: None,
                     passive: false,
                     persist_when_idle: false,
+                    already_persisted: false,
+                    allow_paused: owner_driven,
                     origin: None,
                 }
             }
@@ -2955,6 +3283,9 @@ impl Message<CancelTurn> for Session {
             c.cancel();
         }
         if m.drain_queue {
+            if let Some(h) = self.pause_all_waiter.take() {
+                h.abort();
+            }
             self.drop_queued(|_| true, "stopped by parent", true).await;
         } else if self.inflight.is_some() {
             // 125 §4.10: the user's Stop preserves queued advisor steers as
@@ -3018,6 +3349,20 @@ impl Message<SteerAdvisory> for Session {
     type Reply = ();
 
     async fn handle(&mut self, m: SteerAdvisory, ctx: &mut Context<Self, Self::Reply>) {
+        if self.shared.rt.is_paused_all() {
+            if let Some(ticket) = m.ticket {
+                continuation::notify(InputDropped {
+                    session: self.shared.id,
+                    ticket,
+                })
+                .await;
+            }
+            tracing::debug!(
+                session = %self.shared.id,
+                "pause_all: refusing SteerAdvisory while engine is paused"
+            );
+            return;
+        }
         let blocker = m
             .advisory
             .notes
@@ -3084,8 +3429,32 @@ fn advisory_input(
         advisory: Some(advisory),
         passive,
         persist_when_idle: false,
+        already_persisted: false,
+        allow_paused: false,
         origin: Some(crate::InputOrigin::Harness),
     }
+}
+
+/// Side-call policy while `pause_all` is engaged (round 5):
+/// - **RUN** inside an owner-driven tree (waited on by the owner's active turn):
+///   `Round`, `Compaction` (manual + auto-compaction), `Harvest`, `Vision`,
+///   `ApprovalExplain`, `Escalate` (local decision / `knowledge_peek` tier-2), `Endless`.
+/// - **HOLD / REFUSE** even inside an owner-driven tree (background side calls):
+///   `Title` (auto-title — owner sees default/untitled name until resume),
+///   `Consult` (advisor — owner sees no background advisor nudges until resume),
+///   `Dream`, `Autoresearch`, `CodeMap`, `CellNudge`, `Polish`.
+#[inline]
+pub(crate) fn side_call_allowed_while_paused(kind: CallKind) -> bool {
+    matches!(
+        kind,
+        CallKind::Round
+            | CallKind::Compaction
+            | CallKind::Harvest
+            | CallKind::Vision
+            | CallKind::ApprovalExplain
+            | CallKind::Escalate
+            | CallKind::Endless
+    )
 }
 
 /// 57 §2 `SideCall`: resolve the role here (the session's own model is only
@@ -3100,6 +3469,14 @@ impl Message<crate::SideCall> for Session {
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
+        let allowed_while_paused = self.shared.rt.is_owner_driven(self.shared.id)
+            && side_call_allowed_while_paused(m.kind);
+        if self.shared.rt.is_paused_all() && !allowed_while_paused {
+            if let Some(tx) = tx {
+                tx.send(Err(runtime::PAUSED_ERROR.to_owned()));
+            }
+            return reply;
+        }
         let model = self.shared.role_model(&m.role);
         let side = self.shared.side(self.entered.flatten());
         tokio::spawn(async move {
@@ -3135,6 +3512,12 @@ impl Message<crate::approval_explain::ExplainSideCall> for Session {
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
+        if self.shared.rt.is_paused_all() && !self.shared.rt.is_owner_driven(self.shared.id) {
+            if let Some(tx) = tx {
+                tx.send(Err(runtime::PAUSED_ERROR.to_owned()));
+            }
+            return reply;
+        }
         let model = self.shared.role_model(&crate::ModelRole::Approval);
         let side = self.shared.side(self.entered.flatten());
         tokio::spawn(async move {
@@ -3538,6 +3921,10 @@ impl Message<CompactNow> for Session {
     async fn handle(&mut self, m: CompactNow, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
+        if self.shared.rt.is_paused_all() && !self.shared.rt.is_owner_driven(self.shared.id) {
+            tx.send(Err(runtime::PAUSED_ERROR.into()));
+            return reply;
+        }
         let Some(state) = self.claim().await.filter(|_| self.inflight.is_none()) else {
             // 201 (P5): an endless chat trims at its next turn boundary.
             if let Some(e) = self.shared.endless.as_ref().filter(|e| {
@@ -3613,6 +4000,10 @@ impl Message<HarvestNow> for Session {
     async fn handle(&mut self, _: HarvestNow, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
+        if self.shared.rt.is_paused_all() && !self.shared.rt.is_owner_driven(self.shared.id) {
+            tx.send(Err(runtime::PAUSED_ERROR.into()));
+            return reply;
+        }
         let Some(state) = self.claim().await.filter(|_| self.inflight.is_none()) else {
             tx.send(Err("turn in flight".into()));
             return reply;
@@ -3685,13 +4076,23 @@ impl Message<TurnDone> for Session {
             .await;
         }
         let me = ctx.actor_ref().clone();
+        self.drain_queued_batches(&me, true).await;
+    }
+}
+
+impl Session {
+    /// Drain queued batches from `shared.steer` until a turn starts, the queue
+    /// empties, or `start_turn` holds the batch back while `pause_all` is ON.
+    async fn drain_queued_batches(&mut self, me: &ActorRef<Self>, publish_settled: bool) {
         loop {
             let Some(batch) = self.next_batch() else {
                 // 48 §3.3: one coalesced notification per handback (turn, `/compact`,
                 // harvest) so clients reconcile live cards with persisted identities.
                 // With queued input the next turn starts at once: clients see it
                 // busy through `TurnStarted`, and its own handback notifies later.
-                self.publish_revision("settled").await;
+                if publish_settled {
+                    self.publish_revision("settled").await;
+                }
                 return;
             };
             // 125 §4.10: passive-only leftovers (asides, preserved steers)
@@ -3727,7 +4128,15 @@ impl Message<TurnDone> for Session {
             if remaining.is_empty() {
                 continue;
             }
-            if self.start_turn(remaining, &me).await {
+            if self.start_turn(remaining, me).await {
+                return;
+            }
+            if self.pause_all_waiter.is_some() {
+                // `start_turn` held the batch back while `pause_all` is ON;
+                // stop draining until `DrainPaused` wakes us on resume.
+                if publish_settled {
+                    self.publish_revision("settled").await;
+                }
                 return;
             }
         }
@@ -3945,6 +4354,8 @@ struct Turn {
     hint_since: usize,
     /// Tool calls dispatched this turn, the harvest trigger (10 §5.2).
     calls: u32,
+    /// Tool invocations recorded during this turn (for flag-only pacer detection).
+    turn_tools: Vec<crate::TurnToolCall>,
     /// The session's seated working directory (140 F4E), else the process
     /// cwd; resolved once per turn.
     cwd: PathBuf,
@@ -4927,6 +5338,7 @@ pub(crate) fn direct_specs(
     subagents: bool,
     toolset: Option<&Toolset>,
     status_tool: bool,
+    context_marks: bool,
 ) -> Vec<ToolSpec> {
     let runtime = runtime && toolset.is_none_or(|t| t.runtime);
     let floor = runtime && runtime_only && toolset.is_none();
@@ -4942,10 +5354,12 @@ pub(crate) fn direct_specs(
     if listed(todo::NAME) {
         specs.push(todo::spec());
     }
-    // TODO(01a2505a-7ac1): move trim/pin into their tool profile group
-    for s in crate::context_marks::specs() {
-        if listed(&s.name) {
-            specs.push(s);
+    // 244: `trim` / `pin` belong to the `context` group (`cat:context`).
+    if context_marks {
+        for s in crate::context_marks::specs() {
+            if listed(&s.name) {
+                specs.push(s);
+            }
         }
     }
     // 212 §15: `agent.status_tool` off offers no `set_status` (nor its nudge or sentence).
@@ -4980,18 +5394,21 @@ pub(crate) fn awaitable_locals() -> impl Iterator<Item = ToolSpec> {
 }
 
 /// The plugins' prompt blocks for [`frame::baseline`]; a `toolset` keeps only
-/// its `prompts` plugins (`meetings/06-live-toolset.md` §1.4). An unattended
-/// session (a subagent or a scheduled run: nobody reads it directly) gets
-/// [`frame::UNATTENDED_LINE`] in place of the `surface` block and no `app`
-/// block; every other block stays.
+/// its `prompts` plugins (`meetings/06-live-toolset.md` §1.4), and `hidden_groups`
+/// drops any `plugin.*` block whose mapped tool groups are all off for the session
+/// (design 244). An unattended session (a subagent or a scheduled run: nobody reads
+/// it directly) gets [`frame::UNATTENDED_LINE`] in place of the `surface` block and
+/// no `app` block; every other block stays.
 pub(crate) fn prompt_blocks(
     blocks: Vec<(&'static str, String)>,
     toolset: Option<&Toolset>,
     attended: bool,
+    hidden_groups: &HashSet<String>,
 ) -> String {
     blocks
         .into_iter()
         .filter(|(plugin, _)| toolset.is_none_or(|t| t.prompts.iter().any(|p| p == plugin)))
+        .filter(|(plugin, _)| crate::prompt_sections::plugin_prompt_visible(plugin, hidden_groups))
         .filter_map(|(plugin, block)| match plugin {
             _ if attended => Some(block),
             "surface" => Some(frame::UNATTENDED_LINE.to_owned()),
@@ -5060,6 +5477,7 @@ impl Turn {
             resume_call: parking_lot::Mutex::new(None),
             last_round_call_id: parking_lot::Mutex::new(None),
             finished_written: false,
+            turn_tools: Vec::new(),
             resume_from: None,
             resume_lost_jobs: Vec::new(),
             view: None,
@@ -5070,12 +5488,37 @@ impl Turn {
     }
 
     /// Hydrate persisted `trim`/`pin` marks and trimmed ranges once per session actor.
+    ///
+    /// Re-derives in-memory stubs for `Trim` marks already persisted with `applied = 1`
+    /// so a mid-epoch restart (when `Store::frame` reloads raw untouched `messages` rows)
+    /// keeps early-trimmed items stubbed and restores `active_saved_tokens` for metrics
+    /// without mutating raw rows, duplicating `session_trimmed_ranges`, or touching
+    /// pending (`applied = 0`) marks.
     async fn ensure_context_marks_loaded(&mut self) {
         if self.state.context_marks.loaded {
             return;
         }
         match self.shared.store.load_context_marks(self.shared.id).await {
-            Ok(loaded) => {
+            Ok(mut loaded) => {
+                if loaded
+                    .marks
+                    .iter()
+                    .any(|m| m.kind == crate::context_marks::MarkKind::Trim && m.applied)
+                {
+                    let reapplied = crate::context_marks::reapply_applied_marks(
+                        &self.state.history,
+                        &loaded.marks,
+                    );
+                    if reapplied.saved_tokens > 0
+                        || reapplied.history.len() != self.state.history.len()
+                        || !reapplied.trimmed_ranges.is_empty()
+                    {
+                        self.state.history = reapplied.history;
+                        self.since = self.since.min(self.state.history.len());
+                        self.hint_since = self.hint_since.min(self.state.history.len());
+                        loaded.active_saved_tokens = reapplied.saved_tokens;
+                    }
+                }
                 self.state.context_marks = loaded;
             }
             Err(e) => {
@@ -7110,19 +7553,28 @@ impl Turn {
                 .as_ref()
                 .is_some_and(|e| e.take_trim_request(id));
         self.ensure_context_marks_loaded().await;
-        let cut = tail::trim(
+        let should_trim = tail::trim(
             &self.state.history,
             u64::from(low),
             u64::from(high),
             cold || asked,
-        );
+        )
+        .is_some();
         let mut trimmed = false;
-        if cut.is_some() || forced {
+        if should_trim || forced {
             let _ = self
                 .apply_context_marks(crate::context_marks::TrimMode::Boundary)
                 .await;
+            // Compute `keep_from` after `apply_context_marks` coalesces contiguous
+            // whole-trimmed messages into a single stub; using a pre-coalescing index
+            // shifts past the intended tail boundary when earlier messages shrink.
+            let cut = if should_trim {
+                tail::trim(&self.state.history, u64::from(low), u64::from(high), true)
+            } else {
+                None
+            };
             let before = tail::bytes(&self.state.history);
-            let keep_from = cut.map_or(0, |c| c.keep_from).min(self.state.history.len());
+            let keep_from = cut.map_or(0, |c| c.keep_from);
             let pinned_keep = crate::context_marks::pinned_survivors(
                 &self.state.history,
                 keep_from,
@@ -7312,21 +7764,30 @@ impl Turn {
         // while a turn ran): down to the low mark even under the high mark.
         let asked = asked || endless.take_trim_request(id);
         self.ensure_context_marks_loaded().await;
-        let cut = tail::trim(
+        let should_trim = tail::trim(
             &self.state.history,
             u64::from(low),
             u64::from(high),
             cold || asked,
-        );
+        )
+        .is_some();
         let mut trimmed = fresh;
         // 201 R1-3b: rows removed from the context: a new generation now,
         // so the frozen view no longer shows them.
         let regen = !fresh && endless.take_regen_request(id);
-        if cut.is_some() || forced || regen {
+        if should_trim || forced || regen {
             let _ = self
                 .apply_context_marks(crate::context_marks::TrimMode::Boundary)
                 .await;
-            let keep_from = cut.map_or(0, |c| c.keep_from).min(self.state.history.len());
+            // Compute `keep_from` after `apply_context_marks` coalesces contiguous
+            // whole-trimmed messages into a single stub; using a pre-coalescing index
+            // shifts past the intended tail boundary when earlier messages shrink.
+            let cut = if should_trim {
+                tail::trim(&self.state.history, u64::from(low), u64::from(high), true)
+            } else {
+                None
+            };
+            let keep_from = cut.map_or(0, |c| c.keep_from);
             let pinned_keep = crate::context_marks::pinned_survivors(
                 &self.state.history,
                 keep_from,
@@ -7921,6 +8382,11 @@ impl Turn {
             self.shared.store.effective_notebook(prompt_subject).await,
             Ok(Some(_))
         );
+        let hidden_groups = registry
+            .ask(HiddenGroups(Some(self.shared.id)))
+            .await
+            .unwrap_or_default();
+        let context_marks_on = !hidden_groups.contains("context");
         let mut prompts = registry.ask(ListPrompts).await.unwrap_or_default();
         if !self.shared.cfg.knowledge_peek {
             without_peek(&mut specs, &mut prompts);
@@ -7929,6 +8395,7 @@ impl Turn {
         self.cells_on = attended
             && self.shared.kind != SessionKind::Advisor
             && prompts.iter().any(|(plugin, _)| *plugin == "cells")
+            && crate::prompt_sections::plugin_prompt_visible("cells", &hidden_groups)
             && toolset
                 .as_ref()
                 .is_none_or(|t| t.prompts.iter().any(|p| p == "cells"));
@@ -7943,7 +8410,7 @@ impl Turn {
                 .map(String::as_str)
         };
         let blocks = crate::notebooks::prompt_blocks_with(
-            prompt_blocks(prompts, toolset.as_ref(), attended),
+            prompt_blocks(prompts, toolset.as_ref(), attended, &hidden_groups),
             bound,
             notebooks_override,
         );
@@ -8110,7 +8577,8 @@ impl Turn {
         }
         // Model-directed context trimming/pinning guidance under the context-mode section
         // (placed before LOG_DOC/VIEW_DOC so those continue to close the system prompt).
-        if !advisor
+        if context_marks_on
+            && !advisor
             && !contact
             && toolset.as_ref().is_none_or(|t| {
                 t.tools
@@ -8160,6 +8628,7 @@ impl Turn {
             effective_depth < self.shared.cfg.subagents.max_depth,
             toolset.as_ref(),
             self.shared.cfg.status_tool,
+            context_marks_on,
         );
         // 125 §4.1: the advisor gets `advise` and no `todo`; R1.3: an advised
         // Chat session (or a subagent under one) gets `consult`.
@@ -8278,7 +8747,7 @@ impl Turn {
         let budget = self.shared.budget.read().clone();
         // Per-agent limits: count and enforce max_model_calls_per_hour before opening a provider call.
         let limit_gate = self.shared.limit_gate.read().clone();
-        if let Some(gate) = limit_gate {
+        let limit_lineage = if let Some(gate) = &limit_gate {
             let mut lineage = self
                 .shared
                 .store
@@ -8296,8 +8765,16 @@ impl Turn {
             {
                 return Err(Abort::Model(reason));
             }
-        }
+            Some(lineage)
+        } else {
+            None
+        };
         loop {
+            let allowed_while_paused = side_call_allowed_while_paused(kind)
+                && self.shared.rt.is_owner_driven(self.shared.id);
+            if self.shared.rt.is_paused_all() && !allowed_while_paused {
+                return Err(Abort::Model(runtime::PAUSED_ERROR.to_owned()));
+            }
             let reserved = Reserved::open(
                 &self.shared.store,
                 &self.shared.rt,
@@ -8354,6 +8831,20 @@ impl Turn {
                 *self.last_round_call_id.lock() = reserved.id().map(str::to_owned);
             }
             reserved.settle(status, usage, &current.model).await;
+            if let (Some(gate), Some(lineage), Some(u)) = (&limit_gate, &limit_lineage, usage) {
+                let total_tokens = u
+                    .prompt_tokens
+                    .and_then(|n| u64::try_from(n).ok())
+                    .unwrap_or(0)
+                    .saturating_add(
+                        u.completion_tokens
+                            .and_then(|n| u64::try_from(n).ok())
+                            .unwrap_or(0),
+                    );
+                if total_tokens > 0 {
+                    gate.record_model_usage(self.shared.id, lineage, total_tokens);
+                }
+            }
             let e = match r {
                 Ok(end) => return Ok(end),
                 Err(Abort::Model(e)) => e,
@@ -8412,7 +8903,9 @@ impl Turn {
                     continue;
                 }
             }
-            if !matches!(compact::classify(&e), compact::Failure::Transient) {
+            if runtime::is_paused_error(&e)
+                || !matches!(compact::classify(&e), compact::Failure::Transient)
+            {
                 return Err(Abort::Model(e));
             }
             if !text.is_empty() || calls {
@@ -8495,9 +8988,14 @@ impl Turn {
         } else {
             opts
         };
-        let open = current
-            .backend
-            .stream(&current.model, req, &opts, conversation);
+        let owner_session = side_call_allowed_while_paused(kind).then_some(self.shared.id);
+        let open = current.backend.stream_with_owner(
+            &current.model,
+            req,
+            &opts,
+            conversation,
+            owner_session,
+        );
         let mut stream = tokio::select! {
             _ = self.cancel.cancelled() => return Err(self.aborted()),
             r = open => r.map_err(Abort::Model)?,
@@ -8757,6 +9255,30 @@ impl Turn {
         } else {
             None
         };
+        if input.already_persisted {
+            if let Some(turn) = self.turn
+                && let Err(e) = self
+                    .shared
+                    .store
+                    .input_accepted(self.shared.id, turn, None, "user")
+                    .await
+            {
+                tracing::warn!(session = %self.shared.id, "pause_all input_accepted: {e:#}");
+            }
+            if let Some(seq) = self.state.history.last().map(|(s, _)| *s) {
+                self.first_seq.get_or_insert(seq);
+            }
+            if let (Some(ticket), Some(turn)) = (ticket, self.turn) {
+                self.control_epoch.get_or_insert(ticket.epoch);
+                continuation::notify(InputConsumed {
+                    session: self.shared.id,
+                    id: ticket.id,
+                    turn,
+                })
+                .await;
+            }
+            return true;
+        }
         let msg = match input.replay.take() {
             Some(m) => m,
             // 125 §5.4 / 238 Round-3 fix A: an advisory row or passive stream note
@@ -9410,6 +9932,7 @@ impl Turn {
             scope: self.scope.scope,
             text: self.result_text(),
             stop_reason: stop_reason.clone(),
+            tools: std::mem::take(&mut self.turn_tools),
         })
         .await;
         self.publish(AgentEvent::TurnFinished {
@@ -10730,6 +11253,11 @@ impl Turn {
             })) => outs,
         };
         for (i, out) in remote.into_iter().zip(outs) {
+            self.turn_tools.push(crate::TurnToolCall {
+                name: calls[i].fn_name.clone(),
+                code: None,
+                inner_calls: Vec::new(),
+            });
             outputs[i] =
                 Some(out.unwrap_or_else(|e| ToolOutput::err(format!("tool registry: {e}"))));
         }
@@ -10872,6 +11400,13 @@ impl Turn {
             crash_point(&crash::call_point(i, crash::CALL_BEFORE_FINISHED));
             self.journal_finished(&call.call_id, &out).await;
             crash_point(&crash::call_point(i, crash::CALL_AFTER_FINISHED));
+            if call.fn_name != repl::NAME {
+                self.turn_tools.push(crate::TurnToolCall {
+                    name: call.fn_name.clone(),
+                    code: None,
+                    inner_calls: Vec::new(),
+                });
+            }
             outputs[i] = Some(out);
         }
         // 109 §9.2 step 3 / 139 §6.1 step 4: a batch cut by the shutdown
@@ -10933,6 +11468,7 @@ impl Turn {
             }
         };
         let mut skipped: Vec<bool> = vec![false; calls.len()];
+        let mut kept_in_batch: Vec<bool> = vec![false; calls.len()];
         let outs: Vec<ToolOutput> = calls
             .iter()
             .zip(outputs)
@@ -10942,13 +11478,19 @@ impl Turn {
                     .iter()
                     .find(|r| r.call_id == call.call_id && r.state.is_terminal());
                 match (row, out) {
-                    (Some(r), _) => ToolOutput {
-                        content: r.output.clone().unwrap_or_default(),
-                        is_error: r.is_error,
-                        files: r.files.clone(),
-                        structured: None,
-                    },
-                    (None, Some(out)) => out,
+                    (Some(r), _) => {
+                        kept_in_batch[i] = true;
+                        ToolOutput {
+                            content: r.output.clone().unwrap_or_default(),
+                            is_error: r.is_error,
+                            files: r.files.clone(),
+                            structured: None,
+                        }
+                    }
+                    (None, Some(out)) => {
+                        kept_in_batch[i] = true;
+                        out
+                    }
                     (None, None) => {
                         skipped[i] = true;
                         ToolOutput::err("cancelled by user")
@@ -10956,6 +11498,34 @@ impl Turn {
                 }
             })
             .collect();
+        // Feed per-agent team health counters (tool_errors and repeated identical tool calls).
+        let tool_limit_gate = self.shared.limit_gate.read().clone();
+        if let Some(gate) = tool_limit_gate {
+            let mut lineage = self
+                .shared
+                .store
+                .lineage(session)
+                .await
+                .map(|l| l.chain)
+                .unwrap_or_else(|_| vec![session]);
+            if let Some(desk) = self.shared.stream_of
+                && !lineage.contains(&desk)
+            {
+                lineage.push(desk);
+            }
+            for (i, (call, out)) in calls.iter().zip(&outs).enumerate() {
+                if skipped[i] {
+                    continue;
+                }
+                gate.record_tool_result(
+                    session,
+                    &lineage,
+                    &call.fn_name,
+                    hash_json_value(&call.fn_arguments),
+                    out.is_error,
+                );
+            }
+        }
         // 36 §4.3: the (name, args) of an error result seen twice in a row this turn.
         let mut repeat: Option<String> = None;
         let mut failed = false;
@@ -11119,6 +11689,7 @@ impl Turn {
         // and the turn ends instead of running on an unsaved frame.
         let mut msg = ChatMessage::from(responses);
         let mut changed = None;
+        let batch_stored;
         crash_point(crash::BATCH_BEFORE_MESSAGE);
         match plan.filter(|p| *p != self.state.todos) {
             None => {
@@ -11129,7 +11700,7 @@ impl Turn {
                     .await
                     .map(|(seq, _)| seq);
                 crate::diff_output::strip_message(&mut msg);
-                self.record(msg, r).await;
+                batch_stored = self.record(msg, r).await;
             }
             Some(items) => {
                 let committed = self
@@ -11150,6 +11721,7 @@ impl Turn {
                         self.state.todos = items;
                         self.state.todo_version = snapshot.version;
                         changed = Some(snapshot);
+                        batch_stored = true;
                     }
                     Err(e) => {
                         let e = format!("store: {e:#}");
@@ -11167,6 +11739,8 @@ impl Turn {
                             self.publish(event).await;
                         }
                         self.error(e).await;
+                        self.settle_waited_calls(&calls, &outs, &kept_in_batch, false)
+                            .await;
                         return Round::Stop("error".into());
                     }
                 }
@@ -11200,10 +11774,56 @@ impl Turn {
                 out,
             ));
         }
+        // Settle every `python` and `wait_peer` enclosing call in this batch:
+        // deregister exchanges consumed by calls whose real terminal output was
+        // persisted (`keep = true`), and release exchanges consumed by calls
+        // that were cancelled, skipped, or failed to store (`keep = false`).
+        self.settle_waited_calls(&calls, &outs, &kept_in_batch, batch_stored)
+            .await;
         if cancelled {
             return Round::Stop("cancelled".into());
         }
         Round::Tools
+    }
+
+    /// Settle blocking `wait_peer` exchanges registered under each enclosing
+    /// `python` or `wait_peer` call in the batch, and clear inner-call mappings.
+    async fn settle_waited_calls(
+        &self,
+        calls: &[ToolCall],
+        outs: &[ToolOutput],
+        kept_in_batch: &[bool],
+        batch_stored: bool,
+    ) {
+        let session = self.shared.id;
+        let wait_name = <crate::peers::WaitPeerTool as tools::Tool>::NAME;
+        let relevant: Vec<(String, bool)> = calls
+            .iter()
+            .zip(outs)
+            .zip(kept_in_batch)
+            .filter(|((c, _), _)| c.fn_name == repl::NAME || c.fn_name == wait_name)
+            .map(|((c, out), &kept)| {
+                let keep = kept && batch_stored && !(c.fn_name == wait_name && out.is_error);
+                (c.call_id.clone(), keep)
+            })
+            .collect();
+        if relevant.is_empty() {
+            return;
+        }
+        if let Ok(Some(agents)) = ActorRef::<Agents>::lookup(AGENT_ACTOR) {
+            for (enclosing_call_id, keep) in &relevant {
+                let _ = agents
+                    .tell(crate::activity::SettleWaitedCall {
+                        caller: session,
+                        enclosing_call_id: enclosing_call_id.clone(),
+                        keep: *keep,
+                    })
+                    .await;
+            }
+        }
+        for (enclosing_call_id, _) in &relevant {
+            crate::peers::clear_enclosing_calls(session, enclosing_call_id);
+        }
     }
 
     /// The loop-local `python` tool (08 §3.1): one [`Repl`] per turn, opened on
@@ -11263,7 +11883,13 @@ impl Turn {
             self.state.todo_touched_round = round;
         }
         let inner_calls = std::mem::take(&mut repl.inner_calls);
+        let inner_call_names = std::mem::take(&mut repl.inner_call_names);
         let reminder_touched = std::mem::take(&mut repl.reminder_touched);
+        self.turn_tools.push(crate::TurnToolCall {
+            name: repl::NAME.to_owned(),
+            code: Some(code),
+            inner_calls: inner_call_names,
+        });
         self.state.tool_calls_since_status += inner_calls;
         self.state
             .reminder_nudge
@@ -14198,6 +14824,7 @@ mod tests {
                 true,
                 true,
                 Some(&live),
+                true,
                 true
             )),
             ["brief_search", "meeting_topic"]
@@ -14217,6 +14844,7 @@ mod tests {
                 true,
                 true,
                 Some(&with_locals),
+                true,
                 true
             )),
             ["ask_user", "python", "todo"]
@@ -14229,6 +14857,7 @@ mod tests {
                 true,
                 true,
                 Some(&with_locals),
+                true,
                 true
             )),
             ["ask_user", "todo"]
@@ -14248,13 +14877,14 @@ mod tests {
                 true,
                 false,
                 Some(&spawn),
+                true,
                 true
             ))
             .is_empty()
         );
         // `None`: the floor with the runtime on, everything plus `todo`, `trim`/`pin`, and `set_status` without.
         assert_eq!(
-            names(direct_specs(registry(), true, true, true, None, true)),
+            names(direct_specs(registry(), true, true, true, None, true, true)),
             [
                 "ask_user",
                 "meeting_topic",
@@ -14267,7 +14897,15 @@ mod tests {
             ]
         );
         assert_eq!(
-            names(direct_specs(registry(), false, true, true, None, true)),
+            names(direct_specs(
+                registry(),
+                false,
+                true,
+                true,
+                None,
+                true,
+                true
+            )),
             [
                 "ask_user",
                 "brief_search",
@@ -14282,7 +14920,15 @@ mod tests {
         );
         // 212 §15: `agent.status_tool` off — no `set_status`, listed or not.
         assert_eq!(
-            names(direct_specs(registry(), true, true, true, None, false)),
+            names(direct_specs(
+                registry(),
+                true,
+                true,
+                true,
+                None,
+                false,
+                true
+            )),
             [
                 "ask_user",
                 "meeting_topic",
@@ -14291,6 +14937,26 @@ mod tests {
                 "spawn_subagent",
                 "todo",
                 "trim"
+            ]
+        );
+        // 244: `cat:context` off — no `trim` or `pin`.
+        assert_eq!(
+            names(direct_specs(
+                registry(),
+                true,
+                true,
+                true,
+                None,
+                true,
+                false
+            )),
+            [
+                "ask_user",
+                "meeting_topic",
+                "python",
+                "set_status",
+                "spawn_subagent",
+                "todo"
             ]
         );
         let with_status = Toolset {
@@ -14304,11 +14970,13 @@ mod tests {
                 true,
                 true,
                 Some(&with_status),
-                false
+                false,
+                true
             )),
             ["python"]
         );
 
+        let no_hidden = HashSet::new();
         let blocks = || {
             vec![
                 ("agent", "A".to_owned()),
@@ -14318,14 +14986,17 @@ mod tests {
                 ("web", "W".to_owned()),
             ]
         };
-        assert_eq!(prompt_blocks(blocks(), Some(&live), true), "M\n\nW");
         assert_eq!(
-            prompt_blocks(blocks(), None, true),
+            prompt_blocks(blocks(), Some(&live), true, &no_hidden),
+            "M\n\nW"
+        );
+        assert_eq!(
+            prompt_blocks(blocks(), None, true, &no_hidden),
             "A\n\nM\n\n## Show first, then tell\nS\n\n## Interactive screens: `app`\nP\n\nW"
         );
         // Unattended: the surface block becomes the plain-text line, in place; the app block goes.
         assert_eq!(
-            prompt_blocks(blocks(), None, false),
+            prompt_blocks(blocks(), None, false, &no_hidden),
             format!("A\n\nM\n\n{}\n\nW", frame::UNATTENDED_LINE)
         );
     }
@@ -14368,15 +15039,16 @@ mod tests {
     #[test]
     fn user_cells_block_only_where_someone_can_press_run() {
         const CELLS: &str = "## User cells\nA user cell is a fenced block the user runs.";
+        let no_hidden = HashSet::new();
         let blocks = || vec![("agent", "A".to_owned()), ("cells", CELLS.to_owned())];
-        let attended = prompt_blocks(blocks(), None, true);
+        let attended = prompt_blocks(blocks(), None, true, &no_hidden);
         assert_eq!(attended.matches("## User cells").count(), 1);
         assert_eq!(
             attended,
-            prompt_blocks(blocks(), None, true),
+            prompt_blocks(blocks(), None, true, &no_hidden),
             "same bytes every turn"
         );
-        assert!(!prompt_blocks(blocks(), None, false).contains("## User cells"));
+        assert!(!prompt_blocks(blocks(), None, false, &no_hidden).contains("## User cells"));
         let live = Toolset {
             tools: vec![],
             prompts: vec!["agent".into()],
@@ -14384,7 +15056,153 @@ mod tests {
             hint_limit: None,
             status_every: None,
         };
-        assert_eq!(prompt_blocks(blocks(), Some(&live), true), "A");
+        assert_eq!(prompt_blocks(blocks(), Some(&live), true, &no_hidden), "A");
+    }
+
+    /// 244: every `plugin.*` prompt block family follows its mapped tool group(s): present in the
+    /// built `Frame::request` system prompt when its group(s) are on, absent when ALL of its
+    /// group(s) are hidden for the session, and kept for always-on / unmapped blocks.
+    #[test]
+    fn prompt_blocks_filter_every_block_family_in_built_request() {
+        crate::with_test_registry(async {
+            let dir = crate::test_dir("prompt-blocks-groups");
+            let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            tools::registry::start(&rt).await.unwrap();
+            let reg = ActorRef::<ToolRegistry>::lookup(REGISTRY_ACTOR)
+                .unwrap()
+                .unwrap();
+
+            let build_system = |blocks: Vec<(&'static str, String)>,
+                                hidden_groups: &HashSet<String>,
+                                sid: SessionId|
+             -> String {
+                let joined = prompt_blocks(blocks, None, true, hidden_groups);
+                let baseline = frame::baseline_dated(
+                    dir.path(),
+                    None,
+                    "",
+                    &joined,
+                    None,
+                    None,
+                    true,
+                    false,
+                    false,
+                    false,
+                    dir.path(),
+                );
+                let history = [ChatMessage::user("hi")];
+                let (req, _) = Frame {
+                    tools: &[],
+                    system: &baseline,
+                    head: None,
+                    history: &history,
+                    trailer: None,
+                    vision: false,
+                    strip_reasoning: false,
+                    max_tokens: None,
+                }
+                .request(Transport::Anthropic, sid, None);
+                req.messages
+                    .iter()
+                    .filter(|m| m.role == ChatRole::System)
+                    .map(|m| text_of(&m.content))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+
+            for (plugin, groups) in crate::prompt_sections::PLUGIN_PROMPT_GROUPS {
+                let marker = format!("MARKER_FOR_PLUGIN_{plugin}");
+                let sid_on = SessionId::new();
+                let on_hidden = reg.ask(HiddenGroups(Some(sid_on))).await.unwrap();
+                let sys_on = build_system(vec![(*plugin, marker.clone())], &on_hidden, sid_on);
+                assert!(
+                    sys_on.contains(&marker),
+                    "plugin.{plugin} must be present when groups {groups:?} are on"
+                );
+
+                let sid_off = SessionId::new();
+                if groups.is_empty() {
+                    // Always-on block stays present even when all groups are hidden.
+                    let all_keys: Vec<String> = tools::builtins::CATEGORIES
+                        .iter()
+                        .map(|c| tools::category_key(c.id))
+                        .collect();
+                    reg.ask(tools::SetHidden {
+                        session: sid_off,
+                        tools: all_keys,
+                        hidden: true,
+                    })
+                    .await
+                    .unwrap();
+                    let off_hidden = reg.ask(HiddenGroups(Some(sid_off))).await.unwrap();
+                    let sys_off =
+                        build_system(vec![(*plugin, marker.clone())], &off_hidden, sid_off);
+                    assert!(
+                        sys_off.contains(&marker),
+                        "always-on plugin.{plugin} must remain present"
+                    );
+                } else {
+                    // Multi-group block stays present when only one group is hidden.
+                    if groups.len() > 1 {
+                        let sid_partial = SessionId::new();
+                        reg.ask(tools::SetHidden {
+                            session: sid_partial,
+                            tools: vec![tools::category_key(groups[0])],
+                            hidden: true,
+                        })
+                        .await
+                        .unwrap();
+                        let partial_hidden =
+                            reg.ask(HiddenGroups(Some(sid_partial))).await.unwrap();
+                        let sys_partial = build_system(
+                            vec![(*plugin, marker.clone())],
+                            &partial_hidden,
+                            sid_partial,
+                        );
+                        assert!(
+                            sys_partial.contains(&marker),
+                            "multi-group plugin.{plugin} must remain present when only {} is hidden",
+                            groups[0]
+                        );
+                    }
+                    // Hide ALL mapped groups -> block text must be absent from built request.
+                    reg.ask(tools::SetHidden {
+                        session: sid_off,
+                        tools: groups.iter().map(|g| tools::category_key(g)).collect(),
+                        hidden: true,
+                    })
+                    .await
+                    .unwrap();
+                    let off_hidden = reg.ask(HiddenGroups(Some(sid_off))).await.unwrap();
+                    let sys_off =
+                        build_system(vec![(*plugin, marker.clone())], &off_hidden, sid_off);
+                    assert!(
+                        !sys_off.contains(&marker),
+                        "plugin.{plugin} must be absent when all groups {groups:?} are hidden"
+                    );
+                }
+            }
+
+            // Unmapped plugin stays on by default even with all groups hidden.
+            let sid_unmapped = SessionId::new();
+            reg.ask(tools::SetHidden {
+                session: sid_unmapped,
+                tools: tools::builtins::CATEGORIES
+                    .iter()
+                    .map(|c| tools::category_key(c.id))
+                    .collect(),
+                hidden: true,
+            })
+            .await
+            .unwrap();
+            let all_hidden = reg.ask(HiddenGroups(Some(sid_unmapped))).await.unwrap();
+            let sys_unmapped = build_system(
+                vec![("future_unmapped", "MARKER_UNMAPPED".to_owned())],
+                &all_hidden,
+                sid_unmapped,
+            );
+            assert!(sys_unmapped.contains("MARKER_UNMAPPED"));
+        });
     }
 
     fn cells_of(reply: &str) -> Vec<surface::cell::Cell> {
@@ -15358,6 +16176,8 @@ mod tests {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            already_persisted: false,
+            allow_paused: false,
             origin: Some(crate::InputOrigin::Harness),
         }
     }
@@ -15376,6 +16196,8 @@ mod tests {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            already_persisted: false,
+            allow_paused: false,
             origin: None,
         }
     }
@@ -18192,6 +19014,8 @@ mod tests {
             advisory: None,
             passive: false,
             persist_when_idle: false,
+            already_persisted: false,
+            allow_paused: false,
             origin: None,
         })
         .await;
@@ -18498,6 +19322,8 @@ mod tests {
                     advisory: None,
                     passive: true,
                     persist_when_idle: false,
+                    already_persisted: false,
+                    allow_paused: false,
                     origin: Some(crate::InputOrigin::Harness),
                 },
             )
@@ -19228,5 +20054,348 @@ mod tests {
             .unwrap();
         assert_eq!(t_stream.log_tail_marks(2_000_000).await, (16_000, 48_000));
         assert_eq!(t_desk.log_tail_marks(2_000_000).await, (32_000, 96_000));
+    }
+
+    /// Regression test (Item 1): when several fully-trimmed messages before the
+    /// tail boundary coalesce into one stub, `keep_from` MUST be computed after
+    /// `apply_context_marks` so the kept tail is pinned to the exact intended
+    /// turn boundary rather than shifting past it.
+    #[tokio::test]
+    async fn log_and_endless_tail_keep_from_computed_after_coalescing() {
+        use crate::context_marks::{MarkKind, MarkTarget};
+
+        let dir = crate::test_dir("keep-from-after-coalesce");
+        let db = dir.path().join("sessions.sqlite");
+        let store = Store::open(&db, None).await.unwrap();
+        let log = crate::log_index::LogIndex::open(
+            dir.path().join("log.sqlite"),
+            db,
+            crate::LogConfig::default(),
+        )
+        .await
+        .unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let endless = crate::Endless::new(
+            store.clone(),
+            rt,
+            Client::new().unwrap(),
+            Auth::stub(dir.path()),
+            Arc::new(models::Catalog::load(dir.path())),
+            crate::EndlessConfig::default(),
+            None,
+        );
+
+        let setup_session = |mode: MemoryMode| {
+            let store = store.clone();
+            let log = log.clone();
+            let endless = endless.clone();
+            let dir_path = dir.path().to_path_buf();
+            async move {
+                let id = SessionId::new();
+                store
+                    .create_session(id, "fake/m", None, None, None)
+                    .await
+                    .unwrap();
+                store.set_session_memory(id, mode).await.unwrap();
+                store
+                    .set_endless_tail(
+                        id,
+                        Some(crate::TailOverride {
+                            mode: crate::TailMode::Fixed,
+                            low: 8_000.0,
+                            high: 16_000.0,
+                        }),
+                    )
+                    .await
+                    .unwrap();
+
+                // 4 turns: turns 0 & 1 (seqs s0..=s3) will be whole-trimmed and
+                // coalesced into a single stub; turn 2 (s4, s5) is large (12 KB);
+                // turn 3 (s6, s7) is the small (~2 KB) tail that MUST be kept.
+                let s0 = store.append(id, &ChatMessage::user("t0")).await.unwrap();
+                let _s1 = store
+                    .append(
+                        id,
+                        &ChatMessage::assistant(format!("a0 {}", "x".repeat(6_000))),
+                    )
+                    .await
+                    .unwrap();
+                let _s2 = store.append(id, &ChatMessage::user("t1")).await.unwrap();
+                let s3 = store
+                    .append(
+                        id,
+                        &ChatMessage::assistant(format!("a1 {}", "y".repeat(6_000))),
+                    )
+                    .await
+                    .unwrap();
+                let _s4 = store.append(id, &ChatMessage::user("t2")).await.unwrap();
+                let _s5 = store
+                    .append(
+                        id,
+                        &ChatMessage::assistant(format!("a2 {}", "z".repeat(12_000))),
+                    )
+                    .await
+                    .unwrap();
+                let s6 = store
+                    .append(id, &ChatMessage::user("t3-tail-user"))
+                    .await
+                    .unwrap();
+                let s7 = store
+                    .append(
+                        id,
+                        &ChatMessage::assistant(format!("t3-tail-reply {}", "w".repeat(2_000))),
+                    )
+                    .await
+                    .unwrap();
+
+                store
+                    .add_context_marks(
+                        id,
+                        MarkKind::Trim,
+                        &[MarkTarget::SeqRange { from: s0, to: s3 }],
+                        "old turns",
+                    )
+                    .await
+                    .unwrap();
+
+                let (mut s, _rx) =
+                    gateway_session(&dir_path, store.clone(), id, "http://127.0.0.1:1".into())
+                        .await;
+                s = s.with_log(log).with_endless(endless);
+                let (epoch, head, history) = store.frame(id).await.unwrap();
+                let turn = Turn::new(
+                    s.shared.clone(),
+                    Some(TurnId::new()),
+                    CancellationToken::new(),
+                    SessionState::resume(epoch, head, history),
+                );
+                (id, turn, vec![s6, s7])
+            }
+        };
+
+        // 1) Log mode (`Turn::log_tail`).
+        let (_log_id, mut log_turn, expected_log_tail) = setup_session(MemoryMode::Log).await;
+        let view = log_turn
+            .log_tail(&log, 200_000, false, false)
+            .await
+            .unwrap();
+        assert!(view.trimmed, "log tail should trigger boundary trim");
+        let kept_log_seqs: Vec<i64> = log_turn.state.history.iter().map(|(s, _)| *s).collect();
+        assert_eq!(
+            kept_log_seqs, expected_log_tail,
+            "log_tail must keep exact post-coalescing tail turn"
+        );
+        assert_eq!(view.first_seq, expected_log_tail[0]);
+
+        // 2) Endless mode (`Turn::endless_tail`) with an active generation at first_seq = 0.
+        let (endless_id, mut endless_turn, expected_endless_tail) =
+            setup_session(MemoryMode::Endless).await;
+        endless
+            .attach(
+                endless_id,
+                crate::endless::Attached {
+                    model: Resolved {
+                        id: "fake/m".into(),
+                        genai: "fake::m".into(),
+                        provider: Some("fake".into()),
+                        model: None,
+                    },
+                    effort: None,
+                    agent: "theuth".into(),
+                    store: None,
+                },
+            )
+            .await
+            .unwrap();
+        endless
+            .start_generation(endless_id, Some(0), 64_000, false)
+            .await
+            .unwrap();
+        let view = endless_turn
+            .endless_tail(&endless, 200_000, false)
+            .await
+            .unwrap();
+        assert!(view.trimmed, "endless tail should trigger boundary trim");
+        let kept_endless_seqs: Vec<i64> =
+            endless_turn.state.history.iter().map(|(s, _)| *s).collect();
+        assert_eq!(
+            kept_endless_seqs, expected_endless_tail,
+            "endless_tail must keep exact post-coalescing tail turn"
+        );
+        assert_eq!(view.first_seq, expected_endless_tail[0]);
+    }
+
+    /// Regression test (Item 3): an early-applied trim marks `applied = 1` in SQLite;
+    /// across a mid-epoch restart (rebuilding `SessionState` / `Turn` from the same
+    /// `Store::frame`), the trimmed item MUST remain stubbed, `active_saved_tokens`
+    /// and `call_trim_metrics` MUST stay consistent, raw `messages` rows stay intact,
+    /// and still-pending (`applied = 0`) marks are NOT prematurely applied.
+    #[tokio::test]
+    async fn early_trim_stub_and_metrics_survive_mid_epoch_restart() {
+        use crate::context_marks::TrimMode;
+        use genai::chat::{ToolCall, ToolResponse};
+
+        let dir = crate::test_dir("early-trim-restart");
+        let db = dir.path().join("sessions.sqlite");
+        let store = Store::open(&db, None).await.unwrap();
+        let id = SessionId::new();
+        store
+            .create_session(id, "fake/m", None, None, None)
+            .await
+            .unwrap();
+
+        let big_payload = format!(
+            "RAW_EARLY_TRIM_SENTINEL {} RAW_EARLY_TRIM_TAIL_SENTINEL",
+            "x".repeat(40_000)
+        );
+        let pending_payload = "PENDING_MARK_STAY_UNTOUCHED_ON_RELOAD";
+        let _s0 = store
+            .append(id, &ChatMessage::user("run big command"))
+            .await
+            .unwrap();
+        let _s1 = store
+            .append(
+                id,
+                &ChatMessage::from(vec![ToolCall {
+                    call_id: "call_big".into(),
+                    fn_name: "bash".into(),
+                    fn_arguments: serde_json::json!({"command": "cat big.log"}),
+                    thought_signatures: None,
+                }]),
+            )
+            .await
+            .unwrap();
+        let _s2 = store
+            .append(
+                id,
+                &ChatMessage::from(vec![ToolResponse::new("call_big", &big_payload)]),
+            )
+            .await
+            .unwrap();
+        let s_pending = store
+            .append(id, &ChatMessage::assistant(pending_payload))
+            .await
+            .unwrap();
+
+        let mk_turn = |dir_path: PathBuf, store: Store| async move {
+            let (s, _rx) =
+                gateway_session(&dir_path, store.clone(), id, "http://127.0.0.1:1".into()).await;
+            let (epoch, head, history) = store.frame(id).await.unwrap();
+            Turn::new(
+                s.shared.clone(),
+                Some(TurnId::new()),
+                CancellationToken::new(),
+                SessionState::resume(epoch, head, history),
+            )
+        };
+
+        // 1) Before restart: mark `call_big` and apply an early trim, then add a
+        //    second pending mark that must remain unapplied across reload.
+        let saved_before = {
+            let mut turn1 = mk_turn(dir.path().to_path_buf(), store.clone()).await;
+            let out = turn1
+                .run_context_mark(
+                    crate::context_marks::TRIM,
+                    &serde_json::json!({"items": ["call_big"], "why": "already extracted"}),
+                )
+                .await;
+            assert!(!out.is_error, "{}", out.content);
+
+            let saved = turn1.apply_context_marks(TrimMode::EarlyPayback).await;
+            assert!(saved > 0, "early trim must save tokens");
+            assert_eq!(turn1.state.context_marks.active_saved_tokens, saved);
+
+            let out2 = turn1
+                .run_context_mark(
+                    crate::context_marks::TRIM,
+                    &serde_json::json!({
+                        "items": [format!("seq:{s_pending}")],
+                        "why": "wait for boundary"
+                    }),
+                )
+                .await;
+            assert!(!out2.is_error, "{}", out2.content);
+            saved
+        };
+
+        // Raw SQLite row is still completely intact.
+        let (_, _, raw_history) = store.frame(id).await.unwrap();
+        let raw_tool_text = raw_history
+            .iter()
+            .flat_map(|(_, m)| m.content.iter())
+            .find_map(|p| match p {
+                ContentPart::ToolResponse(r) if r.call_id == "call_big" => Some(r.content.clone()),
+                _ => None,
+            })
+            .expect("raw tool response must exist in store");
+        assert!(raw_tool_text.contains("RAW_EARLY_TRIM_SENTINEL"));
+
+        // 2) Simulate mid-epoch restart: rebuild a fresh Turn from the same Store.
+        let mut turn2 = mk_turn(dir.path().to_path_buf(), store.clone()).await;
+        turn2.ensure_context_marks_loaded().await;
+
+        let reloaded_tool_text = turn2
+            .state
+            .history
+            .iter()
+            .flat_map(|(_, m)| m.content.iter())
+            .find_map(|p| match p {
+                ContentPart::ToolResponse(r) if r.call_id == "call_big" => Some(r.content.clone()),
+                _ => None,
+            })
+            .expect("reloaded tool response must exist");
+        assert!(
+            reloaded_tool_text.starts_with("[trimmed call call_big "),
+            "early-trimmed item must stay stubbed after restart, got: {}",
+            &reloaded_tool_text[..reloaded_tool_text.len().min(120)]
+        );
+        assert!(
+            !reloaded_tool_text.contains("RAW_EARLY_TRIM_TAIL_SENTINEL"),
+            "full raw payload must not return after restart"
+        );
+        assert!(
+            reloaded_tool_text.len() < 512,
+            "stub should be concise, got {} bytes",
+            reloaded_tool_text.len()
+        );
+        assert_eq!(
+            turn2.state.context_marks.active_saved_tokens, saved_before,
+            "active_saved_tokens must stay consistent after restart"
+        );
+
+        // Pending (applied=0) mark must NOT be prematurely applied on reload.
+        let pending_still_raw = turn2
+            .state
+            .history
+            .iter()
+            .any(|(s, m)| *s == s_pending && text_of(&m.content).contains(pending_payload));
+        assert!(
+            pending_still_raw,
+            "unapplied pending mark must remain untouched after restart"
+        );
+
+        // Per-call trim metric recorded after restart reflects the restored savings
+        // and `session_trimmed_ranges` was not duplicated on reload.
+        *turn2.last_round_call_id.lock() = Some("post-restart-call-1".into());
+        let current = Current::new(
+            Resolved {
+                id: "fake/m".into(),
+                genai: "fake::m".into(),
+                provider: Some("fake".into()),
+                model: None,
+            },
+            None,
+            &turn2.shared.client,
+            &turn2.shared.auth,
+        );
+        turn2.record_round_trim_metric(&current, None).await;
+        let metrics = store.call_trim_metrics(id).await.unwrap();
+        assert_eq!(metrics.len(), 1);
+        assert_eq!(
+            metrics[0].tokens_without_marks,
+            metrics[0].tokens_with_marks.saturating_add(saved_before)
+        );
+        let stored_cm = store.load_context_marks(id).await.unwrap();
+        assert_eq!(stored_cm.trimmed_ranges.len(), 1);
     }
 }

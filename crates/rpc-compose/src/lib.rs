@@ -28,4 +28,7 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
 #[cfg(test)]
 use bootstrap::install_forward_hooks;
 #[cfg(test)]
+/// Serialize tests in this crate that register process-global kameo actors.
+pub(crate) static ACTOR_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+#[cfg(test)]
 mod forward_tests;

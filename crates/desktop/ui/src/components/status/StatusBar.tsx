@@ -16,6 +16,7 @@ import { useNotices } from '@/store/notices'
 import { SPARK_COMPACT_W, SPARK_FULL_W, SPARK_H, isDown, secondsUntil, sparkPath } from './model'
 import { NoticeHistory } from './NoticeHistory'
 import { type EngineStatus, KindTag, StatusDot, act, closeNotice, useEngineStatus, useShownNotice, useStatusClock } from './parts'
+import { PAUSED_TINT, PauseAllStatus, usePausedTint } from './PauseAll'
 import { WorkspaceChip } from './WorkspaceChip'
 
 /** About 8 % carnelian over the sidebar: the bar says "down" without shouting. */
@@ -32,10 +33,12 @@ function EngineBar({ defaultOpen }: { defaultOpen: boolean }) {
   useStatusClock()
   const s = useEngineStatus()
   const down = isDown(s.state)
+  const paused = usePausedTint()
   return (
     <Shell
       defaultOpen={defaultOpen}
       down={down}
+      paused={paused}
       left={
         <>
           <span className="flex min-w-0 shrink-0 items-center gap-1.5" title={`${s.name} · ${s.state}`}>
@@ -55,6 +58,7 @@ function EngineBar({ defaultOpen }: { defaultOpen: boolean }) {
           {s.needsYou > 0 && <NeedsYou n={s.needsYou} />}
           {/* 216: plugin status placements (their dots never enter `dotOf`). */}
           <StatusStrip />
+          <PauseAllStatus />
           <Sep />
         </>
       }
@@ -71,6 +75,7 @@ function GuestBar({ defaultOpen }: { defaultOpen: boolean }) {
 function Shell({
   defaultOpen,
   down = false,
+  paused = false,
   left,
   slot,
   right,
@@ -78,6 +83,8 @@ function Shell({
 }: {
   defaultOpen: boolean
   down?: boolean
+  /** The master kill switch is thrown: a warm tint, unless the bar is already saying "down". */
+  paused?: boolean
   left?: ReactNode
   slot(open: () => void): ReactNode
   right?: ReactNode
@@ -93,9 +100,10 @@ function Shell({
       <footer
         data-status-bar
         data-down={down || undefined}
+        data-paused={paused || undefined}
         aria-label="Status"
         className="flex h-[22px] shrink-0 items-center gap-2 border-t border-border-subtle bg-sidebar px-2.5 font-sans text-[11px] leading-none text-fg-tertiary tabular-nums select-none ios:h-[max(var(--safe-bottom),18px)] ios:pr-[max(var(--safe-right),28px)] ios:pl-[max(var(--safe-left),28px)] ios:text-[10px] ios:[&_.status-dot]:size-[6px]"
-        style={down ? { backgroundImage: DOWN_TINT } : undefined}
+        style={down || paused ? { backgroundImage: down ? DOWN_TINT : PAUSED_TINT } : undefined}
       >
         {left}
         {left && <Sep />}

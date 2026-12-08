@@ -398,6 +398,7 @@ impl Message<AdvisorInput> for Agents {
                 ticket,
                 None,
                 false,
+                false,
                 Some(crate::InputOrigin::Harness),
             )
             .await
@@ -413,6 +414,13 @@ impl Message<DeliverAdvisory> for Agents {
     type Reply = ();
 
     async fn handle(&mut self, m: DeliverAdvisory, _: &mut Context<Self, Self::Reply>) {
+        if m.steer && self.rt.is_paused_all() {
+            tracing::debug!(
+                session = %m.session,
+                "pause_all: skipping steering advisory delivery while engine is paused"
+            );
+            return;
+        }
         let actor = match self
             .session(Some(m.session), None, None, (None, None))
             .await

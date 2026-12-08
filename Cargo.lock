@@ -164,7 +164,7 @@ checksum = "415ed64958754dbe991900f3940677e6a7eefb4d7367afd70d642677b0c7d19d"
 
 [[package]]
 name = "access-rules"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "dirs 7.0.0",
  "globset",
@@ -6075,7 +6075,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "agent",
  "anstream",
@@ -6147,6 +6147,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
+ "theuth-3d",
  "tokio",
  "tokio-util",
  "tools",
@@ -7091,7 +7092,7 @@ dependencies = [
 
 [[package]]
 name = "environments"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "access-rules",
  "agent",
@@ -7820,8 +7821,8 @@ dependencies = [
 
 [[package]]
 name = "forma-core"
-version = "0.4.2"
-source = "git+https://github.com/BaseDatum/forma?rev=cad5b459703e0ec1f4cabefa11ee1439cffc0a85#cad5b459703e0ec1f4cabefa11ee1439cffc0a85"
+version = "0.4.6"
+source = "git+https://github.com/BaseDatum/forma?rev=3e52b67fb604d74bd4ea6c296be1233a2a15940d#3e52b67fb604d74bd4ea6c296be1233a2a15940d"
 dependencies = [
  "serde",
  "serde_json",
@@ -7831,12 +7832,10 @@ dependencies = [
 
 [[package]]
 name = "forma-lang"
-version = "0.4.2"
-source = "git+https://github.com/BaseDatum/forma?rev=cad5b459703e0ec1f4cabefa11ee1439cffc0a85#cad5b459703e0ec1f4cabefa11ee1439cffc0a85"
+version = "0.4.6"
+source = "git+https://github.com/BaseDatum/forma?rev=3e52b67fb604d74bd4ea6c296be1233a2a15940d#3e52b67fb604d74bd4ea6c296be1233a2a15940d"
 dependencies = [
  "forma-core",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -9619,6 +9618,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "gltf"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3ce1918195723ce6ac74e80542c5a96a40c2b26162c1957a5cd70799b8cacf7"
+dependencies = [
+ "byteorder",
+ "gltf-json",
+ "lazy_static",
+ "serde_json",
+]
+
+[[package]]
+name = "gltf-derive"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14070e711538afba5d6c807edb74bcb84e5dbb9211a3bf5dea0dfab5b24f4c51"
+dependencies = [
+ "inflections",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "gltf-json"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6176f9d60a7eab0a877e8e96548605dedbde9190a7ae1e80bbcc1c9af03ab14"
+dependencies = [
+ "gltf-derive",
+ "serde",
+ "serde_derive",
+ "serde_json",
+]
+
+[[package]]
 name = "gobject-sys"
 version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9934,7 +9969,7 @@ dependencies = [
 
 [[package]]
 name = "guard"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "access-rules",
  "anyhow",
@@ -11287,6 +11322,12 @@ checksum = "f4200d433cbd5178df7797c9c2e75b348b728e39631cf14520d1e2fc424201f4"
 dependencies = [
  "cfb",
 ]
+
+[[package]]
+name = "inflections"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a257582fdcde896fd96463bf2d40eefea0580021c0712a0e2b028b60b47a837a"
 
 [[package]]
 name = "inherent"
@@ -18368,10 +18409,12 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "self-replace",
+ "serde",
  "serde_json",
  "sha2 0.11.1",
  "shlex 2.0.1",
  "sqlx",
+ "tempfile",
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
@@ -19997,7 +20040,7 @@ dependencies = [
 
 [[package]]
 name = "relay"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -20999,6 +21042,7 @@ dependencies = [
  "parking_lot 0.12.5",
  "schemars 1.2.3",
  "serde",
+ "serde_json",
  "tokio",
  "tokio-util",
  "tracing",
@@ -24220,7 +24264,7 @@ dependencies = [
 
 [[package]]
 name = "svg-toolkit"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "anyhow",
  "artifact",
@@ -25133,7 +25177,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-ink"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -25185,7 +25229,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-push"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "block2",
  "hex",
@@ -25582,7 +25626,7 @@ dependencies = [
 
 [[package]]
 name = "theuth"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "a2a",
  "agent",
@@ -25670,7 +25714,7 @@ dependencies = [
 
 [[package]]
 name = "theuth-3d"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "anyhow",
  "artifact",
@@ -25680,6 +25724,7 @@ dependencies = [
  "forma-core",
  "forma-lang",
  "futures",
+ "gltf",
  "kameo",
  "parking_lot 0.12.5",
  "platform",
@@ -25701,7 +25746,7 @@ dependencies = [
 
 [[package]]
 name = "theuth-3d-spec"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -28880,7 +28925,7 @@ dependencies = [
 
 [[package]]
 name = "webhooks"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "agent",
  "anyhow",
@@ -29239,7 +29284,7 @@ dependencies = [
 
 [[package]]
 name = "whatsapp"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "a2a",
  "agent",

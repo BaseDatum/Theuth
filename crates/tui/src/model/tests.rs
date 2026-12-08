@@ -4020,6 +4020,7 @@
             file,
             status: roster::AgentStatus::Working,
             desk: None,
+            effective_limits: None,
             open_tasks: 2,
             spent_month: 0.0,
             error: None,
@@ -4173,6 +4174,7 @@
                 created: None,
                 last_check: None,
                 last_preflight_ok: None,
+                unpinned: false,
             };
         let rows = [
             info("plain", None, None, 0, true),

@@ -513,16 +513,56 @@ pub trait Compactor: Send + Sync {
         let _ = image;
         Box::pin(async { Err("this compactor does not describe images".to_owned()) })
     }
-    /// Filter a batch of level-0 `(seq, kind, text)` units against model-directed
+    /// Filter a batch of level-0 [`BatchUnit`]s against model-directed
     /// context marks: trimmed (non-pinned) units become reversible stubs dropped
     /// from the batch; pinned units are protected verbatim; unmarked units proceed
     /// to normal compression.
     fn filter_batch_marks(
         &self,
-        units: &[(i64, Kind, String)],
+        units: &[BatchUnit],
         marks: &[crate::context_marks::ContextMark],
     ) -> BatchMarkPlan {
         apply_marks_to_batch(units, marks)
+    }
+}
+
+/// One level-0 unit passed to [`apply_marks_to_batch`] / [`Compactor::filter_batch_marks`],
+/// carrying both its rendered text and its structured call / attachment identifiers so mark
+/// matching never falls back to substring search over `text`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchUnit {
+    /// Message sequence number (`messages.seq`).
+    pub seq: i64,
+    /// Unit kind.
+    pub kind: Kind,
+    /// Rendered unit text.
+    pub text: String,
+    /// Structured tool call / response id when derived from `ToolCall` or `ToolResponse`.
+    pub call_id: Option<String>,
+    /// Structured attachment identifiers belonging to this unit (exact match only).
+    pub attachments: Vec<String>,
+}
+
+impl BatchUnit {
+    /// Build a [`BatchUnit`] from a derived [`super::tree::Unit`].
+    pub fn from_unit(u: &super::tree::Unit) -> Self {
+        Self {
+            seq: u.seq,
+            kind: u.kind,
+            text: u.text.clone(),
+            call_id: u.call_id.clone(),
+            attachments: u.attachments.clone(),
+        }
+    }
+
+    /// True if this unit matches `target` via its structured metadata (never substring search).
+    pub fn matches_target(&self, target: &crate::context_marks::MarkTarget) -> bool {
+        use crate::context_marks::MarkTarget;
+        match target {
+            MarkTarget::SeqRange { from, to } => self.seq >= *from && self.seq <= *to,
+            MarkTarget::CallId(cid) => self.call_id.as_deref() == Some(cid.as_str()),
+            MarkTarget::Attachment(att) => self.attachments.iter().any(|a| a == att),
+        }
     }
 }
 
@@ -543,21 +583,16 @@ pub struct BatchMarkPlan {
 /// protected verbatim (pin always overrides trim), and leaves unmarked units
 /// for normal compression.
 pub fn apply_marks_to_batch(
-    units: &[(i64, Kind, String)],
+    units: &[BatchUnit],
     marks: &[crate::context_marks::ContextMark],
 ) -> BatchMarkPlan {
-    use crate::context_marks::{MarkKind, MarkTarget, format_seq_stub};
+    use crate::context_marks::{MarkKind, format_seq_stub};
 
     let mut plan = BatchMarkPlan::default();
-    for (idx, (seq, _kind, text)) in units.iter().enumerate() {
-        let pinned = marks.iter().any(|m| {
-            m.kind == MarkKind::Pin
-                && match &m.target {
-                    MarkTarget::SeqRange { from, to } => *seq >= *from && *seq <= *to,
-                    MarkTarget::CallId(cid) => text.contains(cid.as_str()),
-                    MarkTarget::Attachment(att) => text.contains(att.as_str()),
-                }
-        });
+    for (idx, unit) in units.iter().enumerate() {
+        let pinned = marks
+            .iter()
+            .any(|m| m.kind == MarkKind::Pin && unit.matches_target(&m.target));
         if pinned {
             plan.pinned_indices.push(idx);
             continue;
@@ -566,16 +601,11 @@ pub fn apply_marks_to_batch(
             if m.kind != MarkKind::Trim {
                 return None;
             }
-            let matched = match &m.target {
-                MarkTarget::SeqRange { from, to } => *seq >= *from && *seq <= *to,
-                MarkTarget::CallId(cid) => text.contains(cid.as_str()),
-                MarkTarget::Attachment(att) => text.contains(att.as_str()),
-            };
-            matched.then_some(m.why.as_str())
+            unit.matches_target(&m.target).then_some(m.why.as_str())
         });
         if let Some(why) = trim_why {
-            let stub = format_seq_stub(*seq, *seq, text, why);
-            plan.trimmed_stubs.push((idx, *seq, stub));
+            let stub = format_seq_stub(unit.seq, unit.seq, &unit.text, why);
+            plan.trimmed_stubs.push((idx, unit.seq, stub));
         } else {
             plan.compress_indices.push(idx);
         }
@@ -1816,7 +1846,7 @@ impl ModelCompactor {
         let started = Instant::now();
         let mut stream = self
             .backend
-            .stream(&self.model, req, &opts, self.session)
+            .stream_for_turn(&self.model, req, &opts, self.session, self.session)
             .await?;
         let mut reasoning = false;
         while let Some(ev) = stream.next().await {
@@ -2847,5 +2877,116 @@ mod tests {
                 "{slug} should stay Zero"
             );
         }
+    }
+
+    #[test]
+    fn apply_marks_to_batch_exact_id_matching() {
+        use crate::context_marks::{ContextMark, MarkKind, MarkTarget};
+        use crate::endless::units::derive;
+        use genai::chat::{Binary, ContentPart, MessageContent, ToolResponse};
+
+        // Build real ChatMessages and derive level-0 units end-to-end:
+        // - call_1 whose body text does NOT even mention "call_1"
+        // - call_10 whose id has "call_1" as a prefix AND body text mentions "call_10"
+        // - plain user text mentioning "call_1"
+        // - Binary attachment "attachments/ab.png"
+        // - Binary attachment "attachments/ab.png.txt" (prefix collision)
+        // - plain user text mentioning "attachments/ab.png"
+        // - [attached file attachments/ab.png "img"] vs [attached file attachments/ab.png.txt "txt"]
+        let messages = vec![
+            (
+                1i64,
+                ChatMessage::from(vec![ToolResponse::new("call_1", "first output payload")]),
+            ),
+            (
+                2,
+                ChatMessage::from(vec![ToolResponse::new("call_10", "call_10 output payload")]),
+            ),
+            (3, ChatMessage::user("please inspect call_1 later")),
+            (
+                4,
+                ChatMessage::user(MessageContent::from_parts(vec![ContentPart::Binary(
+                    Binary::from_base64("image/png", "AAAA", Some("attachments/ab.png".into())),
+                )])),
+            ),
+            (
+                5,
+                ChatMessage::user(MessageContent::from_parts(vec![ContentPart::Binary(
+                    Binary::from_base64(
+                        "text/plain",
+                        "BBBB",
+                        Some("attachments/ab.png.txt".into()),
+                    ),
+                )])),
+            ),
+            (
+                6,
+                ChatMessage::user("plain text mentioning attachments/ab.png"),
+            ),
+            (
+                7,
+                ChatMessage::user("[attached file attachments/ab.png \"img\"]\ncheck image"),
+            ),
+            (
+                8,
+                ChatMessage::user("[attached file attachments/ab.png.txt \"txt\"]\ncheck text"),
+            ),
+        ];
+
+        let mut derived_units = Vec::new();
+        for (seq, msg) in &messages {
+            let next_i = derived_units.len() as u64;
+            derived_units.extend(derive(*seq, None, msg, 30_000, next_i));
+        }
+        let batch_units: Vec<BatchUnit> = derived_units.iter().map(BatchUnit::from_unit).collect();
+        assert_eq!(batch_units.len(), 8);
+
+        // 1) Trimming `call_1` affects ONLY index 0 (not call_10 at 1, not plain text at 2).
+        let call_trim = vec![ContextMark {
+            id: 1,
+            kind: MarkKind::Trim,
+            target: MarkTarget::CallId("call_1".into()),
+            why: "superseded".into(),
+            applied: false,
+        }];
+        let plan_call = apply_marks_to_batch(&batch_units, &call_trim);
+        let trimmed_call: Vec<usize> = plan_call.trimmed_stubs.iter().map(|(i, _, _)| *i).collect();
+        assert_eq!(trimmed_call, vec![0]);
+        assert_eq!(plan_call.compress_indices, vec![1, 2, 3, 4, 5, 6, 7]);
+
+        // 2) Trimming `attachments/ab.png` affects ONLY indices 3 (Binary) and 6 ([attached ...]),
+        //    never `attachments/ab.png.txt` (indices 4, 7) and never plain text (index 5).
+        let att_trim = vec![ContextMark {
+            id: 2,
+            kind: MarkKind::Trim,
+            target: MarkTarget::Attachment("attachments/ab.png".into()),
+            why: "huge screenshot".into(),
+            applied: false,
+        }];
+        let plan_att = apply_marks_to_batch(&batch_units, &att_trim);
+        let trimmed_att: Vec<usize> = plan_att.trimmed_stubs.iter().map(|(i, _, _)| *i).collect();
+        assert_eq!(trimmed_att, vec![3, 6]);
+        assert_eq!(plan_att.compress_indices, vec![0, 1, 2, 4, 5, 7]);
+
+        // 3) Pinning `call_1` and `attachments/ab.png` pins ONLY the exact structured matches.
+        let pins = vec![
+            ContextMark {
+                id: 3,
+                kind: MarkKind::Pin,
+                target: MarkTarget::CallId("call_1".into()),
+                why: "keep call_1".into(),
+                applied: false,
+            },
+            ContextMark {
+                id: 4,
+                kind: MarkKind::Pin,
+                target: MarkTarget::Attachment("attachments/ab.png".into()),
+                why: "keep ab.png".into(),
+                applied: false,
+            },
+        ];
+        let plan_pin = apply_marks_to_batch(&batch_units, &pins);
+        assert_eq!(plan_pin.pinned_indices, vec![0, 3, 6]);
+        assert_eq!(plan_pin.compress_indices, vec![1, 2, 4, 5, 7]);
     }
 }

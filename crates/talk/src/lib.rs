@@ -652,7 +652,7 @@ impl Talk {
                 Action::Submit { text, interrupted } => {
                     let sent = match agents() {
                         Some(a) => a
-                            .ask(agent::SendInput {
+                            .ask(agent::OwnerSendInput(agent::SendInput {
                                 session: Some(session),
                                 text: text.clone(),
                                 files: Vec::new(),
@@ -660,7 +660,7 @@ impl Talk {
                                 id: None,
                                 channel: None,
                                 origin: Some(agent::InputOrigin::User),
-                            })
+                            }))
                             .await
                             .map(|_| ())
                             .map_err(|e| e.to_string()),
@@ -793,7 +793,7 @@ impl Talk {
                 Action::Steer(text) => {
                     let sent = match agents() {
                         Some(a) => a
-                            .ask(agent::Steer {
+                            .ask(agent::OwnerSteer(agent::Steer {
                                 session,
                                 id: runtime::InputId::new(),
                                 text,
@@ -801,7 +801,7 @@ impl Talk {
                                 delivery: agent::Delivery::Steer,
                                 channel: None,
                                 origin: Some(agent::InputOrigin::User),
-                            })
+                            }))
                             .await
                             .map_err(|e| e.to_string()),
                         None => Err("agent is not running".into()),
