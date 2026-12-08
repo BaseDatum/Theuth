@@ -1434,6 +1434,252 @@ mod tests {
     }
 
     #[test]
+    fn child_of_session_with_corrupt_loadout_gets_fail_closed_not_everything() {
+        crate::with_test_registry(async {
+            let dir = crate::test_dir("profiles-corrupt-parent-child");
+            let fig = figment::Figment::new()
+                .merge(("tools.approvals", false))
+                .merge(("tools.login_path", false));
+            let rt = runtime::Runtime::new(fig, dir.path().to_path_buf());
+            let reg = tools::registry::start(&rt).await.unwrap();
+            for tool in [
+                stub("read_file", Risk::ReadOnly, true),
+                stub("search_web", Risk::ReadOnly, true),
+            ] {
+                reg.ask(RegisterTool(tool)).await.unwrap();
+            }
+
+            let agents =
+                crate::Agents::spawn(crate::supervisor::bare_agents(rt.clone(), None, false).await);
+            let store = agents.ask(crate::DurableStore).await.unwrap();
+
+            // Create a parent session with a corrupt `loadout_json` row directly in SQLite
+            // (and NOT loaded in ToolRegistry so `effective_loadout_of` must read SQLite).
+            let parent = SessionId::new();
+            store
+                .create_session(parent, "anthropic/claude-sonnet-4-6", None, None, None)
+                .await
+                .unwrap();
+            {
+                let mut tx = store.begin_write().await.unwrap();
+                sqlx::query(
+                    "INSERT INTO session_loadouts (session_id, loadout_json, frozen_at_ms) \
+                     VALUES (?, ?, ?)",
+                )
+                .bind(parent.to_string())
+                .bind("{corrupt-parent-loadout-json")
+                .bind(1_700_000_000_000_i64)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+                tx.commit().await.unwrap();
+            }
+
+            // Create a child session under the corrupt parent via CreateSession.
+            let opened = agents
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions {
+                        parent_session: Some(parent.to_string()),
+                        ..Default::default()
+                    },
+                    peer: None,
+                })
+                .await
+                .unwrap();
+            let child = opened.session;
+
+            // 1. Child loadout MUST be base floor (fail-closed), NOT Everything.
+            let child_live = reg
+                .ask(tools::GetLoadout(child))
+                .await
+                .unwrap()
+                .expect("child of corrupt parent must have a fail-closed loadout installed");
+            assert!(
+                !child_live.is_everything,
+                "child of corrupt parent must NOT fail open to Everything"
+            );
+            assert_eq!(child_live.effective_group_state("files"), GroupState::Off);
+
+            // 2. Off-group tool is absent from ListTools and refused at Invoke; base floor works.
+            let listed = reg.ask(ListTools(Some(child))).await.unwrap();
+            assert!(
+                !listed.iter().any(|t| t.name == "read_file"),
+                "off-group tool read_file must be absent from child ListTools"
+            );
+            assert!(
+                listed.iter().any(|t| t.name == "search_web"),
+                "base floor tool search_web must remain listed for child"
+            );
+            let read_out = reg
+                .ask(Invoke(ToolCall {
+                    id: "c-child-read".into(),
+                    name: "read_file".into(),
+                    args: serde_json::json!({}),
+                    session: child,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                read_out.is_error
+                    && read_out
+                        .content
+                        .contains("disabled by this session's profile"),
+                "off-group tool must be refused on child of corrupt parent, got: {}",
+                read_out.content
+            );
+            let base_out = reg
+                .ask(Invoke(ToolCall {
+                    id: "c-child-base".into(),
+                    name: "search_web".into(),
+                    args: serde_json::json!({}),
+                    session: child,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                !base_out.is_error,
+                "base floor tool must remain callable on child: {}",
+                base_out.content
+            );
+
+            // 3. Owner-visible session error recorded naming the corrupt session and parse error.
+            let errs = store.errors(parent).await.unwrap();
+            let parent_str = parent.to_string();
+            assert!(
+                errs.iter().any(|(_, msg)| msg.contains(&parent_str)
+                    && msg.contains("corrupt")
+                    && msg.contains("failed closed")),
+                "expected owner-visible corrupt loadout error for parent {parent_str}, got: {errs:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn desk_reopen_with_corrupt_loadout_keeps_fail_closed() {
+        crate::with_test_registry(async {
+            let dir = crate::test_dir("profiles-reopen-corrupt-only-if-absent");
+            let fig = figment::Figment::new()
+                .merge(("tools.approvals", false))
+                .merge(("tools.login_path", false));
+            let rt = runtime::Runtime::new(fig, dir.path().to_path_buf());
+            let reg = tools::registry::start(&rt).await.unwrap();
+            for tool in [
+                stub("read_file", Risk::ReadOnly, true),
+                stub("search_web", Risk::ReadOnly, true),
+            ] {
+                reg.ask(RegisterTool(tool)).await.unwrap();
+            }
+
+            let agents =
+                crate::Agents::spawn(crate::supervisor::bare_agents(rt.clone(), None, false).await);
+            let store = agents.ask(crate::DurableStore).await.unwrap();
+
+            // Persist a desk session with a corrupt `loadout_json` row.
+            let session = SessionId::new();
+            store
+                .create_session(session, "anthropic/claude-sonnet-4-6", None, None, None)
+                .await
+                .unwrap();
+            store.set_desk(session, Some("legacy")).await.unwrap();
+            {
+                let mut tx = store.begin_write().await.unwrap();
+                sqlx::query(
+                    "INSERT INTO session_loadouts (session_id, loadout_json, frozen_at_ms) \
+                     VALUES (?, ?, ?)",
+                )
+                .bind(session.to_string())
+                .bind("{corrupt-desk-loadout-json")
+                .bind(1_700_000_000_000_i64)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+                tx.commit().await.unwrap();
+            }
+
+            // Simulate desk reopen: roster resolves a desk without `profiles:` to Everything
+            // and installs it with `only_if_absent: true`.
+            let installed = agents
+                .ask(crate::InstallSessionLoadout {
+                    session,
+                    loadout: SessionLoadout::everything(1_700_000_001_000),
+                    only_if_absent: true,
+                })
+                .await
+                .unwrap();
+
+            // 1. Returned & live loadouts MUST stay fail-closed (NOT Everything).
+            assert!(
+                !installed.is_everything,
+                "InstallSessionLoadout(only_if_absent: true) over corrupt row must NOT return Everything"
+            );
+            assert_eq!(installed.effective_group_state("files"), GroupState::Off);
+
+            let live = reg
+                .ask(tools::GetLoadout(session))
+                .await
+                .unwrap()
+                .expect("registry must hold fail-closed loadout");
+            assert!(
+                !live.is_everything,
+                "registry loadout must stay fail-closed, not Everything"
+            );
+            assert_eq!(live.effective_group_state("files"), GroupState::Off);
+
+            // 2. Corrupt row in SQLite must NOT have been overwritten with Everything.
+            assert!(
+                store.session_loadout(session).await.is_err(),
+                "corrupt session_loadouts row must NOT be overwritten with Everything"
+            );
+
+            // 3. Off-group tool absent & refused; base floor tool allowed.
+            let listed = reg.ask(ListTools(Some(session))).await.unwrap();
+            assert!(!listed.iter().any(|t| t.name == "read_file"));
+            assert!(listed.iter().any(|t| t.name == "search_web"));
+            let read_out = reg
+                .ask(Invoke(ToolCall {
+                    id: "c-reopen-read".into(),
+                    name: "read_file".into(),
+                    args: serde_json::json!({}),
+                    session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                read_out.is_error
+                    && read_out
+                        .content
+                        .contains("disabled by this session's profile"),
+                "off-group tool must be refused after reopen over corrupt row, got: {}",
+                read_out.content
+            );
+            let base_out = reg
+                .ask(Invoke(ToolCall {
+                    id: "c-reopen-base".into(),
+                    name: "search_web".into(),
+                    args: serde_json::json!({}),
+                    session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(!base_out.is_error);
+
+            // 4. Owner-visible session error recorded naming the session and parse error.
+            let errs = store.errors(session).await.unwrap();
+            let sid_str = session.to_string();
+            assert!(
+                errs.iter().any(|(_, msg)| msg.contains(&sid_str)
+                    && msg.contains("corrupt")
+                    && msg.contains("failed closed")),
+                "expected owner-visible corrupt loadout error for {sid_str}, got: {errs:?}"
+            );
+        });
+    }
+
+    #[test]
     fn private_scoped_session_gets_frozen_loadout_and_refuses_off_tools() {
         crate::with_test_registry(async {
             let dir = crate::test_dir("profiles-private-scoped");

@@ -20399,17 +20399,45 @@ impl Message<RecordSessionError> for Agents {
 
 impl Agents {
     /// Effective frozen loadout of `session` (live registry first, else persisted SQLite,
-    /// else `SessionLoadout::everything`).
+    /// else `SessionLoadout::everything` when no row exists).
+    ///
+    /// A corrupt persisted `loadout_json` row fails CLOSED to [`tools::SessionLoadout::fail_closed`]
+    /// (base floor) and records an owner-visible session error, never silently falling open to
+    /// `Everything`.
     pub(crate) async fn effective_loadout_of(&self, session: SessionId) -> tools::SessionLoadout {
         if let Ok(Some(reg)) = Self::registry()
             && let Ok(Some(l)) = reg.ask(tools::GetLoadout(session)).await
         {
             return l;
         }
-        if let Ok(Some(l)) = self.store_for(session).session_loadout(session).await {
-            return l;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        match self.store_for(session).session_loadout(session).await {
+            Ok(Some(l)) => l,
+            Ok(None) => tools::SessionLoadout::everything(now_ms),
+            Err(e) => {
+                tracing::error!(
+                    %session,
+                    "session loadout corrupt, failing closed to base floor: {e:#}"
+                );
+                let closed = tools::SessionLoadout::fail_closed(&[], now_ms);
+                if let Ok(Some(reg)) = Self::registry() {
+                    let _ = reg
+                        .ask(tools::SetLoadout {
+                            session,
+                            loadout: Some(closed.clone()),
+                        })
+                        .await;
+                }
+                self.error(
+                    session,
+                    format!(
+                        "session {session} profile loadout is corrupt ({e:#}); failed closed to base tools only"
+                    ),
+                )
+                .await;
+                closed
+            }
         }
-        tools::SessionLoadout::everything(chrono::Utc::now().timestamp_millis())
     }
 
     /// Persist `loadout` to SQLite and install it on `ToolRegistry` for `session`.
@@ -20463,20 +20491,55 @@ impl Message<InstallSessionLoadout> for Agents {
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let store = self.store_for(m.session);
-        if m.only_if_absent
-            && let Ok(Some(existing)) = store.session_loadout(m.session).await
-        {
-            if let Ok(Some(reg)) = Self::registry() {
-                let _ = reg
-                    .ask(tools::SetLoadout {
-                        session: m.session,
-                        loadout: Some(existing.clone()),
-                    })
-                    .await;
-            }
-            return Ok(existing);
-        }
         let now_ms = chrono::Utc::now().timestamp_millis();
+        if m.only_if_absent {
+            match store.session_loadout(m.session).await {
+                Ok(Some(existing)) => {
+                    if let Ok(Some(reg)) = Self::registry() {
+                        let _ = reg
+                            .ask(tools::SetLoadout {
+                                session: m.session,
+                                loadout: Some(existing.clone()),
+                            })
+                            .await;
+                    }
+                    return Ok(existing);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::error!(
+                        session = %m.session,
+                        "session loadout corrupt on only_if_absent install, failing closed to base floor: {e:#}"
+                    );
+                    let mut closed = tools::SessionLoadout::fail_closed(&[], now_ms);
+                    closed
+                        .never_tools
+                        .extend(m.loadout.never_tools.iter().cloned());
+                    closed
+                        .never_groups
+                        .extend(m.loadout.never_groups.iter().cloned());
+                    closed.never_mcp.extend(m.loadout.never_mcp.iter().cloned());
+                    closed.never_all_mcp |= m.loadout.never_all_mcp;
+                    if let Ok(Some(reg)) = Self::registry() {
+                        let _ = reg
+                            .ask(tools::SetLoadout {
+                                session: m.session,
+                                loadout: Some(closed.clone()),
+                            })
+                            .await;
+                    }
+                    self.error(
+                        m.session,
+                        format!(
+                            "session {} profile loadout is corrupt ({e:#}); failed closed to base tools only",
+                            m.session
+                        ),
+                    )
+                    .await;
+                    return Ok(closed);
+                }
+            }
+        }
         let effective = match store.session(m.session).await.ok().flatten() {
             Some(row) if row.parent.is_some() => {
                 let parent_id = row.parent.unwrap();

@@ -14869,4 +14869,187 @@ pub(crate) mod tests {
             let _ = std::fs::remove_dir_all(&data);
         });
     }
+
+    #[test]
+    fn desk_reopen_with_corrupt_loadout_keeps_fail_closed() {
+        with_engine_lock(async {
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            const ACTORS: &[&str] = &[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                ::tools::REGISTRY_ACTOR,
+                ::tools::APPROVAL_ACTOR,
+                ::tools::ASK_ACTOR,
+                ::tools::JOBS_ACTOR,
+            ];
+            let _cleanup = Cleanup(ACTORS);
+
+            #[derive(serde::Deserialize, schemars::JsonSchema)]
+            struct EmptyArgs {}
+            struct ReadFileStub;
+            #[async_trait::async_trait]
+            impl ::tools::Tool for ReadFileStub {
+                const NAME: &'static str = "read_file";
+                const RISK: ::tools::Risk = ::tools::Risk::ReadOnly;
+                type Args = EmptyArgs;
+                fn description(&self) -> String {
+                    "stub read_file".into()
+                }
+                async fn call(
+                    &self,
+                    _: Self::Args,
+                    _: ::tools::ToolCx,
+                ) -> anyhow::Result<::tools::ToolOutput> {
+                    Ok(::tools::ToolOutput::ok("read ok"))
+                }
+            }
+            struct SearchWebStub;
+            #[async_trait::async_trait]
+            impl ::tools::Tool for SearchWebStub {
+                const NAME: &'static str = "search_web";
+                const RISK: ::tools::Risk = ::tools::Risk::ReadOnly;
+                type Args = EmptyArgs;
+                fn description(&self) -> String {
+                    "stub search_web".into()
+                }
+                async fn call(
+                    &self,
+                    _: Self::Args,
+                    _: ::tools::ToolCx,
+                ) -> anyhow::Result<::tools::ToolOutput> {
+                    Ok(::tools::ToolOutput::ok("search ok"))
+                }
+            }
+
+            let data = tmp("desk-reopen-corrupt-loadout");
+            // Desk without `profiles:` — resolves to Everything on every open.
+            std::fs::write(
+                data.join(file::DIR).join("legacy.md"),
+                "---\nmodel: test/m\n---\nLegacy agent with no profiles field.\n",
+            )
+            .unwrap();
+
+            let cfg = figment::Figment::new()
+                .merge(("tools.approvals", false))
+                .merge(("tools.login_path", false));
+
+            // 1. First boot creates the desk and persists its Everything loadout.
+            let rt1 = Runtime::new(cfg.clone(), data.clone());
+            let agents1 = agent::spawn_test_agents(rt1.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let _reg1 = ::tools::registry::start(&rt1).await.unwrap();
+            let r1 = roster_on(rt1.clone(), &data).await;
+            let session = r1.desks["legacy"].session;
+            drop(r1);
+            agents1.kill();
+            unregister(ACTORS);
+
+            // 2. Corrupt the persisted `loadout_json` row directly in SQLite.
+            {
+                let opts = sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(data.join("sessions.sqlite"));
+                let pool = sqlx::SqlitePool::connect_with(opts).await.unwrap();
+                let res = sqlx::query(
+                    "UPDATE session_loadouts SET loadout_json = ? WHERE session_id = ?",
+                )
+                .bind("{corrupt-roster-reopen-json")
+                .bind(session.to_string())
+                .execute(&pool)
+                .await
+                .unwrap();
+                assert_eq!(res.rows_affected(), 1);
+                pool.close().await;
+            }
+
+            // 3. Reopen the desk (simulating daemon restart): Roster opens the existing
+            //    session and calls `InstallSessionLoadout { only_if_absent: true, loadout: Everything }`.
+            let rt2 = Runtime::new(cfg, data.clone());
+            let agents2 = agent::spawn_test_agents(rt2.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let reg2 = ::tools::registry::start(&rt2).await.unwrap();
+            reg2.ask(::tools::RegisterTool(Arc::new(ReadFileStub)))
+                .await
+                .unwrap();
+            reg2.ask(::tools::RegisterTool(Arc::new(SearchWebStub)))
+                .await
+                .unwrap();
+            let r2 = roster_on(rt2.clone(), &data).await;
+            assert_eq!(
+                r2.desks["legacy"].session, session,
+                "roster must reopen the existing desk session"
+            );
+
+            // 4. Reopened desk MUST stay fail-closed (NOT overwritten with Everything).
+            let info = agents2
+                .ask(agent::GetSessionLoadout { session })
+                .await
+                .unwrap();
+            assert!(
+                !info.loadout.is_everything,
+                "reopened desk with corrupt loadout_json must NOT fail open to Everything"
+            );
+            assert_eq!(
+                info.loadout.effective_group_state("files"),
+                ::tools::GroupState::Off
+            );
+
+            // 5. Off-group tool refused at dispatch; base floor tool still callable.
+            let read_out = reg2
+                .ask(::tools::Invoke(::tools::ToolCall {
+                    id: "c-reopen-read".into(),
+                    name: "read_file".into(),
+                    args: serde_json::json!({}),
+                    session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                read_out.is_error
+                    && read_out
+                        .content
+                        .contains("disabled by this session's profile"),
+                "off-group tool must be refused on reopened corrupt desk, got: {}",
+                read_out.content
+            );
+            let base_out = reg2
+                .ask(::tools::Invoke(::tools::ToolCall {
+                    id: "c-reopen-base".into(),
+                    name: "search_web".into(),
+                    args: serde_json::json!({}),
+                    session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                !base_out.is_error,
+                "base floor tool must remain callable on fail-closed desk: {}",
+                base_out.content
+            );
+
+            // 6. SQLite row still corrupt (not overwritten with Everything) & error recorded.
+            let store = agents2.ask(agent::DurableStore).await.unwrap();
+            assert!(
+                store.session_loadout(session).await.is_err(),
+                "roster reopen must NOT overwrite corrupt session_loadouts row with Everything"
+            );
+            let errs = store.errors(session).await.unwrap();
+            assert!(
+                errs.iter()
+                    .any(|(_, msg)| msg.contains("corrupt") && msg.contains("failed closed")),
+                "expected owner-visible corrupt loadout error on reopened desk, got: {errs:?}"
+            );
+
+            agents2.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
 }
