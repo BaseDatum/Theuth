@@ -476,7 +476,7 @@ pub struct Agents {
     pub(crate) activity: crate::activity::Monitor,
     /// Display-only activity tracker (`running` | `waiting` | `idle` and `waiting_on`).
     /// Never alters continuation, wake, or quiet-children delivery logic.
-    pub(super) display_activity: view::DisplayActivityTracker,
+    display_activity: view::DisplayActivityTracker,
 }
 
 /// One pending `send_message{await_reply}` (50 §5.3).
@@ -40988,18 +40988,232 @@ for line in sys.stdin:
                 .unwrap_or_default()
         }
 
-        /// t1: a child ending its turn with a pending reminder, background job, or live PTY stays
-        /// `waiting` with `waiting_on` naming the item, and returns to `idle` once it fires,
-        /// cancels, or finishes. Also verifies `schedule`, `reply`, and `PeerActivity`.
+        async fn graph_snapshot(a: &Agents, sessions: &[SessionId]) -> crate::graph::AgentGraph {
+            let rows = a.store.list_sessions().await.unwrap();
+            let activity = a.view().activity_for(sessions).await;
+            let now = platform::time::now_ms();
+            let seed = crate::graph::Seed {
+                sessions: rows,
+                last: HashMap::new(),
+                activity,
+                waits: HashMap::new(),
+                stops: HashMap::new(),
+                rows: Vec::new(),
+                chosen: sessions.to_vec(),
+                older: None,
+            };
+            let model = crate::graph::Model::build(
+                seed,
+                now,
+                crate::graph::DEFAULT_WINDOW_MS,
+                &[],
+            );
+            model.reply(None, now)
+        }
+
+        /// t0 (owner scope): an ordinary plain chat session (not an agent desk, no roster entry)
+        /// spawns a native theuth subagent, and the child ends its turn with a pending reminder,
+        /// a background shell job, and a live PTY. Asserts what the parent's status (`list_agents`,
+        /// `list_activity`) and graph (`agent_graph`) views report for that child: `waiting` with
+        /// the item in `waiting_on`, then `idle` once it settles.
+        #[tokio::test]
+        async fn t0_plain_chat_session_child_with_pending_reminder_job_pty_shows_waiting() {
+            let (_scratch, mut a) = agents_with(true).await;
+
+            // Plain owner/user chat session: no parent, no desk, no harness agent, no roster entry.
+            let (parent, _) = a.session(None, None, None, (None, None)).await.unwrap();
+            let parent_row = a.store.session(parent).await.unwrap().expect("parent row");
+            assert_eq!(parent_row.kind, SessionKind::Chat);
+            assert!(parent_row.desk.is_none(), "plain chat session has no desk");
+            assert!(parent_row.parent.is_none(), "plain chat session is a root");
+            assert!(parent_row.agent.is_none(), "plain chat session is native");
+
+            // Native theuth subagent spawned by the plain chat session.
+            let child = kid(&mut a, parent, "worker").await;
+            let child_row = a.store.session(child).await.unwrap().expect("child row");
+            assert_eq!(child_row.kind, SessionKind::Chat);
+            assert_eq!(child_row.parent, Some(parent));
+            assert!(child_row.desk.is_none(), "native subagent has no desk");
+            assert!(child_row.agent.is_none(), "native theuth subagent");
+
+            let assert_views = |agents_rows: &[AgentInfo],
+                                activity_rows: &[AgentInfo],
+                                graph: &crate::graph::AgentGraph,
+                                expected_state: SessionActivityState,
+                                expected_items: &[WaitingItem]| {
+                let agent_row = agents_rows
+                    .iter()
+                    .find(|r| r.id == child)
+                    .expect("child in parent list_agents");
+                assert_eq!(agent_row.parent, parent);
+                assert_eq!(agent_row.activity.activity, expected_state);
+                assert_eq!(agent_row.activity.waiting_on, expected_items);
+
+                let list_row = activity_rows
+                    .iter()
+                    .find(|r| r.id == child)
+                    .expect("child in list_activity");
+                assert_eq!(list_row.activity.activity, expected_state);
+                assert_eq!(list_row.activity.waiting_on, expected_items);
+
+                let parent_node = graph
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == parent.to_string())
+                    .expect("parent node in graph");
+                assert_eq!(parent_node.kind, crate::graph::GraphNodeKind::Root);
+                assert!(parent_node.desk.is_none());
+
+                let child_node = graph
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == child.to_string())
+                    .expect("child node in graph");
+                assert_eq!(child_node.kind, crate::graph::GraphNodeKind::Child);
+                assert_eq!(
+                    child_node.parent.as_deref(),
+                    Some(parent.to_string().as_str())
+                );
+                assert!(child_node.agent.is_none());
+                assert_eq!(child_node.activity.activity, expected_state);
+                assert_eq!(child_node.activity.waiting_on, expected_items);
+            };
+
+            // 1. Pending reminder: child ends turn -> waiting in parent status/graph views -> idle on cancel.
+            let t1 = TurnId::new();
+            a.running.insert(child);
+            a.handle_reminder_event(ReminderEvent::Set {
+                session: child,
+                id: "r0".into(),
+                message: "check build".into(),
+                set_at: 1_700_000_000,
+                fires_at: 1_700_000_180,
+                seconds: 180,
+            })
+            .await;
+            a.turn_finished(child, t1, "end_turn").await;
+
+            let expected_rem = vec![WaitingItem {
+                kind: WaitingKind::Reminder,
+                id: "r0".into(),
+                label: "check build".into(),
+                due_ms: Some(1_700_000_180_000),
+            }];
+            assert_views(
+                &a.view().agents(parent).await,
+                &a.view().activity_rows().await,
+                &graph_snapshot(&a, &[parent, child]).await,
+                SessionActivityState::Waiting,
+                &expected_rem,
+            );
+
+            a.handle_reminder_event(ReminderEvent::Cancelled {
+                session: child,
+                id: "r0".into(),
+            })
+            .await;
+            assert_views(
+                &a.view().agents(parent).await,
+                &a.view().activity_rows().await,
+                &graph_snapshot(&a, &[parent, child]).await,
+                SessionActivityState::Idle,
+                &[],
+            );
+
+            // 2. Background shell job: child ends turn -> waiting -> idle when job finishes.
+            let t2 = TurnId::new();
+            a.running.insert(child);
+            a.display_activity
+                .job_started(child, "j0".into(), "cargo check", false);
+            a.turn_finished(child, t2, "end_turn").await;
+
+            let expected_job = vec![WaitingItem {
+                kind: WaitingKind::Job,
+                id: "j0".into(),
+                label: "cargo check".into(),
+                due_ms: None,
+            }];
+            assert_views(
+                &a.view().agents(parent).await,
+                &a.view().activity_rows().await,
+                &graph_snapshot(&a, &[parent, child]).await,
+                SessionActivityState::Waiting,
+                &expected_job,
+            );
+
+            a.display_activity.job_finished(child, "j0");
+            a.emit_activity_changed(child).await;
+            assert_views(
+                &a.view().agents(parent).await,
+                &a.view().activity_rows().await,
+                &graph_snapshot(&a, &[parent, child]).await,
+                SessionActivityState::Idle,
+                &[],
+            );
+
+            // 3. Live PTY: child ends turn -> waiting -> idle when PTY closes.
+            let t3 = TurnId::new();
+            a.running.insert(child);
+            a.display_activity
+                .job_started(child, "p0".into(), "tail -f app.log", true);
+            a.turn_finished(child, t3, "end_turn").await;
+
+            let expected_pty = vec![WaitingItem {
+                kind: WaitingKind::Terminal,
+                id: "p0".into(),
+                label: "tail -f app.log".into(),
+                due_ms: None,
+            }];
+            assert_views(
+                &a.view().agents(parent).await,
+                &a.view().activity_rows().await,
+                &graph_snapshot(&a, &[parent, child]).await,
+                SessionActivityState::Waiting,
+                &expected_pty,
+            );
+
+            a.display_activity.job_finished(child, "p0");
+            a.emit_activity_changed(child).await;
+            assert_views(
+                &a.view().agents(parent).await,
+                &a.view().activity_rows().await,
+                &graph_snapshot(&a, &[parent, child]).await,
+                SessionActivityState::Idle,
+                &[],
+            );
+        }
+
+        /// t1: plain user/owner chat session (not an agent desk, no roster entry) spawns a native
+        /// theuth subagent; when that child ends its turn with a pending reminder, background job,
+        /// or live PTY, both the parent's `list_agents` snapshot and the live `agent.events` UI
+        /// stream report `activity == waiting` with `waiting_on` naming the item, and return to
+        /// `idle` once it fires, cancels, or finishes. Also verifies `schedule`, `reply`, and
+        /// `PeerActivity`.
         #[tokio::test]
         async fn t1_child_waiting_on_reminder_job_and_pty_goes_idle_when_settled() {
             let (_scratch, mut a) = agents_with(true).await;
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let tap = ActivityTap::spawn(ActivityTap(tx));
+            a.rt.subscribe::<ActivityTap, AgentEvent>(&tap).await;
+
+            // Ordinary user/owner chat session (no desk, no roster entry) + native theuth child.
             let (parent, _) = in_turn(&mut a).await;
+            let parent_row = a.store.session(parent).await.unwrap().expect("parent row");
+            assert!(
+                parent_row.desk.is_none() && parent_row.parent.is_none(),
+                "plain chat session must have desk == None and parent == None"
+            );
             let child = kid(&mut a, parent, "worker").await;
+            let child_row = a.store.session(child).await.unwrap().expect("child row");
+            assert!(
+                child_row.agent.is_none(),
+                "native theuth subagent must have agent == None"
+            );
 
             // --- Reminder: set -> turn ends -> waiting -> cancelled -> idle ---
             let t1 = TurnId::new();
             a.running.insert(child);
+            a.emit_activity_changed(child).await;
             a.handle_reminder_event(ReminderEvent::Set {
                 session: child,
                 id: "r1".into(),
@@ -41009,19 +41223,37 @@ for line in sys.stdin:
                 seconds: 300,
             })
             .await;
+            let _ = drain_activity_events(&mut rx).await;
             a.turn_finished(child, t1, "end_turn").await;
 
+            let expected_rem = vec![WaitingItem {
+                kind: WaitingKind::Reminder,
+                id: "r1".into(),
+                label: "check deploy status".into(),
+                due_ms: Some(1_700_000_300_000),
+            }];
             let act = act_of(&a, child).await;
             assert_eq!(act.activity, SessionActivityState::Waiting);
-            assert_eq!(
-                act.waiting_on,
-                vec![WaitingItem {
-                    kind: WaitingKind::Reminder,
-                    id: "r1".into(),
-                    label: "check deploy status".into(),
-                    due_ms: Some(1_700_000_300_000),
-                }]
+            assert_eq!(act.waiting_on, expected_rem);
+
+            // Parent's `list_agents` snapshot (feeds composer subagent dashes).
+            let roster = a.view().agents(parent).await;
+            let roster_row = roster
+                .iter()
+                .find(|r| r.id == child)
+                .expect("child in list_agents");
+            assert_eq!(roster_row.activity.activity, SessionActivityState::Waiting);
+            assert_eq!(roster_row.activity.waiting_on, expected_rem);
+
+            // Live `agent.events` UI stream delivered `activity=waiting` with the reminder.
+            let events = drain_activity_events(&mut rx).await;
+            assert!(
+                events.iter().any(|(s, st, w)| *s == child
+                    && *st == SessionActivityState::Waiting
+                    && *w == expected_rem),
+                "UI stream must report waiting with reminder r1: {events:?}"
             );
+
             // PeerActivity (directory / discover_peers) carries the same additive fields.
             let dir = a.directory(parent).await.unwrap();
             let row = dir
@@ -41030,9 +41262,9 @@ for line in sys.stdin:
                 .expect("child row in directory");
             let pa = row.activity.as_ref().expect("peer activity");
             assert_eq!(pa.activity, SessionActivityState::Waiting);
-            assert_eq!(pa.waiting_on, act.waiting_on);
+            assert_eq!(pa.waiting_on, expected_rem);
 
-            // Cancel reminder -> idle.
+            // Cancel reminder -> idle (both snapshot and UI stream).
             a.handle_reminder_event(ReminderEvent::Cancelled {
                 session: child,
                 id: "r1".into(),
@@ -41041,6 +41273,13 @@ for line in sys.stdin:
             let act = act_of(&a, child).await;
             assert_eq!(act.activity, SessionActivityState::Idle);
             assert!(act.waiting_on.is_empty());
+            let events = drain_activity_events(&mut rx).await;
+            assert!(
+                events.iter().any(|(s, st, w)| *s == child
+                    && *st == SessionActivityState::Idle
+                    && w.is_empty()),
+                "UI stream must report idle on reminder cancel: {events:?}"
+            );
 
             // Reminder fired via Settle::Reminder -> idle.
             let rem_op = tools::Operation {
@@ -41059,7 +41298,11 @@ for line in sys.stdin:
                 seconds: 60,
             })
             .await;
-            assert_eq!(act_of(&a, child).await.activity, SessionActivityState::Waiting);
+            assert_eq!(
+                act_of(&a, child).await.activity,
+                SessionActivityState::Waiting
+            );
+            let _ = drain_activity_events(&mut rx).await;
             a.handle_settle(Settle::Reminder {
                 op: rem_op.id,
                 id: "r2".into(),
@@ -41076,19 +41319,26 @@ for line in sys.stdin:
             // --- Background shell job: start -> turn ends -> waiting -> finished -> idle ---
             let t2 = TurnId::new();
             a.running.insert(child);
+            a.emit_activity_changed(child).await;
             a.display_activity
                 .job_started(child, "j1".into(), "cargo test", false);
+            let _ = drain_activity_events(&mut rx).await;
             a.turn_finished(child, t2, "end_turn").await;
+            let expected_job = vec![WaitingItem {
+                kind: WaitingKind::Job,
+                id: "j1".into(),
+                label: "cargo test".into(),
+                due_ms: None,
+            }];
             let act = act_of(&a, child).await;
             assert_eq!(act.activity, SessionActivityState::Waiting);
-            assert_eq!(
-                act.waiting_on,
-                vec![WaitingItem {
-                    kind: WaitingKind::Job,
-                    id: "j1".into(),
-                    label: "cargo test".into(),
-                    due_ms: None,
-                }]
+            assert_eq!(act.waiting_on, expected_job);
+            let events = drain_activity_events(&mut rx).await;
+            assert!(
+                events.iter().any(|(s, st, w)| *s == child
+                    && *st == SessionActivityState::Waiting
+                    && *w == expected_job),
+                "UI stream must report waiting with background job j1: {events:?}"
             );
             a.display_activity.job_finished(child, "j1");
             a.emit_activity_changed(child).await;
@@ -41099,19 +41349,26 @@ for line in sys.stdin:
             // --- Live PTY: open -> turn ends -> waiting -> closed -> idle ---
             let t3 = TurnId::new();
             a.running.insert(child);
+            a.emit_activity_changed(child).await;
             a.display_activity
                 .job_started(child, "j2".into(), "dev-server", true);
+            let _ = drain_activity_events(&mut rx).await;
             a.turn_finished(child, t3, "end_turn").await;
+            let expected_pty = vec![WaitingItem {
+                kind: WaitingKind::Terminal,
+                id: "j2".into(),
+                label: "dev-server".into(),
+                due_ms: None,
+            }];
             let act = act_of(&a, child).await;
             assert_eq!(act.activity, SessionActivityState::Waiting);
-            assert_eq!(
-                act.waiting_on,
-                vec![WaitingItem {
-                    kind: WaitingKind::Terminal,
-                    id: "j2".into(),
-                    label: "dev-server".into(),
-                    due_ms: None,
-                }]
+            assert_eq!(act.waiting_on, expected_pty);
+            let events = drain_activity_events(&mut rx).await;
+            assert!(
+                events.iter().any(|(s, st, w)| *s == child
+                    && *st == SessionActivityState::Waiting
+                    && *w == expected_pty),
+                "UI stream must report waiting with live PTY j2: {events:?}"
             );
             a.display_activity.job_finished(child, "j2");
             a.emit_activity_changed(child).await;
@@ -41153,6 +41410,49 @@ for line in sys.stdin:
             let act = act_of(&a, child).await;
             assert_eq!(act.activity, SessionActivityState::Idle);
             assert!(act.waiting_on.is_empty());
+            tap.kill();
+        }
+
+        /// Desk session companion: an agent desk session (`desk == Some("ops")`) spawning a
+        /// subagent follows the exact same waiting/idle rule as a plain chat session.
+        #[tokio::test]
+        async fn t1b_desk_session_subagent_waiting_same_rule() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (desk, _) = in_turn(&mut a).await;
+            a.store.set_desk(desk, Some("ops")).await.unwrap();
+            let desk_row = a.store.session(desk).await.unwrap().expect("desk row");
+            assert_eq!(desk_row.desk.as_deref(), Some("ops"));
+
+            let child = kid(&mut a, desk, "ops-worker").await;
+            let t1 = TurnId::new();
+            a.running.insert(child);
+            a.handle_reminder_event(ReminderEvent::Set {
+                session: child,
+                id: "r1".into(),
+                message: "check ops alert".into(),
+                set_at: 1_700_000_000,
+                fires_at: 1_700_000_300,
+                seconds: 300,
+            })
+            .await;
+            a.turn_finished(child, t1, "end_turn").await;
+
+            let roster = a.view().agents(desk).await;
+            let row = roster
+                .iter()
+                .find(|r| r.id == child)
+                .expect("child in desk list_agents");
+            assert_eq!(row.activity.activity, SessionActivityState::Waiting);
+            assert_eq!(row.activity.waiting_on.len(), 1);
+            assert_eq!(row.activity.waiting_on[0].kind, WaitingKind::Reminder);
+            assert_eq!(row.activity.waiting_on[0].id, "r1");
+
+            a.handle_reminder_event(ReminderEvent::Cancelled {
+                session: child,
+                id: "r1".into(),
+            })
+            .await;
+            assert_eq!(act_of(&a, child).await.activity, SessionActivityState::Idle);
         }
 
         /// t2: stopping a child while it owns a pending reminder or background job makes it
