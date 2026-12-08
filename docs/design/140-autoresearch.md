@@ -311,6 +311,8 @@ enabled: true
 Run the next experiment of autoresearch study `sort-speed`. Call experiment_begin() first and follow the protocol in the brief it returns. Do not ask questions; nobody is watching this session.
 ```
 
+> Note: agent-made routines need `engine:` (the id from `mesh_peers`).
+
 Every key is an existing 33/34 key plus 136's `budget:`; the schedule crate learns nothing about studies. The plugin rewrites only `enabled:` (pause/resume via the schedule actor's `SetEnabled`, 33 §3.5) and deletes the file through `schedule::Done` when the study stops.
 
 **As built (live proof P):** `schedule_file::write` asks `schedule::Reconcile` after the atomic write — the dir watcher is a convenience (FSEvents is not delivered in every launch environment) and a study's start may not depend on it; `prepare` sets `running` *before* writing the file (a fire can follow the write at once and the confinement resolver ends the loop of a study that is not running); `recover` re-writes a live study's missing file. A fire is one experiment in code too: `experiment_begin` refuses a second begin in the same `<schedule>` turn (`turn` event from `TurnStarted`).

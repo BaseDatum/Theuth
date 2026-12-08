@@ -130,6 +130,8 @@ PORT.md (one line per test: name · state · notes). If nothing is missing,
 call `schedule_done`.
 ```
 
+> Note: agent-made routines need `engine:` (the id from `mesh_peers`).
+
 One fire = one supervisor iteration with a fresh context; `PORT.md` and the
 `<until>` output are its memory; the child is any harness `agents.yaml`
 names. The child's result wakes the supervisor inside the same iteration

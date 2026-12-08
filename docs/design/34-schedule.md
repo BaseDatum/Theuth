@@ -141,6 +141,8 @@ enabled: false            # optional; listed as off, never fires
 Summarise my calendar for today and the unread mail that needs a reply.
 ```
 
+> Note: agent-made routines need `engine:` (the id from `mesh_peers`).
+
 Front matter through `gray_matter` as skills do (04 §1.2). Exactly one of
 `cron` / `every` / `at`; zero or two is an error. Parse rules:
 
