@@ -519,23 +519,74 @@ pub fn unknown_engine_error(requested: &str, engines: &[KnownEngine]) -> String 
     )
 }
 
+/// The engine id serving this process (`mesh::self_id()`, falling back to the stored
+/// engine id under `data_dir` when provided).
+pub fn current_engine_id(data_dir: Option<&Path>) -> Option<String> {
+    mesh::self_id().or_else(|| data_dir.and_then(mesh::stored_self_id))
+}
+
+/// Outcome of resolving a requested engine id or display name against known engines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EngineResolution {
+    /// Matched a single known engine (its engine id).
+    Resolved(String),
+    /// Matched multiple engines sharing the display name (their ids in list order).
+    Ambiguous(Vec<String>),
+    /// Did not match any engine id or display name in the list.
+    NotFound,
+}
+
+/// Refusal text when a requested machine display name matches multiple engines.
+pub fn ambiguous_engine_error(requested: &str, ids: &[String]) -> String {
+    format!(
+        "ambiguous machine name {}: use the id ({})",
+        requested.trim(),
+        ids.join(", ")
+    )
+}
+
 /// Resolve `requested` (engine id, or unique display name) against `engines`.
-pub fn resolve_known_engine(requested: &str, engines: &[KnownEngine]) -> Option<String> {
+pub fn resolve_known_engine(requested: &str, engines: &[KnownEngine]) -> EngineResolution {
     let req = requested.trim();
     if req.is_empty() {
-        return None;
+        return EngineResolution::NotFound;
     }
     if let Some(e) = engines.iter().find(|e| e.id == req) {
-        return Some(e.id.clone());
+        return EngineResolution::Resolved(e.id.clone());
     }
-    let mut by_name = engines
+    let matches: Vec<String> = engines
         .iter()
-        .filter(|e| !e.name.trim().is_empty() && e.name.trim().eq_ignore_ascii_case(req));
-    let first = by_name.next()?;
-    if by_name.next().is_none() {
-        Some(first.id.clone())
-    } else {
-        None
+        .filter(|e| !e.name.trim().is_empty() && e.name.trim().eq_ignore_ascii_case(req))
+        .map(|e| e.id.clone())
+        .collect();
+    match matches.len() {
+        0 => EngineResolution::NotFound,
+        1 => EngineResolution::Resolved(matches.into_iter().next().unwrap()),
+        _ => EngineResolution::Ambiguous(matches),
+    }
+}
+
+/// Resolve a non-empty requested engine id or display name against `engines`,
+/// accepting `serving_engine` (this engine's own id) when not in `engines`
+/// (e.g. when the engine list is empty because the mesh actor is down).
+///
+/// Refuses foreign raw ids when `engines` is empty and refuses ambiguous display names.
+pub fn resolve_engine_target(
+    requested: &str,
+    engines: &[KnownEngine],
+    serving_engine: Option<&str>,
+) -> Result<String, String> {
+    let req = requested.trim();
+    match resolve_known_engine(req, engines) {
+        EngineResolution::Resolved(id) => Ok(id),
+        EngineResolution::Ambiguous(ids) => Err(ambiguous_engine_error(req, &ids)),
+        EngineResolution::NotFound => {
+            if !req.is_empty() && serving_engine.map(str::trim) == Some(req) {
+                Ok(req.to_owned())
+            } else {
+                Err(unknown_engine_error(req, engines))
+            }
+        }
     }
 }
 
@@ -4772,15 +4823,8 @@ impl Schedule {
                 .ok_or_else(|| "engine: no current engine id available".to_owned())?,
             Some(req) => {
                 let engines = self.known_engines().await;
-                if let Some(id) = resolve_known_engine(req, &engines) {
-                    id
-                } else if self.current_engine().as_deref() == Some(req)
-                    || self.is_paired(req) == Some(true)
-                {
-                    req.to_owned()
-                } else {
-                    return Err(unknown_engine_error(req, &engines));
-                }
+                let serving = self.current_engine();
+                resolve_engine_target(req, &engines, serving.as_deref())?
             }
         };
         let path = self.dir.join(format!("{name}.md"));
@@ -10618,6 +10662,7 @@ mod routine_machine_tests {
             sensors,
             preflight_ctx: Some(validate::PreflightCtx::all_ok()),
             known_engines: Some(lister(sample_engines())),
+            serving_engine: None,
         };
         let args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
             "name": "agent-watchdog",
@@ -10657,6 +10702,7 @@ mod routine_machine_tests {
             sensors,
             preflight_ctx: Some(validate::PreflightCtx::all_ok()),
             known_engines: Some(lister(sample_engines())),
+            serving_engine: None,
         };
         let args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
             "name": "agent-watchdog",
@@ -10707,7 +10753,7 @@ mod routine_machine_tests {
             "prompt": "check status"
         }))
         .unwrap();
-        let err = tools::validate_draft_args_with(&missing, &sensors, &engines).unwrap_err();
+        let err = tools::validate_draft_args_with(&missing, &sensors, &engines, None).unwrap_err();
         let here = if cfg!(target_os = "macos") {
             "this Mac"
         } else {
@@ -10725,7 +10771,7 @@ mod routine_machine_tests {
             "prompt": "check status"
         }))
         .unwrap();
-        let spec = tools::validate_draft_args_with(&pinned, &sensors, &engines).unwrap();
+        let spec = tools::validate_draft_args_with(&pinned, &sensors, &engines, None).unwrap();
         assert_eq!(spec.engine.as_deref(), Some("eng-p50"));
     }
 
@@ -10800,20 +10846,25 @@ mod routine_machine_tests {
         assert!(!pinned.unpinned);
         assert_eq!(pinned.engine.as_deref(), Some("eng-333"));
 
+        let expected_unpinned = "no machine pinned — runs only where the hub decides; pin it";
         let line = tools::status_line(unpinned, Local::now());
         assert!(
-            line.contains("error: no machine pinned"),
-            "status line must report error: no machine pinned; got: {line}"
+            line.contains(expected_unpinned),
+            "status line must report unpinned wording; got: {line}"
+        );
+        assert!(
+            !line.contains("error: no machine pinned"),
+            "status line must not use old error prefix wording; got: {line}"
         );
         assert!(!line.contains("no such schedule"), "{line}");
 
         let pinned_line = tools::status_line(pinned, Local::now());
         assert!(
-            !pinned_line.contains("error: no machine pinned"),
-            "pinned routine must not report unpinned error: {pinned_line}"
+            !pinned_line.contains(expected_unpinned),
+            "pinned routine must not report unpinned status: {pinned_line}"
         );
 
-        // `schedule_status(name)` and `schedule_status()` both surface the unpinned error.
+        // `schedule_status(name)` and `schedule_status()` both surface the unpinned notice.
         let one = tools::status_for(
             &sched_ref,
             tools::ScheduleStatusArgs {
@@ -10823,11 +10874,7 @@ mod routine_machine_tests {
         .await
         .unwrap();
         assert!(!one.is_error, "{}", one.content);
-        assert!(
-            one.content.contains("error: no machine pinned"),
-            "{}",
-            one.content
-        );
+        assert!(one.content.contains(expected_unpinned), "{}", one.content);
         assert!(!one.content.contains("no such schedule"), "{}", one.content);
 
         // Even a newly dropped unpinned file on disk is reconciled rather than "no such schedule".
@@ -10845,11 +10892,7 @@ mod routine_machine_tests {
         .await
         .unwrap();
         assert!(!late.is_error, "{}", late.content);
-        assert!(
-            late.content.contains("error: no machine pinned"),
-            "{}",
-            late.content
-        );
+        assert!(late.content.contains(expected_unpinned), "{}", late.content);
     }
 
     #[tokio::test]
@@ -11007,6 +11050,7 @@ mod routine_machine_tests {
             sensors,
             preflight_ctx: Some(validate::PreflightCtx::all_ok()),
             known_engines: Some(lister(sample_engines())),
+            serving_engine: None,
         };
         let args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
             "name": "ghost-job",
@@ -11159,5 +11203,217 @@ mod routine_machine_tests {
         f2.prompt = "updated".into();
         let info2 = sched_ref.ask(Put(f2)).await.unwrap();
         assert_eq!(info2.engine.as_deref(), Some("eng-333"));
+    }
+
+    #[tokio::test]
+    async fn empty_engine_list_refuses_foreign_and_accepts_serving_engine() {
+        // Pure helper: empty list refuses a foreign raw id (with or without a serving engine),
+        // and accepts the serving engine's own id.
+        let foreign_err =
+            tools::require_engine_from(Some("eng-foreign"), &[], Some("eng-self")).unwrap_err();
+        assert_eq!(foreign_err, "engine: unknown engine `eng-foreign`");
+
+        let no_self_err = tools::require_engine_from(Some("eng-foreign"), &[], None).unwrap_err();
+        assert_eq!(no_self_err, "engine: unknown engine `eng-foreign`");
+
+        let self_ok = tools::require_engine_from(Some("eng-self"), &[], Some("eng-self")).unwrap();
+        assert_eq!(self_ok, "eng-self");
+
+        // `schedule()` tool path agrees with `require_engine_from`.
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = Arc::new(agent::sensor::SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        ));
+        let dir = tmp.path().join("schedules");
+        let tool = tools::ScheduleTool {
+            dir: dir.clone(),
+            sensors,
+            preflight_ctx: Some(validate::PreflightCtx::all_ok()),
+            known_engines: Some(lister(Vec::new())),
+            serving_engine: Some(Some("eng-self".into())),
+        };
+        let foreign_args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "foreign-job",
+            "every": "5m",
+            "engine": "eng-foreign",
+            "prompt": "check"
+        }))
+        .unwrap();
+        let out = tool.call(foreign_args, test_cx(tmp.path())).await.unwrap();
+        assert!(
+            out.is_error,
+            "empty engine list must refuse foreign raw id; got ok: {}",
+            out.content
+        );
+        assert_eq!(out.content, "engine: unknown engine `eng-foreign`");
+        assert!(!dir.join("foreign-job.md").exists());
+
+        let self_args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "self-job",
+            "every": "5m",
+            "engine": "eng-self",
+            "prompt": "check"
+        }))
+        .unwrap();
+        let out_ok = tool.call(self_args, test_cx(tmp.path())).await.unwrap();
+        assert!(
+            !out_ok.is_error,
+            "empty engine list must accept serving engine id; got err: {}",
+            out_ok.content
+        );
+        let text = std::fs::read_to_string(dir.join("self-job.md")).unwrap();
+        assert!(text.contains("engine: eng-self\n"), "{text}");
+
+        // `pin_schedule` agrees on the exact same empty-list rule.
+        let pin_dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(
+            pin_dir.path(),
+            &[("unpinned-job", "---\nevery: 5m\n---\ncheck\n")],
+        )
+        .await;
+        s.fake_self = Some("eng-self".into());
+        s.fake_engines = Some(lister(Vec::new()));
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+
+        let pin_err = sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-job".into(),
+                engine: Some("eng-foreign".into()),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            pin_err.contains("engine: unknown engine `eng-foreign`"),
+            "pin_schedule must refuse foreign id with empty list: {pin_err}"
+        );
+
+        let pinned = sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-job".into(),
+                engine: Some("eng-self".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(pinned.engine.as_deref(), Some("eng-self"));
+        assert!(!pinned.unpinned);
+    }
+
+    #[test]
+    fn resolve_known_engine_reports_ambiguous_name() {
+        let engines = vec![
+            KnownEngine {
+                id: "eng-a".into(),
+                name: "Studio".into(),
+                is_self: true,
+            },
+            KnownEngine {
+                id: "eng-b".into(),
+                name: "Studio".into(),
+                is_self: false,
+            },
+            KnownEngine {
+                id: "eng-p50".into(),
+                name: "P50".into(),
+                is_self: false,
+            },
+        ];
+
+        assert_eq!(
+            resolve_known_engine("Studio", &engines),
+            EngineResolution::Ambiguous(vec!["eng-a".into(), "eng-b".into()])
+        );
+        assert_eq!(
+            resolve_known_engine("studio", &engines),
+            EngineResolution::Ambiguous(vec!["eng-a".into(), "eng-b".into()])
+        );
+        assert_eq!(
+            resolve_known_engine("eng-a", &engines),
+            EngineResolution::Resolved("eng-a".into())
+        );
+        assert_eq!(
+            resolve_known_engine("P50", &engines),
+            EngineResolution::Resolved("eng-p50".into())
+        );
+        assert_eq!(
+            resolve_known_engine("ghost", &engines),
+            EngineResolution::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn schedule_tool_and_pin_refuse_ambiguous_machine_name() {
+        let engines = vec![
+            KnownEngine {
+                id: "eng-a".into(),
+                name: "Studio".into(),
+                is_self: true,
+            },
+            KnownEngine {
+                id: "eng-b".into(),
+                name: "Studio".into(),
+                is_self: false,
+            },
+        ];
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = Arc::new(agent::sensor::SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        ));
+        let dir = tmp.path().join("schedules");
+        let tool = tools::ScheduleTool {
+            dir: dir.clone(),
+            sensors,
+            preflight_ctx: Some(validate::PreflightCtx::all_ok()),
+            known_engines: Some(lister(engines.clone())),
+            serving_engine: Some(Some("eng-a".into())),
+        };
+        let args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "ambiguous-job",
+            "every": "5m",
+            "engine": "Studio",
+            "prompt": "check"
+        }))
+        .unwrap();
+        let out = tool.call(args, test_cx(tmp.path())).await.unwrap();
+        assert!(
+            out.is_error,
+            "ambiguous machine name must be refused; got ok: {}",
+            out.content
+        );
+        assert_eq!(
+            out.content,
+            "ambiguous machine name Studio: use the id (eng-a, eng-b)"
+        );
+        assert!(!dir.join("ambiguous-job.md").exists());
+
+        // `pin_schedule` surfaces the exact same ambiguity message.
+        let pin_dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(
+            pin_dir.path(),
+            &[("unpinned-job", "---\nevery: 5m\n---\ncheck\n")],
+        )
+        .await;
+        s.fake_self = Some("eng-a".into());
+        s.fake_engines = Some(lister(engines));
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+
+        let pin_err = sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-job".into(),
+                engine: Some("Studio".into()),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            pin_err.contains("ambiguous machine name Studio: use the id (eng-a, eng-b)"),
+            "unexpected pin_schedule ambiguity error: {pin_err}"
+        );
     }
 }

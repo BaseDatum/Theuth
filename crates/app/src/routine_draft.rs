@@ -159,7 +159,8 @@ impl RoutineDraftTool {
         if let Some(f) = &self.known_engines {
             return f().await;
         }
-        schedule::live_known_engines(None).await
+        let serving = schedule::current_engine_id(Some(&self.core.rt.data_dir));
+        schedule::live_known_engines(serving.as_deref()).await
     }
 }
 
@@ -208,6 +209,7 @@ impl Tool for RoutineDraftTool {
         let sensors =
             agent::sensor::SensorRunner::new(data_dir.clone(), None, None, Default::default());
         let engines = self.known_engines().await;
+        let serving = schedule::current_engine_id(Some(data_dir));
         let existing: BTreeSet<String> = args
             .routines
             .iter()
@@ -216,7 +218,7 @@ impl Tool for RoutineDraftTool {
             .collect();
         let mut seen = BTreeSet::new();
         for d in &args.routines {
-            if let Err(e) = validate_with(d, &sensors, &engines) {
+            if let Err(e) = validate_with(d, &sensors, &engines, serving.as_deref()) {
                 return Ok(ToolOutput::err(format!("routine_draft: {}: {e}", d.name)));
             }
             // 185 C8: the press would be refused by `schedule`; refuse the card.
@@ -304,6 +306,7 @@ fn validate_with(
     d: &RoutineDraft,
     sensors: &agent::sensor::SensorRunner,
     engines: &[schedule::KnownEngine],
+    serving_engine: Option<&str>,
 ) -> Result<(), String> {
     if !file::valid_name(&d.name) {
         return Err("name: [a-z0-9][a-z0-9-]*, at most 40 chars".into());
@@ -311,7 +314,12 @@ fn validate_with(
     if d.sentence.trim().is_empty() {
         return Err("sentence: empty".into());
     }
-    schedule::tools::validate_draft_args_with(&d.schedule_args(), sensors, engines)?;
+    schedule::tools::validate_draft_args_with(
+        &d.schedule_args(),
+        sensors,
+        engines,
+        serving_engine,
+    )?;
     Ok(())
 }
 
@@ -633,7 +641,7 @@ mod tests {
     }
 
     fn validate(d: &RoutineDraft, sensors: &agent::sensor::SensorRunner) -> Result<(), String> {
-        validate_with(d, sensors, &sample_engines())
+        validate_with(d, sensors, &sample_engines(), None)
     }
 
     #[test]
@@ -911,7 +919,8 @@ mod tests {
             )
         );
 
-        // Known engine by display name (`"333"`) passes validation and proceeds to commit_source.
+        // Known engine by display name (`"333"`) passes validation and proceeds to commit_source
+        // (reaching the artifact-store check since the test core has no running artifact actor).
         let valid = tool
             .call(
                 RoutineDraftArgs {
@@ -924,10 +933,10 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(
-            !valid.content.contains("engine:"),
-            "valid engine name must pass validation; got: {}",
-            valid.content
+        assert!(valid.is_error, "{}", valid.content);
+        assert_eq!(
+            valid.content, "routine_draft: artifact store is not running",
+            "valid engine name must pass validation and reach commit_source"
         );
     }
 }

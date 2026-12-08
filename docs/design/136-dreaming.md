@@ -351,6 +351,7 @@ model: <dreaming.models.tidy>
 ---
 Load the `dreaming` skill and run tonight's phases in order. Read `dreaming_ledger()` first; stop at the budget; write the journal last.
 ```
+> Note: agent-made routines need `engine:` (the id from `mesh_peers`).
 The `dreaming` skill (bundled, like `decide` and `routines`) holds the per-phase recipes and the exact proposer/judge prompts, so the behaviour is reviewable text, not Rust.
 
 ## 10. Safety and trust
