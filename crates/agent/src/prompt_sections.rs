@@ -7,7 +7,7 @@
 //! so toggling a section off and back on preserves custom text.
 //! When no override or disable file exists, prompt assembly is byte-identical to the defaults.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -162,6 +162,84 @@ pub fn apply_plugin_overrides(
         if let Some(ov) = overrides.get(&format!("plugin.{plugin}")) {
             *text = ov.clone();
         }
+    }
+}
+
+/// Explicit mapping from every `plugin.<id>` prompt block to the `cat:` tool group(s) it
+/// explains (design 244).
+///
+/// A block is dropped from the session's system prompt when **all** of its mapped groups are off
+/// for that session. An empty slice (`&[]`) means the block is explicitly always-on (modality or
+/// style guidance not tied to a tool group). A plugin key absent from this table also stays on by
+/// default at runtime, while unit tests assert every registered `RegisterPrompt` plugin id in the
+/// workspace appears here so new blocks cannot slip through unmapped.
+pub const PLUGIN_PROMPT_GROUPS: &[(&str, &[&str])] = &[
+    ("agent", &["setup"]),
+    ("app", &["apps"]),
+    ("artifact", &["display", "media"]),
+    (
+        "attachments",
+        &[
+            "documents",
+            "knowledge",
+            "display",
+            "media",
+            "meetings",
+            "whiteboards",
+            "files",
+            "shell",
+        ],
+    ),
+    ("autoresearch", &["autoresearch"]),
+    ("cells", &["shell"]),
+    ("codeindex", &["code"]),
+    ("computer", &["computer"]),
+    ("decision", &["decisions"]),
+    ("decks", &["decks"]),
+    ("document", &["documents", "whiteboards"]),
+    ("double", &["decisions"]),
+    ("dreaming", &["dreaming"]),
+    ("environments", &["environments"]),
+    ("knowledge", &["knowledge"]),
+    ("meeting", &["meetings"]),
+    ("plugins", &["plugins"]),
+    ("roster", &["roster"]),
+    ("routes", &["web"]),
+    ("sandbox", &["sandbox"]),
+    ("schedule", &["schedules"]),
+    ("scrape", &["web"]),
+    ("search", &["knowledge"]),
+    ("search-providers", &["web"]),
+    ("secrets", &["secrets"]),
+    ("secrets-external", &["secrets"]),
+    ("show_time", &["display"]),
+    ("slack", &["channels", "interaction"]),
+    ("spaces", &["tasks"]),
+    ("surface", &["display"]),
+    ("svg_toolkit", &["svg-image"]),
+    ("talk", &[]),
+    ("tasks", &["tasks"]),
+    ("tools", &["setup"]),
+    ("voice", &[]),
+    ("web", &["web"]),
+    ("webhooks", &["webhooks"]),
+];
+
+/// Tool group(s) mapped to `plugin.<plugin>`, or `None` if unmapped.
+pub fn plugin_prompt_groups(plugin: &str) -> Option<&'static [&'static str]> {
+    PLUGIN_PROMPT_GROUPS
+        .iter()
+        .find(|(id, _)| *id == plugin)
+        .map(|(_, groups)| *groups)
+}
+
+/// Whether `plugin.<plugin>` should be included in the system prompt when `hidden_groups` are off
+/// for the session (design 244): drops the block only when it has a non-empty group mapping and
+/// ALL of its mapped groups are hidden.
+pub fn plugin_prompt_visible(plugin: &str, hidden_groups: &HashSet<String>) -> bool {
+    match plugin_prompt_groups(plugin) {
+        None | Some(&[]) => true,
+        Some(groups) => !groups.iter().all(|g| hidden_groups.contains(*g)),
     }
 }
 
@@ -963,5 +1041,143 @@ mod tests {
         assert_eq!(reset_surface.content, "Default surface prompt.");
         assert!(load_disabled(dir.path()).is_empty());
         assert!(!disabled_path(dir.path()).exists());
+    }
+
+    #[test]
+    fn every_plugin_prompt_block_in_workspace_has_explicit_group_mapping() {
+        let mut seen = BTreeSet::new();
+        for (plugin, groups) in PLUGIN_PROMPT_GROUPS {
+            assert!(
+                seen.insert(*plugin),
+                "duplicate plugin prompt mapping for plugin.{plugin}"
+            );
+            for group in *groups {
+                assert!(
+                    tools::builtins::category(group).is_some(),
+                    "plugin.{plugin} maps to unknown builtin group `{group}`"
+                );
+            }
+        }
+
+        // Scan workspace crates for every RegisterPrompt { plugin: ... } in non-test code.
+        let crates_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut discovered = BTreeSet::new();
+        let mut stack = vec![crates_root];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                    if !matches!(name, "target" | "tests" | "examples" | "node_modules") {
+                        stack.push(path);
+                    }
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                let Ok(src) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                // Strip only `#[cfg(test)]` items (brace-matched) so production code after an
+                // inline `#[cfg(test)]` helper module (like `supervisor.rs`) is still scanned.
+                let mut code = String::with_capacity(src.len());
+                let lines: Vec<&str> = src.split_inclusive('\n').collect();
+                let mut i = 0;
+                while i < lines.len() {
+                    if lines[i].trim() == "#[cfg(test)]" {
+                        i += 1;
+                        let mut depth: i32 = 0;
+                        let mut started = false;
+                        while i < lines.len() {
+                            for ch in lines[i].chars() {
+                                if ch == '{' {
+                                    depth += 1;
+                                    started = true;
+                                } else if ch == '}' {
+                                    depth -= 1;
+                                }
+                            }
+                            let ended_stmt = !started && lines[i].contains(';');
+                            i += 1;
+                            if (started && depth <= 0) || ended_stmt {
+                                break;
+                            }
+                        }
+                    } else {
+                        code.push_str(lines[i]);
+                        i += 1;
+                    }
+                }
+                let mut rest = code.as_str();
+                while let Some(idx) = rest.find("RegisterPrompt") {
+                    rest = &rest[idx + "RegisterPrompt".len()..];
+                    let Some(brace) = rest.find('{') else {
+                        break;
+                    };
+                    let after_brace = &rest[brace + 1..];
+                    // Only inspect struct literal forms like `RegisterPrompt { plugin: ... }`
+                    if !rest[..brace].trim().is_empty() {
+                        continue;
+                    }
+                    let Some(end) = after_brace.find('}') else {
+                        break;
+                    };
+                    let body = &after_brace[..end];
+                    if let Some(pidx) = body.find("plugin:") {
+                        let val = body[pidx + "plugin:".len()..].trim_start();
+                        if let Some(after_q) = val.strip_prefix('"')
+                            && let Some(qend) = after_q.find('"')
+                        {
+                            discovered.insert(after_q[..qend].to_owned());
+                        } else if val.starts_with("PLUGIN")
+                            && path.to_string_lossy().contains("autoresearch")
+                        {
+                            discovered.insert("autoresearch".to_owned());
+                        } else if val.starts_with("crate::PLUGIN")
+                            && path.to_string_lossy().contains("cells")
+                        {
+                            discovered.insert("cells".to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            discovered.len() >= 35,
+            "expected >= 35 RegisterPrompt plugin ids in workspace, found {}",
+            discovered.len()
+        );
+        let unmapped: Vec<&String> = discovered
+            .iter()
+            .filter(|id| plugin_prompt_groups(id).is_none())
+            .collect();
+        assert!(
+            unmapped.is_empty(),
+            "plugin.* prompt block(s) missing from PLUGIN_PROMPT_GROUPS: {unmapped:?}"
+        );
+
+        // Unmapped blocks stay default-on at runtime.
+        let all_groups: HashSet<String> = tools::builtins::CATEGORIES
+            .iter()
+            .map(|c| c.id.to_owned())
+            .collect();
+        assert!(plugin_prompt_visible(
+            "some_future_unmapped_plugin",
+            &all_groups
+        ));
+        assert!(plugin_prompt_visible("talk", &all_groups));
+        assert!(plugin_prompt_visible("voice", &all_groups));
+
+        // Multi-group blocks stay on when only one group is hidden, and drop when all are hidden.
+        let only_display: HashSet<String> = ["display".to_owned()].into_iter().collect();
+        assert!(plugin_prompt_visible("artifact", &only_display));
+        let display_and_media: HashSet<String> = ["display".to_owned(), "media".to_owned()]
+            .into_iter()
+            .collect();
+        assert!(!plugin_prompt_visible("artifact", &display_and_media));
     }
 }
