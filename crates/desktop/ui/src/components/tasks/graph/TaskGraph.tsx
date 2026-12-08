@@ -2,9 +2,10 @@
 // blocker-cycle warning, the lazily loaded canvas, the centered task modal for creating/reviewing tasks, and the
 // floating bottom-right glass chat composer on the page variant. The same component is the `/tasks/graph` page,
 // its pop-out window and the `tasks-graph` tile; only the chrome around it differs (`variant`). Live through
-// `useLiveTasks` (D5).
+// `useLiveTasks` (D5). It opens on the items (`ItemGraph`): an item opens today's task graph of just its tasks (back
+// control or Escape returns), and `All tasks` is the whole project's graph, one toggle away.
 import { Link } from '@tanstack/react-router'
-import { AppWindow, KanbanSquare, ListTree, Plus, TriangleAlert, X } from 'lucide-react'
+import { AppWindow, ArrowLeft, KanbanSquare, ListTree, Plus, TriangleAlert, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { SectionRow } from '@/components/nav/SectionRow'
 import { ProjectIcon } from '@/components/sidebar/ProjectStyle'
@@ -17,10 +18,12 @@ import { Unavailable } from '@/rpc/capabilities'
 import { useActiveLens } from '@/lib/lens'
 import { recallBoard } from '../boardMemory'
 import { shortId } from '../helpers'
-import { useBoardProjects, useInvalidateTasks, useLiveTasks, useTasks } from '../queries'
+import { ITEM_STATUS } from '../items/item-status'
+import { useBoardProjects, useInvalidateTasks, useItems, useItemsSupported, useLiveTasks, useTasks } from '../queries'
 import { TaskModal } from '../TaskModal'
 import { TaskPicker } from '../TaskPicker'
 import { blockerCycles, DEFAULT_OPTS, type GraphOpts, graphPopout, underScope } from './model'
+import { ItemGraph } from './ItemGraph'
 import { TaskGraphComposer } from './TaskGraphComposer'
 
 const Canvas = lazy(() => import('./Canvas'))
@@ -60,6 +63,12 @@ export function TaskGraph({ project, onProject, variant }: { project: string | n
   const invalidate = useInvalidateTasks()
   const projects = useBoardProjects()
   const tasks = useTasks({ owner: null, state: null, engine: null, project })
+  const itemsSupported = useItemsSupported()
+  const items = useItems(project)
+  // `items` = the graph of items (and, once one is opened, of its tasks); `tasks` = every task. An engine without items has only the latter.
+  const [level, setLevel] = useState<'items' | 'tasks'>('items')
+  const [drilled, setDrilled] = useState<string | null>(null)
+  const view = itemsSupported ? level : 'tasks'
   const [opts, setOpts] = useOpts()
   const [selected, setSelected] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
@@ -68,15 +77,36 @@ export function TaskGraph({ project, onProject, variant }: { project: string | n
   useEffect(() => {
     setSelected(null)
     setUnder(null)
+    setDrilled(null)
   }, [project])
+  // An item that closes (or moves out of this project) while open drops back to the items.
+  const drilledItem = view === 'items' && drilled !== null ? items.data?.find((i) => i.id === drilled) : undefined
+  const showItems = view === 'items' && !drilledItem
+  const scoped = useMemo(() => (drilledItem ? (tasks.data ?? []).filter((t) => t.item === drilledItem.id) : tasks.data), [tasks.data, drilledItem])
+  const leave = () => setDrilled(null)
+  const pick = (next: 'items' | 'tasks') => {
+    setLevel(next)
+    setDrilled(null)
+  }
+  // Escape leaves an item, unless a dialog (which takes it first) or a field is using it.
+  useEffect(() => {
+    if (!drilledItem || selected !== null || creating || pickingUnder) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="listbox"], [role="menu"]')) return
+      setDrilled(null)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [drilledItem, selected, creating, pickingUnder])
   const underTask = under === null ? undefined : tasks.data?.find((t) => t.id === under)
   const activeUnder = underTask ? under : null
   const shown = useMemo(() => {
-    const scoped = underScope(tasks.data ?? [], activeUnder)
-    return opts.hideDone ? scoped.filter((t) => t.state !== 'done' && t.state !== 'cancelled') : scoped
-  }, [tasks.data, activeUnder, opts.hideDone])
+    const under = underScope(scoped ?? [], activeUnder)
+    return opts.hideDone ? under.filter((t) => t.state !== 'done' && t.state !== 'cancelled') : under
+  }, [scoped, activeUnder, opts.hideDone])
   // Blocker cycles among what is shown: drawn and flagged, never a blank graph — the warning says which tasks.
-  const cycles = useMemo(() => (tasks.data ? blockerCycles(underScope(tasks.data, activeUnder)) : []), [tasks.data, activeUnder])
+  const cycles = useMemo(() => (scoped && !showItems ? blockerCycles(underScope(scoped, activeUnder)) : []), [scoped, showItems, activeUnder])
   const titleOf = (id: string) => tasks.data?.find((t) => t.id === id)?.title ?? `#${shortId(id)}`
   const showComposer = variant === 'page'
 
@@ -98,34 +128,48 @@ export function TaskGraph({ project, onProject, variant }: { project: string | n
           <SelectItem value={ALL}>All projects</SelectItem>
         </SelectContent>
       </Select>
-      <Toggle variant="outline" size="sm" className="px-2.5 text-[13px]" pressed={opts.hideDone} onPressedChange={(v) => setOpts({ ...opts, hideDone: v })}>
-        Hide done
-      </Toggle>
-      <Toggle variant="outline" size="sm" className="px-2.5 text-[13px]" pressed={opts.parentEdges} onPressedChange={(v) => setOpts({ ...opts, parentEdges: v })} title="Draw parent → child links (dashed)">
-        Hierarchy
-      </Toggle>
-      <Toggle variant="outline" size="sm" className="px-2.5 text-[13px]" pressed={opts.inheritAccent} onPressedChange={(v) => setOpts({ ...opts, inheritAccent: v })} title="A task without an accent shows its nearest ancestor's, faded">
-        Inherit accent
-      </Toggle>
-      {underTask ? (
-        <Button variant="outline" size="sm" className="max-w-56 gap-1 px-2 text-[13px]" onClick={() => setUnder(null)} title="Show every task again">
-          <ListTree /> <span className="truncate">Under {underTask.title}</span> <X />
-        </Button>
-      ) : (
-        <Button variant="ghost" size="sm" className="text-[13px]" onClick={() => setPickingUnder(true)} title="Only a task and everything under it">
-          <ListTree /> Under…
-        </Button>
+      {itemsSupported && (
+        <div role="group" aria-label="Graph level" className="flex items-center gap-1">
+          <Toggle variant="outline" size="sm" className="px-2.5 text-[13px]" pressed={view === 'items'} onPressedChange={() => pick('items')}>
+            Items
+          </Toggle>
+          <Toggle variant="outline" size="sm" className="px-2.5 text-[13px]" pressed={view === 'tasks'} onPressedChange={() => pick('tasks')}>
+            All tasks
+          </Toggle>
+        </div>
       )}
-      {pickingUnder && (
-        <TaskPicker
-          open
-          onOpenChange={setPickingUnder}
-          title="Show only the tasks under"
-          project={project}
-          states={['backlog', 'todo', 'doing', 'review', 'blocked', 'done']}
-          exclude={[]}
-          onPick={(t) => setUnder(t.id)}
-        />
+      {!showItems && (
+        <>
+          <Toggle variant="outline" size="sm" className="px-2.5 text-[13px]" pressed={opts.hideDone} onPressedChange={(v) => setOpts({ ...opts, hideDone: v })}>
+            Hide done
+          </Toggle>
+          <Toggle variant="outline" size="sm" className="px-2.5 text-[13px]" pressed={opts.parentEdges} onPressedChange={(v) => setOpts({ ...opts, parentEdges: v })} title="Draw parent → child links (dashed)">
+            Hierarchy
+          </Toggle>
+          <Toggle variant="outline" size="sm" className="px-2.5 text-[13px]" pressed={opts.inheritAccent} onPressedChange={(v) => setOpts({ ...opts, inheritAccent: v })} title="A task without an accent shows its nearest ancestor's, faded">
+            Inherit accent
+          </Toggle>
+          {underTask ? (
+            <Button variant="outline" size="sm" className="max-w-56 gap-1 px-2 text-[13px]" onClick={() => setUnder(null)} title="Show every task again">
+              <ListTree /> <span className="truncate">Under {underTask.title}</span> <X />
+            </Button>
+          ) : (
+            <Button variant="ghost" size="sm" className="text-[13px]" onClick={() => setPickingUnder(true)} title="Only a task and everything under it">
+              <ListTree /> Under…
+            </Button>
+          )}
+          {pickingUnder && (
+            <TaskPicker
+              open
+              onOpenChange={setPickingUnder}
+              title="Show only the tasks under"
+              project={project}
+              states={['backlog', 'todo', 'doing', 'review', 'blocked', 'done']}
+              exclude={[]}
+              onPick={(t) => setUnder(t.id)}
+            />
+          )}
+        </>
       )}
       <div className="ml-auto flex items-center gap-1">
         {variant === 'page' && (
@@ -168,38 +212,72 @@ export function TaskGraph({ project, onProject, variant }: { project: string | n
           </span>
         </div>
       )}
+      {drilledItem && (
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border-subtle px-3 py-1">
+          <Button variant="ghost" size="sm" className="-ml-2 text-[13px]" aria-label="Back to all items" onClick={leave}>
+            <ArrowLeft /> All items
+          </Button>
+          <span className="min-w-0 truncate text-sm font-semibold">{drilledItem.name}</span>
+          <span className="inline-flex items-center gap-1 rounded-full border px-1.5 py-px text-xs font-medium" style={{ borderColor: ITEM_STATUS[drilledItem.status].colour }}>
+            <span aria-hidden className="size-2 rounded-full" style={{ background: ITEM_STATUS[drilledItem.status].colour }} />
+            {ITEM_STATUS[drilledItem.status].label}
+          </span>
+          <span className="min-w-0 truncate text-xs text-fg-tertiary">{drilledItem.outcome}</span>
+        </div>
+      )}
       <div className="relative min-h-0 flex-1 overflow-hidden bg-background">
-        {/* `isPending` alone is also a disabled query (an engine without `tasks_list`), which never loads. */}
-        {tasks.isPending && tasks.fetchStatus === 'idle' && <Unavailable />}
-        {tasks.isLoading && (
-          <div className="flex gap-6 p-6">
-            <Skeleton className="h-[84px] w-60" />
-            <Skeleton className="mt-16 h-[84px] w-60" />
-          </div>
+        {showItems ? (
+          <>
+            {items.isLoading && (
+              <div className="flex gap-6 p-6">
+                <Skeleton className="h-[112px] w-[232px]" />
+                <Skeleton className="mt-16 h-[112px] w-[232px]" />
+              </div>
+            )}
+            {items.isError && <p className="p-6 text-center text-sm text-fg-tertiary">{items.error.message}</p>}
+            {items.data && <ItemGraph items={items.data} onOpen={setDrilled} />}
+          </>
+        ) : (
+          <>
+            {/* `isPending` alone is also a disabled query (an engine without `tasks_list`), which never loads. */}
+            {tasks.isPending && tasks.fetchStatus === 'idle' && <Unavailable />}
+            {tasks.isLoading && (
+              <div className="flex gap-6 p-6">
+                <Skeleton className="h-[84px] w-60" />
+                <Skeleton className="mt-16 h-[84px] w-60" />
+              </div>
+            )}
+            {tasks.isError && <p className="p-6 text-center text-sm text-fg-tertiary">{tasks.error.message}</p>}
+            {scoped?.length === 0 && (
+              <div className="flex size-full flex-col items-center justify-center gap-1 p-6 text-center text-sm text-fg-tertiary">
+                {drilledItem ? (
+                  <p>No tasks in this item yet.</p>
+                ) : (
+                  <>
+                    <p>No tasks {project === null ? 'yet' : `in ${project} yet`}.</p>
+                    <p>Add one with + Task, or ask an agent to plan the project; the graph grows as tasks land.</p>
+                  </>
+                )}
+              </div>
+            )}
+            {scoped && scoped.length > 0 && (
+              <Suspense fallback={<div className="size-full bg-background" />}>
+                {/* Keyed by project and item: another one is a fresh drawing, fitted on its first layout. */}
+                <Canvas
+                  key={`${project ?? ''}\n${drilledItem?.id ?? ''}`}
+                  tasks={scoped}
+                  opts={opts}
+                  under={activeUnder}
+                  selected={selected}
+                  onSelect={setSelected}
+                  panelOpen={false}
+                  composerOpen={showComposer}
+                />
+              </Suspense>
+            )}
+          </>
         )}
-        {tasks.isError && <p className="p-6 text-center text-sm text-fg-tertiary">{tasks.error.message}</p>}
-        {tasks.data?.length === 0 && (
-          <div className="flex size-full flex-col items-center justify-center gap-1 p-6 text-center text-sm text-fg-tertiary">
-            <p>No tasks {project === null ? 'yet' : `in ${project} yet`}.</p>
-            <p>Add one with + Task, or ask an agent to plan the project; the graph grows as tasks land.</p>
-          </div>
-        )}
-        {tasks.data && tasks.data.length > 0 && (
-          <Suspense fallback={<div className="size-full bg-background" />}>
-            {/* Keyed by project: another project is a fresh drawing, fitted on its first layout. */}
-            <Canvas
-              key={project ?? ''}
-              tasks={tasks.data}
-              opts={opts}
-              under={activeUnder}
-              selected={selected}
-              onSelect={setSelected}
-              panelOpen={false}
-              composerOpen={showComposer}
-            />
-          </Suspense>
-        )}
-        {showComposer && <TaskGraphComposer project={project} tasks={shown} selected={selected} />}
+        {showComposer && !showItems && <TaskGraphComposer project={project} tasks={shown} selected={selected} />}
       </div>
       <TaskModal
         mode="create"
