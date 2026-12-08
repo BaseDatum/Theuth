@@ -11179,6 +11179,7 @@ mod routine_machine_tests {
 
     #[tokio::test]
     async fn user_edit_of_legacy_agent_file_prefers_agents_engine() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, rec) = actor(
             dir.path(),
@@ -11235,6 +11236,7 @@ mod routine_machine_tests {
 
     #[tokio::test]
     async fn empty_engine_list_refuses_foreign_and_accepts_serving_engine() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         // Pure helper: empty list refuses a foreign raw id (with or without a serving engine),
         // and accepts the serving engine's own id.
         let foreign_err =
@@ -11328,6 +11330,8 @@ mod routine_machine_tests {
             .unwrap();
         assert_eq!(pinned.engine.as_deref(), Some("eng-self"));
         assert!(!pinned.unpinned);
+        sched_ref.kill();
+        sched_ref.wait_for_shutdown().await;
     }
 
     #[test]
@@ -11374,6 +11378,7 @@ mod routine_machine_tests {
 
     #[tokio::test]
     async fn schedule_tool_and_pin_refuse_ambiguous_machine_name() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let engines = vec![
             KnownEngine {
                 id: "eng-a".into(),
@@ -11443,5 +11448,7 @@ mod routine_machine_tests {
             pin_err.contains("ambiguous machine name Studio: use the id (eng-a, eng-b)"),
             "unexpected pin_schedule ambiguity error: {pin_err}"
         );
+        sched_ref.kill();
+        sched_ref.wait_for_shutdown().await;
     }
 }
