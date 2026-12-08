@@ -765,6 +765,43 @@ const initialWorkspaces = loadWorkspaces()
 /** True while `switchWorkspace` is swapping Trellis's document so `sync` does not double-save mid-transition. */
 let switchingWorkspace = false
 
+/** How the view follows a Space switch: by default to the target Space's own view (the registered navigator,
+ * `lib/space-route.ts`); `open` runs the caller's own move instead (a link that already names where to go).
+ * `ignoreRoute` skips the Space's saved route. */
+export type SpaceSwitchOpts = { ignoreRoute?: boolean; open?: () => unknown }
+
+let spaceNavigator: ((record: WorkspaceRecord, opts?: SpaceSwitchOpts) => unknown) | null = null
+/** Install (or clear with `null`) how the view moves to a Space's own target after a switch. */
+export function setSpaceNavigator(navigator: ((record: WorkspaceRecord, opts?: SpaceSwitchOpts) => unknown) | null): void {
+  spaceNavigator = navigator
+}
+
+/** Number of Space switches whose view move is still in flight. */
+const useSpaceSwitching = create<{ pending: number }>()(() => ({ pending: 0 }))
+const bumpSpaceSwitching = (by: 1 | -1) => useSpaceSwitching.setState((s) => ({ pending: s.pending + by }))
+
+/** True from a Space switch until the router has finished moving the view with it: the old route is about to go and
+ * must not be read as a link into another Space. */
+export function useSpaceSwitchInFlight(): boolean {
+  return useSpaceSwitching((s) => s.pending > 0)
+}
+
+/** The view half of every Space switch, run synchronously after the Space changed. */
+function followSpaceSwitch(record: WorkspaceRecord, opts?: SpaceSwitchOpts): void {
+  const navigator = spaceNavigator
+  const move = opts?.open ?? (navigator ? () => navigator(record, opts) : null)
+  if (!move) return
+  bumpSpaceSwitching(1)
+  let moved: unknown
+  try {
+    moved = move()
+  } catch (err) {
+    bumpSpaceSwitching(-1)
+    throw err
+  }
+  void Promise.resolve(moved).finally(() => bumpSpaceSwitching(-1))
+}
+
 type PanesStore = {
   /** The mounted workspace, `null` while none is (a phone, another page, tests that do not tile). */
   ws: WorkspaceHandle | null
@@ -828,10 +865,11 @@ type PanesStore = {
       activate?: boolean
     },
   ): WorkspaceRecord
-  /** Save the outgoing workspace's layout and swap to workspace `id`. Returns the target record or `null` if unknown. */
-  switchWorkspace(id: string): WorkspaceRecord | null
+  /** Save the outgoing workspace's layout, swap to workspace `id` and move the view to it (one step: the router follows
+   * through the installed switch handler). Returns the target record or `null` if unknown. */
+  switchWorkspace(id: string, opts?: SpaceSwitchOpts): WorkspaceRecord | null
   /** Switch by 0-based index (⌘1 = 0 … ⌘9 = 8). Returns the target record or `null` if out of range. */
-  switchWorkspaceByIndex(index: number): WorkspaceRecord | null
+  switchWorkspaceByIndex(index: number, opts?: SpaceSwitchOpts): WorkspaceRecord | null
   /** Rename workspace `id`; blank names are rejected. */
   renameWorkspace(id: string, name: string): boolean
   /** Set or clear the optional colour dot on workspace `id`. */
@@ -1294,11 +1332,14 @@ export const usePanes = create<PanesStore>()((set, get) => ({
     }
     return get().workspaces.find((w) => w.id === record.id) ?? record
   },
-  switchWorkspace(id) {
+  switchWorkspace(id, opts) {
     const state = get()
     const target = state.workspaces.find((w) => w.id === id)
     if (!target) return null
-    if (id === state.activeWorkspaceId) return target
+    if (id === state.activeWorkspaceId) {
+      followSpaceSwitch(target, opts)
+      return target
+    }
 
     const { ws } = state
     const outgoingLayout = ws ? normalizeDoc(ws.getDocument()) : state.workspaces.find((w) => w.id === state.activeWorkspaceId)?.layout ?? null
@@ -1340,13 +1381,14 @@ export const usePanes = create<PanesStore>()((set, get) => ({
     } finally {
       switchingWorkspace = false
     }
+    followSpaceSwitch(nextRecord, opts)
     return nextRecord
   },
-  switchWorkspaceByIndex(index) {
+  switchWorkspaceByIndex(index, opts) {
     if (!Number.isInteger(index) || index < 0) return null
     const activeList = activeSpacesOf(get().workspaces)
     const target = activeList[index]
-    return target ? get().switchWorkspace(target.id) : null
+    return target ? get().switchWorkspace(target.id, opts) : null
   },
   renameWorkspace(id, name) {
     if (id === DEFAULT_WORKSPACE_ID) return false
@@ -2067,6 +2109,7 @@ export function applyServerWorkspaces(engineId: string, rows: readonly Workspace
     } finally {
       switchingWorkspace = false
     }
+    followSpaceSwitch(nextWorkspaces[0]!)
     return { remoteDeleted: { id: prevActiveId, name: prevActive?.name ?? 'Space' } }
   }
 

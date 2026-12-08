@@ -52,10 +52,10 @@ function ViewTile({ tile, first, close }: TileRender) {
           href: outer.href,
           open: () => {
             usePanes.getState().show(outer.session)
-            void outerNavigateRef.current({ href: outer.href })
+            return outerNavigateRef.current({ href: outer.href })
           },
         },
-        { navigate: (h) => void outerNavigateRef.current({ href: h }) },
+        { navigate: (h) => outerNavigateRef.current({ href: h }) },
       )
     } else {
       void outerNavigateRef.current({ href: outer.href })

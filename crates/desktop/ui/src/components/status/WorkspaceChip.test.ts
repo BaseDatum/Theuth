@@ -7,6 +7,7 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { useAnimations } from '@/lib/animations'
 import { hydrateWorkspaces, STORAGE_KEY, usePanes, WORKSPACE_LAYOUTS_V2_KEY, WORKSPACES_STORAGE_KEY } from '@/lib/panes'
 import { tiling, untile } from '@/lib/panes.testing'
+import { registerSpaceNavigate } from '@/lib/space-route'
 import type { RpcClient } from '@/rpc/client'
 import { scope } from '@/store/engine-scope'
 import { useEventRate } from '@/store/event-rate'
@@ -21,6 +22,7 @@ vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => layout.mobile }))
 
 const st = scope('local')
 let unmount = async () => {}
+let unregisterNavigate = () => {}
 
 function pointer(
   type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
@@ -60,12 +62,14 @@ beforeEach(() => {
   st.asks.setState({ pending: [] })
   st.secretRequests.setState({ pending: [] })
   navigate.mockClear()
+  unregisterNavigate = registerSpaceNavigate(navigate)
   layout.mobile = false
   unmount = async () => {}
 })
 
 afterEach(async () => {
   await unmount()
+  unregisterNavigate()
   untile()
   document.body.innerHTML = ''
   localStorage.removeItem(STORAGE_KEY)

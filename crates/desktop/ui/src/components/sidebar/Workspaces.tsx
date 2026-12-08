@@ -1,4 +1,4 @@
-import { useNavigate, useRouterState } from '@tanstack/react-router'
+import { useRouterState } from '@tanstack/react-router'
 import { Check, ChevronDown, Eye, Plus, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -10,7 +10,6 @@ import {
   useRef,
   useState,
 } from 'react'
-import { navigateToWorkspace } from '@/components/chat/Panes'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, useSidebar } from '@/components/ui/sidebar'
 import { isApple } from '@/lib/chord'
@@ -42,11 +41,9 @@ function openEditSpaceDialog(id: string): void {
   window.dispatchEvent(new CustomEvent('theuth:edit-space', { detail: { id } }))
 }
 
-function selectWorkspace(navigate: ReturnType<typeof useNavigate>, ws: WorkspaceRecord): void {
+function selectWorkspace(ws: WorkspaceRecord): void {
   const wasActive = ws.id === usePanes.getState().activeWorkspaceId
-  switchSpace(ws.id)
-  const switched = usePanes.getState().workspaces.find((w) => w.id === ws.id)
-  if (switched) navigateToWorkspace(navigate, switched, wasActive ? { ignoreRoute: true } : undefined)
+  switchSpace(ws.id, wasActive ? { ignoreRoute: true } : undefined)
 }
 
 function useInWorkspaceView(): boolean {
@@ -60,7 +57,6 @@ function useInWorkspaceView(): boolean {
  * on phone (`isMobile`), tapping it opens the active workspace and the chevron opens the centered switcher dialog.
  */
 export function WorkspaceRow({ className }: { className?: string }) {
-  const navigate = useNavigate()
   const { isMobile, setOpenMobile, state } = useSidebar()
   const spaces = useSpacesTrigger()
   const { active, activeColor, isActiveView, setOpen } = spaces
@@ -99,7 +95,7 @@ export function WorkspaceRow({ className }: { className?: string }) {
           aria-label="Spaces"
           onClick={() => {
             setOpenMobile(false)
-            navigateToWorkspace(navigate, active, { ignoreRoute: true })
+            if (active) switchSpace(active.id, { ignoreRoute: true })
           }}
           onContextMenu={(e) => {
             e.preventDefault()
@@ -170,7 +166,6 @@ export interface SpacesTrigger {
  * switcher dialog. A drag in progress blocks opening.
  */
 export function useSpacesTrigger(): SpacesTrigger {
-  const navigate = useNavigate()
   const workspaces = usePanes((s) => s.workspaces)
   const activeWorkspaceId = usePanes((s) => s.activeWorkspaceId)
   const active = workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0]
@@ -202,7 +197,7 @@ export function useSpacesTrigger(): SpacesTrigger {
         e.preventDefault()
         cancel()
         setOpen(false)
-        navigateToWorkspace(navigate, active, { ignoreRoute: true })
+        if (active) switchSpace(active.id, { ignoreRoute: true })
       }
     },
     onContextMenu: (e: ReactMouseEvent) => {
@@ -234,7 +229,7 @@ export function useSpacesTrigger(): SpacesTrigger {
     onSelect: (ws: WorkspaceRecord) => {
       cancel()
       setOpen(false)
-      selectWorkspace(navigate, ws)
+      selectWorkspace(ws)
     },
     onNew: () => {
       cancel()

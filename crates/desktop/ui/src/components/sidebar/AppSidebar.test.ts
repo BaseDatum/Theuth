@@ -14,6 +14,7 @@ import { openNewTaskModal } from '@/components/tasks/TaskModal'
 import { SidebarProvider, useSidebar } from '@/components/ui/sidebar'
 import { isDraft, tileLeaf, usePanes } from '@/lib/panes'
 import { tiling, untile } from '@/lib/panes.testing'
+import { registerSpaceNavigate } from '@/lib/space-route'
 import { canPopout, openPopout, popoutLabel, type PopoutTarget } from '@/lib/popout'
 import { tileId } from '@/lib/tiles'
 import { AppSidebar } from './AppSidebar'
@@ -467,6 +468,8 @@ test('Inbox is the first row, Spaces sits directly below Inbox with Eye icon, an
   // On expanded desktop, a keyboard-style click (detail 0) toggles the anchored Spaces popover (not the centered switcher dialog).
   const switcherSpy = vi.fn()
   window.addEventListener('theuth:workspace-switcher', switcherSpy)
+  // The app root (WorkspaceHost) registers the router that every Space switch moves the view with.
+  const unregisterNavigate = registerSpaceNavigate(navigate)
   try {
     navigate.mockClear()
     const spacesBtn = wsItem.querySelector<HTMLButtonElement>('button[aria-label="Spaces"]')!
@@ -489,6 +492,7 @@ test('Inbox is the first row, Spaces sits directly below Inbox with Eye icon, an
     expect(switcherSpy).toHaveBeenCalledTimes(1)
     expect(document.body.querySelector('[data-slot="popover-content"] [data-spaces-popover]')).toBeNull()
   } finally {
+    unregisterNavigate()
     window.removeEventListener('theuth:workspace-switcher', switcherSpy)
   }
 })

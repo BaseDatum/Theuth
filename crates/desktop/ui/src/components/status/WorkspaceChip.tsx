@@ -1,7 +1,6 @@
 // 217 + iPad workspaces (option C): compact workspace chip in the bottom status bar.
 // Shows live active workspace only — tap for popover switcher, horizontal swipe on the chip to step.
 
-import { useNavigate } from '@tanstack/react-router'
 import { Check, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2 } from 'lucide-react'
 import {
   type FormEvent,
@@ -11,7 +10,6 @@ import {
   useRef,
   useState,
 } from 'react'
-import { navigateToWorkspace } from '@/components/chat/Panes'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { motionAllowed } from '@/lib/animations'
 import { isApple } from '@/lib/chord'
@@ -52,7 +50,6 @@ type SlideState = {
 }
 
 export function WorkspaceChip() {
-  const navigate = useNavigate()
   const workspaces = usePanes((s) => s.workspaces)
   const activeWorkspaceId = usePanes((s) => s.activeWorkspaceId)
   const active = workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0]
@@ -122,12 +119,10 @@ export function WorkspaceChip() {
     const nextIdx = (current + delta + list.length) % list.length
     const target = list[nextIdx]
     if (!target) return
-    switchSpace(target.id)
-    const switched = usePanes.getState().workspaces.find((w) => w.id === target.id)
-    if (!switched) return
+    if (!usePanes.getState().workspaces.some((w) => w.id === target.id)) return
     seqRef.current += 1
     setSlide({ dir: delta > 0 ? 'next' : 'prev', seq: seqRef.current })
-    navigateToWorkspace(navigate, switched)
+    switchSpace(target.id)
   }
 
   const maybeTriggerSwipe = (clientX: number, clientY: number): boolean => {
@@ -198,12 +193,9 @@ export function WorkspaceChip() {
 
   const switchTo = (ws: WorkspaceRecord) => {
     handleOpenChange(false)
+    if (!usePanes.getState().workspaces.some((w) => w.id === ws.id)) return
+    setSlide({ dir: null, seq: seqRef.current })
     switchSpace(ws.id)
-    const switched = usePanes.getState().workspaces.find((w) => w.id === ws.id)
-    if (switched) {
-      setSlide({ dir: null, seq: seqRef.current })
-      navigateToWorkspace(navigate, switched)
-    }
   }
 
   const startRename = (ws: WorkspaceRecord) => {
@@ -226,15 +218,7 @@ export function WorkspaceChip() {
   const handleDelete = (ws: WorkspaceRecord) => {
     setActionId(null)
     if (ws.id === MAIN_ID) return
-    const wasActive = ws.id === usePanes.getState().activeWorkspaceId
     void deleteSpace(ws.id)
-      .then((ok) => {
-        if (ok && wasActive) {
-          const next = usePanes.getState()
-          const activeRec = next.workspaces.find((w) => w.id === next.activeWorkspaceId)
-          if (activeRec) navigateToWorkspace(navigate, activeRec)
-        }
-      })
       .catch((err) => notify.error(err instanceof Error ? err.message : String(err)))
   }
 

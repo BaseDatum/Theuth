@@ -30,9 +30,7 @@ import {
   openStandalonePayload,
   picked,
   placeOrQueuePayload,
-  workspaceChatLeaves,
   workspaceColorClass,
-  type WorkspaceRecord,
   prepareStored,
   reopenClosed,
   shown,
@@ -69,45 +67,6 @@ import * as talk from '@/lib/talk'
 
 /** Minimal router navigate signature needed to re-enter the chat workspace when `ws === null`. */
 export type PaneNavigate = (opts: { to: '/c/$session'; params: { session: string } }) => unknown
-
-type WorkspaceNavigateCall = (
-  opts: { to: '/c/$session'; params: { session: string } } | { to: '/workspace' } | { href: string },
-) => unknown
-
-/** Minimal router navigate signature for opening a named workspace (chat route, `/workspace`, or a remembered full-screen route). */
-export type WorkspaceNavigate = ReturnType<typeof useNavigate> | WorkspaceNavigateCall
-
-/** Navigate to the workspace view showing `record` (or the active workspace): its saved full-screen route when set
- * (unless `opts.ignoreRoute`), else `/c/<chat>` if it holds a valid chat, else `/workspace`. */
-export function navigateToWorkspace(
-  navigate: WorkspaceNavigate,
-  record?: WorkspaceRecord | null,
-  opts?: { ignoreRoute?: boolean },
-): void {
-  const go = navigate as WorkspaceNavigateCall
-  const { ws, leaves, focused, workspaces, activeWorkspaceId } = usePanes.getState()
-  const targetRecord = record ?? workspaces.find((w) => w.id === activeWorkspaceId) ?? null
-
-  if (!opts?.ignoreRoute && targetRecord?.route && targetRecord.route.startsWith('/')) {
-    void go({ href: targetRecord.route })
-    return
-  }
-
-  const sessions = active().qc.getQueryData<SessionSummary[]>(queryKeys.sessions) ?? []
-  const listed = new Set(sessions.map((s) => s.id))
-  const ok = (s: string): boolean => !isDraft(s) && (listed.size === 0 || listed.has(s))
-
-  let chat: string | null = null
-  if (targetRecord && ws !== null && targetRecord.id === activeWorkspaceId) {
-    const laid = chatLeaves(leaves).filter(ok)
-    chat = (focused !== null && laid.includes(focused) ? focused : null) ?? laid[0] ?? null
-  } else if (targetRecord) {
-    chat = workspaceChatLeaves(targetRecord).find(ok) ?? null
-  }
-
-  if (chat) void go({ to: '/c/$session', params: { session: chat } })
-  else void go({ to: '/workspace' })
-}
 
 /** Best chat session id to route to when re-entering the workspace from a full-screen page (`ws === null`). */
 export function workspaceChatTarget(): string | null {

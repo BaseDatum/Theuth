@@ -637,7 +637,7 @@ export function SessionList({
                 const s = runningElsewhere[0]!
                 openAcrossLenses(
                   { kind: 'session', id: s.id, project: s.project, title: s.title ?? undefined },
-                  { navigate: (href) => void navigate({ href }) },
+                  { navigate: (href) => navigate({ href }) },
                 )
               }}
               className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border-subtle bg-layer-2 px-2.5 py-0.5 text-[11px] text-fg-secondary transition-colors hover:bg-accent hover:text-foreground"
@@ -664,7 +664,7 @@ export function SessionList({
                     onSelect={() =>
                       openAcrossLenses(
                         { kind: 'session', id: s.id, project: s.project, title: s.title ?? undefined },
-                        { navigate: (href) => void navigate({ href }) },
+                        { navigate: (href) => navigate({ href }) },
                       )
                     }
                   >

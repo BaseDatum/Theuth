@@ -8,11 +8,7 @@ import { usePanes } from '@/lib/panes'
  * Shown when the currently active space was archived remotely on another device: keeps the user in place until
  * they switch away or restore it (233 §9.3).
  */
-export function SpaceArchivedBanner({
-  onSwitchToMain,
-}: {
-  onSwitchToMain?(): void
-}) {
+export function SpaceArchivedBanner() {
   const remoteArchived = useSpacesUi((s) => s.remoteArchivedSpace)
   const activeId = usePanes((s) => s.activeWorkspaceId)
   const activeRec = usePanes((s) => s.workspaces.find((w) => w.id === s.activeWorkspaceId))
@@ -41,7 +37,6 @@ export function SpaceArchivedBanner({
           className="h-6 px-2 text-[11px]"
           onClick={() => {
             switchSpace(MAIN_ID)
-            onSwitchToMain?.()
           }}
         >
           Switch to Main

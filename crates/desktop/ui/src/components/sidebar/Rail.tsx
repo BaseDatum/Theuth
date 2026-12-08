@@ -682,7 +682,7 @@ export function RailSections({ active }: { active: string | undefined }) {
                     pop.close()
                     openAcrossLenses(
                       { kind: 'session', id: s.id, project: s.project, title: s.title ?? undefined },
-                      { navigate: (href) => void navigate({ href }) },
+                      { navigate: (href) => navigate({ href }) },
                     )
                   }}
                 >

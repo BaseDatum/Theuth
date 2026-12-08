@@ -55,7 +55,6 @@ export function ArchiveSpaceDialog({
   spaceId,
   open,
   onOpenChange,
-  onArchived,
   caller,
   archiveProject,
   archiveEnvironment,
@@ -63,7 +62,6 @@ export function ArchiveSpaceDialog({
   spaceId: string | null
   open: boolean
   onOpenChange(open: boolean): void
-  onArchived?(wasActive: boolean): void
   caller?: RpcCaller | null
   /** Optional override for unit tests; defaults to `api.project_update(name, null, 'archived', null, null, null)`. */
   archiveProject?(projectName: string): Promise<unknown>
@@ -71,7 +69,7 @@ export function ArchiveSpaceDialog({
   archiveEnvironment?(envName: string): Promise<unknown>
 }) {
   const qc = useContext(QueryClientContext)
-  const { spaces, activeId } = useSpaces()
+  const { spaces } = useSpaces()
   const space = spaceId ? spaces.find((s) => s.id === spaceId) ?? null : null
 
   const soleProjects = useMemo(() => {
@@ -146,7 +144,6 @@ export function ArchiveSpaceDialog({
 
   const confirm = async () => {
     setBusy(true)
-    const wasActive = activeId === space.id
     try {
       const res = await archiveSpace(space.id, caller)
       const toArchive = res.projects_only_here.filter((p) => checked[p] === true)
@@ -183,7 +180,6 @@ export function ArchiveSpaceDialog({
         void qc.invalidateQueries({ queryKey: queryKeys.environments })
       }
       onOpenChange(false)
-      onArchived?.(wasActive)
     } catch (err) {
       notify.error(err instanceof Error ? err.message : String(err))
     } finally {

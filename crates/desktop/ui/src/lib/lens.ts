@@ -13,6 +13,7 @@ import {
   readLayoutsV2,
   readLegacyWorkspaces,
   setSpaceLastProject,
+  type SpaceSwitchOpts,
   upsertServerWorkspace,
   usePanes,
   type DeviceSpaceState,
@@ -151,26 +152,30 @@ export function rememberProject(lensId: string, project: string | null): void {
   }
 }
 
-/** Switch to space `id` on this device (clears any remote-archived banner once leaving that space). */
-export function switchSpace(id: string): void {
-  const switched = usePanes.getState().switchWorkspace(id)
-  if (!switched) return
-  const banner = useSpacesUi.getState().remoteArchivedSpace
-  if (banner && banner.id !== id) {
-    useSpacesUi.getState().setRemoteArchivedSpace(null)
-  }
-  reportWorkspaceFocus(switched.id)
-}
-
-/** Switch to active space at shortcut index `0..8` (`0` = Main, `1..8` = active custom spaces). */
-export function switchSpaceByIndex(index: number): WorkspaceRecord | null {
-  const target = usePanes.getState().switchWorkspaceByIndex(index)
-  if (!target) return null
+/** Clear the remote-archived banner once leaving its space and tell the engine which space is focused. */
+function afterSwitch(target: WorkspaceRecord): void {
   const banner = useSpacesUi.getState().remoteArchivedSpace
   if (banner && banner.id !== target.id) {
     useSpacesUi.getState().setRemoteArchivedSpace(null)
   }
   reportWorkspaceFocus(target.id)
+}
+
+/**
+ * The one way to change the Space: switch to space `id` on this device AND move the view to it (the Space's saved
+ * route, else its focused or first chat, else `/workspace`) in the same step, through the router navigate registered
+ * at the app root (`registerSpaceNavigate`). `opts.ignoreRoute` re-enters the Space at its chat/empty state instead of
+ * its saved route; `opts.open` replaces the move with the caller's own (a link that names the destination).
+ */
+export function switchSpace(id: string, opts?: SpaceSwitchOpts): void {
+  const switched = usePanes.getState().switchWorkspace(id, opts)
+  if (switched) afterSwitch(switched)
+}
+
+/** Switch to active space at shortcut index `0..8` (`0` = Main, `1..8` = active custom spaces); the view follows as in `switchSpace`. */
+export function switchSpaceByIndex(index: number, opts?: SpaceSwitchOpts): WorkspaceRecord | null {
+  const target = usePanes.getState().switchWorkspaceByIndex(index, opts)
+  if (target) afterSwitch(target)
   return target
 }
 

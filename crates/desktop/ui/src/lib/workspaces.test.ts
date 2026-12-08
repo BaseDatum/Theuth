@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { useEngines } from '@/link/engines'
-import { navigateToWorkspace } from '@/components/chat/Panes'
+import { registerSpaceNavigate } from '@/lib/space-route'
 import {
   applyLayoutOp,
   applyServerWorkspaces,
@@ -335,17 +335,19 @@ test('full-screen routes are remembered per space, harness-wide routes are never
     expect(usePanes.getState().workspaces.find((w) => w.id === ws2.id)?.route).toBe('/tasks')
   }
 
-  // Switch to Main and back to Review -> navigateToWorkspace restores /tasks.
-  usePanes.getState().switchWorkspaceByIndex(0)
+  // Switch to Main and back to Review -> the switch itself moves the view to the saved /tasks.
   const nav = vi.fn()
-  const backReview = usePanes.getState().switchWorkspace(ws2.id)!
-  navigateToWorkspace(nav, backReview)
+  const unregister = registerSpaceNavigate(nav)
+  usePanes.getState().switchWorkspaceByIndex(0)
+  nav.mockClear()
+  usePanes.getState().switchWorkspace(ws2.id)
   expect(nav).toHaveBeenCalledExactlyOnceWith({ href: '/tasks' })
 
   // ignoreRoute bypasses the saved route and returns to space panes (/workspace when empty).
   nav.mockClear()
-  navigateToWorkspace(nav, backReview, { ignoreRoute: true })
+  usePanes.getState().switchWorkspace(ws2.id, { ignoreRoute: true })
   expect(nav).toHaveBeenCalledExactlyOnceWith({ to: '/workspace' })
+  unregister()
 
   // Route survives persistence / reload via hydrateWorkspaces().
   untile()
