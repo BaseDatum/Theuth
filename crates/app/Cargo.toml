@@ -31,6 +31,7 @@ uuid = { workspace = true }
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 roster = { workspace = true }
+tasks = { workspace = true }
 schedule = { workspace = true }
 autoresearch = { workspace = true }  # 140 §4.1 the study draft card (`study_draft.rs`): the spec, its validation, the drafts dir
 

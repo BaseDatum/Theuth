@@ -86,6 +86,7 @@ async fn send(h: &mut Harness, actor: &ActorRef<Session>, text: &str) {
             ticket: None,
             scope: None,
             defer: false,
+            origin: None,
         })
         .await
         .unwrap();
@@ -228,6 +229,7 @@ async fn scenario_overflow() {
             ticket: None,
             scope: None,
             defer: false,
+            origin: None,
         })
         .await
         .unwrap();
@@ -586,6 +588,7 @@ async fn turn(h: &mut Harness, actor: &ActorRef<Session>, text: &str) -> Vec<Age
             ticket: None,
             scope: None,
             defer: false,
+            origin: None,
         })
         .await
         .unwrap();

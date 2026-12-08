@@ -4005,6 +4005,8 @@
             attachments: vec![],
             priority: tasks::Priority::Medium,
             home: None,
+            cost: None,
+            cost_flag: None,
         };
         assert_eq!(
             tasks_table(Some("sre"), &[task]),
@@ -4170,6 +4172,7 @@
                 run_timeout: None,
                 created: None,
                 last_check: None,
+                last_preflight_ok: None,
             };
         let rows = [
             info("plain", None, None, 0, true),

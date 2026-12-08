@@ -14,6 +14,7 @@ import { useConnection } from '@/store/connection'
 import { LinkPhoneDialog } from './LinkPhoneDialog'
 import { TourRunner } from './TourRunner'
 import { Wizard } from './Wizard'
+import { MobileScreen } from '@/components/ui/safe-chrome'
 
 /** Onboarding runs only in the desktop shell's main window, talking to its own engine. */
 export function useOnboardingHere(): boolean {
@@ -97,7 +98,7 @@ function WhereToRun() {
     useOnboarding.getState().openWizard('welcome')
   }
   return (
-    <div className="fixed inset-0 z-40 overflow-y-auto bg-background">
+    <MobileScreen contentClassName="min-h-0 flex-1 overflow-y-auto overscroll-contain">
       <CloudNodeWizard
         entry="first-run"
         onClose={welcome}
@@ -107,6 +108,6 @@ function WhereToRun() {
           else welcome()
         }}
       />
-    </div>
+    </MobileScreen>
   )
 }

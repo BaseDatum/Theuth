@@ -1,9 +1,9 @@
 //! The `theuth/sessions/1` protocol on one stream (68 §6), shaped like
 //! `replica::sync`: both sides send [`Msg::Hello`] with the origins they hold
-//! (own log head, applied cursors); each then answers per origin — a
-//! [`Msg::Snapshot`] when the peer has no cursor for it or when we hold no
-//! log to replay (a relayed origin, or our log pruned past their cursor),
-//! else [`Msg::Log`] rows after their cursor — and stays live: own rows as
+//! (own log head, applied cursors); each then answers per origin — chunked
+//! [`Msg::SnapshotChunk`] frames when the peer has no cursor for it or when we
+//! hold no log to replay (a relayed origin, or our log pruned past their
+//! cursor), else [`Msg::Log`] rows after their cursor — and stays live: own rows as
 //! the store logs them, other origins' rows as we apply them (relay), acks
 //! back for every batch. The lower id of a pair dials, so a pair normally
 //! has one stream and rows arrive in order; a relay beside the direct link
@@ -42,14 +42,14 @@ use parking_lot::Mutex;
 use replica::{ByteStream, PeerId};
 use runtime::{Runtime, SessionId};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::{Notify, OwnedMutexGuard, broadcast, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc};
 use tokio_util::codec::{Framed, FramedParts, LengthDelimitedCodec};
 
 use crate::apply::{Applied, apply_log_row_offloaded};
-use crate::snapshot::{self, AppliedSession};
+use crate::snapshot;
 use crate::types::{
-    CAP_CHUNKED_SNAPSHOT, LogRow, MAX_FRAME, Msg, PeerSync, SnapshotCursor, schema_behind,
-    schema_label,
+    CAP_CHUNKED_SNAPSHOT, LogRow, MAX_FRAME, Msg, PeerSync, SnapshotCursor, SnapshotProgress,
+    SnapshotState, schema_behind, schema_label,
 };
 
 /// Rows per [`Msg::Log`] frame during catch-up (and per log page read);
@@ -90,6 +90,10 @@ const SNAPSHOT_BACKOFF_MAX: Duration = Duration::from_secs(30 * 60);
 /// repeated stream breaks before the first chunk ack cannot grow
 /// [`Node::issued_snapshots`] without bound.
 const MAX_ISSUED_SNAPSHOTS_PER_PAIR: usize = 2;
+/// Emit a chunked-snapshot INFO progress log every N acked chunks.
+const SNAPSHOT_PROGRESS_CHUNKS: u64 = 25;
+/// Or every 30 s, whichever comes first.
+const SNAPSHOT_PROGRESS_INTERVAL: Duration = Duration::from_secs(30);
 
 /// One `theuth/sessions/1` stream, framed (see [`crate::events::framed`]).
 pub type Stream = Framed<Box<dyn ByteStream>, LengthDelimitedCodec>;
@@ -224,6 +228,10 @@ pub struct Node {
     snapshot_backoff: Mutex<HashMap<(PeerId, PeerId), SnapshotBackoff>>,
     /// `(min, max)` bounds for [`Self::snapshot_backoff`].
     snapshot_backoff_bounds: Mutex<(Duration, Duration)>,
+    /// Sender side: cumulative progress for an in-progress or resumable
+    /// chunked snapshot run keyed by `(remote, origin)` so progress survives
+    /// reconnects on the same `snapshot_id`.
+    snapshot_runs: Mutex<HashMap<(PeerId, PeerId), SnapshotRun>>,
     /// Tests: synthetic forward offset applied to `Instant::now()` when
     /// evaluating chunked-snapshot pin TTLs.
     #[cfg(test)]
@@ -240,6 +248,9 @@ pub struct Node {
     /// Tests: number of circuit-breaker WARN logs emitted on this node.
     #[cfg(test)]
     snapshot_warns: AtomicU64,
+    /// Tests: number of missing-`CAP_CHUNKED_SNAPSHOT` refusal WARNs emitted.
+    #[cfg(test)]
+    upgrade_required_warns: AtomicU64,
     /// Tests: override `snapshot::PART_BYTES` when non-zero.
     #[cfg(test)]
     snapshot_part_bytes: AtomicU64,
@@ -262,6 +273,9 @@ pub struct Node {
     /// sent by this node.
     #[cfg(test)]
     snapshot_chunk_stats: Mutex<Vec<ChunkStat>>,
+    /// Tests: `(table_idx, last_rowid)` of every `Msg::SnapshotChunk` sent.
+    #[cfg(test)]
+    snapshot_sent_cursors: Mutex<Vec<(u16, i64)>>,
     /// Tests: initial resume cursor used whenever a chunked snapshot resumes.
     #[cfg(test)]
     snapshot_resumed_from: Mutex<Vec<SnapshotCursor>>,
@@ -277,6 +291,20 @@ struct ChunkStat {
     rows: usize,
     bytes: usize,
     elapsed: Duration,
+}
+
+/// Cumulative sender-side progress for one chunked snapshot run (`snapshot_id`),
+/// preserved across reconnect resumes until the run finishes or is replaced.
+#[derive(Clone, Debug)]
+struct SnapshotRun {
+    snapshot_id: u64,
+    chunks_acked: u64,
+    rows_sent: u64,
+    rows_acked: u64,
+    rows_total_est: Option<u64>,
+    started_at: Instant,
+    started_rfc3339: String,
+    last_ack: Option<String>,
 }
 
 /// Tests: hook called with `(chunk_no, cursor, done)` after each acked chunk.
@@ -331,13 +359,9 @@ struct SnapshotBackoff {
     delay: Duration,
     next_allowed: Instant,
     last_warned_delay: Option<Duration>,
-    /// Snapshot `current_to_seq` that must be confirmed by `Msg::Ack` or
-    /// `Msg::Hello` before this circuit breaker resets.
+    /// Snapshot `current_to_seq` that must be confirmed by `Msg::Ack`,
+    /// `Msg::SnapshotAck`, or `Msg::Hello` before this circuit breaker resets.
     target_seq: u64,
-    /// `true` after the snapshot terminator was written to the transport while
-    /// awaiting the peer's `Msg::Ack` (suppresses an immediate WARN unless the
-    /// stream ends or reconnects without confirming `target_seq`).
-    awaiting_ack: bool,
 }
 
 /// Rows from one origin that arrived ahead of the cursor, keyed by seq, and when the first did.
@@ -365,6 +389,11 @@ struct Track {
 
 fn now_text() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+fn upgrade_required_text(remote: &PeerId) -> String {
+    let id8: String = remote.0.chars().take(8).collect();
+    format!("peer {id8} does not support chunked snapshots; upgrade it to v2.42.2 or later")
 }
 
 impl Node {
@@ -400,6 +429,7 @@ impl Node {
             snapshot_pins: Mutex::default(),
             snapshot_backoff: Mutex::default(),
             snapshot_backoff_bounds: Mutex::new((SNAPSHOT_BACKOFF_MIN, SNAPSHOT_BACKOFF_MAX)),
+            snapshot_runs: Mutex::default(),
             #[cfg(test)]
             snapshot_pin_clock_offset: Mutex::new(Duration::ZERO),
             #[cfg(test)]
@@ -410,6 +440,8 @@ impl Node {
             snapshot_builds: AtomicU64::new(0),
             #[cfg(test)]
             snapshot_warns: AtomicU64::new(0),
+            #[cfg(test)]
+            upgrade_required_warns: AtomicU64::new(0),
             #[cfg(test)]
             snapshot_part_bytes: AtomicU64::new(0),
             #[cfg(test)]
@@ -424,6 +456,8 @@ impl Node {
             snapshot_chunks_sent: AtomicU64::new(0),
             #[cfg(test)]
             snapshot_chunk_stats: Mutex::default(),
+            #[cfg(test)]
+            snapshot_sent_cursors: Mutex::default(),
             #[cfg(test)]
             snapshot_resumed_from: Mutex::default(),
             #[cfg(test)]
@@ -443,12 +477,6 @@ impl Node {
     #[cfg(test)]
     pub(crate) fn set_schema(&self, v: u32) {
         self.schema.store(v, Ordering::Relaxed);
-    }
-
-    /// Tests: override the protocol capability bitmask advertised in `Hello`.
-    #[cfg(test)]
-    pub(crate) fn set_caps(&self, caps: u32) {
-        self.caps.store(caps, Ordering::Relaxed);
     }
 
     /// Tests: override the snapshot circuit-breaker `(min, max)` backoff bounds.
@@ -689,56 +717,34 @@ impl Node {
     }
 
     /// Record what `remote` authoritatively holds from its `Hello`, resetting
-    /// any snapshot circuit breaker whose `target_seq` is now confirmed, and
-    /// warning once for any previously sent snapshot that was never confirmed.
+    /// any snapshot circuit breaker whose `target_seq` is now confirmed.
     fn learn_confirmed_hello(&self, remote: &PeerId, theirs: &[(PeerId, u64)]) {
-        let mut to_warn: Vec<(PeerId, u32, Duration)> = Vec::new();
-        {
-            let mut confirmed = self.peer_confirmed.lock();
-            confirmed.retain(|(r, _), _| r != remote);
-            for (origin, seq) in theirs {
-                confirmed.insert((remote.clone(), origin.clone()), *seq);
-                if *origin == self.me {
-                    let mut pins = self.snapshot_pins.lock();
-                    if let Some(pin) = pins.get_mut(remote)
-                        && *seq > pin.start_seq
-                    {
-                        if pin.replaying {
-                            pin.start_seq = *seq;
-                            pin.last_progress = self.pin_now();
-                        } else {
-                            pins.remove(remote);
-                        }
-                    }
-                }
-            }
-            let mut map = self.snapshot_backoff.lock();
-            for (origin, seq) in theirs {
-                if map
-                    .get(&(remote.clone(), origin.clone()))
-                    .is_some_and(|e| *seq >= e.target_seq)
+        let mut confirmed = self.peer_confirmed.lock();
+        confirmed.retain(|(r, _), _| r != remote);
+        for (origin, seq) in theirs {
+            confirmed.insert((remote.clone(), origin.clone()), *seq);
+            if *origin == self.me {
+                let mut pins = self.snapshot_pins.lock();
+                if let Some(pin) = pins.get_mut(remote)
+                    && *seq > pin.start_seq
                 {
-                    map.remove(&(remote.clone(), origin.clone()));
-                }
-            }
-            for ((r, origin), entry) in map.iter_mut() {
-                if r == remote && entry.awaiting_ack {
-                    entry.awaiting_ack = false;
-                    if entry.last_warned_delay != Some(entry.delay) {
-                        entry.last_warned_delay = Some(entry.delay);
-                        to_warn.push((origin.clone(), entry.failures, entry.delay));
+                    if pin.replaying {
+                        pin.start_seq = *seq;
+                        pin.last_progress = self.pin_now();
+                    } else {
+                        pins.remove(remote);
                     }
                 }
             }
         }
-        for (origin, failures, delay) in to_warn {
-            self.emit_snapshot_backoff_warn(
-                remote,
-                &origin,
-                failures,
-                delay,
-                "snapshot was not acknowledged before peer reconnected",
-            );
+        let mut map = self.snapshot_backoff.lock();
+        for (origin, seq) in theirs {
+            if map
+                .get(&(remote.clone(), origin.clone()))
+                .is_some_and(|e| *seq >= e.target_seq)
+            {
+                map.remove(&(remote.clone(), origin.clone()));
+            }
         }
     }
 
@@ -801,7 +807,6 @@ impl Node {
                     next_allowed: Instant::now(),
                     last_warned_delay: None,
                     target_seq,
-                    awaiting_ack: false,
                 });
             entry.failures = entry.failures.saturating_add(1);
             entry.delay = if entry.failures == 1 {
@@ -811,7 +816,6 @@ impl Node {
             };
             entry.next_allowed = Instant::now() + entry.delay;
             entry.target_seq = target_seq;
-            entry.awaiting_ack = false;
             let should_warn = entry.last_warned_delay != Some(entry.delay);
             if should_warn {
                 entry.last_warned_delay = Some(entry.delay);
@@ -826,66 +830,6 @@ impl Node {
                  backoff remains {} s [{}]",
                 delay.as_secs(),
                 self.cursors_line(remote)
-            );
-        }
-    }
-
-    /// Called once the snapshot terminator has been written to the stream.
-    /// Does NOT reset the circuit breaker yet: keeps backoff armed until the
-    /// peer confirms `current_to_seq` via `Msg::Ack` or a subsequent `Hello`
-    /// (unless a fast `Ack` already confirmed it before this call ran).
-    fn record_snapshot_sent(&self, remote: &PeerId, origin: &PeerId, current_to_seq: u64) {
-        let (min, max) = *self.snapshot_backoff_bounds.lock();
-        let key = (remote.clone(), origin.clone());
-        let confirmed = self.peer_confirmed.lock();
-        let mut map = self.snapshot_backoff.lock();
-        if confirmed.get(&key).is_some_and(|&c| c >= current_to_seq) {
-            map.remove(&key);
-            return;
-        }
-        let entry = map.entry(key).or_insert_with(|| SnapshotBackoff {
-            failures: 0,
-            delay: min,
-            next_allowed: Instant::now(),
-            last_warned_delay: None,
-            target_seq: current_to_seq,
-            awaiting_ack: true,
-        });
-        entry.failures = entry.failures.saturating_add(1);
-        entry.delay = if entry.failures == 1 {
-            min
-        } else {
-            entry.delay.saturating_mul(2).min(max)
-        };
-        entry.next_allowed = Instant::now() + entry.delay;
-        entry.target_seq = current_to_seq;
-        entry.awaiting_ack = true;
-    }
-
-    /// Called when a stream with `remote` ends: any snapshot whose terminator
-    /// was written on this stream without a confirming `Msg::Ack` stays backed
-    /// off and emits its step `WARN` once.
-    fn warn_unacked_snapshots(&self, remote: &PeerId) {
-        let mut to_warn: Vec<(PeerId, u32, Duration)> = Vec::new();
-        {
-            let mut map = self.snapshot_backoff.lock();
-            for ((r, origin), entry) in map.iter_mut() {
-                if r == remote && entry.awaiting_ack {
-                    entry.awaiting_ack = false;
-                    if entry.last_warned_delay != Some(entry.delay) {
-                        entry.last_warned_delay = Some(entry.delay);
-                        to_warn.push((origin.clone(), entry.failures, entry.delay));
-                    }
-                }
-            }
-        }
-        for (origin, failures, delay) in to_warn {
-            self.emit_snapshot_backoff_warn(
-                remote,
-                &origin,
-                failures,
-                delay,
-                "stream ended before peer acknowledged snapshot",
             );
         }
     }
@@ -1223,13 +1167,6 @@ impl Drop for Up<'_> {
     }
 }
 
-/// A multi-part snapshot of one origin being received on this stream.
-struct InFlight {
-    _guard: OwnedMutexGuard<()>,
-    fenced: HashSet<String>,
-    sessions: Vec<AppliedSession>,
-}
-
 /// The stream under the codec, counting the bytes the transport took: the
 /// writer's progress, which the stall timer watches.
 struct Counted {
@@ -1294,6 +1231,9 @@ struct Out {
     snap_acks: mpsc::Receiver<(PeerId, SnapshotCursor, bool)>,
     /// Peer's advertised capability bitmask from its `Hello`.
     peer_caps: u32,
+    /// Whether this stream has already warned that the peer lacks
+    /// [`CAP_CHUNKED_SNAPSHOT`].
+    warned_no_chunked: bool,
     /// Bytes the transport took on this stream ([`Counted`]).
     written: Arc<AtomicU64>,
 }
@@ -1415,10 +1355,9 @@ impl Out {
 }
 
 /// RAII guard for one outbound snapshot attempt: records a circuit-breaker
-/// failure on drop unless [`Self::sent`] was called, so both errors and
-/// `tokio::select!` cancellation (peer closed mid-snapshot) back off.
-/// Calling [`Self::sent`] does NOT reset the circuit breaker: it keeps backoff
-/// armed until the peer confirms `current_to_seq` via `Msg::Ack` or `Hello`.
+/// failure on drop unless [`Self::disarm`] was called (once durable progress
+/// is confirmed), so both errors and `tokio::select!` cancellation (peer
+/// closed before chunk 1 ack) back off.
 struct SnapshotAttemptGuard {
     node: Arc<Node>,
     remote: PeerId,
@@ -1444,12 +1383,6 @@ impl SnapshotAttemptGuard {
         self.reason = reason;
     }
 
-    fn sent(&mut self, current_to_seq: u64) {
-        self.done = true;
-        self.node
-            .record_snapshot_sent(&self.remote, &self.origin, current_to_seq);
-    }
-
     /// Durable progress was confirmed (e.g. at least one chunk acked); do not
     /// trip the circuit breaker if the stream later drops.
     fn disarm(&mut self) {
@@ -1466,6 +1399,47 @@ impl Drop for SnapshotAttemptGuard {
                 self.target_seq,
                 self.reason,
             );
+        }
+    }
+}
+
+/// RAII guard keeping `PeerSync.snapshot` accurate across errors and task
+/// cancellations: if a running chunked snapshot ends without calling
+/// [`Self::finish`], its displayed state transitions from `"running"` to
+/// `"failed"` and stays visible until the next snapshot starts.
+struct SnapshotProgressGuard {
+    node: Arc<Node>,
+    remote: PeerId,
+    finished: bool,
+}
+
+impl SnapshotProgressGuard {
+    fn start(node: &Arc<Node>, remote: &PeerId, progress: SnapshotProgress) -> Self {
+        node.track(remote, |s| {
+            s.snapshot = Some(progress);
+        });
+        Self {
+            node: node.clone(),
+            remote: remote.clone(),
+            finished: false,
+        }
+    }
+
+    fn finish(&mut self) {
+        self.finished = true;
+    }
+}
+
+impl Drop for SnapshotProgressGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.node.track(&self.remote, |s| {
+                if let Some(snap) = s.snapshot.as_mut()
+                    && snap.state == SnapshotState::Running
+                {
+                    snap.state = SnapshotState::Failed;
+                }
+            });
         }
     }
 }
@@ -1548,7 +1522,6 @@ async fn run(
     }
     let progressed = Arc::new(AtomicBool::new(false));
     let r = stream(node, &remote, framed, first, &progressed).await;
-    node.warn_unacked_snapshots(&remote);
     node.ended(&remote, &r);
     (r, progressed.load(Ordering::Relaxed))
 }
@@ -1655,6 +1628,8 @@ async fn stream(
             schema_label(schema),
         );
     }
+    let upgrade_required =
+        ((peer_caps & CAP_CHUNKED_SNAPSHOT) == 0).then(|| upgrade_required_text(remote));
     node.track(remote, |s| {
         s.last_hello = Some(now_text());
         s.schema = schema;
@@ -1663,6 +1638,7 @@ async fn stream(
         s.acked = Some(acked.unwrap_or(0));
         s.applied = ours.iter().find(|(o, _)| o == remote).map(|(_, s)| *s);
         s.peer_head = theirs.iter().find(|(o, _)| o == remote).map(|(_, s)| *s);
+        s.upgrade_required = upgrade_required;
     });
     let _up = Up::new(node, remote);
 
@@ -1677,6 +1653,7 @@ async fn stream(
         replies: queued,
         snap_acks: snap_acks_rx,
         peer_caps,
+        warned_no_chunked: false,
         written,
     };
     let reader = read(node, remote, inbound, replies, snap_acks_tx, progressed);
@@ -1788,7 +1765,7 @@ async fn read(
     snap_acks: mpsc::Sender<(PeerId, SnapshotCursor, bool)>,
     progressed: &Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
-    let mut inflight: HashMap<PeerId, InFlight> = HashMap::new();
+    let mut warned_legacy_rx = false;
     while let Some(bytes) = inbound.next().await {
         let msg = Msg::decode(&bytes.context(Phase::Receive)?).context(Phase::Receive)?;
         match msg {
@@ -1817,12 +1794,19 @@ async fn read(
                     let _ = replies.send(Msg::Ack { origin, seq }).await;
                 }
             }
-            part @ Msg::Snapshot { .. } => {
-                if receive_snapshot(node, remote, part, &mut inflight, &replies)
-                    .await
-                    .map_err(|e| phased(e, Phase::Apply))?
-                {
-                    progressed.store(true, Ordering::Relaxed);
+            Msg::Snapshot { origin, .. } => {
+                if !warned_legacy_rx {
+                    warned_legacy_rx = true;
+                    let msg = upgrade_required_text(remote);
+                    node.track(remote, |s| {
+                        if s.upgrade_required.is_none() {
+                            s.upgrade_required = Some(msg.clone());
+                        }
+                    });
+                    tracing::warn!(
+                        "sessions: refusing legacy Msg::Snapshot of {origin} from {remote}: \
+                         peer lacks CAP_CHUNKED_SNAPSHOT; {msg}"
+                    );
                 }
             }
             Msg::SnapshotChunk {
@@ -2191,12 +2175,6 @@ async fn send_batch(
     Ok(())
 }
 
-impl snapshot::PartSink for Out {
-    async fn send_part(&mut self, part: Msg) -> anyhow::Result<()> {
-        self.send(part).await
-    }
-}
-
 /// Whether our own `session_log` still reaches back to `after` so `ship_log`
 /// can incrementally replay everything committed after `after`.
 async fn can_replay_from(node: &Arc<Node>, after: u64) -> anyhow::Result<bool> {
@@ -2212,23 +2190,40 @@ async fn can_replay_from(node: &Arc<Node>, after: u64) -> anyhow::Result<bool> {
     }
 }
 
-/// Stream the snapshot of `origin` to `remote`, negotiating chunked resumable
-/// mode when both sides advertise [`CAP_CHUNKED_SNAPSHOT`] and falling back to
-/// the legacy single-transaction [`Msg::Snapshot`] stream for older peers.
+/// Stream the snapshot of `origin` to `remote` using chunked resumable mode.
 ///
-/// Returns `Ok(false)` when skipped due to active circuit-breaker backoff or
-/// when post-snapshot `ship_log` cannot cover concurrent writes.
+/// Peers whose `Hello` lacks [`CAP_CHUNKED_SNAPSHOT`] are explicitly refused
+/// with at most one WARN per stream, `PeerSync::upgrade_required` set, and no
+/// snapshot sent (the legacy single-transaction fallback was removed).
+///
+/// Returns `Ok(false)` when refused for missing capability, skipped due to
+/// active circuit-breaker backoff, or when post-snapshot `ship_log` cannot
+/// cover concurrent writes.
 async fn send_snapshot(
     node: &Arc<Node>,
     remote: &PeerId,
     origin: &PeerId,
     out: &mut Out,
 ) -> anyhow::Result<bool> {
-    if out.peer_supports_chunked() {
-        send_snapshot_chunked(node, remote, origin, out).await
-    } else {
-        send_snapshot_legacy(node, remote, origin, out).await
+    if !out.peer_supports_chunked() {
+        if !out.warned_no_chunked {
+            out.warned_no_chunked = true;
+            let msg = upgrade_required_text(remote);
+            node.track(remote, |s| {
+                if s.upgrade_required.is_none() {
+                    s.upgrade_required = Some(msg.clone());
+                }
+            });
+            #[cfg(test)]
+            node.upgrade_required_warns.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(
+                "sessions: refusing snapshot of {origin} to {remote}: \
+                 peer lacks CAP_CHUNKED_SNAPSHOT; {msg}"
+            );
+        }
+        return Ok(false);
     }
+    send_snapshot_chunked(node, remote, origin, out).await
 }
 
 /// Chunked, resumable snapshot transfer: each chunk runs in its own short
@@ -2337,8 +2332,61 @@ async fn send_snapshot_chunked(
         node.pin_snapshot(remote, initial_pin);
     }
 
+    // Carry cumulative progress across reconnects for the same `snapshot_id`;
+    // on a fresh run, estimate total rows once outside any chunk read tx.
+    let run_key = (remote.clone(), origin.clone());
+    let resumed_run = cursor.as_ref().and_then(|c| {
+        node.snapshot_runs
+            .lock()
+            .get(&run_key)
+            .filter(|r| r.snapshot_id == c.snapshot_id)
+            .cloned()
+    });
+    let (
+        mut total_chunks_acked,
+        mut total_rows_sent,
+        mut total_rows_acked,
+        rows_total_est,
+        run_started_at,
+        run_started_rfc3339,
+        initial_last_ack,
+    ) = match resumed_run {
+        Some(r) => (
+            r.chunks_acked,
+            r.rows_sent,
+            r.rows_acked,
+            r.rows_total_est,
+            r.started_at,
+            r.started_rfc3339,
+            r.last_ack,
+        ),
+        None => {
+            let est = snapshot::estimate_rows(&db_path, origin).await.ok();
+            (0, 0, 0, est, Instant::now(), now_text(), None)
+        }
+    };
+    let initial_rate = {
+        let elapsed_s = run_started_at.elapsed().as_secs_f64();
+        (total_rows_acked > 0 && elapsed_s > 0.0).then(|| (total_rows_acked as f64) / elapsed_s)
+    };
+    let mut progress_guard = SnapshotProgressGuard::start(
+        node,
+        remote,
+        SnapshotProgress {
+            state: SnapshotState::Running,
+            chunks_acked: total_chunks_acked,
+            rows_acked: total_rows_acked,
+            rows_total_est,
+            started: run_started_rfc3339.clone(),
+            last_ack: initial_last_ack,
+            rows_per_sec: initial_rate,
+        },
+    );
+
     let mut chunks_sent = 0u64;
-    let mut chunks_acked = 0u64;
+    let mut chunks_acked_this_stream = 0u64;
+    let mut chunks_since_log = 0u64;
+    let mut last_progress_log = Instant::now();
     let mut total_left_out = 0u64;
 
     loop {
@@ -2364,10 +2412,11 @@ async fn send_snapshot_chunked(
                 return Err(e.context(format!("building chunked snapshot of {origin}")));
             }
         };
+        let chunk_rows = chunk.rows;
         total_left_out += chunk.left_out;
         #[cfg(test)]
         let chunk_stat = ChunkStat {
-            rows: chunk.rows,
+            rows: usize::try_from(chunk.rows).unwrap_or(usize::MAX),
             bytes: chunk.bytes,
             elapsed: chunk.elapsed,
         };
@@ -2395,10 +2444,14 @@ async fn send_snapshot_chunked(
             return Err(e);
         }
         chunks_sent += 1;
+        total_rows_sent += chunk_rows;
         #[cfg(test)]
         {
             node.snapshot_chunks_sent.fetch_add(1, Ordering::Relaxed);
             node.snapshot_chunk_stats.lock().push(chunk_stat);
+            node.snapshot_sent_cursors
+                .lock()
+                .push((next_cursor.table_idx, next_cursor.last_rowid));
         }
 
         if let Err(e) = out.wait_snapshot_ack(origin, &next_cursor, done).await {
@@ -2407,11 +2460,14 @@ async fn send_snapshot_chunked(
             }
             return Err(e);
         }
-        chunks_acked += 1;
+        chunks_acked_this_stream += 1;
+        total_chunks_acked += 1;
+        total_rows_acked += chunk_rows;
+        chunks_since_log += 1;
         if own_origin {
             node.pin_snapshot(remote, next_cursor.start_seq);
         }
-        if chunks_acked == 1 {
+        if chunks_acked_this_stream == 1 {
             // Real durable progress confirmed: disarm failure backoff so any
             // later transient drop resumes immediately from the last acked chunk.
             attempt.disarm();
@@ -2420,9 +2476,63 @@ async fn send_snapshot_chunked(
                 node.retain_issued_snapshot(remote, origin, next_cursor.snapshot_id);
             }
         }
+
+        let elapsed_s = run_started_at.elapsed().as_secs_f64();
+        let rows_per_sec = (elapsed_s > 0.0).then(|| (total_rows_acked as f64) / elapsed_s);
+        let last_ack = Some(now_text());
+        if done {
+            node.snapshot_runs.lock().remove(&run_key);
+            progress_guard.finish();
+        } else {
+            node.snapshot_runs.lock().insert(
+                run_key.clone(),
+                SnapshotRun {
+                    snapshot_id: next_cursor.snapshot_id,
+                    chunks_acked: total_chunks_acked,
+                    rows_sent: total_rows_sent,
+                    rows_acked: total_rows_acked,
+                    rows_total_est,
+                    started_at: run_started_at,
+                    started_rfc3339: run_started_rfc3339.clone(),
+                    last_ack: last_ack.clone(),
+                },
+            );
+        }
+        node.track(remote, |s| {
+            s.snapshot = Some(SnapshotProgress {
+                state: if done {
+                    SnapshotState::Done
+                } else {
+                    SnapshotState::Running
+                },
+                chunks_acked: total_chunks_acked,
+                rows_acked: total_rows_acked,
+                rows_total_est,
+                started: run_started_rfc3339.clone(),
+                last_ack,
+                rows_per_sec,
+            });
+        });
+
+        if !done
+            && (chunks_since_log >= SNAPSHOT_PROGRESS_CHUNKS
+                || last_progress_log.elapsed() >= SNAPSHOT_PROGRESS_INTERVAL)
+        {
+            chunks_since_log = 0;
+            last_progress_log = Instant::now();
+            let rate = rows_per_sec.unwrap_or(0.0);
+            tracing::info!(
+                "sessions: chunked snapshot of {origin} to {remote}: \
+                 rows_sent={total_rows_sent} chunks_acked={total_chunks_acked} \
+                 cursor=table:{}/rowid:{} elapsed={elapsed_s:.1}s rate={rate:.1} rows/s",
+                next_cursor.table_idx,
+                next_cursor.last_rowid,
+            );
+        }
+
         #[cfg(test)]
         if let Some(cb) = node.on_snapshot_chunk_ack.lock().clone() {
-            cb(chunks_acked, &next_cursor, done);
+            cb(chunks_acked_this_stream, &next_cursor, done);
         }
         cursor = Some(next_cursor.clone());
 
@@ -2430,8 +2540,10 @@ async fn send_snapshot_chunked(
             node.clear_issued_snapshots(remote, origin);
             let seq = next_cursor.start_seq;
             node.mark(remote, origin, seq);
+            let rate = rows_per_sec.unwrap_or(0.0);
             tracing::info!(
-                "sessions: chunked snapshot of {origin} (to seq {seq}, {chunks_sent} chunks) \
+                "sessions: chunked snapshot of {origin} (to seq {seq}, {total_chunks_acked} chunks, \
+                 {total_rows_acked} rows, elapsed={elapsed_s:.1}s, rate={rate:.1} rows/s) \
                  acknowledged by {remote}",
             );
             if total_left_out > 0 {
@@ -2463,110 +2575,6 @@ async fn send_snapshot_chunked(
             return Ok(true);
         }
     }
-}
-
-/// Legacy single-transaction snapshot stream for peers that do not advertise
-/// [`CAP_CHUNKED_SNAPSHOT`].
-async fn send_snapshot_legacy(
-    node: &Arc<Node>,
-    remote: &PeerId,
-    origin: &PeerId,
-    out: &mut Out,
-) -> anyhow::Result<bool> {
-    if let Some(rem) = node.snapshot_backoff_remaining(remote, origin) {
-        tracing::debug!(
-            "sessions: skipping snapshot of {origin} to {remote}; circuit breaker active ({} s left)",
-            rem.as_secs()
-        );
-        return Ok(false);
-    }
-    #[cfg(test)]
-    node.snapshot_builds.fetch_add(1, Ordering::Relaxed);
-    let expected_seq = if *origin == node.me {
-        u64::try_from(node.store.log_head()).unwrap_or(0)
-    } else {
-        node.cursor(origin).await?.unwrap_or(0)
-    };
-    let mut attempt = SnapshotAttemptGuard::new(node, remote, origin, expected_seq);
-    #[cfg(test)]
-    let part_bytes = {
-        let v = node.snapshot_part_bytes.load(Ordering::Relaxed);
-        if v > 0 {
-            v as usize
-        } else {
-            snapshot::PART_BYTES
-        }
-    };
-    #[cfg(not(test))]
-    let part_bytes = snapshot::PART_BYTES;
-    #[cfg(test)]
-    let max_read_tx = node
-        .snapshot_read_tx_max_lifetime
-        .lock()
-        .unwrap_or(snapshot::READ_TX_MAX_LIFETIME);
-    #[cfg(not(test))]
-    let max_read_tx = snapshot::READ_TX_MAX_LIFETIME;
-    #[cfg(test)]
-    let per_row_delay = node.snapshot_per_row_delay.lock().unwrap_or(Duration::ZERO);
-    #[cfg(not(test))]
-    let per_row_delay = Duration::ZERO;
-
-    let db_path = node.snapshot_db_path().await?;
-    let report = match snapshot::stream_parts_with_delay(
-        &node.store,
-        Some(&db_path),
-        origin,
-        500,
-        part_bytes,
-        max_read_tx,
-        per_row_delay,
-        out,
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            if e.downcast_ref::<snapshot::ReadTxExpired>().is_some() {
-                attempt.set_reason("read-tx lifetime cap exceeded");
-                return Err(Broken(e.to_string()).into());
-            }
-            if e.downcast_ref::<Broken>().is_some() {
-                attempt.set_reason("stream broken during transfer");
-                return Err(e);
-            }
-            attempt.set_reason("snapshot build failed");
-            return Err(e.context(format!("building the snapshot of {origin}")));
-        }
-    };
-    let seq = report.current_to_seq;
-    // Keep the circuit breaker armed until the peer confirms `seq` via
-    // `Msg::Ack` (or a subsequent `Hello`), not merely on writing the terminator.
-    attempt.sent(seq);
-    node.mark(remote, origin, seq);
-    tracing::info!(
-        "sessions: snapshot of {origin} (to seq {seq}, {} parts) sent to {remote}",
-        report.parts_sent,
-    );
-    if report.left_out > 0 {
-        // ponytail: the wire has no field for it, so only this side's status shows it.
-        node.report(
-            remote,
-            Phase::Snapshot,
-            &anyhow::anyhow!(
-                "{} rows of {origin}, each over one frame, were left out of the snapshot",
-                report.left_out
-            ),
-            "the peer lacks them until they change",
-        );
-    }
-    // Immediately ship any log rows committed after `seq` while the snapshot
-    // was streaming; propagate `Ok(false)` so the caller marks `origin` failed
-    // and retries catch-up if the log was pruned or hit an unshippable row.
-    let head = u64::try_from(node.store.log_head()).unwrap_or(0);
-    if *origin == node.me && seq < head && !ship_log(node, remote, out, seq).await? {
-        return Ok(false);
-    }
-    Ok(true)
 }
 
 /// Apply a batch of `origin`'s rows **in seq order**: a row right after our
@@ -2693,89 +2701,6 @@ async fn receive_log(
         .await;
     }
     Ok((cursor > start).then_some(cursor))
-}
-
-/// One part of a snapshot from `remote`. The first part takes the origin's
-/// lock, which the empty terminator releases after moving the cursor. A
-/// part that fails to apply ends the stream; the next stream retries from
-/// scratch (a snapshot is not asked again: see [`Node::apply_failed`]).
-/// Returns `true` when the terminator landed and advanced our cursor.
-async fn receive_snapshot(
-    node: &Arc<Node>,
-    remote: &PeerId,
-    part: Msg,
-    inflight: &mut HashMap<PeerId, InFlight>,
-    replies: &mpsc::Sender<Msg>,
-) -> anyhow::Result<bool> {
-    let Msg::Snapshot {
-        origin,
-        current_to_seq,
-        tables,
-    } = &part
-    else {
-        return Ok(false);
-    };
-    if *origin == node.me {
-        return Ok(false);
-    }
-    let last = tables.is_empty();
-    if !inflight.contains_key(origin) {
-        let guard = node.origin_lock(origin).lock_owned().await;
-        inflight.insert(
-            origin.clone(),
-            InFlight {
-                _guard: guard,
-                fenced: HashSet::new(),
-                sessions: Vec::new(),
-            },
-        );
-    }
-    let state = inflight.get_mut(origin).expect("inserted above");
-    let behind = node
-        .cursor(origin)
-        .await?
-        .is_none_or(|c| c < *current_to_seq);
-    if behind {
-        let applied = snapshot::apply_offloaded(&node.store, &part, &mut state.fenced, last)
-            .await
-            .map_err(|e| {
-                e.context(format!(
-                    "snapshot of {origin} (to seq {current_to_seq}) from {remote} did not apply; \
-                     the next stream retries from the cursor"
-                ))
-                .context(Phase::Apply)
-            })?;
-        state.sessions.extend(applied);
-    }
-    if !last {
-        return Ok(false);
-    }
-    let state = inflight.remove(origin).expect("present");
-    node.mark(remote, origin, *current_to_seq);
-    if origin == remote {
-        node.track(remote, |s| {
-            s.applied = Some(s.applied.unwrap_or(0).max(*current_to_seq));
-            s.peer_head = Some(s.peer_head.unwrap_or(0).max(*current_to_seq));
-        });
-    }
-    let _ = replies
-        .send(Msg::Ack {
-            origin: origin.clone(),
-            seq: *current_to_seq,
-        })
-        .await;
-    tracing::info!(
-        "sessions: snapshot of {origin} (to seq {current_to_seq}) applied from {remote}"
-    );
-    for (id, owner, epoch, before) in state.sessions {
-        if let Ok(session) = id.parse() {
-            // 68 §4.3 / 139 T3: the snapshot raised the epoch of a session
-            // this engine owned — demote exactly as `apply_log_row` does.
-            crate::owner::on_applied(&node.store, origin, session, before, epoch).await;
-            node.owner_changed(session, owner, epoch).await;
-        }
-    }
-    Ok(behind)
 }
 
 /// Apply one [`Msg::SnapshotChunk`] atomically with its durable resume cursor,
@@ -3628,6 +3553,20 @@ mod tests {
         Vec<(PeerId, u64)>,
         Option<u32>,
     ) {
+        raw_on_caps(node, schema, crate::types::CAP_CHUNKED_SNAPSHOT, cursors).await
+    }
+
+    async fn raw_on_caps(
+        node: Arc<super::Node>,
+        schema: Option<u32>,
+        caps: u32,
+        cursors: Vec<(PeerId, u64)>,
+    ) -> (
+        super::Stream,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+        Vec<(PeerId, u64)>,
+        Option<u32>,
+    ) {
         use futures::{SinkExt as _, StreamExt as _};
         let (mine, theirs) = tokio::io::duplex(1 << 20);
         let run = tokio::spawn(async move {
@@ -3647,7 +3586,7 @@ mod tests {
             crate::types::Msg::Hello {
                 cursors,
                 schema,
-                caps: 0,
+                caps,
                 snapshot_resumes: Vec::new(),
             }
             .encode()
@@ -4099,10 +4038,17 @@ mod tests {
                 hlc: String::new(),
             }],
         };
-        let bad_snapshot = crate::types::Msg::Snapshot {
+        let bad_snapshot = crate::types::Msg::SnapshotChunk {
             origin: z.clone(),
-            current_to_seq: 9,
+            next_cursor: crate::types::SnapshotCursor {
+                snapshot_id: 1,
+                start_seq: 9,
+                sessions_max_rowid: 0,
+                table_idx: 0,
+                last_rowid: 0,
+            },
             tables: vec![("not_replicated".into(), vec![1])],
+            done: true,
         };
         let mut hellos = Vec::new();
         for _ in 0..9 {
@@ -4429,150 +4375,6 @@ mod tests {
 
     // ---- 2026-12 snapshot death-spiral fixes: read-tx, chunked/resumable, circuit breaker ----
 
-    /// Building/streaming a snapshot uses a dedicated `BEGIN DEFERRED` read
-    /// transaction: concurrent writes on `Store::write` succeed immediately
-    /// while the snapshot is mid-flight, and the WAL snapshot stays consistent
-    /// (`current_to_seq` and all rows reflect the exact pre-write snapshot).
-    #[tokio::test]
-    async fn snapshot_read_tx_does_not_block_writes_and_sees_consistent_wal_snapshot() {
-        let dir = tempfile::tempdir().unwrap();
-        let origin = PeerId("A".into());
-        let store_a = Store::open(&dir.path().join("a.sqlite"), Some(origin.clone().into()))
-            .await
-            .unwrap();
-        let s1 = SessionId::new();
-        store_a
-            .create_session(s1, "m", None, None, None)
-            .await
-            .unwrap();
-        for n in 0..12 {
-            store_a.append(s1, &user(&big(2048, n))).await.unwrap();
-        }
-        let head_before = u64::try_from(store_a.log_head()).unwrap();
-
-        let s_during = SessionId::new();
-        struct MidWriteSink {
-            store: Store,
-            s1: SessionId,
-            s_during: SessionId,
-            wrote: bool,
-            parts: Vec<crate::types::Msg>,
-        }
-        impl crate::snapshot::PartSink for MidWriteSink {
-            async fn send_part(&mut self, part: crate::types::Msg) -> anyhow::Result<()> {
-                // On the first part, while the ReadTx is actively open, perform
-                // concurrent writes on `Store::write`. If the snapshot held the
-                // write lock (`begin_apply`), this would deadlock / time out.
-                if !self.wrote {
-                    self.wrote = true;
-                    tokio::time::timeout(Duration::from_secs(2), async {
-                        self.store
-                            .append(self.s1, &asst("written during snapshot"))
-                            .await
-                            .unwrap();
-                        self.store
-                            .create_session(self.s_during, "m", None, None, None)
-                            .await
-                            .unwrap();
-                        self.store
-                            .append(self.s_during, &user("session created during snapshot"))
-                            .await
-                            .unwrap();
-                    })
-                    .await
-                    .expect("Store::write must not be blocked by snapshot read tx");
-                }
-                self.parts.push(part);
-                Ok(())
-            }
-        }
-
-        let mut sink = MidWriteSink {
-            store: store_a.clone(),
-            s1,
-            s_during,
-            wrote: false,
-            parts: Vec::new(),
-        };
-        let report = crate::snapshot::stream_parts_with_limits(
-            &store_a,
-            Some(&dir.path().join("a.sqlite")),
-            &origin,
-            4,
-            4096,
-            crate::snapshot::READ_TX_MAX_LIFETIME,
-            &mut sink,
-        )
-        .await
-        .unwrap();
-        assert!(
-            sink.wrote,
-            "concurrent writes executed while ReadTx was open"
-        );
-        assert!(
-            report.parts_sent >= 3,
-            "streamed in multiple parts: {report:?}"
-        );
-        assert_eq!(
-            report.current_to_seq, head_before,
-            "current_to_seq reflects the WAL snapshot taken at start"
-        );
-        assert!(
-            u64::try_from(store_a.log_head()).unwrap() > head_before,
-            "concurrent writes advanced store_a's log head"
-        );
-
-        // Apply only the snapshot parts to a fresh store B: must contain ONLY
-        // rows from `head_before`, with none of the concurrent writes leaking in.
-        let store_b = Store::open(
-            &dir.path().join("b.sqlite"),
-            Some(PeerId("B".into()).into()),
-        )
-        .await
-        .unwrap();
-        let mut fenced = std::collections::HashSet::new();
-        for part in &sink.parts {
-            let last =
-                matches!(part, crate::types::Msg::Snapshot { tables, .. } if tables.is_empty());
-            crate::snapshot::apply(&store_b, part, &mut fenced, last)
-                .await
-                .unwrap();
-        }
-        assert_eq!(
-            texts(&store_b, s1).await.len(),
-            12,
-            "concurrent append did not leak into the WAL snapshot"
-        );
-        assert!(
-            store_b.session(s_during).await.unwrap().is_none(),
-            "concurrent session did not leak into the WAL snapshot"
-        );
-        assert_eq!(
-            acked(&store_b, "A", "").await,
-            Some(i64::try_from(head_before).unwrap())
-        );
-
-        // Replaying the log tail after `current_to_seq` brings B to A's exact state.
-        for row in store_a
-            .log_after(i64::try_from(head_before).unwrap())
-            .await
-            .unwrap()
-        {
-            let r: LogRow = row.into();
-            assert_eq!(
-                apply_log_row(&store_b, &origin, &r).await.unwrap(),
-                Applied::Applied
-            );
-        }
-        assert_eq!(texts(&store_b, s1).await, texts(&store_a, s1).await);
-        assert_eq!(
-            texts(&store_b, s_during).await,
-            texts(&store_a, s_during).await
-        );
-        store_a.close().await;
-        store_b.close().await;
-    }
-
     /// Reproduces the lagging-cursor-below-pruned-min scenario with a snapshot
     /// larger than the old 4 MiB `PART_BYTES` while verifying concurrent async
     /// tasks on the same runtime are not starved during `sqlite3changeset_apply`.
@@ -4669,68 +4471,8 @@ mod tests {
         assert_eq!(texts(&b.store, id).await.len(), 26);
     }
 
-    /// A snapshot whose read transaction exceeds its lifetime cap (e.g. a
-    /// stalled peer sink) aborts promptly with `ReadTxExpired`, rolls back and
-    /// closes its dedicated read connection, and leaves the store usable.
-    #[tokio::test]
-    async fn snapshot_read_tx_lifetime_cap_aborts_stalled_stream_and_releases_wal() {
-        let dir = tempfile::tempdir().unwrap();
-        let origin = PeerId("A".into());
-        let db_path = dir.path().join("a.sqlite");
-        let store = Store::open(&db_path, Some(origin.clone().into()))
-            .await
-            .unwrap();
-        let s1 = SessionId::new();
-        store
-            .create_session(s1, "m", None, None, None)
-            .await
-            .unwrap();
-        for n in 0..8 {
-            store.append(s1, &user(&big(2048, n))).await.unwrap();
-        }
-
-        struct StallSink(usize);
-        impl crate::snapshot::PartSink for StallSink {
-            async fn send_part(&mut self, _part: crate::types::Msg) -> anyhow::Result<()> {
-                self.0 += 1;
-                if self.0 >= 2 {
-                    // Simulate a peer that stops reading for longer than the read-tx cap.
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                }
-                Ok(())
-            }
-        }
-
-        let started = std::time::Instant::now();
-        let mut sink = StallSink(0);
-        let err = crate::snapshot::stream_parts_with_limits(
-            &store,
-            Some(&db_path),
-            &origin,
-            2,
-            2048,
-            Duration::from_millis(80),
-            &mut sink,
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            err.downcast_ref::<crate::snapshot::ReadTxExpired>()
-                .is_some(),
-            "expected ReadTxExpired, got {err:#}"
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "read-tx lifetime cap must abort promptly without waiting for stalled sink"
-        );
-        // Store remains fully writable and readable after the aborted read-tx.
-        store.append(s1, &asst("after cap")).await.unwrap();
-        assert_eq!(texts(&store, s1).await.len(), 9);
-        store.close().await;
-    }
-
-    /// Public `apply_log_row` and `apply_snapshot` must never panic even when
-    /// invoked from a `tokio::task::LocalSet` / `spawn_local` on a
+    /// Public `apply_log_row` and `snapshot::apply_chunk` must never panic even
+    /// when invoked from a `tokio::task::LocalSet` / `spawn_local` on a
     /// multi-threaded runtime (where `tokio::task::block_in_place` panics).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn apply_log_row_and_snapshot_do_not_panic_inside_local_set() {
@@ -4765,9 +4507,26 @@ mod tests {
             .into_iter()
             .map(Into::into)
             .collect();
-        let snap = crate::apply::build_snapshot(&store_a, &origin)
+        let mut chunks = Vec::new();
+        let mut cur = None;
+        loop {
+            let ch = crate::snapshot::extract_chunk(
+                &store_a,
+                None,
+                &origin,
+                cur,
+                crate::snapshot::ChunkLimits::default(),
+            )
             .await
             .unwrap();
+            let next = ch.next_cursor.clone();
+            let done = ch.done;
+            chunks.push(ch);
+            if done {
+                break;
+            }
+            cur = Some(next);
+        }
 
         let local = tokio::task::LocalSet::new();
         local
@@ -4779,7 +4538,18 @@ mod tests {
                             Applied::Applied
                         );
                     }
-                    crate::apply::apply_snapshot(&store_c, &snap).await.unwrap();
+                    for ch in &chunks {
+                        crate::snapshot::apply_chunk(
+                            &store_c,
+                            &origin,
+                            &origin,
+                            &ch.next_cursor,
+                            &ch.tables,
+                            ch.done,
+                        )
+                        .await
+                        .unwrap();
+                    }
                     assert_eq!(texts(&store_b, id).await.len(), 1);
                     assert_eq!(texts(&store_c, id).await.len(), 1);
                     store_b.close().await;
@@ -4792,11 +4562,10 @@ mod tests {
         store_a.close().await;
     }
 
-    /// Repeated interrupted or unacked snapshot attempts back off exponentially
-    /// (doubling to cap), skip rebuilding during backoff windows, emit one WARN
-    /// per backoff step (not per attempt), do NOT reset merely when the
-    /// terminator is written, and reset only when `Msg::Ack` or `Msg::Hello`
-    /// confirms the peer's cursor reached `current_to_seq`.
+    /// Repeated interrupted or unacked chunked snapshot attempts back off
+    /// exponentially (doubling to cap), skip rebuilding during backoff windows,
+    /// emit one WARN per backoff step (not per attempt), and reset when
+    /// `Msg::SnapshotAck` or `Msg::Hello` confirms progress.
     #[tokio::test]
     async fn snapshot_circuit_breaker_backs_off_exponentially_warns_once_per_step_and_resets_on_ack_or_hello()
      {
@@ -4814,18 +4583,18 @@ mod tests {
             .unwrap();
 
         let node = super::Node::new(store.clone(), None, Duration::from_secs(60));
-        node.set_snapshot_part_bytes(2048);
+        node.set_snapshot_chunk_max_rows(4);
         node.set_snapshot_backoff(Duration::from_millis(80), Duration::from_millis(320));
         let ours = Some(agent::store::SESSIONS_WIRE_SCHEMA);
         let a = PeerId("A".into());
 
-        // Helper: connect raw peer Z over a small-buffer duplex (4 KiB) so A
-        // cannot buffer the whole ~40 KiB snapshot before Z drops mid-transfer.
+        // Helper: connect raw peer Z advertising CAP_CHUNKED_SNAPSHOT, read the
+        // first SnapshotChunk, then drop WITHOUT sending SnapshotAck.
         let fail_once = || {
             let node = node.clone();
             let a = a.clone();
             async move {
-                let (mine, theirs) = tokio::io::duplex(4096);
+                let (mine, theirs) = tokio::io::duplex(1 << 20);
                 let run = tokio::spawn(async move {
                     super::run_stream_tracked(&node, PeerId("Z".into()), Box::new(mine)).await
                 });
@@ -4835,7 +4604,7 @@ mod tests {
                     crate::types::Msg::Hello {
                         cursors: vec![(a, 1)],
                         schema: ours,
-                        caps: 0,
+                        caps: crate::types::CAP_CHUNKED_SNAPSHOT,
                         snapshot_resumes: Vec::new(),
                     }
                     .encode()
@@ -4846,15 +4615,15 @@ mod tests {
                 let first = z.next().await.unwrap().unwrap();
                 let msg = crate::types::Msg::decode(&first).unwrap();
                 assert!(
-                    matches!(msg, crate::types::Msg::Snapshot { ref tables, .. } if !tables.is_empty()),
-                    "expected first non-empty snapshot part, got {msg:?}"
+                    matches!(msg, crate::types::Msg::SnapshotChunk { .. }),
+                    "expected first SnapshotChunk, got {msg:?}"
                 );
-                // Close mid-snapshot before reading remaining parts / terminator.
+                // Close before acking chunk 1.
                 drop(z);
                 let (_r, progressed) = run.await.unwrap();
                 assert!(
                     !progressed,
-                    "interrupted snapshot with no Ack must not report progress"
+                    "interrupted snapshot with no SnapshotAck must not report progress"
                 );
             }
         };
@@ -4870,6 +4639,15 @@ mod tests {
             node.snapshot_warns
                 .load(std::sync::atomic::Ordering::Relaxed),
             1
+        );
+        assert_eq!(
+            node.sync_status(&[])
+                .into_iter()
+                .find(|s| s.peer == "Z")
+                .and_then(|s| s.snapshot)
+                .map(|p| p.state),
+            Some(crate::types::SnapshotState::Failed),
+            "interrupted snapshot must leave PeerSync.snapshot in failed state"
         );
 
         // Reconnect immediately during the 80ms backoff window: NO rebuild, NO extra WARN.
@@ -4907,7 +4685,7 @@ mod tests {
             2
         );
 
-        // Still backed off at 100ms (< 160ms): skipped, no extra WARN.
+        // Still backed off at 60ms (< 160ms): skipped, no extra WARN.
         tokio::time::sleep(Duration::from_millis(60)).await;
         let (mut z_skip2, run_skip2, _, _) = raw_on(node.clone(), ours, vec![(a.clone(), 1)]).await;
         assert!(
@@ -4942,28 +4720,9 @@ mod tests {
             3
         );
 
-        // Wait past 320ms -> Peer reads full snapshot to terminator, but drops
-        // WITHOUT sending `Msg::Ack`: breaker must NOT reset (stays capped at
-        // 320ms, NO 4th WARN since delay step is unchanged).
+        // Wait past 320ms -> Failure 4 (still capped at 320ms): NO 4th WARN.
         tokio::time::sleep(Duration::from_millis(340)).await;
-        let (mut z_no_ack, run_no_ack, _, _) =
-            raw_on(node.clone(), ours, vec![(a.clone(), 1)]).await;
-        let mut saw_terminator = false;
-        while let Some(Ok(frame)) = tokio::time::timeout(Duration::from_secs(5), z_no_ack.next())
-            .await
-            .unwrap()
-        {
-            if let crate::types::Msg::Snapshot { tables, .. } =
-                crate::types::Msg::decode(&frame).unwrap()
-                && tables.is_empty()
-            {
-                saw_terminator = true;
-                break;
-            }
-        }
-        assert!(saw_terminator, "snapshot reached terminator");
-        drop(z_no_ack);
-        let _ = run_no_ack.await;
+        fail_once().await;
         assert_eq!(
             node.snapshot_builds
                 .load(std::sync::atomic::Ordering::Relaxed),
@@ -4975,16 +4734,9 @@ mod tests {
             3,
             "capped backoff step must not emit duplicate WARNs"
         );
-        assert!(
-            node.snapshot_backoff
-                .lock()
-                .get(&(PeerId("Z".into()), a.clone()))
-                .is_some(),
-            "writing terminator without peer Ack must NOT reset circuit breaker"
-        );
 
-        // Wait past 320ms -> Peer reads full snapshot to terminator AND sends
-        // `Msg::Ack` covering `current_to_seq` -> breaker resets & stream reports progress!
+        // Wait past 320ms -> Peer acks chunk 1 with `Msg::SnapshotAck`:
+        // breaker resets immediately & stream reports progress!
         tokio::time::sleep(Duration::from_millis(340)).await;
         let (mine, theirs) = tokio::io::duplex(1 << 20);
         let run_ok = tokio::spawn({
@@ -4997,7 +4749,7 @@ mod tests {
             crate::types::Msg::Hello {
                 cursors: vec![(a.clone(), 1)],
                 schema: ours,
-                caps: 0,
+                caps: crate::types::CAP_CHUNKED_SNAPSHOT,
                 snapshot_resumes: Vec::new(),
             }
             .encode()
@@ -5005,59 +4757,34 @@ mod tests {
         )
         .await
         .unwrap();
-        let mut snap_seq = None;
         while let Some(Ok(frame)) = tokio::time::timeout(Duration::from_secs(5), z_ok.next())
             .await
             .unwrap()
         {
-            if let crate::types::Msg::Snapshot {
-                current_to_seq,
-                tables,
+            if let crate::types::Msg::SnapshotChunk {
+                origin,
+                next_cursor,
+                done,
                 ..
             } = crate::types::Msg::decode(&frame).unwrap()
-                && tables.is_empty()
             {
-                snap_seq = Some(current_to_seq);
-                break;
+                z_ok.send(
+                    crate::types::Msg::SnapshotAck {
+                        origin,
+                        cursor: next_cursor,
+                        done,
+                    }
+                    .encode()
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+                if done {
+                    break;
+                }
             }
         }
-        let snap_seq = snap_seq.expect("snapshot completed to terminator");
-        assert_eq!(snap_seq, head);
-        // An Ack below `snap_seq` must NOT reset the breaker.
-        z_ok.send(
-            crate::types::Msg::Ack {
-                origin: a.clone(),
-                seq: snap_seq - 1,
-            }
-            .encode()
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-        // Wait for A to process the partial Ack (updates session_cursors).
-        until("A processed partial Ack", || async {
-            acked(&store, "A", "Z").await == Some(i64::try_from(snap_seq - 1).unwrap())
-        })
-        .await;
-        assert!(
-            node.snapshot_backoff
-                .lock()
-                .get(&(PeerId("Z".into()), a.clone()))
-                .is_some(),
-            "Ack below current_to_seq must not reset breaker"
-        );
-        // Ack at `snap_seq` resets the breaker.
-        z_ok.send(
-            crate::types::Msg::Ack {
-                origin: a.clone(),
-                seq: snap_seq,
-            }
-            .encode()
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-        until("breaker reset on confirming Ack", || async {
+        until("breaker reset on SnapshotAck", || async {
             node.snapshot_backoff
                 .lock()
                 .get(&(PeerId("Z".into()), a.clone()))
@@ -5066,7 +4793,7 @@ mod tests {
         .await;
         drop(z_ok);
         let (_r, progressed) = run_ok.await.unwrap();
-        assert!(progressed, "confirming Ack must mark stream as progressed");
+        assert!(progressed, "SnapshotAck must mark stream as progressed");
         assert_eq!(
             node.snapshot_builds
                 .load(std::sync::atomic::Ordering::Relaxed),
@@ -5600,100 +5327,573 @@ mod tests {
         assert_eq!(texts(&b.store, new_sid).await.len(), 1);
     }
 
-    /// Test 5: Wire compatibility — a new sender falls back to legacy
-    /// single-transaction `Msg::Snapshot` when talking to a previous-release
-    /// peer (schema 96, no `CAP_CHUNKED_SNAPSHOT`), and a new receiver still
-    /// accepts legacy `Msg::Snapshot` from an old sender.
-    #[tokio::test]
-    async fn chunked_catchup_falls_back_to_legacy_snapshot_for_old_peer() {
-        // Direction 1: new sender (A) -> old receiver (B, caps = 0).
-        {
-            let switch = Arc::new(Switch::default());
-            let a = node("A", &switch).await;
-            let b = node("B", &switch).await;
-            b.shipper.node().set_caps(0);
+    /// Minimal `tracing::Subscriber` that captures `(Level, message)` pairs for
+    /// a single task tree via `WithSubscriber` without touching the process
+    /// global default subscriber.
+    #[derive(Clone, Default)]
+    struct CaptureSubscriber {
+        events: Arc<Mutex<Vec<(tracing::Level, String)>>>,
+    }
 
-            let id = SessionId::new();
-            a.store
-                .create_session(id, "m", None, None, None)
-                .await
-                .unwrap();
-            for n in 0..8 {
-                a.store
-                    .append(id, &user(&format!("old-peer-msg-{n}")))
-                    .await
-                    .unwrap();
-            }
-            let head = a.store.log_head();
-            a.store.prune_log_below(head).await.unwrap();
-
-            link(&switch, &a, &b, true);
-            until(
-                "old receiver catches up via legacy snapshot fallback",
-                || async {
-                    acked(&b.store, "A", "").await == Some(head)
-                        && acked(&a.store, "A", "B").await == Some(head)
-                },
-            )
-            .await;
-
-            assert_eq!(
-                a.shipper
-                    .node()
-                    .snapshot_chunks_sent
-                    .load(std::sync::atomic::Ordering::Relaxed),
-                0,
-                "new sender must not send SnapshotChunk to old peer"
-            );
-            assert!(
-                a.shipper
-                    .node()
-                    .snapshot_builds
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                    >= 1
-            );
-            assert_eq!(sync_of(&a, "B").behind_out, Some(0));
-            assert_eq!(texts(&b.store, id).await, texts(&a.store, id).await);
+    impl CaptureSubscriber {
+        fn snapshot(&self) -> Vec<(tracing::Level, String)> {
+            self.events.lock().clone()
         }
+    }
 
-        // Direction 2: old sender (A, caps = 0) -> new receiver (B).
+    struct MsgVisitor(String);
+    impl tracing::field::Visit for MsgVisitor {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0 = format!("{value:?}");
+            }
+        }
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "message" {
+                self.0 = value.to_owned();
+            }
+        }
+    }
+
+    impl tracing::Subscriber for CaptureSubscriber {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut v = MsgVisitor(String::new());
+            event.record(&mut v);
+            self.events.lock().push((*event.metadata().level(), v.0));
+        }
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    /// Test (b): A peer whose `Hello` lacks `CAP_CHUNKED_SNAPSHOT` gets no
+    /// snapshot, gets `PeerSync::upgrade_required` set, and gets exactly one
+    /// WARN naming the peer and `CAP_CHUNKED_SNAPSHOT` (no spin); outbox
+    /// replay still works when the peer's cursor is within the unpruned log.
+    #[tokio::test]
+    async fn peer_without_chunked_capability_is_refused_with_upgrade_required_and_single_warn() {
+        use futures::{SinkExt as _, StreamExt as _};
+        use tracing::instrument::WithSubscriber as _;
+
+        let ours = Some(agent::store::SESSIONS_WIRE_SCHEMA);
+        let a_id = PeerId("A".into());
+        let remote = PeerId("fd619de8deadbeef".into());
+
+        // Part 1: peer is behind the pruned log and lacks CAP_CHUNKED_SNAPSHOT.
         {
-            let switch = Arc::new(Switch::default());
-            let a = node("A", &switch).await;
-            let b = node("B", &switch).await;
-            a.shipper.node().set_caps(0);
-
-            let id = SessionId::new();
-            a.store
-                .create_session(id, "m", None, None, None)
-                .await
-                .unwrap();
+            let (store, _dir, id) = engine_a().await;
             for n in 0..8 {
-                a.store
-                    .append(id, &user(&format!("old-sender-msg-{n}")))
+                store
+                    .append(id, &user(&format!("pruned-msg-{n}")))
                     .await
                     .unwrap();
             }
-            let head = a.store.log_head();
-            a.store.prune_log_below(head).await.unwrap();
+            let head = store.log_head();
+            store.prune_log_below(head).await.unwrap();
 
-            link(&switch, &a, &b, true);
-            until("new receiver catches up from old sender", || async {
-                acked(&b.store, "A", "").await == Some(head)
-                    && acked(&a.store, "A", "B").await == Some(head)
+            let node = super::Node::new(store.clone(), None, Duration::from_secs(60));
+            let capture = CaptureSubscriber::default();
+
+            let (mine, theirs) = tokio::io::duplex(1 << 20);
+            let run = tokio::spawn(
+                {
+                    let node = node.clone();
+                    let remote = remote.clone();
+                    async move { super::run_stream(&node, remote, Box::new(mine)).await }
+                }
+                .with_subscriber(capture.clone()),
+            );
+            let mut peer = crate::events::framed(Box::new(theirs));
+            let _hello = crate::types::Msg::decode(&peer.next().await.unwrap().unwrap()).unwrap();
+            peer.send(
+                crate::types::Msg::Hello {
+                    cursors: vec![(a_id.clone(), 1)],
+                    schema: ours,
+                    caps: 0,
+                    snapshot_resumes: Vec::new(),
+                }
+                .encode()
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+
+            // Wait for the initial catch-up refusal, then append & kick to prove no spin.
+            until("upgrade_required is set on PeerSync", || async {
+                node.sync_status(&[])
+                    .into_iter()
+                    .find(|s| s.peer == remote.0)
+                    .and_then(|s| s.upgrade_required)
+                    .is_some()
             })
             .await;
+            store.append(id, &user("live-while-refused")).await.unwrap();
+            node.kick();
 
+            let received = drain(&mut peer, Duration::from_millis(300)).await;
+            assert!(
+                received.is_empty(),
+                "peer without CAP_CHUNKED_SNAPSHOT must receive no snapshot frames, got {received:?}"
+            );
             assert_eq!(
-                a.shipper
-                    .node()
-                    .snapshot_chunks_sent
+                node.snapshot_builds
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                0,
+                "must not start any snapshot build for non-cap peer"
+            );
+            assert_eq!(
+                node.snapshot_chunks_sent
                     .load(std::sync::atomic::Ordering::Relaxed),
                 0
             );
-            assert_eq!(sync_of(&a, "B").behind_out, Some(0));
-            assert_eq!(texts(&b.store, id).await, texts(&a.store, id).await);
+            assert_eq!(
+                node.upgrade_required_warns
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                1,
+                "must emit exactly one refusal WARN per stream (no spin)"
+            );
+
+            let st = node
+                .sync_status(&[])
+                .into_iter()
+                .find(|s| s.peer == remote.0)
+                .expect("PeerSync entry present");
+            assert_eq!(
+                st.upgrade_required.as_deref(),
+                Some(
+                    "peer fd619de8 does not support chunked snapshots; upgrade it to v2.42.2 or later"
+                )
+            );
+            assert!(
+                st.line().contains(" upgrade-required"),
+                "mesh_peers line must include upgrade-required: {}",
+                st.line()
+            );
+
+            let warns: Vec<String> = capture
+                .snapshot()
+                .into_iter()
+                .filter(|(lvl, msg)| {
+                    *lvl == tracing::Level::WARN && msg.contains("CAP_CHUNKED_SNAPSHOT")
+                })
+                .map(|(_, msg)| msg)
+                .collect();
+            assert_eq!(
+                warns.len(),
+                1,
+                "expected exactly one WARN naming CAP_CHUNKED_SNAPSHOT, got {warns:?}"
+            );
+            assert!(
+                warns[0].contains(&remote.0) && warns[0].contains("CAP_CHUNKED_SNAPSHOT"),
+                "WARN must name peer and missing capability: {}",
+                warns[0]
+            );
+
+            drop(peer);
+            let _ = run.await;
+            store.close().await;
         }
+
+        // Part 2: outbox replay still works for a peer without CAP_CHUNKED_SNAPSHOT
+        // whose cursor is within the unpruned log.
+        {
+            let (store, _dir, id) = engine_a().await;
+            store.append(id, &user("unpruned-msg")).await.unwrap();
+            let head = u64::try_from(store.log_head()).unwrap();
+            let node = super::Node::new(store.clone(), None, Duration::from_secs(60));
+            let (mut z, run, _, _) = raw_on_caps(node.clone(), ours, 0, vec![(a_id, 1)]).await;
+            let frames = drain(&mut z, Duration::from_millis(300)).await;
+            let log_seqs: Vec<u64> = frames
+                .iter()
+                .flat_map(|m| match m {
+                    crate::types::Msg::Log { rows, .. } => {
+                        rows.iter().map(|r| r.seq).collect::<Vec<_>>()
+                    }
+                    other => panic!("expected only Msg::Log outbox replay, got {other:?}"),
+                })
+                .collect();
+            assert_eq!(log_seqs.last().copied(), Some(head));
+            assert_eq!(
+                node.upgrade_required_warns
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                0
+            );
+            let st = node
+                .sync_status(&[])
+                .into_iter()
+                .find(|s| s.peer == "Z")
+                .unwrap();
+            assert!(st.upgrade_required.is_some());
+            drop(z);
+            let _ = run.await;
+            store.close().await;
+        }
+    }
+
+    /// Test (c): While a chunked snapshot runs, `PeerSync::snapshot` reports
+    /// increasing `chunks_acked` and `rows_acked`, a populated `rows_total_est`,
+    /// `PeerSync::line()` renders live progress, an INFO progress line is
+    /// emitted every 25 chunks, and `state` ends as `Done`.
+    #[tokio::test]
+    async fn chunked_snapshot_updates_peer_sync_progress_and_ends_done() {
+        use tracing::instrument::WithSubscriber as _;
+
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let store_a = Store::open(
+            &dir_a.path().join("sessions.sqlite"),
+            Some(PeerId("A".into()).into()),
+        )
+        .await
+        .unwrap();
+        let store_b = Store::open(
+            &dir_b.path().join("sessions.sqlite"),
+            Some(PeerId("B".into()).into()),
+        )
+        .await
+        .unwrap();
+
+        let id = SessionId::new();
+        store_a
+            .create_session(id, "m", None, None, None)
+            .await
+            .unwrap();
+        for n in 0..60 {
+            store_a
+                .append(id, &user(&format!("progress-msg-{n:02}")))
+                .await
+                .unwrap();
+        }
+        let head = store_a.log_head();
+        store_a.prune_log_below(head).await.unwrap();
+
+        let node_a = super::Node::new(store_a.clone(), None, Duration::from_secs(60));
+        let node_b = super::Node::new(store_b.clone(), None, Duration::from_secs(60));
+        // 61 rows (1 session + 60 messages) at 2 rows/chunk -> ~31 chunks (> 25).
+        node_a.set_snapshot_chunk_max_rows(2);
+
+        let observed: Arc<Mutex<Vec<(crate::types::SnapshotProgress, String)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let observed_cb = observed.clone();
+        let node_a_cb = node_a.clone();
+        *node_a.on_snapshot_chunk_ack.lock() = Some(Arc::new(move |_n, _cur, _done| {
+            let st = node_a_cb
+                .sync_status(&[])
+                .into_iter()
+                .find(|s| s.peer == "B")
+                .expect("PeerSync entry for B");
+            if let Some(snap) = st.snapshot.clone() {
+                observed_cb.lock().push((snap, st.line()));
+            }
+        }));
+
+        let capture = CaptureSubscriber::default();
+        let (mine, theirs) = tokio::io::duplex(1 << 20);
+        let run_a = tokio::spawn(
+            {
+                let node_a = node_a.clone();
+                async move { super::run_stream(&node_a, PeerId("B".into()), Box::new(mine)).await }
+            }
+            .with_subscriber(capture.clone()),
+        );
+        let run_b = tokio::spawn({
+            let node_b = node_b.clone();
+            async move { super::run_stream(&node_b, PeerId("A".into()), Box::new(theirs)).await }
+        });
+
+        until("B finishes chunked snapshot", || async {
+            acked(&store_b, "A", "").await == Some(head)
+                && acked(&store_a, "A", "B").await == Some(head)
+                && node_a
+                    .sync_status(&[])
+                    .into_iter()
+                    .find(|s| s.peer == "B")
+                    .and_then(|s| s.snapshot)
+                    .is_some_and(|p| p.state == crate::types::SnapshotState::Done)
+        })
+        .await;
+
+        let samples = observed.lock().clone();
+        assert!(
+            samples.len() >= 26,
+            "expected >= 26 chunk ack observations, got {}",
+            samples.len()
+        );
+        // Verify running samples have monotonically increasing chunks_acked & rows_acked.
+        let mut prev_chunks = 0u64;
+        let mut prev_rows = 0u64;
+        let mut saw_running_line = false;
+        for (i, (snap, line)) in samples.iter().enumerate() {
+            let is_last = i + 1 == samples.len();
+            if is_last {
+                assert_eq!(snap.state, crate::types::SnapshotState::Done);
+                assert!(
+                    !line.contains(" snapshot="),
+                    "done line should not show running snapshot: {line}"
+                );
+            } else {
+                assert_eq!(snap.state, crate::types::SnapshotState::Running);
+                if line.contains(" snapshot=")
+                    && line.contains(" rows (")
+                    && line.contains(" chunks, ")
+                {
+                    saw_running_line = true;
+                }
+            }
+            assert!(
+                snap.chunks_acked > prev_chunks,
+                "chunks_acked must strictly increase: {} -> {}",
+                prev_chunks,
+                snap.chunks_acked
+            );
+            assert!(
+                snap.rows_acked >= prev_rows,
+                "rows_acked must not decrease: {} -> {}",
+                prev_rows,
+                snap.rows_acked
+            );
+            assert_eq!(snap.rows_total_est, Some(61));
+            assert!(snap.last_ack.is_some());
+            assert!(snap.rows_per_sec.is_some());
+            prev_chunks = snap.chunks_acked;
+            prev_rows = snap.rows_acked;
+        }
+        assert!(
+            saw_running_line,
+            "PeerSync::line() must show running snapshot progress"
+        );
+        assert!(
+            prev_rows == 61,
+            "expected 61 total rows acked, got {prev_rows}"
+        );
+
+        // Final PeerSync snapshot stays visible as Done.
+        let final_st = node_a
+            .sync_status(&[])
+            .into_iter()
+            .find(|s| s.peer == "B")
+            .unwrap();
+        let final_snap = final_st
+            .snapshot
+            .as_ref()
+            .expect("final snapshot stays for display");
+        assert_eq!(final_snap.state, crate::types::SnapshotState::Done);
+        assert_eq!(final_snap.chunks_acked, samples.len() as u64);
+        assert_eq!(final_snap.rows_acked, 61);
+        assert_eq!(final_snap.rows_total_est, Some(61));
+
+        // Verify periodic INFO progress log fired at chunk 25.
+        let progress_infos: Vec<String> = capture
+            .snapshot()
+            .into_iter()
+            .filter(|(lvl, msg)| {
+                *lvl == tracing::Level::INFO
+                    && msg.contains("rows_sent=")
+                    && msg.contains("chunks_acked=25")
+            })
+            .map(|(_, msg)| msg)
+            .collect();
+        assert_eq!(
+            progress_infos.len(),
+            1,
+            "expected one periodic INFO progress line at chunk 25, got {progress_infos:?}"
+        );
+        let line = &progress_infos[0];
+        assert!(
+            line.contains("cursor=table:") && line.contains("elapsed=") && line.contains("rows/s"),
+            "progress INFO line missing required fields: {line}"
+        );
+
+        run_a.abort();
+        run_b.abort();
+        assert_eq!(texts(&store_b, id).await.len(), 60);
+        store_a.close().await;
+        store_b.close().await;
+    }
+
+    /// Test (a): A 450,000-entry backlog converges through at least 3 forced
+    /// stream aborts mid-copy, resuming from the last acked chunk each time
+    /// without restarting from zero (every chunk cursor sent at most twice).
+    #[tokio::test]
+    async fn chunked_catchup_450k_backlog_converges_through_three_forced_aborts_without_restarting()
+    {
+        const BACKLOG_ROWS: i64 = 450_000;
+
+        let switch = Arc::new(Switch::default());
+        let a = node("A", &switch).await;
+        let b = node("B", &switch).await;
+        link(&switch, &a, &b, true);
+
+        let id = SessionId::new();
+        a.store
+            .create_session(id, "m", None, None, None)
+            .await
+            .unwrap();
+        a.store.append(id, &user("seed")).await.unwrap();
+        let seed_seq = a.store.log_head();
+        until("B catches seed", || async {
+            acked(&b.store, "A", "").await == Some(seed_seq)
+        })
+        .await;
+
+        link(&switch, &a, &b, false);
+        until("stream down", || async {
+            !sync_of(&a, "B").up && !sync_of(&b, "A").up
+        })
+        .await;
+
+        // Bulk-insert 450,000 message rows in a single SQLite transaction so
+        // setup completes in < 1 s while exercising a genuine 450k-row snapshot.
+        let body = serde_json::to_string(&user("x")).unwrap();
+        {
+            let mut tx = a.store.begin_apply().await.unwrap();
+            sqlx::query(
+                "WITH RECURSIVE cnt(x) AS ( \
+                    SELECT 1 \
+                    UNION ALL \
+                    SELECT x + 1 FROM cnt WHERE x < ? \
+                 ) \
+                 INSERT INTO messages (session_id, seq, body) \
+                 SELECT ?, x + 1, ? FROM cnt",
+            )
+            .bind(BACKLOG_ROWS)
+            .bind(id.to_string())
+            .bind(&body)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+        // Append two logged rows and prune below head so `seed_seq + 1` is gone
+        // (leaving a pruned-log gap that forces B onto the chunked snapshot path).
+        a.store.append(id, &user("pruned-gap-450k")).await.unwrap();
+        a.store.append(id, &asst("tail-450k")).await.unwrap();
+        let head = a.store.log_head();
+        a.store.prune_log_below(head).await.unwrap();
+
+        let expected_msgs: i64 = {
+            let mut tx = a.store.begin_apply().await.unwrap();
+            sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE session_id = ?")
+                .bind(id.to_string())
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap()
+        };
+        assert_eq!(expected_msgs, BACKLOG_ROWS + 3);
+
+        // Scale chunk limits so 450k rows span ~19 chunks and finish well under 60 s.
+        a.shipper.node().set_snapshot_chunk_max_rows(25_000);
+        a.shipper.node().set_snapshot_part_bytes(8 * 1024 * 1024);
+
+        // Force 3 aborts mid-copy: sever the link after 4 acked chunks on each
+        // of the first 3 attempts, then let attempt 4 run to completion.
+        let aborts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for abort_round in 1..=3usize {
+            let severed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let severed_cb = severed.clone();
+            let aborts_cb = aborts.clone();
+            let switch_cb = switch.clone();
+            let a_ev = a.transport.events.clone();
+            let b_ev = b.transport.events.clone();
+            let pa = a.me();
+            let pb = b.me();
+            *a.shipper.node().on_snapshot_chunk_ack.lock() =
+                Some(Arc::new(move |acked_this_stream, _cur, done| {
+                    if !done
+                        && acked_this_stream == 4
+                        && !severed_cb.swap(true, std::sync::atomic::Ordering::SeqCst)
+                    {
+                        aborts_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        switch_cb
+                            .links
+                            .lock()
+                            .retain(|(x, y)| !((*x == pa && *y == pb) || (*x == pb && *y == pa)));
+                        let _ = a_ev.send(PeerEvent::Disconnected(pb.clone()));
+                        let _ = b_ev.send(PeerEvent::Disconnected(pa.clone()));
+                    }
+                }));
+
+            link(&switch, &a, &b, true);
+            until(
+                &format!("stream severed on forced abort #{abort_round}"),
+                || async {
+                    severed.load(std::sync::atomic::Ordering::SeqCst)
+                        && !sync_of(&a, "B").up
+                        && !sync_of(&b, "A").up
+                },
+            )
+            .await;
+            *a.shipper.node().on_snapshot_chunk_ack.lock() = None;
+        }
+        assert_eq!(aborts.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+        // Final reconnect: resume and converge to head.
+        link(&switch, &a, &b, true);
+        until(
+            "B converges on 450k backlog after 3 forced aborts",
+            || async {
+                acked(&b.store, "A", "").await == Some(head)
+                    && acked(&a.store, "A", "B").await == Some(head)
+            },
+        )
+        .await;
+
+        let got_msgs: i64 = {
+            let mut tx = b.store.begin_apply().await.unwrap();
+            sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE session_id = ?")
+                .bind(id.to_string())
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap()
+        };
+        assert_eq!(got_msgs, expected_msgs);
+        assert_eq!(sync_of(&a, "B").behind_out, Some(0));
+
+        // Verify 3 resumes occurred and each strictly advanced without restarting from zero.
+        let resumed = a.shipper.node().snapshot_resumed_from.lock().clone();
+        assert_eq!(
+            resumed.len(),
+            3,
+            "expected 3 resumes after 3 forced aborts, got {resumed:?}"
+        );
+        for w in resumed.windows(2) {
+            assert_eq!(
+                w[0].snapshot_id, w[1].snapshot_id,
+                "same snapshot_id across resumes"
+            );
+            assert!(
+                (w[1].table_idx, w[1].last_rowid) > (w[0].table_idx, w[0].last_rowid),
+                "resume cursors must strictly advance: {:?} -> {:?}",
+                w[0],
+                w[1]
+            );
+        }
+
+        // Assert every chunk cursor was re-sent at most once (total sends per cursor <= 2).
+        let sent = a.shipper.node().snapshot_sent_cursors.lock().clone();
+        let mut counts: HashMap<(u16, i64), usize> = HashMap::new();
+        for cur in &sent {
+            *counts.entry(*cur).or_insert(0) += 1;
+        }
+        for (cur, n) in &counts {
+            assert!(
+                *n <= 2,
+                "chunk cursor {cur:?} was sent {n} times (re-sent > 1 time); possible restart from zero"
+            );
+        }
+        assert!(
+            crate::snapshot::load_resumes(&b.store, None, None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// Fence-epoch invariant across chunk boundaries and reconnects: a session

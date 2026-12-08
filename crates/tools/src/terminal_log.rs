@@ -2528,11 +2528,8 @@ mod tests {
         assert!(text.starts_with("prefix {{secret:TEST}} suffix"), "{text:?}");
     }
 
-    static TEST_VAULT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     #[tokio::test]
     async fn post_render_scrub_catches_ansi_split_secret_and_compresses_zst() {
-        let _vault_lock = TEST_VAULT_LOCK.lock().await;
         let secret = "sk-live-9876543210";
         let _guard = test_override(Arc::new(FakeVault {
             secret: secret.into(),
@@ -2592,6 +2589,7 @@ mod tests {
 
     #[tokio::test]
     async fn middle_truncation_keeps_20_head_and_80_tail_with_sentinel() {
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = crate::test_dir("tlog-trunc");
         let cfg = TerminalHistoryConfig {
             max_bytes_per_terminal: 1000,
@@ -2629,6 +2627,7 @@ mod tests {
 
     #[tokio::test]
     async fn alt_screen_dropped_from_plain_preserved_in_raw_zst() {
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = crate::test_dir("tlog-alt");
         let rec = TerminalRecorder::create(make_init(
             dir.path(),
@@ -2657,6 +2656,7 @@ mod tests {
 
     #[tokio::test]
     async fn echo_off_and_password_prompt_suppress_input_in_events_jsonl() {
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = crate::test_dir("tlog-echo");
         let rec = TerminalRecorder::create(make_init(
             dir.path(),
@@ -2754,6 +2754,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn permissions_are_0700_dir_and_0600_files() {
+        let _secrets = crate::secrets::test_secrets_read();
         use std::os::unix::fs::PermissionsExt;
         let dir = crate::test_dir("tlog-perms");
         let rec = TerminalRecorder::create(make_init(
@@ -2813,6 +2814,7 @@ mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn cell_kernel_strict_exclusion_creates_zero_dirs_and_zero_journal_calls() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::pty::{StartArgs, StartPty};
         use crate::jobs::tests::fixture;
 
@@ -2869,6 +2871,7 @@ mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn owner_agent_and_shell_job_all_record_and_quiet_excluded() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::jobs::tests::{fixture, settled};
         use crate::pty::{
             OpenOwnerTerminal, OwnerTerminalInput, OwnerTerminalResize, StartArgs, StartTool,
@@ -3027,6 +3030,7 @@ mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn owner_pty_agent_visible_triggered_by_attach_send_wait_and_screen() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::jobs::tests::fixture;
         use crate::pty::{
             AttachWatcher, OpenOwnerTerminal, Screen, SendArgs, SendInput, Wait, WaitArgs,
@@ -3163,6 +3167,7 @@ mod tests {
     #[cfg(all(unix, not(target_os = "ios")))]
     #[tokio::test]
     async fn real_pty_termios_echo_off_suppresses_password_in_events_jsonl() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::jobs::tests::fixture;
         use crate::pty::{OpenOwnerTerminal, OwnerTerminalInput};
 
@@ -3253,6 +3258,7 @@ mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn close_sessions_preserves_terminal_history_and_removes_cell_dir() {
+        let _secrets = crate::secrets::test_secrets_read();
         use crate::jobs::tests::fixture;
         use crate::pty::{StartArgs, StartPty};
 
@@ -3332,6 +3338,7 @@ mod tests {
     /// and must count dropped bytes/events when the bounded channel fills up.
     #[tokio::test]
     async fn stalled_background_writer_never_blocks_and_counts_dropped_bytes() {
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = crate::test_dir("tlog-nonblocking");
         let gate = Arc::new(Mutex::new(()));
         let held = gate.lock().unwrap();
@@ -3471,7 +3478,6 @@ mod tests {
     /// 3. Keystroke-by-keystroke interactive input is buffered and scrubbed per line.
     #[tokio::test]
     async fn input_journal_scrubs_paste_star_echo_prompts_and_char_by_char_secrets() {
-        let _vault_lock = TEST_VAULT_LOCK.lock().await;
         let secret = "sk-live-9876543210";
         let _guard = test_override(Arc::new(FakeVault {
             secret: secret.into(),
@@ -3562,7 +3568,6 @@ mod tests {
     /// or `approx_plain_bytes` on short commands/outputs.
     #[tokio::test]
     async fn overlap_scrubber_carry_does_not_starve_command_segmenter() {
-        let _vault_lock = TEST_VAULT_LOCK.lock().await;
         // 32-byte secret -> carry_cap = 35 bytes (much larger than "ls" and "ok\n").
         let _guard = test_override(Arc::new(FakeVault {
             secret: "sk-live-0123456789abcdef01234567".into(),

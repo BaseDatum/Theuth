@@ -1225,6 +1225,14 @@ impl ::tools::secrets::Secrets for Hook {
     fn max_literal_len(&self) -> usize {
         self.vault.max_literal_len()
     }
+
+    fn has_secret(&self, name: &str, back: u8) -> Option<bool> {
+        Some(self.vault.contains(name, back))
+    }
+
+    fn has_connection(&self, backend: &str, conn: &str) -> Option<bool> {
+        Some(self.externals.get(backend, conn).is_some())
+    }
 }
 
 #[cfg(test)]

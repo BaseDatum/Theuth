@@ -57,7 +57,8 @@ import type { CompactStyle } from "@/rpc/bindings/method.agent.output"
 import type { MeshStatus } from "@/rpc/bindings/method.nodes.output"
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import { useSessionField, useSessions } from '@/store/sessions'
-import { useModels } from './ModelMenu'
+import { usePlacement, useModels } from './ModelMenu'
+import { realModel } from '@/lib/remote-model'
 import { useMessagingSheet } from './messaging-sheet'
 import { useToolsSheet } from './tools-sheet'
 import { type Ctx, openSurface, run, type Surface, surfaceOf } from './slash'
@@ -302,7 +303,11 @@ export function SessionMenu({ session }: { session: string }) {
   // A move is the owner's act (forwarded): with the owner gone, Continue here is the way to take it.
   const moveWhy = blocked ?? (owner !== undefined && offline ? `${owner} is offline — Continue here first` : null)
   const models = useModels(session, open)
-  const model = useSessionField(session, 'model')
+  const sessionModel = useSessionField(session, 'model')
+  const harnessModel = useSessionField(session, 'harnessModel')
+  const where = usePlacement(session || null)
+  // A chat on another machine shows what that machine runs, never the machine's name (a node child's row holds it in `model`).
+  const model = where.machine ? realModel(where.node ? harnessModel : sessionModel, where.names) : sessionModel
   const effort = useSessionField(session, 'effort')
   const current = models.find((m) => m.id === model)
   const rows = settingsRows({
@@ -313,7 +318,7 @@ export function SessionMenu({ session }: { session: string }) {
     approvals: !session && approvals.data ? { ...approvals.data, pin: pending.approvals ?? undefined } : approvals.data,
     alwaysAsk: alwaysAskEntries(alwaysAsk).map((a) => a.entry),
     messaging: !session && messaging.data ? { effective: pending.communication ?? messaging.data.effective } : messaging.data,
-    model: !session && isHarnessSession(draftHarness) ? (pick.model ?? 'harness default') : (current?.name ?? (session ? model : pick.model) ?? 'default'),
+    model: !session && isHarnessSession(draftHarness) ? (pick.model ?? 'harness default') : (current?.name ?? (session ? model : pick.model) ?? (where.machine ? 'unknown' : 'default')),
     effort: session ? effort : pick.effort,
   }).filter((r) => !!session || (r.id !== 'continue' && r.id !== 'move' && r.id !== 'separator'))
   /** A setter through the owner: -32010 parks it behind the OwnerOfflineCard (nothing runs until Continue here). */

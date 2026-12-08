@@ -196,7 +196,6 @@ async fn t1_t7_replica_displays_the_owners_turn_and_acts_on_nothing() {
 async fn peer_provenance_rides_the_log_and_a_snapshot() {
     use agent::ShareMode;
     use agent::store::communication::AcceptExchange;
-    use sessionsync::apply::{apply_snapshot, build_snapshot};
     let (a, b, c) = (engine("a").await, engine("b").await, engine("c").await);
     let chat = session_on(&a.store).await;
     let to = format!("session:{chat}");
@@ -236,8 +235,9 @@ async fn peer_provenance_rides_the_log_and_a_snapshot() {
     assert!(b.store.consumed_exchanges(chat).await.unwrap().is_empty());
     assert_eq!(b.store.peer_origins(chat).await.unwrap(), want, "log");
 
-    let snap = build_snapshot(&a.store, &a.id()).await.unwrap();
-    apply_snapshot(&c.store, &snap).await.unwrap();
+    sessionsync::snapshot::copy_chunked(&a.store, &c.store, &a.id())
+        .await
+        .unwrap();
     assert!(c.store.consumed_exchanges(chat).await.unwrap().is_empty());
     assert_eq!(c.store.peer_origins(chat).await.unwrap(), want, "snapshot");
     a.close().await;

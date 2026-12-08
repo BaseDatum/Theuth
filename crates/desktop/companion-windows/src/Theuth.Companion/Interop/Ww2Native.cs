@@ -32,6 +32,15 @@ internal static class Shape
     [DllImport("user32.dll", SetLastError = true)]
     private static extern int SetWindowRgn(nint hwnd, nint rgn, bool redraw);
 
+    /// <summary>01a250a3-e715: the real GDI behind <see cref="RegionOwnership"/>.</summary>
+    private sealed class Gdi : IRegionApi
+    {
+        public int SetWindowRgn(nint hwnd, nint rgn) => Shape.SetWindowRgn(hwnd, rgn, true);
+        public bool DeleteObject(nint rgn) => Shape.DeleteObject(rgn);
+    }
+
+    private static readonly Gdi Regions = new();
+
     /// <summary>CsWin32's <c>HWND.Value</c> is a <c>void*</c> in this generator version.</summary>
     private static unsafe nint H(HWND h) => (nint)h.Value;
 
@@ -44,7 +53,7 @@ internal static class Shape
     /// <summary>Shape the window as the union of <paramref name="blobs"/>; the system owns the region afterwards. Empty → the whole rectangle.</summary>
     public static bool Set(HWND hwnd, IReadOnlyList<Blob> blobs)
     {
-        if (blobs.Count == 0) return SetWindowRgn(H(hwnd), 0, true) != 0;
+        if (blobs.Count == 0) return RegionOwnership.Assign(Regions, H(hwnd), 0);
         nint all = 0;
         foreach (var b in blobs)
         {
@@ -62,11 +71,17 @@ internal static class Shape
             DeleteObject(r);
         }
         if (all == 0) return false;
-        return SetWindowRgn(H(hwnd), all, true) != 0; // SetWindowRgn takes ownership
+        return RegionOwnership.Assign(Regions, H(hwnd), all); // the system owns the region on success; a failed SetWindowRgn leaves it ours, and Assign deletes it
     }
 
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern nint CreateRectRgn(int x1, int y1, int x2, int y2);
+
+    /// <summary>01a24f80-0578: nothing of the window is shown or hit (an empty region); the window keeps its rectangle for the cursor poll.</summary>
+    public static bool Empty(HWND hwnd) => RegionOwnership.Assign(Regions, H(hwnd), CreateRectRgn(0, 0, 0, 0));
+
     /// <summary>Back to a rectangle.</summary>
-    public static void Clear(HWND hwnd) => SetWindowRgn(H(hwnd), 0, true);
+    public static void Clear(HWND hwnd) => RegionOwnership.Assign(Regions, H(hwnd), 0);
 
     private const uint DWMWA_BORDER_COLOR = 34;
 

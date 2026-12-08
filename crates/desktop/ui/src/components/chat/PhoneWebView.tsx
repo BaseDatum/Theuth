@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import { showFrame, stopAgent, useAgentActing, useTileAgent } from '@/lib/web-view-agent'
 import * as native from '@/lib/web-view-native'
 import { openInBrowser, useWebViews } from '@/lib/web-views'
+import { safeChromeClass } from '@/components/ui/safe-chrome'
 
 /** 209 §7: a downward swipe on the toolbar of at least this many px minimises the page. */
 export const SWIPE_MINIMISE_PX = 60
@@ -97,7 +98,7 @@ function Page({ id }: { id: string }) {
       role="region"
       aria-label="Web page"
       data-phone-web={id}
-      className="fixed inset-x-0 top-0 z-40 flex h-band flex-col bg-background pt-[var(--safe-top)] pb-[var(--safe-bottom)]"
+      className={`fixed inset-x-0 top-0 z-40 flex h-band flex-col bg-background ${safeChromeClass(['top', 'bottom'])}`}
     >
       <header
         className="flex h-[52px] shrink-0 touch-none items-center gap-0.5 pr-[max(0.25rem,var(--safe-right))] pl-[max(0.25rem,var(--safe-left))]"

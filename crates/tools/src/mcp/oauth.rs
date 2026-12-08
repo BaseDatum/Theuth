@@ -456,22 +456,6 @@ mod tests {
         }
     }
 
-    struct HubGuard(bool);
-
-    impl HubGuard {
-        fn set(hub: bool) -> Self {
-            let prev = ::oauth::is_hub();
-            ::oauth::set_hub(hub);
-            Self(prev)
-        }
-    }
-
-    impl Drop for HubGuard {
-        fn drop(&mut self) {
-            ::oauth::set_hub(self.0);
-        }
-    }
-
     fn sample_creds(
         client_id: &str,
         access: &str,
@@ -502,8 +486,8 @@ mod tests {
     #[tokio::test]
     async fn vault_store_load_save_clear_round_trip() {
         let grants = Arc::new(MemGrants::default());
-        let _grants_guard = crate::secrets::test_grants_override(grants.clone());
-        let _hub = HubGuard::set(true);
+        let _grants_guard = crate::secrets::test_grants_override(grants.clone()).with_hub(true);
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("linear.json");
 
@@ -548,7 +532,8 @@ mod tests {
     #[tokio::test]
     async fn non_hub_runtime_store_suppresses_refresh_before_http_and_fails_softly() {
         let grants = Arc::new(MemGrants::default());
-        let _grants_guard = crate::secrets::test_grants_override(grants.clone());
+        let mut grants_guard = crate::secrets::test_grants_override(grants.clone());
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("remote.json");
 
@@ -576,7 +561,7 @@ mod tests {
             }
         });
 
-        let _hub = HubGuard::set(false);
+        grants_guard.set_hub(false);
         let mut manager = AuthorizationManager::new(format!("http://{addr}/mcp"))
             .await
             .unwrap();
@@ -614,8 +599,8 @@ mod tests {
     #[tokio::test]
     async fn non_hub_login_store_allows_save_while_runtime_refuses_save_and_clear() {
         let grants = Arc::new(MemGrants::default());
-        let _grants_guard = crate::secrets::test_grants_override(grants.clone());
-        let _hub = HubGuard::set(false);
+        let _grants_guard = crate::secrets::test_grants_override(grants.clone()).with_hub(false);
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("linear.json");
 
@@ -658,8 +643,7 @@ mod tests {
     #[tokio::test]
     async fn sealed_vault_returns_credential_store_error_not_none() {
         let grants = Arc::new(MemGrants::default());
-        let _grants_guard = crate::secrets::test_grants_override(grants);
-        let _hub = HubGuard::set(true);
+        let _grants_guard = crate::secrets::test_grants_override(grants).with_hub(true);
         let _sealed_guard = crate::secrets::test_override(Arc::new(SealedSecrets(
             "the vault is sealed on sky-cloud — unlock it".into(),
         )));
@@ -681,8 +665,8 @@ mod tests {
     #[tokio::test]
     async fn migration_imports_legacy_file_and_renames_to_migrated() {
         let grants = Arc::new(MemGrants::default());
-        let _grants_guard = crate::secrets::test_grants_override(grants.clone());
-        let _hub = HubGuard::set(true);
+        let _grants_guard = crate::secrets::test_grants_override(grants.clone()).with_hub(true);
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = tempfile::tempdir().unwrap();
 
         let linear_path = dir.path().join("linear.json");
@@ -757,8 +741,8 @@ mod tests {
     #[tokio::test]
     async fn invalid_server_name_falls_back_to_file_store() {
         let grants = Arc::new(MemGrants::default());
-        let _grants_guard = crate::secrets::test_grants_override(grants.clone());
-        let _hub = HubGuard::set(true);
+        let _grants_guard = crate::secrets::test_grants_override(grants.clone()).with_hub(true);
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("my server!.json");
 
@@ -815,8 +799,8 @@ mod tests {
     #[tokio::test]
     async fn due_for_refresh_checks_expiry_and_refresh_token() {
         let grants = Arc::new(MemGrants::default());
-        let _grants_guard = crate::secrets::test_grants_override(grants);
-        let _hub = HubGuard::set(true);
+        let _grants_guard = crate::secrets::test_grants_override(grants).with_hub(true);
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = tempfile::tempdir().unwrap();
         let now = now_epoch_secs();
 
@@ -856,7 +840,8 @@ mod tests {
         use axum::{Json, Router, routing::post};
 
         let grants = Arc::new(MemGrants::default());
-        let _grants_guard = crate::secrets::test_grants_override(grants.clone());
+        let mut grants_guard = crate::secrets::test_grants_override(grants.clone());
+        let _secrets = crate::secrets::test_secrets_read();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("remote.json");
 
@@ -898,7 +883,7 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let _hub = HubGuard::set(true);
+        grants_guard.set_hub(true);
         let mut manager = AuthorizationManager::new(format!("http://{addr}/mcp"))
             .await
             .unwrap();
@@ -927,7 +912,7 @@ mod tests {
 
         // A non-hub peer reading the replicated vault immediately sees the fresh token
         // without contacting the token endpoint.
-        let _non_hub = HubGuard::set(false);
+        grants_guard.set_hub(false);
         let mut peer_mgr = AuthorizationManager::new(format!("http://{addr}/mcp"))
             .await
             .unwrap();

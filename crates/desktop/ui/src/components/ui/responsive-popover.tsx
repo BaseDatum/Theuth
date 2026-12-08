@@ -30,6 +30,8 @@ export type ResponsivePopoverProps = {
   sheetBodyClassName?: string
   /** Allow Radix to auto-focus inside the mobile sheet on open (default `false` so action sheets don't pop the iOS keyboard). */
   autoFocusMobile?: boolean
+  /** Desktop `PopoverContent` open-autofocus hook; `preventDefault()` keeps focus where it is (no soft keyboard on a coarse pointer). */
+  onOpenAutoFocus?: (event: Event) => void
   children?: ReactNode
 }
 
@@ -109,6 +111,7 @@ export function ResponsivePopover({
   sheetClassName,
   sheetBodyClassName,
   autoFocusMobile = false,
+  onOpenAutoFocus,
   children,
 }: ResponsivePopoverProps) {
   const isMobile = useIsMobile()
@@ -139,6 +142,7 @@ export function ResponsivePopover({
         align={align}
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
+        onOpenAutoFocus={onOpenAutoFocus}
         className={cn('max-w-[calc(100vw-1rem)]', popoverClassName)}
       >
         {children}

@@ -216,7 +216,7 @@ export function WindowViewCard({ tool, session }: { tool: Tool; session: string 
           <SheetContent
             side="bottom"
             showCloseButton={false}
-            className="top-0 bottom-auto flex h-[var(--visible-band,100dvh)] flex-col gap-0 overflow-hidden p-0 pt-[var(--safe-top)]"
+            className="top-0 bottom-auto flex h-[var(--visible-band,100dvh)] flex-col gap-0 overflow-hidden p-0"
           >
             <div className="flex h-12 shrink-0 items-center border-b border-border-subtle px-4">
               <SheetTitle className="truncate text-base">{call.title || call.app || 'Window'}</SheetTitle>

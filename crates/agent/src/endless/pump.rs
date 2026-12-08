@@ -2542,17 +2542,15 @@ fn spawn_build(state: Arc<State>, key: (u8, u64), live: &mut Live, counted: bool
 fn spawn_batch(state: Arc<State>, units: Vec<u64>, live: &mut Live) {
     let first = units[0];
     let last_turn = live.unit_turn(*units.last().expect("a batch has units"));
-    let step = Step::Batch {
-        units: units
-            .iter()
-            .map(|i| {
-                let u = &live.units[*i as usize];
-                (u.kind, u.text.clone())
-            })
-            .collect(),
-        earlier: live.earlier(live.unit_turn(first), first),
-        drafting: live.drafting(),
-    };
+    let unit_meta: Vec<(i64, crate::endless::tree::Kind, String)> = units
+        .iter()
+        .map(|i| {
+            let u = &live.units[*i as usize];
+            (u.seq, u.kind, u.text.clone())
+        })
+        .collect();
+    let earlier = live.earlier(live.unit_turn(first), first);
+    let drafting = live.drafting();
     let ctx = ctx_for(&state, live, last_turn);
     let (compactor, cancel) = {
         let cur = state.current.read();
@@ -2570,6 +2568,99 @@ fn spawn_batch(state: Arc<State>, units: Vec<u64>, live: &mut Live) {
             armed: true,
         };
         let started = Instant::now();
+        // Model-directed trim/pin marks: drop trimmed (non-pinned) units into
+        // reversible stubs directly without calling the compactor model.
+        let session_marks = state
+            .store
+            .load_context_marks(state.session)
+            .await
+            .map(|cm| cm.marks)
+            .unwrap_or_default();
+        let plan = if session_marks.is_empty() {
+            compactor::BatchMarkPlan {
+                trimmed_stubs: Vec::new(),
+                pinned_indices: Vec::new(),
+                compress_indices: (0..units.len()).collect(),
+            }
+        } else {
+            compactor.filter_batch_marks(&unit_meta, &session_marks)
+        };
+        if !plan.trimmed_stubs.is_empty() {
+            let mut trimmed_pos = HashSet::new();
+            for (pos, _seq, stub) in &plan.trimmed_stubs {
+                trimmed_pos.insert(*pos);
+                let unit_i = units[*pos];
+                let node = Node {
+                    l: 0,
+                    i: unit_i,
+                    size: stub.len() as u32,
+                    text: stub.clone(),
+                    free: true,
+                    model: None,
+                    tries: 0,
+                    mechanical: false,
+                };
+                finish(
+                    &state,
+                    (0, unit_i),
+                    Ok(Some(node)),
+                    started.elapsed(),
+                    compactor.model_id(),
+                    &cancel,
+                    false,
+                    None,
+                )
+                .await;
+            }
+            let remaining_units: Vec<u64> = units
+                .iter()
+                .enumerate()
+                .filter(|(pos, _)| !trimmed_pos.contains(pos))
+                .map(|(_, u)| *u)
+                .collect();
+            if remaining_units.is_empty() {
+                guard.armed = false;
+                let mut live = state.live.lock();
+                release(&mut live, &keys, true);
+                return;
+            }
+            let remaining_step = Step::Batch {
+                units: unit_meta
+                    .iter()
+                    .enumerate()
+                    .filter(|(pos, _)| !trimmed_pos.contains(pos))
+                    .map(|(_, (_, k, t))| (*k, t.clone()))
+                    .collect(),
+                earlier,
+                drafting,
+            };
+            let job = Job {
+                l: 0,
+                i: remaining_units[0],
+                units: &remaining_units,
+                priority,
+                cancel: &cancel,
+                lines: remaining_units.len() as u32,
+                small: false,
+            };
+            let outcome = call(&state, &compactor, job, &ctx, &remaining_step).await;
+            guard.armed = false;
+            finish_batch(
+                &state,
+                &remaining_units,
+                outcome,
+                started.elapsed(),
+                compactor.model_id(),
+                &cancel,
+            )
+            .await;
+            return;
+        }
+        let step = Step::Batch {
+            units: unit_meta.into_iter().map(|(_, k, t)| (k, t)).collect(),
+            earlier,
+            drafting,
+        };
         let job = Job {
             l: 0,
             i: first,
@@ -3565,6 +3656,16 @@ pub(crate) async fn start_generation(
     ingest(&state).await?;
     let prev_gen = generation(inner, session).await?;
     let prev = prev_gen.as_ref().map_or(0, |g| g.n);
+    // Load model-directed trim/pin marks so pinned units survive unmerged and
+    // trimmed units render as reversible stubs in this generation's view.
+    let session_marks = state
+        .store
+        .load_context_marks(session)
+        .await
+        .map(|cm| cm.marks)
+        .unwrap_or_default();
+    let mut newly_applied_ranges = Vec::new();
+    let mut newly_applied_ids = Vec::new();
     let mut g = {
         let mut live = state.live.lock();
         let first_seq = first_seq.unwrap_or(live.last_seq + 1);
@@ -3580,13 +3681,66 @@ pub(crate) async fn start_generation(
             .map(|(_, p)| *p)
             .collect();
         let zooms = u32::try_from(zoomed.len()).unwrap_or(u32::MAX);
-        let pinned = if state.cfg.read().age_by_use {
+        let mut pinned = if state.cfg.read().age_by_use {
             zoomed
         } else {
             Vec::new()
         };
+        let mut trimmed_stubs = HashMap::new();
+        if !session_marks.is_empty() {
+            let batch_input: Vec<(i64, crate::endless::tree::Kind, String)> = live
+                .units
+                .iter()
+                .take(t_cut as usize)
+                .map(|u| (u.seq, u.kind, u.text.clone()))
+                .collect();
+            let plan = compactor::apply_marks_to_batch(&batch_input, &session_marks);
+            for idx in plan.pinned_indices {
+                let p = Part {
+                    l: 0,
+                    i: idx as u64,
+                };
+                if !pinned.contains(&p) {
+                    pinned.push(p);
+                }
+            }
+            for (idx, seq, stub) in plan.trimmed_stubs {
+                trimmed_stubs.insert(idx as u64, stub);
+                if let Some(m) = session_marks.iter().rev().find(|m| {
+                    m.kind == crate::context_marks::MarkKind::Trim
+                        && !m.applied
+                        && match &m.target {
+                            crate::context_marks::MarkTarget::SeqRange { from, to } => {
+                                seq >= *from && seq <= *to
+                            }
+                            crate::context_marks::MarkTarget::CallId(cid) => {
+                                batch_input[idx].2.contains(cid.as_str())
+                            }
+                            crate::context_marks::MarkTarget::Attachment(att) => {
+                                batch_input[idx].2.contains(att.as_str())
+                            }
+                        }
+                }) {
+                    newly_applied_ids.push(m.id);
+                    newly_applied_ranges.push(crate::context_marks::TrimmedRange {
+                        seq_from: seq,
+                        seq_to: seq,
+                        why: m.why.clone(),
+                        mode: crate::context_marks::TrimMode::Boundary,
+                    });
+                }
+            }
+        }
         live.zooms.retain(|(n, _)| *n >= ended);
-        let render = render_upto(&mut live, cfg, t_cut, Some(max_bytes), session, &pinned);
+        let render = render_upto(
+            &mut live,
+            cfg,
+            t_cut,
+            Some(max_bytes),
+            session,
+            &pinned,
+            &trimmed_stubs,
+        );
         Generation {
             n: if again { prev.max(1) } else { prev + 1 },
             t_cut,
@@ -3597,6 +3751,17 @@ pub(crate) async fn start_generation(
             created_at: chrono::Utc::now(),
         }
     };
+    if !newly_applied_ids.is_empty() || !newly_applied_ranges.is_empty() {
+        newly_applied_ids.sort_unstable();
+        newly_applied_ids.dedup();
+        if let Err(e) = state
+            .store
+            .record_applied_trims(session, &newly_applied_ids, &newly_applied_ranges)
+            .await
+        {
+            tracing::warn!(%session, "endless start_generation record_applied_trims: {e:#}");
+        }
+    }
     // 201 §9 (P6a): a re-render under the same number keeps its snapshot.
     g.ledger = if again {
         if let Some(p) = &prev_gen {
@@ -3873,6 +4038,7 @@ fn render_upto(
     max_bytes: Option<usize>,
     session: SessionId,
     pinned: &[Part],
+    trimmed_stubs: &HashMap<u64, String>,
 ) -> ViewRender {
     let t = t_cut.min(live.t());
     let want = cfg.high();
@@ -3885,7 +4051,15 @@ fn render_upto(
             raw_bytes: 0,
             slack: cfg.slack,
         };
-        let f = Fold::rebuild_pinned(&live.tree, live.base.min(t), t, c, &live.units, pinned);
+        let f = Fold::rebuild_with_marks(
+            &live.tree,
+            live.base.min(t),
+            t,
+            c,
+            &live.units,
+            pinned,
+            trimmed_stubs,
+        );
         let r = fold::render(&live.tree, &f, &live.units);
         let bytes = r.text().len();
         attempt += 1;

@@ -4,11 +4,14 @@ surface on the desktop, stops answering, or does not close.
   BLANK : a block of >= 400 samples (8 px grid) that changed at launch to ONE colour and does not hit-test to the companion. This is
           2.42's white island ghost: a hidden window's never-painted DWM surface, uniform #FFFFFFFF, that cannot be clicked, moved or closed.
   FROZEN: a companion top-level window that does not answer WM_NULL within 2 s (SendMessageTimeout, SMTO_ABORTIFHUNG).
+  FRAME : (01a250a3-e715) the rail's live HWNDs, read with GetWindowLongPtr(GWL_STYLE) and GetClientRect/GetWindowRect: the pills window 'theuth rail' and the one-strip
+          window 'theuth rail strip' must exist, and so must the dot window (class TheuthRailDot) when -CoverDot is given (it writes railCollapsedShape=dot to settings.json for
+          the run and puts the original bytes back). Each must have no WS_DLGFRAME / WS_THICKFRAME / WS_BORDER and a client rect the size of its window rect.
   CLOSE : WM_CLOSE to the host window (class TheuthCompanionRail, the shell's close target) must end the process within 15 s.
 One summary line plus reasons on stdout (and in -Out); exit 0 = pass, 1 = fail. Needs the logged-on desktop session (package-windows.ps1
 runs it through an Interactive scheduled task when it is in session 0). Kills only the process it started.
 #>
-param([Parameter(Mandatory = $true)][string]$Exe, [int]$Seconds = 7, [string]$Out = '')
+param([Parameter(Mandatory = $true)][string]$Exe, [int]$Seconds = 7, [string]$Out = '', [switch]$CoverDot)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 if (-not ('CP.N' -as [type])) {
@@ -22,6 +25,9 @@ namespace CP { public static class N {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr h, int i);
+  public static long Style(IntPtr h){ return GetWindowLongPtr(h,-16).ToInt64() & 0xFFFFFFFFL; } // GWL_STYLE
   [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint t, out IntPtr r);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(PT p);
@@ -41,8 +47,15 @@ namespace CP { public static class N {
 $vb = [System.Windows.Forms.SystemInformation]::VirtualScreen
 $SX = $vb.X; $SY = $vb.Y; $SW = $vb.Width; $SH = $vb.Height
 function Grab { $b = New-Object System.Drawing.Bitmap $SW,$SH; $g=[System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen($SX,$SY,0,0,$b.Size); $g.Dispose(); $b }
-$fail = @(); $p = $null
+$fail = @(); $p = $null; $frameInfo = @(); $settingsPath = Join-Path $env:LOCALAPPDATA 'theuth\companion\settings.json'; $settingsBak = $null
 try {
+  if ($CoverDot) {
+    if (Test-Path $settingsPath) { $settingsBak = [System.IO.File]::ReadAllBytes($settingsPath); $cfg = [System.Text.Encoding]::UTF8.GetString($settingsBak) | ConvertFrom-Json } else { $cfg = [pscustomobject]@{} }
+    $cfg | Add-Member -NotePropertyName railCollapsedShape -NotePropertyValue 'dot' -Force
+    $cfg | Add-Member -NotePropertyName railPills -NotePropertyValue $true -Force
+    $cfg | Add-Member -NotePropertyName railPresence -NotePropertyValue 'alwaysSliver' -Force
+    [System.IO.File]::WriteAllText($settingsPath, ($cfg | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+  }
   $A = Grab
   $p = Start-Process -FilePath $Exe -PassThru
   Start-Sleep -Seconds $Seconds
@@ -66,13 +79,34 @@ try {
       }
     }
     $A.Dispose(); $B.Dispose()
+    # FRAME (01a250a3-e715): the live style and the client-vs-window size of the rail's own windows
+    $badStyle = @{ WS_DLGFRAME = 0x00400000L; WS_THICKFRAME = 0x00040000L; WS_BORDER = 0x00800000L }
+    $want = @(@{ Name = 'pills'; Title = 'theuth rail'; Cls = $null; Required = $true }, @{ Name = 'strip'; Title = 'theuth rail strip'; Cls = $null; Required = $true }, @{ Name = 'dot'; Title = $null; Cls = 'TheuthRailDot'; Required = [bool]$CoverDot })
+    foreach ($w in $want) {
+      $hs = @($wins | Where-Object { if ($w.Cls) { [CP.N]::Cls($_) -eq $w.Cls } else { [CP.N]::Txt($_) -eq $w.Title } })
+      if ($hs.Count -eq 0) { if ($w.Required) { $fail += ("FRAME: no live '{0}' window ({1}) in the companion" -f $w.Name, $(if ($w.Cls) { 'class ' + $w.Cls } else { "title '" + $w.Title + "'" })) } else { $frameInfo += ("{0}: not present (run with -CoverDot)" -f $w.Name) }; continue }
+      foreach ($h in $hs) {
+        $st = [CP.N]::Style($h); $wr = New-Object CP.N+RECT; $cr = New-Object CP.N+RECT
+        [void][CP.N]::GetWindowRect($h, [ref]$wr); [void][CP.N]::GetClientRect($h, [ref]$cr)
+        $ww = $wr.R - $wr.L; $wh = $wr.B - $wr.T; $cw = $cr.R - $cr.L; $ch = $cr.B - $cr.T
+        $set = @($badStyle.GetEnumerator() | Where-Object { ($st -band $_.Value) -ne 0 } | Sort-Object Name | ForEach-Object { '{0}(0x{1:X8})' -f $_.Key, $_.Value })
+        $label = if ($w.Cls) { "class $($w.Cls)" } else { "'$($w.Title)'" }
+        if ($set.Count -gt 0) { $fail += ("FRAME: {0} window {1} hwnd 0x{2:X} style=0x{3:X8} has {4}" -f $w.Name, $label, [int64]$h, $st, ($set -join ' + ')) }
+        if ($cw -ne $ww -or $ch -ne $wh) { $fail += ("FRAME: {0} window {1} hwnd 0x{2:X} client {3}x{4} != window {5}x{6} (a non-client frame is present)" -f $w.Name, $label, [int64]$h, $cw, $ch, $ww, $wh) }
+        $frameInfo += ("{0} {1}: style=0x{2:X8} client {3}x{4} window {5}x{6}" -f $w.Name, $label, $st, $cw, $ch, $ww, $wh)
+      }
+    }
     $hostw = $wins | Where-Object { [CP.N]::Cls($_) -eq 'TheuthCompanionRail' } | Select-Object -First 1
     if (-not $hostw) { $fail += 'CLOSE: no TheuthCompanionRail host window' }
     else { [void][CP.N]::PostMessage($hostw,0x10,[IntPtr]::Zero,[IntPtr]::Zero); if (-not $p.WaitForExit(15000)) { $fail += 'CLOSE: still running 15 s after WM_CLOSE' } }
   }
 } catch { $fail += "error: $($_.Exception.Message)" }
-finally { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
-$summary = if ($fail.Count -eq 0) { "companion window smoke: PASS (${Exe}: no blank surface, every window answered WM_NULL, closed on WM_CLOSE)" } else { "companion window smoke: FAIL ($Exe)`n  " + ($fail -join "`n  ") }
+finally {
+  if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+  if ($CoverDot -and $settingsBak) { Start-Sleep -Milliseconds 300; [System.IO.File]::WriteAllBytes($settingsPath, $settingsBak) }
+  elseif ($CoverDot -and (Test-Path $settingsPath)) { Remove-Item $settingsPath -Force -ErrorAction SilentlyContinue }
+}
+$summary = if ($fail.Count -eq 0) { "companion window smoke: PASS (${Exe}: no blank surface, every window answered WM_NULL, rail windows frame-less, closed on WM_CLOSE)`n  " + ($frameInfo -join "`n  ") } else { "companion window smoke: FAIL ($Exe)`n  " + ($fail -join "`n  ") }
 if ($Out) { $summary | Set-Content -Path $Out -Encoding utf8 }
 $summary
 exit ([int]($fail.Count -ne 0))
