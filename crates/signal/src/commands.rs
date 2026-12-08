@@ -537,6 +537,8 @@ fn signal_status(s: &SignalStatus) -> String {
             format!("disconnected; retry in {retry_in_secs}s")
         }
         Some(SignalEvent::Unlinked) => "unlinked".to_owned(),
+        Some(SignalEvent::NotLinked) => "not linked".to_owned(),
+        Some(SignalEvent::LinkExpired) => "link expired; /signal link for a fresh URL".to_owned(),
         Some(SignalEvent::DaemonOnly) => "daemon only; run t --headless".to_owned(),
     };
     let allowed = if s.allowed.is_empty() {

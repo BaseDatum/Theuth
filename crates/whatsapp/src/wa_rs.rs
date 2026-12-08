@@ -14,8 +14,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
-use whatsapp_rust::bot::{Bot, BotHandle};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
+use whatsapp_rust::bot::{Bot, BotRunOutcome};
 use whatsapp_rust::client::Client;
 use whatsapp_rust::download::{DownloadLimits, DownloadParams};
 use whatsapp_rust::pair_code::PairCodeOptions;
@@ -24,7 +24,10 @@ use whatsapp_rust::protobuf::MessageField;
 use whatsapp_rust::store::SqliteStore;
 use whatsapp_rust::wacore::download::MediaType;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
-use whatsapp_rust::wacore::types::events::{self as wa_events, Event, Subscription};
+use whatsapp_rust::wacore::store::traits::DeviceStore;
+use whatsapp_rust::wacore::types::events::{
+    self as wa_events, Event, EventHandler, EventInterest, EventKind, Subscription,
+};
 use whatsapp_rust::wacore::types::presence::ReceiptType;
 use whatsapp_rust::wacore_binary::jid::Jid as WaJid;
 use whatsapp_rust::waproto::whatsapp as wa;
@@ -41,9 +44,55 @@ fn lock<T>(m: &StdMutex<T>) -> MutexGuard<'_, T> {
 }
 
 struct ActiveSession {
-    handle: BotHandle,
     client: Arc<Client>,
+    run_done_rx: oneshot::Receiver<BotRunOutcome>,
+    run_watcher: tokio::task::JoinHandle<()>,
     _chatstate_sub: Subscription,
+}
+
+impl ActiveSession {
+    async fn shutdown(self) {
+        let report = self.client.shutdown().await;
+        let run = tokio::time::timeout(std::time::Duration::from_secs(5), self.run_done_rx).await;
+        self.run_watcher.abort();
+        tracing::debug!(?report, ?run, "whatsapp-rust session shut down");
+    }
+}
+
+/// Synchronous raw event handler for terminal/lifecycle events.
+///
+/// `BotBuilder::on_event` delivers events asynchronously through
+/// `CallbackEventHandler`, which immediately cancels pending queued events
+/// when `client.shutdown()` fires (as `whatsapp-rust` does right after
+/// dispatching `Event::PairingQrCodesExhausted`). Handling lifecycle events
+/// synchronously on the event bus ensures QR exhaustion, pairing refusals,
+/// and logouts always reach the supervisor before shutdown tears down async
+/// callback workers.
+struct LifecycleHandler {
+    inner: Arc<Inner>,
+    session_gen: u64,
+}
+
+impl EventHandler for LifecycleHandler {
+    fn handle_event(&self, event: Arc<Event>) {
+        if !self.inner.is_current_session(self.session_gen) {
+            return;
+        }
+        handle_lifecycle_event(&self.inner, &event);
+    }
+
+    fn interest(&self) -> EventInterest {
+        EventInterest::of(&[
+            EventKind::PairingQrCodesExhausted,
+            EventKind::PairError,
+            EventKind::QrScannedWithoutMultidevice,
+            EventKind::LoggedOut,
+            EventKind::ConnectFailure,
+            EventKind::ClientOutdated,
+            EventKind::StreamReplaced,
+            EventKind::Disconnected,
+        ])
+    }
 }
 
 struct Inner {
@@ -182,6 +231,20 @@ impl WaRsTransport {
 
 #[async_trait]
 impl WhatsAppTransport for WaRsTransport {
+    async fn has_saved_session(&self, store_path: &Path) -> Result<bool> {
+        if !store_path.exists() {
+            return Ok(false);
+        }
+        let db_url = store_path.to_string_lossy().into_owned();
+        let backend = SqliteStore::open(&db_url)
+            .await
+            .map_err(|e| TransportError::Store(format!("open sqlite store `{db_url}`: {e}")))?;
+        let device = DeviceStore::load(&backend)
+            .await
+            .map_err(|e| TransportError::Store(format!("load device `{db_url}`: {e}")))?;
+        Ok(device.is_some_and(|d| d.is_registered() || d.lid.is_some()))
+    }
+
     async fn connect(&self, store_path: &Path) -> Result<()> {
         if let Some(parent) = store_path.parent()
             && !parent.as_os_str().is_empty()
@@ -194,8 +257,7 @@ impl WhatsAppTransport for WaRsTransport {
         // Tear down any previous session cleanly before opening a new one.
         let session_gen = self.inner.next_session_gen();
         if let Some(prev) = self.inner.session.lock().await.take() {
-            let report = prev.handle.shutdown().await;
-            tracing::debug!(?report, "previous whatsapp-rust session shut down");
+            prev.shutdown().await;
         }
 
         let db_url = store_path.to_string_lossy().into_owned();
@@ -205,12 +267,17 @@ impl WhatsAppTransport for WaRsTransport {
         *lock(&self.inner.store_path) = Some(store_path.to_path_buf());
 
         let inner_ev = self.inner.clone();
+        let inner_lifecycle = self.inner.clone();
         let device_props = DevicePropsOverride::new()
             .with_os(self.inner.device_name.clone())
             .with_platform_type(wa::device_props::PlatformType::DESKTOP);
         let bot = Bot::builder()
             .with_backend(backend)
             .with_device_props(device_props)
+            .with_event_handler(LifecycleHandler {
+                inner: inner_lifecycle,
+                session_gen,
+            })
             .on_event(move |event, client| {
                 let inner = inner_ev.clone();
                 async move {
@@ -248,9 +315,29 @@ impl WhatsAppTransport for WaRsTransport {
         }
 
         let handle = bot.spawn();
+        let (run_done_tx, run_done_rx) = oneshot::channel();
+        let inner_exit = self.inner.clone();
+        let run_watcher = tokio::spawn(async move {
+            let outcome = handle.await;
+            if inner_exit.is_current_session(session_gen) {
+                tracing::info!(?outcome, "whatsapp-rust client run loop exited");
+                inner_exit.clear_qr_stream();
+                let already_ended = matches!(
+                    *inner_exit.state_rx.borrow(),
+                    LinkState::Disconnected { .. } | LinkState::Unlinked
+                );
+                if !already_ended {
+                    inner_exit.set_state(LinkState::Disconnected {
+                        reason: Some(format!("client run loop exited: {outcome:?}")),
+                    });
+                }
+            }
+            let _ = run_done_tx.send(outcome);
+        });
         *self.inner.session.lock().await = Some(ActiveSession {
-            handle,
             client,
+            run_done_rx,
+            run_watcher,
             _chatstate_sub: chatstate_sub,
         });
         Ok(())
@@ -261,8 +348,7 @@ impl WhatsAppTransport for WaRsTransport {
         let active = self.inner.session.lock().await.take();
         self.inner.clear_qr_stream();
         if let Some(session) = active {
-            let report = session.handle.shutdown().await;
-            tracing::debug!(?report, "whatsapp-rust session shut down");
+            session.shutdown().await;
         }
         self.inner.set_state(LinkState::Disconnected {
             reason: Some("requested".into()),
@@ -510,6 +596,7 @@ impl WhatsAppTransport for WaRsTransport {
             let released = session.client.store_release();
             let report = session.client.logout().await;
             tracing::info!(?report, "whatsapp-rust companion logout finished");
+            session.run_watcher.abort();
             drop(session);
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), released.wait()).await;
         }
@@ -521,6 +608,85 @@ impl WhatsAppTransport for WaRsTransport {
     }
 }
 
+fn handle_lifecycle_event(inner: &Inner, event: &Event) {
+    match event {
+        Event::PairingQrCodesExhausted(ex) => {
+            tracing::info!(
+                disconnected = ex.disconnected,
+                "whatsapp QR pairing codes exhausted"
+            );
+            inner.clear_qr_stream();
+            inner.set_state(LinkState::Disconnected {
+                reason: Some("QR pairing codes exhausted".into()),
+            });
+        }
+        Event::PairError(err) => {
+            tracing::warn!(error = %err.error, "whatsapp pairing failed");
+            inner.clear_qr_stream();
+            inner.emit(TransportEvent::PairingRefused {
+                reason: err.error.clone(),
+            });
+        }
+        Event::QrScannedWithoutMultidevice(_) => {
+            tracing::warn!("whatsapp QR scanned on phone without multi-device support");
+            inner.clear_qr_stream();
+            inner.emit(TransportEvent::PairingRefused {
+                reason: "phone does not have multi-device enabled".into(),
+            });
+        }
+        Event::Disconnected(d) => {
+            inner.set_state(LinkState::Disconnected {
+                reason: Some(format!("{:?}", d.reason)),
+            });
+        }
+        Event::LoggedOut(logout) => {
+            tracing::warn!(reason = ?logout.reason, "whatsapp session logged out");
+            inner.clear_qr_stream();
+            inner.force_state(LinkState::Unlinked);
+        }
+        Event::ConnectFailure(fail) => {
+            tracing::warn!(reason = ?fail.reason, message = ?fail.message, "whatsapp connect failure");
+            if fail.reason.is_logged_out() {
+                inner.clear_qr_stream();
+                inner.force_state(LinkState::Unlinked);
+            } else if matches!(*inner.state_rx.borrow(), LinkState::Pairing)
+                && !fail.reason.should_reconnect()
+            {
+                let reason = match &fail.message {
+                    Some(msg) if !msg.is_empty() => format!("{:?}: {msg}", fail.reason),
+                    _ => format!("{:?}", fail.reason),
+                };
+                inner.clear_qr_stream();
+                inner.emit(TransportEvent::PairingRefused { reason });
+            } else {
+                inner.set_state(LinkState::Disconnected {
+                    reason: Some(format!("{:?}", fail.reason)),
+                });
+            }
+        }
+        Event::StreamReplaced(_) => {
+            tracing::warn!("whatsapp stream replaced by another client");
+            inner.set_state(LinkState::Disconnected {
+                reason: Some("stream replaced".into()),
+            });
+        }
+        Event::ClientOutdated(_) => {
+            tracing::error!("whatsapp client version outdated (405)");
+            if matches!(*inner.state_rx.borrow(), LinkState::Pairing) {
+                inner.clear_qr_stream();
+                inner.emit(TransportEvent::PairingRefused {
+                    reason: "client outdated (405)".into(),
+                });
+            } else {
+                inner.set_state(LinkState::Disconnected {
+                    reason: Some("client outdated".into()),
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
 async fn handle_wa_event(inner: &Inner, event: &Event, client: &Client) {
     match event {
         Event::PairingQrCode(qr) => {
@@ -529,14 +695,6 @@ async fn handle_wa_event(inner: &Inner, event: &Event, client: &Client) {
                 code: qr.code.clone(),
                 timeout_secs: qr.timeout.as_secs(),
             });
-        }
-        Event::PairingQrCodesExhausted(ex) => {
-            inner.clear_qr_stream();
-            if ex.disconnected {
-                inner.set_state(LinkState::Disconnected {
-                    reason: Some("QR pairing codes exhausted".into()),
-                });
-            }
         }
         Event::PairingCode(pc) => {
             inner.emit(TransportEvent::PairCode(PairCode {
@@ -558,39 +716,6 @@ async fn handle_wa_event(inner: &Inner, event: &Event, client: &Client) {
                 .map(|j| wa_jid_to_neutral(&j).to_bare())
                 .unwrap_or_else(|| Jid::from_raw("unknown@s.whatsapp.net"));
             inner.set_state(LinkState::Linked { jid });
-        }
-        Event::Disconnected(d) => {
-            inner.set_state(LinkState::Disconnected {
-                reason: Some(format!("{:?}", d.reason)),
-            });
-        }
-        Event::LoggedOut(logout) => {
-            tracing::warn!(reason = ?logout.reason, "whatsapp session logged out");
-            inner.clear_qr_stream();
-            inner.force_state(LinkState::Unlinked);
-        }
-        Event::ConnectFailure(fail) => {
-            tracing::warn!(reason = ?fail.reason, message = ?fail.message, "whatsapp connect failure");
-            if fail.reason.is_logged_out() {
-                inner.clear_qr_stream();
-                inner.force_state(LinkState::Unlinked);
-            } else {
-                inner.set_state(LinkState::Disconnected {
-                    reason: Some(format!("{:?}", fail.reason)),
-                });
-            }
-        }
-        Event::StreamReplaced(_) => {
-            tracing::warn!("whatsapp stream replaced by another client");
-            inner.set_state(LinkState::Disconnected {
-                reason: Some("stream replaced".into()),
-            });
-        }
-        Event::ClientOutdated(_) => {
-            tracing::error!("whatsapp client version outdated (405)");
-            inner.set_state(LinkState::Disconnected {
-                reason: Some("client outdated".into()),
-            });
         }
         Event::PairingCodeError(err) => {
             tracing::warn!(rejection = ?err.rejection, error = %err.error, "whatsapp pair-code error");
@@ -1196,5 +1321,64 @@ mod tests {
         assert_eq!(aud.ptt, Some(true));
         assert_eq!(aud.seconds, Some(7));
         assert_eq!(aud.waveform.as_deref(), Some(wf.as_slice()));
+    }
+
+    #[tokio::test]
+    async fn has_saved_session_is_false_without_creating_db_or_for_unpaired_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("wa.db");
+        let t = WaRsTransport::new();
+
+        assert!(!t.has_saved_session(&db).await.unwrap());
+        assert!(!db.exists(), "has_saved_session must not create wa.db");
+
+        // An empty migrated store with no paired device is also false.
+        let store = SqliteStore::open(&db.to_string_lossy()).await.unwrap();
+        drop(store);
+        assert!(db.exists());
+        assert!(!t.has_saved_session(&db).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn lifecycle_handler_surfaces_qr_exhaustion_and_pair_error_synchronously() {
+        let t = WaRsTransport::new();
+        let mut events = t.events();
+        let session_gen = t.inner.next_session_gen();
+        let handler = LifecycleHandler {
+            inner: t.inner.clone(),
+            session_gen,
+        };
+        t.inner.set_state(LinkState::Pairing);
+        let _ = events.next().await;
+
+        handler.handle_event(Arc::new(Event::PairingQrCodesExhausted(
+            wa_events::PairingQrCodesExhausted::builder()
+                .disconnected(true)
+                .build(),
+        )));
+        let ev = events.next().await.expect("disconnected event");
+        assert!(matches!(
+            ev,
+            TransportEvent::LinkStateChanged {
+                state: LinkState::Disconnected { reason: Some(ref r) }
+            } if r.contains("exhausted")
+        ));
+
+        handler.handle_event(Arc::new(Event::PairError(
+            wa_events::PairError::builder()
+                .id(WaJid::pn("15551234567"))
+                .lid(WaJid::lid("1234567890"))
+                .business_name(String::new())
+                .platform("android".into())
+                .error("server rejected pairing".into())
+                .build(),
+        )));
+        let ev2 = events.next().await.expect("pairing refused event");
+        assert_eq!(
+            ev2,
+            TransportEvent::PairingRefused {
+                reason: "server rejected pairing".into(),
+            }
+        );
     }
 }

@@ -40705,6 +40705,32 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "description": "Unlinked and idle: no provisioning connection until the user requests Link.",
+            "properties": {
+              "type": {
+                "const": "NotLinked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Provisioning URL expired or watcher lease lapsed; press Link for a fresh QR.",
+            "properties": {
+              "type": {
+                "const": "LinkExpired",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -40805,6 +40831,32 @@
             "properties": {
               "type": {
                 "const": "DaemonOnly",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Unlinked and idle: no provisioning connection until the user requests Link.",
+            "properties": {
+              "type": {
+                "const": "NotLinked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Provisioning URL expired or watcher lease lapsed; press Link for a fresh QR.",
+            "properties": {
+              "type": {
+                "const": "LinkExpired",
                 "type": "string"
               }
             },
@@ -47344,6 +47396,50 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "description": "Unlinked and idle: no connection to WhatsApp until the user requests Link.",
+            "properties": {
+              "type": {
+                "const": "NotLinked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Pairing QR expired or watcher lease lapsed; press Link for a fresh QR.",
+            "properties": {
+              "type": {
+                "const": "LinkExpired",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "WhatsApp server refused pairing.",
+            "properties": {
+              "reason": {
+                "description": "Human-readable refusal reason from the transport/server.",
+                "type": "string"
+              },
+              "type": {
+                "const": "LinkRefused",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "reason"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -47449,6 +47545,50 @@
             },
             "required": [
               "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Unlinked and idle: no connection to WhatsApp until the user requests Link.",
+            "properties": {
+              "type": {
+                "const": "NotLinked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Pairing QR expired or watcher lease lapsed; press Link for a fresh QR.",
+            "properties": {
+              "type": {
+                "const": "LinkExpired",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "WhatsApp server refused pairing.",
+            "properties": {
+              "reason": {
+                "description": "Human-readable refusal reason from the transport/server.",
+                "type": "string"
+              },
+              "type": {
+                "const": "LinkRefused",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "reason"
             ],
             "type": "object"
           }
@@ -166003,6 +166143,32 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "description": "Unlinked and idle: no provisioning connection until the user requests Link.",
+            "properties": {
+              "type": {
+                "const": "NotLinked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Provisioning URL expired or watcher lease lapsed; press Link for a fresh QR.",
+            "properties": {
+              "type": {
+                "const": "LinkExpired",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -166172,6 +166338,32 @@
             "properties": {
               "type": {
                 "const": "DaemonOnly",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Unlinked and idle: no provisioning connection until the user requests Link.",
+            "properties": {
+              "type": {
+                "const": "NotLinked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Provisioning URL expired or watcher lease lapsed; press Link for a fresh QR.",
+            "properties": {
+              "type": {
+                "const": "LinkExpired",
                 "type": "string"
               }
             },
@@ -176388,6 +176580,50 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "description": "Unlinked and idle: no connection to WhatsApp until the user requests Link.",
+            "properties": {
+              "type": {
+                "const": "NotLinked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Pairing QR expired or watcher lease lapsed; press Link for a fresh QR.",
+            "properties": {
+              "type": {
+                "const": "LinkExpired",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "WhatsApp server refused pairing.",
+            "properties": {
+              "reason": {
+                "description": "Human-readable refusal reason from the transport/server.",
+                "type": "string"
+              },
+              "type": {
+                "const": "LinkRefused",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "reason"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -176567,6 +176803,50 @@
             },
             "required": [
               "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Unlinked and idle: no connection to WhatsApp until the user requests Link.",
+            "properties": {
+              "type": {
+                "const": "NotLinked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Pairing QR expired or watcher lease lapsed; press Link for a fresh QR.",
+            "properties": {
+              "type": {
+                "const": "LinkExpired",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "WhatsApp server refused pairing.",
+            "properties": {
+              "reason": {
+                "description": "Human-readable refusal reason from the transport/server.",
+                "type": "string"
+              },
+              "type": {
+                "const": "LinkRefused",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "reason"
             ],
             "type": "object"
           }
@@ -204339,6 +204619,32 @@
       "x-theuth-owner": "signal"
     },
     {
+      "name": "signal_link_watch",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "watching",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "signal"
+    },
+    {
       "name": "signal_remove_allowed",
       "paramStructure": "by-position",
       "params": [
@@ -208671,6 +208977,32 @@
         },
         "x-theuth-receiverSchema": {
           "type": "string"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "whatsapp"
+    },
+    {
+      "name": "whatsapp_link_watch",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "watching",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
         }
       },
       "x-theuth-audience": "owner",

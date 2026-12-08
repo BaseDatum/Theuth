@@ -133,6 +133,12 @@ pub trait SignalTransport: Send + Sync {
     /// machine).
     async fn link_device(&self, device_name: &str) -> Result<LinkAttempt>;
 
+    /// Cancels any active provisioning attempt and closes its provisioning
+    /// websocket without touching a linked account. Default: no-op.
+    async fn cancel_link(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// Whether the account is linked and ready to send/receive.
     async fn is_registered(&self) -> Result<bool>;
 
