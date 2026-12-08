@@ -74,6 +74,13 @@ function EngineLine({ defaultOpen }: { defaultOpen: boolean }) {
       extra={
         <>
           <QueuedChip />
+          {s.relaunch && (
+            <button type="button" data-relaunch className="relative shrink-0 underline underline-offset-2" onClick={s.relaunch.run}>
+              {/* A finger-sized target over the 14 px line, without growing the band. */}
+              <span aria-hidden className="absolute -inset-x-2 top-1/2 h-9 -translate-y-1/2" />
+              {s.relaunch.label}
+            </button>
+          )}
           <PauseAllStatus phone />
           <PhoneSpacePill />
           <PublicSharePill compact />

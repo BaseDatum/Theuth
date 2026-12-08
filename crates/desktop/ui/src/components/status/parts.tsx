@@ -2,12 +2,15 @@ import { LoaderCircle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { LOCAL, LOCAL_NAME, useEngines } from '@/link/engines'
 import { useOutbox } from '@/lib/outbox'
+import { isIos } from '@/lib/platform'
+import { POPOUT } from '@/lib/popout'
 import { cn } from '@/lib/utils'
 import type { ConnState } from '@/rpc/client'
 import { useApprovals, useAsks, useSecretRequests } from '@/store/approvals'
 import { useConnection } from '@/store/connection'
 import { rate, useEventRate } from '@/store/event-rate'
 import { type Notice, useNotices } from '@/store/notices'
+import { useRelaunch } from '@/store/relaunch'
 import { DOT_BG, type Dot, KIND_TAG, dotOf, liveState } from './model'
 
 /** §5: approvals, asks and secret requests waiting on the active engine. */
@@ -17,6 +20,44 @@ export function useNeedsYou(): number {
   const secrets = useSecretRequests((s) => s.pending.length)
   return approvals + asks + secrets
 }
+
+/** The visible time the local engine may be down before the status line offers Relaunch: what the startup screen's grace was (176 U3). */
+export const RELAUNCH_AFTER_MS = 10_000
+
+/**
+ * `true` once `down` has held for `ms` of visible time: the clock runs only while the page is shown (a hidden window
+ * or a backgrounded phone does not count; it starts over when it is shown again) and starts over with each outage.
+ */
+function useDownFor(down: boolean, ms: number): boolean {
+  const [due, setDue] = useState(false)
+  useEffect(() => {
+    if (!down) {
+      setDue(false)
+      return
+    }
+    let timer: number | undefined
+    const clear = () => {
+      window.clearTimeout(timer)
+      timer = undefined
+    }
+    const arm = () => {
+      if (timer === undefined && document.visibilityState !== 'hidden') timer = window.setTimeout(() => setDue(true), ms)
+    }
+    const onShow = () => (document.visibilityState === 'hidden' ? clear() : arm())
+    arm()
+    document.addEventListener('visibilitychange', onShow)
+    window.addEventListener('pageshow', onShow)
+    return () => {
+      clear()
+      document.removeEventListener('visibilitychange', onShow)
+      window.removeEventListener('pageshow', onShow)
+    }
+  }, [down, ms])
+  return due
+}
+
+/** The way back for a dead local daemon: the startup screen's Relaunch (desktop) or Retry (iOS: re-join the embedded engine). */
+export type RelaunchOffer = { label: 'Relaunch' | 'Reconnect'; run(): void }
 
 export type EngineStatus = {
   name: string
@@ -29,6 +70,8 @@ export type EngineStatus = {
   rate: number
   needsYou: number
   dot: Dot
+  /** Only the local engine (never a link engine or a pop-out), and only once it has been down `RELAUNCH_AFTER_MS`. */
+  relaunch: RelaunchOffer | null
 }
 
 /**
@@ -50,7 +93,12 @@ export function useEngineStatus(): EngineStatus {
   const r = rate(buckets)
   const name = info ?? listed ?? (active === LOCAL ? LOCAL_NAME : 'Node')
   const state = liveState(raw, client?.lastRx ?? Number.NEGATIVE_INFINITY, Date.now())
-  return { name, state, retryAt, attempt, retryNow, buckets, rate: r, needsYou, dot: dotOf(state, needsYou, r) }
+  const run = useRelaunch((s) => s.run)
+  const local = active === LOCAL && POPOUT === null && run !== null
+  const stale = useDownFor(local && state !== 'open', RELAUNCH_AFTER_MS)
+  const ios = isIos()
+  const relaunch: RelaunchOffer | null = local && stale && state !== 'open' ? { label: ios ? 'Reconnect' : 'Relaunch', run: () => run(ios ? 'join' : 'relaunch') } : null
+  return { name, state, retryAt, attempt, retryNow, buckets, rate: r, needsYou, dot: dotOf(state, needsYou, r), relaunch }
 }
 
 /**

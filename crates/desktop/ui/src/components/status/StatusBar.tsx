@@ -191,6 +191,14 @@ function Reconnect({ s }: { s: EngineStatus }) {
           </button>
         </>
       )}
+      {s.relaunch && (
+        <>
+          <span> · </span>
+          <button type="button" data-relaunch className="underline underline-offset-2 hover:text-foreground" onClick={s.relaunch.run}>
+            {s.relaunch.label}
+          </button>
+        </>
+      )}
     </span>
   )
 }

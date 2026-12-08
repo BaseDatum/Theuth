@@ -77,6 +77,7 @@ import { RpcClient, RpcError } from '@/rpc/client'
 import type { TopicEvent } from '@/rpc/bindings/client'
 import { disconnected, ready, supports } from '@/rpc/discovery'
 import { routeTree } from '@/routeTree.gen'
+import { useRelaunch } from '@/store/relaunch'
 import { followConnection, mirror, routerMounted, useConnection, watchDrops } from '@/store/connection'
 import { useEventRate } from '@/store/event-rate'
 import { EngineProvider, type Stores, dropScope, scope } from '@/store/engine-scope'
@@ -822,6 +823,12 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
       return primePush()
     })
   }, [hydrated, hasPaired, pushOff])
+  // The status line's Relaunch (a dead local daemon; `components/status/parts`) goes the way the startup screen's did.
+  useEffect(() => {
+    if (!hasLocal()) return
+    useRelaunch.setState({ run: (how) => setAttempt({ how }) })
+    return () => useRelaunch.setState({ run: null })
+  }, [])
   useEffect(watchNodes, [])
   useEffect(installSpeechListeners, [])
   // 96 §5: the island webview drives dictation for the voice panel; the overlays install nothing but their route's `point:*`.
