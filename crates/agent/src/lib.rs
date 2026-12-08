@@ -372,6 +372,7 @@ pub use profiles::{
 };
 pub use supervisor::{
     GetProfileMeasureConfig, GetSessionLoadout, InstallSessionLoadout, ProfileMeasureConfig,
+    RecordSessionError,
     RestartWithProfiles,
 };
 pub use supervisor::{RegisterNode, UnregisterNode};

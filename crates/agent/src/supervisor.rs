@@ -2490,6 +2490,8 @@ impl Agents {
                 Err(e) => tracing::error!(session = %id, "hidden tools: {e:#}"),
             }
             // 245: restore the session's frozen profile loadout (never re-resolving from disk).
+            // Corrupt `loadout_json` fails CLOSED to base floor + owner-visible session error,
+            // never silently open to Everything.
             match self.store.session_loadout(id).await {
                 Ok(loadout) => {
                     let _ = reg
@@ -2499,7 +2501,29 @@ impl Agents {
                         })
                         .await;
                 }
-                Err(e) => tracing::error!(session = %id, "session loadout: {e:#}"),
+                Err(e) => {
+                    tracing::error!(
+                        session = %id,
+                        "session loadout corrupt, failing closed to base floor: {e:#}"
+                    );
+                    let closed = tools::SessionLoadout::fail_closed(
+                        &[],
+                        chrono::Utc::now().timestamp_millis(),
+                    );
+                    let _ = reg
+                        .ask(tools::SetLoadout {
+                            session: id,
+                            loadout: Some(closed),
+                        })
+                        .await;
+                    self.error(
+                        id,
+                        format!(
+                            "session profile loadout is corrupt ({e:#}); failed closed to base tools only"
+                        ),
+                    )
+                    .await;
+                }
             }
             // 219 §3.2: as the hides, but a list that cannot be read fails
             // closed (`AlwaysAskUnreadable`), never silently open.
@@ -2520,13 +2544,32 @@ impl Agents {
                                 .await;
                         }
                         self.restore_always_ask(reg, a).await;
-                        if let Ok(Some(loadout)) = self.store.session_loadout(a).await {
-                            let _ = reg
-                                .ask(tools::SetLoadout {
-                                    session: a,
-                                    loadout: Some(loadout),
-                                })
-                                .await;
+                        match self.store.session_loadout(a).await {
+                            Ok(Some(loadout)) => {
+                                let _ = reg
+                                    .ask(tools::SetLoadout {
+                                        session: a,
+                                        loadout: Some(loadout),
+                                    })
+                                    .await;
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                tracing::error!(
+                                    session = %a,
+                                    "ancestor session loadout corrupt, failing closed to base floor: {e:#}"
+                                );
+                                let closed = tools::SessionLoadout::fail_closed(
+                                    &[],
+                                    chrono::Utc::now().timestamp_millis(),
+                                );
+                                let _ = reg
+                                    .ask(tools::SetLoadout {
+                                        session: a,
+                                        loadout: Some(closed),
+                                    })
+                                    .await;
+                            }
                         }
                     }
                 }
@@ -20315,6 +20358,25 @@ pub struct ProfileMeasureConfig {
 /// `ask` → [`ProfileMeasureConfig`].
 #[derive(Clone, Copy, Debug)]
 pub struct GetProfileMeasureConfig;
+
+/// 245: Record a session-scoped error in the session's transcript (`errors` table /
+/// `HistoryEntry::Error`) and publish [`AgentEvent::Error`] on the runtime bus so the
+/// owner sees it in chat and Attention.
+#[derive(Clone, Debug)]
+pub struct RecordSessionError {
+    /// Target session.
+    pub session: SessionId,
+    /// Human-readable error message.
+    pub message: String,
+}
+
+impl Message<RecordSessionError> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: RecordSessionError, _: &mut Context<Self, Self::Reply>) {
+        self.error(m.session, m.message).await;
+    }
+}
 
 impl Agents {
     /// Effective frozen loadout of `session` (live registry first, else persisted SQLite,

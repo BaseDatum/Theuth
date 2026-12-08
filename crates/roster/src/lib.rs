@@ -1999,19 +1999,22 @@ impl Roster {
         }
         // 245 Ruling 4 & 5: resolve the agent's profile loadout once at desk session start and
         // freeze it; reopened desks keep their already-frozen loadout (`only_if_absent`).
+        // On resolve failure for a scoped desk, fail CLOSED to base floor + `never:` and record
+        // an owner-visible session error rather than running on Everything.
         {
             let subject = if name == AgentName::DEFAULT {
                 ::tools::SessionSubject::RootTheuth
             } else {
                 ::tools::SessionSubject::Scoped
             };
+            let frozen_at_ms = i64::try_from(now_ms()).unwrap_or(i64::MAX);
             match ::tools::profiles::resolve_for_subject(
                 &self.rt.data_dir,
                 subject,
                 f.profiles.as_deref(),
                 &f.tools_extra,
                 &f.never,
-                i64::try_from(now_ms()).unwrap_or(i64::MAX),
+                frozen_at_ms,
             ) {
                 Ok(loadout) => {
                     if let Err(e) = agents
@@ -2022,11 +2025,39 @@ impl Roster {
                         })
                         .await
                     {
-                        tracing::warn!(agent = %name, "desk loadout not installed: {e}");
+                        tracing::error!(agent = %name, "desk loadout not installed: {e}");
                     }
                 }
                 Err(e) => {
-                    tracing::warn!(agent = %name, "desk loadout resolution failed: {e}");
+                    tracing::error!(
+                        agent = %name,
+                        "desk loadout resolution failed, failing closed to base floor: {e}"
+                    );
+                    if subject == ::tools::SessionSubject::Scoped {
+                        let closed =
+                            ::tools::SessionLoadout::fail_closed(&f.never, frozen_at_ms);
+                        if let Err(install_err) = agents
+                            .ask(agent::InstallSessionLoadout {
+                                session,
+                                loadout: closed,
+                                only_if_absent: existing.is_some(),
+                            })
+                            .await
+                        {
+                            tracing::error!(
+                                agent = %name,
+                                "desk fail-closed loadout not installed: {install_err}"
+                            );
+                        }
+                    }
+                    let _ = agents
+                        .ask(agent::RecordSessionError {
+                            session,
+                            message: format!(
+                                "desk `{name}` profile resolution failed ({e}); failed closed to base tools only"
+                            ),
+                        })
+                        .await;
                 }
             }
         }
@@ -14629,6 +14660,207 @@ pub(crate) mod tests {
             ::tools::registry::set_session_env_paused(restarted2.new_session, None);
 
             roster_actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    #[test]
+    fn desk_startup_fails_closed_on_bad_profile_and_records_error() {
+        with_engine_lock(async {
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                ::tools::REGISTRY_ACTOR,
+                ::tools::APPROVAL_ACTOR,
+                ::tools::ASK_ACTOR,
+                ::tools::JOBS_ACTOR,
+            ]);
+
+            #[derive(serde::Deserialize, schemars::JsonSchema)]
+            struct EmptyArgs {}
+            struct ReadFileStub;
+            #[async_trait::async_trait]
+            impl ::tools::Tool for ReadFileStub {
+                const NAME: &'static str = "read_file";
+                const RISK: ::tools::Risk = ::tools::Risk::ReadOnly;
+                type Args = EmptyArgs;
+                fn description(&self) -> String {
+                    "stub read_file".into()
+                }
+                async fn call(
+                    &self,
+                    _: Self::Args,
+                    _: ::tools::ToolCx,
+                ) -> anyhow::Result<::tools::ToolOutput> {
+                    Ok(::tools::ToolOutput::ok("read ok"))
+                }
+            }
+            struct SearchWebStub;
+            #[async_trait::async_trait]
+            impl ::tools::Tool for SearchWebStub {
+                const NAME: &'static str = "search_web";
+                const RISK: ::tools::Risk = ::tools::Risk::ReadOnly;
+                type Args = EmptyArgs;
+                fn description(&self) -> String {
+                    "stub search_web".into()
+                }
+                async fn call(
+                    &self,
+                    _: Self::Args,
+                    _: ::tools::ToolCx,
+                ) -> anyhow::Result<::tools::ToolOutput> {
+                    Ok(::tools::ToolOutput::ok("search ok"))
+                }
+            }
+
+            let data = tmp("desk-bad-profile-fail-closed");
+            // Malformed profile YAML on disk referenced by `bad-prof.md` which also has `never:`.
+            let prof_dir = data.join(::tools::profiles::PROFILES_DIR);
+            std::fs::create_dir_all(&prof_dir).unwrap();
+            std::fs::write(prof_dir.join("broken.yaml"), "groups: [not: a: valid: map\n")
+                .unwrap();
+            std::fs::write(
+                data.join(file::DIR).join("bad-prof.md"),
+                "---\nprofiles:\n  - broken\nnever:\n  - shell\n  - mcp:github\n---\nBroken profile desk.\n",
+            )
+            .unwrap();
+
+            let cfg = figment::Figment::new()
+                .merge(("tools.approvals", false))
+                .merge(("tools.login_path", false));
+            let rt = Runtime::new(cfg, data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let reg = ::tools::registry::start(&rt).await.unwrap();
+            reg.ask(::tools::RegisterTool(Arc::new(ReadFileStub)))
+                .await
+                .unwrap();
+            reg.ask(::tools::RegisterTool(Arc::new(SearchWebStub)))
+                .await
+                .unwrap();
+
+            let r = roster_on(rt.clone(), &data).await;
+            let session = r.desks["bad-prof"].session;
+
+            // 1. Loadout MUST be fail-closed (base floor + `never:`), NOT Everything.
+            let info = agents
+                .ask(agent::GetSessionLoadout { session })
+                .await
+                .unwrap();
+            assert!(
+                !info.loadout.is_everything,
+                "desk with bad profile must NOT fail open to Everything"
+            );
+            assert_eq!(
+                info.loadout.effective_group_state("files"),
+                ::tools::GroupState::Off
+            );
+            assert!(info.loadout.never_groups.contains("shell"));
+            assert!(info.loadout.never_mcp.contains("github"));
+            assert!(!info.loadout.is_mcp_server_callable("github"));
+
+            // 2. Non-base tool refused at dispatch; base floor tool still callable.
+            let read_out = reg
+                .ask(::tools::Invoke(::tools::ToolCall {
+                    id: "c-read".into(),
+                    name: "read_file".into(),
+                    args: serde_json::json!({}),
+                    session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                read_out.is_error
+                    && read_out.content.contains("disabled by this session's profile"),
+                "non-base tool must be refused on fail-closed desk, got: {}",
+                read_out.content
+            );
+            let base_out = reg
+                .ask(::tools::Invoke(::tools::ToolCall {
+                    id: "c-base".into(),
+                    name: "search_web".into(),
+                    args: serde_json::json!({}),
+                    session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                !base_out.is_error,
+                "base floor tool must remain callable on fail-closed desk: {}",
+                base_out.content
+            );
+
+            // 3. Owner-visible error recorded on the desk session.
+            let store = agents.ask(agent::DurableStore).await.unwrap();
+            let errs = store.errors(session).await.unwrap();
+            assert!(
+                errs.iter()
+                    .any(|(_, msg)| msg.contains("profile resolution failed")
+                        && msg.contains("failed closed")),
+                "expected owner-visible profile resolution error on desk session, got: {errs:?}"
+            );
+
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    #[test]
+    fn desk_without_profiles_field_resolves_to_everything() {
+        with_engine_lock(async {
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                ::tools::REGISTRY_ACTOR,
+                ::tools::APPROVAL_ACTOR,
+                ::tools::ASK_ACTOR,
+                ::tools::JOBS_ACTOR,
+            ]);
+
+            let data = tmp("desk-upgrade-no-profiles");
+            std::fs::write(
+                data.join(file::DIR).join("legacy.md"),
+                "---\nmodel: test/m\n---\nLegacy agent with no profiles field.\n",
+            )
+            .unwrap();
+
+            let cfg = figment::Figment::new()
+                .merge(("tools.approvals", false))
+                .merge(("tools.login_path", false));
+            let rt = Runtime::new(cfg, data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let _reg = ::tools::registry::start(&rt).await.unwrap();
+
+            let r = roster_on(rt.clone(), &data).await;
+            let session = r.desks["legacy"].session;
+
+            let info = agents
+                .ask(agent::GetSessionLoadout { session })
+                .await
+                .unwrap();
+            assert!(
+                info.loadout.is_everything,
+                "upgrade behavior: desk with no `profiles:` field must still resolve to Everything"
+            );
+
             agents.kill();
             let _ = std::fs::remove_dir_all(&data);
         });

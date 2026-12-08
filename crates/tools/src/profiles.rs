@@ -231,6 +231,74 @@ impl SessionLoadout {
         }
     }
 
+    /// Fail-closed loadout: base floor only (every non-base group `Off`, no skills, no MCP,
+    /// no `extra_tools`), with every parseable entry from `never` applied.
+    ///
+    /// Used when profile resolution fails at desk startup or persisted `loadout_json` is
+    /// corrupt on session reopen — never falls back to [`Self::everything`].
+    #[must_use]
+    pub fn fail_closed(never: &[String], frozen_at_ms: i64) -> Self {
+        let groups: BTreeMap<String, GroupState> = CATEGORIES
+            .iter()
+            .map(|c| (c.id.to_owned(), GroupState::Off))
+            .collect();
+        let mut never_groups: BTreeSet<String> = BTreeSet::new();
+        let mut never_tools: BTreeSet<String> = BTreeSet::new();
+        let mut never_mcp: BTreeSet<String> = BTreeSet::new();
+        let mut never_all_mcp = false;
+
+        for raw in never {
+            if raw.trim().is_empty() {
+                continue;
+            }
+            let Ok(entry) = parse_target_entry(raw) else {
+                continue;
+            };
+            match entry {
+                TargetEntry::Groups(gs, migrated_tools) => {
+                    for g in gs {
+                        never_groups.insert(g.to_owned());
+                    }
+                    for t in migrated_tools {
+                        if !is_base_tool(t) {
+                            never_tools.insert(t.to_owned());
+                        }
+                    }
+                }
+                TargetEntry::McpServer(server) => {
+                    never_mcp.insert(server);
+                }
+                TargetEntry::AllMcp => {
+                    never_all_mcp = true;
+                }
+                TargetEntry::SingleTool(tool) => {
+                    if !is_base_tool(&tool) {
+                        never_tools.insert(tool);
+                    }
+                }
+            }
+        }
+
+        Self {
+            is_everything: false,
+            profiles: Vec::new(),
+            groups,
+            extra_tools: BTreeSet::new(),
+            extra_tool_mcp_servers: BTreeMap::new(),
+            mcp_only_extra_tools: BTreeSet::new(),
+            never_tools,
+            never_groups,
+            all_skills: false,
+            skills: BTreeSet::new(),
+            all_mcp: false,
+            mcp_servers: BTreeSet::new(),
+            never_mcp,
+            never_all_mcp,
+            loaded_on_request: Vec::new(),
+            frozen_at_ms,
+        }
+    }
+
     /// Current effective state of canonical builtin group `group` (accounting for mid-session
     /// `loaded_on_request` transitions).
     #[must_use]

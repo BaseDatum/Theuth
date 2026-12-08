@@ -1331,4 +1331,102 @@ mod tests {
             "off group's schema growth must not affect minimal profile token_size"
         );
     }
+
+    #[test]
+    fn corrupt_loadout_json_on_open_fails_closed_and_emits_error() {
+        crate::with_test_registry(async {
+            let dir = crate::test_dir("profiles-corrupt-loadout");
+            let fig = figment::Figment::new()
+                .merge(("tools.approvals", false))
+                .merge(("tools.login_path", false));
+            let rt = runtime::Runtime::new(fig, dir.path().to_path_buf());
+            let reg = tools::registry::start(&rt).await.unwrap();
+            for tool in [
+                stub("read_file", Risk::ReadOnly, true),
+                stub("search_web", Risk::ReadOnly, true),
+            ] {
+                reg.ask(RegisterTool(tool)).await.unwrap();
+            }
+
+            let mut a = crate::supervisor::bare_agents(rt.clone(), None, false).await;
+            let session = SessionId::new();
+            a.store
+                .create_session(session, "anthropic/claude-sonnet-4-6", None, None, None)
+                .await
+                .unwrap();
+
+            // Corrupt the persisted `loadout_json` row directly in SQLite.
+            {
+                let mut tx = a.store.begin_write().await.unwrap();
+                sqlx::query(
+                    "INSERT INTO session_loadouts (session_id, loadout_json, frozen_at_ms) \
+                     VALUES (?, ?, ?)",
+                )
+                .bind(session.to_string())
+                .bind("{corrupt-not-valid-json")
+                .bind(1_700_000_000_000_i64)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+                tx.commit().await.unwrap();
+            }
+
+            // Reopen the session through `Agents::open` (`a.session`).
+            a.session(Some(session), None, None, (None, None))
+                .await
+                .unwrap();
+
+            // 1. Registry MUST have a fail-closed loadout installed (NOT None / NOT Everything).
+            let live = reg
+                .ask(tools::GetLoadout(session))
+                .await
+                .unwrap()
+                .expect("corrupt loadout_json must install a fail-closed loadout, not None");
+            assert!(
+                !live.is_everything,
+                "corrupt loadout_json must NOT fail open to Everything"
+            );
+            assert_eq!(live.effective_group_state("files"), GroupState::Off);
+
+            // 2. Non-base tool refused at dispatch; base floor tool allowed.
+            let read_out = reg
+                .ask(Invoke(ToolCall {
+                    id: "c-read".into(),
+                    name: "read_file".into(),
+                    args: serde_json::json!({}),
+                    session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                read_out.is_error && read_out.content.contains("disabled by this session's profile"),
+                "non-base tool must be refused when loadout_json is corrupt, got: {}",
+                read_out.content
+            );
+            let base_out = reg
+                .ask(Invoke(ToolCall {
+                    id: "c-base".into(),
+                    name: "search_web".into(),
+                    args: serde_json::json!({}),
+                    session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                !base_out.is_error,
+                "base floor tool must remain callable on fail-closed loadout: {}",
+                base_out.content
+            );
+
+            // 3. Owner-visible session error recorded.
+            let errs = a.store.errors(session).await.unwrap();
+            assert!(
+                errs.iter()
+                    .any(|(_, msg)| msg.contains("corrupt") && msg.contains("failed closed")),
+                "expected owner-visible corrupt loadout error in session history, got: {errs:?}"
+            );
+        });
+    }
 }
