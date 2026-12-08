@@ -916,6 +916,13 @@ export function CreateTaskForm({
         )}
       </div>
 
+      {/* An agent owner is woken by Create & start (a board wake), which the master switch holds; a task you own wakes nobody. */}
+      {parseOwner(owner).type === 'agent' && (
+        <div className={cn('shrink-0 pt-2', phone ? 'px-4' : 'px-5')}>
+          <PauseAllBanner />
+        </div>
+      )}
+
       {/* Footer */}
       {phone ? (
         <footer className="flex shrink-0 gap-2 border-t border-border-subtle bg-layer-1/40 px-4 pt-3 pb-3">
