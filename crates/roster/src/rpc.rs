@@ -46,6 +46,16 @@ pub trait BoardsApi {
     /// Write `agents/<name>.md` from `file` (create or replace) — the file editor's save (67 §12).
     #[method(name = "agent_put")]
     async fn agent_put(&self, file: roster::AgentFile) -> RpcResult<()>;
+    /// 245: Set an agent's `profiles`, `tools_extra`, and `never` lists (`agents/<name>.md`).
+    /// Refused on `theuth` when narrower than Everything; applies on the agent's next session.
+    #[method(name = "agent_profiles_set")]
+    async fn agent_profiles_set(
+        &self,
+        name: String,
+        profiles: Option<Vec<String>>,
+        tools_extra: Option<Vec<String>>,
+        never: Option<Vec<String>>,
+    ) -> RpcResult<roster::AgentFile>;
     /// Flip an agent's `paused:` line; paused agents receive no wakes (67 §6.4).
     #[method(name = "agent_pause")]
     async fn agent_pause(&self, name: String, paused: bool) -> RpcResult<()>;
@@ -196,6 +206,29 @@ impl BoardsApiServer for Server {
     async fn agent_put(&self, file: roster::AgentFile) -> RpcResult<()> {
         roster_actor()?
             .ask(roster::PutAgent(file))
+            .await
+            .map_err(|e| match e {
+                kameo::error::SendError::HandlerError(message) => {
+                    jsonrpsee::types::ErrorObjectOwned::owned(-32602, message, None::<()>)
+                }
+                e => rpc_core::failed(e.to_string()),
+            })
+    }
+
+    async fn agent_profiles_set(
+        &self,
+        name: String,
+        profiles: Option<Vec<String>>,
+        tools_extra: Option<Vec<String>>,
+        never: Option<Vec<String>>,
+    ) -> RpcResult<roster::AgentFile> {
+        roster_actor()?
+            .ask(roster::SetAgentProfiles {
+                name,
+                profiles,
+                tools_extra: tools_extra.unwrap_or_default(),
+                never: never.unwrap_or_default(),
+            })
             .await
             .map_err(|e| match e {
                 kameo::error::SendError::HandlerError(message) => {

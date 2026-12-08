@@ -50102,6 +50102,26 @@
         ],
         "type": "object"
       },
+      "method.agent.input.GroupState": {
+        "description": "Availability state of a tool group in a profile or resolved loadout.\n\nOrdered from most restrictive to most permissive (`Off < OnRequest < Included`)\nso stacking two profiles takes `max(a, b)` and subagent intersection takes `min(a, b)`.",
+        "oneOf": [
+          {
+            "const": "off",
+            "description": "Absent from prompt and tool list, and refused at dispatch.",
+            "type": "string"
+          },
+          {
+            "const": "on_request",
+            "description": "Not described in prompt; one menu line is shown and `load_group(name)` loads it.",
+            "type": "string"
+          },
+          {
+            "const": "included",
+            "description": "Fully described and callable from session start.",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.input.InputId": {
         "description": "One user input, identified by its sender so it can be shown before any\nreply arrives.",
         "format": "uuid",
@@ -50952,6 +50972,56 @@
             "type": "string"
           }
         ]
+      },
+      "method.agent.input.Profile": {
+        "description": "One profile stored under `<data_dir>/profiles/<name>.yaml`.",
+        "properties": {
+          "description": {
+            "description": "Optional human-readable description.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "groups": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.agent.input.GroupState"
+            },
+            "default": {},
+            "description": "Group id -> state (`included` | `on_request` | `off`). Unlisted groups default to `off`.",
+            "type": "object"
+          },
+          "mcp": {
+            "default": [],
+            "description": "Allowed MCP server ids (`mcp:<server>` or `*` / `mcp:*`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "default": "",
+            "description": "Profile identifier (matches file stem `<name>.yaml`).",
+            "type": "string"
+          },
+          "skills": {
+            "default": [],
+            "description": "Skills narrowing the skills index. Empty = none; `[\"*\"]` = all skills.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tools": {
+            "default": [],
+            "description": "Optional single tools explicitly included regardless of their group's state.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
       },
       "method.agent.input.PromptSuffix": {
         "description": "One saved prompt suffix.",
@@ -56836,6 +56906,26 @@
           }
         ]
       },
+      "method.agent.output.GroupState": {
+        "description": "Availability state of a tool group in a profile or resolved loadout.\n\nOrdered from most restrictive to most permissive (`Off < OnRequest < Included`)\nso stacking two profiles takes `max(a, b)` and subagent intersection takes `min(a, b)`.",
+        "oneOf": [
+          {
+            "const": "off",
+            "description": "Absent from prompt and tool list, and refused at dispatch.",
+            "type": "string"
+          },
+          {
+            "const": "on_request",
+            "description": "Not described in prompt; one menu line is shown and `load_group(name)` loads it.",
+            "type": "string"
+          },
+          {
+            "const": "included",
+            "description": "Fully described and callable from session start.",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.output.GuardTrips": {
         "description": "Guard trips by kind (§6).",
         "properties": {
@@ -58154,6 +58244,25 @@
           "resume",
           "kind",
           "observed"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.LoadedGroupEvent": {
+        "description": "Record of an `on_request` group dynamically loaded during a session.",
+        "properties": {
+          "group": {
+            "description": "Canonical builtin group id that was loaded.",
+            "type": "string"
+          },
+          "loaded_at_ms": {
+            "description": "Unix timestamp in milliseconds when `load_group` ran.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "group",
+          "loaded_at_ms"
         ],
         "type": "object"
       },
@@ -60172,6 +60281,146 @@
           }
         ]
       },
+      "method.agent.output.Profile": {
+        "description": "One profile stored under `<data_dir>/profiles/<name>.yaml`.",
+        "properties": {
+          "description": {
+            "description": "Optional human-readable description.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "groups": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.agent.output.GroupState"
+            },
+            "default": {},
+            "description": "Group id -> state (`included` | `on_request` | `off`). Unlisted groups default to `off`.",
+            "type": "object"
+          },
+          "mcp": {
+            "default": [],
+            "description": "Allowed MCP server ids (`mcp:<server>` or `*` / `mcp:*`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "default": "",
+            "description": "Profile identifier (matches file stem `<name>.yaml`).",
+            "type": "string"
+          },
+          "skills": {
+            "default": [],
+            "description": "Skills narrowing the skills index. Empty = none; `[\"*\"]` = all skills.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tools": {
+            "default": [],
+            "description": "Optional single tools explicitly included regardless of their group's state.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "groups",
+          "skills",
+          "mcp",
+          "tools"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.ProfileSummary": {
+        "description": "Wire reply of `profiles_list`: one profile's resolved groups, prompt sections, skills,\nand token size MEASURED from an actually assembled request (`ChatRequest`).",
+        "properties": {
+          "description": {
+            "description": "Optional profile description.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "groups": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.agent.output.GroupState"
+            },
+            "description": "Resolved state of every canonical builtin group (`included` | `on_request` | `off`).",
+            "type": "object"
+          },
+          "mcp": {
+            "default": [],
+            "description": "Allowed MCP server ids (`mcp:<server>` or `*`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "measured_bytes": {
+            "description": "Exact serialized bytes of the assembled `ChatRequest` (`system` + `tools[]`).",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "Profile name (`<data_dir>/profiles/<name>.yaml`).",
+            "type": "string"
+          },
+          "prompt_sections": {
+            "default": [],
+            "description": "Prompt section ids included in the assembled system prompt for this profile.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "skills": {
+            "default": [],
+            "description": "Resolved skills included in the skills index for this profile.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "token_model": {
+            "description": "Model id whose bytes-per-token ratio was used for `token_size`.",
+            "type": "string"
+          },
+          "token_size": {
+            "description": "Measured token count from that assembled `ChatRequest` via `tokens::estimate`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tools": {
+            "default": [],
+            "description": "Extra single tools explicitly included by this profile.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "groups",
+          "tools",
+          "mcp",
+          "skills",
+          "prompt_sections",
+          "measured_bytes",
+          "token_size",
+          "token_model"
+        ],
+        "type": "object"
+      },
       "method.agent.output.Project": {
         "description": "One project as `projects_list` shows it.",
         "properties": {
@@ -61305,6 +61554,41 @@
         ],
         "type": "object"
       },
+      "method.agent.output.RestartWithProfilesResult": {
+        "description": "Wire reply of `session_restart_with_profiles`.",
+        "properties": {
+          "loadout": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.SessionLoadout"
+              }
+            ],
+            "description": "Frozen loadout installed on `new_session`."
+          },
+          "new_session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.SessionId"
+              }
+            ],
+            "description": "Newly started session id with the resolved frozen loadout."
+          },
+          "old_session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.SessionId"
+              }
+            ],
+            "description": "Ended (archived) previous session id."
+          }
+        },
+        "required": [
+          "old_session",
+          "new_session",
+          "loadout"
+        ],
+        "type": "object"
+      },
       "method.agent.output.ResumeCause": {
         "description": "Why a turn is being resumed (139 §3, §6.3): what the *engine* knows,\nbeside [`ResumeKind`], which is what the *journal* says. Drives wording\nand the D5 policy; stored in `resume_reports.cause` (0038).",
         "oneOf": [
@@ -61958,6 +62242,196 @@
         "required": [
           "model",
           "effort"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.SessionLoadout": {
+        "description": "Effective loadout resolved once at session start and frozen for the session's lifetime\n(except for explicit `on_request` loads via `load_group`, which append to `loaded_on_request`).",
+        "properties": {
+          "all_mcp": {
+            "default": false,
+            "description": "Whether all MCP servers are visible (subject to `never_mcp` and existing gates).",
+            "type": "boolean"
+          },
+          "all_skills": {
+            "default": false,
+            "description": "Whether all skills are visible in the skills index.",
+            "type": "boolean"
+          },
+          "extra_tools": {
+            "default": [],
+            "description": "Single tools explicitly included (in addition to [`BASE_TOOLS`] and `Included` groups).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "frozen_at_ms": {
+            "default": 0,
+            "description": "Unix timestamp in milliseconds when this loadout was frozen.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "groups": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.agent.output.GroupState"
+            },
+            "description": "Initial frozen state per canonical builtin group (every group in [`CATEGORIES`]).",
+            "type": "object"
+          },
+          "is_everything": {
+            "description": "True when the session has unrestricted access (all groups included, all skills, all MCP).",
+            "type": "boolean"
+          },
+          "loaded_on_request": {
+            "default": [],
+            "description": "`on_request` groups loaded mid-session via `load_group`, in chronological order.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.output.LoadedGroupEvent"
+            },
+            "type": "array"
+          },
+          "mcp_servers": {
+            "default": [],
+            "description": "Specific MCP server names (without `mcp:` prefix) allowed when `all_mcp == false`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "never_groups": {
+            "default": [],
+            "description": "Builtin groups explicitly forbidden via `never:`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "never_mcp": {
+            "default": [],
+            "description": "MCP server names (without `mcp:` prefix) forbidden via `never:`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "never_tools": {
+            "default": [],
+            "description": "Non-base single tools explicitly forbidden via `never:`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "profiles": {
+            "default": [],
+            "description": "Source profile names that were stacked to resolve this loadout.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "skills": {
+            "default": [],
+            "description": "Specific skills visible when `all_skills == false`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "is_everything",
+          "profiles",
+          "groups",
+          "extra_tools",
+          "never_tools",
+          "never_groups",
+          "all_skills",
+          "skills",
+          "all_mcp",
+          "mcp_servers",
+          "never_mcp",
+          "loaded_on_request",
+          "frozen_at_ms"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.SessionLoadoutEvent": {
+        "description": "Logged event row for an on-request group load in a session (`session_loadout_events`).",
+        "properties": {
+          "detail": {
+            "description": "Optional detail string.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "event_kind": {
+            "description": "Event kind (e.g. `\"load_group\"`).",
+            "type": "string"
+          },
+          "group_name": {
+            "description": "Canonical builtin group id that was loaded.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Monotonic event row id in SQLite.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "loaded_at_ms": {
+            "description": "Unix timestamp in milliseconds when the load occurred.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "group_name",
+          "event_kind",
+          "loaded_at_ms"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.SessionLoadoutInfo": {
+        "description": "Wire reply of `session_loadout`: the session's effective frozen loadout plus its logged\non-request group loads with timestamps.",
+        "properties": {
+          "events": {
+            "default": [],
+            "description": "Logged loadout events persisted in the session event store.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.output.SessionLoadoutEvent"
+            },
+            "type": "array"
+          },
+          "loadout": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.SessionLoadout"
+              }
+            ],
+            "description": "Effective frozen loadout (including any `loaded_on_request` entries)."
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.SessionId"
+              }
+            ],
+            "description": "Session id."
+          }
+        },
+        "required": [
+          "session",
+          "loadout",
+          "events"
         ],
         "type": "object"
       },
@@ -70353,6 +70827,26 @@
           }
         ]
       },
+      "method.agent.receiver.GroupState": {
+        "description": "Availability state of a tool group in a profile or resolved loadout.\n\nOrdered from most restrictive to most permissive (`Off < OnRequest < Included`)\nso stacking two profiles takes `max(a, b)` and subagent intersection takes `min(a, b)`.",
+        "oneOf": [
+          {
+            "const": "off",
+            "description": "Absent from prompt and tool list, and refused at dispatch.",
+            "type": "string"
+          },
+          {
+            "const": "on_request",
+            "description": "Not described in prompt; one menu line is shown and `load_group(name)` loads it.",
+            "type": "string"
+          },
+          {
+            "const": "included",
+            "description": "Fully described and callable from session start.",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.receiver.GuardTrips": {
         "description": "Guard trips by kind (§6).",
         "properties": {
@@ -71634,6 +72128,25 @@
           "undone",
           "skills",
           "more"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.LoadedGroupEvent": {
+        "description": "Record of an `on_request` group dynamically loaded during a session.",
+        "properties": {
+          "group": {
+            "description": "Canonical builtin group id that was loaded.",
+            "type": "string"
+          },
+          "loaded_at_ms": {
+            "description": "Unix timestamp in milliseconds when `load_group` ran.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "group",
+          "loaded_at_ms"
         ],
         "type": "object"
       },
@@ -73595,6 +74108,135 @@
           }
         ]
       },
+      "method.agent.receiver.Profile": {
+        "description": "One profile stored under `<data_dir>/profiles/<name>.yaml`.",
+        "properties": {
+          "description": {
+            "description": "Optional human-readable description.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "groups": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.agent.receiver.GroupState"
+            },
+            "default": {},
+            "description": "Group id -> state (`included` | `on_request` | `off`). Unlisted groups default to `off`.",
+            "type": "object"
+          },
+          "mcp": {
+            "default": [],
+            "description": "Allowed MCP server ids (`mcp:<server>` or `*` / `mcp:*`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "default": "",
+            "description": "Profile identifier (matches file stem `<name>.yaml`).",
+            "type": "string"
+          },
+          "skills": {
+            "default": [],
+            "description": "Skills narrowing the skills index. Empty = none; `[\"*\"]` = all skills.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tools": {
+            "default": [],
+            "description": "Optional single tools explicitly included regardless of their group's state.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "method.agent.receiver.ProfileSummary": {
+        "description": "Wire reply of `profiles_list`: one profile's resolved groups, prompt sections, skills,\nand token size MEASURED from an actually assembled request (`ChatRequest`).",
+        "properties": {
+          "description": {
+            "description": "Optional profile description.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "groups": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.agent.receiver.GroupState"
+            },
+            "description": "Resolved state of every canonical builtin group (`included` | `on_request` | `off`).",
+            "type": "object"
+          },
+          "mcp": {
+            "default": [],
+            "description": "Allowed MCP server ids (`mcp:<server>` or `*`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "measured_bytes": {
+            "description": "Exact serialized bytes of the assembled `ChatRequest` (`system` + `tools[]`).",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "Profile name (`<data_dir>/profiles/<name>.yaml`).",
+            "type": "string"
+          },
+          "prompt_sections": {
+            "default": [],
+            "description": "Prompt section ids included in the assembled system prompt for this profile.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "skills": {
+            "default": [],
+            "description": "Resolved skills included in the skills index for this profile.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "token_model": {
+            "description": "Model id whose bytes-per-token ratio was used for `token_size`.",
+            "type": "string"
+          },
+          "token_size": {
+            "description": "Measured token count from that assembled `ChatRequest` via `tokens::estimate`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tools": {
+            "default": [],
+            "description": "Extra single tools explicitly included by this profile.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "groups",
+          "measured_bytes",
+          "token_size",
+          "token_model"
+        ],
+        "type": "object"
+      },
       "method.agent.receiver.Project": {
         "description": "One project as `projects_list` shows it.",
         "properties": {
@@ -74693,6 +75335,41 @@
         },
         "type": "object"
       },
+      "method.agent.receiver.RestartWithProfilesResult": {
+        "description": "Wire reply of `session_restart_with_profiles`.",
+        "properties": {
+          "loadout": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.SessionLoadout"
+              }
+            ],
+            "description": "Frozen loadout installed on `new_session`."
+          },
+          "new_session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.SessionId"
+              }
+            ],
+            "description": "Newly started session id with the resolved frozen loadout."
+          },
+          "old_session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.SessionId"
+              }
+            ],
+            "description": "Ended (archived) previous session id."
+          }
+        },
+        "required": [
+          "old_session",
+          "new_session",
+          "loadout"
+        ],
+        "type": "object"
+      },
       "method.agent.receiver.ResumeCause": {
         "description": "Why a turn is being resumed (139 §3, §6.3): what the *engine* knows,\nbeside [`ResumeKind`], which is what the *journal* says. Drives wording\nand the D5 policy; stored in `resume_reports.cause` (0038).",
         "oneOf": [
@@ -75323,6 +76000,184 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "method.agent.receiver.SessionLoadout": {
+        "description": "Effective loadout resolved once at session start and frozen for the session's lifetime\n(except for explicit `on_request` loads via `load_group`, which append to `loaded_on_request`).",
+        "properties": {
+          "all_mcp": {
+            "default": false,
+            "description": "Whether all MCP servers are visible (subject to `never_mcp` and existing gates).",
+            "type": "boolean"
+          },
+          "all_skills": {
+            "default": false,
+            "description": "Whether all skills are visible in the skills index.",
+            "type": "boolean"
+          },
+          "extra_tools": {
+            "default": [],
+            "description": "Single tools explicitly included (in addition to [`BASE_TOOLS`] and `Included` groups).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "frozen_at_ms": {
+            "default": 0,
+            "description": "Unix timestamp in milliseconds when this loadout was frozen.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "groups": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.agent.receiver.GroupState"
+            },
+            "description": "Initial frozen state per canonical builtin group (every group in [`CATEGORIES`]).",
+            "type": "object"
+          },
+          "is_everything": {
+            "description": "True when the session has unrestricted access (all groups included, all skills, all MCP).",
+            "type": "boolean"
+          },
+          "loaded_on_request": {
+            "default": [],
+            "description": "`on_request` groups loaded mid-session via `load_group`, in chronological order.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.receiver.LoadedGroupEvent"
+            },
+            "type": "array"
+          },
+          "mcp_servers": {
+            "default": [],
+            "description": "Specific MCP server names (without `mcp:` prefix) allowed when `all_mcp == false`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "never_groups": {
+            "default": [],
+            "description": "Builtin groups explicitly forbidden via `never:`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "never_mcp": {
+            "default": [],
+            "description": "MCP server names (without `mcp:` prefix) forbidden via `never:`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "never_tools": {
+            "default": [],
+            "description": "Non-base single tools explicitly forbidden via `never:`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "profiles": {
+            "default": [],
+            "description": "Source profile names that were stacked to resolve this loadout.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "skills": {
+            "default": [],
+            "description": "Specific skills visible when `all_skills == false`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "is_everything",
+          "groups"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.SessionLoadoutEvent": {
+        "description": "Logged event row for an on-request group load in a session (`session_loadout_events`).",
+        "properties": {
+          "detail": {
+            "description": "Optional detail string.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "event_kind": {
+            "description": "Event kind (e.g. `\"load_group\"`).",
+            "type": "string"
+          },
+          "group_name": {
+            "description": "Canonical builtin group id that was loaded.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Monotonic event row id in SQLite.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "loaded_at_ms": {
+            "description": "Unix timestamp in milliseconds when the load occurred.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "group_name",
+          "event_kind",
+          "loaded_at_ms"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.SessionLoadoutInfo": {
+        "description": "Wire reply of `session_loadout`: the session's effective frozen loadout plus its logged\non-request group loads with timestamps.",
+        "properties": {
+          "events": {
+            "default": [],
+            "description": "Logged loadout events persisted in the session event store.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.receiver.SessionLoadoutEvent"
+            },
+            "type": "array"
+          },
+          "loadout": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.SessionLoadout"
+              }
+            ],
+            "description": "Effective frozen loadout (including any `loaded_on_request` entries)."
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.SessionId"
+              }
+            ],
+            "description": "Session id."
+          }
+        },
+        "required": [
+          "session",
+          "loadout"
+        ],
         "type": "object"
       },
       "method.agent.receiver.SessionMemory": {
@@ -140811,6 +141666,13 @@
             ],
             "description": "File stem."
           },
+          "never": {
+            "description": "245: Groups, MCP servers, or non-base tools unconditionally turned off (`never:` always wins).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "paused": {
             "description": "Receives no wakes while true.",
             "type": "boolean"
@@ -140826,6 +141688,16 @@
             ],
             "default": null,
             "description": "201 §7.1: per-agent compactor profile; `None` = `agent.endless.profile`."
+          },
+          "profiles": {
+            "description": "245: Tool profiles stacked for this agent (`profiles: [a, b]` in `agents/<name>.md`).\n`None` = unprofiled (Everything); `Some([])` = base-floor only.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "proposed_by": {
             "description": "`agent:<name>` when this file came from `agent_propose` and is not yet approved (67 §6.5).",
@@ -140920,6 +141792,13 @@
               "string",
               "null"
             ]
+          },
+          "tools_extra": {
+            "description": "245: Extra groups or single tools added on top of stacked `profiles:`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "view_bytes": {
             "default": null,
@@ -142244,6 +143123,13 @@
             ],
             "description": "File stem."
           },
+          "never": {
+            "description": "245: Groups, MCP servers, or non-base tools unconditionally turned off (`never:` always wins).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "paused": {
             "description": "Receives no wakes while true.",
             "type": "boolean"
@@ -142259,6 +143145,16 @@
             ],
             "default": null,
             "description": "201 §7.1: per-agent compactor profile; `None` = `agent.endless.profile`."
+          },
+          "profiles": {
+            "description": "245: Tool profiles stacked for this agent (`profiles: [a, b]` in `agents/<name>.md`).\n`None` = unprofiled (Everything); `Some([])` = base-floor only.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "proposed_by": {
             "description": "`agent:<name>` when this file came from `agent_propose` and is not yet approved (67 §6.5).",
@@ -142353,6 +143249,13 @@
               "string",
               "null"
             ]
+          },
+          "tools_extra": {
+            "description": "245: Extra groups or single tools added on top of stacked `profiles:`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "view_bytes": {
             "default": null,
@@ -145225,6 +146128,13 @@
             ],
             "description": "File stem."
           },
+          "never": {
+            "description": "245: Groups, MCP servers, or non-base tools unconditionally turned off (`never:` always wins).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "paused": {
             "description": "Receives no wakes while true.",
             "type": "boolean"
@@ -145240,6 +146150,16 @@
             ],
             "default": null,
             "description": "201 §7.1: per-agent compactor profile; `None` = `agent.endless.profile`."
+          },
+          "profiles": {
+            "description": "245: Tool profiles stacked for this agent (`profiles: [a, b]` in `agents/<name>.md`).\n`None` = unprofiled (Everything); `Some([])` = base-floor only.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "proposed_by": {
             "description": "`agent:<name>` when this file came from `agent_propose` and is not yet approved (67 §6.5).",
@@ -145334,6 +146254,13 @@
               "string",
               "null"
             ]
+          },
+          "tools_extra": {
+            "description": "245: Extra groups or single tools added on top of stacked `profiles:`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "view_bytes": {
             "default": null,
@@ -163393,6 +164320,13 @@
               "null"
             ]
           },
+          "never": {
+            "description": "245: Optional groups/tools unconditionally disabled (`never:` always wins except base floor).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "notebook": {
             "default": null,
             "description": "144 §8: bind the new root to this notebook (`DocId` text); durable sessions only.",
@@ -163414,6 +164348,16 @@
             "description": "The session on another engine that opens this root over the node conn\n(67 §8, `_meta.theuth.parent`): it becomes this root's `parent` peer.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "profiles": {
+            "description": "245: Optional tool profile names to stack and freeze for this session at start.\nRefused on owner chats and root `theuth` desks (Ruling 5).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -163444,6 +164388,13 @@
           "system": {
             "description": "Mark the session as a hidden system/headless session (`SessionKind::System`, 233 §7.2).\nHidden from workspace lenses, session sidebars, search, and implicit project labels;\nresolves environments by project only (ignoring `workspace`).",
             "type": "boolean"
+          },
+          "tools_extra": {
+            "description": "245: Optional extra groups/tools added on top of `profiles`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "view": {
             "default": null,
@@ -176294,6 +177245,76 @@
         },
         "x-theuth-receiverSchema": {
           "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "roster"
+    },
+    {
+      "name": "agent_profiles_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "profiles",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "tools_extra",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "toolsExtra"
+          ]
+        },
+        {
+          "name": "never",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.roster.output.AgentFile"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.roster.receiver.AgentFile"
         }
       },
       "x-theuth-audience": "owner",
@@ -195585,6 +196606,81 @@
       "x-theuth-owner": "secrets"
     },
     {
+      "name": "profile_delete",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "profile_put",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "profile",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.Profile"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.Profile"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.Profile"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "profiles_list",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.output.ProfileSummary"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.receiver.ProfileSummary"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "project_create",
       "paramStructure": "by-position",
       "params": [
@@ -198708,6 +199804,32 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "session_loadout",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.SessionLoadoutInfo"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.SessionLoadoutInfo"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "session_memory",
       "paramStructure": "by-position",
       "params": [
@@ -198824,6 +199946,73 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "sessionsync"
+    },
+    {
+      "name": "session_restart_with_profiles",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "profiles",
+          "required": true,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "tools_extra",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "toolsExtra"
+          ]
+        },
+        {
+          "name": "never",
+          "required": false,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.RestartWithProfilesResult"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.RestartWithProfilesResult"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
     },
     {
       "name": "session_set_notebook",

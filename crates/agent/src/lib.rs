@@ -32,6 +32,8 @@ pub mod auto_archive;
 /// 232: runtime hooks bridging `agent`/`schedule` to `environments`.
 pub mod env_hooks;
 pub mod pathac;
+/// 245: Profiles engine — `load_group` loop-local tool, real-request token measurement, and DTOs.
+pub mod profiles;
 /// Artifacts RPC methods and typed clients.
 pub mod rpc_artifacts;
 pub mod rpc_attachments;
@@ -56,6 +58,8 @@ pub mod rpc_machines;
 pub mod rpc_messaging;
 /// Notebooks RPC methods and typed clients.
 pub mod rpc_notebooks;
+/// Profiles engine RPC methods (`profiles_list`, `profile_put`, `profile_delete`, `session_loadout`, `session_restart_with_profiles`).
+pub mod rpc_profiles;
 /// System prompt section RPC methods (list, edit, and reset core and plugin sections).
 pub mod rpc_prompts;
 pub mod rpc_session_state;
@@ -97,6 +101,7 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
         rpc_engine::rpc_module(server.clone()),
         rpc_machines::rpc_module(server.clone()),
         rpc_skills::rpc_module(server.clone()),
+        rpc_profiles::rpc_module(server.clone()),
         rpc_prompts::rpc_module(server.clone()),
         rpc_suffixes::rpc_module(server.clone()),
         rpc_timezones::rpc_module(server.clone()),
@@ -361,6 +366,14 @@ pub use supervisor::{
     ThawFromBackground, suspend_engine, suspended, thaw_engine,
 };
 #[cfg(not(target_os = "ios"))]
+pub use profiles::{
+    LOAD_GROUP_NAME, LoadGroupArgs, ProfileSummary, RestartWithProfilesResult, SessionLoadoutEvent,
+    SessionLoadoutInfo,
+};
+pub use supervisor::{
+    GetProfileMeasureConfig, GetSessionLoadout, InstallSessionLoadout, ProfileMeasureConfig,
+    RestartWithProfiles,
+};
 pub use supervisor::{RegisterNode, UnregisterNode};
 #[cfg(feature = "test-support")]
 pub use supervisor::{spawn_engine_agents, spawn_test_agents};
