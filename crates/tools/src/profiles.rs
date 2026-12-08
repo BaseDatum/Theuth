@@ -183,6 +183,9 @@ pub struct SessionLoadout {
     /// MCP server names (without `mcp:` prefix) forbidden via `never:`.
     #[serde(default)]
     pub never_mcp: BTreeSet<String>,
+    /// Whether all MCP servers and MCP tools are unconditionally forbidden via `never: ["mcp:*"]`.
+    #[serde(default)]
+    pub never_all_mcp: bool,
     /// `on_request` groups loaded mid-session via `load_group`, in chronological order.
     #[serde(default)]
     pub loaded_on_request: Vec<LoadedGroupEvent>,
@@ -211,6 +214,7 @@ impl SessionLoadout {
             all_mcp: true,
             mcp_servers: BTreeSet::new(),
             never_mcp: BTreeSet::new(),
+            never_all_mcp: false,
             loaded_on_request: Vec::new(),
             frozen_at_ms,
         }
@@ -314,6 +318,9 @@ impl SessionLoadout {
         if self.is_everything {
             return true;
         }
+        if self.never_all_mcp {
+            return false;
+        }
         let bare = normalize_mcp_bare(server);
         if self.never_mcp.contains(&bare) {
             return false;
@@ -322,12 +329,18 @@ impl SessionLoadout {
     }
 
     /// Whether an MCP tool (from `server`, registered as `tool_name`) is callable under this loadout.
+    ///
+    /// Precedence: `never` (single tool, all-MCP, server) -> `extra_tools` -> server.
     #[must_use]
     pub fn is_mcp_tool_callable(&self, server: &str, tool_name: &str) -> bool {
         if self.is_everything {
             return true;
         }
-        if self.never_tools.contains(tool_name) {
+        if self.never_tools.contains(tool_name) || self.never_all_mcp {
+            return false;
+        }
+        let bare = normalize_mcp_bare(server);
+        if self.never_mcp.contains(&bare) {
             return false;
         }
         if self.extra_tools.contains(tool_name) {
@@ -342,12 +355,15 @@ impl SessionLoadout {
         if self.is_mcp_tool_callable(server, tool_name) {
             return None;
         }
-        if self.never_tools.contains(tool_name) {
+        let bare = normalize_mcp_bare(server);
+        if self.never_tools.contains(tool_name)
+            || self.never_all_mcp
+            || self.never_mcp.contains(&bare)
+        {
             return Some(format!(
                 "{tool_name} is disabled by this session's profile (`never` list)"
             ));
         }
-        let bare = normalize_mcp_bare(server);
         Some(format!(
             "{tool_name} is disabled by this session's profile (MCP server `mcp:{bare}` is off)"
         ))
@@ -472,19 +488,24 @@ impl SessionLoadout {
         };
 
         let never_mcp: BTreeSet<String> = self.never_mcp.union(&child.never_mcp).cloned().collect();
-        let p_all_mcp = self.is_everything || self.all_mcp;
-        let c_all_mcp = child.is_everything || child.all_mcp;
-        let (all_mcp, mut mcp_servers) = match (p_all_mcp, c_all_mcp) {
-            (true, true) => (true, BTreeSet::new()),
-            (true, false) => (false, child.mcp_servers.clone()),
-            (false, true) => (false, self.mcp_servers.clone()),
-            (false, false) => (
-                false,
-                self.mcp_servers
-                    .intersection(&child.mcp_servers)
-                    .cloned()
-                    .collect(),
-            ),
+        let never_all_mcp = self.never_all_mcp || child.never_all_mcp;
+        let p_all_mcp = !self.never_all_mcp && (self.is_everything || self.all_mcp);
+        let c_all_mcp = !child.never_all_mcp && (child.is_everything || child.all_mcp);
+        let (all_mcp, mut mcp_servers) = if never_all_mcp {
+            (false, BTreeSet::new())
+        } else {
+            match (p_all_mcp, c_all_mcp) {
+                (true, true) => (true, BTreeSet::new()),
+                (true, false) => (false, child.mcp_servers.clone()),
+                (false, true) => (false, self.mcp_servers.clone()),
+                (false, false) => (
+                    false,
+                    self.mcp_servers
+                        .intersection(&child.mcp_servers)
+                        .cloned()
+                        .collect(),
+                ),
+            }
         };
         for m in &never_mcp {
             mcp_servers.remove(m);
@@ -505,10 +526,21 @@ impl SessionLoadout {
             all_mcp,
             mcp_servers,
             never_mcp,
+            never_all_mcp,
             loaded_on_request: Vec::new(),
             frozen_at_ms,
         }
     }
+}
+
+/// If `tool_name` uses the `<server>__<remote>` MCP prefix form, return `Some(server)`.
+/// No native builtin tool contains `"__"`.
+fn parse_mcp_prefixed_server(tool_name: &str) -> Option<&str> {
+    let (server, remote) = tool_name.split_once("__")?;
+    if server.is_empty() || remote.is_empty() {
+        return None;
+    }
+    Some(server)
 }
 
 /// Normalize an MCP server entry to bare server name (`"mcp:github"` -> `"github"`).
@@ -859,6 +891,7 @@ pub fn resolve_profiles(
     let mut never_groups: BTreeSet<String> = BTreeSet::new();
     let mut never_tools: BTreeSet<String> = BTreeSet::new();
     let mut never_mcp: BTreeSet<String> = BTreeSet::new();
+    let mut never_all_mcp = false;
 
     for raw in never {
         if raw.trim().is_empty() {
@@ -884,6 +917,7 @@ pub fn resolve_profiles(
             TargetEntry::AllMcp => {
                 all_mcp = false;
                 mcp_servers.clear();
+                never_all_mcp = true;
             }
             TargetEntry::SingleTool(tool) => {
                 if !is_base_tool(&tool) {
@@ -894,14 +928,18 @@ pub fn resolve_profiles(
         }
     }
 
-    // Remove any `extra_tools` whose owning native group was placed in `never_groups`
+    // Remove any `extra_tools` whose owning native group or MCP server was placed in `never:`
     // (unless it is in `BASE_TOOLS`, which is always included).
     extra_tools.retain(|t| {
-        if is_base_tool(t) {
+        if is_base_tool(t) || never_tools.contains(t) {
             return false;
         }
+        if let Some(server) = parse_mcp_prefixed_server(t) {
+            let bare = normalize_mcp_bare(server);
+            return !never_all_mcp && !never_mcp.contains(&bare);
+        }
         let g = builtins::category_of(t);
-        !never_groups.contains(g) && !never_tools.contains(t)
+        !never_groups.contains(g)
     });
 
     if all_skills {
@@ -920,6 +958,7 @@ pub fn resolve_profiles(
         all_mcp,
         mcp_servers,
         never_mcp,
+        never_all_mcp,
         loaded_on_request: Vec::new(),
         frozen_at_ms,
     })
@@ -1131,5 +1170,82 @@ mod tests {
         delete_profile(&tmp, "alpha").unwrap();
         assert_eq!(list_profiles(&tmp).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_never_overrides_tools_extra_for_server_and_wildcard() {
+        let base_profile = Profile {
+            name: "mcp-test".into(),
+            description: None,
+            groups: BTreeMap::new(),
+            skills: vec![],
+            mcp: vec!["mcp:github".into(), "mcp:linear".into()],
+            tools: vec!["profile_mcp_tool".into()],
+        };
+
+        // 1. `never: ["mcp:github"]` MUST block MCP tools from `github` even when listed in
+        //    `tools_extra` (bare name or `<server>__<tool>` prefixed name) or `profile.tools`.
+        let server_never = resolve_profiles(
+            std::slice::from_ref(&base_profile),
+            &["list_issues".into(), "github__create_issue".into()],
+            &["mcp:github".into()],
+            1_700_000_000_000,
+        )
+        .unwrap();
+        assert!(!server_never.is_mcp_server_callable("github"));
+        assert!(
+            !server_never.is_mcp_tool_callable("github", "list_issues"),
+            "bare MCP tool in tools_extra must be refused under never: [mcp:github]"
+        );
+        assert!(
+            !server_never.is_mcp_tool_callable("github", "github__create_issue"),
+            "prefixed MCP tool in tools_extra must be refused under never: [mcp:github]"
+        );
+        assert!(
+            !server_never.is_mcp_tool_callable("github", "profile_mcp_tool"),
+            "MCP tool in profile.tools must be refused under never: [mcp:github]"
+        );
+        assert!(
+            server_never
+                .mcp_tool_refusal("github", "list_issues")
+                .is_some_and(|r| r.contains("never")),
+            "refusal should cite `never` list"
+        );
+        assert!(
+            !server_never.extra_tools.contains("github__create_issue"),
+            "prefixed MCP tool from never_mcp server should be stripped from extra_tools"
+        );
+        // Unrelated allowed MCP server stays callable.
+        assert!(server_never.is_mcp_server_callable("linear"));
+        assert!(server_never.is_mcp_tool_callable("linear", "list_issues"));
+
+        // 2. `never: ["mcp:*"]` MUST record `never_all_mcp` and refuse every MCP tool,
+        //    even when listed in `tools_extra` or `profile.tools`.
+        let wildcard_never = resolve_profiles(
+            &[base_profile],
+            &["list_issues".into(), "linear__create_ticket".into()],
+            &["mcp:*".into()],
+            1_700_000_000_000,
+        )
+        .unwrap();
+        assert!(wildcard_never.never_all_mcp);
+        assert!(!wildcard_never.is_mcp_server_callable("github"));
+        assert!(!wildcard_never.is_mcp_server_callable("linear"));
+        assert!(
+            !wildcard_never.is_mcp_tool_callable("linear", "list_issues"),
+            "bare MCP tool in tools_extra must be refused under never: [mcp:*]"
+        );
+        assert!(
+            !wildcard_never.is_mcp_tool_callable("linear", "linear__create_ticket"),
+            "prefixed MCP tool in tools_extra must be refused under never: [mcp:*]"
+        );
+        assert!(
+            !wildcard_never.is_mcp_tool_callable("linear", "profile_mcp_tool"),
+            "MCP tool in profile.tools must be refused under never: [mcp:*]"
+        );
+        assert!(
+            !wildcard_never.extra_tools.contains("linear__create_ticket"),
+            "prefixed MCP tool should be stripped from extra_tools under never: [mcp:*]"
+        );
     }
 }
