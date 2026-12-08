@@ -18,6 +18,7 @@ anyhow = { workspace = true }
 async-trait = { workspace = true }
 bytemuck = { workspace = true }
 futures = { workspace = true }
+gltf = { workspace = true }
 kameo = { workspace = true }
 parking_lot = { workspace = true }
 png = { workspace = true }
