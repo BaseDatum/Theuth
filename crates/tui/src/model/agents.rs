@@ -34,7 +34,9 @@ impl Model {
                 self.default_model = model;
                 return;
             }
-            AgentEvent::FavoriteModelsChanged { .. } => return,
+            AgentEvent::FavoriteModelsChanged { .. } | AgentEvent::PauseAllChanged { .. } => {
+                return;
+            }
             // 83 §3: global; the draft header (no session open) follows it
             // unless the draft picked its own effort (148 R1).
             AgentEvent::DefaultEffortChanged { effort } => {
@@ -557,6 +559,7 @@ impl Model {
             | AgentEvent::DefaultModelChanged { .. }
             | AgentEvent::DefaultEffortChanged { .. }
             | AgentEvent::FavoriteModelsChanged { .. }
+            | AgentEvent::PauseAllChanged { .. }
             | AgentEvent::SkillsChanged { .. } => {}
             // 212 §12: the agent's own status replaces the activity word until the turn ends.
             AgentEvent::StatusChanged { status, .. } => self.status = Some(status),

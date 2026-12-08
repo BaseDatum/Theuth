@@ -292,6 +292,28 @@ pub async fn start(
     rt.subscribe::<Studies, schedule::ScheduleEvent>(&actor)
         .await;
     rt.subscribe::<Studies, agent::AgentEvent>(&actor).await;
+    // Master kill switch (`pause_all`): cancel any in-flight study measurements when paused.
+    {
+        let root = env.root.clone();
+        let mut pause_watch = rt.pause_all_watch();
+        let shutdown = rt.shutdown.clone();
+        tokio::spawn(async move {
+            let mut was_paused = pause_watch.borrow().paused;
+            loop {
+                tokio::select! {
+                    () = shutdown.cancelled() => break,
+                    changed = pause_watch.changed() => {
+                        if changed.is_err() { break }
+                        let now_paused = pause_watch.borrow_and_update().paused;
+                        if !was_paused && now_paused {
+                            actor::cancel_all(&root);
+                        }
+                        was_paused = now_paused;
+                    }
+                }
+            }
+        });
+    }
     // §8.5 restart recovery, then the attention source (§13.1).
     if let Err(e) = actor::recover(&env).await {
         tracing::warn!("autoresearch recovery: {e}");

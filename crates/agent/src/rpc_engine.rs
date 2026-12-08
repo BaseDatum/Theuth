@@ -266,6 +266,13 @@ pub trait EngineApi {
     /// watching session hosted on this engine. Owner only.
     #[method(name = "terminal_wake", with_extensions)]
     async fn terminal_wake(&self, wake: TerminalWake) -> RpcResult<()>;
+    /// Read the mesh-wide master kill switch (`pause_all`) state. Owner only.
+    #[method(name = "pause_all_get", with_extensions)]
+    async fn pause_all_get(&self) -> RpcResult<runtime::PauseAll>;
+    /// Flip the mesh-wide master kill switch (`pause_all`), applying immediately
+    /// on this engine and replicating across the mesh. Idempotent. Owner only.
+    #[method(name = "pause_all_set", with_extensions)]
+    async fn pause_all_set(&self, paused: bool) -> RpcResult<runtime::PauseAll>;
 }
 
 /// Convert a kameo `SendError<M, String>` to an RPC error.
@@ -816,6 +823,43 @@ impl EngineApiServer for Server {
             let _ = agents.tell(notice).await;
         }
         Ok(())
+    }
+
+    async fn pause_all_get(&self, ext: &Extensions) -> RpcResult<runtime::PauseAll> {
+        rpc_core::owner(ext)?;
+        if let Ok(Some(agents)) = ActorRef::<crate::Agents>::lookup(crate::AGENT_ACTOR) {
+            return agents
+                .ask(crate::PauseAllGet)
+                .await
+                .map_err(|e| failed(e.to_string()));
+        }
+        Ok(self.rt.pause_all_state())
+    }
+
+    async fn pause_all_set(&self, ext: &Extensions, paused: bool) -> RpcResult<runtime::PauseAll> {
+        rpc_core::owner(ext)?;
+        if let Ok(Some(_agents)) = ActorRef::<crate::Agents>::lookup(crate::AGENT_ACTOR) {
+            return ask::<crate::Agents, _>(crate::AGENT_ACTOR, crate::PauseAllSet { paused })
+                .await;
+        }
+        // Fallback when `Agents` is not running (e.g. minimal RPC-only harness):
+        let cur = self.rt.pause_all_state();
+        if cur.paused == paused {
+            return Ok(cur);
+        }
+        let next = if paused {
+            runtime::PauseAll::active(runtime::pause_all::now_ms(), mesh::self_name())
+        } else {
+            runtime::PauseAll::inactive()
+        };
+        self.rt
+            .pause_all_gate()
+            .set(next.clone())
+            .map_err(|e| failed(format!("pause_all persist: {e}")))?;
+        self.rt
+            .publish(crate::AgentEvent::pause_all_changed(next.clone()))
+            .await;
+        Ok(next)
     }
 }
 

@@ -292,10 +292,12 @@ impl Side {
         .await
         .map_err(|e| e.to_string())?;
         let started = Instant::now();
+        let owner_session =
+            crate::loop_::side_call_allowed_while_paused(kind).then_some(self.session);
         let call = async {
             let mut stream = current
                 .backend
-                .stream(&current.model, req, &opts, self.session)
+                .stream_with_owner(&current.model, req, &opts, self.session, owner_session)
                 .await?;
             while let Some(ev) = stream.next().await {
                 if let ChatStreamEvent::End(end) = ev? {

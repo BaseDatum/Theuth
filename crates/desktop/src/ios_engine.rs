@@ -1291,14 +1291,16 @@ impl IosCompositionApiServer for Server {
         options: CreateSessionOptions,
     ) -> RpcResult<SessionOpen> {
         let peer = peer(ext)?;
-        let open = ask::<Agents, _>(
-            agent::AGENT_ACTOR,
-            agent::CreateSession {
-                options,
-                peer: Some((peer.id(), peer.closed_token())),
-            },
-        )
-        .await?;
+        let is_owner_root = options.parent_session.is_none();
+        let req = agent::CreateSession {
+            options,
+            peer: Some((peer.id(), peer.closed_token())),
+        };
+        let open = if is_owner_root {
+            ask::<Agents, _>(agent::AGENT_ACTOR, agent::OwnerCreateSession(req)).await?
+        } else {
+            ask::<Agents, _>(agent::AGENT_ACTOR, req).await?
+        };
         self.track(&open, peer.id());
         Ok(open)
     }
