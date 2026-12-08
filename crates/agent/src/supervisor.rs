@@ -331,10 +331,10 @@ pub struct Agents {
     /// `TurnFinished` lands as `"cancelled"`, `hand_off` suppresses the
     /// redundant `<subagent_result>` wake to the parent.
     stopped_by_parent: HashSet<SessionId>,
-    /// Quiet-children state per child session: `progress` flag (default `true`;
-    /// `false` opts into quiet mode), suppressed interim turn-end digest,
-    /// pending suppressed final, and last delivered text for byte-identical
-    /// dedup within a task.
+    /// Quiet-children state per child session: `progress` opt-in (default
+    /// `false`: quiet mode), suppressed interim turn-end digest, pending
+    /// suppressed final, and last delivered text for byte-identical dedup
+    /// within a task.
     child_delivery: HashMap<SessionId, ChildDelivery>,
     /// Idle backstop before flushing a suppressed child turn-end when no
     /// further turn runs (default: [`SUPPRESSED_IDLE_FLUSH_AFTER`]).
@@ -772,9 +772,11 @@ impl Drop for SuppressedCandidate {
 struct FlushSuppressedIdle;
 
 /// Quiet-children delivery state per child session.
+#[derive(Default)]
 struct ChildDelivery {
-    /// From `spawn_subagent(progress: …)` (default `true`): deliver every turn end.
-    /// `false` opts into quiet mode (suppress interim turn-ends while pending work remains).
+    /// Opt-in from `spawn_subagent(progress: true)`: deliver every turn end.
+    /// Default `false` enables quiet mode (suppress interim turn-ends while
+    /// pending work remains).
     progress: bool,
     /// Number of interim turn-ends suppressed since the last delivery to the parent.
     suppressed_count: usize,
@@ -790,19 +792,6 @@ struct ChildDelivery {
     /// consumption starts a new task (clearing prior suppressed state only once
     /// a real turn actually consumes the input, not on enqueue).
     new_task_tickets: HashSet<u64>,
-}
-
-impl Default for ChildDelivery {
-    fn default() -> Self {
-        Self {
-            progress: true,
-            suppressed_count: 0,
-            suppressed_tail: Vec::new(),
-            pending_final: None,
-            last_delivered: None,
-            new_task_tickets: HashSet::new(),
-        }
-    }
 }
 
 /// UTF-8 safe byte-prefix truncation: never slices inside a multi-byte char.
@@ -952,9 +941,9 @@ pub struct SpawnChild {
     /// 139 §7.4: the `spawn_subagent` call's id — the `waits(child_result)`
     /// row's key; empty when no tool call spawned it (tests, internal).
     pub call_id: String,
-    /// From `spawn_subagent(progress: …)` (default `true`): deliver every child
-    /// turn end to the parent; `false` enables quiet mode (suppress interim
-    /// turn-ends until the final result).
+    /// Opt-in from `spawn_subagent(progress: true)`: deliver every child turn
+    /// end to the parent instead of suppressing interim turns until the final
+    /// result (default `false`: quiet mode).
     pub progress: bool,
 }
 
@@ -4337,11 +4326,11 @@ impl Agents {
         let scope = owned.map(|o| o.scope);
         let cancelled = owned.is_some_and(|o| o.cancelled);
 
-        // Quiet children: by default (`progress: true`), deliver every interim
-        // turn-end; when opted into quiet mode (`progress: false`), suppress
-        // interim turn-ends while the child still has pending work (errors/stops,
-        // cancelled scopes, and already-answered parent waits always proceed).
-        let progress = self.child_delivery.get(&child).is_none_or(|d| d.progress);
+        // Quiet children: by default (`progress: false`), suppress interim
+        // turn-ends while the child still has pending work; opt-in
+        // `progress: true`, errors/stops, cancelled scopes, and already-answered
+        // parent waits always proceed.
+        let progress = self.child_delivery.get(&child).is_some_and(|d| d.progress);
         let has_pending_work = self.child_has_pending_work(child).await;
         if !progress && !is_error && !cancelled && !parent_answered && has_pending_work {
             let now = tokio::time::Instant::now();
@@ -7416,12 +7405,11 @@ impl Agents {
         self.bound.retain(|(s, _), _| !targets.contains(s));
         // Quiet children (N2): clear per-child delivery state (suppressed
         // count/tail, pending candidate, last_delivered) on stop while keeping
-        // any spawn-time `progress: false` quiet-mode opt-in if the parent
-        // revives it later.
+        // any spawn-time `progress: true` opt-in if the parent revives it later.
         for &id in &targets {
             if let Some(d) = self.child_delivery.get_mut(&id) {
                 d.reset_all();
-                if d.progress {
+                if !d.progress {
                     self.child_delivery.remove(&id);
                 }
             }
@@ -9145,8 +9133,8 @@ impl Message<SpawnChild> for Agents {
         if let (Some(_), Some(model)) = (&agent_name, &m.model) {
             self.requested_models.insert(id, model.clone());
         }
-        if !m.progress {
-            self.child_delivery.entry(id).or_default().progress = false;
+        if m.progress {
+            self.child_delivery.entry(id).or_default().progress = true;
         }
         // 139 §7.4 (W3): the parent's `waits(child_result)` row.
         child_waits::child_spawned(self, m.parent, id, &m.call_id, agent_name.as_deref()).await;
@@ -35082,16 +35070,16 @@ for line in sys.stdin:
             assert!(rows[1].text.contains("[child turn cancelled]"));
         }
 
-        /// 5. `progress: true` (the default) delivers one parent input per child
-        ///    turn end, `progress: false` opts into quiet mode, and
-        ///    `SpawnSubagentArgs` / tool description document both.
+        /// 5. `progress: true` opts into delivering one parent input per child
+        ///    turn end (default `false`: quiet mode), and `SpawnSubagentArgs` /
+        ///    tool description document it.
         #[tokio::test]
         async fn progress_true_restores_per_turn_delivery() {
             // Schema & tool description checks.
             let schema = serde_json::to_value(schemars::schema_for!(SpawnSubagentArgs)).unwrap();
             let prop = &schema["properties"]["progress"];
             assert_eq!(prop["type"], "boolean", "{schema}");
-            assert_eq!(prop["default"], true, "{schema}");
+            assert_eq!(prop["default"], false, "{schema}");
             let scratch_desc = crate::test_dir("quiet-desc");
             let desc = SpawnSubagentTool {
                 data_dir: scratch_desc.path().to_path_buf(),
@@ -35099,10 +35087,9 @@ for line in sys.stdin:
             }
             .description();
             assert!(desc.contains("progress: true"), "{desc}");
-            assert!(desc.contains("progress: false"), "{desc}");
             assert!(desc.contains("interim turn ends"), "{desc}");
 
-            // `progress: true` delivers every turn end.
+            // Opt-in `progress: true` delivers every turn end.
             let (_scratch, mut a) = agents_with(true).await;
             let (p, _) = in_turn(&mut a).await;
             let child = kid(&mut a, p, "verbose").await;
@@ -35141,8 +35128,8 @@ for line in sys.stdin:
             let (flag_prog, flag_quiet) = agents
                 .ask(With(move |a: &mut Agents| {
                     (
-                        a.child_delivery.get(&c_prog).is_none_or(|d| d.progress),
-                        a.child_delivery.get(&c_quiet).is_none_or(|d| d.progress),
+                        a.child_delivery.get(&c_prog).is_some_and(|d| d.progress),
+                        a.child_delivery.get(&c_quiet).is_some_and(|d| d.progress),
                     )
                 }))
                 .await
@@ -35764,13 +35751,8 @@ for line in sys.stdin:
             .await
             .unwrap();
             assert!(
-                a.child_delivery.get(&child).is_some_and(|d| !d.progress
-                    && d.suppressed_count == 0
-                    && d.suppressed_tail.is_empty()
-                    && d.pending_final.is_none()
-                    && d.last_delivered.is_none()
-                    && d.new_task_tickets.is_empty()),
-                "stop_child must clear quiet child's delivery state while preserving progress: false"
+                !a.child_delivery.contains_key(&child),
+                "stop_child must remove default quiet child's delivery entry"
             );
 
             // Reviving the child later with "Done." delivers cleanly with no stale digest.
@@ -35780,8 +35762,10 @@ for line in sys.stdin:
             assert_eq!(rows.len(), 2);
             assert_eq!(rows[1].text, "Done.");
 
-            // Stopping a default (`progress: true`) child removes its delivery entry completely.
+            // Stopping an opt-in (`progress: true`) child preserves its `progress`
+            // opt-in while clearing per-task delivery state.
             let verbose = kid(&mut a, p, "verbose").await;
+            a.child_delivery.entry(verbose).or_default().progress = true;
             finish_turn(&mut a, verbose, "Verbose done.", "end_turn").await;
             assert!(a.child_delivery.contains_key(&verbose));
             a.stop_child(StopChild {
@@ -35793,8 +35777,13 @@ for line in sys.stdin:
             .await
             .unwrap();
             assert!(
-                !a.child_delivery.contains_key(&verbose),
-                "stop_child must drop default-progress child's delivery entry"
+                a.child_delivery.get(&verbose).is_some_and(|d| d.progress
+                    && d.suppressed_count == 0
+                    && d.suppressed_tail.is_empty()
+                    && d.pending_final.is_none()
+                    && d.last_delivered.is_none()
+                    && d.new_task_tickets.is_empty()),
+                "stop_child must clear verbose child's delivery state while preserving progress: true"
             );
         }
 
@@ -36502,15 +36491,20 @@ for line in sys.stdin:
         }
 
         /// Default spawn with NO `progress` argument (deserialised from JSON
-        /// without the key, through the real `SpawnChild` path) delivers
-        /// interim turn-ends to the parent while pending work remains.
+        /// without the key, through the real `SpawnChild` path) defaults to
+        /// quiet mode (`progress: false`): interim turn-ends while pending
+        /// work remains are suppressed and summarised on the final delivery.
         #[tokio::test]
-        async fn quiet_children_default_spawn_delivers_interim_turn_ends() {
+        async fn quiet_children_default_spawn_suppresses_interim_turn_ends() {
             let args: SpawnSubagentArgs = serde_json::from_value(serde_json::json!({
                 "task": "run checks",
                 "name": "worker",
             }))
             .unwrap();
+            assert!(
+                !args.progress,
+                "SpawnSubagentArgs.progress must default to false (quiet mode)"
+            );
 
             let (_scratch, a) = agents_with(true).await;
             let store = a.store.clone();
@@ -36532,11 +36526,20 @@ for line in sys.stdin:
                 .await
                 .unwrap();
 
-            // Admit a pending background op on `child` so `has_pending_work` is true.
+            // Consume the initial spawn brief ticket and admit a pending
+            // background op on `child` so `has_pending_work` is driven solely
+            // by the background job.
             let job = dummy_op(child, tools::Kind::Command("cargo test"));
             let job_id = job.id;
             agents
                 .ask(With(move |a: &mut Agents| {
+                    for (id, _) in a.ledger.pending_for_test(child) {
+                        a.ledger.consumed(InputConsumed {
+                            session: child,
+                            id,
+                            turn: TurnId::new(),
+                        });
+                    }
                     a.ledger.admit_op(&job);
                 }))
                 .await
@@ -36583,16 +36586,19 @@ for line in sys.stdin:
 
             let mut rows = store.peer_records(p, None, 20).await.unwrap();
             rows.retain(|r| r.receipt.to == format!("session:{p}"));
-            rows.reverse();
-            let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
-            assert_eq!(
-                texts,
-                vec!["interim 1: compiling", "interim 2: running tests"],
-                "default spawn without progress key must deliver interim turn-ends"
+            assert!(
+                rows.is_empty(),
+                "default spawn without progress key must suppress interim turn-ends: {rows:?}"
             );
 
-            // Settle the background job and deliver the final turn as well.
-            agents.ask(Settle::Finished { op: job_id }).await.unwrap();
+            // Retire the background job and complete the final turn -> one parent
+            // delivery carrying the suppressed-interim digest.
+            agents
+                .ask(With(move |a: &mut Agents| {
+                    a.ledger.retire_op(job_id);
+                }))
+                .await
+                .unwrap();
             let t_final = TurnId::new();
             agents
                 .ask(TurnEntered {
@@ -36631,15 +36637,12 @@ for line in sys.stdin:
 
             let mut rows = store.peer_records(p, None, 20).await.unwrap();
             rows.retain(|r| r.receipt.to == format!("session:{p}"));
-            rows.reverse();
-            let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
-            assert_eq!(
-                texts,
-                vec![
-                    "interim 1: compiling",
-                    "interim 2: running tests",
-                    "all green"
-                ]
+            assert_eq!(rows.len(), 1, "expected single final delivery: {rows:?}");
+            assert!(rows[0].text.starts_with("all green"), "{}", rows[0].text);
+            assert!(
+                rows[0].text.contains("(2 interim updates suppressed)"),
+                "{}",
+                rows[0].text
             );
         }
 
