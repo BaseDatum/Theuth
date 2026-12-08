@@ -58,6 +58,7 @@ pub mod mcp;
 pub mod osc_hooks;
 pub mod osc_segment;
 pub mod proctree;
+pub mod profiles;
 pub mod project_gate;
 pub mod pty;
 pub mod registry;
@@ -123,6 +124,10 @@ pub use mcp::{
     TestServer, invalidate_session_env_mcp, peers_changed, set_machine, set_paired_check,
 };
 pub use proctree::{PtyThresholds, TreeQuiet};
+pub use profiles::{
+    BASE_TOOLS, GroupState, LoadGroupOutcome, LoadGroupResult, LoadedGroupEvent, PROFILES_DIR,
+    Profile, SessionLoadout, SessionSubject, is_base_tool, on_request_menu,
+};
 pub use pty::{
     AttachWatcher, Cell, CloseOwnerTerminal, Color, DetachWatchers, Key, ListAllTerminals,
     ListRunningOwnerTerminals, ListTerminals, LookupTerminal, OpenOwnerTerminal,
@@ -151,9 +156,9 @@ pub use registry::{
     UpsertToolCategory, mcp_server_key,
 };
 pub use registry::{
-    Allowlisted, CancelCalls, ContactScoped, EffectiveCap, InstallResources, RemoveResources,
-    RestoreApprovals, RestoreHidden, SetAllowOnly, SetNoLan, SetNonOwnerThread, SetPromoteAfter,
-    SetTurnCap, mark_non_owner_thread,
+    Allowlisted, CancelCalls, ContactScoped, EffectiveCap, GetLoadout, InstallResources,
+    ListToolCatalog, LoadGroup, RemoveResources, RestoreApprovals, RestoreHidden, SetAllowOnly,
+    SetLoadout, SetNoLan, SetNonOwnerThread, SetPromoteAfter, SetTurnCap, mark_non_owner_thread,
 };
 pub use reminder::{
     CancelReminder, CancelReminders, RearmReminder, ReminderEvent, ReminderView, SetReminder,
