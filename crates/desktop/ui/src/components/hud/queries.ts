@@ -8,6 +8,7 @@ import { ATTENTION_SIM, SECRET_REQUESTS_SIM, crowdedFlag, simFlag } from '@/comp
 import { errorText } from '@/components/settings/shared'
 import { keys as taskKeys } from '@/components/tasks/queries'
 import { queryKeys, useApi } from '@/lib/rpc'
+import type { Api } from '@/rpc/bindings/client'
 import { useConnection } from '@/store/connection'
 import type { ContextBreakdown } from "@/rpc/bindings/method.agent.output"
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
@@ -415,6 +416,12 @@ export function useAttentionActions(opts: { report?: ReportItemError } = {}) {
       },
     }),
     unpause: useItemAction((name: string) => api.agent_pause(name, false), (name, i) => i.kind === 'budget' && i.agent === name, { keys, report }),
+    /** An item's own action (`AttentionItem.actions`): its method with its params, through the client; the item leaves the list at once and returns with the error when the call fails. */
+    act: useItemAction(
+      ({ call }: { id: string; call: (api: Api) => Promise<unknown> }) => call(api),
+      (v, i) => i.id === v.id,
+      { keys, report },
+    ),
     /** 79 §6.6: Done / Cancel on a hand-off card; the pop-out's banner and the row's chip read the same list. */
     handoff: useItemAction(({ id, outcome }: { id: string; outcome: 'done' | 'cancelled' }) => api.handoff_resolve(id, outcome), (v, i) => i.id === `handoff:${v.id}`, { keys: [HANDOFFS_KEY], report }),
     /** 183 §7.6: a `contact_first` item's Allow once (`ask`) · Always (`allow`) · Block (`block`). */
