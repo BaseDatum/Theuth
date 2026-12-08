@@ -20,7 +20,7 @@ export function PauseAllBanner() {
             Resume
           </Button>
         </div>
-        <p className="mt-0.5 text-xs text-fg-secondary">Your chats keep running. Agent wakes, reminders and routines wait.</p>
+        <p className="mt-0.5 text-xs text-fg-secondary">Your chats run. Wakes, reminders, routines wait.</p>
       </div>
       {p.error && (
         <p role="alert" className="px-1 text-[13px] text-destructive">

@@ -217,7 +217,7 @@ test('a PauseAllChanged event flips the bar, the Settings switch and the chat ba
   expect(text(chip())).toBe('Automation paused · Resume')
   expect(toggle()!.getAttribute('aria-checked')).toBe('true')
   expect(text(banner())).toContain('Automation paused')
-  expect(text(banner())).toContain('Your chats keep running. Agent wakes, reminders and routines wait.')
+  expect(text(banner())).toContain('Your chats run. Wakes, reminders, routines wait.')
   await event(IDLE)
   expect(barPause()).not.toBeNull()
   expect(chip()).toBeNull()
