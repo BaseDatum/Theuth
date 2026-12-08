@@ -133,6 +133,7 @@ impl GuardrailTracker {
     ///
     /// Returns `Some(alert)` the FIRST time this subagent triggers pacer detection, and
     /// `None` if it does not qualify or has already been flagged (deduped by stable id).
+    #[allow(clippy::too_many_arguments)]
     pub fn record_completed_turn_at(
         &self,
         shared: &Shared,

@@ -33,7 +33,7 @@ fn direct_tool(name: &str) -> agent::TurnToolCall {
     }
 }
 
-/// 1. Pacer fixture fires exactly once (second pass does not add a second Attention item),
+/// Pacer fixture fires exactly once (second pass does not add a second Attention item),
 /// raises one owner Attention item with turn count + sample reply, and NEVER pauses or stops.
 #[test]
 fn pacer_fixture_fires_exactly_once_and_does_not_pause() {
@@ -147,7 +147,7 @@ fn pacer_fixture_fires_exactly_once_and_does_not_pause() {
     });
 }
 
-/// 2. A real worker (turns with read_file/shell calls, or replies >= 10 words, or
+/// A real worker (turns with read_file/shell calls, or replies >= 10 words, or
 /// non-consecutive pacer turns, or a non-subagent root) does not fire.
 #[test]
 fn real_worker_does_not_fire_pacer() {
@@ -260,7 +260,7 @@ fn real_worker_does_not_fire_pacer() {
     );
 }
 
-/// 3. Spawn loop: 6 near-identical spawns within one hour fire EXACTLY ONCE (deduped across
+/// Spawn loop: 6 near-identical spawns within one hour fire EXACTLY ONCE (deduped across
 /// further spawns), surface one Attention item with brief prefix + count, and never pause.
 #[test]
 fn spawn_loop_six_near_identical_spawns_fires_once() {
@@ -370,7 +370,7 @@ fn spawn_loop_six_near_identical_spawns_fires_once() {
     });
 }
 
-/// 4. Spawn loop: 6 genuinely different briefs in one hour do not fire.
+/// Spawn loop: 6 genuinely different briefs in one hour do not fire.
 #[test]
 fn spawn_loop_six_different_briefs_does_not_fire() {
     let shared = desk::Shared::default();
@@ -396,7 +396,7 @@ fn spawn_loop_six_different_briefs_does_not_fire() {
     assert!(tracker.alerts().is_empty());
 }
 
-/// 5. Spawn loop: 5 near-identical spawns in one hour do not fire, and entries older
+/// Spawn loop: 5 near-identical spawns in one hour do not fire, and entries older
 /// than one hour roll out of the window.
 #[test]
 fn spawn_loop_five_near_identical_spawns_does_not_fire() {
