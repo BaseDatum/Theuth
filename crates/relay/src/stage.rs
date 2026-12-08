@@ -7,29 +7,35 @@
 //! using the engine's existing FIPS 204 ML-DSA-65 link-3 identity (`<data_dir>/link/identity.mldsa`).
 //! The relay stays blind to pairings and creates no new keys:
 //!
-//! - `POST /stage/v1/{stage_id}`: authenticates the engine's ML-DSA-65 pubkey against `stage_id`,
-//!   verifies its signature over `theuth/stage/v1\n{stage_id}\n{seq}\n{payload_hash}`, enforces
-//!   monotonic `seq`, stores the latest [`MAX_HISTORY`] records and latest `readers` allowlist,
-//!   and responds `204` (`403` on auth failure, `409` on stale/replayed `seq`, `503` on cap).
-//! - `POST /stage/v1/{stage_id}/read`: checks `at` within ±120 s and verifies the device's
-//!   ML-DSA-65 signature over `theuth/stage-read/v1\n{stage_id}\n{at}` (`403` on failure without
-//!   revealing slot existence), returns `404` when the slot is absent or expired (before checking
-//!   `readers`), returns `403` when `sha256(device_pubkey)` is not in `readers`, or `200` JSON
-//!   with `Cache-Control: no-store`.
+//! - `POST /stage/v1/{stage_id}`: enforces a per-IP token-bucket rate limit (`429`), authenticates
+//!   the engine's ML-DSA-65 pubkey against `stage_id`, verifies its signature over
+//!   `theuth/stage/v1\n{stage_id}\n{seq}\n{payload_hash}`, enforces monotonic `seq`, stores the
+//!   latest [`MAX_HISTORY`] records and latest `readers` allowlist, and responds `204` (`403` on
+//!   auth failure, `409` on stale/replayed `seq`, `503` on cap).
+//! - `POST /stage/v1/{stage_id}/read`: enforces the per-IP token-bucket rate limit (`429`), checks
+//!   `at` within ±120 s and verifies the device's ML-DSA-65 signature over
+//!   `theuth/stage-read/v1\n{stage_id}\n{at}` (`403` on failure without revealing slot existence),
+//!   returns `404` when the slot is absent or expired (before checking `readers`), returns `403`
+//!   when `sha256(device_pubkey)` is not in `readers`, or `200` JSON with
+//!   `Cache-Control: no-store`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
+use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::header::CACHE_CONTROL;
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::header::{CACHE_CONTROL, RETRY_AFTER};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+
+use crate::push::limits::TokenBucket;
 
 /// How long a stage slot lives from its last accepted post (24 hours).
 pub const TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -45,6 +51,14 @@ pub const READ_CLOCK_SKEW_SECS: u64 = 120;
 pub const DEFAULT_MAX_ENTRIES: usize = 4096;
 /// Default cap on total tracked slot bytes; posts past it answer 503.
 pub const DEFAULT_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Default per-IP token-bucket burst for `/stage/v1/*`.
+pub const DEFAULT_RATE_BURST: f64 = 30.0;
+/// Default per-IP token-bucket refill rate (tokens per second) for `/stage/v1/*`.
+pub const DEFAULT_RATE_PER_SEC: f64 = 1.0;
+/// Default cap on simultaneously tracked per-IP rate-limit buckets.
+pub const DEFAULT_MAX_IP_BUCKETS: usize = 65_536;
+/// Minimum interval between opportunistic sweeps of idle full IP buckets.
+const IP_BUCKET_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Domain-separation prefix for `POST /stage/v1/{stage_id}` signatures.
 pub const STAGE_POST_TAG: &[u8] = b"theuth/stage/v1\n";
@@ -171,12 +185,68 @@ impl Store {
     }
 }
 
+struct IpLimiter {
+    buckets: HashMap<IpAddr, TokenBucket>,
+    last_sweep: Instant,
+}
+
+impl IpLimiter {
+    fn new(now: Instant) -> Self {
+        Self {
+            buckets: HashMap::new(),
+            last_sweep: now,
+        }
+    }
+
+    fn prune_idle(&mut self, rate_per_sec: f64, burst: f64, now: Instant) {
+        self.buckets
+            .retain(|_, b| !b.is_full(rate_per_sec, burst, now));
+        self.last_sweep = now;
+    }
+
+    fn allow(
+        &mut self,
+        ip: IpAddr,
+        rate_per_sec: f64,
+        burst: f64,
+        cap: usize,
+        now: Instant,
+    ) -> Result<(), u64> {
+        if !self.buckets.is_empty()
+            && now.saturating_duration_since(self.last_sweep) >= IP_BUCKET_SWEEP_INTERVAL
+        {
+            self.prune_idle(rate_per_sec, burst, now);
+        }
+
+        if let Some(bucket) = self.buckets.get_mut(&ip) {
+            return bucket.take(rate_per_sec, burst, now);
+        }
+
+        if self.buckets.len() >= cap {
+            self.prune_idle(rate_per_sec, burst, now);
+            if self.buckets.len() >= cap {
+                return Err(1);
+            }
+        }
+
+        let mut bucket = TokenBucket::new(burst, now);
+        let res = bucket.take(rate_per_sec, burst, now);
+        self.buckets.insert(ip, bucket);
+        res
+    }
+}
+
 /// Bounded, lazily expired in-memory store for engine stage slots.
 pub struct Stages {
     store: Mutex<Store>,
     ttl: Duration,
     max_entries: usize,
     max_bytes: usize,
+    proxy_hops: usize,
+    ip_limiter: Mutex<IpLimiter>,
+    rate_burst: f64,
+    rate_per_sec: f64,
+    max_ip_buckets: usize,
 }
 
 impl Default for Stages {
@@ -186,24 +256,67 @@ impl Default for Stages {
             ttl: TTL,
             max_entries: DEFAULT_MAX_ENTRIES,
             max_bytes: DEFAULT_MAX_BYTES,
+            proxy_hops: 0,
+            ip_limiter: Mutex::new(IpLimiter::new(Instant::now())),
+            rate_burst: DEFAULT_RATE_BURST,
+            rate_per_sec: DEFAULT_RATE_PER_SEC,
+            max_ip_buckets: DEFAULT_MAX_IP_BUCKETS,
         }
     }
 }
 
 impl Stages {
+    /// Configure trusted proxy hops used when resolving the client IP from `X-Forwarded-For`.
+    pub fn with_proxy_hops(mut self, proxy_hops: usize) -> Self {
+        self.proxy_hops = proxy_hops;
+        self
+    }
+
     /// Construct a store with custom TTL and entry/byte caps (tests).
     #[cfg(test)]
     pub fn with_limits(ttl: Duration, max_entries: usize, max_bytes: usize) -> Self {
         Self {
-            store: Mutex::default(),
             ttl,
             max_entries,
             max_bytes,
+            ..Self::default()
         }
+    }
+
+    /// Override per-IP rate-limit burst, refill rate (tokens/s), and tracked-IP cap (tests).
+    #[cfg(test)]
+    pub fn with_rate_limit(mut self, burst: f64, rate_per_sec: f64, max_ip_buckets: usize) -> Self {
+        self.rate_burst = burst;
+        self.rate_per_sec = rate_per_sec;
+        self.max_ip_buckets = max_ip_buckets;
+        self
     }
 
     fn store(&self) -> std::sync::MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn ip_limiter(&self) -> std::sync::MutexGuard<'_, IpLimiter> {
+        self.ip_limiter.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn allow_ip(&self, ip: IpAddr) -> Result<(), u64> {
+        self.allow_ip_at(ip, Instant::now())
+    }
+
+    fn allow_ip_at(&self, ip: IpAddr, now: Instant) -> Result<(), u64> {
+        self.ip_limiter().allow(
+            ip,
+            self.rate_per_sec,
+            self.rate_burst,
+            self.max_ip_buckets,
+            now,
+        )
+    }
+
+    #[cfg(test)]
+    fn ip_bucket_len(&self) -> usize {
+        self.ip_limiter().buckets.len()
     }
 }
 
@@ -220,6 +333,14 @@ fn no_store(status: StatusCode, body: impl IntoResponse) -> Response {
     let mut r = (status, body).into_response();
     r.headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+fn rate_limited(retry_after: u64) -> Response {
+    let mut r = no_store(StatusCode::TOO_MANY_REQUESTS, "rate limited");
+    if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
+        r.headers_mut().insert(RETRY_AFTER, v);
+    }
     r
 }
 
@@ -330,9 +451,15 @@ pub(crate) fn read_signing_body(stage_id: &str, at: u64) -> String {
 
 async fn post_stage(
     State(stages): State<Arc<Stages>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Path(stage_id): Path<String>,
     body: axum::body::Bytes,
 ) -> Response {
+    let ip = crate::client_ip(&headers, addr, stages.proxy_hops);
+    if let Err(retry_after) = stages.allow_ip(ip) {
+        return rate_limited(retry_after);
+    }
     let Some(stage_id_bytes) = decode_hash32(&stage_id) else {
         return no_store(StatusCode::BAD_REQUEST, "malformed stage_id");
     };
@@ -436,9 +563,15 @@ async fn post_stage(
 
 async fn read_stage(
     State(stages): State<Arc<Stages>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Path(stage_id): Path<String>,
     body: axum::body::Bytes,
 ) -> Response {
+    let ip = crate::client_ip(&headers, addr, stages.proxy_hops);
+    if let Err(retry_after) = stages.allow_ip(ip) {
+        return rate_limited(retry_after);
+    }
     let Some(stage_id_bytes) = decode_hash32(&stage_id) else {
         return no_store(StatusCode::BAD_REQUEST, "malformed stage_id");
     };
@@ -497,16 +630,19 @@ async fn read_stage(
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
     use std::sync::Arc;
 
     use axum::body::Body;
     use axum::extract::Request;
-    use axum::http::HeaderMap;
     use tower::ServiceExt;
 
     use super::*;
     use crate::App;
     use crate::relay::Relay;
+
+    const DEFAULT_PEER: SocketAddr =
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)), 4242);
 
     fn keypair(seed_byte: u8) -> (pqsig::SigningKey, pqsig::VerifyingKey, String) {
         let sk = pqsig::SigningKey::from_seed(&[seed_byte; pqsig::SEED_LEN]);
@@ -534,13 +670,22 @@ mod tests {
         crate::build_router_with_stages(default_app(), Arc::new(stages))
     }
 
-    async fn call_raw(r: &Router, uri: &str, body: Vec<u8>) -> (StatusCode, HeaderMap, String) {
-        let req = Request::builder()
+    async fn call_raw_from_xff(
+        r: &Router,
+        peer: SocketAddr,
+        xff: Option<&str>,
+        uri: &str,
+        body: Vec<u8>,
+    ) -> (StatusCode, HeaderMap, String) {
+        let mut builder = Request::builder()
             .method("POST")
             .uri(uri)
-            .header("content-type", "application/json")
-            .body(Body::from(body))
-            .unwrap();
+            .header("content-type", "application/json");
+        if let Some(xff) = xff {
+            builder = builder.header("x-forwarded-for", xff);
+        }
+        let mut req = builder.body(Body::from(body)).unwrap();
+        req.extensions_mut().insert(ConnectInfo(peer));
         let res = r.clone().oneshot(req).await.unwrap();
         let status = res.status();
         let headers = res.headers().clone();
@@ -548,6 +693,28 @@ mod tests {
             .await
             .unwrap();
         (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    async fn call_raw_from(
+        r: &Router,
+        peer: SocketAddr,
+        uri: &str,
+        body: Vec<u8>,
+    ) -> (StatusCode, HeaderMap, String) {
+        call_raw_from_xff(r, peer, None, uri, body).await
+    }
+
+    async fn call_json_from(
+        r: &Router,
+        peer: SocketAddr,
+        uri: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, HeaderMap, String) {
+        call_raw_from(r, peer, uri, body.to_string().into_bytes()).await
+    }
+
+    async fn call_raw(r: &Router, uri: &str, body: Vec<u8>) -> (StatusCode, HeaderMap, String) {
+        call_raw_from(r, DEFAULT_PEER, uri, body).await
     }
 
     async fn call_json(
@@ -742,6 +909,114 @@ mod tests {
         // Nothing was stored: reading returns 404.
         assert_eq!(
             call_json(&r, &read_uri, signed_read(&dev_sk, &stage_id, unix_now_s()))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn post_with_tampered_seq_is_403_and_stores_nothing() {
+        let r = router(Stages::default());
+        let (eng_sk, _, stage_id) = keypair(0x34);
+        let (dev_sk, _, dev_id) = keypair(0x35);
+        let readers = vec![dev_id];
+        let post_uri = format!("/stage/v1/{stage_id}");
+        let read_uri = format!("/stage/v1/{stage_id}/read");
+        let entry1 = rec(Stage::Starting, "2.43.0", None, None, 1_700_000_000_001);
+
+        // Tamper `seq` after signing on an empty slot -> 403 and nothing stored.
+        let mut tampered = signed_post(&eng_sk, &stage_id, 1, &entry1, &readers);
+        tampered["seq"] = serde_json::json!(2);
+        let (status, headers, _) = call_json(&r, &post_uri, tampered).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            headers.get(CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            call_json(&r, &read_uri, signed_read(&dev_sk, &stage_id, unix_now_s()))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+
+        // Store a legitimate seq=1 post, then tamper seq=2 -> 3: 403 and stored seq stays at 1.
+        assert_eq!(
+            call_json(
+                &r,
+                &post_uri,
+                signed_post(&eng_sk, &stage_id, 1, &entry1, &readers)
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        let entry2 = rec(Stage::Ready, "2.44.0", None, None, 1_700_000_000_002);
+        let mut tampered_update = signed_post(&eng_sk, &stage_id, 2, &entry2, &readers);
+        tampered_update["seq"] = serde_json::json!(3);
+        assert_eq!(
+            call_json(&r, &post_uri, tampered_update).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let (status, _, body) =
+            call_json(&r, &read_uri, signed_read(&dev_sk, &stage_id, unix_now_s())).await;
+        assert_eq!(status, StatusCode::OK);
+        let got: ReadResponse = serde_json::from_str(&body).unwrap();
+        assert_eq!(got.history.len(), 1);
+        assert_eq!(got.last, entry1);
+        // Legitimate seq=2 still succeeds, proving last_seq was not bumped by the tampered post.
+        assert_eq!(
+            call_json(
+                &r,
+                &post_uri,
+                signed_post(&eng_sk, &stage_id, 2, &entry2, &readers)
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+    }
+
+    #[tokio::test]
+    async fn post_with_tampered_readers_is_403_and_stores_nothing() {
+        let r = router(Stages::default());
+        let (eng_sk, _, stage_id) = keypair(0x36);
+        let (dev_sk, _, dev_id) = keypair(0x37);
+        let (attacker_sk, _, attacker_id) = keypair(0x38);
+        let post_uri = format!("/stage/v1/{stage_id}");
+        let read_uri = format!("/stage/v1/{stage_id}/read");
+        let entry = rec(Stage::Starting, "2.43.0", None, None, 1_700_000_000_010);
+
+        // 1. Replace the authorized reader after signing -> 403.
+        let mut replaced =
+            signed_post(&eng_sk, &stage_id, 1, &entry, std::slice::from_ref(&dev_id));
+        replaced["readers"] = serde_json::json!([attacker_id]);
+        let (status, headers, _) = call_json(&r, &post_uri, replaced).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            headers.get(CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        // 2. Append an extra reader after signing -> 403.
+        let mut added = signed_post(&eng_sk, &stage_id, 1, &entry, std::slice::from_ref(&dev_id));
+        added["readers"] = serde_json::json!([dev_id, attacker_id]);
+        assert_eq!(
+            call_json(&r, &post_uri, added).await.0,
+            StatusCode::FORBIDDEN
+        );
+
+        // Nothing was stored for either reader -> 404.
+        let now = unix_now_s();
+        assert_eq!(
+            call_json(&r, &read_uri, signed_read(&dev_sk, &stage_id, now))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            call_json(&r, &read_uri, signed_read(&attacker_sk, &stage_id, now))
                 .await
                 .0,
             StatusCode::NOT_FOUND
@@ -1116,5 +1391,196 @@ mod tests {
             .0,
             StatusCode::BAD_REQUEST
         );
+    }
+
+    #[tokio::test]
+    async fn stage_posts_rate_limited_per_ip_429() {
+        let r = router(Stages::default().with_rate_limit(3.0, 0.0, DEFAULT_MAX_IP_BUCKETS));
+        let (eng_sk, _, stage_id) = keypair(0xa1);
+        let (dev_sk, _, dev_id) = keypair(0xa2);
+        let readers = vec![dev_id];
+        let post_uri = format!("/stage/v1/{stage_id}");
+        let read_uri = format!("/stage/v1/{stage_id}/read");
+
+        let ip_a = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 10)), 4001);
+        let ip_b = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 20)), 4002);
+
+        // Exhaust ip_a's burst of 3 across both routes (post, read, post).
+        let e1 = rec(Stage::Downloading, "2.43.0", Some("2.44.0"), None, 601);
+        assert_eq!(
+            call_json_from(
+                &r,
+                ip_a,
+                &post_uri,
+                signed_post(&eng_sk, &stage_id, 1, &e1, &readers)
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            call_json_from(
+                &r,
+                ip_a,
+                &read_uri,
+                signed_read(&dev_sk, &stage_id, unix_now_s())
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let e2 = rec(Stage::Installing, "2.43.0", Some("2.44.0"), None, 602);
+        assert_eq!(
+            call_json_from(
+                &r,
+                ip_a,
+                &post_uri,
+                signed_post(&eng_sk, &stage_id, 2, &e2, &readers)
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+
+        // 4th request from ip_a on POST /stage/v1/{stage_id} -> 429 before body parse or verify.
+        let (status_post, headers_post, _) =
+            call_raw_from(&r, ip_a, &post_uri, b"{not json".to_vec()).await;
+        assert_eq!(status_post, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            headers_post
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        // 5th request from ip_a on POST /stage/v1/{stage_id}/read -> 429 before body parse or verify.
+        let (status_read, headers_read, _) =
+            call_raw_from(&r, ip_a, &read_uri, b"{not json".to_vec()).await;
+        assert_eq!(status_read, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            headers_read
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        // Meanwhile, a different IP (ip_b) still succeeds on both routes.
+        let e3 = rec(Stage::Ready, "2.44.0", None, None, 603);
+        assert_eq!(
+            call_json_from(
+                &r,
+                ip_b,
+                &post_uri,
+                signed_post(&eng_sk, &stage_id, 3, &e3, &readers)
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            call_json_from(
+                &r,
+                ip_b,
+                &read_uri,
+                signed_read(&dev_sk, &stage_id, unix_now_s())
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+
+        // With proxy_hops=1, rate limiting keys on the trusted X-Forwarded-For client IP.
+        let r_proxy = router(Stages::default().with_proxy_hops(1).with_rate_limit(
+            1.0,
+            0.0,
+            DEFAULT_MAX_IP_BUCKETS,
+        ));
+        let proxy_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9000);
+        let (s1, _, _) = call_raw_from_xff(
+            &r_proxy,
+            proxy_peer,
+            Some("198.51.100.31"),
+            &post_uri,
+            b"{}".to_vec(),
+        )
+        .await;
+        assert_eq!(s1, StatusCode::BAD_REQUEST);
+        let (s2, h2, _) = call_raw_from_xff(
+            &r_proxy,
+            proxy_peer,
+            Some("198.51.100.31"),
+            &post_uri,
+            b"{}".to_vec(),
+        )
+        .await;
+        assert_eq!(s2, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            h2.get(CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let (s3, _, _) = call_raw_from_xff(
+            &r_proxy,
+            proxy_peer,
+            Some("198.51.100.32"),
+            &post_uri,
+            b"{}".to_vec(),
+        )
+        .await;
+        assert_eq!(s3, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn stage_ip_bucket_map_is_bounded() {
+        // 1. Over HTTP: distinct IPs past cap get 429 (Cache-Control: no-store) and map never exceeds cap.
+        let cap = 3;
+        let stages_http = Arc::new(Stages::default().with_rate_limit(2.0, 0.0, cap));
+        let r = crate::build_router_with_stages(default_app(), Arc::clone(&stages_http));
+        let (_, _, stage_id) = keypair(0xb1);
+        let post_uri = format!("/stage/v1/{stage_id}");
+
+        for octet in 1u8..=3 {
+            let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, octet)), 5000);
+            let (status, _, _) = call_raw_from(&r, peer, &post_uri, b"{}".to_vec()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(stages_http.ip_bucket_len(), cap);
+
+        for octet in 4u8..=8 {
+            let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, octet)), 5000);
+            let (status, headers, _) = call_raw_from(&r, peer, &post_uri, b"{}".to_vec()).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(
+                headers.get(CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+                Some("no-store")
+            );
+            assert!(stages_http.ip_bucket_len() <= cap);
+        }
+        assert_eq!(stages_http.ip_bucket_len(), cap);
+
+        // 2. Idle full buckets are pruned both when hitting the cap and on periodic sweep.
+        let stages = Stages::default().with_rate_limit(2.0, 1.0, 4);
+        let t0 = Instant::now();
+        for octet in 1u8..=4 {
+            let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, octet));
+            assert!(stages.allow_ip_at(ip, t0).is_ok());
+        }
+        assert_eq!(stages.ip_bucket_len(), 4);
+
+        // At cap with all buckets non-full, a 5th IP is refused without growing the map.
+        let ip5 = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 5));
+        assert!(stages.allow_ip_at(ip5, t0).is_err());
+        assert_eq!(stages.ip_bucket_len(), 4);
+
+        // Once idle buckets refill back to full (burst=2, rate=1/s -> 1 token refilled in 1 s),
+        // hitting the cap prunes them and admits the new IP.
+        let t1 = t0 + Duration::from_secs(2);
+        assert!(stages.allow_ip_at(ip5, t1).is_ok());
+        assert_eq!(stages.ip_bucket_len(), 1);
+
+        // Below cap, the periodic opportunistic sweep also prunes idle full buckets.
+        let ip6 = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 6));
+        let t2 = t1 + IP_BUCKET_SWEEP_INTERVAL + Duration::from_secs(2);
+        assert!(stages.allow_ip_at(ip6, t2).is_ok());
+        assert_eq!(stages.ip_bucket_len(), 1);
     }
 }

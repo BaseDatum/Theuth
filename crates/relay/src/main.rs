@@ -199,7 +199,11 @@ fn decode_cookie_secret(raw: Option<&str>) -> anyhow::Result<Option<Vec<u8>>> {
 
 /// Build the main HTTP/WS router for `app`.
 pub(crate) fn build_router(app: App) -> Router {
-    build_router_with_stages(app, Arc::default())
+    let proxy_hops = app.proxy_hops;
+    build_router_with_stages(
+        app,
+        Arc::new(stage::Stages::default().with_proxy_hops(proxy_hops)),
+    )
 }
 
 pub(crate) fn build_router_with_stages(app: App, stages: Arc<stage::Stages>) -> Router {

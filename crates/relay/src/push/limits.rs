@@ -54,13 +54,13 @@ pub fn parse_callers_yaml(yaml: &str) -> anyhow::Result<HashMap<String, CallerEn
 }
 
 #[derive(Clone, Debug)]
-struct TokenBucket {
+pub(crate) struct TokenBucket {
     tokens: f64,
     at: Instant,
 }
 
 impl TokenBucket {
-    fn new(burst: f64, now: Instant) -> Self {
+    pub(crate) fn new(burst: f64, now: Instant) -> Self {
         Self {
             tokens: burst,
             at: now,
@@ -68,7 +68,7 @@ impl TokenBucket {
     }
 
     /// Refill and try consuming one token. Returns `Ok(())` or `Err(retry_after_secs >= 1)`.
-    fn take(&mut self, rate_per_sec: f64, burst: f64, now: Instant) -> Result<(), u64> {
+    pub(crate) fn take(&mut self, rate_per_sec: f64, burst: f64, now: Instant) -> Result<(), u64> {
         let elapsed = now.duration_since(self.at).as_secs_f64();
         self.tokens = (self.tokens + elapsed * rate_per_sec).min(burst);
         self.at = now;
@@ -84,6 +84,12 @@ impl TokenBucket {
             };
             Err(secs.max(1))
         }
+    }
+
+    /// True once the bucket has refilled back to full capacity (`>= burst`) at `now`.
+    pub(crate) fn is_full(&self, rate_per_sec: f64, burst: f64, now: Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.at).as_secs_f64();
+        (self.tokens + elapsed * rate_per_sec) >= burst
     }
 }
 
@@ -220,10 +226,7 @@ impl Limits {
                     .retain(|_, b| now.duration_since(b.at) < HOUR);
             }
             let (per_hour, burst) = match caller_entry {
-                Some(e) => (
-                    f64::from(e.per_hour),
-                    f64::from((e.per_hour / 10).max(1)),
-                ),
+                Some(e) => (f64::from(e.per_hour), f64::from((e.per_hour / 10).max(1))),
                 None => (DEFAULT_CALLER_PER_HOUR, DEFAULT_CALLER_BURST),
             };
             let mut b = self
@@ -259,8 +262,7 @@ impl Limits {
     pub fn record_outcome(&self, caller_key: &str, is_gone: bool, now: Instant) -> bool {
         if self.budgets.len() > PRUNE_THRESHOLD {
             self.budgets.retain(|_, b| {
-                now.duration_since(b.last_seen) < HOUR
-                    || b.suspended_until.is_some_and(|u| now < u)
+                now.duration_since(b.last_seen) < HOUR || b.suspended_until.is_some_and(|u| now < u)
             });
         }
         let mut b = self
