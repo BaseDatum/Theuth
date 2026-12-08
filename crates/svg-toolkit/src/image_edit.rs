@@ -825,7 +825,7 @@ pub fn extract_dominant_palette(img: &RgbaImage, k: usize) -> Vec<ExtractedColor
             )
         })
         .collect();
-    ranked.sort_by(|a, b| b.0.cmp(&a.0));
+    ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
 
     ranked
         .into_iter()
@@ -921,10 +921,10 @@ impl Tool for ImageEditTool {
             match op {
                 ImageOp::Composite { overlay_path, .. } => {
                     let key = overlay_path.display().to_string();
-                    if !extras.contains_key(&key) {
+                    if let std::collections::hash_map::Entry::Vacant(e) = extras.entry(key) {
                         match load_raster_bytes(overlay_path, "image_edit").await {
                             Ok(b) => {
-                                extras.insert(key, b);
+                                e.insert(b);
                             }
                             Err(msg) => return Ok(ToolOutput::err(msg)),
                         }
@@ -933,10 +933,10 @@ impl Tool for ImageEditTool {
                 ImageOp::ContactSheet { paths, .. } => {
                     for p in paths {
                         let key = p.display().to_string();
-                        if !extras.contains_key(&key) {
+                        if let std::collections::hash_map::Entry::Vacant(e) = extras.entry(key) {
                             match load_raster_bytes(p, "image_edit").await {
                                 Ok(b) => {
-                                    extras.insert(key, b);
+                                    e.insert(b);
                                 }
                                 Err(msg) => return Ok(ToolOutput::err(msg)),
                             }
