@@ -48,7 +48,10 @@ fn resolve_caller_reply<E>(res: Result<String, E>, session: &str) -> String {
 /// 1. Explicit schedule-run session (`schedule:<name>`) via router or live `schedule::Schedule`.
 /// 2. Positive owner-chat check (`"user"`) via router or live `agent::Agents` (`agent::IsOwnerChat`).
 /// 3. Anything else fails closed to `unknown:<session>`.
-async fn resolve_non_agent_caller(router: Option<&dyn crate::DeskRouter>, session: &str) -> String {
+pub async fn resolve_non_agent_caller(
+    router: Option<&dyn crate::DeskRouter>,
+    session: &str,
+) -> String {
     if let Some(r) = router
         && let Some(name) = r.schedule_for(session).await
     {

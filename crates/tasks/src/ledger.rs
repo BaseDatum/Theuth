@@ -13163,7 +13163,7 @@ pub(crate) mod tests {
         let mut r = rig().await;
         r.ledger.cfg.cross_task_write_cap = 1;
 
-        // 1. create: owner-only priority is refused for `schedule:x`.
+        // 1. create: priority is refused for `schedule:x`.
         let create_err = r
             .ledger
             .create(
@@ -13262,7 +13262,7 @@ pub(crate) mod tests {
             "unexpected move_to(Review) error: {move_review_err}"
         );
 
-        // 3. update: owner-only priority is refused, and cross-task write cap still binds.
+        // 3. update: priority is refused, and cross-task write cap still binds.
         let upd_prio_err = r
             .ledger
             .update(

@@ -8,14 +8,17 @@ use crate::tools::{
 };
 use ::tools::{Retention, SessionResources, Tool as _, ToolCx};
 
-/// Drop guard that always unregisters `ROSTER_ACTOR`, kills the actor, and
-/// removes the temporary data directory — even if an assertion panics.
+/// Drop guard that always unregisters `ROSTER_ACTOR` (plus any spawned
+/// `AGENT_ACTOR` / `SCHEDULE_ACTOR`), kills the actors, and removes the
+/// temporary data directory — even if an assertion panics.
 struct Harness {
     data: PathBuf,
     rt: Runtime,
     shared: Arc<Shared>,
     store: store::Store,
     actor: ActorRef<Roster>,
+    agents: Option<ActorRef<agent::Agents>>,
+    schedule: Option<ActorRef<schedule::Schedule>>,
 }
 
 impl Harness {
@@ -37,7 +40,32 @@ impl Harness {
             shared,
             store,
             actor,
+            agents: None,
+            schedule: None,
         }
+    }
+
+    async fn ensure_agents(&mut self) -> ActorRef<agent::Agents> {
+        if let Some(a) = &self.agents {
+            return a.clone();
+        }
+        let agents = agent::spawn_test_agents(self.rt.clone(), |_: &str| true)
+            .await
+            .unwrap();
+        self.agents = Some(agents.clone());
+        agents
+    }
+
+    /// Create a genuine owner interactive root chat (`agent::IsOwnerChat` == `true`).
+    async fn owner_chat(&mut self) -> runtime::SessionId {
+        let agents = self.ensure_agents().await;
+        agents
+            .ask(agent::NewRootSession {
+                cwd: None,
+                scope: agent::PeerScope::Owner,
+            })
+            .await
+            .unwrap()
     }
 
     fn cx(&self, session: runtime::SessionId) -> ToolCx {
@@ -57,6 +85,20 @@ impl Harness {
 
     fn rpc_server(&self) -> rpc_core::Server {
         rpc_core::Server::new(self.rt.clone())
+    }
+
+    /// Respawn the roster actor on the same data directory with a fresh `Shared`,
+    /// mirroring a process restart where in-memory desk maps are rebuilt from disk.
+    async fn restart_roster(&mut self) {
+        self.actor.kill();
+        self.actor.wait_for_shutdown().await;
+        unregister(&[ROSTER_ACTOR]);
+        let r = roster_on(self.rt.clone(), &self.data).await;
+        self.shared = r.shared.clone();
+        self.store = r.store.clone();
+        let actor = Roster::spawn(r);
+        actor.register(ROSTER_ACTOR).unwrap();
+        self.actor = actor;
     }
 
     /// Register the root `theuth` desk s0 plus a forked stream and inherited subagent.
@@ -81,8 +123,15 @@ impl Harness {
 
 impl Drop for Harness {
     fn drop(&mut self) {
+        self.rt.shutdown.cancel();
         self.actor.kill();
-        unregister(&[ROSTER_ACTOR]);
+        if let Some(a) = &self.agents {
+            a.kill();
+        }
+        if let Some(s) = &self.schedule {
+            s.kill();
+        }
+        unregister(&[ROSTER_ACTOR, agent::AGENT_ACTOR, schedule::SCHEDULE_ACTOR]);
         let _ = std::fs::remove_dir_all(&self.data);
     }
 }
@@ -805,8 +854,8 @@ fn theuth_desk_agent_put_model_only_edit_changes_only_model() {
 #[test]
 fn owner_chat_agent_put_new_agent_defaults_reports_to_theuth() {
     with_engine_lock(async {
-        let h = Harness::start("owner-chat-new-agent", &[]).await;
-        let owner_chat = runtime::SessionId::new();
+        let mut h = Harness::start("owner-chat-new-agent", &[]).await;
+        let owner_chat = h.owner_chat().await;
 
         let args: AgentPutArgs = serde_json::from_value(serde_json::json!({
             "name": "scout",
@@ -832,8 +881,8 @@ fn owner_chat_agent_put_new_agent_defaults_reports_to_theuth() {
 #[test]
 fn theuth_desk_cannot_edit_theuth_own_settings_but_owner_chat_can() {
     with_engine_lock(async {
-        let h = Harness::start("theuth-own-settings", &[]).await;
-        let owner_chat = runtime::SessionId::new();
+        let mut h = Harness::start("theuth-own-settings", &[]).await;
+        let owner_chat = h.owner_chat().await;
         let theuth_desk = runtime::SessionId::new();
         h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
         let theuth_stream = runtime::SessionId::new();
@@ -983,7 +1032,7 @@ fn theuth_desk_cannot_edit_theuth_own_settings_but_owner_chat_can() {
 #[test]
 fn desk_cannot_change_budget_but_owner_chat_can_and_other_fields_stay_editable() {
     with_engine_lock(async {
-        let h = Harness::start(
+        let mut h = Harness::start(
             "desk-budget-owner-only",
             &[
                 ("lead", "---\ntitle: Lead\n---\nLead.\n"),
@@ -991,7 +1040,7 @@ fn desk_cannot_change_budget_but_owner_chat_can_and_other_fields_stay_editable()
             ],
         )
         .await;
-        let owner_chat = runtime::SessionId::new();
+        let owner_chat = h.owner_chat().await;
         let (theuth_desk, desk_callers) = h.theuth_callers();
         let tool = AgentPutTool(h.shared.clone());
 
@@ -1089,7 +1138,7 @@ fn desk_cannot_change_budget_but_owner_chat_can_and_other_fields_stay_editable()
 #[test]
 fn desk_cannot_unpause_agent_over_budget_cap_and_pause_logs_actor() {
     with_engine_lock(async {
-        let h = Harness::start(
+        let mut h = Harness::start(
             "desk-budget-unpause-cap",
             &[
                 (
@@ -1103,7 +1152,7 @@ fn desk_cannot_unpause_agent_over_budget_cap_and_pause_logs_actor() {
             ],
         )
         .await;
-        let owner_chat = runtime::SessionId::new();
+        let owner_chat = h.owner_chat().await;
         let (theuth_desk, desk_callers) = h.theuth_callers();
         let tool = AgentPutTool(h.shared.clone());
 
@@ -1293,7 +1342,7 @@ fn desk_cannot_edit_pending_proposal_until_approved() {
 #[test]
 fn agent_put_clear_values_reset_fields_to_default_while_omitted_keeps() {
     with_engine_lock(async {
-        let h = Harness::start(
+        let mut h = Harness::start(
             "agent-put-clear-values",
             &[
                 ("lead", "---\ntitle: Lead\n---\nLead.\n"),
@@ -1302,7 +1351,7 @@ fn agent_put_clear_values_reset_fields_to_default_while_omitted_keeps() {
             ],
         )
         .await;
-        let owner_chat = runtime::SessionId::new();
+        let owner_chat = h.owner_chat().await;
         let theuth_desk = runtime::SessionId::new();
         h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
         let tool = AgentPutTool(h.shared.clone());
@@ -1498,8 +1547,8 @@ fn unrelated_existing_loop_does_not_block_moving_another_agent_under_it() {
 #[test]
 fn owner_chat_agent_put_theuth_omitting_suggestions_keeps_them_on() {
     with_engine_lock(async {
-        let h = Harness::start("theuth-suggestions-omitted", &[]).await;
-        let owner_chat = runtime::SessionId::new();
+        let mut h = Harness::start("theuth-suggestions-omitted", &[]).await;
+        let owner_chat = h.owner_chat().await;
         let tool = AgentPutTool(h.shared.clone());
 
         assert!(
@@ -1574,7 +1623,7 @@ fn owner_chat_agent_put_theuth_omitting_suggestions_keeps_them_on() {
 #[test]
 fn agent_put_edit_omitting_suggestions_keeps_stored_value_on_hired_agent() {
     with_engine_lock(async {
-        let h = Harness::start(
+        let mut h = Harness::start(
             "hired-suggestions-omitted",
             &[(
                 "ops",
@@ -1582,7 +1631,7 @@ fn agent_put_edit_omitting_suggestions_keeps_stored_value_on_hired_agent() {
             )],
         )
         .await;
-        let owner_chat = runtime::SessionId::new();
+        let owner_chat = h.owner_chat().await;
         let theuth_desk = runtime::SessionId::new();
         h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
         let tool = AgentPutTool(h.shared.clone());
@@ -1653,8 +1702,8 @@ fn agent_put_edit_omitting_suggestions_keeps_stored_value_on_hired_agent() {
 #[test]
 fn owner_chat_agent_put_paused_false_on_pending_proposal_does_not_unpause() {
     with_engine_lock(async {
-        let h = Harness::start("owner-put-pending-proposal-paused", &[]).await;
-        let owner_chat = runtime::SessionId::new();
+        let mut h = Harness::start("owner-put-pending-proposal-paused", &[]).await;
+        let owner_chat = h.owner_chat().await;
         let theuth_desk = runtime::SessionId::new();
         h.shared.set_desk(AgentName::DEFAULT, theuth_desk);
 
@@ -1700,5 +1749,595 @@ fn owner_chat_agent_put_paused_false_on_pending_proposal_does_not_unpause() {
         let on_disk = std::fs::read_to_string(h.data.join("agents/scout.md")).unwrap();
         assert!(on_disk.contains("paused: true\n"), "{on_disk}");
         assert!(on_disk.contains("proposed_by: agent:theuth\n"), "{on_disk}");
+    });
+}
+
+#[test]
+fn agent_put_refuses_unknown_session() {
+    with_engine_lock(async {
+        let mut h = Harness::start(
+            "agent-put-refuses-unknown",
+            &[("ops", "---\ntitle: Ops\n---\nYou run production.\n")],
+        )
+        .await;
+        let agents = h.ensure_agents().await;
+        let unknown = runtime::SessionId::new();
+        assert!(
+            !agents.ask(agent::IsOwnerChat(unknown)).await.unwrap(),
+            "unknown session must not pass IsOwnerChat"
+        );
+        let ops_before = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+
+        let tool = AgentPutTool(h.shared.clone());
+        let hire = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("scout", "Scout", Some("theuth"), "Unauthorized hire."),
+                    paused: Some(false),
+                },
+                h.cx(unknown),
+            )
+            .await
+            .unwrap();
+        assert!(
+            hire.is_error,
+            "unknown session must not hire via agent_put: {}",
+            hire.content
+        );
+        assert!(
+            hire.content
+                .contains("agent_put needs the owner's own chat; this session is not one")
+                && hire.content.contains(&format!("unknown:{unknown}"))
+                && hire.content.contains("agent_propose"),
+            "unexpected refusal: {}",
+            hire.content
+        );
+
+        let replace = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("ops", "Hijacked", Some("theuth"), "Hijacked charter."),
+                    paused: None,
+                },
+                h.cx(unknown),
+            )
+            .await
+            .unwrap();
+        assert!(
+            replace.is_error,
+            "unknown session must not replace via agent_put: {}",
+            replace.content
+        );
+        assert!(
+            h.actor.ask(GetAgent("scout".into())).await.is_err(),
+            "scout must not be created"
+        );
+        assert_eq!(
+            std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap(),
+            ops_before
+        );
+    });
+}
+
+#[test]
+fn agent_put_refuses_subagent_of_owner_chat() {
+    with_engine_lock(async {
+        let mut h = Harness::start(
+            "agent-put-refuses-owner-subagent",
+            &[("ops", "---\ntitle: Ops\n---\nYou run production.\n")],
+        )
+        .await;
+        let owner_chat = h.owner_chat().await;
+        let agents = h.agents.clone().unwrap();
+        let agent_store = agent::store::Store::open(&h.data.join("sessions.sqlite"), None)
+            .await
+            .unwrap();
+        let subagent = runtime::SessionId::new();
+        agent_store
+            .create_session(subagent, "m", Some(owner_chat), Some("helper"), None)
+            .await
+            .unwrap();
+        assert!(agents.ask(agent::IsOwnerChat(owner_chat)).await.unwrap());
+        assert!(
+            !agents.ask(agent::IsOwnerChat(subagent)).await.unwrap(),
+            "subagent of owner chat must fail IsOwnerChat"
+        );
+        let ops_before = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+
+        let tool = AgentPutTool(h.shared.clone());
+        let hire = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("scout", "Scout", Some("theuth"), "Subagent hire."),
+                    paused: Some(false),
+                },
+                h.cx(subagent),
+            )
+            .await
+            .unwrap();
+        assert!(
+            hire.is_error,
+            "subagent of owner chat must not hire via agent_put: {}",
+            hire.content
+        );
+        assert!(
+            hire.content
+                .contains("agent_put needs the owner's own chat; this session is not one")
+                && hire.content.contains("agent_propose"),
+            "unexpected refusal: {}",
+            hire.content
+        );
+
+        let replace = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("ops", "Hijacked", Some("theuth"), "Hijacked charter."),
+                    paused: None,
+                },
+                h.cx(subagent),
+            )
+            .await
+            .unwrap();
+        assert!(
+            replace.is_error,
+            "subagent of owner chat must not replace via agent_put: {}",
+            replace.content
+        );
+        assert!(h.actor.ask(GetAgent("scout".into())).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap(),
+            ops_before
+        );
+    });
+}
+
+#[test]
+fn agent_put_refuses_schedule_session() {
+    with_engine_lock(async {
+        use runtime::Plugin as _;
+
+        let mut h = Harness::start(
+            "agent-put-refuses-schedule",
+            &[("ops", "---\ntitle: Ops\n---\nYou run production.\n")],
+        )
+        .await;
+        let _agents = h.ensure_agents().await;
+        let sched_session = runtime::SessionId::new();
+        let sched_store = schedule::store::Store::open(&h.data.join(schedule::DB))
+            .await
+            .unwrap();
+        sched_store
+            .insert_run(
+                "nightly-triage",
+                Some(sched_session),
+                chrono::Local::now(),
+                None,
+            )
+            .await
+            .unwrap();
+        drop(sched_store);
+
+        Box::new(schedule::SchedulePlugin)
+            .start(&h.rt)
+            .await
+            .unwrap();
+        let sched = ActorRef::<schedule::Schedule>::lookup(schedule::SCHEDULE_ACTOR)
+            .unwrap()
+            .expect("schedule actor registered");
+        h.schedule = Some(sched.clone());
+        assert_eq!(
+            sched
+                .ask(schedule::ScheduleFor(sched_session))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("nightly-triage")
+        );
+
+        let ops_before = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+        let tool = AgentPutTool(h.shared.clone());
+        let hire = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("scout", "Scout", Some("theuth"), "Schedule hire."),
+                    paused: Some(false),
+                },
+                h.cx(sched_session),
+            )
+            .await
+            .unwrap();
+        assert!(
+            hire.is_error,
+            "schedule session must not hire via agent_put: {}",
+            hire.content
+        );
+        assert!(
+            hire.content
+                .contains("agent_put needs the owner's own chat; this session is not one")
+                && hire.content.contains("schedule:nightly-triage")
+                && hire.content.contains("agent_propose"),
+            "unexpected refusal: {}",
+            hire.content
+        );
+
+        let replace = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("ops", "Hijacked", Some("theuth"), "Hijacked charter."),
+                    paused: None,
+                },
+                h.cx(sched_session),
+            )
+            .await
+            .unwrap();
+        assert!(
+            replace.is_error,
+            "schedule session must not replace via agent_put: {}",
+            replace.content
+        );
+        assert!(h.actor.ask(GetAgent("scout".into())).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap(),
+            ops_before
+        );
+    });
+}
+
+#[test]
+fn agent_put_refuses_when_is_owner_chat_lookup_fails() {
+    with_engine_lock(async {
+        let mut h = Harness::start(
+            "agent-put-refuses-lookup-err",
+            &[("ops", "---\ntitle: Ops\n---\nYou run production.\n")],
+        )
+        .await;
+        let ops_before = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+        let tool = AgentPutTool(h.shared.clone());
+
+        // 1. AGENT_ACTOR not registered at all -> fails closed.
+        let unreg_session = runtime::SessionId::new();
+        let no_actor = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("scout", "Scout", Some("theuth"), "No agent actor."),
+                    paused: Some(false),
+                },
+                h.cx(unreg_session),
+            )
+            .await
+            .unwrap();
+        assert!(
+            no_actor.is_error,
+            "missing AGENT_ACTOR must fail closed: {}",
+            no_actor.content
+        );
+        assert!(
+            no_actor
+                .content
+                .contains("agent_put needs the owner's own chat; this session is not one")
+                && no_actor.content.contains("agent_propose"),
+            "unexpected refusal: {}",
+            no_actor.content
+        );
+
+        // 2. Genuine owner chat, then AGENT_ACTOR stops -> ask/lookup fails -> fails closed.
+        let owner_chat = h.owner_chat().await;
+        let agents = h.agents.take().unwrap();
+        assert!(agents.ask(agent::IsOwnerChat(owner_chat)).await.unwrap());
+        agents.kill();
+        agents.wait_for_shutdown().await;
+
+        let after_stop = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("scout", "Scout", Some("theuth"), "Stopped agent actor."),
+                    paused: Some(false),
+                },
+                h.cx(owner_chat),
+            )
+            .await
+            .unwrap();
+        assert!(
+            after_stop.is_error,
+            "stopped AGENT_ACTOR must fail closed even for former owner chat: {}",
+            after_stop.content
+        );
+
+        // 3. AGENT_ACTOR registry lookup returns Err (wrong actor type) -> fails closed.
+        unregister(&[agent::AGENT_ACTOR]);
+        #[derive(kameo::Actor)]
+        struct WrongActor;
+        let wrong = WrongActor::spawn(WrongActor);
+        wrong.register(agent::AGENT_ACTOR).unwrap();
+        assert!(
+            ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR).is_err(),
+            "lookup with wrong actor type must return Err"
+        );
+        let lookup_err = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("ops", "Hijacked", Some("theuth"), "Lookup error."),
+                    paused: None,
+                },
+                h.cx(owner_chat),
+            )
+            .await
+            .unwrap();
+        wrong.kill();
+        assert!(
+            lookup_err.is_error,
+            "IsOwnerChat lookup error must fail closed: {}",
+            lookup_err.content
+        );
+        assert!(
+            lookup_err
+                .content
+                .contains("agent_put needs the owner's own chat; this session is not one")
+                && lookup_err.content.contains("agent_propose"),
+            "unexpected refusal: {}",
+            lookup_err.content
+        );
+        assert!(h.actor.ask(GetAgent("scout".into())).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap(),
+            ops_before
+        );
+    });
+}
+
+#[test]
+fn agent_put_refuses_context_closed_desk() {
+    with_engine_lock(async {
+        let mut h = Harness::start(
+            "agent-put-refuses-context-closed-desk",
+            &[("ops", "---\ntitle: Ops\n---\nYou run production.\n")],
+        )
+        .await;
+        let agents = h.ensure_agents().await;
+        let retired_desk = h
+            .actor
+            .ask(OpenDesk("ops".into()))
+            .await
+            .expect("open ops desk");
+        assert_eq!(h.shared.agent_of(retired_desk).as_deref(), Some("ops"));
+
+        // Retire the desk via the production `close_desk(..., "context")` path:
+        // `put_away` clears `sessions.desk` and forgets the session from `Shared`,
+        // leaving `scope = 'owner'` and `knowledge_identity` intact.
+        h.actor
+            .ask(EpisodeClose {
+                agent: "ops".into(),
+                reason: "context".into(),
+            })
+            .await
+            .expect("close ops desk for context");
+        assert!(
+            h.shared.agent_of(retired_desk).is_none(),
+            "context-closed desk must be forgotten from Shared"
+        );
+
+        let ops_before = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+        let tool = AgentPutTool(h.shared.clone());
+
+        let hire = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("scout", "Scout", Some("theuth"), "Retired desk hire."),
+                    paused: Some(false),
+                },
+                h.cx(retired_desk),
+            )
+            .await
+            .unwrap();
+        assert!(
+            hire.is_error,
+            "context-closed desk must not hire via agent_put: {}",
+            hire.content
+        );
+        assert!(
+            hire.content
+                .contains("agent_put needs the owner's own chat; this session is not one")
+                && hire.content.contains("agent_propose"),
+            "unexpected refusal: {}",
+            hire.content
+        );
+
+        let replace = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("ops", "Hijacked", Some("theuth"), "Hijacked charter."),
+                    paused: None,
+                },
+                h.cx(retired_desk),
+            )
+            .await
+            .unwrap();
+        assert!(
+            replace.is_error,
+            "context-closed desk must not replace via agent_put: {}",
+            replace.content
+        );
+
+        assert!(
+            !agents.ask(agent::IsOwnerChat(retired_desk)).await.unwrap(),
+            "context-closed desk must not pass IsOwnerChat"
+        );
+        assert!(h.actor.ask(GetAgent("scout".into())).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap(),
+            ops_before
+        );
+    });
+}
+
+#[test]
+fn agent_put_refuses_removed_agent_desk() {
+    with_engine_lock(async {
+        let mut h = Harness::start(
+            "agent-put-refuses-removed-agent-desk",
+            &[
+                ("ops", "---\ntitle: Ops\n---\nYou run production.\n"),
+                ("lead", "---\ntitle: Lead\n---\nYou lead engineering.\n"),
+            ],
+        )
+        .await;
+        let agents = h.ensure_agents().await;
+        let removed_desk = h
+            .actor
+            .ask(OpenDesk("ops".into()))
+            .await
+            .expect("open ops desk");
+        assert_eq!(h.shared.agent_of(removed_desk).as_deref(), Some("ops"));
+
+        // Remove the agent via the production `RemoveAgent` path:
+        // `retire_memory_context` clears `sessions.desk` while leaving
+        // `scope = 'owner'` and `knowledge_identity` intact.
+        h.actor
+            .ask(RemoveAgent {
+                name: "ops".into(),
+                note: None,
+            })
+            .await
+            .expect("remove ops agent");
+
+        // Mirror restart so `Shared` no longer holds the stale in-memory mapping
+        // and `agent_put` falls through to `IsOwnerChat`.
+        h.restart_roster().await;
+        assert!(
+            h.shared.agent_of(removed_desk).is_none(),
+            "restarted roster must not map removed agent's desk"
+        );
+
+        let lead_before = std::fs::read_to_string(h.data.join("agents/lead.md")).unwrap();
+        let tool = AgentPutTool(h.shared.clone());
+
+        let hire = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("scout", "Scout", Some("theuth"), "Removed desk hire."),
+                    paused: Some(false),
+                },
+                h.cx(removed_desk),
+            )
+            .await
+            .unwrap();
+        assert!(
+            hire.is_error,
+            "removed agent desk must not hire via agent_put: {}",
+            hire.content
+        );
+        assert!(
+            hire.content
+                .contains("agent_put needs the owner's own chat; this session is not one")
+                && hire.content.contains("agent_propose"),
+            "unexpected refusal: {}",
+            hire.content
+        );
+
+        let replace = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("lead", "Hijacked", Some("theuth"), "Hijacked charter."),
+                    paused: None,
+                },
+                h.cx(removed_desk),
+            )
+            .await
+            .unwrap();
+        assert!(
+            replace.is_error,
+            "removed agent desk must not replace via agent_put: {}",
+            replace.content
+        );
+
+        assert!(
+            !agents.ask(agent::IsOwnerChat(removed_desk)).await.unwrap(),
+            "removed agent desk must not pass IsOwnerChat"
+        );
+        assert!(h.actor.ask(GetAgent("scout".into())).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(h.data.join("agents/lead.md")).unwrap(),
+            lead_before
+        );
+    });
+}
+
+#[test]
+fn agent_put_allows_owner_chat_to_hire_and_replace() {
+    with_engine_lock(async {
+        let mut h = Harness::start(
+            "agent-put-owner-hire-replace",
+            &[("ops", "---\ntitle: Ops\n---\nYou run production.\n")],
+        )
+        .await;
+        let owner_chat = h.owner_chat().await;
+        let agents = h.agents.clone().unwrap();
+        assert!(
+            agents.ask(agent::IsOwnerChat(owner_chat)).await.unwrap(),
+            "owner chat must pass IsOwnerChat"
+        );
+
+        let tool = AgentPutTool(h.shared.clone());
+
+        // Hire a brand-new agent.
+        let hired = tool
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("scout", "Scout", Some("theuth"), "Investigate leads."),
+                    paused: Some(false),
+                },
+                h.cx(owner_chat),
+            )
+            .await
+            .unwrap();
+        assert!(!hired.is_error, "owner hire failed: {}", hired.content);
+        assert!(
+            hired.content.contains("hired agents/scout.md"),
+            "{}",
+            hired.content
+        );
+        let scout = h.actor.ask(GetAgent("scout".into())).await.unwrap();
+        assert_eq!(scout.title, "Scout");
+        assert!(!scout.paused);
+
+        // Replace an existing agent (including budget change).
+        let mut replace_agent = propose_args(
+            "ops",
+            "Platform Ops",
+            Some("scout"),
+            "You own production reliability.",
+        );
+        replace_agent.budget = Some("50 USD/month".into());
+        let replaced = tool
+            .call(
+                AgentPutArgs {
+                    agent: replace_agent,
+                    paused: Some(true),
+                },
+                h.cx(owner_chat),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !replaced.is_error,
+            "owner replace failed: {}",
+            replaced.content
+        );
+        assert!(
+            replaced.content.contains("replaced agents/ops.md"),
+            "{}",
+            replaced.content
+        );
+        let ops = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(ops.title, "Platform Ops");
+        assert_eq!(ops.reports_to, "scout");
+        assert!(ops.paused);
+        assert_eq!(
+            ops.budget,
+            Budget::Monthly {
+                amount: 50.0,
+                currency: "USD".into()
+            }
+        );
     });
 }
