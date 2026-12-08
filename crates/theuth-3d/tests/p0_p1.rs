@@ -9,7 +9,7 @@ use kameo::actor::Spawn as _;
 use runtime::{Runtime, SessionId};
 use tempfile::TempDir;
 use theuth_3d::backend::{
-    CpuRenderOpts, CpuView, Dialect, EvalOpts, Format, FormaKernel, Kernel, KernelError,
+    CpuRenderOpts, CpuView, Dialect, EvalOpts, FormaKernel, Format, Kernel, KernelError,
 };
 use theuth_3d::eval::ThreeD;
 use theuth_3d::limits::{Limits, ThreeDConfig};
@@ -133,7 +133,10 @@ async fn fs_import_refused_and_in_memory_base_glb_allowed() {
         )
         .await
         .unwrap();
-    let base_glb = engine.export_model(base_out.model, Format::Glb).await.unwrap();
+    let base_glb = engine
+        .export_model(base_out.model, Format::Glb)
+        .await
+        .unwrap();
 
     let loaded = engine
         .eval_script(
@@ -243,7 +246,11 @@ impl Kernel for FlakyKernel {
                 name: "ok".into(),
                 verts: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
                 indices: vec![0, 1, 2],
+                uvs: None,
+                normals: None,
                 material: Material::default(),
+                materials: Vec::new(),
+                face_materials: None,
             }],
             unit: Unit::Metre,
             bbox: BBox {
@@ -329,7 +336,10 @@ async fn timeout_abandoned_and_second_zombie_refuses_third_call() {
         .unwrap_err();
     match e3 {
         KernelError::Refused(msg) => {
-            assert!(msg.contains("max_zombies"), "expected zombie refusal: {msg}");
+            assert!(
+                msg.contains("max_zombies"),
+                "expected zombie refusal: {msg}"
+            );
         }
         other => panic!("expected Refused on 3rd call, got {other:?}"),
     }

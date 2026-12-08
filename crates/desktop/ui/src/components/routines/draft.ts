@@ -36,6 +36,7 @@ export type RoutineDraft = {
   memory?: string | null
   expires?: string | null
   timeout?: string | null
+  engine?: string | null
 }
 
 export type RoutineDraftArgs = { routines: RoutineDraft[] }
@@ -99,6 +100,7 @@ export function draftToFile(d: RoutineDraft): Form {
     memory: d.memory ?? null,
     expires: d.expires ?? null,
     timeout: d.timeout ?? null,
+    engine: d.engine ?? null,
     prompt: d.prompt,
   }
 }

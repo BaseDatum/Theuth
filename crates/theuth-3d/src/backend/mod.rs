@@ -3,6 +3,7 @@
 //! Nothing outside `crates/theuth-3d` ever names a forma type; every CAD/mesh
 //! backend implements [`Kernel`] and converts to/from our [`Model`].
 
+pub(crate) mod export;
 pub mod forma;
 
 use std::fmt;
@@ -77,7 +78,7 @@ pub enum Format {
     /// 3D Manufacturing Format (`.3mf`).
     #[serde(rename = "3mf")]
     ThreeMf,
-    /// Faceted STEP AP214 (`.step`).
+    /// ISO 10303-21 STEP AP214 (`.step`, analytic B-Rep lifting with planar-facet fallback).
     Step,
     /// Wavefront OBJ (`.obj`).
     Obj,
@@ -89,7 +90,12 @@ pub enum Format {
 impl Format {
     /// Parse a format string (`glb`, `stl`, `3mf`, `step`, `obj`, `svg`).
     pub fn parse(s: &str) -> Result<Self, String> {
-        match s.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+        match s
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "glb" => Ok(Self::Glb),
             "stl" => Ok(Self::Stl),
             "3mf" => Ok(Self::ThreeMf),

@@ -909,6 +909,40 @@ if (!agent || agent.version !== VERSION) {
         return { filled: describe(el) };
       },
 
+      async upload(p) {
+        const el = resolve(p);
+        if (el.tagName !== 'INPUT' || (el.type || '').toLowerCase() !== 'file') {
+          throw new Error(describe(el) + ' is not an <input type="file">');
+        }
+        if (el.disabled) throw new Error(describe(el) + ' is disabled');
+        const specs = Array.isArray(p.files) ? p.files : [];
+        if (!specs.length) throw new Error('pass at least one file to upload');
+        if (specs.length > 1 && !el.multiple) {
+          throw new Error(describe(el) + ' does not accept multiple files (got ' + specs.length + ')');
+        }
+        scrollTo(el);
+        if (typeof DataTransfer === 'function') {
+          const dt = new DataTransfer();
+          for (const s of specs) {
+            const bin = atob(s.b64 || '');
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            dt.items.add(new File([bytes], s.name || '', { type: s.type || '' }));
+          }
+          el.files = dt.files;
+          el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        } else if (typeof globalThis.__obscura_setInputFiles === 'function') {
+          if (!globalThis.__obscura_setInputFiles(el, specs)) {
+            throw new Error('failed to set files on ' + describe(el));
+          }
+        } else {
+          throw new Error('DataTransfer is not available in this browser');
+        }
+        const assigned = Array.from(el.files || []).map((f) => ({ name: f.name, size: f.size }));
+        return { uploaded: describe(el), files: assigned, url: location.href, doc: DOC };
+      },
+
       async type(p) {
         const el = resolve(p);
         const how = editable(el);

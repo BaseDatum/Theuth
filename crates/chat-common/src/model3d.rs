@@ -484,7 +484,7 @@ mod tests {
             "meshes": meshes,
         }))
         .unwrap();
-        while json.len() % 4 != 0 {
+        while !json.len().is_multiple_of(4) {
             json.push(b' ');
         }
         let total_len = (12 + 8 + json.len()) as u32;

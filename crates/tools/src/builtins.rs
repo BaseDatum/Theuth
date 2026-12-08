@@ -6,6 +6,7 @@
 use crate::{PolicyAction, Risk};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// Prefix of a hide entry naming a whole builtin category (see [`category_key`]),
 /// the builtin twin of [`crate::MCP_SERVER_HIDE_PREFIX`].
@@ -171,11 +172,12 @@ pub const CATEGORIES: &[CategoryDef] = &[
     CategoryDef {
         id: "web",
         label: "Web",
-        description: "Search the web, read pages and call HTTP endpoints",
+        description: "Search the web, read pages, download files and call HTTP endpoints",
         exact: &[
             "search_web",
             "read_url",
             "http_request",
+            "download_file",
             "search_x",
             "scrape_url",
             "crawl",
@@ -222,9 +224,9 @@ pub const CATEGORIES: &[CategoryDef] = &[
         prefixes: &["doc_", "notebook_", "source_"],
     },
     CategoryDef {
-        id: "output",
-        label: "Output and apps",
-        description: "Show results, previews and apps, and talk to the user",
+        id: "display",
+        label: "Display and previews",
+        description: "Show files, previews, panes, tiles, timestamps and visual renders",
         exact: &[
             "show",
             "show_web",
@@ -235,10 +237,28 @@ pub const CATEGORIES: &[CategoryDef] = &[
             "show_file",
             "show_diff",
             "show_view",
+            "show_time",
+            "web_views",
             "pane_manage",
             "pane_list",
             "page_preview",
             "render_visual",
+            "artifact_read",
+        ],
+        prefixes: &[],
+    },
+    CategoryDef {
+        id: "apps",
+        label: "Interactive apps",
+        description: "Publish and update interactive OpenUI apps",
+        exact: &["app"],
+        prefixes: &[],
+    },
+    CategoryDef {
+        id: "svg-image",
+        label: "SVG and images",
+        description: "Build, verify, animate, export SVGs and edit images",
+        exact: &[
             "svg_build",
             "svg_verify",
             "svg_export",
@@ -246,34 +266,74 @@ pub const CATEGORIES: &[CategoryDef] = &[
             "svg_animate",
             "svg_frames",
             "image_edit",
-            "artifact_read",
-            "media_control",
-            "media_notes",
-            "media_notes_add",
-            "app",
-            "message_user",
-            "ask_user",
         ],
         prefixes: &[],
     },
     CategoryDef {
-        id: "agents",
-        label: "Agents and peers",
-        description: "Spawn subagents and talk to other agents and peers",
+        id: "media",
+        label: "Media cards",
+        description: "Control media playback and read or add media annotations",
+        exact: &["media_control", "media_notes", "media_notes_add"],
+        prefixes: &[],
+    },
+    CategoryDef {
+        id: "interaction",
+        label: "User interaction",
+        description: "Send direct updates to the user or ask structured questions",
+        exact: &["message_user", "ask_user"],
+        prefixes: &[],
+    },
+    CategoryDef {
+        id: "decks",
+        label: "Decks",
+        description: "Create, edit, script and show collaborative decks",
+        exact: &["show_deck"],
+        prefixes: &["deck_"],
+    },
+    CategoryDef {
+        id: "whiteboards",
+        label: "Whiteboards",
+        description: "Create and edit spatial whiteboard canvases",
+        exact: &[],
+        prefixes: &["wb_"],
+    },
+    CategoryDef {
+        id: "3d",
+        label: "3D modeling",
+        description: "Evaluate, render, export 3D models and build 3D scenes",
         exact: &[
-            "spawn_subagent",
-            "stop_subagent",
+            "model_eval",
+            "model_render",
+            "model_export",
+            "scene3d_build",
+        ],
+        prefixes: &[],
+    },
+    CategoryDef {
+        id: "subagents",
+        label: "Subagents",
+        description: "Spawn and stop subagents and list available models",
+        exact: &["spawn_subagent", "stop_subagent", "list_models"],
+        prefixes: &[],
+    },
+    CategoryDef {
+        id: "peers",
+        label: "Peers and mesh",
+        description: "Message, discover and wait on peer sessions and mesh nodes",
+        exact: &[
             "send_message",
             "discover_peers",
             "peer_message",
             "wait_peer",
-            "list_models",
             "mesh_peers",
-            "agents_list",
-            "agent_put",
-            "agent_propose",
-            "agent_draft",
         ],
+        prefixes: &[],
+    },
+    CategoryDef {
+        id: "roster",
+        label: "Agent roster",
+        description: "List, draft, propose and edit standing agent roles",
+        exact: &["agents_list", "agent_put", "agent_propose", "agent_draft"],
         prefixes: &[],
     },
     CategoryDef {
@@ -348,11 +408,17 @@ pub const CATEGORIES: &[CategoryDef] = &[
         prefixes: &["dreaming_"],
     },
     CategoryDef {
+        id: "skills-read",
+        label: "Skills (read)",
+        description: "Read installed skill instructions on demand",
+        exact: &["load_skill"],
+        prefixes: &[],
+    },
+    CategoryDef {
         id: "setup",
         label: "Skills and MCP setup",
-        description: "Load and manage skills and MCP servers",
+        description: "Install, sync and remove skills and MCP servers",
         exact: &[
-            "load_skill",
             "add_skill",
             "remove_skill",
             "add_skill_repo",
@@ -364,6 +430,34 @@ pub const CATEGORIES: &[CategoryDef] = &[
             "sync_mcp",
         ],
         prefixes: &[],
+    },
+    CategoryDef {
+        id: "plugins",
+        label: "Plugins",
+        description: "Install, enable, inspect and manage external plugins",
+        exact: &[],
+        prefixes: &["plugin_"],
+    },
+    CategoryDef {
+        id: "environments",
+        label: "Environments",
+        description: "Define, test, log into and activate scoped environments",
+        exact: &[],
+        prefixes: &["env_"],
+    },
+    CategoryDef {
+        id: "webhooks",
+        label: "Webhooks",
+        description: "Create, inspect, dry-run and replay webhook event endpoints",
+        exact: &[],
+        prefixes: &["event_"],
+    },
+    CategoryDef {
+        id: "shares",
+        label: "Public shares",
+        description: "Publish, list and stop public web shares",
+        exact: &[],
+        prefixes: &["share_"],
     },
     CategoryDef {
         id: "channels",
@@ -381,6 +475,13 @@ pub const CATEGORIES: &[CategoryDef] = &[
         prefixes: &[],
     },
     CategoryDef {
+        id: "context",
+        label: "Context management",
+        description: "Trim and pin conversation context items",
+        exact: &["trim", "pin"],
+        prefixes: &[],
+    },
+    CategoryDef {
         id: OTHER,
         label: "Other",
         description: "Builtin tools that fit no other category",
@@ -388,6 +489,120 @@ pub const CATEGORIES: &[CategoryDef] = &[
         prefixes: &[],
     },
 ];
+
+/// A retired or split builtin category id kept as an alias so existing config,
+/// agent files and RPC args keep resolving to the same tool set (design 244).
+#[derive(Debug)]
+pub struct CategoryAlias {
+    /// Legacy category id (without `cat:` prefix), e.g. `"output"`.
+    pub id: &'static str,
+    /// Pre-formatted `cat:<id>` hide key.
+    pub key: &'static str,
+    /// Named groups this legacy id expands to.
+    pub groups: &'static [&'static str],
+    /// Individual tools that moved out of the legacy group into another pre-existing group.
+    pub tools: &'static [&'static str],
+}
+
+/// Legacy `cat:<id>` aliases (design 244).
+///
+/// `cat:setup` stays a live group id for the 9 mutating MCP/skill setup tools while read-only
+/// `load_skill` lives in `cat:skills-read`; aliasing `cat:setup` back onto `skills-read` would
+/// make it impossible to disable setup mutations (and engage the data-dir write guard) without
+/// also hiding `load_skill`.
+pub const CATEGORY_ALIASES: &[CategoryAlias] = &[
+    CategoryAlias {
+        id: OTHER,
+        key: "cat:other",
+        groups: &[
+            "decks",
+            "whiteboards",
+            "3d",
+            "plugins",
+            "environments",
+            "webhooks",
+            "shares",
+            OTHER,
+        ],
+        tools: &["download_file", "show_time", "web_views"],
+    },
+    CategoryAlias {
+        id: "output",
+        key: "cat:output",
+        groups: &["display", "apps", "svg-image", "media", "interaction"],
+        tools: &[],
+    },
+    CategoryAlias {
+        id: "agents",
+        key: "cat:agents",
+        groups: &["subagents", "peers", "roster"],
+        tools: &[],
+    },
+];
+
+/// The legacy alias for `id`, if any.
+pub fn category_alias(id: &str) -> Option<&'static CategoryAlias> {
+    CATEGORY_ALIASES.iter().find(|a| a.id == id)
+}
+
+/// Whether `id` is a known live category id or legacy category alias.
+pub fn is_known_category_or_alias(id: &str) -> bool {
+    category(id).is_some() || category_alias(id).is_some()
+}
+
+/// Expand a `cat:<id>` entry: legacy aliases expand to their target `cat:<group>` keys
+/// (plus any individually migrated tool names); live categories and other entries return `[entry]`.
+pub fn expand_category_key(entry: &str) -> Vec<String> {
+    let Some(id) = entry.strip_prefix(BUILTIN_CATEGORY_PREFIX) else {
+        return vec![entry.to_owned()];
+    };
+    if let Some(alias) = category_alias(id) {
+        let mut out: Vec<String> = alias.groups.iter().map(|g| category_key(g)).collect();
+        out.extend(alias.tools.iter().map(|t| (*t).to_owned()));
+        out
+    } else {
+        vec![entry.to_owned()]
+    }
+}
+
+/// Whether hide/disable set `set` hides native tool `tool_name` (in builtin group `group`)
+/// via a `cat:<group>` key or a legacy `cat:` alias in [`CATEGORY_ALIASES`] (ignoring plain
+/// tool-name entries).
+pub fn set_hides_tool_by_category(set: &HashSet<String>, tool_name: &str, group: &str) -> bool {
+    if set.is_empty() {
+        return false;
+    }
+    if set.contains(&category_key(group)) {
+        return true;
+    }
+    CATEGORY_ALIASES.iter().any(|alias| {
+        (alias.groups.contains(&group) || alias.tools.contains(&tool_name))
+            && set.contains(alias.key)
+    })
+}
+
+/// Whether hide/disable set `set` matches native tool `tool_name` in builtin group `group`
+/// (by exact tool name, `cat:<group>`, or any legacy alias in [`CATEGORY_ALIASES`]).
+pub fn set_hides_tool(set: &HashSet<String>, tool_name: &str, group: &str) -> bool {
+    if set.is_empty() {
+        return false;
+    }
+    set.contains(tool_name) || set_hides_tool_by_category(set, tool_name, group)
+}
+
+/// Whether hide/disable set `set` hides the entire builtin group `group`
+/// (by `cat:<group>` or any legacy alias in [`CATEGORY_ALIASES`] that expands to `group`).
+pub fn set_hides_group(set: &HashSet<String>, group: &str) -> bool {
+    if set.is_empty() {
+        return false;
+    }
+    if set.contains(&category_key(group)) {
+        return true;
+    }
+    CATEGORY_ALIASES
+        .iter()
+        .any(|alias| alias.groups.contains(&group) && set.contains(alias.key))
+}
 
 /// The category of builtin `tool_name`: an exact member first, then the first
 /// matching prefix, else [`OTHER`].
@@ -470,6 +685,7 @@ mod tests {
                     "search_web",
                     "read_url",
                     "http_request",
+                    "download_file",
                     "search_x",
                     "scrape_url",
                     "crawl",
@@ -508,7 +724,7 @@ mod tests {
                 ],
             ),
             (
-                "output",
+                "display",
                 &[
                     "show",
                     "show_web",
@@ -519,10 +735,19 @@ mod tests {
                     "show_file",
                     "show_diff",
                     "show_view",
+                    "show_time",
+                    "web_views",
                     "pane_manage",
                     "pane_list",
                     "page_preview",
                     "render_visual",
+                    "artifact_read",
+                ],
+            ),
+            ("apps", &["app"]),
+            (
+                "svg-image",
+                &[
                     "svg_build",
                     "svg_verify",
                     "svg_export",
@@ -530,31 +755,41 @@ mod tests {
                     "svg_animate",
                     "svg_frames",
                     "image_edit",
-                    "artifact_read",
-                    "media_control",
-                    "media_notes",
-                    "media_notes_add",
-                    "app",
-                    "message_user",
-                    "ask_user",
                 ],
             ),
             (
-                "agents",
+                "media",
+                &["media_control", "media_notes", "media_notes_add"],
+            ),
+            ("interaction", &["message_user", "ask_user"]),
+            ("decks", &["show_deck", "deck_create", "deck_list"]),
+            ("whiteboards", &["wb_create", "wb_place", "wb_read"]),
+            (
+                "3d",
                 &[
-                    "spawn_subagent",
-                    "stop_subagent",
+                    "model_eval",
+                    "model_render",
+                    "model_export",
+                    "scene3d_build",
+                ],
+            ),
+            (
+                "subagents",
+                &["spawn_subagent", "stop_subagent", "list_models"],
+            ),
+            (
+                "peers",
+                &[
                     "send_message",
                     "discover_peers",
                     "peer_message",
                     "wait_peer",
-                    "list_models",
                     "mesh_peers",
-                    "agents_list",
-                    "agent_put",
-                    "agent_propose",
-                    "agent_draft",
                 ],
+            ),
+            (
+                "roster",
+                &["agents_list", "agent_put", "agent_propose", "agent_draft"],
             ),
             (
                 "tasks",
@@ -604,10 +839,10 @@ mod tests {
                     "preferences_set",
                 ],
             ),
+            ("skills-read", &["load_skill"]),
             (
                 "setup",
                 &[
-                    "load_skill",
                     "add_skill",
                     "remove_skill",
                     "add_skill_repo",
@@ -619,6 +854,10 @@ mod tests {
                     "sync_mcp",
                 ],
             ),
+            ("plugins", &["plugin_list", "plugin_install"]),
+            ("environments", &["env_list", "env_put", "env_request"]),
+            ("webhooks", &["event_log", "event_endpoint_create"]),
+            ("shares", &["share_list", "share_publish", "share_stop"]),
             (
                 "channels",
                 &[
@@ -631,6 +870,7 @@ mod tests {
                     "whatsapp_status",
                 ],
             ),
+            ("context", &["trim", "pin"]),
         ];
         for (id, names) in cases {
             for name in *names {
@@ -639,6 +879,157 @@ mod tests {
         }
         assert_eq!(category_of("some_new_tool"), OTHER);
         assert_eq!(category_key_of("read_file"), "cat:files");
+    }
+
+    #[test]
+    fn builtins_inventory_native_tools_have_unique_named_group_and_none_in_other() {
+        let csv_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/design/244-tools.csv");
+        let csv = std::fs::read_to_string(&csv_path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", csv_path.display()));
+        let mut native_count = 0usize;
+        let mut in_other = Vec::new();
+        let mut ambiguous = Vec::new();
+        for line in csv.lines().skip(1) {
+            let mut cols = line.split(',');
+            let Some(name) = cols.next() else { continue };
+            let Some(old_cat) = cols.next() else { continue };
+            if old_cat.is_empty() || old_cat == "loop_local" {
+                continue;
+            }
+            native_count += 1;
+            let group = category_of(name);
+            if group == OTHER {
+                in_other.push(name.to_owned());
+            }
+            let exact_hits: Vec<&str> = CATEGORIES
+                .iter()
+                .filter(|c| c.exact.contains(&name))
+                .map(|c| c.id)
+                .collect();
+            let prefix_hits: Vec<&str> = CATEGORIES
+                .iter()
+                .filter(|c| c.prefixes.iter().any(|p| name.starts_with(p)))
+                .map(|c| c.id)
+                .collect();
+            if exact_hits.len() > 1 || (exact_hits.is_empty() && prefix_hits.len() != 1) {
+                ambiguous.push((name.to_owned(), exact_hits, prefix_hits));
+            }
+        }
+        // Plus live-meeting tools registered dynamically in meeting sessions.
+        for extra in ["meeting_brief", "meeting_topic"] {
+            assert_eq!(category_of(extra), "meetings", "{extra}");
+        }
+        assert!(
+            native_count >= 350,
+            "expected >= 350 native tools in 244-tools.csv, got {native_count}"
+        );
+        assert!(
+            in_other.is_empty(),
+            "native tools still in cat:other: {in_other:?}"
+        );
+        assert!(
+            ambiguous.is_empty(),
+            "ambiguous native tool groups: {ambiguous:?}"
+        );
+    }
+
+    #[test]
+    fn builtins_legacy_aliases_resolve_to_old_tool_sets() {
+        let csv_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/design/244-tools.csv");
+        let csv = std::fs::read_to_string(&csv_path).unwrap();
+        let mut old_sets: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        let mut all_native = Vec::new();
+        for line in csv.lines().skip(1) {
+            let mut cols = line.split(',');
+            let Some(name) = cols.next() else { continue };
+            let Some(old_cat) = cols.next() else { continue };
+            if old_cat.is_empty() || old_cat == "loop_local" {
+                continue;
+            }
+            all_native.push(name.to_owned());
+            old_sets
+                .entry(old_cat.to_owned())
+                .or_default()
+                .push(name.to_owned());
+        }
+        for tools in old_sets.values_mut() {
+            tools.sort();
+        }
+        all_native.sort();
+
+        // cat:other -> exact same 67 tools as before.
+        let other_hide: HashSet<String> = [category_key("other")].into_iter().collect();
+        let resolved_other: Vec<String> = all_native
+            .iter()
+            .filter(|n| set_hides_tool(&other_hide, n, category_of(n)))
+            .cloned()
+            .collect();
+        assert_eq!(resolved_other, old_sets["cat:other"], "cat:other mismatch");
+
+        // cat:agents -> exact same 12 tools as before.
+        let agents_hide: HashSet<String> = [category_key("agents")].into_iter().collect();
+        let resolved_agents: Vec<String> = all_native
+            .iter()
+            .filter(|n| set_hides_tool(&agents_hide, n, category_of(n)))
+            .cloned()
+            .collect();
+        assert_eq!(
+            resolved_agents, old_sets["cat:agents"],
+            "cat:agents mismatch"
+        );
+
+        // cat:output -> covers all 27 old cat:output tools (plus display tools show_time, web_views).
+        let output_hide: HashSet<String> = [category_key("output")].into_iter().collect();
+        let resolved_output: HashSet<String> = all_native
+            .iter()
+            .filter(|n| set_hides_tool(&output_hide, n, category_of(n)))
+            .cloned()
+            .collect();
+        for tool in &old_sets["cat:output"] {
+            assert!(
+                resolved_output.contains(tool),
+                "cat:output missing legacy tool {tool}"
+            );
+        }
+        let mut expected_output: HashSet<String> = old_sets["cat:output"].iter().cloned().collect();
+        expected_output.insert("show_time".to_owned());
+        expected_output.insert("web_views".to_owned());
+        assert_eq!(resolved_output, expected_output, "cat:output mismatch");
+
+        // cat:setup -> hides the 9 mutating MCP/skill setup tools while leaving load_skill on.
+        let setup_hide: HashSet<String> = [category_key("setup")].into_iter().collect();
+        let resolved_setup: Vec<String> = all_native
+            .iter()
+            .filter(|n| set_hides_tool(&setup_hide, n, category_of(n)))
+            .cloned()
+            .collect();
+        let expected_setup: Vec<String> = old_sets["cat:setup"]
+            .iter()
+            .filter(|n| n.as_str() != "load_skill")
+            .cloned()
+            .collect();
+        assert_eq!(resolved_setup, expected_setup, "cat:setup mismatch");
+        assert!(!set_hides_tool(
+            &setup_hide,
+            "load_skill",
+            category_of("load_skill")
+        ));
+
+        // Alias targets are all valid live categories.
+        for alias in CATEGORY_ALIASES {
+            assert!(is_known_category_or_alias(alias.id));
+            assert_eq!(alias.key, category_key(alias.id));
+            for g in alias.groups {
+                assert!(
+                    category(g).is_some(),
+                    "alias {} targets unknown group {g}",
+                    alias.id
+                );
+            }
+        }
     }
 
     #[test]

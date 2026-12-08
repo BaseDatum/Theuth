@@ -713,25 +713,24 @@ impl DeckStore {
         rows.into_iter().map(parse_deck_row).collect()
     }
 
-    /// Owner-only sidebar pin update (persisted on `deck_meta` so it survives restarts and syncs
-    /// across all devices connected to this engine).
+    /// Validate and resolve the next sidebar pin state from an update request.
     ///
     /// When `pinned == true`:
     /// - `icon`: trimmed non-empty key updates icon; `None` (or empty) keeps existing icon or defaults to `DEFAULT_PIN_ICON`.
     /// - `color`: `Some("")` clears colour; `Some(non_empty)` updates it; `None` keeps existing colour.
     /// - `label`: `Some("")` clears label override; `Some(non_empty)` updates it; `None` keeps existing label.
-    /// - `order`: `Some(n)` sets explicit order; `None` keeps existing order when already pinned, or appends after current max order.
+    /// - `order`: `Some(n)` sets explicit order; `None` keeps existing order when already pinned, or appends after `max_other_order`.
     ///
-    /// When `pinned == false`, clears all pin fields.
-    pub async fn set_pin(
-        &self,
-        deck_id: &str,
+    /// When `pinned == false`, returns `Ok(None)`.
+    pub fn resolve_pin_update(
+        existing: Option<&DeckPin>,
+        max_other_order: Option<i64>,
         pinned: bool,
         icon: Option<String>,
         color: Option<String>,
         label: Option<String>,
         order: Option<i64>,
-    ) -> Result<DeckRecord> {
+    ) -> Result<Option<DeckPin>> {
         let validated_icon = match icon {
             Some(raw) => {
                 let t = raw.trim();
@@ -785,65 +784,153 @@ impl DeckStore {
             None => None,
         };
 
+        if !pinned {
+            return Ok(None);
+        }
+
+        let next_icon = validated_icon
+            .or_else(|| existing.map(|p| p.icon.clone()))
+            .unwrap_or_else(|| DEFAULT_PIN_ICON.to_owned());
+        let next_color = match validated_color {
+            Some(c) => c,
+            None => existing.and_then(|p| p.color.clone()),
+        };
+        let next_label = match validated_label {
+            Some(l) => l,
+            None => existing.and_then(|p| p.label.clone()),
+        };
+        let next_order = match order {
+            Some(o) => o,
+            None => match existing {
+                Some(p) => p.order,
+                None => max_other_order.map(|m| m.saturating_add(1)).unwrap_or(0),
+            },
+        };
+        Ok(Some(DeckPin {
+            icon: next_icon,
+            color: next_color,
+            label: next_label,
+            order: next_order,
+        }))
+    }
+
+    /// Write the engine-local `deck_meta` pin cache columns to mirror the authoritative
+    /// replicated pin stored in the Deck Y.Doc (`meta.pin`).
+    pub async fn cache_pin(&self, deck_id: &str, pin: Option<&DeckPin>) -> Result<DeckRecord> {
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+        let res: Result<DeckRecord> = async {
+            let _ = ensure_deck_tx(&mut conn, deck_id, &now).await?;
+            match pin {
+                Some(p) => {
+                    sqlx::query(
+                        "UPDATE deck_meta
+                         SET pinned = 1, pin_icon = ?2, pin_color = ?3, pin_label = ?4, pin_order = ?5, updated_at = ?6
+                         WHERE deck_id = ?1",
+                    )
+                    .bind(deck_id)
+                    .bind(&p.icon)
+                    .bind(&p.color)
+                    .bind(&p.label)
+                    .bind(p.order)
+                    .bind(&now)
+                    .execute(&mut *conn)
+                    .await?;
+                }
+                None => {
+                    sqlx::query(
+                        "UPDATE deck_meta
+                         SET pinned = 0, pin_icon = NULL, pin_color = NULL, pin_label = NULL, pin_order = NULL, updated_at = ?2
+                         WHERE deck_id = ?1",
+                    )
+                    .bind(deck_id)
+                    .bind(&now)
+                    .execute(&mut *conn)
+                    .await?;
+                }
+            }
+            ensure_deck_tx(&mut conn, deck_id, &now).await
+        }
+        .await;
+        match res {
+            Ok(rec) => {
+                sqlx::query("COMMIT").execute(&mut *conn).await?;
+                Ok(rec)
+            }
+            Err(e) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Local `deck_meta` pin update (used as an engine-local cache of the replicated Deck Y.Doc
+    /// `meta.pin`, and for legacy pre-replication databases / unit tests).
+    ///
+    /// Authoritative replicated pin writes go through `DeckSupervisor::handle(PinSetMsg)` which
+    /// writes `meta.pin` into the replicated Deck Y.Doc and refreshes this local cache.
+    pub async fn set_pin(
+        &self,
+        deck_id: &str,
+        pinned: bool,
+        icon: Option<String>,
+        color: Option<String>,
+        label: Option<String>,
+        order: Option<i64>,
+    ) -> Result<DeckRecord> {
         let now = Utc::now().to_rfc3339();
         let mut conn = self.pool.acquire().await?;
         sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
         let res: Result<DeckRecord> = async {
             let existing = ensure_deck_tx(&mut conn, deck_id, &now).await?;
-            if pinned {
-                let prev = existing.pin.as_ref();
-                let next_icon = validated_icon
-                    .or_else(|| prev.map(|p| p.icon.clone()))
-                    .unwrap_or_else(|| DEFAULT_PIN_ICON.to_owned());
-                let next_color = match validated_color {
-                    Some(c) => c,
-                    None => prev.and_then(|p| p.color.clone()),
-                };
-                let next_label = match validated_label {
-                    Some(l) => l,
-                    None => prev.and_then(|p| p.label.clone()),
-                };
-                let next_order = match order {
-                    Some(o) => o,
-                    None => match prev {
-                        Some(p) => p.order,
-                        None => {
-                            let max_row = sqlx::query(
-                                "SELECT MAX(pin_order) FROM deck_meta WHERE pinned = 1 AND deck_id != ?1",
-                            )
-                            .bind(deck_id)
-                            .fetch_one(&mut *conn)
-                            .await?;
-                            max_row
-                                .get::<Option<i64>, _>(0)
-                                .map(|m| m.saturating_add(1))
-                                .unwrap_or(0)
-                        }
-                    },
-                };
-                sqlx::query(
-                    "UPDATE deck_meta
-                     SET pinned = 1, pin_icon = ?2, pin_color = ?3, pin_label = ?4, pin_order = ?5, updated_at = ?6
-                     WHERE deck_id = ?1",
+            let max_other_order = if pinned && order.is_none() && existing.pin.is_none() {
+                let max_row = sqlx::query(
+                    "SELECT MAX(pin_order) FROM deck_meta WHERE pinned = 1 AND deck_id != ?1",
                 )
                 .bind(deck_id)
-                .bind(&next_icon)
-                .bind(&next_color)
-                .bind(&next_label)
-                .bind(next_order)
-                .bind(&now)
-                .execute(&mut *conn)
+                .fetch_one(&mut *conn)
                 .await?;
+                max_row.get::<Option<i64>, _>(0)
             } else {
-                sqlx::query(
-                    "UPDATE deck_meta
-                     SET pinned = 0, pin_icon = NULL, pin_color = NULL, pin_label = NULL, pin_order = NULL, updated_at = ?2
-                     WHERE deck_id = ?1",
-                )
-                .bind(deck_id)
-                .bind(&now)
-                .execute(&mut *conn)
-                .await?;
+                None
+            };
+            let next_pin = Self::resolve_pin_update(
+                existing.pin.as_ref(),
+                max_other_order,
+                pinned,
+                icon,
+                color,
+                label,
+                order,
+            )?;
+            match next_pin {
+                Some(ref p) => {
+                    sqlx::query(
+                        "UPDATE deck_meta
+                         SET pinned = 1, pin_icon = ?2, pin_color = ?3, pin_label = ?4, pin_order = ?5, updated_at = ?6
+                         WHERE deck_id = ?1",
+                    )
+                    .bind(deck_id)
+                    .bind(&p.icon)
+                    .bind(&p.color)
+                    .bind(&p.label)
+                    .bind(p.order)
+                    .bind(&now)
+                    .execute(&mut *conn)
+                    .await?;
+                }
+                None => {
+                    sqlx::query(
+                        "UPDATE deck_meta
+                         SET pinned = 0, pin_icon = NULL, pin_color = NULL, pin_label = NULL, pin_order = NULL, updated_at = ?2
+                         WHERE deck_id = ?1",
+                    )
+                    .bind(deck_id)
+                    .bind(&now)
+                    .execute(&mut *conn)
+                    .await?;
+                }
             }
             ensure_deck_tx(&mut conn, deck_id, &now).await
         }

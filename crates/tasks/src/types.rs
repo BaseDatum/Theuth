@@ -416,6 +416,8 @@ pub enum WakeReason {
     BlockersResolved,
     /// Every child of a task it owns is done or cancelled.
     ChildrenCompleted,
+    /// Engine-detected team health anomaly on a direct report.
+    Anomaly,
 }
 
 impl WakeReason {
@@ -434,11 +436,12 @@ impl WakeReason {
             Self::Reassigned => "reassigned",
             Self::BlockersResolved => "blockers_resolved",
             Self::ChildrenCompleted => "children_completed",
+            Self::Anomaly => "anomaly",
         }
     }
 
     /// Every reason, for the store's "not applicable" filters.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Assigned,
         Self::Comment,
         Self::Mention,
@@ -451,6 +454,7 @@ impl WakeReason {
         Self::Reassigned,
         Self::BlockersResolved,
         Self::ChildrenCompleted,
+        Self::Anomaly,
     ];
 
     /// Whether a wake with this reason still has a purpose on a task in
@@ -459,7 +463,7 @@ impl WakeReason {
     /// in the thread, is the owner's to pick up); `review` is the reviewer's
     /// move (and the manager's on a `blocked: no continuation`); the "pick it
     /// up" reasons need the task open for work; the rest (comment, mention,
-    /// answer, manual, schedule) hold in any open state.
+    /// answer, manual, schedule, anomaly) hold in any open state.
     pub const fn applies_to(self, state: TaskState) -> bool {
         use TaskState::*;
         match self {
@@ -474,14 +478,19 @@ impl WakeReason {
             | Self::ChildrenCompleted => {
                 matches!(state, Todo | Doing)
             }
-            Self::Comment | Self::Mention | Self::Schedule | Self::Answer | Self::Manual => true,
+            Self::Comment
+            | Self::Mention
+            | Self::Schedule
+            | Self::Answer
+            | Self::Manual
+            | Self::Anomaly => true,
         }
     }
 
     /// Coalescing priority when multiple unclaimed wakes arrive for the same
     /// `(agent, task)`. Higher wins:
     /// `assigned / reassigned / review / blockers_resolved / children_completed`
-    /// (and `resume / resumed / schedule / manual`) > `answer` > `mention` > `comment`.
+    /// (and `resume / resumed / schedule / manual / anomaly`) > `answer` > `mention` > `comment`.
     pub const fn priority(self) -> u8 {
         match self {
             Self::Assigned
@@ -492,7 +501,8 @@ impl WakeReason {
             | Self::Resume
             | Self::Resumed
             | Self::Schedule
-            | Self::Manual => 4,
+            | Self::Manual
+            | Self::Anomaly => 4,
             Self::Answer => 3,
             Self::Mention => 2,
             Self::Comment => 1,
@@ -537,6 +547,19 @@ pub struct Wake {
     /// ms since epoch.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub created_ms: u64,
+    /// Optional structured/plain-text payload carried by the wake (e.g. team-health anomaly evidence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub body: Option<String>,
+}
+
+/// Summary of a stale `doing` task returned by [`crate::StaleDoing`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaleDoingTask {
+    /// Stale task id.
+    pub id: TaskId,
+    /// Checkout session id, when the task has one.
+    pub session: Option<String>,
 }
 
 impl Wake {

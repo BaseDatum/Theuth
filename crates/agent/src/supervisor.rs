@@ -29,7 +29,8 @@ use tokio::task::AbortHandle;
 use tokio_util::sync::CancellationToken;
 use tools::{
     ActivitySink, Admission, Admit, ApprovalId, ApprovalRequested, ApprovalResolved,
-    DefaultHiddenCategories, InstallCommunicationAccess, JOBS_ACTOR, JobEvent, JobExit, JobId,
+    DefaultHiddenCategories, HiddenGroups, InstallCommunicationAccess, JOBS_ACTOR, JobEvent,
+    JobExit, JobId,
     JobKind, Jobs, ListPrompts, ListTools, Notice, REGISTRY_ACTOR, RearmReminder, RegisterActivity,
     RegisterPrompt, RegisterTool, ReminderEvent, RestoreAlwaysAsk, RestoreApprovals, RestoreHidden,
     Risk, SetCap, SetParent, SetPromoteAfter, Settle, ToolRegistry,
@@ -1152,6 +1153,38 @@ pub trait AgentLimitGate: Send + Sync {
 
     /// Check before a turn issues a provider model call for `session` (`lineage[0] == session`).
     async fn check_model_call(&self, session: SessionId, lineage: &[SessionId]) -> LimitDecision;
+
+    /// Record settled token usage for a completed model call in `session` (`lineage[0] == session`).
+    fn record_model_usage(&self, _session: SessionId, _lineage: &[SessionId], _tokens: u64) {}
+
+    /// Record one completed tool call in `session` (`lineage[0] == session`), with a deterministic
+    /// hash of the tool's JSON arguments and whether the tool returned an error.
+    fn record_tool_result(
+        &self,
+        _session: SessionId,
+        _lineage: &[SessionId],
+        _tool_name: &str,
+        _args_hash: u64,
+        _is_error: bool,
+    ) {
+    }
+}
+
+/// `ask` → `Vec<LiveChildInfo>`: all currently live (unfinished) non-stream subagent child sessions
+/// on this engine (each tagged with its direct `parent` and ancestry `lineage`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ListLiveChildren;
+
+impl Message<ListLiveChildren> for Agents {
+    type Reply = Vec<LiveChildInfo>;
+
+    async fn handle(
+        &mut self,
+        _: ListLiveChildren,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.all_live_children_opt(None).await
+    }
 }
 
 /// `ask` → `Vec<SessionId>`: `[session, parent, …, root]` from live sessions and the store.
@@ -1281,6 +1314,10 @@ impl Agents {
     /// each tagged with its direct `parent` and ancestry `lineage` so the limit gate can
     /// enforce both per-session (`max_live_children`) and agent-wide (`max_live_children_agent`) caps.
     pub(crate) async fn all_live_children(&self, parent_hint: SessionId) -> Vec<LiveChildInfo> {
+        self.all_live_children_opt(Some(parent_hint)).await
+    }
+
+    async fn all_live_children_opt(&self, parent_hint: Option<SessionId>) -> Vec<LiveChildInfo> {
         let mut raw: Vec<(SessionId, SessionId, Option<String>)> = Vec::new();
         let mut seen: HashSet<SessionId> = HashSet::new();
         for (&id, l) in &self.sessions {
@@ -1306,11 +1343,16 @@ impl Agents {
         // counting a stored `child_result` wait only when its target is in flight on
         // this engine (ignoring stale rows left across restart or spared delivery).
         let primary = self.store.child_waits(crate::store::Scope::Here).await;
-        let hint_store = self.store_for(parent_hint);
-        let extra = if std::ptr::eq(&self.store, hint_store) {
-            None
-        } else {
-            Some(hint_store.child_waits(crate::store::Scope::Here).await)
+        let extra = match parent_hint {
+            Some(hint) => {
+                let hint_store = self.store_for(hint);
+                if std::ptr::eq(&self.store, hint_store) {
+                    None
+                } else {
+                    Some(hint_store.child_waits(crate::store::Scope::Here).await)
+                }
+            }
+            None => None,
         };
         for waits in [primary].into_iter().chain(extra).flatten() {
             for w in waits {
@@ -7870,11 +7912,18 @@ impl Agents {
             .is_some_and(|(scope, _)| scope == PeerScope::Owner)
     }
 
+    /// Whether `row` is an owner chat (`parent == None`, `desk == None`, `PeerScope::Owner`).
+    async fn is_owner_chat(&self, row: &SessionSummary) -> bool {
+        row.parent.is_none() && row.desk.is_none() && self.is_owner_root_scope(row.id).await
+    }
+
     /// Resolve `to` for [`StopChild`]:
     /// - Every caller may stop its own direct children (existing rule).
     /// - The ROOT `theuth` desk (`parent == None`, `desk == Some("theuth")`) may stop any
-    ///   descendant in its tree (by name or `session:<uuid>`) and any durable session on this
-    ///   engine other than itself by `session:<uuid>`.
+    ///   descendant in its tree (by name or `session:<uuid>`) and out-of-tree durable subagents
+    ///   on this engine by `session:<uuid>` (such as orphaned subagents whose parent stream or
+    ///   root ended), but is refused for owner chats (`parent == None`, `desk == None`,
+    ///   `PeerScope::Owner`) and other root desks (`parent == None`, `desk.is_some()`).
     /// - An owner chat (`parent == None`, `desk == None`, `PeerScope::Owner`) may stop any
     ///   descendant in its own tree (by name or `session:<uuid>`).
     /// - Every other caller (non-root desks such as `ops`, desk streams, subagents, non-owner
@@ -7893,10 +7942,10 @@ impl Agents {
         let is_root_theuth = caller_row
             .as_ref()
             .is_some_and(|r| r.parent.is_none() && r.desk.as_deref() == Some("theuth"));
-        let is_owner_chat = caller_row
-            .as_ref()
-            .is_some_and(|r| r.parent.is_none() && r.desk.is_none())
-            && self.is_owner_root_scope(caller).await;
+        let is_owner_chat = match caller_row.as_ref() {
+            Some(row) => self.is_owner_chat(row).await,
+            None => false,
+        };
         if !is_root_theuth && !is_owner_chat {
             return Err(not_child());
         }
@@ -7914,6 +7963,18 @@ impl Agents {
                 ));
             }
             if is_root_theuth && let Some(row) = self.store.session(target).await.ok().flatten() {
+                if self.is_owner_chat(&row).await {
+                    return Err(format!(
+                        "cannot stop {to}: root `theuth` desk may not stop an owner chat"
+                    ));
+                }
+                if row.parent.is_none()
+                    && let Some(desk) = row.desk.as_deref()
+                {
+                    return Err(format!(
+                        "cannot stop {to}: root `theuth` desk may not stop another root desk (`{desk}`)"
+                    ));
+                }
                 return Ok((target, row.name.unwrap_or_else(|| target.to_string())));
             }
             return Err(not_child());
@@ -13288,8 +13349,12 @@ impl Message<ShowPrompt> for Agents {
         if let Some(reg) = &registry
             && let Ok(mut b) = reg.ask(ListPrompts).await
         {
+            let hidden_groups = reg
+                .ask(HiddenGroups(m.session))
+                .await
+                .unwrap_or_default();
             crate::prompt_sections::apply_plugin_state(&mut b, &prompt_state);
-            blocks = prompt_blocks(b, toolset.as_ref(), attended);
+            blocks = prompt_blocks(b, toolset.as_ref(), attended, &hidden_groups);
         }
         let subagent_model = self.subagent_model_id();
         let subagent_effort = self.subagent_effort();
@@ -31388,7 +31453,9 @@ pub(crate) mod tests {
     #[cfg(not(target_os = "ios"))]
     #[tokio::test]
     async fn set_model_on_a_node_child_is_sent_to_the_node_and_recorded() {
-        fn model_select(current: &str) -> Vec<agent_client_protocol::v1::schema::SessionConfigOption> {
+        fn model_select(
+            current: &str,
+        ) -> Vec<agent_client_protocol::v1::schema::SessionConfigOption> {
             serde_json::from_value(serde_json::json!([{
                 "id": "model", "name": "Model", "category": "model", "type": "select",
                 "currentValue": current,
@@ -31418,7 +31485,13 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(
-            store.session(e1).await.unwrap().unwrap().harness_model.as_deref(),
+            store
+                .session(e1)
+                .await
+                .unwrap()
+                .unwrap()
+                .harness_model
+                .as_deref(),
             Some("anthropic/claude-opus-5-5"),
             "the node's own model select is the child's model"
         );
@@ -31437,10 +31510,16 @@ pub(crate) mod tests {
                 }
             });
             let (id, key, value) = fake.set_option().await;
-            assert_eq!((key.as_str(), value.as_str()), ("model", new), "what the node received");
+            assert_eq!(
+                (key.as_str(), value.as_str()),
+                ("model", new),
+                "what the node received"
+            );
             fake.respond(
                 &id,
-                agent_client_protocol::v1::schema::SetSessionConfigOptionResponse::new(model_select(new)),
+                agent_client_protocol::v1::schema::SetSessionConfigOptionResponse::new(
+                    model_select(new),
+                ),
             );
             let info = ask.await.unwrap().expect("the node accepted it");
             assert_eq!(info.id, new);
@@ -31449,10 +31528,17 @@ pub(crate) mod tests {
                 |e| matches!(e, AgentEvent::HarnessModelChanged { session, .. } if *session == e1),
             )
             .await;
-            assert!(matches!(&e, AgentEvent::HarnessModelChanged { model, .. } if model == new), "{e:?}");
+            assert!(
+                matches!(&e, AgentEvent::HarnessModelChanged { model, .. } if model == new),
+                "{e:?}"
+            );
             let row = store.session(e1).await.unwrap().unwrap();
             assert_eq!(row.harness_model.as_deref(), Some(new));
-            assert_eq!(row.agent.as_deref(), Some("box"), "the node name stays in `agent`");
+            assert_eq!(
+                row.agent.as_deref(),
+                Some("box"),
+                "the node name stays in `agent`"
+            );
         }
 
         // A node that refuses is not pretended to have switched.
@@ -31471,9 +31557,18 @@ pub(crate) mod tests {
         let (id, _, _) = fake.set_option().await;
         fake.send(serde_json::json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "no key for anthropic on box"}}));
         let err = ask.await.unwrap().expect_err("the refusal comes back");
-        assert!(format!("{err:?}").contains("no key for anthropic on box"), "{err:?}");
+        assert!(
+            format!("{err:?}").contains("no key for anthropic on box"),
+            "{err:?}"
+        );
         assert_eq!(
-            store.session(e1).await.unwrap().unwrap().harness_model.as_deref(),
+            store
+                .session(e1)
+                .await
+                .unwrap()
+                .unwrap()
+                .harness_model
+                .as_deref(),
             Some("node-only/model-x"),
             "a refused switch leaves the row as it was"
         );
@@ -39524,6 +39619,209 @@ for line in sys.stdin:
         assert_eq!(
             err_sub,
             format!("session:{th_ggc} is not one of your children")
+        );
+
+        agents.kill();
+    }
+
+    /// Root `theuth` desk stopping an owner chat (`parent == None`, `desk == None`,
+    /// `PeerScope::Owner`) by `session:<uuid>` is refused, and the chat stays running.
+    #[tokio::test]
+    async fn root_theuth_desk_refuses_stopping_owner_chat_by_uuid() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let store = a.store.clone();
+        let (theuth_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(theuth_desk, Some("theuth")).await.unwrap();
+        let agents = Agents::spawn(a);
+
+        let owner_chat = new_root(&agents).await;
+        agents
+            .ask(With(move |a: &mut Agents| {
+                a.running.insert(owner_chat);
+            }))
+            .await
+            .unwrap();
+
+        let err = agents
+            .ask(StopChild {
+                caller: theuth_desk,
+                to: format!("session:{owner_chat}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .expect_err("root theuth desk must refuse stopping an owner chat")
+            .to_string();
+        assert!(
+            err.contains("owner chat"),
+            "expected clear owner-chat refusal, got: {err}"
+        );
+        let (still_running, marked_stopped) = agents
+            .ask(With(move |a: &mut Agents| {
+                (
+                    a.running.contains(&owner_chat),
+                    a.stopped_by_parent.contains(&owner_chat),
+                )
+            }))
+            .await
+            .unwrap();
+        assert!(still_running, "owner chat must still be running");
+        assert!(!marked_stopped, "owner chat must not be marked stopped");
+        assert!(
+            agents.ask(HasSession(owner_chat)).await.unwrap(),
+            "owner chat must remain loaded"
+        );
+
+        agents.kill();
+    }
+
+    /// Root `theuth` desk stopping another root agent desk (`parent == None`,
+    /// `desk.is_some()`) by `session:<uuid>` is refused.
+    #[tokio::test]
+    async fn root_theuth_desk_refuses_stopping_other_root_desk_by_uuid() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let store = a.store.clone();
+        let (theuth_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(theuth_desk, Some("theuth")).await.unwrap();
+        let (ops_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(ops_desk, Some("ops")).await.unwrap();
+        let agents = Agents::spawn(a);
+
+        agents
+            .ask(With(move |a: &mut Agents| {
+                a.running.insert(ops_desk);
+            }))
+            .await
+            .unwrap();
+
+        let err = agents
+            .ask(StopChild {
+                caller: theuth_desk,
+                to: format!("session:{ops_desk}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .expect_err("root theuth desk must refuse stopping another root desk")
+            .to_string();
+        assert!(
+            err.contains("root desk") && err.contains("ops"),
+            "expected clear root-desk refusal naming ops, got: {err}"
+        );
+        let (still_running, marked_stopped) = agents
+            .ask(With(move |a: &mut Agents| {
+                (
+                    a.running.contains(&ops_desk),
+                    a.stopped_by_parent.contains(&ops_desk),
+                )
+            }))
+            .await
+            .unwrap();
+        assert!(still_running, "other root desk must still be running");
+        assert!(
+            !marked_stopped,
+            "other root desk must not be marked stopped"
+        );
+        assert!(
+            agents.ask(HasSession(ops_desk)).await.unwrap(),
+            "other root desk must remain loaded"
+        );
+
+        agents.kill();
+    }
+
+    /// Root `theuth` desk stopping an orphaned subagent (whose parent stream ended,
+    /// outside root `theuth`'s tree) by `session:<uuid>` still succeeds.
+    #[tokio::test]
+    async fn root_theuth_desk_stops_orphaned_subagent_under_ended_stream() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let store = a.store.clone();
+        let (theuth_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(theuth_desk, Some("theuth")).await.unwrap();
+        let (ops_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(ops_desk, Some("ops")).await.unwrap();
+        store
+            .set_session_memory(ops_desk, crate::MemoryMode::Log)
+            .await
+            .unwrap();
+        let (ended_stream, _) = store.fork_stream(ops_desk, "s1").await.unwrap();
+        store.set_archived(ended_stream, true).await.unwrap();
+        let agents = Agents::spawn(a);
+
+        // Running orphaned subagent (e.g. stale pacer) under the ended stream.
+        let orphan_running = SessionId::new();
+        store
+            .create_session(
+                orphan_running,
+                "m",
+                Some(ended_stream),
+                Some("stale-pacer"),
+                None,
+            )
+            .await
+            .unwrap();
+        agents
+            .ask(PinTitle {
+                session: orphan_running,
+                pinned: false,
+            })
+            .await
+            .unwrap();
+        agents
+            .ask(With(move |a: &mut Agents| {
+                a.running.insert(orphan_running);
+            }))
+            .await
+            .unwrap();
+
+        let receipt = agents
+            .ask(StopChild {
+                caller: theuth_desk,
+                to: format!("session:{orphan_running}"),
+                force: false,
+                kill_jobs: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(receipt.child, format!("session:{orphan_running}"));
+        assert_eq!(receipt.name.as_deref(), Some("stale-pacer"));
+        assert_eq!(receipt.status, StopChildStatus::Stopped);
+
+        // Idle orphaned subagent under the same ended stream is also stopped and unloaded.
+        let orphan_idle = SessionId::new();
+        store
+            .create_session(
+                orphan_idle,
+                "m",
+                Some(ended_stream),
+                Some("idle-orphan"),
+                None,
+            )
+            .await
+            .unwrap();
+        agents
+            .ask(PinTitle {
+                session: orphan_idle,
+                pinned: false,
+            })
+            .await
+            .unwrap();
+
+        let idle_receipt = agents
+            .ask(StopChild {
+                caller: theuth_desk,
+                to: format!("session:{orphan_idle}"),
+                force: false,
+                kill_jobs: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(idle_receipt.child, format!("session:{orphan_idle}"));
+        assert_eq!(idle_receipt.name.as_deref(), Some("idle-orphan"));
+        assert_eq!(idle_receipt.status, StopChildStatus::AlreadyIdle);
+        assert!(
+            !agents.ask(HasSession(orphan_idle)).await.unwrap(),
+            "stopped idle orphan must be unloaded from self.sessions"
         );
 
         agents.kill();

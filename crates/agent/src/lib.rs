@@ -312,8 +312,7 @@ pub use communication::{
     ListPeerMessages, ListPeers, MeshRefusal, PeerConsumed, PeerDeliver, PeerDeliverError,
     PeerDelivered, PeerEnvelope, PeerInfo, PeerIntakeFailed, PeerMessageChanged, PeerMessagePage,
     PeerMessageState, PeerOrigin, PeerPage, PeerReceipt, PeerRecord, PeerScope, PeerTurnFinished,
-    TurnToolCall,
-    PeerUplink, SetCommunication, SetPeerScope, ShareMode,
+    PeerUplink, SetCommunication, SetPeerScope, ShareMode, TurnToolCall,
 };
 pub use compact::CompactStyle;
 pub use context::{
@@ -352,14 +351,14 @@ pub use lifecycle::{
     SessionOpen,
 };
 pub use log_index::{LogConfig, LogIndex, LogIndexState, LogIndexStatus, LogNotice, LogSink};
-pub use loop_::SUBAGENT_COMPACT_AT;
+pub use loop_::{SUBAGENT_COMPACT_AT, hash_json_value};
 pub use models::LimitSource;
 pub use supervisor::{
     ActivityOf, AgentLimitGate, Agents, Broadcast, DeliverParkedChildResult, Identity,
     IdentitySource, InboxPersona, InstallIdentitySource, InstallLimitGate, LimitDecision,
-    ListActivity, LiveChildInfo, OwnerStopSubagent, ReparentChild, SessionLineage, StopChild,
-    StopChildReceipt, StopChildStatus, SuspendForBackground, ThawFromBackground, suspend_engine,
-    suspended, thaw_engine,
+    ListActivity, ListLiveChildren, LiveChildInfo, OwnerStopSubagent, ReparentChild,
+    SessionLineage, StopChild, StopChildReceipt, StopChildStatus, SuspendForBackground,
+    ThawFromBackground, suspend_engine, suspended, thaw_engine,
 };
 #[cfg(not(target_os = "ios"))]
 pub use supervisor::{RegisterNode, UnregisterNode};
