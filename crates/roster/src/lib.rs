@@ -2029,11 +2029,11 @@ impl Roster {
                     }
                 }
                 Err(e) => {
-                    tracing::error!(
-                        agent = %name,
-                        "desk loadout resolution failed, failing closed to base floor: {e}"
-                    );
-                    if subject == ::tools::SessionSubject::Scoped {
+                    let message = if subject == ::tools::SessionSubject::Scoped {
+                        tracing::error!(
+                            agent = %name,
+                            "desk loadout resolution failed, failing closed to base floor: {e}"
+                        );
                         let closed = ::tools::SessionLoadout::fail_closed(&f.never, frozen_at_ms);
                         if let Err(install_err) = agents
                             .ask(agent::InstallSessionLoadout {
@@ -2048,14 +2048,20 @@ impl Roster {
                                 "desk fail-closed loadout not installed: {install_err}"
                             );
                         }
-                    }
+                        format!(
+                            "desk `{name}` profile resolution failed ({e}); failed closed to base tools only"
+                        )
+                    } else {
+                        tracing::error!(
+                            agent = %name,
+                            "root desk `{name}` profile resolution failed (kept Everything): {e}"
+                        );
+                        format!(
+                            "root desk `{name}` profile resolution failed ({e}); kept Everything"
+                        )
+                    };
                     let _ = agents
-                        .ask(agent::RecordSessionError {
-                            session,
-                            message: format!(
-                                "desk `{name}` profile resolution failed ({e}); failed closed to base tools only"
-                            ),
-                        })
+                        .ask(agent::RecordSessionError { session, message })
                         .await;
                 }
             }
