@@ -1,39 +1,45 @@
 import '../../settings/test-dom'
+import { QueryClient, QueryClientProvider, notifyManager } from '@tanstack/react-query'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import type { Task } from '@/rpc/bindings/method.roster.output'
 import type { Item } from '@/rpc/bindings/method.tasks.output'
+import { dispatch } from '@/store/sessions'
 import { counts, item, task } from './item.fixtures'
 
-// The real TaskGraph and ItemGraph; only data, the canvas (a list of the task titles it was given), the modals and routing are faked.
+notifyManager.setScheduler(queueMicrotask)
+
+// The real TaskGraph, ItemGraph, board item hook and TaskPicker; only the engine (`item_list`), the task list, the canvas (a
+// list of the task titles it was given), the task modals and routing are faked.
 const env = vi.hoisted(() => ({
   tasks: [] as Task[],
   items: [] as Item[],
   itemsStatus: 'ok' as 'ok' | 'loading' | 'error',
   supported: true,
+  itemList: undefined as unknown as ReturnType<typeof vi.fn>,
+  createProps: [] as { initialItem?: string | null; project?: string | null }[],
 }))
 
 vi.mock('@tanstack/react-router', () => ({ Link: ({ children }: { children: unknown }) => createElement('a', null, children as never) }))
 vi.mock('@/lib/lens', async (orig) => ({ ...(await orig<object>()), useActiveLens: () => ({ id: 'main', projects: null }) }))
+vi.mock('@/lib/rpc', async (orig) => ({ ...(await orig<object>()), useApi: () => ({ item_list: env.itemList }) }))
+vi.mock('@/rpc/capabilities', () => ({ useQuerySupport: () => env.supported, Unavailable: () => null }))
+vi.mock('@/components/chat/ProjectPicker', () => ({ useArchivedProjectNames: () => new Set<string>(), useProjects: () => [] }))
 vi.mock('@/components/sidebar/ProjectStyle', () => ({ ProjectIcon: () => null }))
-vi.mock('../TaskModal', () => ({ TaskModal: () => null }))
-vi.mock('../TaskPicker', () => ({ TaskPicker: () => null }))
+vi.mock('../TaskModal', () => ({
+  TaskModal: (p: { mode: string; initialItem?: string | null; project?: string | null }) => {
+    if (p.mode === 'create') env.createProps.push(p)
+    return null
+  },
+}))
 vi.mock('./TaskGraphComposer', () => ({ TaskGraphComposer: () => null }))
 vi.mock('./Canvas', () => ({
   default: (p: { tasks: Task[] }) => createElement('ul', { 'data-canvas': '' }, p.tasks.map((t) => createElement('li', { key: t.id }, t.title))),
 }))
-vi.mock('../queries', () => ({
+vi.mock('../queries', async (orig) => ({
+  ...(await orig<object>()),
   useTasks: () => ({ data: env.tasks, isPending: false, isLoading: false, isError: false, fetchStatus: 'idle' }),
-  useItems: () => ({
-    data: env.itemsStatus === 'ok' ? env.items : undefined,
-    isPending: env.itemsStatus !== 'ok',
-    isLoading: env.itemsStatus === 'loading',
-    isError: env.itemsStatus === 'error',
-    error: new Error('item_list failed: engine busy'),
-    fetchStatus: env.itemsStatus === 'loading' ? 'fetching' : 'idle',
-  }),
-  useItemsSupported: () => env.supported,
   useBoardProjects: () => [],
   useInvalidateTasks: () => () => {},
   useLiveTasks: () => {},
@@ -41,22 +47,46 @@ vi.mock('../queries', () => ({
 
 const { TaskGraph } = await import('./TaskGraph')
 
+const { itemKeys } = await import('../items/useItems')
+
 let unmount = async () => {}
-let rerender = async () => {}
+let qc: QueryClient
+const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))))
 async function mount() {
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
-  const draw = () => act(async () => root.render(createElement(TaskGraph, { project: null, onProject: () => {}, variant: 'tile' })))
-  await draw()
-  await act(async () => {}) // the lazy canvas
+  await act(async () => root.render(createElement(QueryClientProvider, { client: qc }, createElement(TaskGraph, { project: null, onProject: () => {}, variant: 'tile' }))))
+  await settle() // item_list answers, then the lazy canvas
+  await settle()
   unmount = () => act(async () => root.unmount())
-  rerender = draw
   return host
 }
+/** The engine answers `item_list` with the next `env.items` and the views take it up. */
+const refetchItems = async () => {
+  await act(async () => void (await qc.invalidateQueries({ queryKey: itemKeys.items })))
+  await settle()
+}
+beforeAll(() => {
+  Element.prototype.hasPointerCapture ??= () => false
+  Element.prototype.releasePointerCapture ??= () => undefined
+  Element.prototype.scrollIntoView ??= () => undefined
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+})
 beforeEach(() => {
   env.itemsStatus = 'ok'
   env.supported = true
+  env.createProps = []
+  env.itemList = vi.fn(async () => {
+    if (env.itemsStatus === 'error') throw new Error('item_list failed: engine busy')
+    if (env.itemsStatus === 'loading') return new Promise(() => {})
+    return env.items
+  })
   env.items = [item('i1', 'Tool profiles', { counts: counts({ doing: 1, todo: 1 }) }), item('i2', 'Voice & talk', { waitsOn: [['i1', 2]] })]
   env.tasks = [task('t1', { title: 'Profile editor', item: 'i1' }), task('t2', { title: 'Profile presets', item: 'i1' }), task('t3', { title: 'Dictation', item: 'i2' }), task('t4', { title: 'Loose bug', item: null })]
 })
@@ -136,7 +166,7 @@ test('an item that is no longer open (closed while drilled in) drops back to the
   await press(host.querySelector<HTMLButtonElement>('button[data-item="i2"]')!)
   expect(titles(host)).toEqual(['Dictation'])
   env.items = [env.items[0]!]
-  await rerender()
+  await refetchItems()
   expect(boxes(host)).toEqual(['i1'])
   expect(canvas(host)).toBeNull()
 })
@@ -162,4 +192,53 @@ test('loading, error and empty are plain', async () => {
   env.items = []
   host = await mount()
   expect(host.textContent).toContain('No items yet')
+})
+
+test('the graph lists the open items of its project through item_list', async () => {
+  await mount()
+  expect(env.itemList).toHaveBeenCalledWith({ include_closed: false, project: null })
+})
+
+test("an items.changed event refetches the graph's items", async () => {
+  const host = await mount()
+  expect(boxes(host)).toEqual(['i1', 'i2'])
+  env.items = [...env.items, item('i3', 'Routines')]
+  dispatch([{ key: 'items.changed@1', event: { type: 'ItemChanged', id: 'i3', kind: 'created', project: 'p' } }] as never)
+  await act(async () => void (await new Promise((r) => setTimeout(r, 400)))) // the live debounce
+  await settle()
+  expect(boxes(host)).toEqual(['i1', 'i2', 'i3'])
+})
+
+const picked = () => [...document.querySelectorAll('[cmdk-item] > span:first-child')].map((s) => s.textContent)
+const openUnder = async (host: HTMLElement) => {
+  await press(button(host, /Under/))
+  await settle()
+}
+
+test("while drilled in, the Under picker lists only that item's tasks", async () => {
+  const host = await mount()
+  await press(host.querySelector<HTMLButtonElement>('button[data-item="i1"]')!)
+  await openUnder(host)
+  expect(picked()).toEqual(['Profile editor', 'Profile presets'])
+})
+
+test('on All tasks the Under picker lists every task', async () => {
+  const host = await mount()
+  await press(button(host, 'All tasks'))
+  await openUnder(host)
+  expect(picked()).toEqual(['Profile editor', 'Profile presets', 'Dictation', 'Loose bug'])
+})
+
+test('+ Task while drilled in pre-assigns the item (and its project)', async () => {
+  const host = await mount()
+  await press(host.querySelector<HTMLButtonElement>('button[data-item="i1"]')!)
+  await press(button(host, 'Task'))
+  expect(env.createProps.at(-1)).toMatchObject({ initialItem: 'i1', project: 'p' })
+})
+
+test('+ Task on All tasks assigns no item', async () => {
+  const host = await mount()
+  await press(button(host, 'All tasks'))
+  await press(button(host, 'Task'))
+  expect(env.createProps.at(-1)?.initialItem ?? null).toBeNull()
 })

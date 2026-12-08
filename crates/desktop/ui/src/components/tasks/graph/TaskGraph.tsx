@@ -14,12 +14,13 @@ import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, Sele
 import { Skeleton } from '@/components/ui/skeleton'
 import { Toggle } from '@/components/ui/toggle'
 import { canPopout, isPopout, openPopout } from '@/lib/popout'
-import { Unavailable } from '@/rpc/capabilities'
+import { Unavailable, useQuerySupport } from '@/rpc/capabilities'
 import { useActiveLens } from '@/lib/lens'
 import { recallBoard } from '../boardMemory'
 import { shortId } from '../helpers'
 import { ITEM_STATUS } from '../items/item-status'
-import { useBoardProjects, useInvalidateTasks, useItems, useItemsSupported, useLiveTasks, useTasks } from '../queries'
+import { useItems, useLiveItems } from '../items/useItems'
+import { useBoardProjects, useInvalidateTasks, useLiveTasks, useTasks } from '../queries'
 import { TaskModal } from '../TaskModal'
 import { TaskPicker } from '../TaskPicker'
 import { blockerCycles, DEFAULT_OPTS, type GraphOpts, graphPopout, underScope } from './model'
@@ -63,8 +64,10 @@ export function TaskGraph({ project, onProject, variant }: { project: string | n
   const invalidate = useInvalidateTasks()
   const projects = useBoardProjects()
   const tasks = useTasks({ owner: null, state: null, engine: null, project })
-  const itemsSupported = useItemsSupported()
-  const items = useItems(project)
+  // The board's item hook; an engine without `item_list` (the query stays disabled) opens on the plain task graph.
+  const itemsSupported = useQuerySupport(['item_list'])
+  const items = useItems(useMemo(() => ({ include_closed: false, project }), [project]))
+  useLiveItems()
   // `items` = the graph of items (and, once one is opened, of its tasks); `tasks` = every task. An engine without items has only the latter.
   const [level, setLevel] = useState<'items' | 'tasks'>('items')
   const [drilled, setDrilled] = useState<string | null>(null)
@@ -166,6 +169,7 @@ export function TaskGraph({ project, onProject, variant }: { project: string | n
               project={project}
               states={['backlog', 'todo', 'doing', 'review', 'blocked', 'done']}
               exclude={[]}
+              item={drilledItem?.id}
               onPick={(t) => setUnder(t.id)}
             />
           )}
@@ -283,7 +287,8 @@ export function TaskGraph({ project, onProject, variant }: { project: string | n
         mode="create"
         open={creating}
         onOpenChange={setCreating}
-        project={project}
+        project={drilledItem?.project ?? project}
+        initialItem={drilledItem?.id}
         onCreated={() => {
           invalidate()
         }}

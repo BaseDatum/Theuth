@@ -7,16 +7,18 @@ import { counts, item } from './item.fixtures'
 import { ItemGraph } from './ItemGraph'
 
 let unmount = async () => {}
+const unmounts: (() => Promise<void>)[] = []
 async function mount(items: Item[], onOpen: (id: string) => void = () => {}) {
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
   await act(async () => root.render(createElement(ItemGraph, { items, onOpen })))
   unmount = () => act(async () => root.unmount())
+  unmounts.push(unmount)
   return host
 }
 afterEach(async () => {
-  await unmount()
+  for (const u of unmounts.splice(0)) await u()
   document.body.replaceChildren()
 })
 
@@ -75,10 +77,9 @@ test('draws an arrow per dependency, labelled with its count and thicker the mor
 test('items with no dependencies draw no arrows and no layered heading; mixed ones grid the loose under a heading', async () => {
   const flat = await mount([item('a', 'A'), item('b', 'B')])
   expect(flat.querySelectorAll('path[data-edge]')).toHaveLength(0)
-  expect(flat.textContent).not.toContain('Not waiting on another item')
-  await unmount()
+  expect(flat.textContent).not.toContain('Not linked to another item')
   const mixed = await mount([item('a', 'A'), item('b', 'B', { waitsOn: [['a', 1]] }), item('c', 'C')])
-  expect(mixed.textContent).toContain('Not waiting on another item')
+  expect(mixed.textContent).toContain('Not linked to another item')
   const left = (id: string) => parseFloat(box(mixed, id).style.left)
   expect(left('b')).toBeGreaterThan(left('a'))
 })
@@ -100,4 +101,28 @@ test('no items says so', async () => {
   const host = await mount([])
   expect(host.textContent).toContain('No items yet')
   expect(boxes(host)).toHaveLength(0)
+})
+
+test('two mounted item graphs use different marker ids, each arrow pointing at its own graph\'s marker', async () => {
+  const items = [item('g', 'Gates'), item('r', 'Routines', { waitsOn: [['g', 1]] })]
+  const one = await mount(items)
+  const two = await mount(items)
+  const marker = (host: HTMLElement) => host.querySelector('marker')!.id
+  const [a, b] = [marker(one), marker(two)]
+  expect(a).not.toBe(b)
+  for (const [host, id] of [[one, a], [two, b]] as const) {
+    expect(id).toMatch(/^[A-Za-z][\w-]*$/) // safe in url(#…) and as an id: no colons from useId
+    expect(host.querySelector('path[data-edge]')!.getAttribute('marker-end')).toBe(`url(#${id})`)
+  }
+})
+
+test('a 3-digit count fits its pill, and the pill stays centred on the arrow label', async () => {
+  const host = await mount([item('g', 'Gates'), item('r', 'Routines', { waitsOn: [['g', 1234] ] }), item('x', 'Voice', { waitsOn: [['g', 7]] })])
+  const pill = (edge: string) => host.querySelector(`text[data-edge-label="${edge}"]`)!.previousElementSibling as SVGRectElement
+  const big = pill('g>r')
+  const small = pill('g>x')
+  expect(Number(big.getAttribute('width'))).toBeGreaterThanOrEqual(4 * 7.2 + 8) // four 12 px semibold digits and room either side
+  expect(Number(big.getAttribute('width'))).toBeGreaterThan(Number(small.getAttribute('width')))
+  const label = host.querySelector('text[data-edge-label="g>r"]')!
+  expect(Number(big.getAttribute('x')) + Number(big.getAttribute('width')) / 2).toBeCloseTo(Number(label.getAttribute('x')))
 })

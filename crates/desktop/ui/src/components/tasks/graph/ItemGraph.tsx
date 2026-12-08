@@ -1,10 +1,10 @@
 // The task graph's first level: one box per open item, an arrow from the item that holds a blocker to the item whose
 // task waits on it (the number on it is how many such waits). Boxes are real buttons, so Tab/Enter drill in; the
 // layout is `item-layout.ts`, the status word and colour are the engine's (`items/item-status.ts`), never worked out here.
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { Item } from '@/rpc/bindings/method.tasks.output'
 import { ITEM_STATUS } from '../items/item-status'
-import { ITEM_H, ITEM_W, layoutItems, progress } from './item-layout'
+import { ITEM_H, ITEM_W, layoutItems, PILL_H, pillWidth, progress } from './item-layout'
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
@@ -26,6 +26,8 @@ function useWidth(ref: React.RefObject<HTMLElement | null>): number {
 export function ItemGraph({ items, onOpen }: { items: readonly Item[]; onOpen(id: string): void }) {
   const pane = useRef<HTMLDivElement>(null)
   const width = useWidth(pane)
+  // One marker per mounted graph: `useId` gives `:r1:`, whose colons are not safe in `url(#…)` in every engine.
+  const arrow = `item-arrow-${useId().replaceAll(':', '')}`
   if (items.length === 0)
     return (
       <div className="flex size-full flex-col items-center justify-center gap-1 p-6 text-center text-sm text-fg-tertiary">
@@ -42,33 +44,36 @@ export function ItemGraph({ items, onOpen }: { items: readonly Item[]; onOpen(id
         <div className="relative" style={{ width: layout.width, height: layout.height }}>
           <svg className="pointer-events-none absolute inset-0" width={layout.width} height={layout.height} aria-hidden>
             <defs>
-              <marker id="item-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
+              <marker id={arrow} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto">
                 <path d="M0,0L10,5L0,10z" style={{ fill: 'var(--status-danger-fg)' }} />
               </marker>
             </defs>
-            {layout.edges.map((e) => (
-              <g key={`${e.from}>${e.to}`}>
-                <title>{`${byId.get(e.to)?.name} waits on ${byId.get(e.from)?.name}: ${plural(e.count, 'task')}`}</title>
-                <path
-                  data-edge={`${e.from}>${e.to}`}
-                  d={e.path}
-                  fill="none"
-                  strokeWidth={e.width}
-                  strokeDasharray="5 3"
-                  opacity={0.75}
-                  markerEnd="url(#item-arrow)"
-                  style={{ stroke: 'var(--status-danger-fg)' }}
-                />
-                <rect x={e.label.x - 11} y={e.label.y - 10} width={22} height={20} rx={10} style={{ fill: 'var(--card)', stroke: 'var(--status-danger-fg)' }} strokeWidth={1} />
-                <text data-edge-label={`${e.from}>${e.to}`} x={e.label.x} y={e.label.y + 4} textAnchor="middle" fontSize={12} fontWeight={600} style={{ fill: 'var(--status-danger-fg)' }}>
-                  {e.count}
-                </text>
-              </g>
-            ))}
+            {layout.edges.map((e) => {
+              const pillW = pillWidth(String(e.count))
+              return (
+                <g key={`${e.from}>${e.to}`}>
+                  <title>{`${byId.get(e.to)?.name} waits on ${byId.get(e.from)?.name}: ${plural(e.count, 'task')}`}</title>
+                  <path
+                    data-edge={`${e.from}>${e.to}`}
+                    d={e.path}
+                    fill="none"
+                    strokeWidth={e.width}
+                    strokeDasharray="5 3"
+                    opacity={0.75}
+                    markerEnd={`url(#${arrow})`}
+                    style={{ stroke: 'var(--status-danger-fg)' }}
+                  />
+                  <rect x={e.label.x - pillW / 2} y={e.label.y - PILL_H / 2} width={pillW} height={PILL_H} rx={PILL_H / 2} style={{ fill: 'var(--card)', stroke: 'var(--status-danger-fg)' }} strokeWidth={1} />
+                  <text data-edge-label={`${e.from}>${e.to}`} x={e.label.x} y={e.label.y + 4} textAnchor="middle" fontSize={12} fontWeight={600} style={{ fill: 'var(--status-danger-fg)' }}>
+                    {e.count}
+                  </text>
+                </g>
+              )
+            })}
           </svg>
           {layout.gridTop !== null && (
             <p className="absolute text-xs text-fg-tertiary" style={{ left: 24, top: layout.gridTop }}>
-              Not waiting on another item
+              Not linked to another item
             </p>
           )}
           {layout.boxes.map((b) => {

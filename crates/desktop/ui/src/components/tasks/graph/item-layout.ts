@@ -32,6 +32,15 @@ export type ItemLayout = { boxes: PlacedBox[]; edges: PlacedEdge[]; width: numbe
 /** Stroke width of an arrow from the number of blocker links it stands for: monotonic, clamped both ways. */
 export const edgeWidth = (count: number): number => Math.min(EDGE_MAX, EDGE_MIN + 0.6 * Math.max(1, count))
 
+/** Height of the count pill on an arrow, and the narrowest it gets (one digit). */
+export const PILL_H = 20
+const PILL_MIN_W = 22
+const PILL_DIGIT_W = 7.5
+const PILL_PAD = 12
+
+/** Width of the pill that carries `text` (an arrow's count, 12 px semibold) in the layout's own units: grows with the digits, never below the one-digit pill. */
+export const pillWidth = (text: string): number => Math.max(PILL_MIN_W, Math.round(text.length * PILL_DIGIT_W + PILL_PAD))
+
 /** Done over every task that can still be done (cancelled ones are not part of the item's work). */
 export function progress(c: ItemCounts): { done: number; total: number; pct: number } {
   const total = c.done + c.doing + c.review + c.blocked + c.todo + c.backlog

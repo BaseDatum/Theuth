@@ -23,8 +23,6 @@ export const keys = {
   tasksList: (f: TaskFilter) => ['tasks', 'list', f] as const,
   task: (id: string) => ['tasks', 'get', id] as const,
   taskEvents: (id: string) => ['tasks', 'events', id] as const,
-  /** The open items (`item_list`) of a project (`null` = every project); under `tasks`, so every task refetch takes them too. */
-  itemsList: (project: string | null) => ['tasks', 'items', project] as const,
   // Getters: `queryKeys` is an imported const, read at use time, not module init (release chunk order).
   get agents() {
     return queryKeys.roster
@@ -53,22 +51,6 @@ export function useTasks(filter: TaskFilter = EMPTY_FILTER, lens?: Lens) {
     select: lens && lens.id !== MAIN_ID && lens.projects !== null
       ? (rows) => rows.filter((t) => inLens(lens, t.project ?? null))
       : undefined,
-  })
-}
-
-/** Whether the engine has items at all (an older one does not: the graph then opens on its tasks). */
-export function useItemsSupported(): boolean {
-  return useQuerySupport(['item_list'])
-}
-
-/** The open items of a project (the Upkeep item among them), each with its computed status, counts and cross-item edges. */
-export function useItems(project: string | null) {
-  const canQuery = useItemsSupported()
-  const api = useApi()
-  return useQuery({
-    enabled: canQuery,
-    queryKey: keys.itemsList(project),
-    queryFn: () => (mockOn() ? [] : api.item_list({ include_closed: false, project })),
   })
 }
 
@@ -185,7 +167,7 @@ const liveTasksRegistry = new WeakMap<ReturnType<typeof useQueryClient>, { refs:
 
 /**
  * 214 D5: every task list (and open task) refetches shortly after a task changes anywhere — an agent planning in a
- * chat, another window, the board. `tasks.changed@1` names every committed write, `items.changed@1` every item write; `tasks.activity@1` is the fallback
+ * chat, another window, the board. `tasks.changed@1` names every committed write, `items.changed@1` every item write (a task moved in or out of an item); `tasks.activity@1` is the fallback
  * an older engine still sends. Ref-counted per QueryClient so mounting at root and inside views never double-subscribes.
  */
 export function useLiveTasks(): void {
@@ -208,7 +190,7 @@ export function useLiveTasks(): void {
       }
       const offs = [
         on('tasks.changed@1', 'TaskChanged', bump),
-        // An item moved (created, renamed, closed, a task moved in or out): the item graph and its edges refetch with the tasks.
+        // An item changed (created, renamed, closed, a task moved in or out): the tasks carry their item, so they refetch; the items themselves follow `useLiveItems`.
         on('items.changed@1', 'ItemChanged', bump),
         on('tasks.activity@1', 'ActivityAppended', (e) => {
           if (/^(task_|child_|escalation_)/.test(e.entry.kind)) bump()

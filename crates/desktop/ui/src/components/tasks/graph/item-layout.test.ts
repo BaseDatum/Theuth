@@ -1,12 +1,28 @@
 import { describe, expect, it } from 'vitest'
 import { counts, item } from './item.fixtures'
-import { edgeWidth, ITEM_H, ITEM_W, itemEdges, layoutItems, progress } from './item-layout'
+import { edgeWidth, ITEM_H, ITEM_W, itemEdges, layoutItems, pillWidth, progress } from './item-layout'
 
 const box = (l: ReturnType<typeof layoutItems>, id: string) => l.boxes.find((b) => b.id === id)!
 const nums = (path: string) => path.match(/-?\d+(?:\.\d+)?/g)!.map(Number)
 /** Where an arrow ends: the last point of its path. */
 const end = (path: string) => nums(path).slice(-2) as [number, number]
 const edge = (l: ReturnType<typeof layoutItems>, from: string, to: string) => l.edges.find((e) => e.from === from && e.to === to)!
+
+describe('pillWidth', () => {
+  // The arrow label is 12 px semibold: a digit is about 7.2 px wide.
+  const DIGIT = 7.2
+
+  it('a 3-digit count fits its pill, with room on both sides', () => {
+    for (const text of ['100', '999', '1234', '12345']) expect(pillWidth(text)).toBeGreaterThanOrEqual(text.length * DIGIT + 8)
+  })
+
+  it('grows with the digits and never shrinks below the one-digit pill', () => {
+    const w = ['1', '12', '123', '1234', '12345'].map(pillWidth)
+    for (let i = 1; i < w.length; i++) expect(w[i]!).toBeGreaterThan(w[i - 1]!)
+    expect(pillWidth('7')).toBe(pillWidth('1'))
+    expect(pillWidth('1')).toBe(22)
+  })
+})
 
 describe('edgeWidth', () => {
   it('grows with the count and stops at a ceiling', () => {
