@@ -15,7 +15,6 @@ import {
   anomalyText,
   compact,
   counters,
-  isUnsupported,
   quiet,
   useHealthIndex,
 } from './health'
@@ -50,12 +49,6 @@ describe('health helpers', () => {
     expect([0, 999, 1000, 412_000, 1_240_000, 999_500].map(compact)).toEqual(['0', '999', '1k', '412k', '1.2M', '1M'])
     expect(anomalyText({ rule: 'tool_errors', value: 12, threshold: 10, sessions: [], since_ms: 1 })).toBe('tool errors 12 ≥ 10')
     expect([1, 2].map(anomalyCount)).toEqual(['1 anomaly', '2 anomalies'])
-  })
-
-  test('only an unsupported capability or a -32601 is "unsupported"', () => {
-    expect(isUnsupported(new RpcError(-32601, 'method not found'))).toBe(true)
-    expect(isUnsupported(new RpcError(-32000, 'boom'))).toBe(false)
-    expect(isUnsupported(new Error('x'))).toBe(false)
   })
 })
 

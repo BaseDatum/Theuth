@@ -5,8 +5,6 @@ import { keys } from '@/components/tasks/queries'
 import type { AnomalyRule, AgentHealth as AgentHealthRow, HealthAnomaly as HealthAnomalyRow, TeamHealthResult } from '@/rpc/bindings/method.roster.output'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useApi } from '@/lib/rpc'
-import { RpcError } from '@/rpc/client'
-import { UnsupportedCapability } from '@/rpc/discovery'
 
 /** The seven counters a health card shows, in the order it shows them; also the `rule` names an anomaly carries. */
 export type HealthRule = AnomalyRule
@@ -23,11 +21,6 @@ export const TEAM_HEALTH_REFETCH_MS = 60_000
 export function useTeamHealthSupported(): boolean {
   const can = useQuerySupport(['team_health'])
   return can || mockOn()
-}
-
-/** An engine that predates `team_health`: no stats are shown, instead of an error. */
-export function isUnsupported(e: unknown): boolean {
-  return e instanceof UnsupportedCapability || (e instanceof RpcError && e.code === -32601)
 }
 
 /** `team_health` for every agent with a `reports_to`: refetched every minute and whenever the Agents view opens (`staleTime: 0`). */

@@ -5,12 +5,14 @@ import { shortId } from '@/components/tasks/helpers'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { ResponsivePopover } from '@/components/ui/responsive-popover'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
 import { type AgentHealth, anomalyCount, anomalyText, compact, counters, hhmm, quiet } from './health'
 
 const OPEN_MS = 200
 const CLOSE_MS = 120
 const MAX_SESSIONS = 6
+const MAX_STALE = 6
 const QUIET = 'No activity in the last hour'
 const link = 'font-mono text-primary underline decoration-fg-tertiary/50 underline-offset-2 hover:decoration-current focus-visible:decoration-current'
 
@@ -22,10 +24,14 @@ export function HealthDot({ n, className }: { n: number; className?: string }) {
   return <span role="img" aria-label={anomalyCount(n)} title={anomalyCount(n)} className={cn('size-2.5 rounded-full border-2 border-background bg-warning', className)} />
 }
 
-/** One agent's last-hour counters, the rules the engine flagged, and when the numbers were taken. */
-export function HealthBody({ row, stamp }: { row: AgentHealth; stamp: number }) {
+/**
+ * One agent's last-hour counters, the rules the engine flagged, and when the numbers were taken. `capped` (the
+ * popover) scrolls the body itself under the space Radix leaves the popover: `PopoverContent` must not carry the
+ * overflow (the Liquid Glass backdrop rule), so this inner element does. The phone sheet already scrolls its body.
+ */
+export function HealthBody({ row, stamp, capped = true }: { row: AgentHealth; stamp: number; capped?: boolean }) {
   return (
-    <div className="flex min-w-0 flex-col gap-2.5 text-xs">
+    <div data-slot="health-body" className={cn('flex min-w-0 flex-col gap-2.5 text-xs', capped && 'max-h-[min(24rem,calc(var(--radix-popover-content-available-height)-1.5rem))] -mr-2 overflow-y-auto pr-2')}>
       <div className="flex min-w-0 items-baseline gap-2">
         <b className="min-w-0 truncate text-sm">{row.agent}</b>
         <span className="ml-auto shrink-0 text-fg-tertiary tabular-nums">last hour{stamp > 0 && ` · refreshed ${hhmm(stamp)}`}</span>
@@ -55,11 +61,12 @@ export function HealthBody({ row, stamp }: { row: AgentHealth; stamp: number }) 
           {row.stale_doing.length > 0 && (
             <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-fg-tertiary">
               <span>stale doing:</span>
-              {row.stale_doing.map((t) => (
+              {row.stale_doing.slice(0, MAX_STALE).map((t) => (
                 <Link key={t} to="/tasks/$id" params={{ id: t }} title={t} className={link}>
                   {shortId(t)}
                 </Link>
               ))}
+              {row.stale_doing.length > MAX_STALE && <span>+{row.stale_doing.length - MAX_STALE} more</span>}
             </p>
           )}
           {row.sessions.length > 0 && (
@@ -140,6 +147,8 @@ export function HealthHover({ row, stamp, children }: { row: AgentHealth | undef
  * Nothing for an agent without a row. The click does not reach the row, which opens the agent.
  */
 export function HealthButton({ row, stamp }: { row: AgentHealth | undefined; stamp: number }) {
+  // The phone sheet scrolls its own body: the body does not cap itself there, so there is one scroller, not two.
+  const phone = useIsMobile()
   if (!row) return null
   const flagged = row.anomalies.length
   return (
@@ -148,6 +157,7 @@ export function HealthButton({ row, stamp }: { row: AgentHealth | undefined; sta
       side="bottom"
       align="start"
       popoverClassName="w-72 p-3"
+      sheetBodyClassName="px-4 pt-2 pb-4"
       trigger={
         <Button variant="ghost" size="icon-xs" aria-label={`Show ${row.agent} health`} onClick={(e) => e.stopPropagation()} className={cn('relative shrink-0 max-sm:size-8', flagged > 0 ? 'text-warning' : 'text-fg-tertiary')}>
           <Activity />
@@ -155,8 +165,8 @@ export function HealthButton({ row, stamp }: { row: AgentHealth | undefined; sta
         </Button>
       }
     >
-      <div className="px-2 py-1" onClick={(e) => e.stopPropagation()}>
-        <HealthBody row={row} stamp={stamp} />
+      <div onClick={(e) => e.stopPropagation()}>
+        <HealthBody row={row} stamp={stamp} capped={!phone} />
       </div>
     </ResponsivePopover>
   )

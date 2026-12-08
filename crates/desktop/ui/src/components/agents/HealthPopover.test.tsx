@@ -111,6 +111,14 @@ const hover = async (name: string) => {
   await over(card(name))
   await flush(250)
 }
+// A press is `pointerdown` then `click`: Radix defers an outside dismissal to the click, and arms its document listener from a
+// `window.setTimeout(0)` (jsdom drives it from the faked clock, hence the flush first).
+const press = async (el: Element) => {
+  await flush(1)
+  await act(async () => void el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })))
+  await act(async () => void el.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+  await flush(1)
+}
 const statsButton = (name: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="Show ${name} health"]`)
 const values = (scope: Element) => Object.fromEntries([...scope.querySelectorAll('[data-rule]')].map((c) => [c.querySelector('dt')!.textContent, c.querySelector('dd')!.textContent]))
 
@@ -163,12 +171,49 @@ describe('health popover on an org chart card', () => {
     expect(popover()).toBeNull()
   })
 
-  test('the popover is portaled out of the chart, which a press or wheel step also dismisses', async () => {
+  test('the popover is portaled out of the chart, and a wheel step over the card dismisses it', async () => {
     wire([busy])
     await mount()
     await hover('ops')
+    expect(popover()).not.toBeNull()
     expect(host.contains(popover())).toBe(false)
     await act(async () => void card('ops').dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 40 })))
+    expect(popover()).toBeNull()
+  })
+
+  test('a press outside the popover closes it', async () => {
+    wire([busy])
+    await mount()
+    await hover('ops')
+    expect(popover()).not.toBeNull()
+    await press(document.body)
+    expect(popover()).toBeNull()
+  })
+
+  test('a press on the card closes it', async () => {
+    wire([busy])
+    await mount()
+    await hover('ops')
+    expect(popover()).not.toBeNull()
+    await press(card('ops'))
+    expect(popover()).toBeNull()
+  })
+
+  test('a press inside the popover leaves it open', async () => {
+    wire([busy])
+    await mount()
+    await hover('ops')
+    expect(popover()).not.toBeNull()
+    await press(popover()!.querySelector('dl')!)
+    expect(popover()).not.toBeNull()
+  })
+
+  test('a press outside closes a popover opened by focus, too', async () => {
+    wire([busy])
+    await mount()
+    await act(async () => host.querySelector<HTMLElement>('a[href="/agents/ops/overview"]')!.focus())
+    expect(popover()).not.toBeNull()
+    await press(document.body)
     expect(popover()).toBeNull()
   })
 
@@ -180,9 +225,35 @@ describe('health popover on an org chart card', () => {
     expect(popover()!.getAttribute('aria-label')).toBe('ops health, last hour')
     await act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
     expect(popover()).toBeNull()
+  })
+
+  test('blurring a focused card closes the popover', async () => {
+    wire([busy])
+    await mount()
+    const link = host.querySelector<HTMLElement>('a[href="/agents/ops/overview"]')!
     await act(async () => link.focus())
+    expect(popover()).not.toBeNull()
     await act(async () => link.blur())
     expect(popover()).toBeNull()
+  })
+
+  test('a long stale-doing list shows six task links and "+N more"; the body scrolls, not the popover surface', async () => {
+    const ids = Array.from({ length: 40 }, (_, i) => `0192a000-0000-7000-8000-${String(i).padStart(12, '0')}`)
+    wire([health({ agent: 'ops', stale_doing: ids })])
+    await mount()
+    await hover('ops')
+    const p = popover()!
+    expect(p).not.toBeNull()
+    expect(p.querySelectorAll('a[href^="/tasks/"]')).toHaveLength(6)
+    expect(p.querySelector('a[href="/tasks/0192a000-0000-7000-8000-000000000005"]')).not.toBeNull()
+    expect(p.textContent).toContain('+34 more')
+    // jsdom has no layout: the classes are what is asserted.
+    const body = p.querySelector<HTMLElement>('[data-slot="health-body"]')!
+    expect(body).not.toBeNull()
+    expect(body).not.toBe(p)
+    expect(body.className).toContain('overflow-y-auto')
+    expect(body.className).toMatch(/\bmax-h-\[/)
+    expect(p.className).not.toMatch(/overflow|\bmax-h-/)
   })
 
   test('an anomalous agent shows a warning dot on the card and an anomaly line per rule in the popover', async () => {
@@ -252,6 +323,15 @@ describe('health popover in the list view', () => {
     expect(navigate).not.toHaveBeenCalled()
     await act(async () => p.querySelector<HTMLElement>('dl')!.click())
     expect(navigate).not.toHaveBeenCalled()
+  })
+
+  test('the list popover pads once: no padded wrapper between its surface and the body', async () => {
+    wire([busy])
+    await mount('list')
+    await act(async () => statsButton('ops')!.click())
+    const p = popover()!
+    for (let el = p.querySelector<HTMLElement>('[data-slot="health-body"]')!.parentElement!; el !== p; el = el.parentElement!) expect(el.className).not.toMatch(/(^|\s)p[xytblr]?-/)
+    expect(p.className).toMatch(/(^|\s)p-3(\s|$)/)
   })
 
   test('the button of an anomalous agent carries the dot; an agent without a row has no button', async () => {
