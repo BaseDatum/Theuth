@@ -1565,6 +1565,16 @@ impl AcpChild {
             turn.result(error)
         };
         turn.close(&text);
+        let turn_tools: Vec<crate::TurnToolCall> = turn
+            .messages
+            .iter()
+            .flat_map(|m| m.content.tool_calls())
+            .map(|c| crate::TurnToolCall {
+                name: c.fn_name.clone(),
+                code: None,
+                inner_calls: Vec::new(),
+            })
+            .collect();
         self.persist_all(std::mem::take(&mut turn.messages)).await;
         if !turn.continuation {
             continuation::notify(PeerTurnFinished {
@@ -1573,6 +1583,7 @@ impl AcpChild {
                 scope: turn.scope,
                 text,
                 stop_reason: stop_reason.to_owned(),
+                tools: turn_tools,
             })
             .await;
         }

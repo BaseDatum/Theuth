@@ -26,3 +26,6 @@ export function actionCall(action: Pick<AttentionAction, 'method' | 'params'>): 
 
 /** Whether `item` is an engine rate-limit breach (`limit:<agent>:<kind>`): its copy comes from the engine, its kind is `budget`. */
 export const isLimitItem = (item: { id: string }): boolean => item.id.startsWith('limit:')
+
+/** Whether `item` is a flag-only guardrail detector (`guardrail:<detector>:<scope>`, e.g. pacer, spawn_loop): its kind is `budget` and it names an agent, but the detector never pauses anything and spends no budget. It has no actions; the engine's `detail` says what it saw. */
+export const isGuardrailItem = (item: { id: string }): boolean => item.id.startsWith('guardrail:')

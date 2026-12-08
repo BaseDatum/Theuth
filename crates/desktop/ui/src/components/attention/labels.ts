@@ -1,5 +1,6 @@
 // 207: the words of the Attention list — kind chips, the stopped card's outcome, the empty state, what a dismissal does.
 // Moved out of `hud/Hud.tsx` (the Overview no longer lists items).
+import { isGuardrailItem } from '@/lib/attention-actions'
 import type { AttentionItem, AttentionStop } from '@/rpc/bindings/method.roster.output'
 
 export const KIND_LABEL: Record<AttentionItem['kind'], string> = {
@@ -23,8 +24,8 @@ export const KIND_LABEL: Record<AttentionItem['kind'], string> = {
   plugin: 'plugin',
 }
 
-/** The chip of one item: a `misplaced:<task>` item (182: the task's agent lives on another machine) is kind `home` but nothing is offline; a `limit:` item (an agent's rate limit) is kind `budget` but spends no budget. */
-export const itemLabel = (item: Pick<AttentionItem, 'id' | 'kind'>): string => (item.id.startsWith('misplaced:') ? 'agent elsewhere' : item.id.startsWith('limit:') ? 'limit' : (KIND_LABEL[item.kind] ?? item.kind))
+/** The chip of one item: a `misplaced:<task>` item (182: the task's agent lives on another machine) is kind `home` but nothing is offline; a `limit:` item (an agent's rate limit) and a `guardrail:` item (a flag-only detector) are kind `budget` but spend no budget. */
+export const itemLabel = (item: Pick<AttentionItem, 'id' | 'kind'>): string => (item.id.startsWith('misplaced:') ? 'agent elsewhere' : item.id.startsWith('limit:') ? 'limit' : isGuardrailItem(item) ? 'guardrail' : (KIND_LABEL[item.kind] ?? item.kind))
 
 /** The toolbar's kind chips: `node` and `home` both read "offline" on a card, but filtering needs two names. */
 export const kindFilterLabel = (kind: string): string => (kind === 'node' ? 'mesh' : kind === 'home' ? 'machines' : (KIND_LABEL[kind as AttentionItem['kind']] ?? kind))

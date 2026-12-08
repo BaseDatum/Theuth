@@ -1958,6 +1958,8 @@ pub struct Repl {
     /// Inner tool calls cells made since the loop last took the count, `todo` and
     /// `set_status` excluded: the status nudge's counter (212 §10).
     pub(crate) inner_calls: u32,
+    /// Names of all inner theuth tools invoked by the last cell (for guardrail inspection).
+    pub(crate) inner_call_names: Vec<String>,
     /// Whether any cell called `remind_me_in` or `cancel_reminder` since the
     /// loop last drained it.
     pub(crate) reminder_touched: bool,
@@ -2073,6 +2075,7 @@ impl Repl {
             status: Vec::new(),
             status_cx: None,
             inner_calls: 0,
+            inner_call_names: Vec::new(),
             reminder_touched: false,
             knowledge_read: Vec::new(),
             log: None,
@@ -2663,6 +2666,7 @@ impl Repl {
             status: status_set,
             status_cx,
             inner_calls,
+            inner_call_names,
             reminder_touched,
             knowledge_read,
             log,
@@ -2801,6 +2805,7 @@ impl Repl {
                             _ => match find_tool(cx, &function_name).await {
                                 Some(spec) => {
                                     n += 1;
+                                    inner_call_names.push(spec.name.clone());
                                     if spec.name != todo::NAME && spec.name != status::NAME {
                                         *inner_calls += 1;
                                     }

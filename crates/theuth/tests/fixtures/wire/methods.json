@@ -811,6 +811,7 @@
   "stop_speaking",
   "subagent_effort",
   "subagent_model",
+  "subagent_stop",
   "subscribe_events",
   "subscribe_file_view",
   "subscribe_pty",

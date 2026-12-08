@@ -1893,6 +1893,7 @@ mod tests {
                 scope: None,
                 text: "final answer 42".into(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();
@@ -2524,6 +2525,7 @@ mod tests {
                     scope: None,
                     text: "child result 99".into(),
                     stop_reason: "end_turn".into(),
+                    tools: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -2719,6 +2721,7 @@ mod tests {
                     scope: None,
                     text: "final delivered before cancel".into(),
                     stop_reason: "end_turn".into(),
+                    tools: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -2810,6 +2813,7 @@ mod tests {
                     scope: None,
                     text: "arrived right at deadline".into(),
                     stop_reason: "end_turn".into(),
+                    tools: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -2940,6 +2944,7 @@ mod tests {
                     scope: None,
                     text: "arrived after cancel".into(),
                     stop_reason: "end_turn".into(),
+                    tools: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -3044,6 +3049,7 @@ mod tests {
                     scope: None,
                     text: "final before future drop".into(),
                     stop_reason: "end_turn".into(),
+                    tools: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -3475,6 +3481,7 @@ mod tests {
                     scope: None,
                     text: "batch-cancel final 77".into(),
                     stop_reason: "end_turn".into(),
+                    tools: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -3660,6 +3667,7 @@ mod tests {
                     scope: None,
                     text: "native final 123".into(),
                     stop_reason: "end_turn".into(),
+                    tools: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -3819,6 +3827,7 @@ mod tests {
                     scope: None,
                     text: "seen final 5".into(),
                     stop_reason: "end_turn".into(),
+                    tools: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -4052,6 +4061,7 @@ mod tests {
                     scope: None,
                     text: "seen final 5".into(),
                     stop_reason: "end_turn".into(),
+                    tools: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -4149,6 +4159,7 @@ mod tests {
                 scope: None,
                 text: text.to_owned(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();

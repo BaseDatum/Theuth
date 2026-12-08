@@ -63397,6 +63397,82 @@
           }
         ]
       },
+      "method.agent.output.StopChildReceipt": {
+        "description": "Structured receipt returned by [`StopChild`], [`OwnerStopSubagent`], `stop_subagent`,\nand `subagent_stop`.",
+        "properties": {
+          "child": {
+            "description": "Canonical `session:<uuid>` of the targeted child.",
+            "type": "string"
+          },
+          "descendants_stopped": {
+            "description": "Number of descendants (excluding the child itself) that were stopped or dropped.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "force": {
+            "description": "Whether `force` was requested.",
+            "type": "boolean"
+          },
+          "jobs_killed": {
+            "description": "Whether background jobs/PTYs and reminders were killed for the stopped subtree.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Child's name (if any).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.StopChildStatus"
+              }
+            ],
+            "description": "Terminal or dispatch status."
+          }
+        },
+        "required": [
+          "child",
+          "status",
+          "force",
+          "descendants_stopped",
+          "jobs_killed"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.StopChildStatus": {
+        "description": "Outcome status of [`StopChild`] and [`OwnerStopSubagent`].",
+        "oneOf": [
+          {
+            "const": "stopped",
+            "description": "Active child (and any descendants) were cancelled or shut down.",
+            "type": "string"
+          },
+          {
+            "const": "queued_dropped",
+            "description": "Queued child spawn was dropped before starting.",
+            "type": "string"
+          },
+          {
+            "const": "already_idle",
+            "description": "Child was already idle (no active turn or queued spawn).",
+            "type": "string"
+          },
+          {
+            "const": "stop_requested_remote",
+            "description": "Cancel was forwarded to a remote mesh node (asynchronous).",
+            "type": "string"
+          },
+          {
+            "const": "observed_unsupported",
+            "description": "Child is an observed (watch-only) session that cannot be cancelled.",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.output.Style": {
         "description": "Cell attributes.",
         "properties": {
@@ -76591,6 +76667,82 @@
           {
             "const": "blocked",
             "description": "Waiting on user input or another external prerequisite (`reason` says which).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.receiver.StopChildReceipt": {
+        "description": "Structured receipt returned by [`StopChild`], [`OwnerStopSubagent`], `stop_subagent`,\nand `subagent_stop`.",
+        "properties": {
+          "child": {
+            "description": "Canonical `session:<uuid>` of the targeted child.",
+            "type": "string"
+          },
+          "descendants_stopped": {
+            "description": "Number of descendants (excluding the child itself) that were stopped or dropped.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "force": {
+            "description": "Whether `force` was requested.",
+            "type": "boolean"
+          },
+          "jobs_killed": {
+            "description": "Whether background jobs/PTYs and reminders were killed for the stopped subtree.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Child's name (if any).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.StopChildStatus"
+              }
+            ],
+            "description": "Terminal or dispatch status."
+          }
+        },
+        "required": [
+          "child",
+          "status",
+          "force",
+          "descendants_stopped",
+          "jobs_killed"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.StopChildStatus": {
+        "description": "Outcome status of [`StopChild`] and [`OwnerStopSubagent`].",
+        "oneOf": [
+          {
+            "const": "stopped",
+            "description": "Active child (and any descendants) were cancelled or shut down.",
+            "type": "string"
+          },
+          {
+            "const": "queued_dropped",
+            "description": "Queued child spawn was dropped before starting.",
+            "type": "string"
+          },
+          {
+            "const": "already_idle",
+            "description": "Child was already idle (no active turn or queued spawn).",
+            "type": "string"
+          },
+          {
+            "const": "stop_requested_remote",
+            "description": "Cancel was forwarded to a remote mesh node (asynchronous).",
+            "type": "string"
+          },
+          {
+            "const": "observed_unsupported",
+            "description": "Child is an observed (watch-only) session that cannot be cancelled.",
             "type": "string"
           }
         ]
@@ -202821,6 +202973,56 @@
               "type": "null"
             }
           ]
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "subagent_stop",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "force",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "kill_jobs",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "killJobs"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.StopChildReceipt"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.StopChildReceipt"
         }
       },
       "x-theuth-audience": "owner",
