@@ -5379,8 +5379,10 @@ mod fire_tests {
         (s, rec)
     }
 
-    /// Tests that register or look up the process-global `tools` registry actor serialize on
-    /// this lock so a sibling test never observes a registry whose runtime is shutting down.
+    /// Tests that register or look up process-global actors (`tools` registry, `agent::AGENT_ACTOR`,
+    /// `agent::USER_ACTOR`, `SCHEDULE_ACTOR`) — including spawned `Schedule` actors whose
+    /// `Put`/`Reconcile`/`PinSchedule` handlers enqueue `Tick` — serialize on this lock so a
+    /// sibling test never observes another test's registered actor or fires into it.
     pub(crate) static REGISTRY_TEST_LOCK: tokio::sync::Mutex<()> =
         tokio::sync::Mutex::const_new(());
 
@@ -5912,6 +5914,7 @@ mod fire_tests {
     /// so Boot 2 would deliver 0 items and fail the `len == 1` assertion.
     #[tokio::test]
     async fn round5_f1_schedule_mid_batch_crash_and_plugin_boot_recovery() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let routine = "---\non:\n  event: gh\n  type: push\nagent: ops\n---\nhandle push\n";
         let held_file = dir.path().join(PAUSE_ALL_SCHEDULE_HELD_FILE);
@@ -6458,6 +6461,7 @@ mod fire_tests {
     /// dropped when the model changes with it (D4c).
     #[tokio::test]
     async fn put_keeps_effort_with_its_model() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (s, _) = actor(dir.path(), &[]).await;
         let actor = Schedule::spawn(s);
@@ -6498,6 +6502,8 @@ mod fire_tests {
         actor.ask(Put(file(None, "high"))).await.unwrap();
         let back = get().await;
         assert_eq!((back.model, back.effort), (None, None));
+        actor.kill();
+        actor.wait_for_shutdown().await;
     }
 
     /// A model-less engine with one reasoning model (`low|high`) and one plain model.
@@ -6740,6 +6746,7 @@ mod fire_tests {
     /// known before the ask returns, with no dir watcher involved.
     #[tokio::test]
     async fn reconcile_ask_reads_a_file_written_after_load() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (s, _) = actor(dir.path(), &[]).await;
         let actor = Schedule::spawn(s);
@@ -6758,6 +6765,8 @@ mod fire_tests {
             .map(|s| s.name)
             .collect();
         assert_eq!(names, vec!["autoresearch-x".to_owned()]);
+        actor.kill();
+        actor.wait_for_shutdown().await;
     }
 
     /// 131 D1: the runtime is reset exactly when the fire clears the frame
@@ -9093,6 +9102,7 @@ mod watch_tests {
 
     #[tokio::test]
     async fn restart_closes_the_run_cancelled_and_fires() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut sched, rec) = watcher(
             dir.path(),
@@ -9497,6 +9507,7 @@ mod watch_tests {
 
     #[tokio::test]
     async fn bind_session_is_idempotent_and_needs_a_watcher() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut sched, _) =
             watcher(dir.path(), "when: fs_exists.py path=/x\n", fs_exists_true()).await;
@@ -10590,7 +10601,7 @@ mod event_dispatch_tests {
 mod routine_machine_tests {
     use std::sync::Mutex;
 
-    use super::fire_tests::actor;
+    use super::fire_tests::{REGISTRY_TEST_LOCK, actor};
     use super::*;
     use ::tools::{Tool, ToolCx};
 
@@ -10777,6 +10788,7 @@ mod routine_machine_tests {
 
     #[tokio::test]
     async fn user_put_schedule_without_engine_stamps_current_engine() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, _) = actor(dir.path(), &[]).await;
         s.fake_self = Some("eng-local".into());
@@ -10815,10 +10827,13 @@ mod routine_machine_tests {
         let info2 = sched_ref.ask(Put(file2)).await.unwrap();
         assert_eq!(info2.engine.as_deref(), Some("eng-local"));
         assert!(!info2.unpinned);
+        sched_ref.kill();
+        sched_ref.wait_for_shutdown().await;
     }
 
     #[tokio::test]
     async fn unpinned_file_appears_in_list_and_status_with_error_no_machine_pinned() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (s, _) = actor(
             dir.path(),
@@ -10893,10 +10908,13 @@ mod routine_machine_tests {
         .unwrap();
         assert!(!late.is_error, "{}", late.content);
         assert!(late.content.contains(expected_unpinned), "{}", late.content);
+        sched_ref.kill();
+        sched_ref.wait_for_shutdown().await;
     }
 
     #[tokio::test]
     async fn pin_schedule_pins_current_or_errors_on_unknown() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let has_rpc = rpc::rpc_descriptors()
             .methods
             .iter()
@@ -10952,10 +10970,13 @@ mod routine_machine_tests {
             .unwrap();
         assert_eq!(repinned.engine.as_deref(), Some("eng-p50"));
         assert!(!repinned.unpinned);
+        sched_ref.kill();
+        sched_ref.wait_for_shutdown().await;
     }
 
     #[tokio::test]
     async fn attention_emits_exactly_one_item_per_unpinned_file() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, _) = actor(
             dir.path(),
@@ -11033,6 +11054,8 @@ mod routine_machine_tests {
         let active_after = sched_ref.ask(ListUnpinnedAttention).await.unwrap();
         assert_eq!(active_after.len(), 1);
         assert_eq!(active_after[0].name, "unpinned-agent");
+        sched_ref.kill();
+        sched_ref.wait_for_shutdown().await;
     }
 
     #[tokio::test]
@@ -11079,6 +11102,7 @@ mod routine_machine_tests {
 
     #[tokio::test]
     async fn pin_schedule_refuses_when_file_changed_or_vanished_and_holds_first_fire() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, _) = actor(
             dir.path(),
@@ -11149,6 +11173,8 @@ mod routine_machine_tests {
             next >= before + chrono::Duration::seconds(240),
             "pin_schedule must hold first fire ~5m (matching adopt); before={before}, next={next}"
         );
+        sched_ref.kill();
+        sched_ref.wait_for_shutdown().await;
     }
 
     #[tokio::test]
@@ -11203,6 +11229,8 @@ mod routine_machine_tests {
         f2.prompt = "updated".into();
         let info2 = sched_ref.ask(Put(f2)).await.unwrap();
         assert_eq!(info2.engine.as_deref(), Some("eng-333"));
+        sched_ref.kill();
+        sched_ref.wait_for_shutdown().await;
     }
 
     #[tokio::test]
