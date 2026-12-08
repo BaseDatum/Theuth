@@ -56,11 +56,13 @@ use tokio::sync::oneshot;
 
 pub use connections::{BackendFactory, ConnStore, RegisterBackendFactory};
 pub use external::{ExternalBackend, RegisterExternal, UnregisterExternal};
+pub use seal::VaultState;
 pub use vault::{
     CLOUD_PREFIX, KEEP, KeyInfo, KeyStore, MESH_PREFIX, OAUTH_PREFIX, PLUGINS_GRANTS_KEY,
     PLUGINS_PREFIX, RetireHold, RotationPeer, RotationPhase, RotationState, SHARE_PREFIX,
     SecretInfo, SecretsList, Vault, VersionInfo, WireKey,
 };
+pub use zeroize::Zeroizing;
 
 /// How often the plugin looks for rows written by others (a peer's batch
 /// applied by the replica, `t --secret-set`) and refreshes the in-memory copy.
@@ -1152,12 +1154,15 @@ impl Message<GetRotation> for SecretsActor {
 /// How long [`handle`] waits for the [`SECRETS_ACTOR`] to appear.
 pub const HANDLE_WAIT: Duration = Duration::from_secs(10);
 
-/// The vault for in-process readers (37 §3.7): waits for the actor up to
-/// [`HANDLE_WAIT`] (plugins start in order, so it is registered or never will
-/// be), `None` when the vault failed to open or (225) is sealed — at once, no wait.
-/// Callers proceed without keys; [`sealed`] says why.
+/// The vault for in-process readers (37 §3.7): returns the open vault at once
+/// when the seal gate is installed (or `None` immediately when sealed or
+/// permanently unavailable). When no [`SecretsPlugin`] ran (isolated tests),
+/// waits for [`SECRETS_ACTOR`] up to [`HANDLE_WAIT`].
 pub async fn handle(rt: &Runtime) -> Option<Arc<Vault>> {
-    if seal::installed().is_some_and(|g| g.is_sealed()) {
+    if let Some(g) = seal::installed() {
+        return g.vault();
+    }
+    if seal::is_unavailable() {
         return None;
     }
     let actor = tokio::time::timeout(HANDLE_WAIT, rt.lookup_when::<SecretsActor>(SECRETS_ACTOR))
@@ -1181,13 +1186,73 @@ pub fn sealed() -> Option<seal::SealError> {
         .map(|g| seal::SealError::Sealed(g.sealed_text()))
 }
 
+/// Subscribe to the engine's vault availability state ([`VaultState::Sealed`],
+/// [`VaultState::Unsealed`], or [`VaultState::Unavailable`]).
+///
+/// When [`SecretsPlugin`] has started, returns immediately with the gate's live
+/// watch receiver (even while sealed) or a permanent [`VaultState::Unavailable`]
+/// receiver if boot failed. When no [`SecretsPlugin`] ran (tests registering
+/// [`SecretsActor`] directly), falls back to [`handle`].
+pub async fn watch(rt: &Runtime) -> tokio::sync::watch::Receiver<VaultState> {
+    if let Some(g) = seal::installed() {
+        return g.subscribe();
+    }
+    if seal::is_unavailable() {
+        return tokio::sync::watch::channel(VaultState::Unavailable).1;
+    }
+    let initial = match handle(rt).await {
+        Some(v) => VaultState::Unsealed(v),
+        None => VaultState::Unavailable,
+    };
+    tokio::sync::watch::channel(initial).1
+}
+
+/// Non-waiting variant of [`watch`] for callers that run after [`SecretsPlugin`]
+/// has already started (such as the agent supervisor) and must never block
+/// [`HANDLE_WAIT`] in tests that omit `SecretsPlugin`.
+pub async fn watch_now() -> tokio::sync::watch::Receiver<VaultState> {
+    if let Some(g) = seal::installed() {
+        return g.subscribe();
+    }
+    if seal::is_unavailable() {
+        return tokio::sync::watch::channel(VaultState::Unavailable).1;
+    }
+    let initial = match actor() {
+        Some(a) => match a.ask(Handle).await {
+            Ok(v) => VaultState::Unsealed(v),
+            Err(_) => VaultState::Unavailable,
+        },
+        None => VaultState::Unavailable,
+    };
+    tokio::sync::watch::channel(initial).1
+}
+
+/// Park on `rx` until the vault transitions to [`VaultState::Unsealed`].
+///
+/// Returns `None` immediately when [`VaultState::Unavailable`] or when the
+/// watch sender closes; never polls or spins while [`VaultState::Sealed`].
+pub async fn wait_unsealed(
+    rx: &mut tokio::sync::watch::Receiver<VaultState>,
+) -> Option<Arc<Vault>> {
+    loop {
+        let state = rx.borrow_and_update().clone();
+        match state {
+            VaultState::Unsealed(v) if !v.is_sealed() => return Some(v),
+            VaultState::Unavailable => return None,
+            VaultState::Sealed | VaultState::Unsealed(_) => {
+                if rx.changed().await.is_err() {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
 /// 225: [`handle`] for a long-lived reader (the mesh's key frames): a sealed vault is waited
 /// for until it opens instead of answering `None`.
 pub async fn handle_when_open(rt: &Runtime) -> Option<Arc<Vault>> {
-    match seal::installed() {
-        Some(g) if g.is_sealed() => Some(g.wait_open().await),
-        _ => handle(rt).await,
-    }
+    let mut rx = watch(rt).await;
+    wait_unsealed(&mut rx).await
 }
 
 /// The mesh's Noise static private key (69 decision 1): the `mesh/device_key`
@@ -1318,6 +1383,7 @@ impl runtime::Plugin for SecretsPlugin {
         let gate = match seal::Gate::boot(&rt.data_dir, cfg.key_store).await {
             Ok(g) => g,
             Err(e) => {
+                seal::mark_unavailable();
                 tracing::error!("secrets vault unavailable: {e:#}");
                 return Ok(());
             }

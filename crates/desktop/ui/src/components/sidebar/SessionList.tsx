@@ -694,6 +694,7 @@ export function SessionList({
                   owner={row.session.owner}
                   epoch={row.session.epoch}
                   here={row.session.here}
+                  remoteEngine={row.session.remote_engine}
                   meshId={row.session.mesh_id ?? null}
                   running={row.session.running}
                   endless={row.session.memory === 'endless'}

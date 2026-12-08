@@ -499,6 +499,11 @@ impl Pending {
         }
     }
 
+    /// Attach a vault once a sealed vault opens after boot.
+    pub fn set_vault(&mut self, vault: Arc<secrets::Vault>) {
+        self.vault = Some(vault);
+    }
+
     /// A fresh row: `(id, psk, expires_ms)`, persisted sealed. `Err` when the
     /// vault is unavailable (nothing to seal with).
     pub fn create(&mut self, name: &str) -> Result<(String, [u8; 32], u64), String> {

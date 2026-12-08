@@ -9,7 +9,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { useConnection } from '@/store/connection'
 import { empty } from '@/store/reduce'
 import { useSessions } from '@/store/sessions'
-import { Header } from './Header'
+import { Header, OwnerDetail } from './Header'
 
 const rpc = vi.hoisted(() => ({ api: {} as Record<string, unknown> }))
 vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), useApi: () => rpc.api }))
@@ -61,4 +61,19 @@ test('the header still names the owner of a chat homed on another machine: "on P
 test('a local chat, and a harness chat on this machine, show no machine badge', async () => {
   expect(await badge('l1', [row({ id: 'l1' })], null)).toBe('')
   expect(await badge('l2', [row({ id: 'l2', agent: 'omp' })], 'omp')).toBe('')
+})
+
+test.each([
+  ['this engine (self_id)', ME, 'record on eng-lead'],
+  ['a peer', P50, 'record on P50'],
+])('the compact menu Owner hover names the record engine by name when it is %s', async (_where, home, text) => {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  mounted.push(root)
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  engine()
+  rpc.api = { mesh_status: async () => mesh }
+  qc.setQueryData(['mesh'], mesh)
+  await act(async () => root.render(createElement(QueryClientProvider, { client: qc }, createElement(OwnerDetail, { owner: 'engine-far', epoch: 2, home }))))
+  expect(host.querySelector('span')?.getAttribute('title')).toContain(text)
 })

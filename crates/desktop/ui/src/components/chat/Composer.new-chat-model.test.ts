@@ -67,6 +67,7 @@ function setupEngine() {
     'x-theuth': { subscriptions: [{ subscribe: 'subscribe_topics', unsubscribe: 'unsubscribe_topics', notification: 'subscribe_topics' }], events: [{ topic: 'agent.events', version: 1 }] },
   } as never
   useConnection.setState({
+    state: 'open',
     discovery: { phase: 'ready', capabilities: null, document, unavailable: new Set() },
     info: { default_model: 'anthropic/claude-opus-4-1', default_effort: null, favorite_models: [] } as never,
   })

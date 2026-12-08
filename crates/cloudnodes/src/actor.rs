@@ -59,19 +59,40 @@ pub fn relay_base(cloud_relay: Option<&str>, link_relay: Option<&str>) -> String
     }
 }
 
-/// No vault on this engine: nothing is stored, every write says why.
-struct NoVault;
+/// Live [`SecretStore`] backed by a [`secrets::VaultState`] watch receiver: delegates to the
+/// vault as soon as it is unsealed, and returns a clear error while sealed or unavailable.
+struct WatchedVault(tokio::sync::watch::Receiver<secrets::VaultState>);
+
+impl WatchedVault {
+    fn current(&self) -> secrets::VaultState {
+        self.0.borrow().clone()
+    }
+}
 
 #[async_trait]
-impl SecretStore for NoVault {
-    fn get_versioned(&self, _: &str) -> Option<(u32, Zeroizing<String>)> {
-        None
+impl SecretStore for WatchedVault {
+    fn get_versioned(&self, name: &str) -> Option<(u32, Zeroizing<String>)> {
+        let v = self.current().vault()?;
+        SecretStore::get_versioned(v.as_ref(), name)
     }
-    async fn set_if_version(&self, _: &str, _: &str, _: Option<u32>) -> Result<bool> {
-        Err(CloudError("the vault is unavailable on this engine".into()))
+    async fn set_if_version(&self, name: &str, value: &str, expected: Option<u32>) -> Result<bool> {
+        match self.current() {
+            secrets::VaultState::Unsealed(v) if !v.is_sealed() => {
+                SecretStore::set_if_version(v.as_ref(), name, value, expected).await
+            }
+            secrets::VaultState::Sealed | secrets::VaultState::Unsealed(_) => Err(CloudError(
+                "the vault is sealed on this engine; unlock it first".into(),
+            )),
+            secrets::VaultState::Unavailable => {
+                Err(CloudError("the vault is unavailable on this engine".into()))
+            }
+        }
     }
-    async fn delete(&self, _: &str) -> Result<()> {
-        Ok(())
+    async fn delete(&self, name: &str) -> Result<()> {
+        match self.current().vault() {
+            Some(v) => SecretStore::delete(v.as_ref(), name).await,
+            None => Ok(()),
+        }
     }
 }
 
@@ -96,13 +117,32 @@ impl runtime::Plugin for CloudPlugin {
 
     async fn start(self: Box<Self>, rt: &runtime::Runtime) -> anyhow::Result<()> {
         declare_wire(rt).await?;
-        let store: Arc<dyn SecretStore> = match secrets::handle(rt).await {
-            Some(v) => v,
-            None => {
+        let mut vault_rx = secrets::watch(rt).await;
+        let waiting_unseal = match vault_rx.borrow_and_update().clone() {
+            secrets::VaultState::Unsealed(_) => false,
+            secrets::VaultState::Sealed => {
+                tracing::info!("cloudnodes: vault sealed; waiting for unseal");
+                true
+            }
+            secrets::VaultState::Unavailable => {
                 tracing::warn!("cloudnodes: no vault; provider credentials cannot be stored");
-                Arc::new(NoVault)
+                false
             }
         };
+        let store: Arc<dyn SecretStore> = Arc::new(WatchedVault(vault_rx.clone()));
+        if waiting_unseal {
+            let shutdown = rt.shutdown.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    () = shutdown.cancelled() => (),
+                    v = secrets::wait_unsealed(&mut vault_rx) => {
+                        if v.is_some() {
+                            tracing::info!("cloudnodes: vault unsealed; credentials loaded");
+                        }
+                    }
+                }
+            });
+        }
         let get = |k: &str| rt.config.extract_inner::<String>(k).ok();
         let relay = relay_base(
             get("cloudnodes.relay").as_deref(),

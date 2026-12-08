@@ -251,6 +251,7 @@ impl Kernel for FlakyKernel {
                 material: Material::default(),
                 materials: Vec::new(),
                 face_materials: None,
+                brep: None,
             }],
             unit: Unit::Metre,
             bbox: BBox {

@@ -677,20 +677,37 @@ impl runtime::Plugin for TelegramPlugin {
             rt.subscribe::<Telegram, secrets::SecretsEvent>(&actor)
                 .await;
             // The token lives in the vault (37 §3.6); the actor connects when it arrives.
-            let vault = secrets::handle(&rt).await;
-            if vault.is_none() {
-                tracing::warn!(
-                    "telegram: secrets vault unavailable; starting without the bot token"
-                );
-            }
+            let mut vault_rx = secrets::watch(&rt).await;
+            let (vault, waiting_unseal) = match vault_rx.borrow_and_update().clone() {
+                secrets::VaultState::Unsealed(v) => (Some(v), false),
+                secrets::VaultState::Sealed => {
+                    tracing::info!("telegram: vault sealed; waiting for unseal");
+                    (None, true)
+                }
+                secrets::VaultState::Unavailable => {
+                    tracing::warn!(
+                        "telegram: secrets vault unavailable; starting without the bot token"
+                    );
+                    (None, false)
+                }
+            };
             let token = token_from(vault.as_ref());
             if token.is_none() {
-                tracing::warn!(
-                    "telegram: secret `{SECRET_TOKEN}` not set (Settings › Channels, or t --telegram-setup); the channel starts when it is"
-                );
+                if !waiting_unseal {
+                    tracing::warn!(
+                        "telegram: secret `{SECRET_TOKEN}` not set (Settings › Channels, or t --telegram-setup); the channel starts when it is"
+                    );
+                }
                 rt.publish(TelegramEvent::Unconfigured).await;
             }
             let _ = actor.tell(TokenRead(token)).await;
+            if waiting_unseal {
+                tokio::spawn(watch_vault_unseal(
+                    vault_rx,
+                    actor.clone(),
+                    rt.shutdown.clone(),
+                ));
+            }
 
             // First use of the registry (00 §4, 12 §2).
             let Some(reg) = rt
@@ -712,6 +729,30 @@ impl runtime::Plugin for TelegramPlugin {
 
 fn telegram_actor() -> Option<ActorRef<Telegram>> {
     ActorRef::<Telegram>::lookup(TELEGRAM_ACTOR).ok().flatten()
+}
+
+/// Park on `vault_rx` until the sealed vault opens (or `shutdown` fires), then read
+/// `telegram_bot` from the vault and deliver [`TokenRead`] to `actor` so it hot-starts.
+pub(crate) async fn watch_vault_unseal(
+    mut vault_rx: tokio::sync::watch::Receiver<secrets::VaultState>,
+    actor: ActorRef<Telegram>,
+    shutdown: tokio_util::sync::CancellationToken,
+) {
+    let vault = tokio::select! {
+        () = shutdown.cancelled() => return,
+        v = secrets::wait_unsealed(&mut vault_rx) => match v {
+            Some(v) => v,
+            None => return,
+        },
+    };
+    let token = token_from(Some(&vault));
+    if token.is_none() {
+        tracing::warn!(
+            "telegram: secret `{SECRET_TOKEN}` not set (Settings › Channels, or t --telegram-setup); the channel starts when it is"
+        );
+    }
+    let _ = actor.tell(TokenRead(token)).await;
+    tracing::info!("telegram: vault unsealed; credentials loaded");
 }
 
 /// Arguments for [`TelegramLinkTool`].
@@ -1042,5 +1083,76 @@ mod tests {
         let text = render_status(&empty);
         assert!(text.contains("state: unknown\nbot: -\npolling: no\nowner: -\n"));
         assert!(text.ends_with("threads: -\ncalls: -"));
+    }
+
+    struct NoKeychain;
+
+    impl secrets::envelope::Keychain for NoKeychain {
+        fn read(&self, _: &std::path::Path) -> anyhow::Result<Option<[u8; 32]>> {
+            Ok(None)
+        }
+        fn write(&self, _: &std::path::Path, _: &[u8; 32]) -> anyhow::Result<()> {
+            anyhow::bail!("no keychain in tests")
+        }
+    }
+
+    #[tokio::test]
+    async fn delayed_unseal_loads_telegram_bot_token_and_starts_channel() {
+        const PW: &str = "correct-horse-battery-staple";
+        let dir = tempfile::tempdir().unwrap();
+        // Prepare a password-sealed vault holding `telegram_bot`.
+        {
+            let gate =
+                secrets::seal::Gate::boot_with(dir.path(), secrets::KeyStore::File, &NoKeychain)
+                    .await
+                    .unwrap();
+            gate.require()
+                .unwrap()
+                .set(SECRET_TOKEN, "42:delayed-bot-token", None, "test")
+                .await
+                .unwrap();
+            gate.add_password(secrets::Zeroizing::new(PW.into()))
+                .await
+                .unwrap();
+        }
+        // Re-boot sealed: vault starts Sealed.
+        let gate = secrets::seal::Gate::boot_with(dir.path(), secrets::KeyStore::Auto, &NoKeychain)
+            .await
+            .unwrap();
+        assert!(gate.is_sealed());
+
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let server = wiremock::MockServer::start().await;
+        let actor = Telegram::spawn(unconfigured(&rt, true, server.uri()));
+        assert_eq!(
+            actor.ask(Status).await.unwrap().state,
+            Some(TelegramEvent::Unconfigured)
+        );
+
+        let watcher = tokio::spawn(watch_vault_unseal(
+            gate.subscribe(),
+            actor.clone(),
+            rt.shutdown.clone(),
+        ));
+        tokio::task::yield_now().await;
+        assert!(
+            !watcher.is_finished(),
+            "telegram watcher stays parked while sealed"
+        );
+
+        // Unseal the vault after startup: Telegram picks up `telegram_bot` and starts the channel.
+        gate.unseal_password(secrets::Zeroizing::new(PW.into()))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), watcher)
+            .await
+            .expect("watcher finished after unseal")
+            .unwrap();
+        assert_ne!(
+            state(&actor).await,
+            Some(TelegramEvent::Unconfigured),
+            "channel started from delayed-unseal vault token"
+        );
+        rt.shutdown.cancel();
     }
 }

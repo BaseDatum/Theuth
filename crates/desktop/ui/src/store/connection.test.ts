@@ -1,5 +1,6 @@
+import { QueryClient } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { createConnection, mirror, routerMounted, watchDrops } from './connection'
+import { connectionLost, createConnection, followConnection, mirror, routerMounted, watchDrops } from './connection'
 import type { Api } from '@/rpc/bindings/client'
 import type { ConnState, Retry } from '@/rpc/client'
 import type { Info } from "@/rpc/bindings/method.rpc_2dcompose.output"
@@ -16,12 +17,12 @@ afterEach(() => {
 const setup = () => {
   const conn = createConnection()
   conn.setState({ info: {} as Info, state: 'open' })
-  const drops = watchDrops(conn)
+  const drops = watchDrops()
   const set = (s: 'open' | 'reconnecting' | 'connecting') => {
     conn.getState().setConnState(s)
     return drops.next(s)
   }
-  const mounted = () => routerMounted(conn.getState(), true, false)
+  const mounted = () => routerMounted(conn.getState(), false)
   return { conn, set, mounted }
 }
 
@@ -36,43 +37,38 @@ test('a drop reports its gap once the socket is open again', async () => {
   expect(set('open')).toBeUndefined()
 })
 
-test('the local router stays mounted through a 10 s drop, then gives way until the socket is open again', async () => {
+test('a booted app keeps its router through a drop of any length; only a refusal gives the screen back', async () => {
   const { conn, set, mounted } = setup()
   set('reconnecting')
-  await vi.advanceTimersByTimeAsync(9_999)
+  await vi.advanceTimersByTimeAsync(10 * 60_000)
   expect(mounted()).toBe(true)
-  await vi.advanceTimersByTimeAsync(1)
-  expect(mounted()).toBe(false)
-  // A link engine is not bound by the grace: it stays unless refused.
-  expect(routerMounted(conn.getState(), false, false)).toBe(true)
-  expect(routerMounted(conn.getState(), false, true)).toBe(false)
+  expect(routerMounted(conn.getState(), true)).toBe(false)
   set('open')
   expect(mounted()).toBe(true)
-  set('reconnecting')
-  expect(mounted()).toBe(true)
+  expect(routerMounted(conn.getState(), true)).toBe(true)
 })
 
 test('no info yet: the startup screen, whatever the state', () => {
   const conn = createConnection()
   conn.setState({ state: 'open' })
-  expect(routerMounted(conn.getState(), true, false)).toBe(false)
+  expect(routerMounted(conn.getState(), false)).toBe(false)
 })
 
 test('pop-out allowBeforeInfo mounts once discovery is ready and api is wired, while main stays gated on info', () => {
   const conn = createConnection()
   conn.setState({ state: 'open', api: {} as Api })
   // Not ready while discovery is still pending.
-  expect(routerMounted(conn.getState(), true, false, true)).toBe(false)
+  expect(routerMounted(conn.getState(), false, true)).toBe(false)
   // Discovery ready: pop-out mounts immediately while main window still waits for info().
   conn.setState({ discovery: { phase: 'legacy', capabilities: null, document: null, unavailable: new Set() } })
-  expect(routerMounted(conn.getState(), true, false, false)).toBe(false)
-  expect(routerMounted(conn.getState(), true, false, true)).toBe(true)
+  expect(routerMounted(conn.getState(), false, false)).toBe(false)
+  expect(routerMounted(conn.getState(), false, true)).toBe(true)
   // An error before info arrives falls back to the connect screen.
   conn.setState({ error: 'old daemon' })
-  expect(routerMounted(conn.getState(), true, false, true)).toBe(false)
+  expect(routerMounted(conn.getState(), false, true)).toBe(false)
   // Discovery failure always unmounts.
   conn.setState({ error: undefined, discovery: { phase: 'failed', capabilities: null, document: null, unavailable: new Set(), error: 'boom' } })
-  expect(routerMounted(conn.getState(), true, false, true)).toBe(false)
+  expect(routerMounted(conn.getState(), false, true)).toBe(false)
 })
 
 test('open clears the backoff in the store, whatever order the client reports it in', () => {
@@ -125,35 +121,77 @@ test('mirror: a window coming back re-reads the client, so a state it missed doe
   expect(conn.getState().state).toBe('open')
 })
 
-test('watchDrops: time spent hidden (phone locked / app backgrounded) does not count toward ROUTER_GRACE_MS', async () => {
-  const doc = Object.assign(new EventTarget(), { visibilityState: 'hidden' })
+test('resume after longer than the old 10 s grace with the engine still down keeps the router mounted', async () => {
+  const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' })
   vi.stubGlobal('document', doc)
   vi.stubGlobal('window', Object.assign(new EventTarget(), { setTimeout, clearTimeout }))
   const conn = createConnection()
   conn.setState({ info: {} as Info, state: 'open' })
-  const drops = watchDrops(conn)
-
-  // Socket drops while phone is locked / app is backgrounded for 60 s.
+  const drops = watchDrops()
+  // Backgrounded: the socket dies while the page is hidden.
+  doc.visibilityState = 'hidden'
+  doc.dispatchEvent(new Event('visibilitychange'))
   conn.getState().setConnState('reconnecting')
   drops.next('reconnecting')
-  await vi.advanceTimersByTimeAsync(60_000)
-  expect(routerMounted(conn.getState(), true, false)).toBe(true)
-
-  // Returning to foreground starts a fresh 10 s grace window; reconnecting promptly never flashes StartupScreen.
+  await vi.advanceTimersByTimeAsync(5 * 60_000)
+  // Reopened: the engine (an embedded iOS one restarting, a sleeping desktop's) is still down for 20 s.
   doc.visibilityState = 'visible'
   doc.dispatchEvent(new Event('visibilitychange'))
-  await vi.advanceTimersByTimeAsync(500)
-  expect(routerMounted(conn.getState(), true, false)).toBe(true)
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(conn.getState().state).toBe('reconnecting')
+  expect(routerMounted(conn.getState(), false)).toBe(true)
+  // 10 more minutes (an embedded engine that has to restart): still the last state, never the startup screen.
+  await vi.advanceTimersByTimeAsync(10 * 60_000)
+  expect(routerMounted(conn.getState(), false)).toBe(true)
   conn.getState().setConnState('open')
-  expect(drops.next('open')).toBe(60_500)
-  expect(routerMounted(conn.getState(), true, false)).toBe(true)
+  expect(drops.next('open')).toBe(15 * 60_000 + 20_000)
+  expect(routerMounted(conn.getState(), false)).toBe(true)
+})
 
-  // If still down for 10 full visible seconds after foregrounding, outage triggers as expected.
+test('a cold start with no state, a refusal and a failed discovery still get the startup screen', () => {
+  const cold = createConnection()
+  for (const state of ['connecting', 'reconnecting', 'open'] as const) {
+    cold.setState({ state })
+    expect(routerMounted(cold.getState(), false)).toBe(false)
+  }
+  const refused = createConnection()
+  refused.setState({ info: {} as Info, state: 'reconnecting' })
+  expect(routerMounted(refused.getState(), true)).toBe(false)
+  const failed = createConnection()
+  failed.setState({ info: {} as Info, state: 'open', discovery: { phase: 'failed', capabilities: null, document: null, unavailable: new Set(), error: 'boom' } })
+  expect(routerMounted(failed.getState(), false)).toBe(false)
+})
+
+test('connectionLost: only once connected before, and not for a closed client', () => {
+  const conn = createConnection()
+  expect(connectionLost(conn.getState())).toBe(false)
+  conn.setState({ info: {} as Info })
+  for (const [state, lost] of [['open', false], ['reconnecting', true], ['connecting', true], ['closed', false]] as const) {
+    conn.setState({ state })
+    expect(connectionLost(conn.getState())).toBe(lost)
+  }
+})
+
+test('reads follow the socket: a drop pauses queries on their cached data (no error), reconnect refetches the stale ones', async () => {
+  const conn = createConnection()
+  conn.setState({ info: {} as Info, state: 'open' })
+  const off = followConnection(conn)
+  const qc = new QueryClient()
+  qc.mount()
+  let n = 0
+  const fetchIt = vi.fn(async () => ++n)
+  const observe = () => qc.fetchQuery({ queryKey: ['k'], queryFn: fetchIt, staleTime: 0 })
+  await expect(observe()).resolves.toBe(1)
+
   conn.getState().setConnState('reconnecting')
-  drops.next('reconnecting')
-  await vi.advanceTimersByTimeAsync(9_999)
-  expect(routerMounted(conn.getState(), true, false)).toBe(true)
-  await vi.advanceTimersByTimeAsync(1)
-  expect(routerMounted(conn.getState(), true, false)).toBe(false)
-  drops.stop()
+  const during = observe()
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(fetchIt).toHaveBeenCalledTimes(1)
+  expect(qc.getQueryState(['k'])).toMatchObject({ status: 'success', data: 1, error: null, fetchStatus: 'paused' })
+
+  conn.getState().setConnState('open')
+  await expect(during).resolves.toBe(2)
+  expect(qc.getQueryState(['k'])).toMatchObject({ status: 'success', data: 2, fetchStatus: 'idle' })
+  off()
+  qc.unmount()
 })

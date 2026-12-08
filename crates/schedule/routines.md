@@ -19,7 +19,7 @@ Every key belongs to exactly one part. The UI, this skill and the sentence use t
 |---|---|---|
 | **Trigger** | what wakes it | `cron` / `every` / `at`; with `every`: `when` (sensor + args) and the gate keys `fire`, `for`, `cooldown`, `timeout`; `missed` (cron only) |
 | **Stop** | when it is over | `until`, `max_runs`, `expires` (watchers); an `at:` file stops by firing |
-| **Run** | what the turn is like | prompt, `engine` (id or name from `mesh_peers`), `model`, `cwd`, `approvals`, `quiet`, `run_timeout`, `agent` + `project` (a task instead of a session), `memory` (watchers: keep the session between fires), `runtime` (keep the python globals between runs) |
+| **Run** | what the turn is like | prompt, `engine` (engine id from `mesh_peers`; machine names resolve only through `schedule()`/`routine_draft`), `model`, `cwd`, `approvals`, `quiet`, `run_timeout`, `agent` + `project` (a task instead of a session), `memory` (watchers: keep the session between fires), `runtime` (keep the python globals between runs) |
 | **Concurrency** | what happens if it is due while running | watchers: `mode` (`skip` / `queue` / `restart`); clock and loop files: deferred to the first tick after the run ends, forced runs `skipped: busy` |
 
 Changing one part never requires touching another. A watcher with `until` and `quiet` is a
@@ -42,7 +42,7 @@ trigger *and* a stop *and* a run choice — say it as composition, not as a "typ
 | Stop | `max_runs` | integer ≥ 1 | stop after N runs (`max_runs N reached`) |
 | Stop | `expires` | duration ≥ `every` (`14d`) | watchers; counted from the file's `created:`, which `schedule` writes |
 | Run | prompt | the body | written for a run with nobody present; never empty |
-| Run | `engine` | engine id or machine name from `mesh_peers` (e.g. `"333"`) | required on every `routine_draft` and `schedule` call; pins the machine that runs the routine |
+| Run | `engine` | engine id from `mesh_peers` (a machine name like `"333"` resolves only through `routine_draft`/`schedule`) | required on every `routine_draft` and `schedule` call; a hand-written file must use the engine id (`engine: <engine id from mesh_peers>`) because names are not resolved on disk |
 | Run | `quiet` | `true` / `false` (default) | the reply is not delivered; only `message_user` reaches the user |
 | Run | `approvals` | `true` (default) / `false` | `false`: the run never asks permission — only when nobody will answer, and say so; a watcher whose prompt pushes, merges, commits or writes needs it |
 | Run | `model` | model id | default: the engine's |
@@ -187,8 +187,10 @@ One routine per card (one element in `routines`, normally). The args are the `sc
 
 Keys: `name`, `sentence`, `engine`, `cron` | `every` | `at`, `prompt`, `quiet`, `model`, `effort`, `until`, `max_runs`,
 `run_timeout`, `cwd`, `approvals`, `agent`, `project`, `when`, `fire`, `for`, `cooldown`, `mode`,
-`memory`, `expires`, `timeout`. Always set `engine` to an id or machine name from `mesh_peers`
-(e.g. `"333"`) — both `routine_draft` and `schedule` refuse calls without it. The tool validates the draft as `schedule` would (name rule, required known `engine`, the
+`memory`, `expires`, `timeout`. Always set `engine` to an engine id or machine name from `mesh_peers`
+(e.g. `"333"`) — both `routine_draft` and `schedule` resolve names to ids and refuse calls without `engine`;
+a hand-written file must use the engine id (`engine: <engine id from mesh_peers>`) because names are not
+resolved on disk. The tool validates the draft as `schedule` would (name rule, required known `engine`, the
 rendered file parses, the sensor resolves) and refuses with the engine's message — fix and call
 again. It does **not** dry-run the sensor; that happens after the press.
 
@@ -226,6 +228,8 @@ watcher's state and session survive a replace under the same name. Keep every ke
 ask to change.
 
 ## 9. Examples
+
+Machine names like `"333"` below resolve only when passed to `routine_draft()` or `schedule()`; a hand-written file must stamp the engine id (`engine: <engine id from mesh_peers>`).
 
 **Weekday brief.** User: "every weekday morning, brief me on my calendar and unread mail."
 No question needed. Card: `brief` · `Weekdays at 09:00` · `engine: "333"` · `cron: "0 9 * * 1-5"` · prompt: the brief.

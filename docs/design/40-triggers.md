@@ -181,6 +181,8 @@ Record every sha and comment id you acted on in the sticky comment's footer.
 Reply `nothing to do` when no action is needed.
 ```
 
+> Note: agent-made routines need `engine:` (the id from `mesh_peers`).
+
 `until:` stays a shell command exactly as in 33 §3.1. The example relies on
 `max_runs` / `expires` and on `pr_closed` making the turn call
 `schedule_done`. Whether `until:` should accept a `.py` sensor is §11.

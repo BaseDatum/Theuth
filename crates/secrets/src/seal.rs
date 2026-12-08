@@ -24,6 +24,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -220,10 +221,55 @@ static PEER: OnceLock<Arc<dyn PeerCall>> = OnceLock::new();
 pub type CallerOf = fn(&jsonrpsee::Extensions) -> Option<String>;
 static CALLER: OnceLock<CallerOf> = OnceLock::new();
 static GATE: OnceLock<Arc<Gate>> = OnceLock::new();
+/// True when [`crate::SecretsPlugin`] tried to boot the vault and permanently failed.
+static UNAVAILABLE: AtomicBool = AtomicBool::new(false);
+
+/// Availability state of this engine's secrets vault, carried by [`Gate::subscribe`] and
+/// [`crate::watch`].
+#[derive(Clone)]
+pub enum VaultState {
+    /// The vault is sealed and waiting for a device unlock or the master password.
+    Sealed,
+    /// The vault is open and ready for reads and writes.
+    Unsealed(Arc<Vault>),
+    /// The vault permanently cannot be opened (boot error, or no secrets plugin running).
+    Unavailable,
+}
+
+impl VaultState {
+    /// The open vault, when [`VaultState::Unsealed`] and not re-sealed.
+    pub fn vault(&self) -> Option<Arc<Vault>> {
+        match self {
+            Self::Unsealed(v) if !v.is_sealed() => Some(v.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether the vault is currently sealed (and may unseal later).
+    pub fn is_sealed(&self) -> bool {
+        matches!(self, Self::Sealed) || matches!(self, Self::Unsealed(v) if v.is_sealed())
+    }
+
+    /// Whether the vault is permanently unavailable.
+    pub fn is_unavailable(&self) -> bool {
+        matches!(self, Self::Unavailable)
+    }
+}
+
+impl std::fmt::Debug for VaultState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sealed => f.write_str("VaultState::Sealed"),
+            Self::Unsealed(_) => f.write_str("VaultState::Unsealed(..)"),
+            Self::Unavailable => f.write_str("VaultState::Unavailable"),
+        }
+    }
+}
 
 /// The composition installs the peer call (`agent::rpc_forward::to_peer`) once.
 pub fn install_peer_call(p: Arc<dyn PeerCall>) {
     let _ = PEER.set(p);
+    nudge_unlock();
 }
 
 /// The composition installs how to read a forwarded request's caller once.
@@ -244,6 +290,24 @@ pub fn installed() -> Option<Arc<Gate>> {
 /// Install the process gate.
 pub fn install(g: Arc<Gate>) {
     let _ = GATE.set(g);
+}
+
+/// Record that the secrets plugin permanently failed to open the vault at boot.
+pub(crate) fn mark_unavailable() {
+    UNAVAILABLE.store(true, Ordering::Release);
+}
+
+/// Whether [`mark_unavailable`] has been recorded.
+pub(crate) fn is_unavailable() -> bool {
+    UNAVAILABLE.load(Ordering::Acquire)
+}
+
+/// Wake a sealed gate's [`Gate::ask_until_open`] loop (e.g. once the mesh connects to a peer or
+/// peer RPC becomes available) so device unlock happens promptly instead of waiting for backoff.
+pub fn nudge_unlock() {
+    if let Some(g) = installed() {
+        g.nudge_unlock();
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -274,7 +338,8 @@ pub struct Gate {
     vault: RwLock<Option<Arc<Vault>>>,
     boot_error: RwLock<Option<String>>,
     by: RwLock<Option<&'static str>>,
-    opened: tokio::sync::watch::Sender<Option<Arc<Vault>>>,
+    state: tokio::sync::watch::Sender<VaultState>,
+    wake_ask: tokio::sync::Notify,
     /// Serializes `vault-keys.json` rewrites and unseals.
     keys: tokio::sync::Mutex<()>,
     asks: Mutex<HashMap<String, Ask>>,
@@ -305,7 +370,8 @@ impl Gate {
             vault: RwLock::default(),
             boot_error: RwLock::default(),
             by: RwLock::default(),
-            opened: tokio::sync::watch::Sender::new(None),
+            state: tokio::sync::watch::Sender::new(VaultState::Sealed),
+            wake_ask: tokio::sync::Notify::new(),
             keys: tokio::sync::Mutex::new(()),
             asks: Mutex::default(),
             failures: Mutex::default(),
@@ -344,6 +410,23 @@ impl Gate {
     /// Use `p` for peer calls instead of the installed one (tests).
     pub fn set_peers(&self, p: Arc<dyn PeerCall>) {
         wr(&self.peers, Some(p));
+        self.nudge_unlock();
+    }
+
+    /// Subscribe to vault availability transitions ([`VaultState::Sealed`] ↔
+    /// [`VaultState::Unsealed`]).
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<VaultState> {
+        self.state.subscribe()
+    }
+
+    /// Current vault availability state.
+    pub fn state(&self) -> VaultState {
+        self.state.borrow().clone()
+    }
+
+    /// Wake [`Gate::ask_until_open`] so a newly-connected owner peer is asked right away.
+    pub fn nudge_unlock(&self) {
+        self.wake_ask.notify_one();
     }
 
     fn peers(&self) -> Option<Arc<dyn PeerCall>> {
@@ -394,9 +477,9 @@ impl Gate {
 
     /// Resolves with the vault once it is open (at once when it is).
     pub async fn wait_open(&self) -> Arc<Vault> {
-        let mut rx = self.opened.subscribe();
+        let mut rx = self.state.subscribe();
         loop {
-            if let Some(v) = rx.borrow_and_update().clone() {
+            if let Some(v) = rx.borrow_and_update().vault() {
                 return v;
             }
             if rx.changed().await.is_err() {
@@ -410,6 +493,7 @@ impl Gate {
             if !v.unseal_with(&dek).await.map_err(failed)? {
                 return Err(SealError::Failed("that key opens another vault".into()));
             }
+            self.state.send_replace(VaultState::Unsealed(v));
         } else {
             envelope::harden_process();
             let v = Arc::new(
@@ -418,7 +502,7 @@ impl Gate {
                     .map_err(|e| failed(format!("{e:#}")))?,
             );
             wr(&self.vault, Some(v.clone()));
-            self.opened.send_replace(Some(v));
+            self.state.send_replace(VaultState::Unsealed(v));
         }
         wr(&self.by, Some(by));
         wr(&self.boot_error, None);
@@ -490,6 +574,7 @@ impl Gate {
         if let Some(v) = rd(&self.vault) {
             v.seal(self.sealed_text());
         }
+        self.state.send_replace(VaultState::Sealed);
         tracing::info!("secrets: vault sealed");
         Ok(())
     }
@@ -781,10 +866,12 @@ impl Gate {
         }
     }
 
-    /// Node side: while sealed, ask every device owner, retrying with back-off (5 s → 60 s).
+    /// Node side: while sealed, ask every device owner, retrying with back-off (2 s → 60 s) and
+    /// waking immediately when [`Gate::nudge_unlock`] fires (peer connected or peer call installed).
     /// Runs until the vault opens by any method.
     pub async fn ask_until_open(self: Arc<Self>) {
-        let mut wait = Duration::from_secs(5);
+        const INITIAL_WAIT: Duration = Duration::from_secs(2);
+        let mut wait = INITIAL_WAIT;
         while self.is_sealed() {
             let now = now_ms();
             let pending: Vec<String> = lock(&self.asks)
@@ -807,13 +894,19 @@ impl Gate {
                     Err(e) => tracing::debug!("secrets: unlock ask to {}: {e}", short(&owner)),
                 }
             }
-            wait = if any {
-                Duration::from_secs(15)
+            let nap = if any {
+                wait = Duration::from_secs(15);
+                wait
             } else {
-                (wait * 2).min(Duration::from_secs(60))
+                let cur = wait;
+                wait = (wait * 2).min(Duration::from_secs(60));
+                cur
             };
             tokio::select! {
-                _ = tokio::time::sleep(wait) => {}
+                _ = tokio::time::sleep(nap) => {}
+                _ = self.wake_ask.notified() => {
+                    wait = INITIAL_WAIT;
+                }
                 _ = self.wait_open() => return,
             }
         }

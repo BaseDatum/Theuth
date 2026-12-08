@@ -62,6 +62,8 @@ pub async fn register(reg: &ActorRef<ToolRegistry>, dir: PathBuf, sensors: Arc<S
             preflight_ctx: None,
             #[cfg(test)]
             known_engines: None,
+            #[cfg(test)]
+            serving_engine: None,
         })))
         .await;
     let _ = reg.ask(RegisterTool(Arc::new(ScheduleDoneTool))).await;
@@ -182,6 +184,9 @@ pub struct ScheduleTool {
     /// Optional known-engines lister override for unit tests.
     #[cfg(test)]
     pub(crate) known_engines: Option<crate::EngineLister>,
+    /// Optional serving-engine id override for unit tests (isolated from process-global `mesh::self_id`).
+    #[cfg(test)]
+    pub(crate) serving_engine: Option<Option<String>>,
 }
 
 impl ScheduleTool {
@@ -224,12 +229,21 @@ impl ScheduleTool {
             .with_engine(crate::gate_engine_known(me, hub, mesh::is_paired))
     }
 
+    fn serving_engine(&self) -> Option<String> {
+        #[cfg(test)]
+        if let Some(s) = &self.serving_engine {
+            return s.clone();
+        }
+        crate::current_engine_id(self.dir.parent())
+    }
+
     async fn known_engines(&self) -> Vec<crate::KnownEngine> {
         #[cfg(test)]
         if let Some(f) = &self.known_engines {
             return f().await;
         }
-        crate::live_known_engines(None).await
+        let serving = self.serving_engine();
+        crate::live_known_engines(serving.as_deref()).await
     }
 }
 
@@ -237,25 +251,22 @@ impl ScheduleTool {
 ///
 /// Returns `Ok(engine_id)` or `Err("engine: required — pick one of: …")`.
 pub async fn require_engine(engine: Option<&str>) -> Result<String, String> {
-    let engines = crate::live_known_engines(None).await;
-    require_engine_from(engine, &engines)
+    let serving = crate::current_engine_id(None);
+    let engines = crate::live_known_engines(serving.as_deref()).await;
+    require_engine_from(engine, &engines, serving.as_deref())
 }
 
-/// Pure form of [`require_engine`] using an explicit engine list (injectable for tests).
+/// Pure form of [`require_engine`] using an explicit engine list and serving engine id
+/// (injectable for tests).
 pub fn require_engine_from(
     engine: Option<&str>,
     engines: &[crate::KnownEngine],
+    serving_engine: Option<&str>,
 ) -> Result<String, String> {
     let Some(raw) = engine.map(str::trim).filter(|s| !s.is_empty()) else {
         return Err(crate::engine_required_error(engines));
     };
-    if let Some(id) = crate::resolve_known_engine(raw, engines) {
-        return Ok(id);
-    }
-    if !engines.is_empty() {
-        return Err(crate::unknown_engine_error(raw, engines));
-    }
-    Ok(raw.to_owned())
+    crate::resolve_engine_target(raw, engines, serving_engine)
 }
 
 /// Validate `ScheduleArgs` for `routine_draft` against `sensors` and `engines`:
@@ -265,11 +276,12 @@ pub fn validate_draft_args_with(
     a: &ScheduleArgs,
     sensors: &SensorRunner,
     engines: &[crate::KnownEngine],
+    serving_engine: Option<&str>,
 ) -> Result<file::Spec, String> {
     if !file::valid_name(&a.name) {
         return Err("name: [a-z0-9][a-z0-9-]*, at most 40 chars".into());
     }
-    let engine = require_engine_from(a.engine.as_deref(), engines)?;
+    let engine = require_engine_from(a.engine.as_deref(), engines, serving_engine)?;
     let spec = file::parse(&a.name, &render_args_on(a, Some(&engine)))?;
     if let Some(s) = &spec.sensor {
         sensors.resolve(&s.file).map_err(|e| e.to_string())?;
@@ -376,7 +388,8 @@ impl Tool for ScheduleTool {
             ));
         }
         let engines = self.known_engines().await;
-        let engine = match require_engine_from(a.engine.as_deref(), &engines) {
+        let serving = self.serving_engine();
+        let engine = match require_engine_from(a.engine.as_deref(), &engines, serving.as_deref()) {
             Ok(e) => e,
             Err(why) => return Ok(ToolOutput::err(why)),
         };
@@ -698,7 +711,7 @@ pub(crate) fn status_line(s: &ScheduleInfo, now: DateTime<Local>) -> String {
     if let Some(e) = &s.error {
         line.push_str(&format!(" · error: {e}"));
     } else if s.unpinned {
-        line.push_str(" · error: no machine pinned");
+        line.push_str(" · no machine pinned — runs only where the hub decides; pin it");
     }
     if !s.enabled {
         line.push_str(" · disabled");
@@ -841,6 +854,7 @@ mod tests {
             sensors,
             preflight_ctx: None,
             known_engines: Some(test_engines()),
+            serving_engine: None,
         };
         let cx = ToolCx {
             session: runtime::SessionId::new(),
@@ -991,6 +1005,7 @@ mod tests {
             sensors,
             preflight_ctx: None,
             known_engines: Some(test_engines()),
+            serving_engine: None,
         };
         let cx = || ToolCx {
             session: runtime::SessionId::new(),
@@ -1086,6 +1101,7 @@ mod tests {
                     .with_cwd(|_| false),
             ),
             known_engines: Some(test_engines()),
+            serving_engine: None,
         };
         let bad_args: ScheduleArgs = serde_json::from_value(serde_json::json!({
             "name": "warn-job",
@@ -1117,6 +1133,7 @@ mod tests {
             sensors,
             preflight_ctx: Some(validate::PreflightCtx::all_ok()),
             known_engines: Some(test_engines()),
+            serving_engine: None,
         };
         let ok_args: ScheduleArgs = serde_json::from_value(serde_json::json!({
             "name": "clean-job",
@@ -1215,6 +1232,7 @@ mod tests {
             sensors,
             preflight_ctx: None,
             known_engines: Some(test_engines()),
+            serving_engine: None,
         };
         let cx = ToolCx {
             session: runtime::SessionId::new(),
@@ -1305,6 +1323,7 @@ mod tests {
             sensors,
             preflight_ctx: None,
             known_engines: Some(test_engines()),
+            serving_engine: None,
         };
         let cx = ToolCx {
             session: runtime::SessionId::new(),
@@ -1388,6 +1407,7 @@ mod tests {
             sensors,
             preflight_ctx: None,
             known_engines: Some(test_engines()),
+            serving_engine: None,
         };
         let cx = ToolCx {
             session: runtime::SessionId::new(),

@@ -519,23 +519,74 @@ pub fn unknown_engine_error(requested: &str, engines: &[KnownEngine]) -> String 
     )
 }
 
+/// The engine id serving this process (`mesh::self_id()`, falling back to the stored
+/// engine id under `data_dir` when provided).
+pub fn current_engine_id(data_dir: Option<&Path>) -> Option<String> {
+    mesh::self_id().or_else(|| data_dir.and_then(mesh::stored_self_id))
+}
+
+/// Outcome of resolving a requested engine id or display name against known engines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EngineResolution {
+    /// Matched a single known engine (its engine id).
+    Resolved(String),
+    /// Matched multiple engines sharing the display name (their ids in list order).
+    Ambiguous(Vec<String>),
+    /// Did not match any engine id or display name in the list.
+    NotFound,
+}
+
+/// Refusal text when a requested machine display name matches multiple engines.
+pub fn ambiguous_engine_error(requested: &str, ids: &[String]) -> String {
+    format!(
+        "ambiguous machine name {}: use the id ({})",
+        requested.trim(),
+        ids.join(", ")
+    )
+}
+
 /// Resolve `requested` (engine id, or unique display name) against `engines`.
-pub fn resolve_known_engine(requested: &str, engines: &[KnownEngine]) -> Option<String> {
+pub fn resolve_known_engine(requested: &str, engines: &[KnownEngine]) -> EngineResolution {
     let req = requested.trim();
     if req.is_empty() {
-        return None;
+        return EngineResolution::NotFound;
     }
     if let Some(e) = engines.iter().find(|e| e.id == req) {
-        return Some(e.id.clone());
+        return EngineResolution::Resolved(e.id.clone());
     }
-    let mut by_name = engines
+    let matches: Vec<String> = engines
         .iter()
-        .filter(|e| !e.name.trim().is_empty() && e.name.trim().eq_ignore_ascii_case(req));
-    let first = by_name.next()?;
-    if by_name.next().is_none() {
-        Some(first.id.clone())
-    } else {
-        None
+        .filter(|e| !e.name.trim().is_empty() && e.name.trim().eq_ignore_ascii_case(req))
+        .map(|e| e.id.clone())
+        .collect();
+    match matches.len() {
+        0 => EngineResolution::NotFound,
+        1 => EngineResolution::Resolved(matches.into_iter().next().unwrap()),
+        _ => EngineResolution::Ambiguous(matches),
+    }
+}
+
+/// Resolve a non-empty requested engine id or display name against `engines`,
+/// accepting `serving_engine` (this engine's own id) when not in `engines`
+/// (e.g. when the engine list is empty because the mesh actor is down).
+///
+/// Refuses foreign raw ids when `engines` is empty and refuses ambiguous display names.
+pub fn resolve_engine_target(
+    requested: &str,
+    engines: &[KnownEngine],
+    serving_engine: Option<&str>,
+) -> Result<String, String> {
+    let req = requested.trim();
+    match resolve_known_engine(req, engines) {
+        EngineResolution::Resolved(id) => Ok(id),
+        EngineResolution::Ambiguous(ids) => Err(ambiguous_engine_error(req, &ids)),
+        EngineResolution::NotFound => {
+            if !req.is_empty() && serving_engine.map(str::trim) == Some(req) {
+                Ok(req.to_owned())
+            } else {
+                Err(unknown_engine_error(req, engines))
+            }
+        }
     }
 }
 
@@ -4837,15 +4888,8 @@ impl Schedule {
                 .ok_or_else(|| "engine: no current engine id available".to_owned())?,
             Some(req) => {
                 let engines = self.known_engines().await;
-                if let Some(id) = resolve_known_engine(req, &engines) {
-                    id
-                } else if self.current_engine().as_deref() == Some(req)
-                    || self.is_paired(req) == Some(true)
-                {
-                    req.to_owned()
-                } else {
-                    return Err(unknown_engine_error(req, &engines));
-                }
+                let serving = self.current_engine();
+                resolve_engine_target(req, &engines, serving.as_deref())?
             }
         };
         let path = self.dir.join(format!("{name}.md"));
@@ -5346,6 +5390,7 @@ mod fire_tests {
         pub(super) paused: std::sync::atomic::AtomicBool,
         /// What `engines_with` answers for every agent.
         pub(super) engines: Mutex<Vec<String>>,
+        pub(super) notify: tokio::sync::Notify,
     }
 
     #[async_trait::async_trait]
@@ -5367,6 +5412,7 @@ mod fire_tests {
                 project.map(str::to_owned),
                 cwd.map(str::to_owned),
             ));
+            self.notify.notify_waiters();
             Ok("task-1".to_owned())
         }
         async fn close_for_schedule(&self, schedule: &str, _: &str) -> anyhow::Result<()> {
@@ -5401,8 +5447,10 @@ mod fire_tests {
         (s, rec)
     }
 
-    /// Tests that register or look up the process-global `tools` registry actor serialize on
-    /// this lock so a sibling test never observes a registry whose runtime is shutting down.
+    /// Tests that register or look up process-global actors (`tools` registry, `agent::AGENT_ACTOR`,
+    /// `agent::USER_ACTOR`, `SCHEDULE_ACTOR`) — including spawned `Schedule` actors whose
+    /// `Put`/`Reconcile`/`PinSchedule` handlers enqueue `Tick` — serialize on this lock so a
+    /// sibling test never observes another test's registered actor or fires into it.
     pub(crate) static REGISTRY_TEST_LOCK: tokio::sync::Mutex<()> =
         tokio::sync::Mutex::const_new(());
 
@@ -5934,6 +5982,7 @@ mod fire_tests {
     /// so Boot 2 would deliver 0 items and fail the `len == 1` assertion.
     #[tokio::test]
     async fn round5_f1_schedule_mid_batch_crash_and_plugin_boot_recovery() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let routine = "---\non:\n  event: gh\n  type: push\nagent: ops\n---\nhandle push\n";
         let held_file = dir.path().join(PAUSE_ALL_SCHEDULE_HELD_FILE);
@@ -6480,6 +6529,7 @@ mod fire_tests {
     /// dropped when the model changes with it (D4c).
     #[tokio::test]
     async fn put_keeps_effort_with_its_model() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (s, _) = actor(dir.path(), &[]).await;
         let actor = Schedule::spawn(s);
@@ -6520,6 +6570,8 @@ mod fire_tests {
         actor.ask(Put(file(None, "high"))).await.unwrap();
         let back = get().await;
         assert_eq!((back.model, back.effort), (None, None));
+        actor.kill();
+        actor.wait_for_shutdown().await;
     }
 
     /// A model-less engine with one reasoning model (`low|high`) and one plain model.
@@ -6762,6 +6814,7 @@ mod fire_tests {
     /// known before the ask returns, with no dir watcher involved.
     #[tokio::test]
     async fn reconcile_ask_reads_a_file_written_after_load() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (s, _) = actor(dir.path(), &[]).await;
         let actor = Schedule::spawn(s);
@@ -6780,6 +6833,8 @@ mod fire_tests {
             .map(|s| s.name)
             .collect();
         assert_eq!(names, vec!["autoresearch-x".to_owned()]);
+        actor.kill();
+        actor.wait_for_shutdown().await;
     }
 
     /// 131 D1: the runtime is reset exactly when the fire clears the frame
@@ -9115,6 +9170,7 @@ mod watch_tests {
 
     #[tokio::test]
     async fn restart_closes_the_run_cancelled_and_fires() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut sched, rec) = watcher(
             dir.path(),
@@ -9519,6 +9575,7 @@ mod watch_tests {
 
     #[tokio::test]
     async fn bind_session_is_idempotent_and_needs_a_watcher() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut sched, _) =
             watcher(dir.path(), "when: fs_exists.py path=/x\n", fs_exists_true()).await;
@@ -9850,6 +9907,8 @@ mod event_dispatch_tests {
             )],
         )
         .await;
+        // Pause after the store opened: sqlx's pool acquire timeout is wall-clock.
+        tokio::time::pause();
         let actor_ref = Schedule::spawn(s);
 
         // Two rapid events for PR #12 -> coalesced, latest wins.
@@ -9870,7 +9929,9 @@ mod event_dispatch_tests {
         assert_eq!(r1.len(), 1);
         assert_eq!(r1[0].outcome, "debounced");
 
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        // Let ev_1's spawned timer register its sleep(80ms) at paused t=0, then advance 30ms.
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(30)).await;
 
         let r2 = actor_ref
             .ask(DispatchEvent {
@@ -9902,11 +9963,38 @@ mod event_dispatch_tests {
             .unwrap();
         assert_eq!(r3[0].outcome, "debounced");
 
+        // Let ev_2 and ev_3's spawned timers register at paused t=30ms (due at t=110ms).
+        tokio::task::yield_now().await;
+
         // Nothing fired immediately.
         assert!(rec.calls.lock().unwrap().is_empty());
 
-        // Wait past the quiet period.
-        tokio::time::sleep(Duration::from_millis(180)).await;
+        // Advance to t=90ms (past ev_1's original 80ms deadline, before ev_2/ev_3's 110ms):
+        // ev_1's aborted timer must not fire.
+        tokio::time::advance(Duration::from_millis(60)).await;
+        assert!(rec.calls.lock().unwrap().is_empty());
+
+        // Advance past ev_2/ev_3's 110ms deadline, then resume real time so sqlx's run insert
+        // and the bounded wait run without paused-time auto-advance tripping pool timeouts.
+        tokio::time::advance(Duration::from_millis(25)).await;
+        tokio::time::resume();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let notified = rec.notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if rec.calls.lock().unwrap().len() >= 2 {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("timed out waiting for 2 debounced fires");
+
+        // Flush any remaining actor mailbox messages before checking for extra fires.
+        let _ = actor_ref.ask(NextWake).await;
 
         let calls = rec.calls.lock().unwrap().clone();
         assert_eq!(calls.len(), 2, "expected 1 fire per key: {calls:?}");
@@ -9923,6 +10011,9 @@ mod event_dispatch_tests {
             prompts.iter().any(|p| p.contains("\"title\":\"other-pr\"")),
             "independent key PR #99 must fire: {prompts:?}"
         );
+
+        actor_ref.kill();
+        actor_ref.wait_for_shutdown().await;
     }
 
     #[tokio::test]
@@ -10612,7 +10703,7 @@ mod event_dispatch_tests {
 mod routine_machine_tests {
     use std::sync::Mutex;
 
-    use super::fire_tests::actor;
+    use super::fire_tests::{REGISTRY_TEST_LOCK, actor};
     use super::*;
     use ::tools::{Tool, ToolCx};
 
@@ -10684,6 +10775,7 @@ mod routine_machine_tests {
             sensors,
             preflight_ctx: Some(validate::PreflightCtx::all_ok()),
             known_engines: Some(lister(sample_engines())),
+            serving_engine: None,
         };
         let args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
             "name": "agent-watchdog",
@@ -10723,6 +10815,7 @@ mod routine_machine_tests {
             sensors,
             preflight_ctx: Some(validate::PreflightCtx::all_ok()),
             known_engines: Some(lister(sample_engines())),
+            serving_engine: None,
         };
         let args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
             "name": "agent-watchdog",
@@ -10773,7 +10866,7 @@ mod routine_machine_tests {
             "prompt": "check status"
         }))
         .unwrap();
-        let err = tools::validate_draft_args_with(&missing, &sensors, &engines).unwrap_err();
+        let err = tools::validate_draft_args_with(&missing, &sensors, &engines, None).unwrap_err();
         let here = if cfg!(target_os = "macos") {
             "this Mac"
         } else {
@@ -10791,12 +10884,13 @@ mod routine_machine_tests {
             "prompt": "check status"
         }))
         .unwrap();
-        let spec = tools::validate_draft_args_with(&pinned, &sensors, &engines).unwrap();
+        let spec = tools::validate_draft_args_with(&pinned, &sensors, &engines, None).unwrap();
         assert_eq!(spec.engine.as_deref(), Some("eng-p50"));
     }
 
     #[tokio::test]
     async fn user_put_schedule_without_engine_stamps_current_engine() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, _) = actor(dir.path(), &[]).await;
         s.fake_self = Some("eng-local".into());
@@ -10835,10 +10929,13 @@ mod routine_machine_tests {
         let info2 = sched_ref.ask(Put(file2)).await.unwrap();
         assert_eq!(info2.engine.as_deref(), Some("eng-local"));
         assert!(!info2.unpinned);
+        sched_ref.kill();
+        sched_ref.wait_for_shutdown().await;
     }
 
     #[tokio::test]
     async fn unpinned_file_appears_in_list_and_status_with_error_no_machine_pinned() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (s, _) = actor(
             dir.path(),
@@ -10866,20 +10963,25 @@ mod routine_machine_tests {
         assert!(!pinned.unpinned);
         assert_eq!(pinned.engine.as_deref(), Some("eng-333"));
 
+        let expected_unpinned = "no machine pinned — runs only where the hub decides; pin it";
         let line = tools::status_line(unpinned, Local::now());
         assert!(
-            line.contains("error: no machine pinned"),
-            "status line must report error: no machine pinned; got: {line}"
+            line.contains(expected_unpinned),
+            "status line must report unpinned wording; got: {line}"
+        );
+        assert!(
+            !line.contains("error: no machine pinned"),
+            "status line must not use old error prefix wording; got: {line}"
         );
         assert!(!line.contains("no such schedule"), "{line}");
 
         let pinned_line = tools::status_line(pinned, Local::now());
         assert!(
-            !pinned_line.contains("error: no machine pinned"),
-            "pinned routine must not report unpinned error: {pinned_line}"
+            !pinned_line.contains(expected_unpinned),
+            "pinned routine must not report unpinned status: {pinned_line}"
         );
 
-        // `schedule_status(name)` and `schedule_status()` both surface the unpinned error.
+        // `schedule_status(name)` and `schedule_status()` both surface the unpinned notice.
         let one = tools::status_for(
             &sched_ref,
             tools::ScheduleStatusArgs {
@@ -10889,11 +10991,7 @@ mod routine_machine_tests {
         .await
         .unwrap();
         assert!(!one.is_error, "{}", one.content);
-        assert!(
-            one.content.contains("error: no machine pinned"),
-            "{}",
-            one.content
-        );
+        assert!(one.content.contains(expected_unpinned), "{}", one.content);
         assert!(!one.content.contains("no such schedule"), "{}", one.content);
 
         // Even a newly dropped unpinned file on disk is reconciled rather than "no such schedule".
@@ -10911,15 +11009,14 @@ mod routine_machine_tests {
         .await
         .unwrap();
         assert!(!late.is_error, "{}", late.content);
-        assert!(
-            late.content.contains("error: no machine pinned"),
-            "{}",
-            late.content
-        );
+        assert!(late.content.contains(expected_unpinned), "{}", late.content);
+        sched_ref.kill();
+        sched_ref.wait_for_shutdown().await;
     }
 
     #[tokio::test]
     async fn pin_schedule_pins_current_or_errors_on_unknown() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let has_rpc = rpc::rpc_descriptors()
             .methods
             .iter()
@@ -10975,10 +11072,13 @@ mod routine_machine_tests {
             .unwrap();
         assert_eq!(repinned.engine.as_deref(), Some("eng-p50"));
         assert!(!repinned.unpinned);
+        sched_ref.kill();
+        sched_ref.wait_for_shutdown().await;
     }
 
     #[tokio::test]
     async fn attention_emits_exactly_one_item_per_unpinned_file() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, _) = actor(
             dir.path(),
@@ -11056,6 +11156,8 @@ mod routine_machine_tests {
         let active_after = sched_ref.ask(ListUnpinnedAttention).await.unwrap();
         assert_eq!(active_after.len(), 1);
         assert_eq!(active_after[0].name, "unpinned-agent");
+        sched_ref.kill();
+        sched_ref.wait_for_shutdown().await;
     }
 
     #[tokio::test]
@@ -11073,6 +11175,7 @@ mod routine_machine_tests {
             sensors,
             preflight_ctx: Some(validate::PreflightCtx::all_ok()),
             known_engines: Some(lister(sample_engines())),
+            serving_engine: None,
         };
         let args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
             "name": "ghost-job",
@@ -11101,6 +11204,7 @@ mod routine_machine_tests {
 
     #[tokio::test]
     async fn pin_schedule_refuses_when_file_changed_or_vanished_and_holds_first_fire() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, _) = actor(
             dir.path(),
@@ -11171,10 +11275,13 @@ mod routine_machine_tests {
             next >= before + chrono::Duration::seconds(240),
             "pin_schedule must hold first fire ~5m (matching adopt); before={before}, next={next}"
         );
+        sched_ref.kill();
+        sched_ref.wait_for_shutdown().await;
     }
 
     #[tokio::test]
     async fn user_edit_of_legacy_agent_file_prefers_agents_engine() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, rec) = actor(
             dir.path(),
@@ -11225,5 +11332,225 @@ mod routine_machine_tests {
         f2.prompt = "updated".into();
         let info2 = sched_ref.ask(Put(f2)).await.unwrap();
         assert_eq!(info2.engine.as_deref(), Some("eng-333"));
+        sched_ref.kill();
+        sched_ref.wait_for_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn empty_engine_list_refuses_foreign_and_accepts_serving_engine() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        // Pure helper: empty list refuses a foreign raw id (with or without a serving engine),
+        // and accepts the serving engine's own id.
+        let foreign_err =
+            tools::require_engine_from(Some("eng-foreign"), &[], Some("eng-self")).unwrap_err();
+        assert_eq!(foreign_err, "engine: unknown engine `eng-foreign`");
+
+        let no_self_err = tools::require_engine_from(Some("eng-foreign"), &[], None).unwrap_err();
+        assert_eq!(no_self_err, "engine: unknown engine `eng-foreign`");
+
+        let self_ok = tools::require_engine_from(Some("eng-self"), &[], Some("eng-self")).unwrap();
+        assert_eq!(self_ok, "eng-self");
+
+        // `schedule()` tool path agrees with `require_engine_from`.
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = Arc::new(agent::sensor::SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        ));
+        let dir = tmp.path().join("schedules");
+        let tool = tools::ScheduleTool {
+            dir: dir.clone(),
+            sensors,
+            preflight_ctx: Some(validate::PreflightCtx::all_ok()),
+            known_engines: Some(lister(Vec::new())),
+            serving_engine: Some(Some("eng-self".into())),
+        };
+        let foreign_args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "foreign-job",
+            "every": "5m",
+            "engine": "eng-foreign",
+            "prompt": "check"
+        }))
+        .unwrap();
+        let out = tool.call(foreign_args, test_cx(tmp.path())).await.unwrap();
+        assert!(
+            out.is_error,
+            "empty engine list must refuse foreign raw id; got ok: {}",
+            out.content
+        );
+        assert_eq!(out.content, "engine: unknown engine `eng-foreign`");
+        assert!(!dir.join("foreign-job.md").exists());
+
+        let self_args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "self-job",
+            "every": "5m",
+            "engine": "eng-self",
+            "prompt": "check"
+        }))
+        .unwrap();
+        let out_ok = tool.call(self_args, test_cx(tmp.path())).await.unwrap();
+        assert!(
+            !out_ok.is_error,
+            "empty engine list must accept serving engine id; got err: {}",
+            out_ok.content
+        );
+        let text = std::fs::read_to_string(dir.join("self-job.md")).unwrap();
+        assert!(text.contains("engine: eng-self\n"), "{text}");
+
+        // `pin_schedule` agrees on the exact same empty-list rule.
+        let pin_dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(
+            pin_dir.path(),
+            &[("unpinned-job", "---\nevery: 5m\n---\ncheck\n")],
+        )
+        .await;
+        s.fake_self = Some("eng-self".into());
+        s.fake_engines = Some(lister(Vec::new()));
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+
+        let pin_err = sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-job".into(),
+                engine: Some("eng-foreign".into()),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            pin_err.contains("engine: unknown engine `eng-foreign`"),
+            "pin_schedule must refuse foreign id with empty list: {pin_err}"
+        );
+
+        let pinned = sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-job".into(),
+                engine: Some("eng-self".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(pinned.engine.as_deref(), Some("eng-self"));
+        assert!(!pinned.unpinned);
+        sched_ref.kill();
+        sched_ref.wait_for_shutdown().await;
+    }
+
+    #[test]
+    fn resolve_known_engine_reports_ambiguous_name() {
+        let engines = vec![
+            KnownEngine {
+                id: "eng-a".into(),
+                name: "Studio".into(),
+                is_self: true,
+            },
+            KnownEngine {
+                id: "eng-b".into(),
+                name: "Studio".into(),
+                is_self: false,
+            },
+            KnownEngine {
+                id: "eng-p50".into(),
+                name: "P50".into(),
+                is_self: false,
+            },
+        ];
+
+        assert_eq!(
+            resolve_known_engine("Studio", &engines),
+            EngineResolution::Ambiguous(vec!["eng-a".into(), "eng-b".into()])
+        );
+        assert_eq!(
+            resolve_known_engine("studio", &engines),
+            EngineResolution::Ambiguous(vec!["eng-a".into(), "eng-b".into()])
+        );
+        assert_eq!(
+            resolve_known_engine("eng-a", &engines),
+            EngineResolution::Resolved("eng-a".into())
+        );
+        assert_eq!(
+            resolve_known_engine("P50", &engines),
+            EngineResolution::Resolved("eng-p50".into())
+        );
+        assert_eq!(
+            resolve_known_engine("ghost", &engines),
+            EngineResolution::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn schedule_tool_and_pin_refuse_ambiguous_machine_name() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let engines = vec![
+            KnownEngine {
+                id: "eng-a".into(),
+                name: "Studio".into(),
+                is_self: true,
+            },
+            KnownEngine {
+                id: "eng-b".into(),
+                name: "Studio".into(),
+                is_self: false,
+            },
+        ];
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = Arc::new(agent::sensor::SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        ));
+        let dir = tmp.path().join("schedules");
+        let tool = tools::ScheduleTool {
+            dir: dir.clone(),
+            sensors,
+            preflight_ctx: Some(validate::PreflightCtx::all_ok()),
+            known_engines: Some(lister(engines.clone())),
+            serving_engine: Some(Some("eng-a".into())),
+        };
+        let args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "ambiguous-job",
+            "every": "5m",
+            "engine": "Studio",
+            "prompt": "check"
+        }))
+        .unwrap();
+        let out = tool.call(args, test_cx(tmp.path())).await.unwrap();
+        assert!(
+            out.is_error,
+            "ambiguous machine name must be refused; got ok: {}",
+            out.content
+        );
+        assert_eq!(
+            out.content,
+            "ambiguous machine name Studio: use the id (eng-a, eng-b)"
+        );
+        assert!(!dir.join("ambiguous-job.md").exists());
+
+        // `pin_schedule` surfaces the exact same ambiguity message.
+        let pin_dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(
+            pin_dir.path(),
+            &[("unpinned-job", "---\nevery: 5m\n---\ncheck\n")],
+        )
+        .await;
+        s.fake_self = Some("eng-a".into());
+        s.fake_engines = Some(lister(engines));
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+
+        let pin_err = sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-job".into(),
+                engine: Some("Studio".into()),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            pin_err.contains("ambiguous machine name Studio: use the id (eng-a, eng-b)"),
+            "unexpected pin_schedule ambiguity error: {pin_err}"
+        );
+        sched_ref.kill();
+        sched_ref.wait_for_shutdown().await;
     }
 }

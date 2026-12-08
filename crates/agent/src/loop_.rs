@@ -5282,7 +5282,7 @@ impl Turn {
         let secrets: Option<Vec<String>> = self
             .shared
             .auth
-            .vault
+            .vault()
             .as_deref()
             .map(|v| v.list().into_iter().map(|s| s.name).collect());
         let mut monty = Vec::with_capacity(cells.len());

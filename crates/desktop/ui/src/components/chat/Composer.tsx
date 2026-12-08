@@ -57,8 +57,10 @@ import { pasteText } from '@/lib/paste-markdown'
 import { applyText } from '@/lib/text-edit'
 import { MENU_EDIT_EVENT } from '@/lib/menuEditRouter'
 import { isDesktop, touch } from '@/lib/platform'
+import { sessionLocation } from '@/lib/session-location'
 import { engineLabel, ownerUnreachable, parkIfOffline, retryNotOwner, routed, sessionDraining, useOwnerOffline } from '@/lib/owner'
 import { VIEW, isPrivate, usePrivate } from '@/lib/private'
+import { HeldCancelled, cancelHeld, deadline, heldOf, hold, useOutbox } from '@/lib/outbox'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useMesh } from '@/components/tasks/queries'
 import type { CreateSessionOptions, MemoryMode } from '@/rpc/bindings/method.sessionsync.input'
@@ -85,6 +87,7 @@ import { type Act as StopAct, IDLE as STOP_IDLE, type Stop as StopState, progres
 import type { CancelScope } from '@/rpc/bindings/method.agent.input'
 import { LOCAL, useEngines } from '@/link/engines'
 import { useConnection } from '@/store/connection'
+import { useScope } from '@/store/engine-scope'
 import { useSessionField, useSessions } from '@/store/sessions'
 import { terminalKey, useUserTerminals, type UserTerminal } from '@/store/terminals'
 import { createNote } from '@/components/notes/create'
@@ -270,23 +273,11 @@ export function spokenSend(auto: string | null, text: string): { fire: boolean; 
   return auto !== null && text === auto ? { fire: true, auto: null } : { fire: false, auto }
 }
 
-/** A send's ack is one round trip ("returns once queued"): longer means a socket the OS never closed (70 SEND-NEVER-LOSES). */
+/** A send's ack is one round trip ("returns once queued"): longer means a socket the OS never closed (70 SEND-NEVER-LOSES); the clock runs only while the connection is open (`lib/outbox` `deadline`). */
 const SEND_TIMEOUT_MS = 15_000
 class SendTimeout extends Error {
   constructor() {
     super('Not sent: no reply from the engine')
-  }
-}
-/** `p`, or `SendTimeout` after `SEND_TIMEOUT_MS`; the caller probes the socket so a dead one reconnects. */
-async function deadline<T>(p: Promise<T>): Promise<T> {
-  let timer: number | undefined
-  const late = new Promise<never>((_, reject) => {
-    timer = window.setTimeout(() => reject(new SendTimeout()), SEND_TIMEOUT_MS)
-  })
-  try {
-    return await Promise.race([p, late])
-  } finally {
-    clearTimeout(timer)
   }
 }
 /** The edit box, textarea and its read-only stand-in while dictating (54 §7). 215 C2: a slim inset so the text lines up
@@ -562,6 +553,9 @@ export function Composer({
   /** D15: a harness command picked from the menu that takes arguments; the next send goes to the harness verbatim. */
   const [rawCmd, setRawCmd] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  /** Writes of this draft waiting for the connection (`lib/outbox`): the box is free for the next message meanwhile. */
+  const waiting = heldOf(useOutbox((s) => s.held), draftKey)
+  const connection = useScope().connection
   /** The send button's eclipse: `sent` counts sends (each plays it once); `playing` keeps the button 1.4 s before Stop takes its place. */
   const [sent, setSent] = useState(0)
   const [playing, setPlaying] = useState(false)
@@ -573,10 +567,12 @@ export function Composer({
   /** 183 §13 row 2: the one automatic resend after a `NotOwner` refusal. */
   const ownerRetried = useRef(false)
   const { data: mesh } = useMesh()
-  // 183 §12.1: a chat owned elsewhere says where it runs; `list_sessions` is the sidebar's warm cache.
+  // 183 §12.1: a chat that runs elsewhere (owned there, or a helper spawned on a node) says where; `list_sessions` is the sidebar's warm cache.
   const { data: rows } = useQuery({ queryKey: queryKeys.sessions, queryFn: () => api.list_sessions(), enabled: canQuery1_4 && (!!session) })
   const row = session ? rows?.find((r) => r.id === session) : undefined
-  const runsOn = row && !row.here ? engineLabel(row.owner, mesh?.peers) : undefined
+  const sliceAgent = useSessionField(session ?? '', 'agent')
+  const where = sessionLocation(row, sliceAgent ?? row?.agent, mesh)
+  const runsOn = where.engine ? engineLabel(where.engine, mesh?.peers) : undefined
   // 183 §5.6 / §13 row 11: a chat just created on another machine holds the next send until that machine is heard
   // from (its first event) or its row lists here; the engine forwards by id meanwhile, so this is the fallback.
   const start = useRemoteStart((s) => (session ? s.by[session] : undefined))
@@ -1285,6 +1281,9 @@ export function Composer({
   const submit = async (spoken?: string, interject = false, typed?: string) => {
     const pick = typed !== undefined
     const line = spoken ?? typed ?? text.trim()
+    /** What leaves the box with this send, and what a failure puts back: a voice note parks its words there. */
+    const sentText = spoken ?? text
+    const timed = <T,>(p: Promise<T>) => deadline(connection, p, SEND_TIMEOUT_MS, () => new SendTimeout())
     if ((!line && !skills.length && !held && !carries) || busy || starting || uploading) return
     // 153 §6.1: the typed box after a dictation is what was actually sent — the engine learns single-word edits from it.
     if (spoken === undefined && typed === undefined && lastDictation.current) dictation.correction(api, lastDictation.current, line, me.current)
@@ -1306,6 +1305,9 @@ export function Composer({
     /** 183 §5.6: a new chat's first message went to another machine (`sendFirstElsewhere` took the user back on failure). */
     let elsewhere = false
     let spendDraft: () => void = () => {}
+    /** This send waited for the connection (`lib/outbox`): its row is already shown and the box already free. */
+    let waited = false
+    let shown = false
     try {
       // D15: a harness command picked from the menu with its arguments typed after it — the harness's, sent as typed.
       if (!pick && session && rawCmd && (line === rawCmd || line.startsWith(`${rawCmd} `))) {
@@ -1358,6 +1360,25 @@ export function Composer({
         if (spoken && !text) setText(spoken)
         useDrafts.getState().sending(draftKey, clientId)
       }
+      // The connection is down: this send waits for it (the failed send of 70, generalised from "retry by hand" to
+      // "goes by itself, in order"). The row shows at once, the box frees for the next message, `busy` lets go.
+      const queued = !deliver && !resolveSession ? hold(connection, { key: draftKey, text: line }) : null
+      if (queued) {
+        waited = true
+        if (session) {
+          requestFollowBottom(session)
+          // A turn is running: the chip, as `steer` shows it (the engine's `InputInjected` removes it).
+          if (running) {
+            steered = true
+            applyEvents([{ type: 'InputQueued', session, id: clientId, text: body, defer: false, files }])
+          } else markSent(session, body, files)
+          mode(session)
+          shown = true
+        }
+        if (!pick) useDrafts.getState().acked(draftKey, sentText)
+        setBusy(false)
+        await queued.ready
+      }
       if (deliver) {
         requestFollowBottom(session)
         if (session && running && interject) await api.cancel(session, null, 'input')
@@ -1367,16 +1388,16 @@ export function Composer({
         steered = true
         requestFollowBottom(session)
         // 171F4 N7: the chip and then the `you` row show the attached files at once (the engine's echo has none).
-        applyEvents([{ type: 'InputQueued', session, id: clientId, text: body, defer: false, files }])
+        if (!shown) applyEvents([{ type: 'InputQueued', session, id: clientId, text: body, defer: false, files }])
         mode(session)
         // Cancel first: its epoch bump would stale a steer admitted before it (todo auto-continue).
         if (interject) await api.cancel(session, null, 'input')
-        await deadline(api.steer(session, body, clientId, files))
+        await timed(api.steer(session, body, clientId, files))
       } else if (session) {
         requestFollowBottom(session)
-        markSent(session, body, files)
+        if (!shown) markSent(session, body, files)
         mode(session)
-        await deadline(api.send_input(session, body, files, null, clientId))
+        await timed(api.send_input(session, body, files, null, clientId))
       } else if (resolveSession) {
         // 128 R6: the HUD's composer — the first send goes to an existing session named on demand (theuth's desk), not a new one.
         const id = await resolveSession()
@@ -1384,7 +1405,7 @@ export function Composer({
         requestFollowBottom(id)
         markSent(id, body, files)
         mode(id)
-        await deadline(api.send_input(id, body, files, null, clientId))
+        await timed(api.send_input(id, body, files, null, clientId))
       } else {
         const draftHarness = isHarnessSession(draftCreate?.harness)
           ? draftCreate!.harness!.trim()
@@ -1431,7 +1452,7 @@ export function Composer({
             markSent(id, body, files)
             mode(id)
           },
-          send: (id) => deadline(api.send_input(id, body, files, null, clientId)),
+          send: (id) => timed(api.send_input(id, body, files, null, clientId)),
           ...(!onCreated
             ? {
                 open: async (id: string) => {
@@ -1451,7 +1472,7 @@ export function Composer({
               : {}),
         })
       }
-      if (!pick) useDrafts.getState().acked(draftKey, spoken ?? text)
+      if (!pick && !waited) useDrafts.getState().acked(draftKey, sentText)
       // #3: a "this message" suffix is spent; an "every message" one follows a new chat onto its session.
       useSuffixes.getState().sent(suffixChat)
       if (target && !session && !resolveSession) useSuffixes.getState().carry(suffixChat, target)
@@ -1477,6 +1498,17 @@ export function Composer({
       const st = useSessions.getState()
       if (target && steered) st.applyEvents([{ type: 'InputWithdrawn', session: target, id: clientId }])
       else if (target) st.unmarkSent(target, body)
+      if (e instanceof HeldCancelled) return
+      // A send that waited has left the box: a failure puts it back, flagged for the banner, ahead of what was typed since.
+      if (waited && !pick) {
+        const drafts = useDrafts.getState()
+        const cur = drafts.by[draftKey] ?? EMPTY
+        drafts.set(draftKey, {
+          text: cur.text ? `${sentText}\n\n${cur.text}` : sentText,
+          pastes: new Map([...pastes, ...cur.pastes]),
+          unsent: clientId,
+        })
+      }
       if (target && !session && !elsewhere) {
         // The chat exists now: the unsent draft follows it, so Retry lands in that session.
         const drafts = useDrafts.getState()
@@ -1507,8 +1539,11 @@ export function Composer({
         // 183 §13 row 2: the owner changed under the send — the draft stays in the box; it goes once more when the new owner is known.
       } else toast.error(e instanceof Error ? e.message : String(e))
     } finally {
-      setBusy(false)
-      refocus()
+      // A send that waited freed the box long ago: it does not take the busy flag or the focus from a later one.
+      if (!waited) {
+        setBusy(false)
+        refocus()
+      }
     }
   }
   /** The latest `submit` and its refusal, for a voice note whose transcript arrives renders after its recording. */
@@ -1782,6 +1817,17 @@ export function Composer({
           onDone={() => useOwnerOffline.getState().clear(session)}
           onResend={async () => void (offline.retry ? await offline.retry() : await submit())}
         />
+      )}
+      {waiting.length > 0 && (
+        <div role="status" data-held className="mb-2 flex items-center gap-2 px-1 text-sm text-fg-secondary">
+          <Loader2 className="size-4 shrink-0 animate-spin" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">
+            {session ? 'Waiting for the connection' : 'Starting when the connection is back'} · {waiting.length === 1 ? waiting[0]!.text : `${waiting.length} messages queued`}
+          </span>
+          <Button size="sm" variant="outline" onClick={() => cancelHeld(waiting.map((h) => h.id))}>
+            Discard
+          </Button>
+        </div>
       )}
       {(starting || creatingOn) && (
         <div role="status" className="mb-2 flex items-center gap-2 px-1 text-sm text-fg-secondary">

@@ -155,6 +155,14 @@ pub(crate) struct Boot {
     pub base_env: Arc<BTreeMap<String, String>>,
 }
 
+/// `tell`: the sealed vault opened after boot; attach grants key + vault and re-evaluate plugins.
+pub(crate) struct VaultUnsealed {
+    /// The vault's `plugins/grants-key`.
+    pub key: Option<Zeroizing<[u8; 32]>>,
+    /// The newly-unsealed vault.
+    pub vault: Arc<secrets::Vault>,
+}
+
 /// What [`Boot`] hands the background tasks.
 #[derive(kameo::Reply)]
 pub(crate) struct Booted {
@@ -1628,6 +1636,36 @@ impl Message<Boot> for PluginsActor {
             inbox: self.inbox.clone(),
             targets: self.targets.clone(),
         }
+    }
+}
+
+impl Message<VaultUnsealed> for PluginsActor {
+    type Reply = ();
+
+    async fn handle(&mut self, m: VaultUnsealed, ctx: &mut Context<Self, ()>) {
+        self.key = m.key;
+        if let Err(e) = self.grants.attach(m.vault).await {
+            tracing::warn!(error = %e, "plugins: grant generations unreadable after unseal");
+        }
+        let dir = self.paths.plugins.clone();
+        let names: BTreeSet<String> = blocking(move || {
+            std::fs::read_dir(&dir)
+                .map(|rd| {
+                    rd.flatten()
+                        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+                        .filter(|n| !n.starts_with('.'))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default();
+        let me = ctx.actor_ref().clone();
+        for n in &names {
+            self.evaluate(n, &me).await;
+        }
+        self.changed().await;
     }
 }
 

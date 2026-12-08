@@ -48,9 +48,10 @@ import { cn } from '@/lib/utils'
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import { type Activity, type SessionSlice, shownActivity, statusLine, useSessionField, useSessions } from '@/store/sessions'
 import { routed, useEngineLabel } from '@/lib/owner'
+import { type PlacedRow } from '@/lib/remote-model'
+import { locationName, rowMachineName, useSessionLocation } from '@/lib/session-location'
 import { type Engine, LOCAL, useEngines } from '@/link/engines'
 import { useMesh } from '@/components/tasks/queries'
-import type { MeshStatus } from '@/rpc/bindings/method.nodes.output'
 import { useApprovals } from '@/store/approvals'
 import { SidebarPopoutButton } from './SidebarPopoutButton'
 
@@ -249,12 +250,15 @@ function SpaceItems({ current, onPick }: { current: string | null; onPick(p: str
 
 const CHIP = 'inline-flex shrink-0 items-center gap-1 rounded-[4px] bg-sidebar-accent px-1 text-[10px] leading-4 text-fg-tertiary'
 
-/** Engine chip (68 §5): the owner's mesh name, muted, on a session owned elsewhere; hover names owner and epoch.
+/** Engine chip (68 §5): the engine's mesh name, muted, on a session that runs elsewhere; hover names it and the epoch.
+ * `home`: the engine holding the record when that is not the one it runs on (a node child's proxy), added to the hover.
  * `prefix`: the chat header's `on ` (181 D4). 183 §12.1: `state` adds `· live` with a green dot (follow stream up), or `· offline`; `connected` adds nothing. */
-export function EngineChip({ owner, epoch, className, prefix = '', state }: { owner: string; epoch: number; className?: string; prefix?: string; state?: 'live' | 'connected' | 'offline' }) {
+export function EngineChip({ owner, epoch, home, className, prefix = '', state }: { owner: string; epoch: number; home?: string | null; className?: string; prefix?: string; state?: 'live' | 'connected' | 'offline' }) {
   const label = useEngineLabel(owner)
+  const mesh = useMesh().data
+  const homeLabel = home ? locationName({ engine: home }, mesh) : null
   return (
-    <span title={`owned by ${owner || '?'} · epoch ${epoch}`} className={cn(CHIP, className)}>
+    <span title={engineChipTitle(owner, epoch, homeLabel ?? null)} className={cn(CHIP, className)}>
       {state === 'live' && <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />}
       {prefix}
       {label}
@@ -263,22 +267,22 @@ export function EngineChip({ owner, epoch, className, prefix = '', state }: { ow
   )
 }
 
-/**
- * The mesh name of the machine a sidebar row's session runs on (this engine's when `here`), once the mesh has two or
- * more machines (`machineRows`' rule: a peer besides this engine); `undefined` on a lone engine, or for an engine the
- * roster does not know (or names not).
- */
-export function machineName(mesh: MeshStatus | undefined, owner: string, here: boolean): string | undefined {
-  if (!mesh?.peers.some((p) => p.id !== mesh.self_id)) return undefined
-  return (here ? mesh.self_name : mesh.peers.find((p) => p.id === owner)?.name) || undefined
-}
+/** The chip's hover: who owns the session and its epoch; a node child's record engine is named beside where it runs. */
+export const engineChipTitle = (engine: string, epoch: number, home: string | null): string =>
+  home ? `runs on ${engine || '?'} · record on ${home} · epoch ${epoch}` : `owned by ${engine || '?'} · epoch ${epoch}`
 
-/** Every sidebar row's machine badge (chat, Active, subagent and rail rows): `machineName`, styled as `EngineChip`. */
-export function MachineChip({ owner, epoch, here, className }: { owner: string; epoch: number; here: boolean; className?: string }) {
-  const name = machineName(useMesh().data, owner, here)
+/**
+ * Every sidebar row's machine badge (chat, Active, subagent and rail rows): the machine the session RUNS on
+ * (`useSessionLocation`), styled as `EngineChip`. The hover names the record's engine too when it is another one.
+ */
+export function MachineChip({ row, agent, className }: { row: PlacedRow & { epoch: number }; agent?: string | null; className?: string }) {
+  const mesh = useMesh().data
+  const where = useSessionLocation(row, agent)
+  const name = rowMachineName(where, mesh)
   if (!name) return null
+  const home = where.home ? locationName({ engine: where.home }, mesh) : undefined
   return (
-    <span title={`runs on ${name} · epoch ${epoch}`} className={cn(CHIP, className)}>
+    <span title={`runs on ${name}${home ? ` · record on ${home}` : ''} · epoch ${row?.epoch}`} className={cn(CHIP, className)}>
       {name}
     </span>
   )
@@ -530,6 +534,7 @@ export const SessionItem = memo(function SessionItem({
   owner,
   epoch,
   here,
+  remoteEngine,
   meshId,
   running,
   endless,
@@ -554,6 +559,8 @@ export const SessionItem = memo(function SessionItem({
   owner: string
   epoch: number
   here: boolean
+  /** The node running a helper this engine holds a proxy row for (`SessionSummary.remote_engine`); where it runs, not `owner`. */
+  remoteEngine?: string | null
   /** Shape A: paired mesh id this on-device session is scoped to, if any. */
   meshId?: string | null
   /** 183 W-7: `list_sessions.running` — for a row owned elsewhere, the replica's open turn. */
@@ -615,7 +622,7 @@ export const SessionItem = memo(function SessionItem({
         </span>
       )}
       <MeshChip meshId={meshId} className="ml-auto" />
-      <MachineChip owner={owner} epoch={epoch} here={here} className={hasMeshChip ? undefined : 'ml-auto'} />
+      <MachineChip row={{ owner, epoch, here, remote_engine: remoteEngine }} agent={liveAgent} className={hasMeshChip ? undefined : 'ml-auto'} />
     </>
   )
 

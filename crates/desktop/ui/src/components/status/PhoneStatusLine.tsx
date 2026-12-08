@@ -15,7 +15,7 @@ import { usePauseAll } from '@/store/pause-all'
 import { isDown, secondsUntil } from './model'
 import { NoticeList, useMarkReadWhile } from './NoticeHistory'
 import { PauseAllStatus } from './PauseAll'
-import { StatusDot, closeNotice, useEngineStatus, useShownNotice, useStatusClock } from './parts'
+import { QueuedChip, StatusDot, closeNotice, useEngineStatus, useShownNotice, useStatusClock } from './parts'
 
 function openSpaceSwitcher(): void {
   window.dispatchEvent(new CustomEvent('theuth:workspace-switcher'))
@@ -73,6 +73,14 @@ function EngineLine({ defaultOpen }: { defaultOpen: boolean }) {
       }
       extra={
         <>
+          <QueuedChip />
+          {s.relaunch && (
+            <button type="button" data-relaunch className="relative shrink-0 underline underline-offset-2" onClick={s.relaunch.run}>
+              {/* A finger-sized target over the 14 px line, without growing the band. */}
+              <span aria-hidden className="absolute -inset-x-2 top-1/2 h-9 -translate-y-1/2" />
+              {s.relaunch.label}
+            </button>
+          )}
           <PauseAllStatus phone />
           <PhoneSpacePill />
           <PublicSharePill compact />
@@ -84,6 +92,7 @@ function EngineLine({ defaultOpen }: { defaultOpen: boolean }) {
           <span className="truncate font-medium text-foreground">{s.name}</span>
           <PhoneSpacePill onOpen={close} />
           <span className="font-mono text-fg-tertiary">{rate}</span>
+          <QueuedChip />
           {s.needsYou > 0 && (
             <span className="text-warning">
               <span className="font-mono">{s.needsYou}</span> need you

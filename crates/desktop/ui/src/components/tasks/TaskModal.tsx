@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
 import { Check, ChevronDown, ChevronsUpDown, CornerLeftUp, ExternalLink, Plus, X } from 'lucide-react'
 import { type JSX, type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { PauseAllBanner } from '@/components/chat/PauseAllBanner'
 import { useArchivedProjectNames } from '@/components/chat/ProjectPicker'
 import { projectsKey } from '@/components/projects/list'
 import { errorText } from '@/components/settings/shared'
@@ -914,6 +915,13 @@ export function CreateTaskForm({
           </>
         )}
       </div>
+
+      {/* An agent owner is woken by Create & start (a board wake), which the master switch holds; a task you own wakes nobody. */}
+      {parseOwner(owner).type === 'agent' && (
+        <div className={cn('shrink-0 pt-2', phone ? 'px-4' : 'px-5')}>
+          <PauseAllBanner />
+        </div>
+      )}
 
       {/* Footer */}
       {phone ? (

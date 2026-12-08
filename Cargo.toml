@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "2.43.0"
+version = "2.44.1"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-or-later"  # 221 D26 (amended 2026-12-04: AGPL)
@@ -494,6 +494,7 @@ theuth-3d = { path = "crates/theuth-3d" }
 theuth-3d-spec = { path = "crates/theuth-3d-spec" }
 forma-core = { git = "https://github.com/BaseDatum/forma", rev = "3e52b67fb604d74bd4ea6c296be1233a2a15940d" }
 forma-lang = { git = "https://github.com/BaseDatum/forma", rev = "3e52b67fb604d74bd4ea6c296be1233a2a15940d" }
+forma-cad = { git = "https://github.com/BaseDatum/forma", rev = "3e52b67fb604d74bd4ea6c296be1233a2a15940d" }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "wgsl"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 gltf = { version = "1.4", default-features = false }

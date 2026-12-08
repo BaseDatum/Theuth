@@ -783,8 +783,8 @@ async fn pause_all_gates_limits_poller_and_probe() {
         .set("anthropic", "test-ant-key", None, "test")
         .await
         .unwrap();
-    let mut auth = Auth::stub(&dir);
-    auth.vault = Some(vault);
+    let auth = Auth::stub(&dir);
+    auth.set_vault(Some(vault));
 
     let hub = LimitsHub::default();
     let shutdown = tokio_util::sync::CancellationToken::new();

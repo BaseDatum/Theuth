@@ -415,7 +415,7 @@ function PopChat({
           <SessionPending id={s.id} />
           <span className="min-w-0 flex-1 truncate">{title}</span>
           <MeshChip meshId={s.mesh_id} />
-          <MachineChip owner={s.owner} epoch={s.epoch} here={s.here} />
+          <MachineChip row={s} agent={s.agent} />
           <span className="shrink-0 text-[11px] text-fg-tertiary tabular-nums">{ago(s.updated_at)}</span>
         </Link>
         {!inPane && running.length > 0 && (
@@ -482,7 +482,7 @@ function PopChat({
           <ul aria-label="Running subagents">
             {running.map((r) => (
               <li key={r.id}>
-                <PopSubagent {...r} owner={s.owner} epoch={s.epoch} here={s.here} onPick={pop.close} />
+                <PopSubagent {...r} row={subagents?.find((d) => d.id === r.id) ?? s} onPick={pop.close} />
               </li>
             ))}
           </ul>
@@ -492,14 +492,15 @@ function PopChat({
   )
 }
 
-/** A running subagent listed under its chat (on its chat's machine): opens it, or drags into a pane like the expanded tree's rows. */
-function PopSubagent({ id, name, owner, epoch, here, onPick }: { id: string; name: string; owner: string; epoch: number; here: boolean; onPick(): void }) {
+/** A running subagent listed under its chat: opens it, or drags into a pane like the expanded tree's rows. Its chip is where
+ * its own `list_sessions` row runs (`row`); a child this client has not listed yet takes its chat's. */
+function PopSubagent({ id, name, row, onPick }: { id: string; name: string; row: SessionSummary; onPick(): void }) {
   const drag = useSessionDrag(id, name)
   return (
     <Link to="/c/$session" params={{ session: id }} {...drag} data-rail-item className={cn(POP_ROW, 'h-7 pl-6 text-xs')} onClick={onPick}>
       <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-success" aria-hidden />
       <span className="min-w-0 flex-1 truncate">{name}</span>
-      <MachineChip owner={owner} epoch={epoch} here={here} />
+      <MachineChip row={row} agent={row.agent} />
     </Link>
   )
 }

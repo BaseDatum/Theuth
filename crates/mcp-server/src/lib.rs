@@ -175,6 +175,27 @@ pub fn config(rt: &Runtime) -> McpServerConfig {
 pub async fn boot(rt: &Runtime, rpc: Arc<dyn Rpc>) {
     let _ = RPC.set(rpc);
     edge::boot(rt);
+    if !with_state(rt, |s| s.cfg.enabled) {
+        return;
+    }
+    let mut vault_rx = secrets::watch(rt).await;
+    if vault_rx.borrow_and_update().is_sealed() {
+        tracing::info!("mcp-server: vault sealed; waiting for unseal");
+        let rt = rt.clone();
+        tokio::spawn(async move {
+            let vault = tokio::select! {
+                () = rt.shutdown.cancelled() => return,
+                v = secrets::wait_unsealed(&mut vault_rx) => v,
+            };
+            if vault.is_some() {
+                match start(&rt).await {
+                    Ok(()) => tracing::info!("mcp-server: vault unsealed; server started"),
+                    Err(e) => tracing::warn!(error = %e, "mcp server: not started after unseal"),
+                }
+            }
+        });
+        return;
+    }
     if let Err(e) = start(rt).await {
         tracing::warn!(error = %e, "mcp server: not started");
     }
