@@ -62,8 +62,8 @@ async fn raw_rpc(
     }
 }
 
-/// 1. Kind detection across macOS app, Homebrew/tap CLI, Linux headless,
-/// container, cloud node, sandbox VM, and Windows — never consulting hostnames.
+// Kind detection across macOS app, Homebrew/tap CLI, Linux headless,
+// container, cloud node, sandbox VM, and Windows — never consulting hostnames.
 #[test]
 fn detect_install_kind_covers_all_kinds_and_ignores_hostnames() {
     // macOS .app bundle
@@ -123,9 +123,9 @@ fn detect_install_kind_covers_all_kinds_and_ignores_hostnames() {
     );
 }
 
-/// 2. Kinds that cannot self-update return `can_update = false` with a
-/// specific non-empty diagnostic reason (container, sudo/unwritable, snap,
-/// unmanaged daemon).
+// Kinds that cannot self-update return `can_update = false` with a
+// specific non-empty diagnostic reason (container, sudo/unwritable, snap,
+// unmanaged daemon).
 #[test]
 fn non_updateable_kinds_return_can_update_false_with_reason() {
     let cfg = UpdateConfig::default();
@@ -197,9 +197,9 @@ fn non_updateable_kinds_return_can_update_false_with_reason() {
     assert!(u_vm_ro.reason.as_deref().is_some_and(|r| !r.is_empty()));
 }
 
-/// 3. Authorisation: contact/guest and unauthenticated/A2A callers are refused;
-/// owner is allowed; all update RPCs declare `Audience::Owner` and never appear
-/// in `GUEST_METHODS`.
+// Authorisation: contact/guest and unauthenticated/A2A callers are refused;
+// owner is allowed; all update RPCs declare `Audience::Owner` and never appear
+// in `GUEST_METHODS`.
 #[tokio::test]
 async fn auth_refuses_contact_and_a2a_peer_allows_owner() {
     // Verify descriptor audience and guest-gate exclusion for every update method.
@@ -301,9 +301,9 @@ async fn auth_refuses_contact_and_a2a_peer_allows_owner() {
     assert_eq!(settings_dev["channel"], "stable");
 }
 
-/// 4. Interrupted install (fake installer fails mid-way AND truncated/bad-sha
-/// download through real `CliBinaryInstaller`) leaves the old binary intact and
-/// the engine still answering.
+// Interrupted install (fake installer fails mid-way AND truncated/bad-sha
+// download through real `CliBinaryInstaller`) leaves the old binary intact and
+// the engine still answering.
 #[tokio::test]
 async fn interrupted_install_and_bad_sha_leave_old_binary_intact_and_engine_answering() {
     // --- Case A: fake installer fails mid-way during Installing ---
@@ -437,8 +437,8 @@ async fn interrupted_install_and_bad_sha_leave_old_binary_intact_and_engine_answ
     srv.abort();
 }
 
-/// 5. Restart happens strictly AFTER the RPC acknowledgement is sent, and a
-/// dropped caller connection/task does not stop the detached restart.
+// Restart happens strictly AFTER the RPC acknowledgement is sent, and a
+// dropped caller connection/task does not stop the detached restart.
 #[tokio::test]
 async fn restart_runs_after_ack_and_survives_dropped_caller() {
     let dir = tempfile::tempdir().unwrap();
@@ -509,9 +509,9 @@ async fn restart_runs_after_ack_and_survives_dropped_caller() {
     );
 }
 
-/// 6. End-to-end on an isolated test engine: status -> start -> progress events
-/// -> outcome -> post-restart reported version is the new one (both in
-/// `node_update_status` and in mesh `engine_stats` / peer row).
+// End-to-end on an isolated test engine: status -> start -> progress events
+// -> outcome -> post-restart reported version is the new one (both in
+// `node_update_status` and in mesh `engine_stats` / peer row).
 #[tokio::test]
 async fn e2e_status_start_progress_outcome_and_new_version_reported() {
     #[derive(kameo::Actor)]
@@ -654,9 +654,9 @@ async fn e2e_status_start_progress_outcome_and_new_version_reported() {
     assert_eq!(persisted[0].version.as_deref(), Some("2.2.0"));
 }
 
-/// 7. Unreachable / timed-out peer in `node_update_status` returns
-/// `state: "unreachable"`, `can_update: false`, `reason: "unreachable: <why>"`
-/// — never an RPC error.
+// Unreachable / timed-out peer in `node_update_status` returns
+// `state: "unreachable"`, `can_update: false`, `reason: "unreachable: <why>"`
+// — never an RPC error.
 #[tokio::test]
 async fn node_update_status_unreachable_peer_returns_unreachable_state_not_error() {
     struct MockTransport {
@@ -804,7 +804,7 @@ async fn node_update_status_unreachable_peer_returns_unreachable_state_not_error
     assert!(online.can_update);
 }
 
-/// 8. Headless macOS `.app` bundle atomic swap works with zero Tauri dependency.
+// Headless macOS `.app` bundle atomic swap works with zero Tauri dependency.
 #[test]
 fn macos_app_installer_atomically_swaps_bundle() {
     let dir = tempfile::tempdir().unwrap();
@@ -835,11 +835,11 @@ fn macos_app_installer_atomically_swaps_bundle() {
     );
 }
 
-/// 9. Stage reporter over real in-process HTTP server:
-/// - Exact stage order on success (`downloading`, `installing`, `restarting`)
-/// - ML-DSA-65 signature verifies with matching public key and `stage_id == sha256(pubkey)`
-/// - `readers` collected from `link.sqlite` (active devices only, revoked excluded) and `mesh.sqlite`
-/// - `failed` posted with error reason on install error
+// Stage reporter over real in-process HTTP server:
+// - Exact stage order on success (`downloading`, `installing`, `restarting`)
+// - ML-DSA-65 signature verifies with matching public key and `stage_id == sha256(pubkey)`
+// - `readers` collected from `link.sqlite` (active devices only, revoked excluded) and `mesh.sqlite`
+// - `failed` posted with error reason on install error
 #[tokio::test]
 async fn stage_reporter_posts_ordered_signed_records_over_http_and_reports_failure() {
     let posted: Arc<Mutex<Vec<(String, StagePostBody)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -915,7 +915,7 @@ async fn stage_reporter_posts_ordered_signed_records_over_http_and_reports_failu
     assert_eq!(expected_stage_id.len(), 43);
     std::fs::write(
         dir.path().join("link").join("identity.mldsa"),
-        &*engine_sk.to_seed(),
+        *engine_sk.to_seed(),
     )
     .unwrap();
 
@@ -1125,8 +1125,8 @@ async fn stage_reporter_posts_ordered_signed_records_over_http_and_reports_failu
     srv.abort();
 }
 
-/// 10. `starting` is posted BEFORE mesh init, `ready` after RPC init, and a
-/// hanging or down relay NEVER blocks or delays startup (well under 2 s).
+// `starting` is posted BEFORE mesh init, `ready` after RPC init, and a
+// hanging or down relay NEVER blocks or delays startup (well under 2 s).
 #[tokio::test]
 async fn stage_reporter_starting_before_mesh_and_hanging_relay_never_delays_startup() {
     struct RecordingSink {
@@ -1203,8 +1203,8 @@ async fn stage_reporter_starting_before_mesh_and_hanging_relay_never_delays_star
     );
 }
 
-/// 11. Canonical JSON key ordering matches RFC 8785 and `sign_stage_post` /
-/// `verify_stage_post` round-trips cleanly.
+// Canonical JSON key ordering matches RFC 8785 and `sign_stage_post` /
+// `verify_stage_post` round-trips cleanly.
 #[test]
 fn canonical_json_sorts_nested_keys_deterministically() {
     let val = serde_json::json!({
