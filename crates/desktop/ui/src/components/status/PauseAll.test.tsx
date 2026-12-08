@@ -1,6 +1,6 @@
 import '../settings/test-dom'
 import { QueryClient, QueryClientProvider, notifyManager } from '@tanstack/react-query'
-import { act, createElement as h, type ReactElement } from 'react'
+import { act, createContext, createElement as h, useContext, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -9,7 +9,7 @@ import { Loop } from '@/components/settings/Loop'
 import type * as Rpc from '@/lib/rpc'
 import { makeApi, type Api } from '@/rpc/bindings/client'
 import type { Discovery, DiscoveryDocument } from '@/rpc/discovery'
-import { RpcClient } from '@/rpc/client'
+import { RpcClient, RpcError } from '@/rpc/client'
 import { sharedDiscoveryCache } from '@/rpc/discovery-cache'
 import type { ConnState, DropReason, Transport } from '@/rpc/transport'
 import { readTopic } from '@/rpc/topics'
@@ -30,7 +30,9 @@ notifyManager.setScheduler(queueMicrotask)
 // The master kill switch end to end, against a mocked engine: `pause_all_get() -> PauseAll`, `pause_all_set(paused)`
 // (idempotent) and the `PauseAllChanged` event on the agent events topic. Nothing here can reach a real engine.
 const layout = vi.hoisted(() => ({ mobile: false }))
-vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => layout.mobile }))
+/** A subtree can pin the layout (the phone line beside the desktop bar); outside one, `layout.mobile` rules. */
+const MobileCtx = createContext<boolean | null>(null)
+vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => useContext(MobileCtx) ?? layout.mobile }))
 vi.mock('@tanstack/react-router', async (original) => ({ ...(await original<object>()), useNavigate: () => vi.fn() }))
 vi.mock('@/lib/rpc', async (original) => ({
   ...(await original<typeof Rpc>()),
@@ -119,7 +121,7 @@ const one = (role: 'button' | 'switch', name: string) => {
   return found[0]!
 }
 const barPause = () => named('button', 'Pause agents')[0] ?? null
-const chip = () => named('button', 'Everything paused · Resume everything')[0] ?? null
+const chip = () => named('button', 'Automation paused · Resume automation')[0] ?? null
 const unknownButton = () => named('button', 'Pause state unknown, open options')[0] ?? null
 const popover = () => document.querySelector<HTMLElement>('[data-pause-all-popover]')
 const guard = () => one('button', 'Pause everything')
@@ -183,7 +185,7 @@ test('the bar control opens the guard popover and only its button pauses; Escape
   await click(barPause())
   await click(guard())
   expect(set).toHaveBeenCalledExactlyOnceWith(true)
-  expect(text(chip())).toBe('Everything paused · Resume')
+  expect(text(chip())).toBe('Automation paused · Resume')
 
   set.mockClear()
   await click(chip())
@@ -203,7 +205,7 @@ test('the bar control opens the guard popover and only its button pauses; Escape
 test('Settings › Agent loop opens with the Pause everything row and its one-line description', async () => {
   await mount(h(Loop))
   const row = toggle()!.closest('[data-settings-row]')!
-  expect(text(row)).toContain('Stops every agent, subagent and agent job on all your machines until you resume. Your own terminals keep running, and messages you send wait.')
+  expect(text(row)).toContain('Stops every running agent, subagent and agent job on all your machines, and holds agent wakes, reminders and routines, until you resume. Your own terminals keep running, and so do chats you start or message yourself.')
   expect(document.querySelector('[data-settings-row]')).toBe(row)
 })
 
@@ -212,9 +214,10 @@ test('a PauseAllChanged event flips the bar, the Settings switch and the chat ba
   await event(PAUSED)
   expect(set).not.toHaveBeenCalled()
   expect(barPause()).toBeNull()
-  expect(text(chip())).toBe('Everything paused · Resume')
+  expect(text(chip())).toBe('Automation paused · Resume')
   expect(toggle()!.getAttribute('aria-checked')).toBe('true')
-  expect(text(banner())).toContain('Everything is paused. Messages you send wait until you resume.')
+  expect(text(banner())).toContain('Automation paused')
+  expect(text(banner())).toContain('Your chats keep running. Agent wakes, reminders and routines wait.')
   await event(IDLE)
   expect(barPause()).not.toBeNull()
   expect(chip()).toBeNull()
@@ -222,10 +225,10 @@ test('a PauseAllChanged event flips the bar, the Settings switch and the chat ba
   expect(banner()).toBeNull()
 })
 
-test('paused: the desktop bar says Everything paused · Resume, tinted, and its title says when and where', async () => {
+test('paused: the desktop bar says Automation paused · Resume, tinted, and its title says when and where', async () => {
   engine.state = PAUSED
   const host = await mount(h(StatusBar))
-  expect(text(chip())).toBe('Everything paused · Resume')
+  expect(text(chip())).toBe('Automation paused · Resume')
   // The live region is a sibling of the button, never its wrapper, and says when and from where.
   expect(chip()!.closest('[role="status"]')).toBeNull()
   expect(chip()!.title).toContain('paused 14:59 from 333')
@@ -239,7 +242,7 @@ test('paused: the phone line shows the chip in place of the rate; Resume there r
   layout.mobile = true
   engine.state = PAUSED
   const host = await mount(h(PhoneStatusLine))
-  expect(text(chip())).toBe('Everything paused · Resume')
+  expect(text(chip())).toBe('Automation paused · Resume')
   expect(host.textContent).not.toContain('ev/s')
   await click(chip())
   expect(set).toHaveBeenCalledExactlyOnceWith(false)
@@ -256,15 +259,15 @@ test('the phone line has the same guarded Pause button', async () => {
   expect(guard()!.className).toContain('pointer-coarse:min-h-11')
   await click(guard())
   expect(set).toHaveBeenCalledExactlyOnceWith(true)
-  expect(text(chip())).toBe('Everything paused · Resume')
+  expect(text(chip())).toBe('Automation paused · Resume')
 })
 
 test('the chat shows the banner while paused, and its Resume resumes', async () => {
   engine.state = PAUSED
   await mount(h(PauseAllBanner))
-  expect(text(banner())).toContain('Everything is paused')
+  expect(text(banner())).toContain('Automation paused')
   expect(banner()!.querySelector('button')!.closest('[role="status"]')).toBeNull()
-  expect(statuses()).toEqual(['Everything is paused. Messages you send wait until you resume.'])
+  expect(statuses()).toEqual(['Automation paused'])
   await click(bannerResume())
   expect(set).toHaveBeenCalledExactlyOnceWith(false)
   expect(banner()).toBeNull()
@@ -277,7 +280,7 @@ test('a reconnect reads pause_all_get again: a flip made while disconnected show
   engine.state = PAUSED
   await reconnect()
   expect(get).toHaveBeenCalledTimes(2)
-  expect(text(chip())).toBe('Everything paused · Resume')
+  expect(text(chip())).toBe('Automation paused · Resume')
   expect(toggle()!.getAttribute('aria-checked')).toBe('true')
   expect(banner()).not.toBeNull()
 })
@@ -306,7 +309,7 @@ test('a reply that lands after a newer PauseAllChanged does not overwrite it, an
   expect(alerts()).toEqual([])
 })
 
-test('a failed pause_all_get shows the unknown state on the bar and in Settings, hides the banner, and offers no Pause', async () => {
+test('a failed pause_all_get shows the unknown state on the bar and in Settings, hides the banner, and swaps the Pause button for the unknown control (the switch stays enabled, drawn off)', async () => {
   st.pauseAll.setState({ paused: true, sinceMs: SINCE, setBy: '333' }) // a stale "paused" from before the drop
   failGet()
   await everything()
@@ -350,7 +353,7 @@ test('a successful read, Retry, or a PauseAllChanged clears the unknown state; a
   await retryFromPopover()
   expect(get).toHaveBeenCalledTimes(3)
   expect(unknownButton()).toBeNull()
-  expect(text(chip())).toBe('Everything paused · Resume')
+  expect(text(chip())).toBe('Automation paused · Resume')
   expect(banner()).not.toBeNull()
   expect(toggle()!.getAttribute('aria-checked')).toBe('true')
   expect(toggle()!.hasAttribute('disabled')).toBe(false)
@@ -405,7 +408,7 @@ test('an unknown state retries by itself after 2 s, 5 s, then every 15 s, and st
   await SETTLE(15_000)
   expect(get).toHaveBeenCalledTimes(6)
   expect(unknownButton()).toBeNull()
-  expect(text(chip())).toBe('Everything paused · Resume')
+  expect(text(chip())).toBe('Automation paused · Resume')
   await SETTLE(120_000)
   expect(get).toHaveBeenCalledTimes(6)
 })
@@ -445,7 +448,7 @@ test('the phone line follows PauseAllChanged without a click, and back', async (
   await event(PAUSED)
   expect(set).not.toHaveBeenCalled()
   expect(barPause()).toBeNull()
-  expect(text(chip())).toBe('Everything paused · Resume')
+  expect(text(chip())).toBe('Automation paused · Resume')
   expect(host.textContent).not.toContain('ev/s')
   await event(IDLE)
   expect(barPause()).not.toBeNull()
@@ -455,9 +458,9 @@ test('the phone line follows PauseAllChanged without a click, and back', async (
 
 test('the routine chat intro box shows the paused banner above its textarea, while paused only', async () => {
   const host = await mount(h(RoutineChat, { session: null, onSession: vi.fn(), onClose: vi.fn() }))
-  expect(host.textContent).not.toContain('Everything is paused')
+  expect(host.textContent).not.toContain('Automation paused')
   await event(PAUSED)
-  expect(text(banner())).toContain('Everything is paused')
+  expect(text(banner())).toContain('Automation paused')
   const box = host.querySelector('textarea')!
   expect(banner()!.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   await click(bannerResume())
@@ -546,7 +549,7 @@ test('a refused resume says why next to the chip and the banner, and stays pause
   }
   await click(chip())
   expect(alerts()).toEqual(['engine busy', 'engine busy'])
-  expect(text(chip())).toBe('Everything paused · Resume')
+  expect(text(chip())).toBe('Automation paused · Resume')
   expect(banner()).not.toBeNull()
 })
 
@@ -659,7 +662,7 @@ test('the phone line unknown control opens the same popover and Pause everything
   expect(popoverButton('Pause everything')!.className).toContain('pointer-coarse:min-h-11')
   await click(popoverButton('Pause everything'))
   expect(set).toHaveBeenCalledExactlyOnceWith(true)
-  expect(text(chip())).toBe('Everything paused · Resume')
+  expect(text(chip())).toBe('Automation paused · Resume')
 })
 
 test('the set(true) reply clears the unknown state on every control and the chip shows', async () => {
@@ -671,7 +674,7 @@ test('the set(true) reply clears the unknown state on every control and the chip
   expect(unknownButton()).toBeNull()
   expect(popover()).toBeNull()
   expect(st.pauseAll.getState().unknown).toBe(false)
-  expect(text(chip())).toBe('Everything paused · Resume')
+  expect(text(chip())).toBe('Automation paused · Resume')
   expect(statuses()).toContain('paused 14:59 from 333')
   expect(statuses()).not.toContain('Pause state unknown')
   expect(toggle()!.getAttribute('aria-checked')).toBe('true')
@@ -699,9 +702,9 @@ test('the Resume chip name contains its visible text, and the live region does n
   engine.state = PAUSED
   await mount(h(StatusBar))
   const label = chip()!.getAttribute('aria-label')!
-  expect(label).toBe('Everything paused · Resume everything')
+  expect(label).toBe('Automation paused · Resume automation')
   expect(label).toContain(text(chip())!)
-  expect(statuses().join(' ')).not.toContain('Everything paused')
+  expect(statuses().join(' ')).not.toContain('Automation paused')
 })
 
 test('Retry while a read is already in flight does not send a second pause_all_get', async () => {
@@ -716,7 +719,7 @@ test('Retry while a read is already in flight does not send a second pause_all_g
   expect(get).toHaveBeenCalledTimes(2)
   slow.resolve(PAUSED)
   await act(async () => void (await slow.promise))
-  expect(text(chip())).toBe('Everything paused · Resume')
+  expect(text(chip())).toBe('Automation paused · Resume')
 })
 
 test('the Ask across notebooks dialog shows the paused banner above its question box, while paused only', async () => {
@@ -725,18 +728,18 @@ test('the Ask across notebooks dialog shows the paused banner above its question
   expect(box).not.toBeNull()
   expect(banner()).toBeNull()
   await event(PAUSED)
-  expect(text(banner())).toContain('Everything is paused')
+  expect(text(banner())).toContain('Automation paused')
   expect(banner()!.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   await event(IDLE)
   expect(banner()).toBeNull()
 })
 
-test('the task comment box shows the paused banner above its textarea for an agent-owned task only, while paused', async () => {
+test('the task comment box shows the paused banner above its textarea for an agent-owned task, while paused', async () => {
   const task = (owner: object) => ({ id: 't1', owner, thread: null }) as unknown as Task
   const host = await mount(h(Thread, { task: task({ type: 'agent', name: 'bob' }) }))
   expect(banner()).toBeNull()
   await event(PAUSED)
-  expect(text(banner())).toContain('Everything is paused')
+  expect(text(banner())).toContain('Automation paused')
   expect(banner()!.compareDocumentPosition(host.querySelector('textarea')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   await event(IDLE)
   expect(banner()).toBeNull()
@@ -745,4 +748,55 @@ test('the task comment box shows the paused banner above its textarea for an age
   await mount(h(Thread, { task: task({ type: 'user' }) }))
   await event(PAUSED)
   expect(banner()).toBeNull()
+})
+
+test('a known-paused store whose reconnect re-read fails goes unknown: no Resume on the bar, the phone line or in Settings, and each control only ever pauses, once', async () => {
+  const phone = () => h(MobileCtx.Provider, { value: true }, h(PhoneStatusLine))
+  const scene = () => mount(h(StatusBar), phone(), h(Loop), h(PauseAllBanner))
+  const unknowns = () => [...document.querySelectorAll<HTMLElement>('[data-pause-all="unknown"]')]
+  /** (a) known paused on the bar, the phone line and in Settings, then (b) a reconnect whose (c) re-read is refused. */
+  const goStale = async () => {
+    resetEngine()
+    engine.state = PAUSED
+    get.mockImplementation(async () => engine.state)
+    await scene()
+    expect(named('button', 'Automation paused · Resume automation')).toHaveLength(2)
+    expect(toggle()!.getAttribute('aria-checked')).toBe('true')
+    expect(banner()).not.toBeNull()
+    get.mockImplementation(async () => {
+      throw new RpcError(-32000, 'engine busy')
+    })
+    const reads = get.mock.calls.length
+    await reconnect()
+    expect(get.mock.calls.length, 'the reconnect read again').toBe(reads + 1)
+  }
+
+  const expectNoResume = () => {
+    expect(unknowns(), 'the bar and the phone line both read unknown').toHaveLength(2)
+    expect(chip()).toBeNull()
+    expect(banner()).toBeNull()
+    expect(toggle()!.getAttribute('aria-checked')).toBe('false')
+    expect(toggle()!.hasAttribute('disabled')).toBe(false)
+    for (const el of controls()) expect(nameOf(el), 'no control is named Resume while unknown').not.toMatch(/resume/i)
+  }
+
+  // Settings
+  await goStale()
+  expectNoResume()
+  expect(set).not.toHaveBeenCalled()
+  await click(toggle())
+  expect(set).toHaveBeenCalledExactlyOnceWith(true)
+  unmountAll()
+
+  // The bar's popover, then the phone line's.
+  for (const which of [0, 1]) {
+    await goStale()
+    expectNoResume()
+    await click(unknowns()[which])
+    expect([...popover()!.querySelectorAll('button')].map((b) => text(b)), 'the popover offers Retry and Pause only').toEqual(['Retry', 'Pause everything'])
+    expect(set).not.toHaveBeenCalled()
+    await click(popoverButton('Pause everything'))
+    expect(set).toHaveBeenCalledExactlyOnceWith(true)
+    unmountAll()
+  }
 })
