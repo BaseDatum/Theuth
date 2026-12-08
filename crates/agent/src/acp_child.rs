@@ -91,27 +91,6 @@ const STEER_NOTE: &str = "your previous turn was interrupted to deliver the mess
 /// 06 §8.6: the `<runtime>` note of a nudge after a message drew no activity.
 const NUDGE_NOTE: &str = "you have a new message above; continue";
 
-/// Populate the standard theuth environment variables for an ACP child process
-/// and prepend `<data_dir>/run/bin` (the build-slot shim directory) to `PATH`.
-pub fn apply_acp_child_env(
-    env: &mut std::collections::BTreeMap<String, String>,
-    session: SessionId,
-    data_dir: &std::path::Path,
-    theuth_bin: &str,
-    harness: &str,
-    parent: &str,
-) {
-    env.insert("THEUTH_SESSION_ID".to_owned(), session.to_string());
-    env.insert(
-        "THEUTH_DATA_DIR".to_owned(),
-        data_dir.to_string_lossy().into_owned(),
-    );
-    env.insert("THEUTH_BIN".to_owned(), theuth_bin.to_owned());
-    env.insert("THEUTH_HARNESS".to_owned(), harness.to_owned());
-    env.insert("THEUTH_PARENT".to_owned(), parent.to_owned());
-    platform::build_slots::prepend_shim_to_env_map(env, data_dir);
-}
-
 /// The actor. Spawn with `AcpChild::spawn(AcpChild::new(..))`; the process
 /// starts in `on_start` and dies with the actor.
 pub struct AcpChild {
@@ -7994,55 +7973,5 @@ reports:
         assert_eq!(text2, "second queued");
         rig.fake.end_turn(&p2);
         rig.until_finished().await;
-    }
-
-    #[tokio::test]
-    async fn shim_on_path_for_shell_start_and_acp_children() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path();
-        let expected_shim = platform::build_slots::shim_dir(data_dir);
-        let session = SessionId(Uuid::new_v4());
-
-        // 1. shell() env builder (and native subagents sharing ShellTool)
-        let shell = tools::shell::ShellTool::build_shell_with_data_dir(false, Some(data_dir))
-            .await
-            .unwrap();
-        let shell_path = shell.env_str("PATH").expect("shell PATH must be set");
-        assert_eq!(
-            std::env::split_paths(shell_path.as_ref()).next().unwrap(),
-            expected_shim,
-            "shell() PATH must start with build-slot shim dir: {shell_path}"
-        );
-
-        // 2. start() PTY env builder
-        let pty_env = tools::pty::build_pty_env(data_dir, session, &[], None, false);
-        let pty_path = pty_env.get("PATH").expect("start() PTY PATH must be set");
-        assert_eq!(
-            std::env::split_paths(pty_path).next().unwrap(),
-            expected_shim,
-            "start() PTY PATH must start with build-slot shim dir: {pty_path}"
-        );
-
-        // 3. ACP child env builder
-        let mut acp_env = std::collections::BTreeMap::new();
-        acp_env.insert("PATH".to_owned(), "/usr/local/bin:/usr/bin".to_owned());
-        apply_acp_child_env(
-            &mut acp_env,
-            session,
-            data_dir,
-            "/usr/local/bin/t",
-            "codex",
-            "",
-        );
-        let acp_path = acp_env.get("PATH").expect("ACP child PATH must be set");
-        assert_eq!(
-            std::env::split_paths(acp_path).next().unwrap(),
-            expected_shim,
-            "ACP child PATH must start with build-slot shim dir: {acp_path}"
-        );
-        assert_eq!(
-            acp_env.get("THEUTH_SESSION_ID").map(String::as_str),
-            Some(session.to_string().as_str())
-        );
     }
 }

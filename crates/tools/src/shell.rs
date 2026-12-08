@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -52,8 +52,6 @@ pub struct ShellTool {
     sessions: Arc<Mutex<HashMap<SessionId, Shell>>>,
     /// `tools.login_path`: seed new shells' `PATH` from [`login_path`].
     login_path: bool,
-    /// Engine data directory whose `run/bin` build-slot shim dir is prepended to `PATH`.
-    data_dir: Option<PathBuf>,
 }
 
 impl ShellTool {
@@ -69,24 +67,7 @@ impl ShellTool {
             jobs,
             sessions: Arc::default(),
             login_path,
-            data_dir: None,
         }
-    }
-
-    /// Bind the engine data directory so `<data_dir>/run/bin` is prepended to
-    /// every session shell's `PATH`.
-    #[must_use]
-    pub fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
-        self.data_dir = Some(data_dir);
-        self
-    }
-
-    /// Effective data dir for build-slot shim `PATH` prepending.
-    fn effective_data_dir(&self) -> PathBuf {
-        self.data_dir
-            .clone()
-            .or_else(crate::seat::engine_data_dir)
-            .unwrap_or_else(platform::env::data_dir)
     }
 
     /// The per-session shells, shared so `start` (22 §1.5) can default a PTY
@@ -98,17 +79,7 @@ impl ShellTool {
     /// A fresh non-interactive shell at the process cwd. Profile and rc files
     /// are skipped (speed, determinism); with `login_path`, `PATH` comes from
     /// [`login_path`] instead so tools installed by the user's rc are found.
-    #[cfg(test)]
     pub(crate) async fn build_shell(login_path: bool) -> anyhow::Result<Shell> {
-        Self::build_shell_with_data_dir(login_path, None).await
-    }
-
-    /// Like [`Self::build_shell`], also prepending `<data_dir>/run/bin` to
-    /// `PATH` when `data_dir` is `Some`.
-    pub async fn build_shell_with_data_dir(
-        login_path: bool,
-        data_dir: Option<&Path>,
-    ) -> anyhow::Result<Shell> {
         let builtins = brush_builtins::default_builtins(brush_builtins::BuiltinSet::BashMode)
             .into_iter()
             .filter(|(name, _)| !SKIPPED_BUILTINS.contains(&name.as_str()));
@@ -120,17 +91,7 @@ impl ShellTool {
             .working_dir(std::env::current_dir()?)
             .build()
             .await?;
-        let base_path = if login_path {
-            self::login_path().await
-        } else {
-            None
-        };
-        if let Some(dd) = data_dir {
-            let current =
-                base_path.or_else(|| shell.env_str("PATH").map(std::borrow::Cow::into_owned));
-            let path = shell_path_with_shim(current.as_deref(), dd);
-            export(&mut shell, "PATH", &path)?;
-        } else if let Some(path) = base_path {
+        if login_path && let Some(path) = self::login_path().await {
             export(&mut shell, "PATH", &path)?;
         }
         Ok(shell)
@@ -142,10 +103,7 @@ impl ShellTool {
         if let Some(shell) = lock(&self.sessions).get(&id) {
             return Ok(shell.clone());
         }
-        let data_dir = self.effective_data_dir();
-        let mut shell = Self::build_shell_with_data_dir(self.login_path, Some(&data_dir)).await?;
-        export(&mut shell, "THEUTH_SESSION_ID", &id.to_string())?;
-        export(&mut shell, "THEUTH_DATA_DIR", &data_dir.to_string_lossy())?;
+        let mut shell = Self::build_shell(self.login_path).await?;
         if let Some(cwd) = crate::seat::seat_of(id).cwd {
             shell
                 .set_working_dir(&cwd)
@@ -155,21 +113,6 @@ impl ShellTool {
         // back and the later exit wins, like any concurrent pair.
         Ok(lock(&self.sessions).entry(id).or_insert(shell).clone())
     }
-}
-
-/// Prepend the build-slot shim directory (`<data_dir>/run/bin`) to `base_path`
-/// (falling back to the inherited `PATH` when `None`).
-#[must_use]
-pub fn shell_path_with_shim(base_path: Option<&str>, data_dir: &Path) -> String {
-    let inherited;
-    let base = match base_path {
-        Some(p) => Some(p),
-        None => {
-            inherited = std::env::var("PATH").ok();
-            inherited.as_deref()
-        }
-    };
-    platform::build_slots::prepend_shim_dir(base, &platform::build_slots::shim_dir(data_dir))
 }
 
 /// Set an exported variable on `shell`.
@@ -377,18 +320,12 @@ impl Tool for ShellTool {
                 .set_working_dir(&target)
                 .map_err(|e| anyhow::anyhow!("cwd {}: {e}", target.display()))?;
         }
-        let data_dir = self.effective_data_dir();
         let env_bound = !requested_envs.is_empty() || overlay.as_ref().is_some_and(|o| o.guarded);
         let (wrapped, overlay_keys): (Option<crate::spawn_wrap::WrappedCommand>, Vec<String>) =
             match overlay {
                 None => {
                     for (name, value) in extra_vars.iter().flatten() {
                         export(&mut shell, name, value)?;
-                    }
-                    if extra_vars.as_ref().is_some_and(|m| m.contains_key("PATH")) {
-                        let cur = shell.env_str("PATH").map(std::borrow::Cow::into_owned);
-                        let path = shell_path_with_shim(cur.as_deref(), &data_dir);
-                        export(&mut shell, "PATH", &path)?;
                     }
                     (None, Vec::new())
                 }
@@ -411,13 +348,6 @@ impl Tool for ShellTool {
                         for (name, value) in extra_vars.iter().flatten() {
                             merged_env.insert(name.clone(), value.clone());
                         }
-                        merged_env
-                            .entry("THEUTH_SESSION_ID".to_owned())
-                            .or_insert_with(|| cx.session.to_string());
-                        merged_env
-                            .entry("THEUTH_DATA_DIR".to_owned())
-                            .or_insert_with(|| data_dir.to_string_lossy().into_owned());
-                        platform::build_slots::prepend_shim_to_env_map(&mut merged_env, &data_dir);
                         let w = wrap
                             .wrap_shell_with_envs(
                                 cx.session,
@@ -436,13 +366,6 @@ impl Tool for ShellTool {
                         }
                         for (name, value) in extra_vars.iter().flatten() {
                             export(&mut shell, name, value)?;
-                        }
-                        if merged_env.contains_key("PATH")
-                            || extra_vars.as_ref().is_some_and(|m| m.contains_key("PATH"))
-                        {
-                            let cur = shell.env_str("PATH").map(std::borrow::Cow::into_owned);
-                            let path = shell_path_with_shim(cur.as_deref(), &data_dir);
-                            export(&mut shell, "PATH", &path)?;
                         }
                         (None, keys)
                     }
@@ -983,22 +906,5 @@ printf ' %s' "$(ps -o pgid= -p $$)""#,
 
         crate::spawn_wrap::clear_spawn_wrap();
         crate::spawn_wrap::clear_env_overlay();
-    }
-
-    #[tokio::test]
-    async fn shell_env_prepends_build_slot_shim_dir_to_path() {
-        let tmp = crate::test_dir("shell-shim");
-        let expected_shim = platform::build_slots::shim_dir(tmp.path());
-
-        let path = shell_path_with_shim(Some("/usr/bin:/bin"), tmp.path());
-        let first = std::env::split_paths(&path).next().unwrap();
-        assert_eq!(first, expected_shim);
-
-        let shell = ShellTool::build_shell_with_data_dir(false, Some(tmp.path()))
-            .await
-            .unwrap();
-        let shell_path = shell.env_str("PATH").unwrap();
-        let first_in_shell = std::env::split_paths(shell_path.as_ref()).next().unwrap();
-        assert_eq!(first_in_shell, expected_shim);
     }
 }

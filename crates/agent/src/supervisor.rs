@@ -2082,14 +2082,18 @@ impl Agents {
                             .into_owned()
                     })
                     .unwrap_or_default();
-                crate::acp_child::apply_acp_child_env(
-                    &mut entry_cfg.env,
-                    id,
-                    &abs_data_dir,
-                    &theuth_bin,
-                    engine,
-                    &parent_env,
+                entry_cfg
+                    .env
+                    .insert("THEUTH_SESSION_ID".to_owned(), id.to_string());
+                entry_cfg.env.insert(
+                    "THEUTH_DATA_DIR".to_owned(),
+                    abs_data_dir.to_string_lossy().into_owned(),
                 );
+                entry_cfg.env.insert("THEUTH_BIN".to_owned(), theuth_bin);
+                entry_cfg
+                    .env
+                    .insert("THEUTH_HARNESS".to_owned(), engine.to_owned());
+                entry_cfg.env.insert("THEUTH_PARENT".to_owned(), parent_env);
                 (
                     PendingTransport::Process(Box::new(entry_cfg)),
                     entry.model.clone(),
@@ -2319,10 +2323,6 @@ impl Agents {
                         for (k, v) in overlay_env {
                             entry_cfg.env.insert(k, v);
                         }
-                        platform::build_slots::prepend_shim_to_env_map(
-                            &mut entry_cfg.env,
-                            &self.rt.data_dir,
-                        );
                         if ov.guarded {
                             let Some(wrap) = tools::spawn_wrap::spawn_wrap() else {
                                 anyhow::bail!(
@@ -2370,10 +2370,6 @@ impl Agents {
                             entry_cfg.command = wrapped.program.to_string_lossy().into_owned();
                             entry_cfg.args = wrapped.args;
                             entry_cfg.env = wrapped.env;
-                            platform::build_slots::prepend_shim_to_env_map(
-                                &mut entry_cfg.env,
-                                &self.rt.data_dir,
-                            );
                         }
                     }
                     acp::Transport::Process(entry_cfg.config())
