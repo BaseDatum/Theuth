@@ -3836,6 +3836,7 @@ impl Agents {
         drop(candidate);
 
         child_waits::child_result_delivered(self, parent, child).await;
+        self.mirror(child).await;
 
         let owned = self.owned_children.remove(&child);
         let scope = owned.as_ref().map(|o| o.scope);
@@ -4039,16 +4040,6 @@ impl Agents {
             if self.paused_root(parent).await.is_some() || self.paused_root(child).await.is_some() {
                 continue;
             }
-            let has_pending = subtree.iter().any(|s| {
-                open_sessions.contains(s)
-                    || reminder_sessions.contains(s)
-                    || reaped_sessions.contains(s)
-                    || self.running.contains(s)
-                    || self.sessions.get(s).is_some_and(|l| l.actor.is_alive())
-            }) || self.ledger.child_pending_activity(child).is_some();
-            if has_pending {
-                continue;
-            }
             match self.store.session(parent).await {
                 Ok(Some(p)) if !p.archived => {}
                 Ok(_) => {
@@ -4078,6 +4069,45 @@ impl Agents {
                 .ok()
                 .flatten()
                 .unwrap_or_else(TurnId::new);
+
+            let has_pending = subtree.iter().any(|s| {
+                open_sessions.contains(s)
+                    || reminder_sessions.contains(s)
+                    || reaped_sessions.contains(s)
+                    || self.running.contains(s)
+                    || self.sessions.get(s).is_some_and(|l| l.actor.is_alive())
+            }) || self.ledger.child_pending_activity(child).is_some();
+            if has_pending {
+                // Pending boot work (persisted reminder, reaped job, open
+                // descendant, active wait_peer) may later cancel or settle
+                // without running another turn on `child`. Restore its
+                // `SuppressedCandidate`, arm the idle backstop, and populate
+                // ledger ancestry so `recheck_suppressed_for` can flush it.
+                self.place(parent).await;
+                for &s in &subtree {
+                    self.place(s).await;
+                }
+                let now = tokio::time::Instant::now();
+                let timer = self.arm_suppressed_flush_timer(now + self.suppressed_idle_flush_after);
+                let entry = self.child_delivery.entry(child).or_default();
+                if entry.pending_final.is_none() {
+                    entry.record_suppressed(&text);
+                }
+                entry.set_pending_final(SuppressedCandidate {
+                    turn,
+                    parent,
+                    text,
+                    suppressed_at: now,
+                    timer,
+                });
+                tracing::debug!(
+                    session = %child,
+                    %parent,
+                    %turn,
+                    "restored suppressed child candidate on boot (pending work remains)"
+                );
+                continue;
+            }
 
             child_waits::child_result_delivered(self, parent, child).await;
             self.mirror(child).await;
@@ -36508,6 +36538,78 @@ for line in sys.stdin:
                     "all green"
                 ]
             );
+        }
+
+        /// Boot reconciliation skips an idle suppressed child with a persisted
+        /// reminder, restoring its `SuppressedCandidate` and idle backstop so
+        /// cancelling that reminder after restart still wakes the parent.
+        #[cfg(not(target_os = "ios"))]
+        #[tokio::test]
+        async fn probe_r3_boot_skipped_reminder_cancelled_strands_parent() {
+            let scratch = crate::test_dir("quiet-probe-r3-boot-rem-cancel");
+            let dir = scratch.path().to_path_buf();
+            let mut a1 = agents_on(dir.clone(), Some("b"), true).await;
+            let (p, _) = in_turn(&mut a1).await;
+            let child = quiet_kid(&mut a1, p, "rem-worker").await;
+            child_waits::child_spawned(&mut a1, p, child, "call-probe-rem", None).await;
+
+            let t1 = TurnId::new();
+            a1.store
+                .append_final(
+                    child,
+                    t1,
+                    &genai::chat::ChatMessage::assistant("suppressed findings before reminder"),
+                    None,
+                    "end_turn",
+                )
+                .await
+                .unwrap();
+            a1.store
+                .insert_reminder(&store::ReminderRow {
+                    id: "r-boot-cancel".into(),
+                    session: child,
+                    message: "check later".into(),
+                    set_at: 1_700_000_000,
+                    fires_at: 1_700_000_060,
+                    seconds: 60,
+                })
+                .await
+                .unwrap();
+            drop(a1);
+
+            // Restart: boot reconcile skips `child` because of the persisted reminder.
+            let a2 = agents_on(dir.clone(), Some("b"), true).await;
+            let store2 = a2.store.clone();
+            let agents2 = Agents::spawn(a2);
+            agents2.ask(ActivityRegistered).await.unwrap();
+            assert_eq!(
+                store2
+                    .child_waits(crate::store::Scope::Here)
+                    .await
+                    .unwrap()
+                    .len(),
+                1
+            );
+
+            // Reminder is cancelled after restart -> no turn will run on `child`.
+            // Liveness rule: parent MUST receive the suppressed final and wait MUST close.
+            agents2
+                .ask(ReminderEvent::Cancelled {
+                    session: child,
+                    id: "r-boot-cancel".into(),
+                })
+                .await
+                .unwrap();
+
+            let mut rows = store2.peer_records(p, None, 20).await.unwrap();
+            rows.retain(|r| r.receipt.to == format!("session:{p}"));
+            let waits = store2.child_waits(crate::store::Scope::Here).await.unwrap();
+            assert_eq!(
+                rows.len(),
+                1,
+                "cancelling a boot-rearmed reminder on an idle suppressed child must wake parent; rows={rows:?}, waits={waits:?}"
+            );
+            assert!(waits.is_empty(), "child_result wait must close: {waits:?}");
         }
     }
 
