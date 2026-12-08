@@ -951,19 +951,17 @@ fn expand_home_prefix(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix('~')
         && (rest.is_empty() || rest.starts_with(['/', '\\']))
+        && let Some(home) = std::env::home_dir()
     {
-        if let Some(home) = std::env::home_dir() {
-            return home.join(rest.trim_start_matches(['/', '\\']));
-        }
+        return home.join(rest.trim_start_matches(['/', '\\']));
     }
     if let Some(rest) = trimmed
         .strip_prefix("$HOME")
         .or_else(|| trimmed.strip_prefix("${HOME}"))
         && (rest.is_empty() || rest.starts_with(['/', '\\']))
+        && let Some(home) = std::env::home_dir()
     {
-        if let Some(home) = std::env::home_dir() {
-            return home.join(rest.trim_start_matches(['/', '\\']));
-        }
+        return home.join(rest.trim_start_matches(['/', '\\']));
     }
     PathBuf::from(trimmed)
 }
