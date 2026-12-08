@@ -6537,6 +6537,7 @@ fn pause_all_holds_parked_child_result_and_delivers_once_after_resume() {
                 scope: None,
                 text: report_body.into(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();
