@@ -84,6 +84,9 @@ pub struct AgentProposeArgs {
     /// Optional per-agent concurrency and hourly rate limits (`max_live_children`, `max_live_children_agent`, `max_spawns_per_hour`, `max_model_calls_per_hour`). On edit: omit to keep stored, pass `{}` to clear to defaults (owner only).
     #[serde(default)]
     pub limits: Option<AgentLimits>,
+    /// Approved environment names auto-activated on every session this agent starts. On edit: omit to keep stored, pass `[]` to clear. Setting or widening requires owner authority.
+    #[serde(default)]
+    pub environments: Option<Vec<String>>,
 }
 
 /// Resolve `(agent_caller, is_subagent)` for `session` over its full ancestry lineage:
@@ -109,6 +112,31 @@ async fn resolve_caller(shared: &Shared, session: runtime::SessionId) -> (Option
     let caller = lineage.iter().find_map(|s| shared.agent_of(*s));
     let is_subagent = !is_stream && lineage.len() > 1;
     (caller, is_subagent)
+}
+
+/// Whether `session` (already verified to be the root `theuth` desk, not a subagent) is currently
+/// executing a turn opened by the owner's own typed UI message and is not marked as owner-absent
+/// (`non_owner_thread` or contact-scoped). Fails closed whenever any signal is unavailable.
+async fn is_root_desk_direct_owner_turn(shared: &Shared, session: runtime::SessionId) -> bool {
+    if shared.stream_meta(session).is_some() {
+        return false;
+    }
+    let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
+        return false;
+    };
+    if !agents
+        .ask(agent::IsDirectOwnerTurn(session))
+        .await
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    let Ok(Some(reg)) = ActorRef::<ToolRegistry>::lookup(::tools::REGISTRY_ACTOR) else {
+        return false;
+    };
+    !reg.ask(::tools::IsOwnerAbsent(session))
+        .await
+        .unwrap_or(true)
 }
 
 /// Normalize a clearable optional string arg:
@@ -219,6 +247,7 @@ fn file_of(
         streams: 1,
         suggestions,
         limits,
+        environments: crate::file::normalize_environments(a.environments.unwrap_or_default()),
         body: a.charter,
     })
 }
@@ -261,6 +290,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         streams,
         suggestions: prev_suggestions,
         limits: prev_limits,
+        environments: prev_environments,
         body: _,
     } = prev.clone();
     let AgentProposeArgs {
@@ -279,6 +309,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         isolated_memory,
         suggestions,
         limits,
+        environments,
     } = a;
     let budget: Budget = match budget.as_deref().map(str::parse) {
         Some(Ok(b)) => b,
@@ -329,6 +360,10 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         streams,
         suggestions: suggestions.unwrap_or(prev_suggestions),
         limits,
+        environments: match environments {
+            Some(list) => crate::file::normalize_environments(list),
+            None => prev_environments,
+        },
         body: charter,
     })
 }
@@ -450,11 +485,13 @@ impl Tool for AgentPutTool {
          (including `theuth`'s own settings). From the root `theuth` desk, it may edit existing approved agents \
          directly with no approval, while new agent names are refused (use `agent_propose`); `theuth`'s own \
          settings, budget or limits changes, un-pausing an agent over its monthly budget cap or rate limit, and \
-         pending hire proposals belong to the owner and are refused for desk callers. Other desks and subagent \
+         pending hire proposals belong to the owner and are refused for desk callers; setting or widening \
+         `environments` from the root `theuth` desk is allowed only during a turn opened by the owner's own typed \
+         message (narrowing or clearing `environments` is always allowed). Other desks and subagent \
          sessions may not call it: desks `agent_propose` and the user decides. When editing an existing agent, \
          omitted optional fields keep their stored values; pass `\"\"` to clear `model`, `effort`, `tools`, \
          `capabilities`, `memory_model`, or `memory_effort` to default, `[\"*\"]` to clear `mcp` to default (every \
-         server; `[]` = none), and `\"\"` or `\"none\"` to clear `budget` (owner only). `reports_to` must be \
+         server; `[]` = none), `[]` to clear `environments`, and `\"\"` or `\"none\"` to clear `budget` (owner only). `reports_to` must be \
          `theuth` or an existing agent on the roster and cannot form a cycle."
             .into()
     }
@@ -541,6 +578,18 @@ impl Tool for AgentPutTool {
             return Ok(ToolOutput::err(format!(
                 "cannot change limits for `{name}` from a desk: limits belong to the owner (the Agents view or the owner's chat)"
             )));
+        }
+        if caller.is_some()
+            && let Some(prev) = &old
+            && crate::file::widens_environments(&prev.environments, &file.environments)
+        {
+            let root_owner_turn = caller.as_deref() == Some(AgentName::DEFAULT)
+                && is_root_desk_direct_owner_turn(&self.0, cx.session).await;
+            if !root_owner_turn {
+                return Ok(ToolOutput::err(format!(
+                    "cannot set or widen environments for `{name}` from a desk: environments belong to the owner (the Agents view or the root `theuth` desk on a direct owner turn)"
+                )));
+            }
         }
         file.paused = target_paused;
         let will_change_pause = matches!(
@@ -799,6 +848,7 @@ mod tests {
             isolated_memory: Some(true),
             suggestions: None,
             limits: None,
+            environments: None,
         }
     }
 

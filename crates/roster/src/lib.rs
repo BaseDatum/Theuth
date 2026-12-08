@@ -478,6 +478,235 @@ async fn resolve_configured(
     }
 }
 
+/// Validate that every environment name in `names` exists and is `approved`
+/// (refuses drafts, archived/disabled environments, and unknown names).
+pub async fn validate_approved_environments(names: &[String]) -> Result<(), String> {
+    let cleaned = file::normalize_environments(names.to_vec());
+    if cleaned.is_empty() {
+        return Ok(());
+    }
+    let Some(ov) = ::tools::spawn_wrap::env_overlay() else {
+        return Err(
+            "environments: environment runtime is not available to validate approved environments"
+                .into(),
+        );
+    };
+    let probe = runtime::SessionId::new();
+    for name in &cleaned {
+        ov.validate_activate(probe, name)
+            .await
+            .map_err(|e| format!("environments: {e:#}"))?;
+    }
+    Ok(())
+}
+
+/// Outcome of activating an agent's configured `environments:` on a newly started session.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct AgentEnvActivation {
+    /// Environments activated and persisted via `store.set_session_environments`.
+    pub activated: Vec<String>,
+    /// `(env_name, reason)` for any environment that was disabled/archived, unapproved,
+    /// deleted, or failed to materialize (skipped rather than crashing session start).
+    pub skipped: Vec<(String, String)>,
+}
+
+/// Format the one-line notice recorded in the session and desk ledger when one or more
+/// configured agent environments were skipped at session start.
+pub(crate) fn skipped_envs_line(agent: &str, skipped: &[(String, String)]) -> String {
+    let items: Vec<String> = skipped
+        .iter()
+        .map(|(env, reason)| format!("{env} ({reason})"))
+        .collect();
+    format!(
+        "Skipped unavailable agent environment(s) for `{agent}`: {}",
+        items.join("; ")
+    )
+}
+
+/// Activate `agent_envs` on `session` through `store.set_session_environments` and
+/// `EnvOverlay`, skipping any disabled, unapproved, deleted, or failing environment
+/// without ever crashing.
+pub(crate) async fn activate_agent_environments_with(
+    agent_name: &str,
+    session: runtime::SessionId,
+    agent_envs: &[String],
+    store: &agent::store::Store,
+    overlay: Option<&dyn ::tools::spawn_wrap::EnvOverlay>,
+    reg: Option<&ActorRef<::tools::ToolRegistry>>,
+    replace: bool,
+) -> AgentEnvActivation {
+    let envs = file::normalize_environments(agent_envs.to_vec());
+    if envs.is_empty() {
+        return AgentEnvActivation::default();
+    }
+    let Some(ov) = overlay else {
+        let skipped = envs
+            .into_iter()
+            .map(|name| (name, "environment runtime is unavailable".to_owned()))
+            .collect();
+        if replace
+            && store
+                .session_environments(session)
+                .await
+                .is_ok_and(|v| !v.is_empty())
+        {
+            let _ = store.set_session_environments(session, &[]).await;
+            ::tools::spawn_wrap::sync_overlay_cache(session, None);
+        }
+        return AgentEnvActivation {
+            activated: Vec::new(),
+            skipped,
+        };
+    };
+
+    let mut valid = Vec::with_capacity(envs.len());
+    let mut skipped = Vec::new();
+    for name in &envs {
+        match ov.validate_activate(session, name).await {
+            Ok(()) => valid.push(name.clone()),
+            Err(e) => {
+                tracing::warn!(
+                    agent = %agent_name,
+                    %session,
+                    env = %name,
+                    "skipping unavailable agent environment at session start: {e:#}"
+                );
+                skipped.push((name.clone(), format!("{e:#}")));
+            }
+        }
+    }
+
+    let base = if replace {
+        Vec::new()
+    } else {
+        store
+            .session_environments(session)
+            .await
+            .unwrap_or_default()
+    };
+    let mut target = base.clone();
+    for name in &valid {
+        if !target.iter().any(|existing| existing == name) {
+            target.push(name.clone());
+        }
+    }
+
+    let mut final_valid = Vec::new();
+    let final_target = if target.is_empty() {
+        if replace
+            && store
+                .session_environments(session)
+                .await
+                .is_ok_and(|v| !v.is_empty())
+        {
+            let _ = ov.session_changed(session, Vec::new()).await;
+            let _ = store.set_session_environments(session, &[]).await;
+            ::tools::spawn_wrap::sync_overlay_cache(session, None);
+        }
+        Vec::new()
+    } else if ov.session_changed(session, target.clone()).await.is_ok() {
+        final_valid = valid;
+        target
+    } else {
+        // One or more environments failed materialization/guard setup: probe one-by-one so
+        // healthy environments still activate and failing ones are skipped with a note.
+        let mut accepted = base;
+        for name in valid {
+            let mut candidate = accepted.clone();
+            if !candidate.iter().any(|existing| existing == &name) {
+                candidate.push(name.clone());
+            }
+            match ov.session_changed(session, candidate.clone()).await {
+                Ok(()) => {
+                    accepted = candidate;
+                    final_valid.push(name);
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        agent = %agent_name,
+                        %session,
+                        env = %name,
+                        "skipping agent environment that failed activation: {e:#}"
+                    );
+                    skipped.push((name, format!("{e:#}")));
+                }
+            }
+        }
+        let _ = ov.session_changed(session, accepted.clone()).await;
+        accepted
+    };
+
+    if !final_target.is_empty() {
+        let mat = ov.overlay(session).await.ok().flatten();
+        if let Err(e) = store.set_session_environments(session, &final_target).await {
+            tracing::warn!(
+                agent = %agent_name,
+                %session,
+                "failed to persist agent environments: {e:#}"
+            );
+            let _ = ov.session_changed(session, Vec::new()).await;
+            ::tools::spawn_wrap::sync_overlay_cache(session, None);
+            return AgentEnvActivation {
+                activated: Vec::new(),
+                skipped,
+            };
+        }
+        ::tools::spawn_wrap::sync_overlay_cache(session, mat.as_ref());
+        if let Some(reg) = reg {
+            let _ = reg.tell(::tools::BumpHiddenEpoch).await;
+        }
+    }
+
+    AgentEnvActivation {
+        activated: final_valid,
+        skipped,
+    }
+}
+
+/// Remove `removed` environments from a live session without gating and tear down their runtime state.
+async fn deactivate_session_environments(
+    agents: &ActorRef<agent::Agents>,
+    store: &agent::store::Store,
+    session: runtime::SessionId,
+    removed: &[String],
+    overlay: Option<&dyn ::tools::spawn_wrap::EnvOverlay>,
+    reg: Option<&ActorRef<::tools::ToolRegistry>>,
+) {
+    let Ok(current) = store.session_environments(session).await else {
+        return;
+    };
+    let next: Vec<String> = current
+        .iter()
+        .filter(|env| !removed.iter().any(|r| r == *env))
+        .cloned()
+        .collect();
+    if next.len() == current.len() {
+        return;
+    }
+    let mat = if let Some(ov) = overlay {
+        if let Err(e) = ov.session_changed(session, next.clone()).await {
+            tracing::warn!(%session, "failed to reconcile removed agent environments: {e:#}");
+        }
+        ov.overlay(session).await.ok().flatten()
+    } else {
+        None
+    };
+    if let Err(e) = store.set_session_environments(session, &next).await {
+        tracing::warn!(%session, "failed to persist removed agent environments: {e:#}");
+        return;
+    }
+    ::tools::spawn_wrap::sync_overlay_cache(session, mat.as_ref());
+    if let Some(reg) = reg {
+        let _ = reg.tell(::tools::BumpHiddenEpoch).await;
+    }
+    let _ = agents.ask(agent::TeardownEnvSession { session }).await;
+    if next.is_empty()
+        && let Some(wrap) = ::tools::spawn_wrap::spawn_wrap()
+    {
+        let _ = wrap.clear_session(session).await;
+    }
+}
+
 /// 194 D4b–d: `memory_effort` follows `memory_model` — cleared with it,
 /// dropped when a changed `memory_model` does not take it, refused with
 /// `agent::ValidateEffort`'s words otherwise (a new file, the same model).
@@ -693,6 +922,7 @@ impl Roster {
         let mut rememory = Vec::new();
         let mut resuggest = Vec::new();
         let mut reroute = Vec::new();
+        let mut removed_envs: Vec<(String, Vec<String>)> = Vec::new();
         for (stem, parsed) in file::load_dir(&self.dir) {
             if let Err(e) = AgentName::new(&stem) {
                 tracing::warn!("{}/{stem}.md ignored: {e}", self.dir.display());
@@ -737,6 +967,12 @@ impl Roster {
                         if old.is_some_and(|o| o.suggestions != f.suggestions) {
                             resuggest.push((stem.clone(), f.suggestions));
                         }
+                        if let Some(o) = old {
+                            let gone = file::removed_environments(&o.environments, &f.environments);
+                            if !gone.is_empty() {
+                                removed_envs.push((stem.clone(), gone));
+                            }
+                        }
                         push_charter(old.map(|f| f.body.as_str()), f);
                     }
                     Err(e) => tracing::warn!("{}/{stem}.md: {e}", self.dir.display()),
@@ -771,6 +1007,9 @@ impl Roster {
         }
         for (name, enabled) in resuggest {
             self.apply_desk_suggestions(&name, enabled).await;
+        }
+        for (name, gone) in removed_envs {
+            self.deactivate_removed_environments(&name, &gone).await;
         }
     }
 
@@ -1603,6 +1842,10 @@ impl Roster {
         {
             tracing::warn!(agent = %name, "desk suggestions not recorded: {e}");
         }
+        if existing.is_none() && !f.environments.is_empty() {
+            self.activate_agent_environments(name, session, &f.environments, session, None, true)
+                .await;
+        }
         let mut model = configured.clone();
         let mut desk_working = false;
         let mut desk_primed = false;
@@ -2034,6 +2277,13 @@ impl Roster {
                 .map(|l| serde_json::to_string(l).expect("AgentLimits serialises to JSON")),
             old.limits.is_some(),
         )?;
+        write(
+            "environments",
+            (!next.environments.is_empty()).then(|| {
+                serde_json::to_string(&next.environments).expect("Vec<String> serialises to JSON")
+            }),
+            !old.environments.is_empty(),
+        )?;
         self.cfg.theuth = next.clone();
         Ok(())
     }
@@ -2097,6 +2347,15 @@ impl Roster {
                 "theuth is the built-in default agent: its effort is set in Settings".into(),
             );
         }
+        f.environments = file::normalize_environments(f.environments);
+        let added_envs: Vec<String> = f
+            .environments
+            .iter()
+            .filter(|e| !current.environments.iter().any(|old| old == *e))
+            .cloned()
+            .collect();
+        validate_approved_environments(&added_envs).await?;
+        let removed_envs = file::removed_environments(&current.environments, &f.environments);
         settle_memory_effort(&mut f, Some(&current)).await?;
         let next = file::validate_theuth_runtime(&f)?;
         self.store_theuth_overrides(&next)?;
@@ -2199,6 +2458,10 @@ impl Roster {
             self.apply_desk_suggestions(AgentName::DEFAULT, updated.suggestions)
                 .await;
         }
+        if !removed_envs.is_empty() {
+            self.deactivate_removed_environments(AgentName::DEFAULT, &removed_envs)
+                .await;
+        }
         Ok(())
     }
 
@@ -2282,6 +2545,131 @@ impl Roster {
             .await
         {
             tracing::warn!(agent = %name, "desk suggestions not applied: {e}");
+        }
+    }
+
+    /// Activate `agent_envs` on a newly started agent session (`session`), skipping any
+    /// environment that is later disabled, unapproved, or deleted and recording one line
+    /// in the session plus a desk note on `desk_session` (never crashing).
+    async fn activate_agent_environments(
+        &mut self,
+        agent_name: &str,
+        session: runtime::SessionId,
+        agent_envs: &[String],
+        desk_session: runtime::SessionId,
+        stream_label: Option<&str>,
+        replace: bool,
+    ) {
+        if agent_envs.is_empty() {
+            return;
+        }
+        let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
+            return;
+        };
+        let Ok(store) = agents.ask(agent::DurableStore).await else {
+            tracing::warn!(agent = %agent_name, %session, "durable store unavailable for agent environments");
+            return;
+        };
+        let overlay = ::tools::spawn_wrap::env_overlay();
+        let reg = ActorRef::<::tools::ToolRegistry>::lookup(::tools::REGISTRY_ACTOR)
+            .ok()
+            .flatten();
+        let activation = activate_agent_environments_with(
+            agent_name,
+            session,
+            agent_envs,
+            &store,
+            overlay.as_deref(),
+            reg.as_ref(),
+            replace,
+        )
+        .await;
+        if activation.skipped.is_empty() {
+            return;
+        }
+        let line = skipped_envs_line(agent_name, &activation.skipped);
+        let note = desk::notice("environment", &line);
+        #[cfg(test)]
+        self.test_notes.push((session, note.clone()));
+        if let Err(e) = agents
+            .ask(agent::DeliverNote {
+                session,
+                text: note.clone(),
+            })
+            .await
+        {
+            tracing::warn!(agent = %agent_name, %session, "skipped-env session note dropped: {e}");
+        }
+        if session != desk_session {
+            #[cfg(test)]
+            self.test_notes.push((desk_session, note.clone()));
+            if let Err(e) = agents
+                .ask(agent::DeliverNote {
+                    session: desk_session,
+                    text: note,
+                })
+                .await
+            {
+                tracing::warn!(agent = %agent_name, desk = %desk_session, "skipped-env desk note dropped: {e}");
+            }
+        }
+        let ledger_msg = agent::AppendDeskLedger {
+            desk: desk_session,
+            section: agent::endless::ledger::Section::Constraints,
+            text: line,
+            stream: stream_label.map(str::to_owned),
+            closed: false,
+        };
+        #[cfg(test)]
+        self.test_ledger_appends.push(ledger_msg.clone());
+        if let Err(e) = agents.ask(ledger_msg).await {
+            tracing::debug!(agent = %agent_name, desk = %desk_session, "skipped-env desk ledger note not appended: {e}");
+        }
+    }
+
+    /// Turn off `removed` environments in every live session (desk, parallel streams,
+    /// and live child sessions) of `name`. Making a session less privileged is never gated.
+    async fn deactivate_removed_environments(&self, name: &str, removed: &[String]) {
+        if removed.is_empty() {
+            return;
+        }
+        let Some(d) = self.desks.get(name) else {
+            return;
+        };
+        let mut live_sessions = vec![d.session];
+        for &sid in d.streams.keys() {
+            if !live_sessions.contains(&sid) {
+                live_sessions.push(sid);
+            }
+        }
+        let roots = live_sessions.clone();
+        for root in roots {
+            for child in Self::children_of(root).await {
+                if !live_sessions.contains(&child.id) {
+                    live_sessions.push(child.id);
+                }
+            }
+        }
+        let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
+            return;
+        };
+        let Ok(store) = agents.ask(agent::DurableStore).await else {
+            return;
+        };
+        let overlay = ::tools::spawn_wrap::env_overlay();
+        let reg = ActorRef::<::tools::ToolRegistry>::lookup(::tools::REGISTRY_ACTOR)
+            .ok()
+            .flatten();
+        for sid in live_sessions {
+            deactivate_session_environments(
+                &agents,
+                &store,
+                sid,
+                removed,
+                overlay.as_deref(),
+                reg.as_ref(),
+            )
+            .await;
         }
     }
 
@@ -4425,6 +4813,17 @@ impl Message<DeliverWake> for Roster {
                 .map_err(|e| e.to_string())?;
             self.shared
                 .register_stream(stream_id, desk_session, &label, &m.agent);
+            if !file.environments.is_empty() {
+                self.activate_agent_environments(
+                    &m.agent,
+                    stream_id,
+                    &file.environments,
+                    desk_session,
+                    Some(&label),
+                    true,
+                )
+                .await;
+            }
             let start_cost_usd = Self::session_cost_usd(&agents, stream_id).await;
             // 238 D9: place the `<stream>` notice in the stream's first input (volatile
             // suffix after the tail) rather than the system prompt, so the stream's
@@ -5187,6 +5586,7 @@ impl Message<ListAgents> for Roster {
                             streams: 1,
                             suggestions: false,
                             limits: None,
+                            environments: Vec::new(),
                             body: String::new(),
                         },
                         status: AgentStatus::Invalid,
@@ -5350,6 +5750,19 @@ impl Message<PutAgent> for Roster {
             m.0.paused = o.paused;
             m.0.proposed_by.clone_from(&o.proposed_by);
         }
+        m.0.environments = file::normalize_environments(m.0.environments);
+        let old_envs = old
+            .as_ref()
+            .map(|f| f.environments.as_slice())
+            .unwrap_or(&[]);
+        let added_envs: Vec<String> =
+            m.0.environments
+                .iter()
+                .filter(|e| !old_envs.iter().any(|prev| prev == *e))
+                .cloned()
+                .collect();
+        validate_approved_environments(&added_envs).await?;
+        let removed_envs = file::removed_environments(old_envs, &m.0.environments);
         settle_memory_effort(&mut m.0, old.as_ref()).await?;
         // Validate through the parser so the file on disk is always readable.
         file::parse(m.0.name.as_str(), &file::render(&m.0))?;
@@ -5394,6 +5807,10 @@ impl Message<PutAgent> for Roster {
         }
         if old_suggestions != Some(m.0.suggestions) {
             self.apply_desk_suggestions(m.0.name.as_str(), m.0.suggestions)
+                .await;
+        }
+        if !removed_envs.is_empty() {
+            self.deactivate_removed_environments(m.0.name.as_str(), &removed_envs)
                 .await;
         }
         let _ = ctx.actor_ref().tell(Reconcile).await;
@@ -5965,6 +6382,8 @@ impl Message<ProposeAgent> for Roster {
         )?;
         f.paused = true;
         f.proposed_by = Some(m.proposed_by.clone());
+        f.environments = file::normalize_environments(f.environments);
+        validate_approved_environments(&f.environments).await?;
         // 194 R1: the same `memory_effort` rules as `PutAgent` (a new file).
         settle_memory_effort(&mut f, None).await?;
         file::parse(f.name.as_str(), &file::render(&f))?;
@@ -6982,6 +7401,7 @@ pub fn actor() -> Option<ActorRef<Roster>> {
 pub(crate) mod tests {
     use super::*;
 
+    mod agent_environments;
     mod agent_limits;
     mod desk_roster_edits;
     mod guardrails;

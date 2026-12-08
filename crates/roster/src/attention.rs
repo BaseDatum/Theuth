@@ -4047,6 +4047,7 @@ mod tests {
                 streams: 1,
                 suggestions: false,
                 limits: None,
+                environments: Vec::new(),
                 body: "x".into(),
             },
             status,

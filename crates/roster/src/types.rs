@@ -419,6 +419,11 @@ pub struct AgentFile {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub limits: Option<AgentLimits>,
+    /// Approved environment names auto-activated on every session this agent starts
+    /// (`environments:` in `agents/<name>.md`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
+    pub environments: Vec<String>,
     /// The charter (markdown body).
     pub body: String,
 }
@@ -477,6 +482,8 @@ struct AgentFileDe {
     suggestions: Option<bool>,
     #[serde(default)]
     limits: Option<AgentLimits>,
+    #[serde(default)]
+    environments: Vec<String>,
     body: String,
 }
 
@@ -512,6 +519,7 @@ impl<'de> Deserialize<'de> for AgentFile {
             streams: raw.streams,
             suggestions,
             limits,
+            environments: raw.environments,
             body: raw.body,
         })
     }
@@ -715,6 +723,7 @@ mod tests {
                 max_spawns_per_hour: Some(20),
                 max_model_calls_per_hour: Some(500),
             }),
+            environments: vec!["acme-dev".into(), "acme-prod".into()],
             body: "# Charter\n\nKeep production green.\n".into(),
         };
 
@@ -747,6 +756,7 @@ mod tests {
             streams: _,
             suggestions: _,
             limits: _,
+            environments: _,
             body: _,
         } = &full;
 

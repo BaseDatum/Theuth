@@ -1365,6 +1365,7 @@ mod tests {
                     actor: LiveActor::Acp(actor.clone()),
                     parent: Some((self.parent, name.to_owned())),
                     kind: crate::SessionKind::Chat,
+                    direct_owner_turn: None,
                 },
             );
             (child, actor)
@@ -1833,6 +1834,7 @@ mod tests {
                 actor: LiveActor::Acp(actor.clone()),
                 parent: Some((parent, "w1".into())),
                 kind: crate::SessionKind::Chat,
+                direct_owner_turn: None,
             },
         );
         if running {
@@ -2461,6 +2463,7 @@ mod tests {
                     actor: LiveActor::Acp(child_actor),
                     parent: Some((parent, "kid".into())),
                     kind: crate::SessionKind::Chat,
+                    direct_owner_turn: None,
                 },
             );
             a.running.insert(child);
@@ -2899,6 +2902,7 @@ mod tests {
                         actor: LiveActor::Acp(actor),
                         parent: Some((parent, name.into())),
                         kind: crate::SessionKind::Chat,
+                        direct_owner_turn: None,
                     },
                 );
                 a.running.insert(child);
@@ -3432,6 +3436,7 @@ mod tests {
                     actor: LiveActor::Acp(child_actor),
                     parent: Some((parent, "kid".into())),
                     kind: crate::SessionKind::Chat,
+                    direct_owner_turn: None,
                 },
             );
             a.running.insert(child);
@@ -3766,6 +3771,7 @@ mod tests {
                     actor: LiveActor::Acp(actor_off),
                     parent: Some((parent_off, "w1".into())),
                     kind: crate::SessionKind::Chat,
+                    direct_owner_turn: None,
                 },
             );
             a.running.insert(child_off);
@@ -4142,6 +4148,7 @@ mod tests {
                 actor: LiveActor::Acp(child_actor),
                 parent: Some((parent, name.to_owned())),
                 kind: crate::SessionKind::Chat,
+                direct_owner_turn: None,
             },
         );
         a.running.insert(child);

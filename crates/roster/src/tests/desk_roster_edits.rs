@@ -158,6 +158,7 @@ fn propose_args(
         isolated_memory: None,
         suggestions: None,
         limits: None,
+        environments: None,
     }
 }
 
@@ -437,7 +438,8 @@ fn reports_to_cycle_is_refused_for_self_and_descendant() {
         // Self-cycle via RPC.
         let mut a_file = h.actor.ask(GetAgent("a".into())).await.unwrap();
         a_file.reports_to = "a".into();
-        let self_rpc = server.agent_put(a_file.clone()).await.unwrap_err();
+        let ext = jsonrpsee::Extensions::default();
+        let self_rpc = server.agent_put(&ext, a_file.clone()).await.unwrap_err();
         assert!(
             self_rpc.message().contains("cycle") && self_rpc.message().contains("a → a"),
             "expected self-cycle chain in RPC error: {}",
@@ -464,7 +466,7 @@ fn reports_to_cycle_is_refused_for_self_and_descendant() {
 
         // 3-hop descendant cycle (a → c → b → a) via RPC.
         a_file.reports_to = "c".into();
-        let three_hop_rpc = server.agent_put(a_file).await.unwrap_err();
+        let three_hop_rpc = server.agent_put(&ext, a_file).await.unwrap_err();
         assert!(
             three_hop_rpc.message().contains("a → c → b → a"),
             "expected chain `a → c → b → a` in RPC error: {}",
@@ -516,7 +518,8 @@ fn reports_to_unknown_agent_is_refused_and_missing_defaults_to_theuth() {
         // Unknown manager via RPC.
         let mut ops = h.actor.ask(GetAgent("ops".into())).await.unwrap();
         ops.reports_to = "ghost".into();
-        let rpc_err = server.agent_put(ops.clone()).await.unwrap_err();
+        let ext = jsonrpsee::Extensions::default();
+        let rpc_err = server.agent_put(&ext, ops.clone()).await.unwrap_err();
         assert!(
             rpc_err.message().contains("ghost") && rpc_err.message().contains("no such agent"),
             "{}",
@@ -525,7 +528,7 @@ fn reports_to_unknown_agent_is_refused_and_missing_defaults_to_theuth() {
 
         // Missing/empty reports_to via RPC defaults to `theuth`.
         ops.reports_to = String::new();
-        server.agent_put(ops).await.unwrap();
+        server.agent_put(&ext, ops).await.unwrap();
         assert_eq!(
             server.agent_get("ops".into()).await.unwrap().reports_to,
             "theuth"
@@ -556,7 +559,10 @@ fn rpc_agent_put_round_trips_reports_to_and_persists_to_disk() {
         let decoded: AgentFile = serde_json::from_value(wire).unwrap();
         assert_eq!(decoded.reports_to, "lead");
 
-        server.agent_put(decoded).await.unwrap();
+        server
+            .agent_put(&jsonrpsee::Extensions::default(), decoded)
+            .await
+            .unwrap();
 
         let listed = server.agents_list().await.unwrap();
         let ops_summary = listed
@@ -1502,14 +1508,15 @@ fn unrelated_existing_loop_does_not_block_moving_another_agent_under_it() {
         );
 
         // Moving `c` under `b` via RPC also succeeds (neither involves `c` in a cycle).
+        let ext = jsonrpsee::Extensions::default();
         let mut c_file = server.agent_get("c".into()).await.unwrap();
         c_file.reports_to = "b".into();
-        server.agent_put(c_file.clone()).await.unwrap();
+        server.agent_put(&ext, c_file.clone()).await.unwrap();
         assert_eq!(server.agent_get("c".into()).await.unwrap().reports_to, "b");
 
         // Move `c` back under `a`, then verify moving `a` under `c` IS refused (forms a -> c -> a).
         c_file.reports_to = "a".into();
-        server.agent_put(c_file).await.unwrap();
+        server.agent_put(&ext, c_file).await.unwrap();
         assert_eq!(server.agent_get("c".into()).await.unwrap().reports_to, "a");
 
         let cycle_tool = tool
@@ -1535,7 +1542,7 @@ fn unrelated_existing_loop_does_not_block_moving_another_agent_under_it() {
         // Moving `b` under `c` also creates a cycle (b -> c -> a -> b) and must fail via RPC.
         let mut b_file = server.agent_get("b".into()).await.unwrap();
         b_file.reports_to = "c".into();
-        let cycle_rpc = server.agent_put(b_file).await.unwrap_err();
+        let cycle_rpc = server.agent_put(&ext, b_file).await.unwrap_err();
         assert!(
             cycle_rpc.message().contains("cycle") && cycle_rpc.message().contains("b → c → a → b"),
             "expected b → c → a → b cycle error: {}",

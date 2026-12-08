@@ -64,6 +64,9 @@ pub struct AgentDraft {
     /// Optional per-agent concurrency and hourly rate limits (`max_live_children`, `max_live_children_agent`, `max_spawns_per_hour`, `max_model_calls_per_hour`).
     #[serde(default)]
     pub limits: Option<roster::AgentLimits>,
+    /// Approved environment names auto-activated on every session this agent starts.
+    #[serde(default)]
+    pub environments: Vec<String>,
     /// The charter (markdown): purpose, what it owns, what it never does, how it reports.
     pub charter: String,
 }
@@ -162,7 +165,7 @@ impl Tool for AgentDraftTool {
     fn description(&self) -> String {
         "Propose agents (hires) for the user's approval before anything is written. When the user describes a \
          standing role or asks to hire / add an agent, call `agents_list`, then this with 1..n drafts {name, \
-         title, reports_to, model?, effort?, tools?, mcp?, budget?, capabilities?, charter}. Each renders as a \
+         title, reports_to, model?, effort?, tools?, mcp?, budget?, capabilities?, environments?, charter}. Each renders as a \
          card (fields + charter) with three buttons: Hire, Hire paused, Discard — Replace instead of Hire when \
          the name already exists. Then STOP and wait: the press arrives as the user's next message (it begins \
          `[app agent-drafts …]`) naming the draft id and the choice; the receipt says which tool to call for \
@@ -189,6 +192,9 @@ impl Tool for AgentDraftTool {
         let mut seen = BTreeSet::new();
         for d in &args.agents {
             if let Err(e) = validate(d, &existing, desk.as_deref()) {
+                return Ok(ToolOutput::err(format!("agent_draft: {}: {e}", d.name)));
+            }
+            if let Err(e) = roster::validate_approved_environments(&d.environments).await {
                 return Ok(ToolOutput::err(format!("agent_draft: {}: {e}", d.name)));
             }
             if !seen.insert(d.name.as_str()) {
@@ -390,6 +396,9 @@ pub fn source(
             }
             meta.push(format!("limits `{}`", bits.join(", ")));
         }
+        if !d.environments.is_empty() {
+            meta.push(format!("environments `{}`", d.environments.join(", ")));
+        }
         let mut parts = vec![
             format!("{c}_head"),
             format!("{c}_charter"),
@@ -480,6 +489,7 @@ mod tests {
             memory_effort: None,
             isolated_memory: false,
             limits: None,
+            environments: Vec::new(),
             charter: "You own \"prod\".\nNever deploy on Friday.".into(),
         }
     }
@@ -824,6 +834,20 @@ mod tests {
             AgentName::new("Ops").is_err()
                 && AgentName::new("").is_err()
                 && AgentName::new(&"a".repeat(33)).is_err()
+        );
+    }
+
+    #[test]
+    fn card_renders_environments_meta_when_present() {
+        let existing = BTreeSet::new();
+        let d = AgentDraft {
+            environments: vec!["acme-dev".into(), "acme-prod".into()],
+            ..draft("ops", "theuth")
+        };
+        let (src, _) = source(&[d], &existing, "e1", None);
+        assert!(
+            src.contains("environments `acme-dev, acme-prod`"),
+            "draft card must show listed environments: {src}"
         );
     }
 }

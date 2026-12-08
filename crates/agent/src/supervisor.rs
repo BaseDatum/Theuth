@@ -498,6 +498,9 @@ struct Live {
     parent: Option<(SessionId, String)>,
     /// 238 D9: session kind (cached so `child_finished` and `SpawnChild` can distinguish streams).
     kind: SessionKind,
+    /// Native session live flag: `true` only while an in-flight turn was opened by a direct
+    /// owner-typed UI message (`Turn::user_opened`). `None` for external ACP harnesses.
+    direct_owner_turn: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// What runs a session's turns: theuth's own loop, or an external ACP harness
@@ -1203,6 +1206,28 @@ impl Message<SessionLineage> for Agents {
     }
 }
 
+/// `ask` → `bool`: whether `session` currently has an in-flight native turn opened by a direct
+/// owner-typed UI message (`Turn::user_opened`). Fails closed (`false`) when no turn is running,
+/// the turn was opened by a wake/peer/schedule/channel/contact/harness input, or the session is
+/// a subagent, stream, or external harness.
+#[derive(Clone, Copy, Debug)]
+pub struct IsDirectOwnerTurn(pub SessionId);
+
+impl Message<IsDirectOwnerTurn> for Agents {
+    type Reply = bool;
+
+    async fn handle(
+        &mut self,
+        m: IsDirectOwnerTurn,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.sessions
+            .get(&m.0)
+            .and_then(|live| live.direct_owner_turn.as_ref())
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+    }
+}
+
 /// `ask` → `()`: install the [`AgentLimitGate`]; installing again replaces it.
 pub struct InstallLimitGate(pub Arc<dyn AgentLimitGate>);
 
@@ -1779,6 +1804,7 @@ impl Agents {
         if let Some((marker_count, marker_blocks, ledger)) = forked_log_frame {
             session = session.with_forked_log_frame(marker_count, marker_blocks, ledger);
         }
+        let direct_owner_turn = Some(session.direct_owner_turn_flag());
         let actor = Session::spawn_with_mailbox(session, runtime::subscriber_mailbox());
         let actor = LiveActor::Native(actor);
         self.ledger
@@ -1789,6 +1815,7 @@ impl Agents {
                 actor: actor.clone(),
                 parent,
                 kind,
+                direct_owner_turn,
             },
         );
         // A new child of a private tree joins it: the registry learns the
@@ -2425,6 +2452,7 @@ impl Agents {
                 actor: actor.clone(),
                 parent,
                 kind: SessionKind::Chat,
+                direct_owner_turn: None,
             },
         );
         Ok(actor)
@@ -2502,15 +2530,29 @@ impl Agents {
         // 183 R2: a restart keeps a chat's chosen folder (tools and the
         // prompt's "Working directory"), as its create and a take seat it;
         // a seat set already (a schedule's `cwd:`, a worktree) wins.
+        let session_row = self.store_for(id).session(id).await.ok().flatten();
         if tools::seat::seat_of(id).cwd.is_none()
-            && let Ok(Some(row)) = self.store_for(id).session(id).await
-            && let Some(cwd) = row.cwd.map(PathBuf::from).filter(|c| c.is_dir())
+            && let Some(cwd) = session_row
+                .as_ref()
+                .and_then(|r| r.cwd.as_ref())
+                .map(PathBuf::from)
+                .filter(|c| c.is_dir())
         {
             tools::seat::set_cwd(id, Some(cwd));
         }
-        // 232 §5 / §15: subagent environment inheritance (only envs with
-        // `policy.inherit_to_subagents == true`) and session overlay restore.
-        self.restore_session_environments(id, parent, reg.as_ref())
+        // Desk parallel streams (`kind == Stream` / `stream_of.is_some()`) are independent
+        // agent sessions rather than subagents, so they keep their own `sessions.environments`
+        // instead of being clamped to stream 0's mid-session toggles.
+        let env_parent = if session_row
+            .as_ref()
+            .is_some_and(|r| r.kind == SessionKind::Stream || r.stream_of.is_some())
+        {
+            None
+        } else {
+            parent
+        };
+        // 232 §5 / §15 / §21.1: subagent environment inheritance and session overlay restore.
+        self.restore_session_environments(id, env_parent, reg.as_ref())
             .await;
     }
 
@@ -30141,6 +30183,7 @@ pub(crate) mod tests {
                 actor: LiveActor::Acp(old.clone()),
                 parent: None,
                 kind: SessionKind::Chat,
+                direct_owner_turn: None,
             },
         );
         let agents = Agents::spawn(a);
@@ -34627,6 +34670,7 @@ done
                         actor: LiveActor::Acp(local_ref),
                         parent: Some((p, "local-acp".into())),
                         kind: SessionKind::Chat,
+                        direct_owner_turn: None,
                     },
                 );
             }))
@@ -35545,6 +35589,88 @@ for line in sys.stdin:
 
         tools::registry::set_session_env_paused(s, None);
         assert!(refuse_if_session_env_paused(s).is_ok());
+    }
+
+    #[tokio::test]
+    async fn stream_session_keeps_its_own_environments_not_clamped_to_desk() {
+        struct RecordingOverlay {
+            active: parking_lot::Mutex<std::collections::HashMap<SessionId, Vec<String>>>,
+        }
+        #[async_trait::async_trait]
+        impl tools::spawn_wrap::EnvOverlay for RecordingOverlay {
+            async fn overlay(
+                &self,
+                session: SessionId,
+            ) -> anyhow::Result<Option<tools::spawn_wrap::SessionOverlay>> {
+                let names = self
+                    .active
+                    .lock()
+                    .get(&session)
+                    .cloned()
+                    .unwrap_or_default();
+                if names.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(tools::spawn_wrap::SessionOverlay {
+                        env_names: names,
+                        ..tools::spawn_wrap::SessionOverlay::default()
+                    }))
+                }
+            }
+            async fn session_changed(
+                &self,
+                session: SessionId,
+                active: Vec<String>,
+            ) -> anyhow::Result<()> {
+                self.active.lock().insert(session, active);
+                Ok(())
+            }
+        }
+        let ov = Arc::new(RecordingOverlay {
+            active: parking_lot::Mutex::new(std::collections::HashMap::new()),
+        });
+        tools::spawn_wrap::install_env_overlay(ov.clone());
+
+        let (_scratch, mut a) = agents().await;
+        let desk = SessionId::new();
+        a.store
+            .create_session(desk, "ops · desk", None, None, None)
+            .await
+            .unwrap();
+        a.store
+            .set_session_memory(desk, MemoryMode::Log)
+            .await
+            .unwrap();
+        // Desk s0 has only `env-a` active (e.g. user turned off `env-b` mid-session).
+        a.store
+            .set_session_environments(desk, &["env-a".to_owned()])
+            .await
+            .unwrap();
+
+        // Fork parallel stream s1 and give it the agent's full `[env-a, env-b]`.
+        let (stream_id, _) = a.store.fork_stream_before(desk, "s1", None).await.unwrap();
+        a.store
+            .set_session_environments(stream_id, &["env-a".to_owned(), "env-b".to_owned()])
+            .await
+            .unwrap();
+
+        // Spawning s1's actor restores its environments — it must NOT be clamped to desk's `[env-a]`.
+        a.session(Some(stream_id), None, None, (None, None))
+            .await
+            .unwrap();
+        assert_eq!(
+            a.store.session_environments(stream_id).await.unwrap(),
+            vec!["env-a", "env-b"],
+            "parallel desk stream must keep its own environments rather than clamping to stream 0"
+        );
+        assert_eq!(
+            ov.active
+                .lock()
+                .get(&stream_id)
+                .cloned()
+                .unwrap_or_default(),
+            vec!["env-a", "env-b"]
+        );
     }
 
     /// 233 B2: `Agents::input` enforces the project archive guard so every turn

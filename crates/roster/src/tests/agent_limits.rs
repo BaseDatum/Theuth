@@ -1247,6 +1247,7 @@ fn subagent_of_desk_is_refused_agent_put() {
                                 max_spawns_per_hour: None,
                                 max_model_calls_per_hour: Some(99999),
                             }),
+                            environments: None,
                         },
                         paused: Some(false),
                     },

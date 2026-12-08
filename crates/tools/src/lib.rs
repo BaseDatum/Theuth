@@ -151,9 +151,9 @@ pub use registry::{
     UpsertToolCategory, mcp_server_key,
 };
 pub use registry::{
-    Allowlisted, CancelCalls, ContactScoped, EffectiveCap, InstallResources, RemoveResources,
-    RestoreApprovals, RestoreHidden, SetAllowOnly, SetNoLan, SetNonOwnerThread, SetPromoteAfter,
-    SetTurnCap, mark_non_owner_thread,
+    Allowlisted, CancelCalls, ContactScoped, EffectiveCap, InstallResources, IsOwnerAbsent,
+    RemoveResources, RestoreApprovals, RestoreHidden, SetAllowOnly, SetNoLan, SetNonOwnerThread,
+    SetPromoteAfter, SetTurnCap, mark_non_owner_thread,
 };
 pub use reminder::{
     CancelReminder, CancelReminders, RearmReminder, ReminderEvent, ReminderView, SetReminder,

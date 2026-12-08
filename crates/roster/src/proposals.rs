@@ -7,9 +7,14 @@ use crate::types::AgentFile;
 /// and how to approve or refuse.
 pub fn hire_task(file: &AgentFile, proposed_by: &str, manager: tasks::Owner) -> tasks::TaskCreate {
     let name = file.name.as_str();
+    let envs_line = if file.environments.is_empty() {
+        String::new()
+    } else {
+        format!("\n- environments: {}", file.environments.join(", "))
+    };
     let mut brief = format!(
         "{proposed_by} proposes hiring **{}** (`{name}`).\n\n\
-         - reports_to: {}\n- budget: {}\n- tools: {}\n- mcp: {}\n\n## Charter\n\n{}\n\n",
+         - reports_to: {}\n- budget: {}\n- tools: {}\n- mcp: {}{envs_line}\n\n## Charter\n\n{}\n\n",
         file.title,
         file.reports_to,
         file.budget,

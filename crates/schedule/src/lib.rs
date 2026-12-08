@@ -10417,6 +10417,94 @@ mod event_dispatch_tests {
 
         rt.shutdown.cancel();
     }
+
+    #[tokio::test]
+    async fn agent_routine_delegates_to_task_and_non_agent_routine_activates_own_environments() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut sched, rec) = fire_tests::actor(
+            dir.path(),
+            &[(
+                "agent-job",
+                "---\nevery: 1h\nagent: ops\n---\nCheck prod health.\n",
+            )],
+        )
+        .await;
+        sched.fake_preflight = Some(validate::PreflightCtx::all_ok());
+
+        // 1. A routine naming `agent:` never creates a standalone schedule session; it
+        //    delegates via `TaskCreator::create_for_schedule` so execution runs on the
+        //    agent's desk/stream session (where roster activates the agent's `environments:`).
+        let fired = sched
+            .fire("agent-job", Local::now(), false, None)
+            .await
+            .expect("agent routine should fire via task creator");
+        assert!(
+            matches!(fired, Fired::Task(ref id) if id == "task-1"),
+            "expected Fired::Task(task-1), got {fired:?}"
+        );
+        assert!(
+            sched.entries["agent-job"].session.is_none(),
+            "agent routine must not allocate a standalone schedule session"
+        );
+        {
+            let calls = rec.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, "agent-job");
+            assert_eq!(calls[0].2, "ops");
+        }
+
+        // 2. A routine without `agent:` still activates its own `environments:` on its run
+        //    session via `activate_routine_environments` (and leaves them empty when absent).
+        struct OkOverlay;
+        #[async_trait::async_trait]
+        impl ::tools::spawn_wrap::EnvOverlay for OkOverlay {
+            async fn overlay(
+                &self,
+                _session: SessionId,
+            ) -> anyhow::Result<Option<::tools::spawn_wrap::SessionOverlay>> {
+                Ok(Some(::tools::spawn_wrap::SessionOverlay {
+                    env_names: vec!["routine-env".into()],
+                    ..Default::default()
+                }))
+            }
+            async fn session_changed(
+                &self,
+                _session: SessionId,
+                _active: Vec<String>,
+            ) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+        let store = agent::store::Store::open_memory().await.unwrap();
+        let with_env = SessionId::new();
+        store
+            .create_session(with_env, "sched-plain", None, None, None)
+            .await
+            .unwrap();
+        let ov = OkOverlay;
+        activate_routine_environments(
+            with_env,
+            &["routine-env".to_owned()],
+            Ok(store.clone()),
+            Some(&ov),
+        )
+        .await
+        .expect("plain routine with environments must activate them");
+        assert_eq!(
+            store.session_environments(with_env).await.unwrap(),
+            vec!["routine-env"]
+        );
+
+        let no_env = SessionId::new();
+        store
+            .create_session(no_env, "sched-plain-empty", None, None, None)
+            .await
+            .unwrap();
+        activate_routine_environments(no_env, &[], Ok(store.clone()), None)
+            .await
+            .expect("plain routine without environments must succeed unchanged");
+        assert!(store.session_environments(no_env).await.unwrap().is_empty());
+    }
 }
 
 #[cfg(test)]
