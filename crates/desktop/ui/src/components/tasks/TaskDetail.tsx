@@ -42,7 +42,7 @@ import { TaskChips } from './TaskChips'
 import { TaskCostBlock } from './TaskCost'
 import { blockersOf, dependentsOf } from './TaskModal'
 import { askSecs, engineName, homeLine } from './home'
-import { actionsFor, age, ownerLabel, ownerText, parseBlocker, parseOwner, shortId, stateChip, wakePhrase } from './helpers'
+import { actionsFor, age, commentWakesAgent, ownerLabel, ownerText, parseBlocker, parseOwner, shortId, stateChip, wakePhrase } from './helpers'
 import { doneBecause, useAgents, useCloseDone, useInvalidateTasks, useMesh, useMoveTask, useTask, useTaskEvents, useTaskUpdate, useTasks } from './queries'
 
 /**
@@ -373,7 +373,7 @@ function Placement({ task: t, events }: { task: Task; events: TaskEvent[] }) {
 
 /**
  * The 59 document behind the task, read-only when the harness says so, plus a comment box → `task_comment`. A comment
- * wakes an agent owner; the user owning the task is told there is nobody to wake.
+ * wakes an agent owner, the agent reviewer of a task in review and any `@mentioned` agent; the user owning the task is told there is nobody to wake.
  */
 export function Thread({ task: t }: { task: Task }) {
   const api = useApi()
@@ -398,8 +398,8 @@ export function Thread({ task: t }: { task: Task }) {
           if (text.trim()) comment.mutate()
         }}
       >
-        {/* A comment wakes an agent owner, so the master switch's banner stands above the box (not for a task the user owns: nobody to wake). */}
-        {t.owner.type === 'agent' && <PauseAllBanner />}
+        {/* A comment can wake an agent (the owner, the reviewer in review, an @mention): board wakes are held while paused, so the master switch's banner stands above the box. A task nobody can be woken from has none. */}
+        {commentWakesAgent(t, text, agents.data) && <PauseAllBanner />}
         <Textarea rows={2} placeholder={t.owner.type === 'agent' ? `Comment — ${wakePhrase(t.owner.name, agents.data)}` : 'Comment'} value={text} onChange={(e) => setText(e.target.value)} />
         {t.owner.type === 'user' && (
           <Badge variant="outline" className="self-start">

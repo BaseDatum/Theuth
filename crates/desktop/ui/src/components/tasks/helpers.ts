@@ -25,6 +25,36 @@ export const agent = (name: string): Owner => ({ type: 'agent', name })
 export const wakePhrase = (name: string, agents: readonly AgentSummary[] | undefined, verb: 'wakes' | 'wake' = 'wakes'): string =>
   agents?.some((a) => a.file.name === name && a.status === 'paused') ? `queues a wake for ${name} (paused)` : `${verb} ${name}`
 
+/**
+ * Agent names `@name` in a comment would wake, mirroring `mentioned_agents` in `crates/tasks/src/ledger.rs`: the `@` must
+ * not follow a letter or digit (`user@ops.dev` is no mention), the name is the maximal run of `[A-Za-z0-9_-]` after it,
+ * matched ASCII case-insensitively against the roster's names and `theuth` (the engine's list is every valid agent file,
+ * then `theuth`). `agents` unread (still loading, or an engine without `agents_list`): every `@token` counts, the safe
+ * side for a warning.
+ */
+export function mentionedAgents(text: string, agents: readonly AgentSummary[] | undefined): string[] {
+  const names = agents && [...agents.map((a) => a.file.name), THEUTH]
+  const out: string[] = []
+  let prev: string | undefined
+  let i = 0
+  for (const ch of text) {
+    i += ch.length
+    if (ch === '@' && !(prev !== undefined && /[\p{Alphabetic}\p{N}]/u.test(prev))) {
+      const candidate = /^[A-Za-z0-9_-]*/.exec(text.slice(i))![0]
+      if (candidate) {
+        const hit = names ? names.find((n) => n.toLowerCase() === candidate.toLowerCase()) : candidate
+        if (hit !== undefined && !out.includes(hit)) out.push(hit)
+      }
+    }
+    prev = ch
+  }
+  return out
+}
+
+/** `task_comment`'s agent wakes (`Ledger::comment`): an agent owner, an agent reviewer while the task is in review, any `@mentioned` agent. */
+export const commentWakesAgent = (t: Pick<Task, 'owner' | 'state' | 'reviewer'>, text: string, agents: readonly AgentSummary[] | undefined): boolean =>
+  t.owner.type === 'agent' || (t.state === 'review' && t.reviewer?.type === 'agent') || mentionedAgents(text, agents).length > 0
+
 /** `Owner` → its text form (`agent:ops` | `user` | `system`), the shape filters, `created_by` and `actor` carry. */
 export const ownerText = (o: Owner): string => (o.type === 'agent' ? `agent:${o.name}` : o.type)
 
