@@ -287,6 +287,7 @@ fn stale_doing_wakes_manager_and_progress_note_clears_it() {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 created_by: "user".into(),
                 session: None,

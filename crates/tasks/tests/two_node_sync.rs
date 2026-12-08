@@ -264,6 +264,7 @@ fn new_task(title: &str, owner: Owner) -> TaskCreate {
         blockers: vec![],
         accent: None,
         why: None,
+        item: None,
     }
 }
 

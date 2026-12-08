@@ -25609,6 +25609,141 @@
         "format": "uuid",
         "type": "string"
       },
+      "event.items_2echanged.output.ItemChangeKind": {
+        "description": "What an [`ItemChanged`] reports.",
+        "oneOf": [
+          {
+            "const": "created",
+            "description": "A new item.",
+            "type": "string"
+          },
+          {
+            "const": "updated",
+            "description": "Item metadata, tasks, or computed fields changed.",
+            "type": "string"
+          },
+          {
+            "const": "task_moved",
+            "description": "A task moved into or out of this item.",
+            "type": "string"
+          },
+          {
+            "const": "closed",
+            "description": "The item closed as done.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.items_2echanged.output.ItemChanged": {
+        "description": "Bus event: an item changed — the UI's live items board and graph refetch on it.",
+        "properties": {
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.items_2echanged.output.ItemId"
+              }
+            ],
+            "description": "The item."
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.items_2echanged.output.ItemChangeKind"
+              }
+            ],
+            "description": "What changed."
+          },
+          "project": {
+            "description": "Its project label after the change.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "const": "ItemChanged",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project",
+          "kind",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.items_2echanged.output.ItemId": {
+        "description": "Item id: uuidv7 as text (same scheme as [`TaskId`]).",
+        "type": "string"
+      },
+      "event.items_2echanged.receiver.ItemChangeKind": {
+        "description": "What an [`ItemChanged`] reports.",
+        "oneOf": [
+          {
+            "const": "created",
+            "description": "A new item.",
+            "type": "string"
+          },
+          {
+            "const": "updated",
+            "description": "Item metadata, tasks, or computed fields changed.",
+            "type": "string"
+          },
+          {
+            "const": "task_moved",
+            "description": "A task moved into or out of this item.",
+            "type": "string"
+          },
+          {
+            "const": "closed",
+            "description": "The item closed as done.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.items_2echanged.receiver.ItemChanged": {
+        "description": "Bus event: an item changed — the UI's live items board and graph refetch on it.",
+        "properties": {
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.items_2echanged.receiver.ItemId"
+              }
+            ],
+            "description": "The item."
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.items_2echanged.receiver.ItemChangeKind"
+              }
+            ],
+            "description": "What changed."
+          },
+          "project": {
+            "description": "Its project label after the change.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "const": "ItemChanged",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.items_2echanged.receiver.ItemId": {
+        "description": "Item id: uuidv7 as text (same scheme as [`TaskId`]).",
+        "type": "string"
+      },
       "event.knowledge_2echanged.output.KnowledgeChanged": {
         "description": "Event: a concept was written or removed (10 §8). The plugin's own bus type,\nnot an agent event (12 §9.1).",
         "properties": {
@@ -141648,6 +141783,14 @@
               "null"
             ]
           },
+          "item": {
+            "default": null,
+            "description": "Item id (or `\"Upkeep\"` to auto-create/use the project's built-in Upkeep item; `\"\"` /\n`\"none\"` explicitly detaches even when `parent` belongs to an item). When omitted, a\nchild task inherits its parent's item.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "owner": {
             "allOf": [
               {
@@ -141752,6 +141895,14 @@
             "default": false,
             "description": "182 D3: only tasks this engine works (homed here; a legacy row while\nit holds the lease) — `task_inbox`.",
             "type": "boolean"
+          },
+          "item": {
+            "default": null,
+            "description": "`item` equals this item id.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "owner": {
             "default": null,
@@ -141862,6 +142013,14 @@
           "harness": {
             "default": null,
             "description": "Harness.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "item": {
+            "default": null,
+            "description": "Move task to this item id (or `\"Upkeep\"` for the project's built-in Upkeep item; `\"\"` /\n`\"none\"` clears it). Moving records an event on both items; when the last open task\nleaves, the source item closes as done (Upkeep never closes).",
             "type": [
               "string",
               "null"
@@ -143883,6 +144042,10 @@
         ],
         "type": "object"
       },
+      "method.roster.output.ItemId": {
+        "description": "Item id: uuidv7 as text (same scheme as [`TaskId`]).",
+        "type": "string"
+      },
       "method.roster.output.Kind": {
         "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<id>` for an open terminal.",
         "oneOf": [
@@ -144642,6 +144805,18 @@
             ],
             "description": "uuidv7."
           },
+          "item": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.output.ItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Item this task belongs to (at most one); `None` = not in any item."
+          },
           "next_wake_after_ms": {
             "description": "Back-off: no wake is delivered before this (ms since epoch).",
             "format": "uint64",
@@ -144792,6 +144967,7 @@
           "home",
           "cost",
           "cost_flag",
+          "item",
           "accent"
         ],
         "type": "object"
@@ -146796,6 +146972,10 @@
         },
         "type": "object"
       },
+      "method.roster.receiver.ItemId": {
+        "description": "Item id: uuidv7 as text (same scheme as [`TaskId`]).",
+        "type": "string"
+      },
       "method.roster.receiver.Kind": {
         "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<id>` for an open terminal.",
         "oneOf": [
@@ -147537,6 +147717,18 @@
               }
             ],
             "description": "uuidv7."
+          },
+          "item": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.receiver.ItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Item this task belongs to (at most one); `None` = not in any item."
           },
           "next_wake_after_ms": {
             "description": "Back-off: no wake is delivered before this (ms since epoch).",
@@ -170414,6 +170606,215 @@
           }
         ]
       },
+      "method.tasks.input.ItemCreate": {
+        "description": "`item_create` input.",
+        "properties": {
+          "name": {
+            "description": "Short name.",
+            "type": "string"
+          },
+          "outcome": {
+            "default": "",
+            "description": "One-sentence outcome.",
+            "type": "string"
+          },
+          "owner": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.input.Owner"
+              }
+            ],
+            "default": {
+              "type": "user"
+            },
+            "description": "Owner (`user` by default on the wire)."
+          },
+          "project": {
+            "default": null,
+            "description": "Project label (`None` = unfiled).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "method.tasks.input.ItemFilter": {
+        "description": "`item_list` filter; every field narrows, all `None` = every item.",
+        "properties": {
+          "include_closed": {
+            "default": null,
+            "description": "When `Some(false)`, excludes closed (`closed_ms.is_some()`) items.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "owner": {
+            "default": null,
+            "description": "Owner filter (`agent:<name>` | `user`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "default": null,
+            "description": "Project label filter.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "default": null,
+            "description": "Filter by computed status.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.input.ItemStatus"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "method.tasks.input.ItemPatch": {
+        "description": "`item_update` patch: `Some` = set, `None` = leave. Status is computed and never set by hand.",
+        "properties": {
+          "name": {
+            "default": null,
+            "description": "New name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "default": null,
+            "description": "New one-sentence outcome.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.input.Owner"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "New owner."
+          },
+          "project": {
+            "default": null,
+            "description": "New project label; `\"\"` clears it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "task_order": {
+            "default": null,
+            "description": "Explicit ordering of task ids within this item (any remaining tasks follow by `created_ms`).",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.input.TaskId"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "method.tasks.input.ItemStatus": {
+        "description": "Computed status of an item (never set by hand).",
+        "oneOf": [
+          {
+            "const": "moving",
+            "description": "Any task is `doing`.",
+            "type": "string"
+          },
+          {
+            "const": "in_review",
+            "description": "None `doing`, some in `review`.",
+            "type": "string"
+          },
+          {
+            "const": "waiting",
+            "description": "Everything open is `blocked`.",
+            "type": "string"
+          },
+          {
+            "const": "ready",
+            "description": "Only `todo` (or empty item).",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "Every task is `done` or `cancelled` (or the last open task left).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.tasks.input.Owner": {
+        "description": "Who owns (or reviews) a task. JSON: `{ \"type\": \"agent\", \"name\": \"ops\" }` |\n`{ \"type\": \"user\" }`; text (columns, filters, prompts): `agent:ops` | `user`.",
+        "oneOf": [
+          {
+            "description": "A roster agent by name.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "const": "agent",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The user.",
+            "properties": {
+              "type": {
+                "const": "user",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The harness itself: reviewer of a schedule task its `until` closed (67 §7.4).",
+            "properties": {
+              "type": {
+                "const": "system",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "method.tasks.input.SessionId": {
         "description": "Identifies a conversation; every event carries one.",
         "format": "uuid",
@@ -170443,6 +170844,10 @@
           "secret_ids"
         ],
         "type": "object"
+      },
+      "method.tasks.input.TaskId": {
+        "description": "Task id: uuidv7 as text.",
+        "type": "string"
       },
       "method.tasks.output.ApprovalBatchResult": {
         "description": "Result of `resolve_approval_batch`.",
@@ -170555,6 +170960,374 @@
           "progress_at_ms",
           "orphaned",
           "taken"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.CrossItemEdge": {
+        "description": "Cross-item dependency edge: `count` blocker links from tasks in `from` (A) to tasks in `to` (B).",
+        "properties": {
+          "count": {
+            "description": "Number of blocker links for the `(from, to)` pair.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "from": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.ItemId"
+              }
+            ],
+            "description": "Item containing the blocked task(s)."
+          },
+          "to": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.ItemId"
+              }
+            ],
+            "description": "Item containing the blocker task(s)."
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "count"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.Item": {
+        "description": "The item record: the level above tasks.",
+        "properties": {
+          "closed_ms": {
+            "description": "ms since epoch when closed (`None` while open; always `None` for Upkeep).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "counts": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.ItemCounts"
+              }
+            ],
+            "description": "Task counts by state."
+          },
+          "created_ms": {
+            "description": "ms since epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cross_item_edges": {
+            "default": [],
+            "description": "Cross-item edges: tasks in this item (`from`) blocked on tasks in another item (`to`), counted per `(from, to)` pair.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.output.CrossItemEdge"
+            },
+            "type": "array"
+          },
+          "events": {
+            "default": [],
+            "description": "Item-level events (populated on `item_get`, including task move events recorded on both items).",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.output.ItemEvent"
+            },
+            "type": "array"
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.ItemId"
+              }
+            ],
+            "description": "uuidv7."
+          },
+          "is_upkeep": {
+            "default": false,
+            "description": "Whether this is the project's built-in Upkeep item (auto-created on first use; never closes).",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Short name.",
+            "type": "string"
+          },
+          "outcome": {
+            "description": "One-sentence outcome.",
+            "type": "string"
+          },
+          "owner": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.Owner"
+              }
+            ],
+            "description": "Owner."
+          },
+          "project": {
+            "description": "Project label (`None` = unfiled).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.ItemStatus"
+              }
+            ],
+            "description": "Computed status (never set by hand)."
+          },
+          "tasks": {
+            "default": [],
+            "description": "Ordered list of tasks in this item.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.output.Task"
+            },
+            "type": "array"
+          },
+          "waiting_on_you": {
+            "default": [],
+            "description": "Reviews or decisions on this item's tasks whose reviewer or target is the user.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.output.ItemWaiting"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "project",
+          "name",
+          "outcome",
+          "owner",
+          "is_upkeep",
+          "created_ms",
+          "closed_ms",
+          "status",
+          "counts",
+          "waiting_on_you",
+          "cross_item_edges",
+          "tasks",
+          "events"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.ItemCounts": {
+        "description": "Counts of tasks in an item by [`TaskState`].",
+        "properties": {
+          "backlog": {
+            "description": "Tasks in `backlog`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "blocked": {
+            "description": "Tasks in `blocked`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cancelled": {
+            "description": "Tasks in `cancelled`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "doing": {
+            "description": "Tasks in `doing`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "done": {
+            "description": "Tasks in `done`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "review": {
+            "description": "Tasks in `review`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "todo": {
+            "description": "Tasks in `todo`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "backlog",
+          "todo",
+          "doing",
+          "review",
+          "blocked",
+          "done",
+          "cancelled"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.ItemEvent": {
+        "description": "One row of `item_events`: an item-level lifecycle or task-move event.",
+        "properties": {
+          "actor": {
+            "description": "Actor (`user`, `agent:<name>`, `system`).",
+            "type": "string"
+          },
+          "at_ms": {
+            "description": "ms since epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "from_item": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.ItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Source item on a task move."
+          },
+          "id": {
+            "description": "uuidv7 event id.",
+            "type": "string"
+          },
+          "item": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.ItemId"
+              }
+            ],
+            "description": "Item this event belongs to."
+          },
+          "kind": {
+            "description": "Event kind (`created`, `updated`, `task_moved`, `closed`, `reopened`).",
+            "type": "string"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.TaskId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Task involved (e.g. moved task)."
+          },
+          "to_item": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.ItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Target item on a task move."
+          }
+        },
+        "required": [
+          "id",
+          "item",
+          "kind",
+          "task",
+          "from_item",
+          "to_item",
+          "actor",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.ItemId": {
+        "description": "Item id: uuidv7 as text (same scheme as [`TaskId`]).",
+        "type": "string"
+      },
+      "method.tasks.output.ItemStatus": {
+        "description": "Computed status of an item (never set by hand).",
+        "oneOf": [
+          {
+            "const": "moving",
+            "description": "Any task is `doing`.",
+            "type": "string"
+          },
+          {
+            "const": "in_review",
+            "description": "None `doing`, some in `review`.",
+            "type": "string"
+          },
+          {
+            "const": "waiting",
+            "description": "Everything open is `blocked`.",
+            "type": "string"
+          },
+          {
+            "const": "ready",
+            "description": "Only `todo` (or empty item).",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "Every task is `done` or `cancelled` (or the last open task left).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.tasks.output.ItemWaiting": {
+        "description": "A review or decision on a task in an item whose reviewer or target is the user.",
+        "properties": {
+          "head": {
+            "description": "Summary or question head sentence.",
+            "type": "string"
+          },
+          "key": {
+            "description": "Packet key (`review:<task>` or `decision:<id>`).",
+            "type": "string"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.PacketKind"
+              }
+            ],
+            "description": "`review` or `decision`."
+          },
+          "since_ms": {
+            "description": "When it began waiting (ms since epoch).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "task": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.TaskId"
+              }
+            ],
+            "description": "Task id."
+          },
+          "title": {
+            "description": "Task title.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "title",
+          "kind",
+          "key",
+          "since_ms",
+          "head"
         ],
         "type": "object"
       },
@@ -170682,6 +171455,21 @@
               "type"
             ],
             "type": "object"
+          }
+        ]
+      },
+      "method.tasks.output.PacketKind": {
+        "description": "What the packet is for.",
+        "oneOf": [
+          {
+            "const": "decision",
+            "description": "An escalation: the question with its options.",
+            "type": "string"
+          },
+          {
+            "const": "review",
+            "description": "A hand-over to review: the claimed status and where to look.",
+            "type": "string"
           }
         ]
       },
@@ -170830,6 +171618,18 @@
               }
             ],
             "description": "uuidv7."
+          },
+          "item": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.ItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Item this task belongs to (at most one); `None` = not in any item."
           },
           "next_wake_after_ms": {
             "description": "Back-off: no wake is delivered before this (ms since epoch).",
@@ -170981,6 +171781,7 @@
           "home",
           "cost",
           "cost_flag",
+          "item",
           "accent"
         ],
         "type": "object"
@@ -171207,6 +172008,364 @@
         ],
         "type": "object"
       },
+      "method.tasks.receiver.CrossItemEdge": {
+        "description": "Cross-item dependency edge: `count` blocker links from tasks in `from` (A) to tasks in `to` (B).",
+        "properties": {
+          "count": {
+            "description": "Number of blocker links for the `(from, to)` pair.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "from": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.ItemId"
+              }
+            ],
+            "description": "Item containing the blocked task(s)."
+          },
+          "to": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.ItemId"
+              }
+            ],
+            "description": "Item containing the blocker task(s)."
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "count"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.Item": {
+        "description": "The item record: the level above tasks.",
+        "properties": {
+          "closed_ms": {
+            "description": "ms since epoch when closed (`None` while open; always `None` for Upkeep).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "counts": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.ItemCounts"
+              }
+            ],
+            "description": "Task counts by state."
+          },
+          "created_ms": {
+            "description": "ms since epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cross_item_edges": {
+            "default": [],
+            "description": "Cross-item edges: tasks in this item (`from`) blocked on tasks in another item (`to`), counted per `(from, to)` pair.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.receiver.CrossItemEdge"
+            },
+            "type": "array"
+          },
+          "events": {
+            "default": [],
+            "description": "Item-level events (populated on `item_get`, including task move events recorded on both items).",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.receiver.ItemEvent"
+            },
+            "type": "array"
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.ItemId"
+              }
+            ],
+            "description": "uuidv7."
+          },
+          "is_upkeep": {
+            "default": false,
+            "description": "Whether this is the project's built-in Upkeep item (auto-created on first use; never closes).",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Short name.",
+            "type": "string"
+          },
+          "outcome": {
+            "description": "One-sentence outcome.",
+            "type": "string"
+          },
+          "owner": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.Owner"
+              }
+            ],
+            "description": "Owner."
+          },
+          "project": {
+            "description": "Project label (`None` = unfiled).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.ItemStatus"
+              }
+            ],
+            "description": "Computed status (never set by hand)."
+          },
+          "tasks": {
+            "default": [],
+            "description": "Ordered list of tasks in this item.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.receiver.Task"
+            },
+            "type": "array"
+          },
+          "waiting_on_you": {
+            "default": [],
+            "description": "Reviews or decisions on this item's tasks whose reviewer or target is the user.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.receiver.ItemWaiting"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "outcome",
+          "owner",
+          "created_ms",
+          "status",
+          "counts"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.ItemCounts": {
+        "description": "Counts of tasks in an item by [`TaskState`].",
+        "properties": {
+          "backlog": {
+            "description": "Tasks in `backlog`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "blocked": {
+            "description": "Tasks in `blocked`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cancelled": {
+            "description": "Tasks in `cancelled`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "doing": {
+            "description": "Tasks in `doing`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "done": {
+            "description": "Tasks in `done`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "review": {
+            "description": "Tasks in `review`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "todo": {
+            "description": "Tasks in `todo`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "backlog",
+          "todo",
+          "doing",
+          "review",
+          "blocked",
+          "done",
+          "cancelled"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.ItemEvent": {
+        "description": "One row of `item_events`: an item-level lifecycle or task-move event.",
+        "properties": {
+          "actor": {
+            "description": "Actor (`user`, `agent:<name>`, `system`).",
+            "type": "string"
+          },
+          "at_ms": {
+            "description": "ms since epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "from_item": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.ItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Source item on a task move."
+          },
+          "id": {
+            "description": "uuidv7 event id.",
+            "type": "string"
+          },
+          "item": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.ItemId"
+              }
+            ],
+            "description": "Item this event belongs to."
+          },
+          "kind": {
+            "description": "Event kind (`created`, `updated`, `task_moved`, `closed`, `reopened`).",
+            "type": "string"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.TaskId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Task involved (e.g. moved task)."
+          },
+          "to_item": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.ItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Target item on a task move."
+          }
+        },
+        "required": [
+          "id",
+          "item",
+          "kind",
+          "actor",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.ItemId": {
+        "description": "Item id: uuidv7 as text (same scheme as [`TaskId`]).",
+        "type": "string"
+      },
+      "method.tasks.receiver.ItemStatus": {
+        "description": "Computed status of an item (never set by hand).",
+        "oneOf": [
+          {
+            "const": "moving",
+            "description": "Any task is `doing`.",
+            "type": "string"
+          },
+          {
+            "const": "in_review",
+            "description": "None `doing`, some in `review`.",
+            "type": "string"
+          },
+          {
+            "const": "waiting",
+            "description": "Everything open is `blocked`.",
+            "type": "string"
+          },
+          {
+            "const": "ready",
+            "description": "Only `todo` (or empty item).",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "Every task is `done` or `cancelled` (or the last open task left).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.tasks.receiver.ItemWaiting": {
+        "description": "A review or decision on a task in an item whose reviewer or target is the user.",
+        "properties": {
+          "head": {
+            "description": "Summary or question head sentence.",
+            "type": "string"
+          },
+          "key": {
+            "description": "Packet key (`review:<task>` or `decision:<id>`).",
+            "type": "string"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.PacketKind"
+              }
+            ],
+            "description": "`review` or `decision`."
+          },
+          "since_ms": {
+            "description": "When it began waiting (ms since epoch).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "task": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.TaskId"
+              }
+            ],
+            "description": "Task id."
+          },
+          "title": {
+            "description": "Task title.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "title",
+          "kind",
+          "key",
+          "since_ms",
+          "head"
+        ],
+        "type": "object"
+      },
       "method.tasks.receiver.Kind": {
         "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<id>` for an open terminal.",
         "oneOf": [
@@ -171331,6 +172490,21 @@
               "type"
             ],
             "type": "object"
+          }
+        ]
+      },
+      "method.tasks.receiver.PacketKind": {
+        "description": "What the packet is for.",
+        "oneOf": [
+          {
+            "const": "decision",
+            "description": "An escalation: the question with its options.",
+            "type": "string"
+          },
+          {
+            "const": "review",
+            "description": "A hand-over to review: the claimed status and where to look.",
+            "type": "string"
           }
         ]
       },
@@ -171479,6 +172653,18 @@
               }
             ],
             "description": "uuidv7."
+          },
+          "item": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.ItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Item this task belongs to (at most one); `None` = not in any item."
           },
           "next_wake_after_ms": {
             "description": "Back-off: no wake is delivered before this (ms since epoch).",
@@ -188918,6 +190104,124 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "nodes"
+    },
+    {
+      "name": "item_create",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "input",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.tasks.input.ItemCreate"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.tasks.output.Item"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.tasks.receiver.Item"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "tasks"
+    },
+    {
+      "name": "item_get",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.tasks.output.Item"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.tasks.receiver.Item"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "tasks"
+    },
+    {
+      "name": "item_list",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "filter",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.tasks.input.ItemFilter"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.tasks.output.Item"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.tasks.receiver.Item"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "tasks"
+    },
+    {
+      "name": "item_update",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "patch",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.tasks.input.ItemPatch"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.tasks.output.Item"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.tasks.receiver.Item"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "tasks"
     },
     {
       "name": "job_history",
@@ -209104,6 +210408,17 @@
           "$ref": "#/components/schemas/event.environments_2echanged.output.EnvironmentsEvent"
         },
         "topic": "environments.changed",
+        "version": 1
+      },
+      {
+        "exposure": "public",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.items_2echanged.receiver.ItemChanged"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.items_2echanged.output.ItemChanged"
+        },
+        "topic": "items.changed",
         "version": 1
       },
       {

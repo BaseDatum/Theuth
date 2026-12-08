@@ -97,6 +97,12 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
             }
             return;
         }
+        Some("ItemChanged") => {
+            if let Ok(ev) = <tasks::ItemChanged as serde::Deserialize>::deserialize(v) {
+                rt.publish(ev).await;
+            }
+            return;
+        }
         // Universal panes: `LayoutCommandResolved { id }` is matched by tag so `{ id }`
         // never collides with another single-field event in `republish!`.
         Some("LayoutCommandResolved") => {

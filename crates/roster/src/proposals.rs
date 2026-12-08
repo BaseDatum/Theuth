@@ -46,6 +46,7 @@ pub fn hire_task(file: &AgentFile, proposed_by: &str, manager: tasks::Owner) -> 
         blockers: vec![],
         accent: None,
         why: None,
+        item: None,
     }
 }
 
@@ -108,6 +109,7 @@ pub fn knowledge_review_task(
         blockers: vec![],
         accent: None,
         why: None,
+        item: None,
     }
 }
 

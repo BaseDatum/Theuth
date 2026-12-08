@@ -4159,6 +4159,7 @@ impl Roster {
             blockers: vec![],
             accent: None,
             why: None,
+            item: None,
         };
         let crossed = budget::crossed(&f.budget, before, after);
         if let Some(t) = crossed {
@@ -9166,6 +9167,7 @@ pub(crate) mod tests {
                 blockers: vec![],
                 accent: None,
                 why: None,
+                item: None,
             },
             created_by: "user".into(),
             session: None,

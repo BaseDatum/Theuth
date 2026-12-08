@@ -13,8 +13,8 @@ use sqlx::sqlite::{
 
 use crate::packet::Packet;
 use crate::types::{
-    Checkout, Owner, Priority, StaleDoingTask, Task, TaskEvent, TaskFilter, TaskId, TaskState,
-    Wake, WakeComment, WakeReason,
+    Checkout, ItemEvent, ItemId, Owner, Priority, StaleDoingTask, Task, TaskEvent, TaskFilter,
+    TaskId, TaskState, Wake, WakeComment, WakeReason,
 };
 
 /// Origin stamped into every `hlc`: the mesh engine id once known, else `local`.
@@ -97,6 +97,7 @@ struct Row {
     priority: String,
     home: Option<String>,
     accent: Option<String>,
+    item: Option<String>,
 }
 
 fn state_of(s: &str) -> TaskState {
@@ -164,6 +165,7 @@ impl From<Row> for Task {
             priority: Priority::parse(&r.priority).unwrap_or_default(),
             home: r.home,
             accent: r.accent,
+            item: r.item.map(ItemId),
             cost: None,
             cost_flag: None,
         }
@@ -173,7 +175,7 @@ impl From<Row> for Task {
 const COLS: &str = "id, title, brief, owner, state, reviewer, blockers_json, parent, project, where_, \
                     harness, external_json, thread, checkout_json, schedule_name, schedule_fire_ms, \
                     created_by, created_ms, updated_ms, no_progress_count, next_wake_after_ms, done_when, \
-                    attachments_json, priority, home, resolved_blockers_json, accent";
+                    attachments_json, priority, home, resolved_blockers_json, accent, item";
 
 impl Store {
     /// Open or create the file and run the migrations.
@@ -302,17 +304,17 @@ impl Store {
         let sql = if reopen {
             format!(
                 "INSERT INTO tasks ({COLS}, hlc) VALUES \
-                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28) \
+                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29) \
                  ON CONFLICT(id) DO UPDATE SET {}, \
                  reopened_after = CASE \
-                     WHEN ?29 IS NOT NULL AND (tasks.reopened_after IS NULL OR ?29 > tasks.reopened_after) \
-                     THEN ?29 ELSE tasks.reopened_after END",
+                     WHEN ?30 IS NOT NULL AND (tasks.reopened_after IS NULL OR ?30 > tasks.reopened_after) \
+                     THEN ?30 ELSE tasks.reopened_after END",
                 *SET
             )
         } else {
             format!(
                 "INSERT INTO tasks ({COLS}, hlc) VALUES \
-                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28) \
+                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29) \
                  ON CONFLICT(id) DO UPDATE SET {}",
                 *SET
             )
@@ -345,6 +347,7 @@ impl Store {
             .bind(&t.home)
             .bind(serde_json::to_string(&t.resolved_blockers)?)
             .bind(&t.accent)
+            .bind(t.item.as_ref().map(|i| i.0.as_str()))
             .bind(&next_hlc);
         if reopen {
             q = q.bind(prev_hlc_text.as_deref());
@@ -387,12 +390,14 @@ impl Store {
             "SELECT {COLS} FROM tasks WHERE (?1 IS NULL OR owner = ?1) \
              AND (?2 IS NULL OR state IN (SELECT value FROM json_each(?2))) \
              AND (?3 IS NULL OR where_ = ?3) AND (?4 IS NULL OR project = ?4) \
+             AND (?5 IS NULL OR item = ?5) \
              ORDER BY project IS NULL, project, created_ms"
         )))
         .bind(&f.owner)
         .bind(states)
         .bind(&f.engine)
         .bind(&f.project)
+        .bind(&f.item)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(Task::from).collect())
@@ -1373,6 +1378,238 @@ impl Store {
         }
         Ok(out)
     }
+
+    // ---- items & item_events -----------------------------------------------
+
+    /// Insert or update an item row (UPSERT so `replica::attach` captures only changed columns).
+    pub async fn put_item(&self, item: &StoredItem) -> anyhow::Result<()> {
+        let mut conn = self.pool.acquire().await?;
+        let prev_hlc_text: Option<String> =
+            sqlx::query_scalar("SELECT hlc FROM items WHERE id = ?")
+                .bind(&item.id.0)
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten();
+        let prev_hlc = prev_hlc_text.as_deref().and_then(replica::Hlc::parse);
+        let next_hlc = self.stamp_hlc(item.updated_ms, prev_hlc.as_ref());
+        let order_json = serde_json::to_string(&item.task_order)?;
+        sqlx::query(
+            "INSERT INTO items (id, project, name, outcome, owner, is_upkeep, task_order_json, \
+             created_ms, closed_ms, updated_ms, hlc) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+             ON CONFLICT(id) DO UPDATE SET \
+               project = excluded.project, \
+               name = excluded.name, \
+               outcome = excluded.outcome, \
+               owner = excluded.owner, \
+               is_upkeep = excluded.is_upkeep, \
+               task_order_json = excluded.task_order_json, \
+               created_ms = excluded.created_ms, \
+               closed_ms = excluded.closed_ms, \
+               updated_ms = excluded.updated_ms, \
+               hlc = excluded.hlc",
+        )
+        .bind(&item.id.0)
+        .bind(&item.project)
+        .bind(&item.name)
+        .bind(&item.outcome)
+        .bind(item.owner.to_string())
+        .bind(i64::from(item.is_upkeep))
+        .bind(order_json)
+        .bind(item.created_ms as i64)
+        .bind(item.closed_ms.map(|v| v as i64))
+        .bind(item.updated_ms as i64)
+        .bind(&next_hlc)
+        .execute(&mut *conn)
+        .await?;
+        Ok(())
+    }
+
+    /// One stored item row by id.
+    pub async fn get_item(&self, id: &ItemId) -> anyhow::Result<Option<StoredItem>> {
+        let row: Option<ItemRow> = sqlx::query_as(
+            "SELECT id, project, name, outcome, owner, is_upkeep, task_order_json, \
+             created_ms, closed_ms, updated_ms FROM items WHERE id = ?",
+        )
+        .bind(&id.0)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(StoredItem::from))
+    }
+
+    /// Every stored item row matching optional `project` / `owner`, project (NULL last) then
+    /// non-Upkeep before Upkeep, then oldest first.
+    pub async fn list_items(
+        &self,
+        project: Option<&str>,
+        owner: Option<&str>,
+    ) -> anyhow::Result<Vec<StoredItem>> {
+        let rows: Vec<ItemRow> = sqlx::query_as(
+            "SELECT id, project, name, outcome, owner, is_upkeep, task_order_json, \
+             created_ms, closed_ms, updated_ms FROM items \
+             WHERE (?1 IS NULL OR project = ?1) AND (?2 IS NULL OR owner = ?2) \
+             ORDER BY project IS NULL, project, is_upkeep, created_ms, id",
+        )
+        .bind(project)
+        .bind(owner)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(StoredItem::from).collect())
+    }
+
+    /// Existing built-in Upkeep item for `project` (`None` = unfiled), if already created.
+    pub async fn upkeep_item(&self, project: Option<&str>) -> anyhow::Result<Option<StoredItem>> {
+        let row: Option<ItemRow> = sqlx::query_as(
+            "SELECT id, project, name, outcome, owner, is_upkeep, task_order_json, \
+             created_ms, closed_ms, updated_ms FROM items \
+             WHERE is_upkeep = 1 AND project IS ?1 \
+             ORDER BY created_ms ASC, id ASC LIMIT 1",
+        )
+        .bind(project)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(StoredItem::from))
+    }
+
+    /// Tasks belonging to `item`, oldest first.
+    pub async fn tasks_in_item(&self, item: &ItemId) -> anyhow::Result<Vec<Task>> {
+        let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLS} FROM tasks WHERE item = ? ORDER BY created_ms ASC, id ASC"
+        )))
+        .bind(&item.0)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(Task::from).collect())
+    }
+
+    /// Append one item-level event row, stamping uuidv7 `id`, `origin`, and causal `hlc`.
+    pub async fn add_item_event(&self, e: &ItemEvent) -> anyhow::Result<ItemEvent> {
+        let mut conn = self.pool.acquire().await?;
+        let prev_hlc_text: Option<String> =
+            sqlx::query_scalar("SELECT MAX(hlc) FROM item_events WHERE item = ?")
+                .bind(&e.item.0)
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten();
+        let prev_hlc = prev_hlc_text.as_deref().and_then(replica::Hlc::parse);
+        let next_hlc = self.stamp_hlc(e.at_ms, prev_hlc.as_ref());
+        let origin = self.hlc_origin();
+        let id = if e.id.is_empty() {
+            uuid::Uuid::now_v7().to_string()
+        } else {
+            e.id.clone()
+        };
+        sqlx::query(
+            "INSERT INTO item_events (id, item, kind, task, from_item, to_item, actor, at_ms, origin, hlc) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        )
+        .bind(&id)
+        .bind(&e.item.0)
+        .bind(&e.kind)
+        .bind(e.task.as_ref().map(|t| t.0.as_str()))
+        .bind(e.from_item.as_ref().map(|i| i.0.as_str()))
+        .bind(e.to_item.as_ref().map(|i| i.0.as_str()))
+        .bind(&e.actor)
+        .bind(e.at_ms as i64)
+        .bind(&origin)
+        .bind(&next_hlc)
+        .execute(&mut *conn)
+        .await?;
+        Ok(ItemEvent { id, ..e.clone() })
+    }
+
+    /// Item-level events of `item`, ordered by `hlc` ascending (then `id`).
+    pub async fn item_events(&self, item: &ItemId) -> anyhow::Result<Vec<ItemEvent>> {
+        type R = (
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            String,
+            i64,
+        );
+        let rows: Vec<R> = sqlx::query_as(
+            "SELECT id, item, kind, task, from_item, to_item, actor, at_ms FROM item_events \
+             WHERE item = ? ORDER BY hlc ASC, id ASC",
+        )
+        .bind(&item.0)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(id, item, kind, task, from_item, to_item, actor, at_ms)| ItemEvent {
+                    id,
+                    item: ItemId(item),
+                    kind,
+                    task: task.map(TaskId),
+                    from_item: from_item.map(ItemId),
+                    to_item: to_item.map(ItemId),
+                    actor,
+                    at_ms: at_ms as u64,
+                },
+            )
+            .collect())
+    }
+}
+
+/// Raw `items` table row as sqlite returns it.
+#[derive(sqlx::FromRow)]
+struct ItemRow {
+    id: String,
+    project: Option<String>,
+    name: String,
+    outcome: String,
+    owner: String,
+    is_upkeep: i64,
+    task_order_json: String,
+    created_ms: i64,
+    closed_ms: Option<i64>,
+    updated_ms: i64,
+}
+
+/// Persisted fields of one item (before computed status, counts, edges, and tasks are attached).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredItem {
+    /// uuidv7.
+    pub id: ItemId,
+    /// Project label (`None` = unfiled).
+    pub project: Option<String>,
+    /// Short name.
+    pub name: String,
+    /// One-sentence outcome.
+    pub outcome: String,
+    /// Owner.
+    pub owner: Owner,
+    /// Built-in per-project Upkeep item (never closes).
+    pub is_upkeep: bool,
+    /// Explicit task ordering (task ids).
+    pub task_order: Vec<TaskId>,
+    /// ms since epoch.
+    pub created_ms: u64,
+    /// ms since epoch when closed (`None` while open).
+    pub closed_ms: Option<u64>,
+    /// ms since epoch of last write.
+    pub updated_ms: u64,
+}
+
+impl From<ItemRow> for StoredItem {
+    fn from(r: ItemRow) -> Self {
+        Self {
+            id: ItemId(r.id),
+            project: r.project,
+            name: r.name,
+            outcome: r.outcome,
+            owner: r.owner.parse().unwrap_or(Owner::User),
+            is_upkeep: r.is_upkeep != 0,
+            task_order: serde_json::from_str(&r.task_order_json).unwrap_or_default(),
+            created_ms: r.created_ms as u64,
+            closed_ms: r.closed_ms.map(|v| v as u64),
+            updated_ms: r.updated_ms as u64,
+        }
+    }
 }
 
 /// Maximum number of recent `done` peers fetched per owner for cost-flag medians.
@@ -1864,6 +2101,7 @@ mod tests {
             cost: None,
             cost_flag: None,
             accent: None,
+            item: None,
         };
         let t_stale = mk("t-stale", super::TaskState::Doing, t0);
         let t_fresh = mk("t-fresh", super::TaskState::Doing, t0 + stale_ms - 1_000);

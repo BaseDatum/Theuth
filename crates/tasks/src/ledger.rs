@@ -13,9 +13,9 @@ use crate::packet;
 use crate::store::Store;
 use crate::thread::Thread;
 use crate::types::{
-    Checkout, DoneBecause, Owner, Priority, Task, TaskChangeKind, TaskChanged, TaskCreate,
-    TaskEvent, TaskFilter, TaskId, TaskPatch, TaskState, Wake, WakeComment, WakeReason,
-    parse_accent,
+    Checkout, DoneBecause, ItemChangeKind, ItemChanged, ItemId, Owner, Priority, Task,
+    TaskChangeKind, TaskChanged, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch, TaskState,
+    Wake, WakeComment, WakeReason, parse_accent,
 };
 use serde::{Deserialize, Serialize};
 
@@ -457,6 +457,9 @@ pub struct Ledger {
     /// 214 D3: every committed change goes here as a [`TaskChanged`]; the
     /// plugin publishes it on the bus. `None` = nobody listens.
     pub changed: Option<tokio::sync::mpsc::UnboundedSender<TaskChanged>>,
+    /// Every committed item change goes here as an [`ItemChanged`]; the plugin
+    /// publishes it on the bus as `items.changed`. `None` = nobody listens.
+    pub item_changed: Option<tokio::sync::mpsc::UnboundedSender<ItemChanged>>,
     /// Master kill switch (`pause_all`): while paused, every wake is held
     /// unclaimed in SQLite without back-off and dispatched once on resume.
     pub pause_all: Option<runtime::PauseAllGate>,
@@ -713,6 +716,7 @@ impl Ledger {
             misplaced: HashSet::new(),
             released_continuing_children: Vec::new(),
             changed: None,
+            item_changed: None,
             pause_all: None,
             cost: None,
             cost_cache: std::sync::Mutex::new(crate::cost::CostCache::default()),
@@ -879,7 +883,7 @@ impl Ledger {
         Ok(())
     }
 
-    fn now(&self) -> u64 {
+    pub(crate) fn now(&self) -> u64 {
         (self.clock)()
     }
 
@@ -946,6 +950,9 @@ impl Ledger {
                 project: t.project.clone(),
                 kind,
             });
+        }
+        if let Some(item_id) = &t.item {
+            self.emit_item_changed(item_id, t.project.as_deref(), ItemChangeKind::Updated);
         }
     }
 
@@ -1054,7 +1061,7 @@ impl Ledger {
     }
 
     /// Fill `cost` and `cost_flag` on `tasks` using batched store/provider queries.
-    async fn enrich_costs(&self, tasks: &mut [Task]) {
+    pub(crate) async fn enrich_costs(&self, tasks: &mut [Task]) {
         let Some(provider) = &self.cost else {
             return;
         };
@@ -1637,9 +1644,19 @@ impl Ledger {
             None => None,
         };
         let inherited_project = parent
-            .and_then(|p| p.project)
-            .and_then(|p| agent::project::normalize_project(Some(&p)).ok().flatten());
-        let project = explicit_project.or(inherited_project);
+            .as_ref()
+            .and_then(|p| p.project.as_deref())
+            .and_then(|p| agent::project::normalize_project(Some(p)).ok().flatten());
+        let mut project = explicit_project.or(inherited_project);
+        let resolved_item = self
+            .resolve_create_item(input.item.as_deref(), parent.as_ref(), project.as_deref())
+            .await?;
+        if project.is_none()
+            && let Some(it) = &resolved_item
+        {
+            project = it.project.clone();
+        }
+        let item_id = resolved_item.as_ref().map(|it| it.id.clone());
         tools::project_gate::check_not_archived(project.as_deref())?;
         let mut t = Task {
             title: input.title,
@@ -1672,6 +1689,7 @@ impl Ledger {
             // 182 D2: before the mesh named us, `set_engine` stamps it.
             home,
             accent,
+            item: item_id,
             cost: None,
             cost_flag: None,
             id,
@@ -1686,6 +1704,9 @@ impl Ledger {
             )
             .await;
         self.save(&t).await?;
+        if let Some(ref iid) = t.item {
+            self.on_task_added_to_item(iid, &t).await?;
+        }
         self.event(
             &t,
             created_by,
@@ -1766,6 +1787,7 @@ impl Ledger {
             blockers: vec![],
             accent: None,
             why: None,
+            item: None,
         };
         let mut t = self
             .create(input, "system", None, WakeReason::Schedule)
@@ -2186,6 +2208,13 @@ impl Ledger {
             }
         };
         let accent = patch.accent.take().map(|a| parse_accent(&a)).transpose()?;
+        let next_item: Option<Option<ItemId>> = match patch.item.take() {
+            None => None,
+            Some(raw) => {
+                let resolved = self.resolve_item_ref(&raw, next_project.as_deref()).await?;
+                Some(resolved.map(|it| it.id))
+            }
+        };
         let blockers = patch.blockers.clone().unwrap_or_else(|| t.blockers.clone());
         if let Some(to) = patch.state
             && to != t.state
@@ -2333,6 +2362,18 @@ impl Ledger {
             changes.push(("accent", t.accent.clone(), v.clone()));
             t.accent = v;
         }
+        let mut item_moved: Option<(Option<ItemId>, Option<ItemId>)> = None;
+        if let Some(v) = next_item
+            && v != t.item
+        {
+            changes.push((
+                "item",
+                t.item.as_ref().map(|i| i.0.clone()),
+                v.as_ref().map(|i| i.0.clone()),
+            ));
+            item_moved = Some((t.item.clone(), v.clone()));
+            t.item = v;
+        }
         if let Some(to) = patch.state
             && to != t.state
         {
@@ -2410,6 +2451,15 @@ impl Ledger {
         }
         for (field, b, a) in changes {
             self.event(&t, actor, session, field, b, a).await;
+        }
+        if let Some((from_item, to_item)) = item_moved {
+            self.handle_task_item_move(&t, from_item.as_ref(), to_item.as_ref(), actor)
+                .await?;
+        }
+        if t.state != before.state
+            && let Some(ref iid) = t.item
+        {
+            self.reconcile_item_state(iid, actor).await?;
         }
         if let Some((from, to)) = priority_change {
             self.say(
@@ -4762,6 +4812,8 @@ pub struct TaskListQuery {
     pub reviewer: Option<Owner>,
     /// Exact parent task id filter.
     pub parent: Option<TaskId>,
+    /// Exact item id filter.
+    pub item: Option<ItemId>,
     /// Maximum number of rows to return.
     pub limit: usize,
 }
@@ -4877,6 +4929,7 @@ impl Ledger {
             state: query.state.clone(),
             engine: None,
             project: query.project.clone(),
+            item: query.item.as_ref().map(|i| i.0.clone()),
             here: false,
         };
         let mut tasks = self.store.list(&filter).await.map_err(db)?;
@@ -5294,6 +5347,7 @@ pub(crate) mod tests {
                         blockers: vec![],
                         accent: None,
                         why: None,
+                        item: None,
                     },
                     "user",
                     None,
@@ -5457,6 +5511,7 @@ pub(crate) mod tests {
             blockers: vec![],
             accent: None,
             why: None,
+            item: None,
         };
         // Engineer cannot set priority on another agent's row at create time.
         let e = r
@@ -5516,6 +5571,7 @@ pub(crate) mod tests {
             blockers: vec![],
             accent: None,
             why: Some("customer impact".into()),
+            item: None,
         };
         let t = r
             .ledger
@@ -5665,6 +5721,7 @@ pub(crate) mod tests {
             blockers: vec![],
             accent: None,
             why: why.map(str::to_owned),
+            item: None,
         };
 
         // Manager creating a report's row with priority is allowed and logs one thread line.
@@ -5833,6 +5890,7 @@ pub(crate) mod tests {
             blockers: vec![],
             accent: None,
             why: None,
+            item: None,
         };
         let err = r
             .ledger
@@ -5941,6 +5999,7 @@ pub(crate) mod tests {
                     blockers: vec![],
                     accent: None,
                     why: Some(format!("  line1\nline2\t{}🚀🔥🎉", "é".repeat(190))),
+                    item: None,
                 },
                 "agent:theuth",
                 None,
@@ -6017,6 +6076,7 @@ pub(crate) mod tests {
             blockers: vec![],
             accent: None,
             why: None,
+            item: None,
         };
 
         // Child above parent's superior-set cap (High) is refused.
@@ -6557,6 +6617,7 @@ pub(crate) mod tests {
             blockers: vec![],
             accent: None,
             why: None,
+            item: None,
         };
         let t = r
             .ledger
@@ -6935,6 +6996,7 @@ pub(crate) mod tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,
@@ -7035,6 +7097,7 @@ pub(crate) mod tests {
                         blockers: vec![],
                         accent: None,
                         why: None,
+                        item: None,
                     },
                     "agent:lead",
                     None,
@@ -7203,6 +7266,7 @@ pub(crate) mod tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,
@@ -7230,6 +7294,7 @@ pub(crate) mod tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,
@@ -10284,6 +10349,7 @@ pub(crate) mod tests {
             blockers: vec![],
             accent: None,
             why: None,
+            item: None,
         };
         let ranked = r
             .ledger
@@ -10662,6 +10728,7 @@ pub(crate) mod tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,
@@ -11018,6 +11085,7 @@ pub(crate) mod tests {
             blockers: blockers.iter().map(|b| (*b).to_owned()).collect(),
             accent: None,
             why: None,
+            item: None,
         }
     }
 
@@ -13586,6 +13654,7 @@ pub(crate) mod tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,
@@ -13613,6 +13682,7 @@ pub(crate) mod tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,
@@ -13691,6 +13761,7 @@ pub(crate) mod tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "schedule:x",
                 Some("s-sched"),
@@ -13721,6 +13792,7 @@ pub(crate) mod tests {
                     blockers: vec![],
                     accent: None,
                     why: None,
+                    item: None,
                 },
                 "user",
                 None,

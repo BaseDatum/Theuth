@@ -349,7 +349,7 @@ pub const CATEGORIES: &[CategoryDef] = &[
             "space_list",
             "session_move",
         ],
-        prefixes: &["task_"],
+        prefixes: &["task_", "item_"],
     },
     CategoryDef {
         id: "schedules",
