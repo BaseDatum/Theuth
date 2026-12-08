@@ -126,6 +126,7 @@ pub mod clock;
 pub mod communication;
 pub mod compact;
 pub mod context;
+pub mod context_marks;
 pub mod continuation;
 mod diff_output;
 pub mod dreaming_ledger;
@@ -353,8 +354,9 @@ pub use log_index::{LogConfig, LogIndex, LogIndexState, LogIndexStatus, LogNotic
 pub use loop_::SUBAGENT_COMPACT_AT;
 pub use models::LimitSource;
 pub use supervisor::{
-    ActivityOf, Agents, Broadcast, DeliverParkedChildResult, Identity, IdentitySource,
-    InboxPersona, InstallIdentitySource, ListActivity, ReparentChild, SuspendForBackground,
+    ActivityOf, AgentLimitGate, Agents, Broadcast, DeliverParkedChildResult, Identity,
+    IdentitySource, InboxPersona, InstallIdentitySource, InstallLimitGate, LimitDecision,
+    ListActivity, LiveChildInfo, ReparentChild, SessionLineage, SuspendForBackground,
     ThawFromBackground, suspend_engine, suspended, thaw_engine,
 };
 #[cfg(not(target_os = "ios"))]

@@ -49,25 +49,54 @@ pub fn stamp(now: DateTime<Local>, last: Option<DateTime<Utc>>) -> String {
 /// [`TIME_STAMP_GAP`] since the last one. A text that already opens with a
 /// `<time` line is left alone. Updates `last` when a stamp is written.
 pub fn prepend_due(text: &mut String, now: DateTime<Local>, last: &mut Option<DateTime<Utc>>) {
+    prepend_due_with_ctx(text, now, last, None, false);
+}
+
+/// Like [`prepend_due`], optionally attaching a concise per-turn context meter
+/// `ctx="…"` attribute on the `<time …/>` line whenever a stamp is due (or when
+/// `force_ctx` is true, e.g. when trim marks are pending). Persisted once on the
+/// turn opener so the request remains a byte-prefix extension across rounds and turns.
+pub fn prepend_due_with_ctx(
+    text: &mut String,
+    now: DateTime<Local>,
+    last: &mut Option<DateTime<Utc>>,
+    ctx: Option<&str>,
+    force_ctx: bool,
+) {
     if text.trim_start().starts_with("<time ") {
         return;
     }
     let now_utc = now.with_timezone(&Utc);
-    if last.is_some_and(|l| since(l, now_utc) < TIME_STAMP_GAP) {
+    let time_due = !last.is_some_and(|l| since(l, now_utc) < TIME_STAMP_GAP);
+    let ctx_attr = ctx
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.replace('"', "'"));
+    let line = if time_due {
+        let mut s = stamp(now, *last);
+        if let Some(c) = ctx_attr {
+            // Insert ` ctx="..."` just before `/>`.
+            if let Some(prefix) = s.strip_suffix("/>") {
+                s = format!("{prefix} ctx=\"{c}\"/>");
+            }
+        }
+        *last = Some(now_utc);
+        s
+    } else if force_ctx && let Some(c) = ctx_attr {
+        format!("<time ctx=\"{c}\"/>")
+    } else {
         return;
-    }
-    let line = stamp(now, *last);
+    };
     text.reserve(line.len() + 1);
     text.insert(0, '\n');
     text.insert_str(0, &line);
-    *last = Some(now_utc);
 }
 
 /// `text` without a leading `<time …/>` line, for readers that inspect the
 /// first characters of a user message (skill injections, titles, hints).
 pub fn strip(text: &str) -> &str {
     let t = text.trim_start();
-    if !t.starts_with(OPEN) {
+    if !t.starts_with("<time ") {
         return text;
     }
     match t.find("/>") {

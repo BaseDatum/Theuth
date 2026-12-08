@@ -112,7 +112,9 @@ vi.mock('@/components/ui/button', async (original) => {
   }
 })
 
-// The page reads the clock itself: the fixture is relative to it.
+// The page reads the clock itself: the fixture is relative to it, so the clock is pinned at NOW for every test (beforeEach below).
+// An unpinned clock drifts from NOW by however long the file took to load and run, which a loaded machine stretches past
+// the whole seconds the 'last ack Ns ago' assertions expect.
 const NOW = Date.now()
 const H = 3_600_000
 const stat = (
@@ -213,6 +215,8 @@ const api = {
 vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), useApi: () => api }))
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(NOW)
   useConnection.getState().setDiscovery({ ...disconnected(), phase: 'legacy' })
   vi.clearAllMocks()
   mockCanPopout.mockReturnValue(true)

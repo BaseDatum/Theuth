@@ -50,6 +50,13 @@ pub(super) struct Boot {
     inflight: HashMap<SessionId, (Option<SessionId>, String)>,
 }
 
+impl Boot {
+    /// Whether `child` is queued or currently being respawned in this boot pass.
+    pub(super) fn contains(&self, child: SessionId) -> bool {
+        self.inflight.contains_key(&child) || self.pending.iter().any(|(_, c, _)| *c == child)
+    }
+}
+
 #[cfg(test)]
 impl Boot {
     pub(super) fn for_tests() -> Self {

@@ -63,6 +63,7 @@ import {
   type TerminalNode,
   terminalNodes,
 } from './CreateTerminal'
+import { usePinnedDeckOpen } from './Decks'
 import { CLOSE_DELAY, POPOVER_CAP } from './Rail'
 import {
   currentPaneTarget,
@@ -1065,7 +1066,8 @@ function useLibraryLanding() {
 
 function useLibrarySectionActive() {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  return sectionOf(pathname) === 'library'
+  const pinnedDeckOpen = usePinnedDeckOpen()
+  return sectionOf(pathname) === 'library' && !pinnedDeckOpen
 }
 
 function useDragHideClose(open: boolean, close: () => void) {

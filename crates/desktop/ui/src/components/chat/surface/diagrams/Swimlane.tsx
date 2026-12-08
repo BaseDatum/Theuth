@@ -6,13 +6,12 @@ import type { ElkNode } from 'elkjs/lib/elk-api.js'
 import { type ReactNode, useEffect, useMemo, useRef } from 'react'
 import type { z } from 'zod'
 import { describe, svgA11y, unitLabel } from '@/lib/diagram/a11y'
-import { ELK_OPTIONS, fnv, labelSize, nodeSize, norm } from '@/lib/diagram/elk'
-import { truncate } from '@/lib/diagram/label'
+import { ELK_OPTIONS, fnv, labelSize, nodeSize, norm, PAD_X, subExtra } from '@/lib/diagram/elk'
 import type { DiagramHostProps, UnitState } from '@/lib/diagram/types'
 import type { Units } from '@/lib/diagram/units'
 import type { DiagramTokens } from '@/lib/diagram-theme'
-import { EDGE_OPTIONS, flattenElk, FONT_PX, type Layout, LINE_PX, useDiagramTokens, useElkLayout } from '@/lib/graph-layout'
-import { ArrowMarkers, EdgePath, ElkFrame, Label, MARGIN, MONO, edgeUnit, paint, Shape, type Tip, TITLE_H, useGraphUnits } from '../Graph'
+import { EDGE_OPTIONS, flattenElk, FONT_PX, type Layout, useDiagramTokens, useElkLayout } from '@/lib/graph-layout'
+import { ArrowMarkers, EdgePath, ElkFrame, MARGIN, NodeText, edgeUnit, paint, Shape, type Tip, TITLE_H, useGraphUnits } from '../Graph'
 import type { swimlaneProps } from '../catalog'
 
 export type SwimlaneData = z.infer<typeof swimlaneProps>
@@ -52,7 +51,7 @@ export function toElk(p: SwimlaneData): ElkNode {
     id: 'root',
     layoutOptions: { ...ELK_OPTIONS, ...EDGE_OPTIONS, 'elk.direction': p.direction === 'TB' ? 'DOWN' : 'RIGHT', 'org.eclipse.elk.partitioning.activate': 'true' },
     children: p.steps.map((s) => {
-      const size = nodeSize(s.label, s.sub ? 1 : 0)
+      const size = nodeSize(s.label, [subExtra(s.sub)], { diamond: s.kind === 'decision' })
       const wide = s.kind === 'decision' || s.kind === 'data' ? 20 : 0
       return { id: `n:${s.id}`, width: size.w + wide, height: size.h, layoutOptions: { 'org.eclipse.elk.partitioning.partition': String(laneIndex[s.lane] ?? 0) } }
     }),
@@ -224,16 +223,7 @@ export function SwimlaneSvg({ props: p, layout: l, tokens: t, markerId, units, r
             <g key={n.id} opacity={pt.opacity} data-unit={n.id} data-kind={s.kind ?? 'step'} aria-description={s.ref ?? undefined} {...(units ? units.unit(n.id, unitLabel(s.label, s.sub, st)) : {})}>
               <rect x={n.x - 4} y={n.y - 4} width={n.w + 8} height={n.h + 8} fill="transparent" />
               <Shape kind={stepKind(s)} x={n.x} y={n.y} w={n.w} h={n.h} fill={pt.fill} fillOpacity={pt.fillOpacity} stroke={pt.stroke} strokeWidth={pt.strokeWidth} />
-              <Label text={s.label} cx={n.x + n.w / 2} cy={n.y + n.h / 2 - (s.sub ? LINE_PX / 2 : 0)} fill={t.foreground} t={t} weight={600} />
-              {s.sub && (() => {
-                const shownSub = truncate(s.sub, 40)
-                return (
-                  <text x={n.x + n.w / 2} y={n.y + n.h / 2 + LINE_PX / 2} textAnchor="middle" dominantBaseline="central" fontFamily={MONO} fontSize={11} fill={t.mutedForeground}>
-                    {shownSub !== s.sub && <title>{s.sub}</title>}
-                    {shownSub}
-                  </text>
-                )
-              })()}
+              <NodeText label={s.label} sub={s.sub} cx={n.x + n.w / 2} cy={n.y + n.h / 2} innerW={n.w - (s.kind === 'decision' || s.kind === 'data' ? 20 : 0) - 2 * PAD_X} t={t} fill={t.foreground} />
             </g>
           )
         })}

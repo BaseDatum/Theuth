@@ -157,10 +157,10 @@ pub fn apply(app: &AppHandle, win: &WebviewWindow) {
         guard.windows.insert(label.to_owned(), level);
         level
     };
-    if (level - DEFAULT).abs() > EPS {
-        if let Err(e) = win.set_zoom(level) {
-            tracing::warn!(window = %label, zoom = level, error = %e, "restore window zoom");
-        }
+    if (level - DEFAULT).abs() > EPS
+        && let Err(e) = win.set_zoom(level)
+    {
+        tracing::warn!(window = %label, zoom = level, error = %e, "restore window zoom");
     }
 }
 
@@ -172,10 +172,10 @@ pub fn apply_webview(app: &AppHandle, webview: &Webview) {
         return;
     }
     let level = current_level(app, label);
-    if (level - DEFAULT).abs() > EPS {
-        if let Err(e) = webview.set_zoom(level) {
-            tracing::warn!(window = %label, zoom = level, error = %e, "reapply webview zoom on page load");
-        }
+    if (level - DEFAULT).abs() > EPS
+        && let Err(e) = webview.set_zoom(level)
+    {
+        tracing::warn!(window = %label, zoom = level, error = %e, "reapply webview zoom on page load");
     }
 }
 
@@ -200,10 +200,10 @@ pub fn apply_action(app: &AppHandle, win: &WebviewWindow, action: Action) -> Res
         guard.level = next;
         guard.windows.insert(label.to_owned(), next);
     }
-    if let Some(path) = config_path(app) {
-        if let Err(e) = save_to(&path, next) {
-            tracing::warn!(path = %path.display(), zoom = next, error = %e, "persist desktop zoom");
-        }
+    if let Some(path) = config_path(app)
+        && let Err(e) = save_to(&path, next)
+    {
+        tracing::warn!(path = %path.display(), zoom = next, error = %e, "persist desktop zoom");
     }
     Ok(next)
 }
