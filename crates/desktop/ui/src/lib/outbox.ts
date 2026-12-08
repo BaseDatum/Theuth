@@ -69,6 +69,33 @@ export function cancelHeld(ids: string[]): void {
   for (const w of gone) w.reject(new HeldCancelled())
 }
 
+/**
+ * `p`, or `timeout()`'s error once `ms` of an open connection passed without it settling: the wait on a call's reply
+ * ("returns once queued": longer means a socket the OS never closed). Time the connection is lost does not count: a
+ * write held here (`hold`, `queueing`) has not been sent, so it cannot be late, and the hold stays its one owner. The
+ * clock stops when the connection is lost and restarts in full when it is open again (the held call goes out then).
+ */
+export async function deadline<T>(conn: ConnectionApi, p: Promise<T>, ms: number, timeout: () => Error): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let off = () => {}
+  const late = new Promise<never>((_, reject) => {
+    const sync = () => {
+      if (connectionLost(conn.getState())) {
+        clearTimeout(timer)
+        timer = undefined
+      } else if (timer === undefined) timer = setTimeout(() => reject(timeout()), ms)
+    }
+    sync()
+    off = conn.subscribe(sync)
+  })
+  try {
+    return await Promise.race([p, late])
+  } finally {
+    off()
+    clearTimeout(timer)
+  }
+}
+
 /** The held writes of one composer draft. */
 export const heldOf = (held: readonly Held[], key: string): Held[] => held.filter((h) => h.key === key)
 

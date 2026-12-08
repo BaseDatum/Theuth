@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Info } from '@/rpc/bindings/method.rpc_2dcompose.output'
 import { createConnection } from '@/store/connection'
-import { HeldCancelled, cancelHeld, hold, queueing, useOutbox } from './outbox'
+import { HeldCancelled, cancelHeld, deadline, hold, queueing, useOutbox } from './outbox'
 
 const connected = (state: 'open' | 'reconnecting') => {
   const conn = createConnection()
@@ -73,4 +73,36 @@ test('queueing: additive calls made while down wait and go in order; others fail
   // Open again: straight through.
   await call('task_create', ['fourth'])
   expect(sent.at(-1)).toBe('task_create:fourth')
+})
+
+test('deadline: counts open time only: a lost connection stops the clock and it restarts in full once open; a reply beats it', async () => {
+  vi.useFakeTimers()
+  try {
+    const conn = connected('open')
+    const late = () => new Error('late')
+    const never = deadline(conn, new Promise<never>(() => {}), 15_000, late)
+    const outcome = vi.fn()
+    never.catch(outcome)
+    await vi.advanceTimersByTimeAsync(10_000)
+    conn.getState().setConnState('reconnecting')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(outcome).not.toHaveBeenCalled()
+    conn.getState().setConnState('open')
+    // Unrelated store changes (a retry countdown) do not restart it.
+    await vi.advanceTimersByTimeAsync(14_000)
+    conn.setState({ attempt: 1 })
+    await vi.advanceTimersByTimeAsync(900)
+    expect(outcome).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(outcome).toHaveBeenCalledWith(expect.objectContaining({ message: 'late' }))
+    // A held call: the clock never starts while it waits.
+    const down = connected('reconnecting')
+    const held = hold(down, { key: 'a', text: 'x' })!
+    const pending = deadline(down, held.ready, 15_000, late)
+    await vi.advanceTimersByTimeAsync(60_000)
+    down.getState().setConnState('open')
+    await expect(pending).resolves.toBeUndefined()
+  } finally {
+    vi.useRealTimers()
+  }
 })

@@ -59,7 +59,7 @@ import { MENU_EDIT_EVENT } from '@/lib/menuEditRouter'
 import { isDesktop, touch } from '@/lib/platform'
 import { engineLabel, ownerUnreachable, parkIfOffline, retryNotOwner, routed, sessionDraining, useOwnerOffline } from '@/lib/owner'
 import { VIEW, isPrivate, usePrivate } from '@/lib/private'
-import { HeldCancelled, cancelHeld, heldOf, hold, useOutbox } from '@/lib/outbox'
+import { HeldCancelled, cancelHeld, deadline, heldOf, hold, useOutbox } from '@/lib/outbox'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useMesh } from '@/components/tasks/queries'
 import type { CreateSessionOptions, MemoryMode } from '@/rpc/bindings/method.sessionsync.input'
@@ -272,23 +272,11 @@ export function spokenSend(auto: string | null, text: string): { fire: boolean; 
   return auto !== null && text === auto ? { fire: true, auto: null } : { fire: false, auto }
 }
 
-/** A send's ack is one round trip ("returns once queued"): longer means a socket the OS never closed (70 SEND-NEVER-LOSES). */
+/** A send's ack is one round trip ("returns once queued"): longer means a socket the OS never closed (70 SEND-NEVER-LOSES); the clock runs only while the connection is open (`lib/outbox` `deadline`). */
 const SEND_TIMEOUT_MS = 15_000
 class SendTimeout extends Error {
   constructor() {
     super('Not sent: no reply from the engine')
-  }
-}
-/** `p`, or `SendTimeout` after `SEND_TIMEOUT_MS`; the caller probes the socket so a dead one reconnects. */
-async function deadline<T>(p: Promise<T>): Promise<T> {
-  let timer: number | undefined
-  const late = new Promise<never>((_, reject) => {
-    timer = window.setTimeout(() => reject(new SendTimeout()), SEND_TIMEOUT_MS)
-  })
-  try {
-    return await Promise.race([p, late])
-  } finally {
-    clearTimeout(timer)
   }
 }
 /** The edit box, textarea and its read-only stand-in while dictating (54 §7). 215 C2: a slim inset so the text lines up
@@ -1278,8 +1266,6 @@ export function Composer({
         useSessions
           .getState()
           .loadHistory(session, await api.load_session(session, null, 60), 'replace')
-    /** What leaves the box with this send, and what a failure puts back: a voice note parks its words there. */
-    const sentText = spoken ?? text
     },
   }
 
@@ -1292,6 +1278,9 @@ export function Composer({
   const submit = async (spoken?: string, interject = false, typed?: string) => {
     const pick = typed !== undefined
     const line = spoken ?? typed ?? text.trim()
+    /** What leaves the box with this send, and what a failure puts back: a voice note parks its words there. */
+    const sentText = spoken ?? text
+    const timed = <T,>(p: Promise<T>) => deadline(connection, p, SEND_TIMEOUT_MS, () => new SendTimeout())
     if ((!line && !skills.length && !held && !carries) || busy || starting || uploading) return
     // 153 §6.1: the typed box after a dictation is what was actually sent — the engine learns single-word edits from it.
     if (spoken === undefined && typed === undefined && lastDictation.current) dictation.correction(api, lastDictation.current, line, me.current)
@@ -1400,12 +1389,12 @@ export function Composer({
         mode(session)
         // Cancel first: its epoch bump would stale a steer admitted before it (todo auto-continue).
         if (interject) await api.cancel(session, null, 'input')
-        await deadline(api.steer(session, body, clientId, files))
+        await timed(api.steer(session, body, clientId, files))
       } else if (session) {
         requestFollowBottom(session)
         if (!shown) markSent(session, body, files)
         mode(session)
-        await deadline(api.send_input(session, body, files, null, clientId))
+        await timed(api.send_input(session, body, files, null, clientId))
       } else if (resolveSession) {
         // 128 R6: the HUD's composer — the first send goes to an existing session named on demand (theuth's desk), not a new one.
         const id = await resolveSession()
@@ -1413,7 +1402,7 @@ export function Composer({
         requestFollowBottom(id)
         markSent(id, body, files)
         mode(id)
-        await deadline(api.send_input(id, body, files, null, clientId))
+        await timed(api.send_input(id, body, files, null, clientId))
       } else {
         const draftHarness = isHarnessSession(draftCreate?.harness)
           ? draftCreate!.harness!.trim()
@@ -1460,7 +1449,7 @@ export function Composer({
             markSent(id, body, files)
             mode(id)
           },
-          send: (id) => deadline(api.send_input(id, body, files, null, clientId)),
+          send: (id) => timed(api.send_input(id, body, files, null, clientId)),
           ...(!onCreated
             ? {
                 open: async (id: string) => {

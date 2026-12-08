@@ -6,8 +6,10 @@ import { FRESH } from '@/components/chat/slash'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { WIZARD_STEPS, type WizardStep, useOnboarding, useOnboardingCompleted } from '@/lib/onboarding/state'
+import { deadline } from '@/lib/outbox'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useConnection } from '@/store/connection'
+import { useScope } from '@/store/engine-scope'
 import { useSessions } from '@/store/sessions'
 import { ConnectModel } from './steps/ConnectModel'
 import { DefaultModel } from './steps/DefaultModel'
@@ -19,17 +21,8 @@ const STEP_LABEL: Record<WizardStep, string> = { welcome: 'Welcome', model: 'Con
  * the release chunk graph can evaluate this module before `WIZARD_STEPS` is bound. */
 const setupSteps = (): readonly WizardStep[] => WIZARD_STEPS.filter((s) => s !== 'welcome')
 
-/** A first send's ack is one round trip, as the composer's (`Composer.tsx` `deadline`): longer means a dead socket. */
+/** A first send's ack is one round trip, as the composer's (`Composer.tsx` `SEND_TIMEOUT_MS`): longer means a dead socket. */
 const SEND_TIMEOUT_MS = 15_000
-async function deadline<T>(p: Promise<T>): Promise<T> {
-  const late = Promise.withResolvers<never>()
-  const timer = window.setTimeout(() => late.reject(new Error('Not sent: no reply from the engine')), SEND_TIMEOUT_MS)
-  try {
-    return await Promise.race([p, late.promise])
-  } finally {
-    clearTimeout(timer)
-  }
-}
 
 /**
  * 215 layer 1: the welcome and setup wizard, a near-full-window dialog. Esc, Skip and finishing all mark onboarding
@@ -41,6 +34,7 @@ export function Wizard() {
   const { setStep, closeWizard, requestTour } = useOnboarding.getState()
   const { setCompleted } = useOnboardingCompleted()
   const api = useApi()
+  const { connection } = useScope()
   const qc = useQueryClient()
   const navigate = useNavigate()
   const info = useConnection((s) => s.info)
@@ -63,7 +57,7 @@ export function Wizard() {
     loadHistory(id, { ...FRESH, model: info?.default_model ?? '', effort: info?.default_effort ?? null }, 'replace')
     markSent(id, text, [])
     try {
-      await deadline(api.send_input(id, text, [], null, input))
+      await deadline(connection, api.send_input(id, text, [], null, input), SEND_TIMEOUT_MS, () => new Error('Not sent: no reply from the engine'))
     } catch (e) {
       unmarkSent(id, text)
       throw e
