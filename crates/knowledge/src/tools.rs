@@ -1272,6 +1272,8 @@ mod tests {
             ]
         );
         assert_eq!(PutTool::RISK, Risk::ReadOnly);
+        assert_eq!(ApproveTool::NAME, "knowledge_approve");
+        assert_eq!(ApproveTool::RISK, Risk::ReadOnly);
         assert_eq!(DeleteTool::RISK, Risk::Destructive);
         assert_eq!(RestoreTool::RISK, Risk::Mutating);
         // 136 §2.1

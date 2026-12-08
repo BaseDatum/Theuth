@@ -5542,6 +5542,54 @@ mod tests {
             s_hints.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
             ["warnings/no-force-push"]
         );
+
+        // 4. Manager M (reporting to root `theuth`) writes a `team` procedure:
+        //    lands `proposed`, hinted to M alone, NOT to reports A or B until owner approves.
+        let (team_proc, _) =
+            r.k.put_for(
+                proc_put(
+                    "procedures/team-pacer",
+                    "procedure",
+                    "Team pacing cadence",
+                    "Spawn pacing cadence timer across team streams",
+                    Some(Visibility::Team),
+                ),
+                Source::Model,
+                Some(r.m),
+            )
+            .await
+            .unwrap();
+        assert_eq!(team_proc.visibility, Visibility::Team);
+        assert_eq!(team_proc.status, Status::Proposed);
+        assert_eq!(
+            r.k.hint_for("pacing cadence", cwd, &empty, 10, Some(r.m))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        for report in [r.a, r.b] {
+            assert!(
+                r.k.hint_for("pacing cadence", cwd, &empty, 10, Some(report))
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "proposed team procedure must not be hinted to report {report:?}"
+            );
+        }
+        let approved_team = r.k.approve("procedures/team-pacer", None).await.unwrap();
+        assert_eq!(approved_team.status, Status::Tidy);
+        assert_eq!(approved_team.approved_by.as_deref(), Some("user"));
+        for report in [r.a, r.b] {
+            let hints =
+                r.k.hint_for("pacing cadence", cwd, &empty, 10, Some(report))
+                    .await
+                    .unwrap();
+            assert_eq!(
+                hints.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+                ["procedures/team-pacer"]
+            );
+        }
     }
 
     #[tokio::test]
