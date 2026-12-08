@@ -53,11 +53,11 @@ test('queueing: additive calls made while down wait and go in order; others fail
   const conn = connected('reconnecting')
   const sent: string[] = []
   const client = {
-    call: vi.fn(async (method: string, params: unknown[]) => {
+    call: async <T>(method: string, params: unknown[]): Promise<T> => {
       sent.push(`${method}:${String(params[0])}`)
       if (params[0] === 'bad') throw new Error('refused')
-      return method
-    }),
+      return method as T
+    },
   }
   const { call } = queueing(conn, client)
   const a = call('task_create', ['first'])
