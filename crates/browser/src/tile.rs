@@ -139,6 +139,8 @@ const BACK_HOME: &str = "browser_attach {} returns to your own browser";
 const NAV_MS: u64 = 25_000;
 /// How long one agent-script command may run in the client.
 const SCRIPT_MS: u64 = 15_000;
+/// How long an upload agent-script command may run in the client (decoding up to 25 MB base64).
+const UPLOAD_SCRIPT_MS: u64 = 30_000;
 /// The most characters one read of a tile returns (the reply crosses the mesh twice).
 pub const MAX_READ_CHARS: u64 = 40_000;
 /// A read after an action that started a navigation tries this often, [`RETRY`] apart, for the
@@ -305,6 +307,11 @@ pub fn plan(name: &str, args: &Value) -> Op {
         "browser_interactive_elements" => agent("elements", json!({})),
         "browser_click" => agent("click", target(args)),
         "browser_fill" => agent("fill", with(args, "value")),
+        "browser_upload" => Op::Agent {
+            cmd: "upload",
+            params: with(args, "files"),
+            timeout_ms: UPLOAD_SCRIPT_MS,
+        },
         "browser_type" => agent("type", with(args, "text")),
         "browser_press_key" => agent("press", with(args, "key")),
         "browser_select_option" => agent("select", with(args, "value")),
@@ -624,6 +631,22 @@ pub fn shape(op: &Op, result: &Value, png: Option<String>) -> Value {
                     t
                 }
                 "fill" => format!("Filled {}", s("filled")),
+                "upload" => {
+                    let files: Vec<(String, u64)> = result["files"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|f| {
+                                    Some((
+                                        f.get("name")?.as_str()?.to_owned(),
+                                        f.get("size")?.as_u64()?,
+                                    ))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    crate::tools::format_uploaded(Some(s("uploaded")), &files)
+                }
                 "type" => format!("Typed {} characters into {}", n("typed"), s("into")),
                 "press" => {
                     let mut t = format!("Pressed {} on {}", s("pressed"), s("on"));
@@ -953,6 +976,51 @@ mod tests {
             None,
         );
         assert_eq!(crate::tools::text_of(&eval).0, "{\n  \"a\": 1\n}");
+    }
+
+    #[test]
+    fn upload_tile_script_carries_datatransfer_and_file_names() {
+        let files = json!([
+            { "name": "shot.png", "type": "image/png", "b64": "iVBORw==" },
+            { "name": "notes.txt", "type": "text/plain", "b64": "aGk=" },
+        ]);
+        let op = plan(
+            "browser_upload",
+            &json!({ "selector": "#f", "files": files }),
+        );
+        let (wv_op, req, work) = op.request().expect("upload request");
+        assert_eq!(wv_op, WebViewOp::Script);
+        assert_eq!(req["world"], "isolated");
+        assert_eq!(work, Duration::from_millis(UPLOAD_SCRIPT_MS + 5_000));
+        let src = req["source"].as_str().expect("source");
+        assert!(src.contains("new DataTransfer()"));
+        assert!(src.contains("el.files = dt.files"));
+        assert!(src.contains("new Event('input'"));
+        assert!(src.contains("new Event('change'"));
+        assert_eq!(req["arguments"]["cmd"], "upload");
+        assert_eq!(req["arguments"]["params"]["selector"], "#f");
+        assert_eq!(req["arguments"]["params"]["files"][0]["name"], "shot.png");
+        assert_eq!(req["arguments"]["params"]["files"][1]["name"], "notes.txt");
+
+        let shaped = shape(
+            &op,
+            &json!({
+                "uploaded": "input \"Attachment\"",
+                "files": [
+                    { "name": "shot.png", "size": 42 },
+                    { "name": "notes.txt", "size": 2 },
+                ],
+            }),
+            None,
+        );
+        assert_eq!(
+            crate::tools::text_of(&shaped),
+            (
+                "Uploaded shot.png (42 bytes), notes.txt (2 bytes) to input \"Attachment\""
+                    .to_owned(),
+                false
+            )
+        );
     }
 
     #[test]

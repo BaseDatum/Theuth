@@ -35,6 +35,13 @@ const PAGE: &str = r#"<!doctype html><html><head><title>Tile fixture</title></he
 <div contenteditable="true" aria-label="Draft"></div>
 <div hidden><button>Hidden action</button></div>
 <button id="counter" onclick="window.n = (window.n || 0) + 1; this.textContent = 'clicked ' + window.n">count</button>
+<input type="file" id="attach" aria-label="Attachment">
+<div id="attach-out">none</div>
+<script>
+document.getElementById('attach').addEventListener('change', function () {
+  document.getElementById('attach-out').textContent = Array.from(this.files).map(function (f) { return f.name + ':' + f.size; }).join(',');
+});
+</script>
 </body></html>"#;
 
 /// `GET /` → [`PAGE`], `GET /next` → a second page, `POST /submitted` → echo of `q` and `color`.
@@ -546,6 +553,33 @@ async fn drives_a_tile_through_the_agent_script() {
         .await;
     assert_eq!(n, "1");
 
+    // Upload on a tile: reads file on host, runs agent `upload`, fires change.
+    let png_path = data_dir.path().join("tile-shot.png");
+    let png_bytes = b"\x89PNG\r\n\x1a\n1234567890";
+    std::fs::write(&png_path, png_bytes).expect("write tile png");
+    let uploaded = kit
+        .ok(
+            "browser_upload",
+            json!({
+                "selector": "#attach",
+                "paths": [png_path.display().to_string()],
+            }),
+            &prefix,
+        )
+        .await;
+    assert!(
+        uploaded.contains(&format!("tile-shot.png ({} bytes)", png_bytes.len())),
+        "{uploaded}"
+    );
+    let attach_dom = kit
+        .ok(
+            "browser_eval",
+            json!({ "expression": "document.getElementById('attach-out').textContent" }),
+            &prefix,
+        )
+        .await;
+    assert_eq!(attach_dom, format!("tile-shot.png:{}", png_bytes.len()));
+
     // Enter in a form submits it (requestSubmit), then the next page is waited for and read.
     let pressed = kit
         .ok(
@@ -664,6 +698,7 @@ async fn drives_a_tile_through_the_agent_script() {
         "script read",
         "script elements",
         "script fill",
+        "script upload",
         "script select",
         "script click",
         "script press",
