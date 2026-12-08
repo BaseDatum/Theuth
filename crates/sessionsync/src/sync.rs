@@ -3482,8 +3482,11 @@ async fn receive_log(
     prev_seq: Option<u64>,
 ) -> anyhow::Result<Option<u64>> {
     #[cfg(test)]
-    if let Some(delay) = *node.apply_delay.lock() {
-        tokio::time::sleep(delay).await;
+    {
+        let delay = *node.apply_delay.lock();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
     }
     let lock = node.origin_lock(origin);
     let _guard = lock.lock().await;
