@@ -71,6 +71,24 @@ pub async fn reap_jobs_in(store: &Store, open: &[OpenTurnRow]) -> ReapReport {
     report
 }
 
+/// [`reap_jobs_in`] for boot: also returns the sessions whose reaped jobs will
+/// inject a `<job_result exit="lost">` wake (so boot reconciliation leaves
+/// their open `child_result` waits for the waking turn).
+pub(crate) async fn reap_jobs_in_boot(
+    store: &Store,
+    open: &[OpenTurnRow],
+) -> (ReapReport, HashSet<SessionId>) {
+    let (report, reaped) = reap(store, open).await;
+    let waking: HashSet<SessionId> = reaped
+        .jobs
+        .iter()
+        .filter(|j| j.deliver.is_some())
+        .map(|j| j.row.session)
+        .collect();
+    tell_jobs(reaped).await;
+    (report, waking)
+}
+
 /// Hand lost rows to the jobs actor (`Reaped`); logs when it is not running.
 async fn tell_jobs(reaped: Reaped) {
     if reaped.jobs.is_empty() {

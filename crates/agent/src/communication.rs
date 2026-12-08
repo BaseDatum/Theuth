@@ -1418,6 +1418,22 @@ impl Policy {
         Ok(())
     }
 
+    /// Re-point an existing child session to `new_parent`, refreshing cached
+    /// generation tokens for `child` and its descendants so future routes inherit
+    /// from `new_parent`.
+    pub fn reparent_child(
+        &mut self,
+        child: SessionId,
+        new_parent: SessionId,
+    ) -> Result<(), PolicyError> {
+        self.record_child(child, new_parent)?;
+        self.generations.remove(&child);
+        let parents = &self.parents;
+        self.generations.retain(|&k, _| !within(parents, k, child));
+        self.revision += 1;
+        Ok(())
+    }
+
     /// A fork is a new root (§2.1): it inherits the source root's scope and
     /// alias-less identity, and starts opted out when its source is not
     /// effectively enabled, so dropping ancestry cannot publish a private

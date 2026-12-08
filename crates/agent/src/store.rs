@@ -63,6 +63,7 @@ mod capture;
 pub mod communication;
 pub mod contact_files;
 pub mod contacts;
+pub mod context_marks;
 pub mod dreaming;
 pub mod durability;
 pub mod endless;
@@ -1918,6 +1919,23 @@ impl Store {
         Ok(())
     }
 
+    /// Re-point a child session's parent (e.g. when a task checkout moves from
+    /// a fenced stream to a resume stream). Returns `true` if a row was updated.
+    pub async fn reparent_session(
+        &self,
+        child: SessionId,
+        new_parent: SessionId,
+    ) -> anyhow::Result<bool> {
+        let mut tx = self.begin_write().await?;
+        let res = sqlx::query("UPDATE sessions SET parent = ? WHERE id = ?")
+            .bind(new_parent.to_string())
+            .bind(child.to_string())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     /// Record a model switch (canonical `provider/model` id).
     pub async fn set_model(&self, id: SessionId, model: &str) -> anyhow::Result<()> {
         let mut tx = self.begin_write().await?;
@@ -2649,6 +2667,53 @@ impl Store {
     pub async fn may_consolidate(&self, id: SessionId) -> anyhow::Result<bool> {
         let row = sqlx::query_as::<_, (bool,)>(
             "SELECT scope = 'owner' AND parent IS NULL AND desk IS NULL AND NOT unattended \
+             FROM sessions WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.read)
+        .await?;
+        Ok(row.is_some_and(|(ok,)| ok))
+    }
+
+    /// Positive check for whether `id` is an owner's own interactive root chat:
+    /// `scope = 'owner'`, root (`parent IS NULL`), not a desk (`desk IS NULL`),
+    /// never a desk (`knowledge_identity IS NULL`),
+    /// not a parallel desk stream (`stream_of IS NULL`), attended (`NOT unattended`),
+    /// not a contact inbox (`contact_inbox IS NULL`), not a remote-parent proxy
+    /// (`remote_parent_session IS NULL`), and interactive kind (`chat` or `ask`).
+    /// Fails closed (`false`) for unknown ids or any non-owner session.
+    pub async fn is_owner_chat(&self, id: SessionId) -> anyhow::Result<bool> {
+        let row = sqlx::query_as::<_, (bool,)>(
+            "SELECT scope = 'owner' \
+             AND parent IS NULL \
+             AND desk IS NULL \
+             AND knowledge_identity IS NULL \
+             AND stream_of IS NULL \
+             AND NOT unattended \
+             AND contact_inbox IS NULL \
+             AND remote_parent_session IS NULL \
+             AND kind IN ('chat', 'ask') \
+             FROM sessions WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.read)
+        .await?;
+        Ok(row.is_some_and(|(ok,)| ok))
+    }
+
+    /// Like [`Self::is_owner_chat`] for an in-memory private tree's root store
+    /// (private roots are opened only by authenticated owner RPC peers and do not
+    /// set `scope = 'owner'`, so every structural check still applies).
+    pub(crate) async fn is_private_owner_chat(&self, id: SessionId) -> anyhow::Result<bool> {
+        let row = sqlx::query_as::<_, (bool,)>(
+            "SELECT parent IS NULL \
+             AND desk IS NULL \
+             AND knowledge_identity IS NULL \
+             AND stream_of IS NULL \
+             AND NOT unattended \
+             AND contact_inbox IS NULL \
+             AND remote_parent_session IS NULL \
+             AND kind IN ('chat', 'ask') \
              FROM sessions WHERE id = ?",
         )
         .bind(id.to_string())
@@ -3706,9 +3771,9 @@ impl Store {
         let src: Option<ForkStreamSrc> = sqlx::query_as(
             "SELECT title, agent, kind, stream_of, memory, cut_at FROM sessions WHERE id = ?",
         )
-            .bind(&old)
-            .fetch_optional(&mut *tx)
-            .await?;
+        .bind(&old)
+        .fetch_optional(&mut *tx)
+        .await?;
         let Some((desk_title, agent, kind_raw, stream_of, memory_raw, src_cut_at)) = src else {
             anyhow::bail!("no such session");
         };
@@ -8760,7 +8825,15 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
     async fn session_environments_round_trips_and_survives_reopen() {
         let (store, id, dir) = seeded().await;
         assert!(store.session_environments(id).await.unwrap().is_empty());
-        assert!(store.session(id).await.unwrap().unwrap().environments.is_empty());
+        assert!(
+            store
+                .session(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .environments
+                .is_empty()
+        );
         let names = vec!["acme-prod".to_string(), "acme-eks".to_string()];
         store.set_session_environments(id, &names).await.unwrap();
         assert_eq!(
@@ -10068,6 +10141,205 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
         );
     }
 
+    #[tokio::test]
+    async fn is_owner_chat_admits_only_positive_owner_roots() {
+        use crate::communication::PeerScope;
+        let store = &Store::open_memory().await.unwrap();
+        let mk = |parent: Option<SessionId>| async move {
+            let id = SessionId::new();
+            store
+                .create_session(id, "m", parent, parent.map(|_| "kid"), None)
+                .await
+                .unwrap();
+            id
+        };
+
+        // Positive: owner durable chat & owner ask root.
+        let owner_chat = mk(None).await;
+        store
+            .set_root_scope(owner_chat, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        assert!(store.is_owner_chat(owner_chat).await.unwrap(), "owner chat");
+
+        let owner_ask = mk(None).await;
+        store
+            .set_root_scope(owner_ask, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        store.set_kind(owner_ask, SessionKind::Ask).await.unwrap();
+        assert!(store.is_owner_chat(owner_ask).await.unwrap(), "owner ask");
+
+        // Negative: isolated root (e.g. NewSession / non-owner channel thread).
+        let isolated = mk(None).await;
+        assert!(
+            !store.is_owner_chat(isolated).await.unwrap(),
+            "isolated root"
+        );
+
+        // Negative: unattended routine even if promoted to owner scope.
+        let routine = mk(None).await;
+        store
+            .set_root_scope(routine, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        store.set_unattended(routine).await.unwrap();
+        assert!(
+            !store.is_owner_chat(routine).await.unwrap(),
+            "unattended routine"
+        );
+
+        // Negative: subagent child of an owner chat.
+        let child = mk(Some(owner_chat)).await;
+        assert!(!store.is_owner_chat(child).await.unwrap(), "subagent child");
+
+        // Negative: desk session (even if not relinked in roster).
+        let desk = mk(None).await;
+        store
+            .set_root_scope(desk, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        assert!(!store.is_owner_chat(desk).await.unwrap(), "desk");
+
+        // Negative: hidden system session.
+        let system = mk(None).await;
+        store
+            .set_root_scope(system, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        store.set_kind(system, SessionKind::System).await.unwrap();
+        assert!(
+            !store.is_owner_chat(system).await.unwrap(),
+            "system session"
+        );
+
+        // Negative: contact inbox (even if scope were owner).
+        let inbox = mk(None).await;
+        store
+            .set_root_scope(inbox, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        store
+            .set_contact_inbox(inbox, "peer:bob|export-1")
+            .await
+            .unwrap();
+        assert!(!store.is_owner_chat(inbox).await.unwrap(), "contact inbox");
+
+        // Negative: remote-parent session opened over node conn.
+        let remote = mk(None).await;
+        store
+            .set_root_scope(remote, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        store
+            .set_remote_parent(remote, "parent-sid", Some("engine-a"))
+            .await
+            .unwrap();
+        assert!(!store.is_owner_chat(remote).await.unwrap(), "remote parent");
+
+        // Negative: unknown session id.
+        assert!(
+            !store.is_owner_chat(SessionId::new()).await.unwrap(),
+            "unknown session"
+        );
+    }
+
+    #[tokio::test]
+    async fn is_owner_chat_rejects_session_with_knowledge_identity() {
+        use crate::communication::PeerScope;
+        let store = Store::open_memory().await.unwrap();
+
+        let owner_chat = SessionId::new();
+        store
+            .create_session(owner_chat, "m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .set_root_scope(owner_chat, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        assert!(store.is_owner_chat(owner_chat).await.unwrap(), "owner chat");
+
+        // Retired or removed desk: scope='owner', desk NULL, knowledge_identity set.
+        let retired = SessionId::new();
+        store
+            .create_session(retired, "m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .set_root_scope(retired, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        store
+            .set_memory_identity(retired, "ops", false)
+            .await
+            .unwrap();
+        store.set_desk(retired, Some("ops")).await.unwrap();
+        store.set_desk(retired, None).await.unwrap();
+        assert!(
+            store
+                .session(retired)
+                .await
+                .unwrap()
+                .unwrap()
+                .desk
+                .is_none(),
+            "desk mark should be cleared"
+        );
+        assert!(
+            !store.is_owner_chat(retired).await.unwrap(),
+            "session with knowledge_identity must not pass is_owner_chat"
+        );
+    }
+
+    #[tokio::test]
+    async fn is_private_owner_chat_rejects_session_with_knowledge_identity() {
+        use crate::communication::PeerScope;
+        let store = Store::open_memory().await.unwrap();
+
+        let private_owner = SessionId::new();
+        store
+            .create_session(private_owner, "m", None, None, None)
+            .await
+            .unwrap();
+        assert!(
+            store.is_private_owner_chat(private_owner).await.unwrap(),
+            "private owner chat"
+        );
+
+        // Retired or removed desk: scope='owner', desk NULL, knowledge_identity set.
+        let retired = SessionId::new();
+        store
+            .create_session(retired, "m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .set_root_scope(retired, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        store
+            .set_memory_identity(retired, "ops", false)
+            .await
+            .unwrap();
+        store.set_desk(retired, Some("ops")).await.unwrap();
+        store.set_desk(retired, None).await.unwrap();
+        assert!(
+            store
+                .session(retired)
+                .await
+                .unwrap()
+                .unwrap()
+                .desk
+                .is_none(),
+            "desk mark should be cleared"
+        );
+        assert!(
+            !store.is_private_owner_chat(retired).await.unwrap(),
+            "session with knowledge_identity must not pass is_private_owner_chat"
+        );
+    }
+
     /// `owner` starts as the opening engine's id (`''` when unknown), is
     /// backfilled on the next open that knows one, and decides `here`.
     #[tokio::test]
@@ -10899,7 +11171,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             .set_session_memory(desk, crate::MemoryMode::Log)
             .await
             .unwrap();
-        let s0 = store.append(desk, &ChatMessage::user("hello desk")).await.unwrap();
+        let s0 = store
+            .append(desk, &ChatMessage::user("hello desk"))
+            .await
+            .unwrap();
         let s1 = store
             .append(desk, &ChatMessage::assistant("desk reply"))
             .await
@@ -10955,7 +11230,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
 
         let family = store.desk_stream_family(stream_id).await.unwrap();
         assert_eq!(family, vec![desk, stream_id]);
-        assert_eq!(store.desk_stream_family(desk).await.unwrap(), vec![desk, stream_id]);
+        assert_eq!(
+            store.desk_stream_family(desk).await.unwrap(),
+            vec![desk, stream_id]
+        );
     }
 
     #[tokio::test]
@@ -10986,7 +11264,10 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
             .set_session_memory(desk, crate::MemoryMode::Log)
             .await
             .unwrap();
-        let _u0 = store.append(desk, &ChatMessage::user("start")).await.unwrap();
+        let _u0 = store
+            .append(desk, &ChatMessage::user("start"))
+            .await
+            .unwrap();
         let _a0 = store
             .append(
                 desk,

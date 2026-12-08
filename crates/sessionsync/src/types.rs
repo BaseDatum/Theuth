@@ -104,8 +104,12 @@ pub enum Msg {
         /// The rows.
         rows: Vec<LogRow>,
     },
-    /// Bootstrap for a peer with no cursor for `origin`: current rows per
-    /// table, current to `current_to_seq` of that origin's log.
+    /// Retired legacy single-transaction snapshot frame (pre-v2.42.2).
+    ///
+    /// Kept in [`Msg`] solely to preserve postcard enum variant indices
+    /// (`3..=15`) and allow decoding and refusing frames from un-upgraded peers
+    /// without corrupting stream framing. Never sent by this build and never
+    /// applied on receipt.
     Snapshot {
         /// Whose rows.
         origin: PeerId,
@@ -544,6 +548,66 @@ mod tests {
         assert!(!schema_behind(Some(53), 53));
         assert!(!schema_behind(Some(54), 53));
     }
+
+    #[test]
+    fn peer_sync_line_formats_snapshot_progress_and_upgrade_required() {
+        let mut s = PeerSync {
+            peer: "fd619de8deadbeef".into(),
+            up: true,
+            head: 1000,
+            acked: Some(100),
+            behind_out: Some(900),
+            schema: Some(96),
+            snapshot: Some(SnapshotProgress {
+                state: SnapshotState::Running,
+                chunks_acked: 12,
+                rows_acked: 24_000,
+                rows_total_est: Some(450_000),
+                started: "2026-12-07T14:00:00Z".into(),
+                last_ack: Some("2026-12-07T14:00:10Z".into()),
+                rows_per_sec: Some(2400.4),
+            }),
+            ..Default::default()
+        };
+        let line = s.line();
+        assert!(
+            line.contains(" snapshot=24000/450000 rows (12 chunks, 2400/s)"),
+            "{line}"
+        );
+        assert!(!line.contains("upgrade-required"), "{line}");
+
+        // Unknown total and rate use `?`.
+        s.snapshot.as_mut().unwrap().rows_total_est = None;
+        s.snapshot.as_mut().unwrap().rows_per_sec = None;
+        let line = s.line();
+        assert!(
+            line.contains(" snapshot=24000/? rows (12 chunks, ?/s)"),
+            "{line}"
+        );
+
+        // Done / Failed stay on the struct but are not appended as running snapshot=…
+        s.snapshot.as_mut().unwrap().state = SnapshotState::Done;
+        assert!(!s.line().contains(" snapshot="));
+        s.snapshot.as_mut().unwrap().state = SnapshotState::Failed;
+        assert!(!s.line().contains(" snapshot="));
+
+        // upgrade_required appends ` upgrade-required`.
+        s.upgrade_required = Some(
+            "peer fd619de8 does not support chunked snapshots; upgrade it to v2.42.2 or later"
+                .into(),
+        );
+        assert!(s.line().contains(" upgrade-required"));
+
+        // JSON wire contract check: snake_case state + fields.
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["snapshot"]["state"], "failed");
+        assert_eq!(v["snapshot"]["chunks_acked"], 12);
+        assert_eq!(v["snapshot"]["rows_acked"], 24_000);
+        assert_eq!(
+            v["upgrade_required"],
+            "peer fd619de8 does not support chunked snapshots; upgrade it to v2.42.2 or later"
+        );
+    }
 }
 
 /// `session_owner` reply and the payload of a completed `session_take`.
@@ -591,10 +655,47 @@ pub struct SessionsStatus {
     pub last_snapshot: Option<String>,
 }
 
+/// Lifecycle state of a chunked snapshot copy to a peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum SnapshotState {
+    /// A chunked snapshot copy to this peer is currently in flight.
+    Running,
+    /// The last chunked snapshot copy completed and was acknowledged.
+    Done,
+    /// The last chunked snapshot copy failed or was interrupted before completion.
+    Failed,
+}
+
+/// Progress of an active or most recent chunked snapshot copy to a peer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SnapshotProgress {
+    /// Current state: `"running"`, `"done"`, or `"failed"`.
+    pub state: SnapshotState,
+    /// Number of snapshot chunks durably acknowledged by the peer.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub chunks_acked: u64,
+    /// Number of rows durably acknowledged by the peer across acked chunks.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub rows_acked: u64,
+    /// Cheap estimate of total rows to snapshot for this origin (computed
+    /// outside chunk read transactions).
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub rows_total_est: Option<u64>,
+    /// When this chunked snapshot copy started (RFC 3339).
+    pub started: String,
+    /// When the most recent chunk ack arrived (RFC 3339).
+    pub last_ack: Option<String>,
+    /// Effective throughput in rows/s since `started`.
+    pub rows_per_sec: Option<f64>,
+}
+
 /// `sessions_sync` entry: this engine's `theuth/sessions/1` session-log
 /// replication with one peer, from memory (no store read). Seqs are log
 /// positions: ours of our own log, the peer's of its own.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct PeerSync {
     /// The peer (mesh `EngineId` as text).
@@ -633,10 +734,21 @@ pub struct PeerSync {
     pub last_error: Option<String>,
     /// When `last_error` happened (RFC 3339).
     pub last_error_at: Option<String>,
+    /// Chunked snapshot copy progress (`Some` while running, and the last
+    /// finished or failed copy stays visible until the next starts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub snapshot: Option<SnapshotProgress>,
+    /// Set when the peer's `Hello` lacks `CAP_CHUNKED_SNAPSHOT` and it must
+    /// upgrade before snapshots can be transferred.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub upgrade_required: Option<String>,
 }
 
 impl PeerSync {
-    /// One line for `mesh_peers`: `sessions=up|down[ since …] out=… in=…[ held…][ error …]`.
+    /// One line for `mesh_peers`:
+    /// `sessions=up|down[ since …] out=… in=…[ held…][ snapshot=…][ upgrade-required][ last_error=…]`.
     pub fn line(&self) -> String {
         let num = |v: Option<u64>| v.map_or_else(|| "?".to_owned(), |v| v.to_string());
         let mut s = format!(
@@ -660,6 +772,23 @@ impl PeerSync {
         }
         if self.held_by_peer {
             s.push_str(" held_by_peer(it holds its log: our schema is older)");
+        }
+        if let Some(snap) = &self.snapshot
+            && snap.state == SnapshotState::Running
+        {
+            let total = snap
+                .rows_total_est
+                .map_or_else(|| "?".to_owned(), |v| v.to_string());
+            let rate = snap
+                .rows_per_sec
+                .map_or_else(|| "?".to_owned(), |r| format!("{r:.0}"));
+            s.push_str(&format!(
+                " snapshot={}/{} rows ({} chunks, {}/s)",
+                snap.rows_acked, total, snap.chunks_acked, rate
+            ));
+        }
+        if self.upgrade_required.is_some() {
+            s.push_str(" upgrade-required");
         }
         if let (Some(e), Some(at)) = (&self.last_error, &self.last_error_at) {
             let e: String = e.chars().take(200).collect();

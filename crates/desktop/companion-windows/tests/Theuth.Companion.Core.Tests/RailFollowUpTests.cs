@@ -164,12 +164,12 @@ public sealed class RailFollowUpTests
         Assert.Contains("protected virtual void OnDpiChanged()", src);
     }
 
-    [Theory]
-    [InlineData("RailPillsWindow.cs")]
-    [InlineData("RailWindow.cs")]
-    public void EveryRailWindowLaysOutAgainOnADpiChange(string file)
+    [Fact]
+    public void RailWindow_LaysOutAgainOnADpiChange()
     {
-        Assert.Contains("protected override void OnDpiChanged() => Layout();", Source(file));
+        Assert.Contains("protected override void OnDpiChanged() => Layout();", Source("RailWindow.cs"));
+        // RailPillsWindow also renders again (its XAML bakes in the bleed): see RailHardeningTests
+        Assert.Contains("RailDpi.Relayout(Render, Layout)", Source("RailPillsWindow.cs"));
     }
 
     [Fact]

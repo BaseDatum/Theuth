@@ -255,8 +255,15 @@ impl Agents {
             self.network_session_drained(session).await;
         }
         self.drop_queued(session).await;
-        self.sessions.remove(&session);
+        let parent = self
+            .sessions
+            .remove(&session)
+            .and_then(|l| l.parent.map(|(p, _)| p));
         self.running.remove(&session);
+        self.recheck_suppressed_for(session).await;
+        if let Some(p) = parent {
+            self.recheck_suppressed_for(p).await;
+        }
     }
 }
 

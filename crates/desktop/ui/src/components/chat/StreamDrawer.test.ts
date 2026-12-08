@@ -2,9 +2,10 @@ import '../settings/test-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, createElement, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import type { DeskStream } from '@/lib/streams'
 import { StreamDrawer } from './StreamDrawer'
+import { clearancePx, DESKTOP, insetAncestor, PHONE_LANDSCAPE, PHONE_PORTRAIT, setInsets } from '../ui/safe-chrome-contract'
 
 const emptyBucket = { returned: [{ currency: 'USD', nanos: '40000000' }], estimated_for_unavailable: [], unavailable: 0, unresolved: 0 }
 const api = {
@@ -150,4 +151,43 @@ test('StreamDrawer falls back to overlay Sheet when docked is false (narrow pane
   expect(sheet).not.toBeNull()
   expect(sheet?.textContent).toContain('s1')
   expect(sheet?.textContent).toContain('Open as chat')
+})
+
+// 87b3: the transcript sheet is `p-0`, and `cn` let that swallow the Sheet's `pt-[var(--safe-top)]`: on an iPhone the
+// header row (title, Stop, Open as chat, X) sat under the clock and the battery.
+describe('StreamDrawer sheet on a phone (87b3)', () => {
+  const header = () => {
+    const sheet = document.body.querySelector('[data-stream-drawer="sheet"]')!
+    // the header row: the one holding the close button
+    return sheet.querySelector('button[aria-label="Close stream drawer"]')!.closest('div.flex.flex-col')!
+  }
+
+  test.each([
+    ['portrait', PHONE_PORTRAIT],
+    ['landscape', PHONE_LANDSCAPE],
+  ] as const)('%s: the header row clears every inset exactly once', (_n, insets) => {
+    const restore = setInsets(insets)
+    try {
+      mountDrawer(liveStream, false)
+      const row = header()
+      expect(insetAncestor(row, 'top'), 'transcript sheet: no ancestor pads the top from var(--safe-top)').not.toBeNull()
+      expect(clearancePx(row, 'top')).toBe(insets.top)
+      expect(clearancePx(row, 'bottom')).toBe(insets.bottom)
+      expect(clearancePx(row, 'left')).toBe(insets.left)
+      expect(clearancePx(row, 'right')).toBe(insets.right)
+    } finally {
+      restore()
+    }
+  })
+
+  test('desktop (insets 0px): the sheet adds no padding', () => {
+    const restore = setInsets(DESKTOP)
+    try {
+      mountDrawer(liveStream, false)
+      const row = header()
+      for (const e of ['top', 'right', 'bottom', 'left'] as const) expect(clearancePx(row, e)).toBe(0)
+    } finally {
+      restore()
+    }
+  })
 })

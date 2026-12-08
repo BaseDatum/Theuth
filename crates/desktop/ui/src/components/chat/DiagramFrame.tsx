@@ -306,16 +306,26 @@ export function DiagramFrame({
     const m = markup()
     if (m) openDiagramTile(host, { svg: m, background: tileBackground(), name, label }, true)
   }, [host, svg, background, dark, name, label])
+  // An inline block draws straight on the session surface: no card fill, no outline, controls on hover or focus. A `fill`
+  // host (a panel, the `.mmd` artifact view) keeps its card to set the canvas apart; a whiteboard card is the frame.
+  const flat = !bare && !fill
   return (
     <div
-      className={cn('group relative', bare ? 'flex h-full min-h-0 flex-1 flex-col' : cn('rounded-xl border bg-layer-1 p-2', fill ? 'flex h-full flex-col' : 'my-4'))}
+      className={cn('group relative', bare ? 'flex h-full min-h-0 flex-1 flex-col' : fill ? 'flex h-full flex-col rounded-xl border bg-layer-1 p-2' : 'my-4')}
       data-streamdown={kind}
       data-bare={bare || undefined}
+      data-flat={flat || undefined}
       title={title}
     >
-      {!bare && <div className="flex h-8 items-center px-1 font-mono text-xs text-fg-tertiary">{label}</div>}
+      {!bare && <div className={cn('flex h-8 items-center font-mono text-xs text-fg-tertiary', !flat && 'px-1')}>{label}</div>}
       {content && !snap && (
-        <div className={cn('absolute top-2 right-2 flex items-center gap-0.5 rounded-md bg-layer-1/80 opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100 focus-within:opacity-100', !bare && 'pointer-coarse:opacity-100')}>
+        <div
+          className={cn(
+            'absolute flex items-center gap-0.5 rounded-md opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100 focus-within:opacity-100',
+            flat ? 'top-0.5 right-0 bg-background/80' : 'top-2 right-2 bg-layer-1/80',
+            !bare && 'pointer-coarse:opacity-100',
+          )}
+        >
           <Tools
             markup={markup}
             background={background}
@@ -330,7 +340,7 @@ export function DiagramFrame({
           />
         </div>
       )}
-      <Reserve id={entry && !fill ? `${entry}/${name}` : null} ready={content !== null} className={bare ? 'min-h-0 flex-1' : cn('rounded-md border bg-background', fill && 'min-h-0 flex-1')}>
+      <Reserve id={entry && !fill ? `${entry}/${name}` : null} ready={content !== null} className={bare ? 'min-h-0 flex-1' : fill ? 'min-h-0 flex-1 rounded-md border bg-background' : undefined}>
         {content ? (
           <Surface content={content} view={view} onView={setView} fill={fill} contentRef={inline} />
         ) : (

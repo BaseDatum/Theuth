@@ -4,6 +4,7 @@ import { useConnection } from '@/store/connection'
 import { GROUPS, projectsLandingTab } from '@/lib/nav'
 import { requirements as attentionRequirements } from '@/components/attention/requirements'
 import { requirements as costsRequirements } from '@/components/costs/requirements'
+import { requirements as deckRequirements } from '@/components/decks/requirements'
 import { secretsRequirements } from '@/components/library/requirements'
 import { broadcastRequirements } from '@/components/chat/requirements'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
@@ -47,6 +48,7 @@ import { takeReveal, useSidebarReveal } from '@/lib/sidebar-reveal'
 import { cn } from '@/lib/utils'
 import { Desks } from './Desks'
 import { LibraryRail, LibraryRow } from './LibraryPopover'
+import { PinnedDecksRail, PinnedDecksRows } from './PinnedDecks'
 import { CLOSE_DELAY, ICON_COUNT, RAIL_ITEM, RailSections, useSettledRail } from './Rail'
 import { SearchTrigger } from './SearchTrigger'
 import { SessionList } from './SessionList'
@@ -413,6 +415,12 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               </RailTip>
             )}
             <LibraryRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Library">{t}</RailTip>} />
+            <Capability required={deckRequirements} hide>
+              <PinnedDecksRail
+                itemClass={RAIL_ITEM}
+                wrap={(label, actions, t) => <RailTip label={label} actions={actions}>{t}</RailTip>}
+              />
+            </Capability>
             <Capability required={secretsRequirements} hide>
               <RailTip
                 label="Vault"
@@ -595,6 +603,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             />
           </SidebarMenuItem>)}
           <LibraryRow className="h-9 rounded-[10px] px-2.5" />
+          <Capability required={deckRequirements} hide><PinnedDecksRows className="h-9 rounded-[10px] px-2.5" /></Capability>
           <Capability required={secretsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-vault">
             <SidebarMenuButton asChild isActive={section === 'vault'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
               <Link to="/secrets" preload="intent" {...dragVault} onClick={closeMobile}>

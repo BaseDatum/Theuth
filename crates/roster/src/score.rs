@@ -76,7 +76,7 @@ pub fn base_class(item: &AttentionItem) -> BaseClass {
         }
         K::Review | K::Hire => Yours,
         K::Budget => {
-            if paused_budget(item) {
+            if item.id.starts_with("limit:") || paused_budget(item) {
                 Yours
             } else {
                 Notice
@@ -136,6 +136,8 @@ pub fn base_text(item: &AttentionItem) -> &'static str {
     }
     match item.kind {
         K::Home => "machine offline",
+        K::Budget if id.starts_with("limit:") && paused_budget(item) => "limit paused",
+        K::Budget if id.starts_with("limit:") => "limit exceeded",
         K::Budget if paused_budget(item) => "budget paused",
         K::Budget => "budget at 80 %",
         K::Approval => "approval",

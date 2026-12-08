@@ -7,7 +7,8 @@
 import { AppWindow, Bot, Box, Clock, Cloud, Code, Cpu, Database, File, Folder, GitBranch, Globe, Key, Laptop, ListOrdered, Lock, type LucideIcon, Mail, Package, Phone, Server, Settings, Shield, Terminal, User, Users } from 'lucide-react'
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
 import { describe, svgA11y, unitLabel } from '@/lib/diagram/a11y'
-import { MaskedLabel, truncate } from '@/lib/diagram/label'
+import { boxText, MONO, PAD_X, SUB_PX, subExtra, TAG_PAD, TAG_PX, tagExtra, textWidth } from '@/lib/diagram/elk'
+import { MaskedLabel } from '@/lib/diagram/label'
 import { LEGEND_H, Legend, type LegendItem } from '@/lib/diagram/legend'
 import { type Arrow, markers, pointAt, sectionsPath } from '@/lib/diagram/path'
 import { DiagramTooltip } from '@/lib/diagram/tooltip'
@@ -106,7 +107,7 @@ export function Shape({ kind, x, y, w, h, ...p }: { kind: Node['kind'] | 'parall
   }
 }
 
-export const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace'
+export { MONO }
 
 /** Wrapped label lines centred at `(cx, cy)`; `weight` 600 for names (§5.4 #10). */
 export function Label({ text, cx, cy, fill, t, size = FONT_PX, weight, mono }: { text: string; cx: number; cy: number; fill: string; t: DiagramTokens; size?: number; weight?: number; mono?: boolean }) {
@@ -275,35 +276,53 @@ export function useGraphUnits(nodeIds: readonly string[], edges: readonly { from
   return { ...units, unit }
 }
 
-/** The node's `<text>` block: label (600), `sub` mono under it, `tag` as a small rx=2 type tag; icon on the left. */
-function NodeBody({ node, x, y, w, h, t, fill }: { node: Node; x: number; y: number; w: number; h: number; t: DiagramTokens; fill: string }) {
-  const extra = (node.sub ? 1 : 0) + (node.tag ? 1 : 0)
-  const lines = wrapLabel(node.label).length
-  const total = lines + extra
-  const top = y + h / 2 - ((total - 1) * LINE_PX) / 2
-  const cx = x + w / 2 + (node.icon ? ICON_W / 2 : 0)
-  const shownSub = node.sub ? truncate(node.sub, 40) : undefined
-  const shownTag = node.tag ? truncate(node.tag, 12) : undefined
-  const tagW = shownTag ? shownTag.length * 6.6 + 8 : 0
+/**
+ * A node's text block centred on `(cx, cy)`: the wrapped label (600), under it `sub` in mono (up to three lines),
+ * then `tag` as a small rx=2 chip. `innerW` is the width the text may take; a line still wider is clipped with `…`
+ * and the full text rides along as a `<title>`. The lines come from `boxText`, the function that sized the box.
+ */
+export function NodeText({ label, sub, tag, cx, cy, innerW, t, fill }: { label: string; sub?: string | null; tag?: string | null; cx: number; cy: number; innerW: number; t: DiagramTokens; fill: string }) {
+  const text = boxText(label, [subExtra(sub), tagExtra(tag)], { innerW })
+  const [subLines, tagLines] = text.extras
+  const lines = text.label.length
+  const total = lines + subLines!.lines.length + tagLines!.lines.length
+  const top = cy - ((total - 1) * LINE_PX) / 2
+  const tagRow = lines + subLines!.lines.length
+  const tagLine = tagLines!.lines[0]
+  const tagW = tagLine ? textWidth(tagLine, TAG_PX, true) + TAG_PAD : 0
   return (
     <>
-      {node.icon && <NodeIcon icon={node.icon} x={x + 10} y={y + h / 2 - 8} color={fill} />}
-      <Label text={node.label} cx={cx} cy={top + ((lines - 1) * LINE_PX) / 2} fill={fill} t={t} weight={600} />
-      {shownSub && (
-        <text x={cx} y={top + lines * LINE_PX} textAnchor="middle" dominantBaseline="central" fontFamily={MONO} fontSize={11} fill={t.mutedForeground}>
-          {shownSub !== node.sub && <title>{node.sub}</title>}
-          {shownSub}
+      <Label text={label} cx={cx} cy={top + ((lines - 1) * LINE_PX) / 2} fill={fill} t={t} weight={600} />
+      {subLines!.lines.length > 0 && (
+        <text textAnchor="middle" dominantBaseline="central" fontFamily={MONO} fontSize={SUB_PX} fill={t.mutedForeground}>
+          {subLines!.shortened && <title>{sub}</title>}
+          {subLines!.lines.map((l, i) => (
+            <tspan key={i} x={cx} y={top + (lines + i) * LINE_PX}>
+              {l}
+            </tspan>
+          ))}
         </text>
       )}
-      {shownTag && (
-        <g data-tag={node.tag}>
-          <rect x={cx - tagW / 2} y={top + (lines + (node.sub ? 1 : 0)) * LINE_PX - 8} width={tagW} height={16} rx={2} fill={t.muted} />
-          <text x={cx} y={top + (lines + (node.sub ? 1 : 0)) * LINE_PX} textAnchor="middle" dominantBaseline="central" fontFamily={MONO} fontSize={10} fill={t.mutedForeground}>
-            {shownTag !== node.tag && <title>{node.tag}</title>}
-            {shownTag}
+      {tagLine && (
+        <g data-tag={tag}>
+          <rect x={cx - tagW / 2} y={top + tagRow * LINE_PX - 8} width={tagW} height={16} rx={2} fill={t.muted} />
+          <text x={cx} y={top + tagRow * LINE_PX} textAnchor="middle" dominantBaseline="central" fontFamily={MONO} fontSize={TAG_PX} fill={t.mutedForeground}>
+            {tagLines!.shortened && <title>{tag}</title>}
+            {tagLine}
           </text>
         </g>
       )}
+    </>
+  )
+}
+
+/** The node's body: the icon on the left (the text shifts right by half its width) and the `NodeText` block. */
+function NodeBody({ node, x, y, w, h, t, fill }: { node: Node; x: number; y: number; w: number; h: number; t: DiagramTokens; fill: string }) {
+  const shift = node.icon ? ICON_W : 0
+  return (
+    <>
+      {node.icon && <NodeIcon icon={node.icon} x={x + 10} y={y + h / 2 - 8} color={fill} />}
+      <NodeText label={node.label} sub={node.sub} tag={node.tag} cx={x + w / 2 + shift / 2} cy={y + h / 2} innerW={w - shift - 2 * PAD_X} t={t} fill={fill} />
     </>
   )
 }

@@ -149,6 +149,7 @@ fn user_input(text: &str) -> UserInput {
         ticket: None,
         scope: None,
         defer: false,
+        origin: None,
     }
 }
 

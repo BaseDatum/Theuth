@@ -26,6 +26,7 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
 
 pub mod activity;
 pub mod config;
+pub mod cost;
 pub mod escalate;
 pub mod ledger;
 pub mod packet;
@@ -54,8 +55,8 @@ use serde::{Deserialize, Serialize};
 pub use config::TasksConfig;
 pub use types::{
     ACCENTS, Checkout, Disposition, DoneBecause, Owner, Priority, Task, TaskChangeKind,
-    TaskChanged, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch, TaskState, Wake,
-    WakeComment, WakeReason, parse_accent,
+    TaskChanged, TaskCost, TaskCostFlag, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch,
+    TaskState, Wake, WakeComment, WakeReason, parse_accent,
 };
 
 /// Registry name of the [`Tasks`] actor.
@@ -76,9 +77,9 @@ pub const LEFT_ANSWER: &str = "left to you — the user chose not to decide. Pic
 
 /// How a wake reaches an agent: the roster owns desks, the tasks plugin owns
 /// wakes, so the roster registers one of these with [`RegisterDeskRouter`].
-/// The three defaulted methods are the roster's directory as tasks needs it;
-/// their defaults (no manager, no agent, no names) make every manager the
-/// user and every session the user's.
+/// The defaulted directory methods let tests and minimal hosts omit roster
+/// state; caller resolution fails closed (unknown sessions never default to
+/// `"user"`).
 #[async_trait::async_trait]
 pub trait DeskRouter: Send + Sync {
     /// The desk session of `agent` (name without `agent:`), if it has one open.
@@ -92,8 +93,24 @@ pub trait DeskRouter: Send + Sync {
         let _ = agent;
         None
     }
-    /// The agent whose desk or work session `session` is; `None` = the user's own.
+    /// The agent whose desk, stream, or work session `session` is; `None` when
+    /// `session` is not a roster agent session (does NOT imply `"user"`).
     fn agent_for(&self, session: &str) -> Option<String> {
+        let _ = session;
+        None
+    }
+    /// Positive check for whether `session` is an owner's own interactive root
+    /// chat. `Some(true)` = owner chat (`"user"`), `Some(false)` = definitely
+    /// not an owner chat, `None` = defer to the live `agent::Agents` actor
+    /// (`agent::IsOwnerChat`), which fails closed (`false`) if unavailable.
+    async fn is_owner_chat(&self, session: &str) -> Option<bool> {
+        let _ = session;
+        None
+    }
+    /// Explicit schedule identity for a schedule-run session without `agent:`.
+    /// `Some(name)` resolves as `schedule:<name>`; `None` defers to the live
+    /// `schedule::Schedule` actor (`schedule::ScheduleFor`).
+    async fn schedule_for(&self, session: &str) -> Option<String> {
         let _ = session;
         None
     }
@@ -174,6 +191,9 @@ pub trait DeskRouter: Send + Sync {
 
 /// `ask` → `()`: the roster hands over its router once it is up. Replaces any earlier one.
 pub struct RegisterDeskRouter(pub Arc<dyn DeskRouter>);
+
+/// `tell` / `ask` → `()`: attach or replace the per-task cost rollup provider.
+pub struct RegisterCostProvider(pub Arc<dyn cost::CostProvider>);
 
 /// `ask` → `Result<Vec<Task>, String>`: tasks matching `filter`, by project then oldest first.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -555,9 +575,51 @@ pub struct ReleaseClaims(pub String);
 
 /// 238: `tell`: a parallel stream session closed (or was found orphaned on boot);
 /// release its claimed wakes and fence any `Doing` task checkout it still holds
-/// so another session can take over immediately.
+/// unless its last disposition names a live `continuing:session:<X>` child.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReleaseStream(pub String);
+
+/// Like [`ReleaseStream`], with the caller's precomputed set of currently live
+/// session ids (so `Roster` checks `Agents` off the `Tasks` mailbox).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReleaseStreamLive {
+    /// Closed stream session id.
+    pub session: String,
+    /// Currently live session ids that should keep a `continuing:session:<id>` checkout unfenced.
+    pub live_sessions: HashSet<String>,
+}
+
+/// `tell`: a subagent session named in `continuing:session:<child>` finished
+/// with a final report; wake the task's owner desk for that task.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ContinuingChildFinished {
+    /// Child session id.
+    pub child: String,
+    /// Optional short summary of the final report for the task thread.
+    pub summary: Option<String>,
+}
+
+/// `tell`: a subagent session named in `continuing:session:<child>` ended
+/// without a final report, died, or was deleted; run the deferred fence and
+/// queue a `Resume` wake.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ContinuingChildFailed {
+    /// Child session id.
+    pub child: String,
+    /// Optional reason detail for the thread note.
+    pub reason: Option<String>,
+}
+
+/// `tell`: a backstop reminder fired on `session`; run the deferred fence and
+/// queue a `Resume` wake for any `Doing` task whose `continuing:` disposition
+/// names `reminder:<reminder_id>`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ContinuingReminderFired {
+    /// Session that owned the reminder.
+    pub session: String,
+    /// Reminder id (e.g. `r3`).
+    pub reminder_id: String,
+}
 
 /// `tell` (179 D3): `agent` was un-paused — its wakes' back-off is cleared
 /// and a dispatch pass runs now.
@@ -619,6 +681,20 @@ pub struct NoContinuation {
     pub agent: String,
     /// The thread line.
     pub why: String,
+}
+
+/// Like [`NoContinuation`], carrying the caller's precomputed set of currently
+/// live session ids (so `Roster` checks `Agents` off the `Tasks` mailbox).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NoContinuationLive {
+    /// Which.
+    pub id: TaskId,
+    /// Whose desk failed to move it.
+    pub agent: String,
+    /// The thread line.
+    pub why: String,
+    /// Currently live session ids that keep a `continuing:session:<id>` row from blocking.
+    pub live_sessions: HashSet<String>,
 }
 
 /// `ask` → `Result<Task, String>`: 182 D10 `task_move_home` — the task lives
@@ -853,6 +929,19 @@ impl Message<RegisterDeskRouter> for Tasks {
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.ledger.router = Some(m.0);
+    }
+}
+
+impl Message<RegisterCostProvider> for Tasks {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: RegisterCostProvider,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger.cost = Some(m.0);
+        self.ledger.clear_cost_cache();
     }
 }
 
@@ -1151,7 +1240,34 @@ impl Message<CheckoutTask> for Tasks {
     type Reply = Result<Task, String>;
 
     async fn handle(&mut self, m: CheckoutTask, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.ledger.checkout(&m.id, &m.session, &m.actor).await
+        let (task, transfer) = self
+            .ledger
+            .checkout_with_transfer(&m.id, &m.session, &m.actor)
+            .await?;
+        if let Some(xfer) = transfer
+            && let (Ok(child), Ok(old_parent), Ok(new_parent)) = (
+                xfer.child.parse::<runtime::SessionId>(),
+                xfer.old_session.parse::<runtime::SessionId>(),
+                xfer.new_session.parse::<runtime::SessionId>(),
+            )
+            && let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+            && let Err(e) = agents
+                .tell(agent::ReparentChild {
+                    child,
+                    old_parent: Some(old_parent),
+                    new_parent,
+                })
+                .await
+        {
+            tracing::warn!(
+                task = %task.id,
+                %child,
+                %old_parent,
+                %new_parent,
+                "reparent continuing child on checkout transfer failed: {e}"
+            );
+        }
+        Ok(task)
     }
 }
 
@@ -1539,6 +1655,156 @@ impl Message<ReleaseStream> for Tasks {
     }
 }
 
+impl Message<ReleaseStreamLive> for Tasks {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: ReleaseStreamLive,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        match self
+            .ledger
+            .release_stream_with_live(&m.session, Some(&m.live_sessions))
+            .await
+        {
+            Ok(orphaned) => {
+                if !orphaned.is_empty() {
+                    tracing::info!(
+                        session = %m.session,
+                        ?orphaned,
+                        "238: closed stream checkouts fenced for re-dispatch"
+                    );
+                }
+                self.dispatch_now(ctx.actor_ref()).await;
+            }
+            Err(e) => {
+                tracing::error!(
+                    session = %m.session,
+                    "238: stream claims/checkouts not released: {e}"
+                );
+            }
+        }
+    }
+}
+
+impl Message<ContinuingChildFinished> for Tasks {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: ContinuingChildFinished,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        match self
+            .ledger
+            .continuing_child_finished(&m.child, m.summary.as_deref())
+            .await
+        {
+            Ok(woken) if !woken.is_empty() => {
+                tracing::info!(
+                    child = %m.child,
+                    ?woken,
+                    "continuing child finished; waking task owner"
+                );
+                self.dispatch_now(ctx.actor_ref()).await;
+            }
+            Ok(_) => {
+                // No unfenced task matched; if no fenced task awaiting resume
+                // claims this child either, flush any result parked for an
+                // archived stream parent so non-continuing children are not dropped.
+                if !self
+                    .ledger
+                    .is_continuing_child_claimed(&m.child)
+                    .await
+                    .unwrap_or(false)
+                    && let Ok(child) = m.child.parse::<runtime::SessionId>()
+                    && let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+                {
+                    let _ = agents.tell(agent::DeliverParkedChildResult { child }).await;
+                }
+            }
+            Err(e) => {
+                tracing::error!(child = %m.child, "continuing child finished handler failed: {e}");
+            }
+        }
+    }
+}
+
+impl Message<ContinuingChildFailed> for Tasks {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: ContinuingChildFailed,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        match self
+            .ledger
+            .continuing_child_failed(&m.child, m.reason.as_deref())
+            .await
+        {
+            Ok(orphaned) if !orphaned.is_empty() => {
+                tracing::info!(
+                    child = %m.child,
+                    ?orphaned,
+                    "continuing child ended without report; checkouts fenced"
+                );
+                self.dispatch_now(ctx.actor_ref()).await;
+            }
+            Ok(_) => {
+                if !self
+                    .ledger
+                    .is_continuing_child_claimed(&m.child)
+                    .await
+                    .unwrap_or(false)
+                    && let Ok(child) = m.child.parse::<runtime::SessionId>()
+                    && let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+                {
+                    let _ = agents.tell(agent::DeliverParkedChildResult { child }).await;
+                }
+            }
+            Err(e) => {
+                tracing::error!(child = %m.child, "continuing child failed handler failed: {e}");
+            }
+        }
+    }
+}
+
+impl Message<ContinuingReminderFired> for Tasks {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: ContinuingReminderFired,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        match self
+            .ledger
+            .continuing_reminder_fired(&m.session, &m.reminder_id)
+            .await
+        {
+            Ok(orphaned) if !orphaned.is_empty() => {
+                tracing::info!(
+                    session = %m.session,
+                    reminder = %m.reminder_id,
+                    ?orphaned,
+                    "continuing backstop reminder fired; checkouts fenced"
+                );
+                self.dispatch_now(ctx.actor_ref()).await;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::error!(
+                    session = %m.session,
+                    reminder = %m.reminder_id,
+                    "continuing reminder fired handler failed: {e}"
+                );
+            }
+        }
+    }
+}
+
 impl Message<Unpaused> for Tasks {
     type Reply = ();
 
@@ -1640,6 +1906,20 @@ impl Message<NoContinuation> for Tasks {
     ) -> Self::Reply {
         self.ledger
             .no_continuation_by_id(&m.id, &m.agent, &m.why)
+            .await
+    }
+}
+
+impl Message<NoContinuationLive> for Tasks {
+    type Reply = Result<Task, String>;
+
+    async fn handle(
+        &mut self,
+        m: NoContinuationLive,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger
+            .no_continuation_by_id_with_live(&m.id, &m.agent, &m.why, Some(&m.live_sessions))
             .await
     }
 }
@@ -2045,11 +2325,37 @@ impl runtime::Plugin for TasksPlugin {
         if let Err(e) = ledger.release_claims(ledger::DISPATCHING).await {
             tracing::warn!("orphan wake claims not released: {e}");
         }
+        // Wire the read-only agent store handle for per-task cost rollups.
+        // `AgentPlugin` starts before `TasksPlugin` in production; if it is not up yet,
+        // a background task attaches it once `AGENT_ACTOR` registers.
+        if let Some(agents) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+            .ok()
+            .flatten()
+            && let Ok(agent_store) = agents.ask(agent::DurableStore).await
+        {
+            ledger.cost = Some(Arc::new(cost::AgentCostProvider::new(agent_store)));
+        }
+        let need_cost_provider = ledger.cost.is_none();
         let actor = Tasks::spawn(Tasks {
             ledger,
             escalations: escalate::Escalations::default(),
         });
         actor.register(TASKS_ACTOR)?;
+        if need_cost_provider {
+            let me = actor.clone();
+            let rt2 = rt.clone();
+            tokio::spawn(async move {
+                if let Some(agents) = rt2.lookup_when::<agent::Agents>(agent::AGENT_ACTOR).await
+                    && let Ok(agent_store) = agents.ask(agent::DurableStore).await
+                {
+                    let _ = me
+                        .tell(RegisterCostProvider(Arc::new(
+                            cost::AgentCostProvider::new(agent_store),
+                        )))
+                        .await;
+                }
+            });
+        }
         let pool = actor_store.pool().clone();
         tokio::spawn(async move { thread::adopt_threads(&pool).await });
         if let Err(e) = activity::Activity::start(rt, &actor_store).await {

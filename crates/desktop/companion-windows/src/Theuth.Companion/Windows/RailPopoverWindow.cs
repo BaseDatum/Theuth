@@ -185,7 +185,7 @@ internal sealed class RailPopoverWindow : ToolWindow, IRailShowHost
     private static global::Windows.UI.Color NeedsYouDotColor(ElementTheme theme)
     {
         var a = Theme.Accent();
-        var (r, g, b) = NeedsYouDot.Color((a.R, a.G, a.B), dark: theme == ElementTheme.Dark);
+        var (r, g, b) = NeedsYouDot.Color((a.R, a.G, a.B), dark: Theme.Resolve(theme) == ElementTheme.Dark);
         return global::Windows.UI.Color.FromArgb(255, r, g, b);
     }
 

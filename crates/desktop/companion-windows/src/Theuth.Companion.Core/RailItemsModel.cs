@@ -136,12 +136,12 @@ public static class RailItemsModel
             bool awaiting = act?.Activity.State.Kind is AgentStateKind.Approval or AgentStateKind.Awaiting;
             bool needs = needsYouSessions.Contains(s.Id) || awaiting;
             bool running = s.Running || (act?.Activity is { Live: true } la && la.State.Kind == AgentStateKind.Running) || subCount > 0;
-            DateTimeOffset? lastFinished = act?.FinishedAt ?? (finishedAt.TryGetValue(s.Id, out var fa) ? fa : null);
+            DateTimeOffset? lastFinished = s.FinishedAt ?? act?.FinishedAt ?? (finishedAt.TryGetValue(s.Id, out var fa) ? fa : null);
             bool recent = lastFinished is { } lf && now - lf <= RecentFinishWindow && now - lf >= TimeSpan.FromSeconds(-60);
             var status = needs ? RailRowStatus.NeedsYou : running ? RailRowStatus.Running : recent ? RailRowStatus.Finished
                 : act?.Activity.Live == true ? RailRowStatus.Idle : lastFinished is not null ? RailRowStatus.Finished : RailRowStatus.Idle;
             var title = s.Title.Trim().Length > 0 ? s.Title.Trim() : (s.Name ?? "Untitled chat");
-            var ts = s.FinishedAt ?? s.UpdatedAt ?? lastFinished; // Mac RailPillsModel.swift:302: finishedAt first
+            var ts = s.UpdatedAt ?? lastFinished; // fix 4, Mac RailPillsModel.swift:302,328: age = updatedAt ?? lastFinished (lastFinished starts at finishedAt)
             var row = new RailChatRow(s.Id, title, status, s.Pinned, s.Project, chips.ToValueList(), subCount, ts, CompactAge(ts, now));
             return new Eval(s, row, needs || running || recent, running, ts ?? DateTimeOffset.MinValue);
         }

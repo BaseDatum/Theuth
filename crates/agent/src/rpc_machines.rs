@@ -264,6 +264,8 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "upsert_tool_category",
     "vision_effort",
     "vision_model",
+    "voice_bench",
+    "voice_bench_last",
     "voice_mlx_download",
     "voice_mlx_status",
     "voice_settings",

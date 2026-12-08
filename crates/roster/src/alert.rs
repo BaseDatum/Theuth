@@ -64,11 +64,12 @@ pub fn class_of(item: &AttentionItem) -> Option<AlertClass> {
         K::ContactFirst => own("contact_first:"),
         K::Resume => own("resume:") && !own("resume:boot:"),
         K::Budget => {
-            own("budget:")
+            (own("budget:")
                 && item
                     .detail
                     .as_deref()
-                    .is_some_and(|d| d.starts_with("paused"))
+                    .is_some_and(|d| d.starts_with("paused")))
+                || own("limit:")
         }
         K::Finished => return own("finished:").then_some(AlertClass::Finished),
         // 216 §10.2: an install / widen / code-changed card waits for a human press; a
@@ -113,6 +114,17 @@ pub fn why_of(item: &AttentionItem) -> String {
         K::Resume => "an interrupted turn needs the Resume button".into(),
         K::Home => "a machine is offline with tasks waiting on it".into(),
         K::ContactFirst => "a contact waits for you to allow it".into(),
+        K::Budget if item.id.starts_with("limit:") => {
+            if item
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.starts_with("paused"))
+            {
+                "an agent is paused at its rate limit".into()
+            } else {
+                "an agent exceeded its rate limit".into()
+            }
+        }
         K::Budget => "an agent is paused at its budget cap".into(),
         K::Finished => {
             use crate::attention::StopOutcome as O;

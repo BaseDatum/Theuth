@@ -6759,6 +6759,7 @@ mod tests {
             cap: None,
             skills: Vec::new(),
             call_id: String::new(),
+            progress: true,
         };
         for parent in [inbox, below] {
             let e = agents.ask(spawn(parent)).await.unwrap_err();
@@ -6794,6 +6795,7 @@ mod tests {
                 cap: None,
                 skills: Vec::new(),
                 call_id: String::new(),
+                progress: true,
             };
             let limits = |tools| tools::SetAllowOnly {
                 session: chat,
