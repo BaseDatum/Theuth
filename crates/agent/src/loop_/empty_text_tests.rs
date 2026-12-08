@@ -429,6 +429,8 @@ fn empty_input(text: &str, files: Vec<PathBuf>) -> Input {
         advisory: None,
         passive: false,
         persist_when_idle: false,
+        already_persisted: false,
+        allow_paused: false,
         origin: None,
     }
 }

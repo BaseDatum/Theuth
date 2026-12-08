@@ -309,6 +309,13 @@ impl Agents {
             }
         };
         if let Some(owner) = self.remote_owner(parent).await {
+            if self.rt.is_paused_all()
+                && !self.rt.is_owner_driven(child)
+                && !self.rt.is_owner_driven(parent)
+            {
+                self.enqueued.remove(&id);
+                return;
+            }
             // ponytail: a forwarded row stays `accepted` here and is re-forwarded at
             // the next boot; the owner's intake dedups on the id (`accept_exchange_as`).
             let m = super::Deliver {
@@ -372,8 +379,15 @@ impl Agents {
             }
             let n = spared.len();
             for record in spared {
-                let child = PeerAddress::local(&record.from).map(|c| c.to_string());
+                let child_id = PeerAddress::local(&record.from);
+                let child = child_id.map(|c| c.to_string());
                 let parent = PeerAddress::local(&record.receipt.to);
+                if self.rt.is_paused_all()
+                    && !child_id.is_some_and(|c| self.rt.is_owner_driven(c))
+                    && !parent.is_some_and(|p| self.rt.is_owner_driven(p))
+                {
+                    continue;
+                }
                 if let (Some(c), Some(p)) = (child, parent)
                     && awaited.contains(&(p, c))
                 {

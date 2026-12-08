@@ -2057,6 +2057,14 @@ impl Meeting {
         let Some(rec) = self.current.as_ref() else {
             return;
         };
+        // Master kill switch (`pause_all`): keep the meeting recording running
+        // (audio + STT + transcript storage), but hold assistant turns until resume.
+        if self.rt.is_paused_all() {
+            if let Some(rec) = self.current.as_mut() {
+                rec.live.batcher.defer(batch);
+            }
+            return;
+        }
         let session = rec.manifest.session;
         if session::queued(session).await > batch::MAX_QUEUED {
             if let Some(rec) = self.current.as_mut() {
@@ -2093,6 +2101,12 @@ impl Meeting {
         evidence: Option<String>,
         pending: Option<(OracleDecision, oracle::Expected, Option<ExampleId>)>,
     ) {
+        if self.rt.is_paused_all() {
+            if let Some(rec) = self.current.as_mut() {
+                rec.live.batcher.defer(batch);
+            }
+            return;
+        }
         let Some(rec) = self.current.as_mut() else {
             return;
         };

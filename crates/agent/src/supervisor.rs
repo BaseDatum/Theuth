@@ -67,13 +67,13 @@ use crate::lifecycle::{
 };
 use crate::log_index::{LogConfig, LogIndex, LogIndexStatus};
 use crate::loop_::{
-    CancelPeerScope, CancelTurn, CatalogChanged, CompactNow, CompactionOverride,
-    ContextBreakdownNow, ContextHistoryNow, ContextItemsNow, GetToolset, HarvestNow, IsRunning,
-    PEER_INTAKE, PassiveNote, PeerInput, PromoteFence, QueuedInputs, QuietInput, RedoTurn,
-    RemoveContextNow, ResetRuntimeNow, RestartTurn, ResumedTurn, Session, SessionState,
-    SetBudgetNow, SetCompactionOverride, SetMemoryNow, SetPendingEffort, SetTalking, SetTitlePin,
-    SetToolsetOverride, SuppressPeerInputs, SwitchModel, TrimTurn, UndoTurn, UserInput,
-    WithdrawInput, prompt_blocks, text_of, user_text_of,
+    AllowedPeerInput, AllowedUserInput, CancelPeerScope, CancelTurn, CatalogChanged, CompactNow,
+    CompactionOverride, ContextBreakdownNow, ContextHistoryNow, ContextItemsNow, GetToolset,
+    HarvestNow, IsRunning, PEER_INTAKE, PassiveNote, PeerInput, PromoteFence, QueuedInputs,
+    QuietInput, RedoTurn, RemoveContextNow, ResetRuntimeNow, RestartTurn, ResumedTurn, Session,
+    SessionState, SetBudgetNow, SetCompactionOverride, SetMemoryNow, SetPendingEffort, SetTalking,
+    SetTitlePin, SetToolsetOverride, SuppressPeerInputs, SwitchModel, TrimTurn, UndoTurn,
+    UserInput, WithdrawInput, prompt_blocks, text_of, user_text_of,
 };
 use crate::peers::{
     DiscoverPeersTool, ListModelsTool, Nodes, PeerMessageTool, SendMessageTool, SpawnSubagentTool,
@@ -96,7 +96,8 @@ use crate::{
     GetPeerChainLimit, GetStreamIdle, GetSubagentModel, GetSubagentTimeout, GetTitleModel,
     GetTodos, GetVisionModel, Harvest, HistoryEntry, ListAgents, ListLogins, ListModels,
     ListProviders, ListQueued, ListSessions, ListSkills, LoadSession, LoadSkill, Loaded, Login,
-    LoginFinished, LoginInfo, Logout, MarkDesk, ModelInfo, NewRootSession, NewSession, PinSession,
+    LoginFinished, LoginInfo, Logout, MarkDesk, ModelInfo, NewRootSession, NewSession,
+    OwnerBroadcast, OwnerCreateSession, OwnerSendInput, OwnerSteer, OwnerUseSkill, PinSession,
     PinTitle, ProviderInfo, QueuedInput, ReadSession, Redo, RefreshProviderModels, RefreshedModels,
     Regenerate, RemoveContext, RemoveProvider, RemoveSkill, RenameSession, ResetRuntime,
     ResolveModel, SearchRefresh, SearchSessionPage, SendInput, SessionActivity,
@@ -148,6 +149,9 @@ mod auto_archive;
 pub mod child_waits; // 139 W3
 mod drain;
 pub mod pause; // 179
+mod pause_all;
+#[cfg(test)]
+mod pause_all_tests;
 mod resume;
 pub mod transfer; // 139 W2
 mod view; // 176 E1
@@ -285,6 +289,28 @@ pub struct Agents {
     /// not been seen yet (`pause::cut_by_pause`); cleared by the child's next
     /// turn start, or by the un-pause when nothing re-prompts it.
     acp_cut: HashSet<SessionId>,
+    /// Last `pause_all` state applied on this supervisor (persisted via `rt.pause_all_gate()`).
+    pause_all_applied: runtime::PauseAll,
+    /// Owner chat messages recorded while `pause_all` is ON; resume starts one turn per session.
+    pause_all_queued: HashMap<SessionId, Vec<pause_all::PauseAllOwnerInput>>,
+    /// Automatic / peer inputs held while `pause_all` is ON; replayed (coalesced) on resume.
+    pause_all_held: Vec<(SessionId, Held)>,
+    /// Held automatic / peer wakes loaded from `<data_dir>/pause_all_held.json` across a paused restart.
+    pause_all_held_persisted: Vec<pause_all::PersistedHeld>,
+    /// Agent desk trees un-paused (`ResumeTree`) while global `pause_all` was ON; their
+    /// suspended open turns resume once on global release (persisted to `pause_all_resume_trees.json`).
+    pause_all_resume_trees: Vec<SessionId>,
+    /// True when this engine booted while `pause_all` was ON, so resume must close
+    /// skipped boot turns (native and ACP) without replaying them and deliver spared child results.
+    pause_all_boot_pending: bool,
+    /// Test-only hook: stop inside `deliver_pause_all_leftovers` before delivering any
+    /// queued or held item to simulate a crash mid-release after the gate was saved unpaused.
+    #[cfg(test)]
+    pause_all_abort_before_deliver: bool,
+    /// Test-only hook: stop inside `deliver_pause_all_queued` after delivering and persisting
+    /// the first queued session to test mid-batch crash recovery.
+    #[cfg(test)]
+    pause_all_abort_after_first_queued: bool,
     /// The communication policy (50 §2.1, §8), shared read-only with the
     /// tool registry; every mutation and admission happens in this mailbox.
     pub(crate) communication: SharedPolicy,
@@ -500,11 +526,20 @@ impl LiveActor {
     }
 
     /// `Err` when the actor's mailbox is closed: the input was dropped, never queued.
-    async fn tell_input(&self, input: UserInput) -> anyhow::Result<()> {
-        match self {
-            Self::Native(a) => a.tell(input).await.map_err(|e| anyhow::anyhow!("{e}")),
-            #[cfg(not(target_os = "ios"))]
-            Self::Acp(a) => a.tell(input).await.map_err(|e| anyhow::anyhow!("{e}")),
+    async fn tell_input(&self, input: UserInput, allow_paused: bool) -> anyhow::Result<()> {
+        if allow_paused {
+            let msg = AllowedUserInput(input);
+            match self {
+                Self::Native(a) => a.tell(msg).await.map_err(|e| anyhow::anyhow!("{e}")),
+                #[cfg(not(target_os = "ios"))]
+                Self::Acp(a) => a.tell(msg).await.map_err(|e| anyhow::anyhow!("{e}")),
+            }
+        } else {
+            match self {
+                Self::Native(a) => a.tell(input).await.map_err(|e| anyhow::anyhow!("{e}")),
+                #[cfg(not(target_os = "ios"))]
+                Self::Acp(a) => a.tell(input).await.map_err(|e| anyhow::anyhow!("{e}")),
+            }
         }
     }
 
@@ -669,6 +704,14 @@ enum Held {
         scope: Option<Uuid>,
         defer: bool,
         origin: Option<crate::InputOrigin>,
+    },
+    /// A non-waking (`wake: false`) automatic input held during `pause_all`;
+    /// replayed via [`Agents::quiet`] on resume so it stays quiet.
+    Quiet {
+        text: String,
+        files: Vec<PathBuf>,
+        from: String,
+        raw_text: String,
     },
     /// A peer exchange admitted by [`Agents::enqueue_peer`].
     Peer(Box<PeerInput>),
@@ -2482,9 +2525,44 @@ impl Agents {
     ) -> Result<(), String> {
         // 233 §6.2: refuse turn writes on a session whose (root) project is archived.
         self.check_session_project_active(sid).await?;
+        // Master kill switch (`pause_all`): holds automation (board/desk wakes,
+        // schedules, channels, Automatic wakes, non-owner External inputs), NOT
+        // structured owner-origin inputs (`InputOrigin::Owner`). An owner-origin
+        // input marks its session tree owner-driven so the owner can drive a new
+        // or existing chat (including typing directly into a desk) while paused.
+        let allow_paused = if self.rt.is_paused_all() {
+            let defer = matches!(delivery, Delivery::NextTurn);
+            if origin == InputOrigin::Owner {
+                let tree_root = self
+                    .rt
+                    .pause_all_gate()
+                    .owner_driven_tree(sid)
+                    .unwrap_or(sid);
+                self.rt.pause_all_gate().mark_owner_driven(sid, tree_root);
+                true
+            } else {
+                let ticket = self.ledger.admit(sid, origin, id);
+                self.hold_while_paused(
+                    sid,
+                    Held::Routed {
+                        id,
+                        text,
+                        files,
+                        channel,
+                        ticket,
+                        scope: None,
+                        defer,
+                        origin: input_origin,
+                    },
+                );
+                return Ok(());
+            }
+        } else {
+            false
+        };
         // 179 D6: a person writing to a paused agent's session is told so
         // (no hold that a restart could lose, no silent wait).
-        if origin == InputOrigin::External
+        if matches!(origin, InputOrigin::Owner | InputOrigin::External)
             && let Some(root) = self.paused_root(sid).await
         {
             let agent = self.agent_of_desk(root).await;
@@ -2512,6 +2590,7 @@ impl Agents {
                 ticket,
                 None,
                 defer,
+                allow_paused,
                 input_origin,
             )
             .await;
@@ -2522,7 +2601,7 @@ impl Agents {
             d.reset_for_new_input(ticket.id);
         }
         self.replay(sid, held).await;
-        if origin == InputOrigin::External {
+        if matches!(origin, InputOrigin::Owner | InputOrigin::External) {
             self.release_parked(sid).await;
         }
         r
@@ -2546,6 +2625,7 @@ impl Agents {
         ticket: InputTicket,
         scope: Option<Uuid>,
         defer: bool,
+        allow_paused: bool,
         origin: Option<crate::InputOrigin>,
     ) -> Result<(), String> {
         // The child's brief waits for a permit: nothing reaches its session
@@ -2567,6 +2647,26 @@ impl Agents {
                 defer,
                 origin,
             });
+            return Ok(());
+        }
+        // Master kill switch (`pause_all`): never start a turn or prompt an ACP
+        // harness while paused unless this is an owner-origin or in-tree input
+        // for an owner-driven session; otherwise hold durably until resume.
+        let allowed_while_paused = allow_paused && self.rt.is_owner_driven(sid);
+        if self.rt.is_paused_all() && !allowed_while_paused {
+            self.hold_while_paused(
+                sid,
+                Held::Routed {
+                    id,
+                    text,
+                    files,
+                    channel,
+                    ticket,
+                    scope,
+                    defer,
+                    origin,
+                },
+            );
             return Ok(());
         }
         // 179 D6: a paused agent's tree starts no turn; the input waits,
@@ -2612,16 +2712,19 @@ impl Agents {
                     self.acp_journal_open(sid, "input", &text, None).await;
                 }
                 actor
-                    .tell_input(UserInput {
-                        id,
-                        text,
-                        files,
-                        channel,
-                        ticket: Some(ticket),
-                        scope,
-                        defer,
-                        origin,
-                    })
+                    .tell_input(
+                        UserInput {
+                            id,
+                            text,
+                            files,
+                            channel,
+                            ticket: Some(ticket),
+                            scope,
+                            defer,
+                            origin,
+                        },
+                        allowed_while_paused,
+                    )
                     .await
             }
             Err(e) => Err(e),
@@ -2663,6 +2766,7 @@ impl Agents {
     /// An `id` seen within [`SEEN_TTL`] is a retry: the remembered session is
     /// returned and nothing is routed. A routing failure is `Err` so the
     /// caller keeps the text.
+    #[cfg_attr(not(test), allow(dead_code))]
     #[allow(clippy::too_many_arguments)]
     async fn human_input(
         &mut self,
@@ -2672,6 +2776,31 @@ impl Agents {
         files: Vec<PathBuf>,
         channel: Option<ChannelOrigin>,
         delivery: Delivery,
+        input_origin: Option<crate::InputOrigin>,
+    ) -> Result<SessionId, String> {
+        self.human_input_with_origin(
+            session,
+            id,
+            text,
+            files,
+            channel,
+            delivery,
+            InputOrigin::External,
+            input_origin,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn human_input_with_origin(
+        &mut self,
+        session: Option<SessionId>,
+        id: Option<InputId>,
+        text: String,
+        files: Vec<PathBuf>,
+        channel: Option<ChannelOrigin>,
+        delivery: Delivery,
+        origin: InputOrigin,
         input_origin: Option<crate::InputOrigin>,
     ) -> Result<SessionId, String> {
         let sid = session.unwrap_or_default();
@@ -2697,7 +2826,7 @@ impl Agents {
             text,
             files,
             channel,
-            InputOrigin::External,
+            origin,
             delivery,
             input_origin,
         )
@@ -2982,6 +3111,47 @@ impl Agents {
             }
             return;
         }
+        // Master kill switch (`pause_all`): hold automatic wake-ups outside an
+        // owner-driven tree (and ALWAYS hold reminders and cross-tree notices).
+        // Within an owner-driven tree, job/cell results and same-tree child
+        // notices flow directly.
+        let allow_paused = self.inject_allowed_while_paused(to, from);
+        if self.rt.is_paused_all() && !allow_paused {
+            if !wake && scope.is_none() {
+                self.hold_while_paused(
+                    to,
+                    Held::Quiet {
+                        text: wrapped,
+                        files,
+                        from: from.to_string(),
+                        raw_text: text,
+                    },
+                );
+                return;
+            }
+            let ticket = self.ledger.admit(to, InputOrigin::Automatic, None);
+            if let Some(scope) = scope
+                && !self.network_input_queued(scope, ticket).await
+            {
+                self.ledger.release(to, ticket);
+                tracing::info!(session = %to, "{from}: result dropped, its request scope is closed");
+                return;
+            }
+            self.hold_while_paused(
+                to,
+                Held::Routed {
+                    id: None,
+                    text: wrapped,
+                    files,
+                    channel: None,
+                    ticket,
+                    scope,
+                    defer: false,
+                    origin: Some(crate::InputOrigin::Harness),
+                },
+            );
+            return;
+        }
         if !wake && scope.is_none() {
             match self.quiet(to, wrapped).await {
                 Ok(()) => {
@@ -3031,6 +3201,7 @@ impl Agents {
                     ticket,
                     scope,
                     false,
+                    allow_paused,
                     Some(crate::InputOrigin::Harness),
                 )
                 .await;
@@ -3043,6 +3214,22 @@ impl Agents {
                 contact: false,
             })
             .await;
+    }
+
+    /// Whether an `inject_as` wake into `to` from `from` may pass while `pause_all` is ON.
+    /// Reminders are always held; session notices pass only within the same owner-driven tree;
+    /// job/cell results pass only for an owner-driven session.
+    fn inject_allowed_while_paused(&self, to: SessionId, from: &str) -> bool {
+        if !self.rt.is_owner_driven(to) {
+            return false;
+        }
+        if from.starts_with("reminder ") {
+            return false;
+        }
+        if let Some(sender) = PeerAddress::local(from) {
+            return self.rt.pause_all_gate().same_owner_driven_tree(sender, to);
+        }
+        from.starts_with("job ") || from.starts_with("cell ")
     }
 
     /// Hand `wrapped` to `sid`'s native session actor as a [`QuietInput`]; `Err` gives it
@@ -3170,6 +3357,23 @@ impl Agents {
                 self.ledger.release(sid, p.ticket);
                 self.network_input_dropped(p.ticket).await;
             }
+            let owner_driven = self.rt.is_owner_driven(sid);
+            if self.rt.is_paused_all() && !owner_driven {
+                self.hold_while_paused(
+                    sid,
+                    Held::Routed {
+                        id: None,
+                        text,
+                        files,
+                        channel: None,
+                        ticket: first.ticket,
+                        scope,
+                        defer: false,
+                        origin: first.origin,
+                    },
+                );
+                continue;
+            }
             // A failure is already an `AgentEvent::Error` on `sid`.
             let _ = self
                 .route(
@@ -3181,6 +3385,7 @@ impl Agents {
                     first.ticket,
                     scope,
                     false,
+                    owner_driven,
                     first.origin,
                 )
                 .await;
@@ -3525,6 +3730,33 @@ impl Agents {
         if self.ledger.chain_exhausted_for(sender, to, carried, limit) {
             return Err(crate::communication::chain_limit_error(limit));
         }
+        // Master kill switch (`pause_all`): hold cross-tree / non-owner peer
+        // exchanges without waking an actor; within-tree messages and child
+        // results inside the SAME owner-driven tree flow directly.
+        let in_owner_tree =
+            sender.is_some_and(|from| self.rt.pause_all_gate().same_owner_driven_tree(from, to));
+        if self.rt.is_paused_all() && !in_owner_tree {
+            let scope = record.request_scope;
+            let ticket = self.ledger.admit_chained(to, None, sender, carried);
+            if let Some(scope) = scope
+                && !self.network_input_queued(scope, ticket).await
+            {
+                self.ledger.release(to, ticket);
+                return Err("canceled: the request scope is closed".into());
+            }
+            self.hold_while_paused(
+                to,
+                Held::Peer(Box::new(PeerInput {
+                    record,
+                    generation,
+                    ticket,
+                    request_scope: scope,
+                    isolated,
+                    reply_expected,
+                })),
+            );
+            return Ok(());
+        }
         // 179 D6: no actor for a paused agent's tree — the accepted exchange
         // waits for `ResumeTree`.
         let actor = match self.paused_root(to).await {
@@ -3583,18 +3815,18 @@ impl Agents {
             held.push(Held::Peer(Box::new(input)));
             return Ok(());
         }
-        self.offer_peer(actor, to, input);
+        self.offer_peer(actor, to, input, in_owner_tree);
         Ok(())
     }
 
     /// The `ask` half of [`Self::enqueue_peer`], off this mailbox; a refusal
     /// comes back as [`PeerIntakeFailed`].
-    fn offer_peer(&self, actor: LiveActor, to: SessionId, input: PeerInput) {
+    fn offer_peer(&self, actor: LiveActor, to: SessionId, input: PeerInput, allow_paused: bool) {
         let id = input.record.receipt.id;
         let ticket = input.ticket;
         let me = ActorRef::<Agents>::lookup(AGENT_ACTOR).ok().flatten();
         tokio::spawn(async move {
-            let Err(reason) = actor.ask_peer(input).await else {
+            let Err(reason) = actor.ask_peer(input, allow_paused).await else {
                 return;
             };
             match me {
@@ -4581,6 +4813,13 @@ impl Agents {
         // owner runs the intake. `enqueue_peer` would spawn a local actor for
         // a session this engine no longer owns, whose intake refuses the row.
         if let Some(owner) = self.remote_owner(parent).await {
+            if self.rt.is_paused_all()
+                && !self.rt.is_owner_driven(child)
+                && !self.rt.is_owner_driven(parent)
+            {
+                self.enqueued.remove(&receipt.id);
+                return Ok(false);
+            }
             let m = Deliver {
                 from: child,
                 to: to_key,
@@ -4891,16 +5130,28 @@ struct RemoteParent {
 
 impl LiveActor {
     /// Offer a peer exchange to the runner; `Err` is the runner's refusal.
-    async fn ask_peer(&self, input: PeerInput) -> Result<(), String> {
-        let r = match self {
-            Self::Native(a) => a.ask(input).await,
-            #[cfg(not(target_os = "ios"))]
-            Self::Acp(a) => a.ask(input).await,
-        };
-        match r {
-            Ok(()) => Ok(()),
-            Err(SendError::HandlerError(e)) => Err(e),
-            Err(e) => Err(format!("runner unavailable: {e}")),
+    async fn ask_peer(&self, input: PeerInput, allow_paused: bool) -> Result<(), String> {
+        if allow_paused {
+            let msg = AllowedPeerInput(input);
+            match self {
+                Self::Native(a) => a.ask(msg).await,
+                #[cfg(not(target_os = "ios"))]
+                Self::Acp(a) => a.ask(msg).await,
+            }
+            .map_err(|e| match e {
+                SendError::HandlerError(err) => err,
+                other => format!("runner unavailable: {other}"),
+            })
+        } else {
+            match self {
+                Self::Native(a) => a.ask(input).await,
+                #[cfg(not(target_os = "ios"))]
+                Self::Acp(a) => a.ask(input).await,
+            }
+            .map_err(|e| match e {
+                SendError::HandlerError(err) => err,
+                other => format!("runner unavailable: {other}"),
+            })
         }
     }
 }
@@ -5422,6 +5673,60 @@ impl Message<ActivityRegistered> for Agents {
         #[cfg(target_os = "ios")]
         let (acp_open, native) = (Vec::new(), open.clone());
         let (_acp_open, native) = self.unpaused_turns(acp_open, native).await;
+        if self.rt.is_paused_all() {
+            let owner_native: Vec<_> = native
+                .iter()
+                .copied()
+                .filter(|(session, _, _)| self.rt.is_owner_driven(*session))
+                .collect();
+            let owner_acp: Vec<_> = _acp_open
+                .into_iter()
+                .filter(|row| self.rt.is_owner_driven(row.1))
+                .collect();
+            tracing::info!(
+                native_open = native.len(),
+                owner_native = owner_native.len(),
+                owner_acp = owner_acp.len(),
+                "pause_all: engine booted paused; resuming persisted owner-driven open turns and deferring non-owner boot cleanup until resume"
+            );
+            if !owner_native.is_empty() {
+                self.resume_scan(&owner_native).await;
+            }
+            #[cfg(not(target_os = "ios"))]
+            if !owner_acp.is_empty() {
+                let resuming = match self.cfg.durability.resume {
+                    crate::durability::ResumeMode::Auto => owner_native.len() as u32,
+                    _ => 0,
+                };
+                self.respawn_acp_children(resuming, owner_acp).await;
+            }
+            self.pause_all_boot_pending = true;
+            self.mark_observed_lost().await;
+            // Deliver spared child results belonging to persisted owner-driven trees only.
+            self.deliver_spared_results(&open).await;
+            return;
+        }
+        // Trees recorded in `pause_all_resume_trees` (un-paused while global pause_all was ON,
+        // left over across a crash mid-release) are resumed once by `deliver_pause_all_leftovers`
+        // below; exclude them from the normal boot `resume_scan`/`respawn_acp_children` pass so
+        // an unpaused boot never resumes them a second time.
+        let (_acp_open, native) = if self.pause_all_resume_trees.is_empty() {
+            (_acp_open, native)
+        } else {
+            let mut keep_acp = Vec::with_capacity(_acp_open.len());
+            for row in _acp_open {
+                if !self.is_in_pause_all_resume_trees(row.1).await {
+                    keep_acp.push(row);
+                }
+            }
+            let mut keep_native = Vec::with_capacity(native.len());
+            for row in native {
+                if !self.is_in_pause_all_resume_trees(row.0).await {
+                    keep_native.push(row);
+                }
+            }
+            (keep_acp, keep_native)
+        };
         self.resume_scan(&native).await;
         #[cfg(not(target_os = "ios"))]
         {
@@ -5435,6 +5740,17 @@ impl Message<ActivityRegistered> for Agents {
         self.mark_observed_lost().await;
         // 109 §7.2: the spared child results, after the open turns are queued.
         self.deliver_spared_results(&open).await;
+        // Deliver any leftover queued owner inputs / held wakes / deferred tree resumes persisted
+        // before a crash mid-release (gate saved unpaused before delivery finished), then remove
+        // the files.
+        if !self.pause_all_queued.is_empty()
+            || !self.pause_all_held_persisted.is_empty()
+            || !self.pause_all_held.is_empty()
+            || !self.pause_all_resume_trees.is_empty()
+            || self.pause_all_leftover_files_exist()
+        {
+            self.deliver_pause_all_leftovers().await;
+        }
         // Quiet children: reconcile idle children whose suppressed final was
         // lost across restart, leaving an open `child_result` wait.
         self.reconcile_suppressed_child_waits(&open, &reaped_sessions)
@@ -6311,8 +6627,37 @@ impl Message<SendInput> for Agents {
     type Reply = Result<SessionId, String>;
 
     async fn handle(&mut self, m: SendInput, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.human_input(
-            m.session, m.id, m.text, m.files, m.channel, m.delivery, m.origin,
+        self.human_input_with_origin(
+            m.session,
+            m.id,
+            m.text,
+            m.files,
+            m.channel,
+            m.delivery,
+            InputOrigin::External,
+            m.origin,
+        )
+        .await
+    }
+}
+
+impl Message<OwnerSendInput> for Agents {
+    type Reply = Result<SessionId, String>;
+
+    async fn handle(
+        &mut self,
+        OwnerSendInput(m): OwnerSendInput,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.human_input_with_origin(
+            m.session,
+            m.id,
+            m.text,
+            m.files,
+            m.channel,
+            m.delivery,
+            InputOrigin::Owner,
+            m.origin,
         )
         .await
     }
@@ -6342,13 +6687,14 @@ impl Message<crate::LateAnswer> for Agents {
         if text.is_empty() {
             return Ok(());
         }
-        self.human_input(
+        self.human_input_with_origin(
             Some(row.session),
             None,
             text,
             Vec::new(),
             None,
             Delivery::default(),
+            InputOrigin::Owner,
             Some(crate::InputOrigin::User),
         )
         .await
@@ -6356,10 +6702,12 @@ impl Message<crate::LateAnswer> for Agents {
     }
 }
 
-impl Message<UseSkill> for Agents {
-    type Reply = Result<SessionId, String>;
-
-    async fn handle(&mut self, m: UseSkill, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+impl Agents {
+    async fn handle_use_skill(
+        &mut self,
+        m: UseSkill,
+        origin: InputOrigin,
+    ) -> Result<SessionId, String> {
         // Routed, never a waiter's answer: a skill body is not a reply. The
         // id makes the queue/inject lifecycle visible to UIs (they did not type it).
         // The user asked for it: a fresh request (47 §4.5).
@@ -6375,7 +6723,7 @@ impl Message<UseSkill> for Agents {
                 text,
                 m.files,
                 None,
-                InputOrigin::External,
+                origin,
                 Delivery::Steer,
                 Some(crate::InputOrigin::User),
             )
@@ -6386,6 +6734,26 @@ impl Message<UseSkill> for Agents {
             self.commit_announced_terminals(sid, &announced_terminals);
         }
         Ok(sid)
+    }
+}
+
+impl Message<UseSkill> for Agents {
+    type Reply = Result<SessionId, String>;
+
+    async fn handle(&mut self, m: UseSkill, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.handle_use_skill(m, InputOrigin::External).await
+    }
+}
+
+impl Message<OwnerUseSkill> for Agents {
+    type Reply = Result<SessionId, String>;
+
+    async fn handle(
+        &mut self,
+        OwnerUseSkill(m): OwnerUseSkill,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.handle_use_skill(m, InputOrigin::Owner).await
     }
 }
 
@@ -6430,13 +6798,37 @@ impl Message<Steer> for Agents {
     type Reply = Result<(), String>;
 
     async fn handle(&mut self, m: Steer, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.human_input(
+        self.human_input_with_origin(
             Some(m.session),
             Some(m.id),
             m.text,
             m.files,
             m.channel,
             m.delivery,
+            InputOrigin::External,
+            m.origin,
+        )
+        .await
+        .map(|_| ())
+    }
+}
+
+impl Message<OwnerSteer> for Agents {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        OwnerSteer(m): OwnerSteer,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.human_input_with_origin(
+            Some(m.session),
+            Some(m.id),
+            m.text,
+            m.files,
+            m.channel,
+            m.delivery,
+            InputOrigin::Owner,
             m.origin,
         )
         .await
@@ -6536,12 +6928,14 @@ impl Message<ListQueued> for Agents {
     type Reply = Vec<QueuedInput>;
 
     async fn handle(&mut self, m: ListQueued, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        match self.live(m.session) {
+        let mut out = match self.live(m.session) {
             Some(LiveActor::Native(actor)) => actor.ask(QueuedInputs).await.unwrap_or_default(),
             #[cfg(not(target_os = "ios"))]
             Some(LiveActor::Acp(actor)) => actor.ask(QueuedInputs).await.unwrap_or_default(),
             None => Vec::new(),
-        }
+        };
+        out.extend(self.pause_all_queued_views(m.session));
+        out
     }
 }
 
@@ -6579,6 +6973,9 @@ impl Message<Regenerate> for Agents {
     type Reply = Result<(), String>;
 
     async fn handle(&mut self, m: Regenerate, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        if self.rt.is_paused_all() && !self.rt.is_owner_driven(m.session) {
+            return Err(runtime::PAUSED_ERROR.into());
+        }
         self.check_session_project_active(m.session).await?;
         self.search.invalidate();
         let actor = self.actor(m.session).await?.native()?.clone();
@@ -6609,6 +7006,9 @@ impl Message<EditTurn> for Agents {
     type Reply = Result<(), String>;
 
     async fn handle(&mut self, m: EditTurn, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        if self.rt.is_paused_all() && !self.rt.is_owner_driven(m.session) {
+            return Err(runtime::PAUSED_ERROR.into());
+        }
         self.check_session_project_active(m.session).await?;
         check_files(&m.files).await?;
         self.search.invalidate();
@@ -7121,6 +7521,9 @@ impl Message<ReparentChild> for Agents {
             return Ok(false);
         }
         if current_parent == Some(m.new_parent) {
+            self.rt
+                .pause_all_gate()
+                .inherit_owner_driven(m.new_parent, m.child);
             if !(new_parent_row.kind == SessionKind::Stream && new_parent_row.archived) {
                 self.deliver_parked_to(m.child, m.new_parent).await;
             }
@@ -7130,6 +7533,9 @@ impl Message<ReparentChild> for Agents {
             .reparent_session(m.child, m.new_parent)
             .await
             .map_err(|e| e.to_string())?;
+        self.rt
+            .pause_all_gate()
+            .inherit_owner_driven(m.new_parent, m.child);
         if let Some(live) = self.sessions.get_mut(&m.child) {
             let name = live
                 .parent
@@ -7280,6 +7686,9 @@ impl Message<DeliverParkedChildResult> for Agents {
                 if let Err(e) = store.reparent_session(m.child, target).await {
                     tracing::warn!(child = %m.child, %target, "reparent_session to owner desk failed: {e:#}");
                 } else {
+                    self.rt
+                        .pause_all_gate()
+                        .inherit_owner_driven(target, m.child);
                     if let Some(live) = self.sessions.get_mut(&m.child) {
                         let name = live
                             .parent
@@ -7352,7 +7761,7 @@ impl Agents {
 
     /// Atomically claim every durably parked child result for `child`,
     /// re-address it to `target`, and enqueue it once into `target`.
-    async fn deliver_parked_to(&mut self, child: SessionId, target: SessionId) {
+    pub(super) async fn deliver_parked_to(&mut self, child: SessionId, target: SessionId) {
         let store = self.store_for(child).clone();
         match store.parked_exchanges_for_child(child).await {
             Ok(rows) if rows.is_empty() => return,
@@ -7361,6 +7770,16 @@ impl Agents {
                 tracing::error!(%child, %target, "parked_exchanges_for_child: {e:#}");
                 return;
             }
+        }
+        // Master kill switch (`pause_all`): keep parked rows intact (`parked = 1`)
+        // for non-owner-driven trees while paused and record `(child, target)` so
+        // global resume delivers each parked result once (local or remote).
+        if self.rt.is_paused_all()
+            && !self.rt.is_owner_driven(child)
+            && !self.rt.is_owner_driven(target)
+        {
+            self.hold_parked_while_paused(child, target);
+            return;
         }
         self.mirror(target).await;
         self.mirror(child).await;
@@ -7849,6 +8268,10 @@ impl Message<Compact> for Agents {
     async fn handle(&mut self, m: Compact, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
+        if self.rt.is_paused_all() && !self.rt.is_owner_driven(m.session) {
+            tx.send(Err(runtime::PAUSED_ERROR.into()));
+            return reply;
+        }
         let actor = match self
             .actor(m.session)
             .await
@@ -9030,6 +9453,14 @@ impl Message<SideCall> for Agents {
 
     async fn handle(&mut self, m: SideCall, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
+        let allowed_while_paused = self.rt.is_owner_driven(m.session)
+            && crate::loop_::side_call_allowed_while_paused(m.kind);
+        if self.rt.is_paused_all() && !allowed_while_paused {
+            if let Some(tx) = tx {
+                tx.send(Err(runtime::PAUSED_ERROR.to_owned()));
+            }
+            return reply;
+        }
         let actor = self.side_target(m.session);
         tokio::spawn(async move {
             let out = match actor {
@@ -9099,6 +9530,9 @@ impl Message<SideCallable> for Agents {
     type Reply = Result<(), String>;
 
     async fn handle(&mut self, m: SideCallable, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        if self.rt.is_paused_all() && !self.rt.is_owner_driven(m.session) {
+            return Err(runtime::PAUSED_ERROR.to_owned());
+        }
         self.side_target(m.session).map(drop)
     }
 }
@@ -9512,6 +9946,9 @@ impl Message<SpawnChild> for Agents {
         )
         .await
         .map_err(|e| format!("{e:#}"))?;
+        // Round 5: spawned children (native and external ACP) inherit the parent's
+        // owner-driven mark so the whole owner-driven subtree runs while paused.
+        self.rt.pause_all_gate().inherit_owner_driven(m.parent, id);
         if let (Some(gate), Some(lineage)) = (&limit_gate, &spawn_lineage) {
             gate.record_spawned_child(lineage, id);
             gate.record_spawn_brief(m.parent, lineage, &m.task);
@@ -9740,6 +10177,28 @@ impl Agents {
         let Ok(scope) = self.claim_child_turn(child, ticket).await else {
             return;
         };
+        // Master kill switch (`pause_all`): hold child briefs durably for non-owner
+        // trees without sending OpenerContext, starting a turn, prompting ACP, or
+        // arming the cap timer. Children spawned by an owner-driven tree inherit
+        // `is_owner_driven(child)` and run normally.
+        let owner_child = self.rt.is_owner_driven(child);
+        if self.rt.is_paused_all() && !owner_child {
+            self.hold_while_paused(
+                child,
+                Held::Routed {
+                    id: None,
+                    text,
+                    files: Vec::new(),
+                    channel: None,
+                    ticket,
+                    scope,
+                    defer: false,
+                    origin: Some(crate::InputOrigin::Harness),
+                },
+            );
+            self.arm_child_turn(child, permit, chrono::Duration::zero(), None);
+            return;
+        }
         // 137 R1-D1: a native child of an endless parent opens with the
         // parent's view before its brief (its prompt says so, R1-D1 note).
         if let Some(Live {
@@ -9769,6 +10228,7 @@ impl Agents {
                 ticket,
                 scope,
                 false,
+                owner_child,
                 Some(crate::InputOrigin::Harness),
             )
             .await;
@@ -9921,7 +10381,12 @@ impl Agents {
     /// Route the inputs held for a once-queued child, in arrival order and
     /// with their original flags, after its brief.
     async fn replay(&mut self, child: SessionId, held: Vec<Held>) {
+        let owner_child = self.rt.is_owner_driven(child);
         for h in held {
+            if self.rt.is_paused_all() && !owner_child {
+                self.hold_while_paused(child, h);
+                continue;
+            }
             match h {
                 Held::Routed {
                     id,
@@ -9935,22 +10400,107 @@ impl Agents {
                 } => {
                     let _ = self
                         .route(
-                            child, id, text, files, channel, ticket, scope, defer, origin,
+                            child,
+                            id,
+                            text,
+                            files,
+                            channel,
+                            ticket,
+                            scope,
+                            defer,
+                            owner_child,
+                            origin,
                         )
                         .await;
                 }
-                Held::Peer(input) => match self.actor(child).await {
-                    Ok(actor) => self.offer_peer(actor, child, *input),
-                    Err(reason) => {
-                        self.peer_intake_failed(PeerIntakeFailed {
-                            session: child,
-                            id: input.record.receipt.id,
-                            ticket: input.ticket,
-                            reason,
-                        })
-                        .await;
+                Held::Quiet {
+                    text,
+                    files,
+                    from,
+                    raw_text,
+                } => {
+                    // 179 D6: if the recipient's tree is still individually paused after a global
+                    // `pause_all` release, move the item into that agent's own hold.
+                    if let Some(root) = self.paused_root(child).await {
+                        self.hold(
+                            root,
+                            child,
+                            Held::Quiet {
+                                text,
+                                files,
+                                from,
+                                raw_text,
+                            },
+                        );
+                        continue;
                     }
-                },
+                    match self.quiet(child, text).await {
+                        Ok(()) => {
+                            self.rt
+                                .publish(AgentEvent::MessageDelivered {
+                                    session: child,
+                                    from,
+                                    text: raw_text,
+                                    contact: false,
+                                })
+                                .await;
+                        }
+                        Err(wrapped) => {
+                            let ticket = self.ledger.admit(child, InputOrigin::Automatic, None);
+                            let _ = self
+                                .route(
+                                    child,
+                                    None,
+                                    wrapped,
+                                    files,
+                                    None,
+                                    ticket,
+                                    None,
+                                    false,
+                                    owner_child,
+                                    Some(crate::InputOrigin::Harness),
+                                )
+                                .await;
+                            self.rt
+                                .publish(AgentEvent::MessageDelivered {
+                                    session: child,
+                                    from,
+                                    text: raw_text,
+                                    contact: false,
+                                })
+                                .await;
+                        }
+                    }
+                }
+                Held::Peer(input) => {
+                    // 179 D6: if the recipient's tree is still individually paused after a global
+                    // `pause_all` release, move the peer exchange into that agent's own hold
+                    // (same hold `enqueue_peer` would have used).
+                    if let Some(root) = self.paused_root(child).await {
+                        self.hold(root, child, Held::Peer(input));
+                        continue;
+                    }
+                    let peer_allowed = owner_child
+                        && PeerAddress::local(&input.record.from).is_some_and(|from| {
+                            self.rt.pause_all_gate().same_owner_driven_tree(from, child)
+                        });
+                    if self.rt.is_paused_all() && !peer_allowed {
+                        self.hold_while_paused(child, Held::Peer(input));
+                        continue;
+                    }
+                    match self.actor(child).await {
+                        Ok(actor) => self.offer_peer(actor, child, *input, peer_allowed),
+                        Err(reason) => {
+                            self.peer_intake_failed(PeerIntakeFailed {
+                                session: child,
+                                id: input.record.receipt.id,
+                                ticket: input.ticket,
+                                reason,
+                            })
+                            .await;
+                        }
+                    }
+                }
             }
         }
     }
@@ -9990,6 +10540,7 @@ impl Agents {
                     self.ledger.release(child, ticket);
                     self.network_input_dropped(ticket).await;
                 }
+                Held::Quiet { .. } => {}
                 Held::Peer(input) => {
                     self.peer_intake_failed(PeerIntakeFailed {
                         session: child,
@@ -10855,8 +11406,16 @@ impl Message<mesh::MeshEvent> for Agents {
     /// 183 §6.1: a peer connected or went (pairing and unpairing end in one), or the lease
     /// moved (the first event after the mesh starts): re-read the paired set.
     async fn handle(&mut self, ev: mesh::MeshEvent, _: &mut Context<Self, Self::Reply>) {
-        if matches!(ev, mesh::MeshEvent::Peer(_) | mesh::MeshEvent::Lease(_)) {
-            self.mesh_default(mesh::paired_count()).await;
+        match ev {
+            mesh::MeshEvent::Peer(_) | mesh::MeshEvent::Lease(_) => {
+                self.mesh_default(mesh::paired_count()).await;
+            }
+            mesh::MeshEvent::Changed { ref reason }
+                if reason == "pause_all" || reason == "replica" =>
+            {
+                self.on_mesh_pause_all().await;
+            }
+            _ => {}
         }
     }
 }
@@ -12539,7 +13098,16 @@ impl Agents {
 
     /// [`Broadcast`] (62 §3.3 steps 1–5). `Err` only for the target cap; every
     /// per-session outcome is a row, and a row's failure never stops the loop.
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn broadcast(&mut self, req: BroadcastRequest) -> Result<BroadcastReceipt, String> {
+        self.broadcast_with_origin(req, InputOrigin::External).await
+    }
+
+    async fn broadcast_with_origin(
+        &mut self,
+        req: BroadcastRequest,
+        origin: InputOrigin,
+    ) -> Result<BroadcastReceipt, String> {
         let mut rows = self.resolve_targets(&req.targets).await;
         let max = self.cfg.broadcast.max_targets;
         let n = rows
@@ -12606,7 +13174,7 @@ impl Agents {
                     text.clone(),
                     req.files.clone(),
                     None,
-                    InputOrigin::External,
+                    origin,
                     req.delivery,
                     Some(crate::InputOrigin::User),
                 )
@@ -12628,7 +13196,19 @@ impl Message<Broadcast> for Agents {
     type Reply = Result<BroadcastReceipt, String>;
 
     async fn handle(&mut self, m: Broadcast, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.broadcast(m.0).await
+        self.broadcast_with_origin(m.0, InputOrigin::External).await
+    }
+}
+
+impl Message<OwnerBroadcast> for Agents {
+    type Reply = Result<BroadcastReceipt, String>;
+
+    async fn handle(
+        &mut self,
+        OwnerBroadcast(req): OwnerBroadcast,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.broadcast_with_origin(req, InputOrigin::Owner).await
     }
 }
 
@@ -13719,6 +14299,10 @@ impl Message<EndlessFold> for Agents {
     ) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
+        if self.rt.is_paused_all() && !self.rt.is_owner_driven(m.session) {
+            tx.send(Err(runtime::PAUSED_ERROR.into()));
+            return reply;
+        }
         if let Err(e) = self.stored(m.session).await {
             tx.send(Err(e));
             return reply;
@@ -15635,6 +16219,9 @@ impl Message<ResumeChild> for Agents {
     type Reply = Result<ChildResumed, String>;
 
     async fn handle(&mut self, m: ResumeChild, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        if self.rt.is_paused_all() && !self.rt.is_owner_driven(m.session) {
+            return Err(runtime::PAUSED_ERROR.into());
+        }
         let row = self.stored(m.session).await?;
         if row.observed.is_some() {
             return Err(OBSERVED.into());
@@ -17377,6 +17964,8 @@ pub(crate) struct Auth {
     aws_profile: Arc<parking_lot::RwLock<Option<String>>>,
     /// `agent.openrouter` (85 §0.6), applied by the backend to OpenRouter requests.
     pub(crate) openrouter: Arc<crate::OpenRouterConfig>,
+    /// Engine-wide master kill switch (`pause_all`) gate checked at the provider choke point.
+    pub(crate) pause_all: Option<runtime::PauseAllGate>,
 }
 
 impl Auth {
@@ -17390,6 +17979,7 @@ impl Auth {
             instances: Arc::default(),
             aws_profile: Arc::new(parking_lot::RwLock::new(None)),
             openrouter: Arc::default(),
+            pause_all: None,
         }
     }
 
@@ -17902,6 +18492,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         instances: Arc::new(RwLock::new(crate::providers::accounts(&rt.data_dir))),
         aws_profile: Arc::new(parking_lot::RwLock::new(cfg.aws_profile.clone())),
         openrouter: Arc::new(cfg.openrouter.clone()),
+        pause_all: Some(rt.pause_all_gate()),
     };
     auth.oauth.migrate_files().await;
     {
@@ -18253,6 +18844,16 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
                 .collect(),
             pausing: HashMap::new(),
             acp_cut: HashSet::new(),
+            pause_all_applied: rt.pause_all_state(),
+            pause_all_queued: pause_all::load_queued(&rt.data_dir),
+            pause_all_held: Vec::new(),
+            pause_all_held_persisted: pause_all::load_held(&rt.data_dir),
+            pause_all_resume_trees: pause_all::load_resume_trees(&rt.data_dir),
+            pause_all_boot_pending: rt.is_paused_all(),
+            #[cfg(test)]
+            pause_all_abort_before_deliver: false,
+            #[cfg(test)]
+            pause_all_abort_after_first_queued: false,
             communication: communication.clone(),
             network: network::NetworkState::default(),
             waits: HashMap::new(),
@@ -19011,6 +19612,25 @@ impl Agents {
     }
 }
 
+impl Message<OwnerCreateSession> for Agents {
+    type Reply = Result<SessionOpen, String>;
+
+    async fn handle(
+        &mut self,
+        OwnerCreateSession(m): OwnerCreateSession,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let is_owner_root = m.options.parent_session.is_none();
+        let open = Message::<CreateSession>::handle(self, m, ctx).await?;
+        if self.rt.is_paused_all() && is_owner_root {
+            self.rt
+                .pause_all_gate()
+                .mark_owner_driven(open.session, open.session);
+        }
+        Ok(open)
+    }
+}
+
 impl Message<CreateSession> for Agents {
     type Reply = Result<SessionOpen, String>;
 
@@ -19576,7 +20196,8 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         .await
         .unwrap();
     let client = Client::new().unwrap();
-    let auth = Auth::stub(&dir);
+    let mut auth = Auth::stub(&dir);
+    auth.pause_all = Some(rt.pause_all_gate());
     let catalog = Arc::new(Catalog::load(&dir));
     let endless = Endless::new(
         store.clone(),
@@ -19602,6 +20223,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         .into_iter()
         .map(|(id, session, engine)| (id, RemoteParent { session, engine }))
         .collect();
+    let pause_all_applied = rt.pause_all_state();
     Agents {
         rt,
         logins: oauth::Logins::default(),
@@ -19650,6 +20272,16 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
             .collect(),
         pausing: HashMap::new(),
         acp_cut: HashSet::new(),
+        pause_all_boot_pending: pause_all_applied.paused,
+        #[cfg(test)]
+        pause_all_abort_before_deliver: false,
+        #[cfg(test)]
+        pause_all_abort_after_first_queued: false,
+        pause_all_applied,
+        pause_all_queued: pause_all::load_queued(&dir),
+        pause_all_held: Vec::new(),
+        pause_all_held_persisted: pause_all::load_held(&dir),
+        pause_all_resume_trees: pause_all::load_resume_trees(&dir),
         communication: SharedPolicy::new(Policy::new(communication, "config")),
         network: network::NetworkState::default(),
         waits: HashMap::new(),
@@ -20016,6 +20648,7 @@ pub(crate) mod tests {
             instances: Arc::default(),
             aws_profile: Arc::new(parking_lot::RwLock::new(Some("work".into()))),
             openrouter: Arc::default(),
+            pause_all: None,
         };
         let client = client(auth.clone()).unwrap();
         let catalog = Catalog::load(Path::new("/unused"));
@@ -29550,7 +30183,7 @@ pub(crate) mod tests {
     // the bus would. Real time, no sleeps: every wait is on a channel.
 
     /// `ask`: run `f` on the actor's state — test-only inspection.
-    struct With<F>(F);
+    pub(super) struct With<F>(pub(super) F);
 
     impl<F, R> Message<With<F>> for Agents
     where
@@ -29576,7 +30209,7 @@ pub(crate) mod tests {
     }
 
     /// A bus tap on `rt`.
-    async fn tap(rt: &Runtime) -> tokio::sync::mpsc::UnboundedReceiver<AgentEvent> {
+    pub(super) async fn tap(rt: &Runtime) -> tokio::sync::mpsc::UnboundedReceiver<AgentEvent> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let tap = Tap::spawn_with_mailbox(Tap(tx), runtime::subscriber_mailbox());
         rt.subscribe::<Tap, AgentEvent>(&tap).await;
@@ -29738,7 +30371,7 @@ pub(crate) mod tests {
     }
 
     /// A root session and the actor over `a`.
-    async fn rooted(mut a: Agents) -> (ActorRef<Agents>, SessionId) {
+    pub(super) async fn rooted(mut a: Agents) -> (ActorRef<Agents>, SessionId) {
         let (p, _) = a.session(None, None, None, (None, None)).await.unwrap();
         (Agents::spawn(a), p)
     }
@@ -33976,7 +34609,7 @@ done
     /// `<data_dir>/acp/agents.yaml` as `pyfake`. Returns the JSONL log path
     /// where every received JSON-RPC frame is appended.
     #[cfg(not(target_os = "ios"))]
-    fn install_py_fake_harness(data_dir: &Path) -> PathBuf {
+    pub(super) fn install_py_fake_harness(data_dir: &Path) -> PathBuf {
         let script = data_dir.join("pyfake_acp.py");
         let log = data_dir.join("pyfake_acp.jsonl");
         std::fs::write(
@@ -36220,6 +36853,9 @@ for line in sys.stdin:
             );
 
             // Reviving the child later with "Done." delivers cleanly with no stale digest.
+            // `stop_child` unloads idle children; reload via `actor` (same path as `enqueue_peer`).
+            assert!(!a.sessions.contains_key(&child));
+            a.actor(child).await.unwrap();
             a.ledger.retire_op(job.id);
             finish_turn(&mut a, child, "Done.", "end_turn").await;
             let rows = parent_inputs(&a, p).await;
@@ -36241,6 +36877,196 @@ for line in sys.stdin:
             assert!(
                 !a.child_delivery.contains_key(&verbose),
                 "stop_child must drop default-progress child's delivery entry"
+            );
+        }
+
+        /// Verify that stopping an idle or already-unloaded child via the real
+        /// `OwnerStopSubagent` path unloads it, leaves no stale delivery state,
+        /// prevents late phantom results from reaching the parent, and queues
+        /// no wake/delivery to the stopped child.
+        #[tokio::test]
+        async fn owner_stop_of_idle_child_unloads_it_and_clears_delivery_state() {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (p, _) = in_turn(&mut a).await;
+
+            // Case 1: quiet child (`progress: false`) delivers once, suppresses
+            // an interim turn, goes idle, and is stopped via `owner_stop_subagent`
+            // (which unloads the idle child via `unload_session_only`).
+            let child = quiet_kid(&mut a, p, "worker").await;
+            child_waits::child_spawned(&mut a, p, child, "call-stop-1", None).await;
+
+            finish_turn(&mut a, child, "Done.", "end_turn").await;
+            assert_eq!(parent_inputs(&a, p).await.len(), 1);
+            let job = dummy_op(child, tools::Kind::Command("long job"));
+            a.ledger.admit_op(&job);
+            finish_turn(&mut a, child, "stale interim line", "end_turn").await;
+            assert!(
+                a.child_delivery
+                    .get(&child)
+                    .is_some_and(|d| d.suppressed_count == 1
+                        && d.pending_final.is_some()
+                        && d.last_delivered.as_deref() == Some("Done."))
+            );
+            // Child is idle (no running turn) before stop.
+            assert!(!a.running.contains(&child));
+            assert!(!a.child_turns.contains_key(&child));
+
+            // Stop through the real owner stop path (`OwnerStopSubagent`).
+            let receipt = a
+                .owner_stop_subagent(OwnerStopSubagent {
+                    session: child,
+                    force: false,
+                    kill_jobs: true,
+                })
+                .await
+                .unwrap();
+            assert_eq!(receipt.status, StopChildStatus::AlreadyIdle);
+            assert!(
+                !a.sessions.contains_key(&child),
+                "idle stopped child must be unloaded from live sessions"
+            );
+
+            // (c) No pending delivery / suppressed-final / child_result wait entry on parent.
+            assert!(
+                a.child_delivery.get(&child).is_some_and(|d| !d.progress
+                    && d.suppressed_count == 0
+                    && d.suppressed_tail.is_empty()
+                    && d.pending_final.is_none()
+                    && d.last_delivered.is_none()
+                    && d.new_task_tickets.is_empty()),
+                "owner_stop_subagent must clear suppressed/pending delivery state"
+            );
+            assert!(
+                a.store
+                    .child_waits(crate::store::Scope::Here)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|w| w.target != child.to_string()),
+                "no child_result wait may remain for stopped child"
+            );
+            assert!(
+                !a.undelivered
+                    .get(&p)
+                    .is_some_and(|v| v.iter().any(|u| u.child == child)),
+                "no parent-side undelivered entry may exist for stopped child"
+            );
+            assert!(
+                a.activity
+                    .waits
+                    .keys()
+                    .all(|(caller, target)| *caller != child && *target != child),
+                "no peer activity wait may remain for stopped child"
+            );
+            assert!(
+                a.waits
+                    .values()
+                    .all(|w| w.session != child && w.to != format!("session:{child}")),
+                "no reply wait may remain for stopped child"
+            );
+
+            // (a) Retiring the old op / running suppressed flush / receiving a
+            // later finish_turn for the unloaded child id MUST NOT deliver to parent.
+            a.ledger.retire_op(job.id);
+            a.recheck_suppressed_for(child).await;
+            a.flush_suppressed_idle_at(
+                tokio::time::Instant::now() + SUPPRESSED_IDLE_FLUSH_AFTER * 2,
+            )
+            .await;
+            finish_turn(&mut a, child, "late result after stop", "end_turn").await;
+            assert_eq!(
+                parent_inputs(&a, p).await.len(),
+                1,
+                "later finish/result for stopped unloaded child must NOT be delivered to parent"
+            );
+            assert!(
+                a.turn_text.is_empty(),
+                "turn_text for unloaded child must be drained"
+            );
+
+            // (b) No wake/delivery is queued to the stopped child's session.
+            assert!(
+                a.ledger.pending_for_test(child).is_empty(),
+                "no ledger wake may be queued for stopped child"
+            );
+            assert!(
+                !a.queued.contains_key(&child),
+                "stopped child must not be in queued spawns"
+            );
+            let child_inbox: Vec<_> = a
+                .store
+                .peer_records(child, None, 20)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.receipt.to == format!("session:{child}"))
+                .collect();
+            assert!(
+                child_inbox.is_empty(),
+                "no peer delivery may be queued to stopped child: {child_inbox:?}"
+            );
+
+            // Case 2: child goes idle and is ALREADY unloaded (`unload_session_only`)
+            // before `owner_stop_subagent` runs (with suppressed interim state still held).
+            let pre_unloaded = quiet_kid(&mut a, p, "worker-pre-unloaded").await;
+            child_waits::child_spawned(&mut a, p, pre_unloaded, "call-stop-2", None).await;
+            let job2 = dummy_op(pre_unloaded, tools::Kind::Command("long job 2"));
+            a.ledger.admit_op(&job2);
+            finish_turn(&mut a, pre_unloaded, "suppressed before unload", "end_turn").await;
+            assert!(
+                a.child_delivery
+                    .get(&pre_unloaded)
+                    .is_some_and(|d| d.pending_final.is_some())
+            );
+            assert!(a.unload_session_only(pre_unloaded).await);
+            assert!(!a.sessions.contains_key(&pre_unloaded));
+
+            let receipt2 = a
+                .owner_stop_subagent(OwnerStopSubagent {
+                    session: pre_unloaded,
+                    force: false,
+                    kill_jobs: true,
+                })
+                .await
+                .unwrap();
+            assert_eq!(receipt2.status, StopChildStatus::AlreadyIdle);
+            assert!(
+                a.child_delivery
+                    .get(&pre_unloaded)
+                    .is_some_and(|d| d.pending_final.is_none()
+                        && d.suppressed_count == 0
+                        && d.last_delivered.is_none())
+            );
+            assert!(
+                a.store
+                    .child_waits(crate::store::Scope::Here)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|w| w.target != pre_unloaded.to_string()),
+                "no child_result wait may remain for pre-unloaded stopped child"
+            );
+            a.ledger.retire_op(job2.id);
+            a.recheck_suppressed_for(pre_unloaded).await;
+            finish_turn(&mut a, pre_unloaded, "late result 2", "end_turn").await;
+            assert_eq!(
+                parent_inputs(&a, p).await.len(),
+                1,
+                "later finish/result for pre-unloaded stopped child must NOT be delivered to parent"
+            );
+            assert!(a.ledger.pending_for_test(pre_unloaded).is_empty());
+            assert!(!a.queued.contains_key(&pre_unloaded));
+            let pre_inbox: Vec<_> = a
+                .store
+                .peer_records(pre_unloaded, None, 20)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.receipt.to == format!("session:{pre_unloaded}"))
+                .collect();
+            assert!(
+                pre_inbox.is_empty(),
+                "no peer delivery may be queued to pre-unloaded stopped child: {pre_inbox:?}"
             );
         }
 

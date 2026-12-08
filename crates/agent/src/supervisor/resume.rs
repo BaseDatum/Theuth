@@ -106,6 +106,29 @@ impl Agents {
         if open.is_empty() {
             return;
         }
+        let open_owner: Vec<OpenTurnRow>;
+        let open = if self.rt.is_paused_all() {
+            open_owner = open
+                .iter()
+                .copied()
+                .filter(|(session, _, _)| self.rt.is_owner_driven(*session))
+                .collect();
+            if open_owner.is_empty() {
+                tracing::info!(
+                    open = open.len(),
+                    "pause_all: engine started paused; non-owner open turns stay suspended"
+                );
+                return;
+            }
+            tracing::info!(
+                owner_open = open_owner.len(),
+                total_open = open.len(),
+                "pause_all: engine started paused; resuming persisted owner-driven open turns"
+            );
+            &open_owner[..]
+        } else {
+            open
+        };
         let mode = self.cfg.durability.resume;
         tracing::info!(
             "109: {} open turn(s); durability.resume = {mode:?}",
@@ -150,6 +173,13 @@ impl Agents {
         };
         if plan.last == crate::durability::LastStep::Finished {
             return;
+        }
+        if self.rt.is_paused_all() && !self.rt.is_owner_driven(session) {
+            return tracing::info!(
+                session = %session,
+                %turn,
+                "pause_all: engine is paused; non-owner turn stays suspended"
+            );
         }
         // 179 D8: a paused agent's turns resume on its un-pause
         // (`ResumeTree` lifts the hold first), never from the scan, the

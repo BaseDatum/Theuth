@@ -2454,6 +2454,7 @@ impl runtime::Plugin for TasksPlugin {
         );
         // 182 D2: creates before `SetEngine` leave `home` unset; `set_engine` stamps them.
         ledger.homed = false;
+        ledger.pause_all = Some(rt.pause_all_gate());
         // 214 D3: the ledger's committed changes, published as `tasks.changed`.
         let (changed, mut changes) = tokio::sync::mpsc::unbounded_channel::<TaskChanged>();
         ledger.changed = Some(changed);
@@ -2516,9 +2517,11 @@ impl runtime::Plugin for TasksPlugin {
         }
 
         let me = actor.clone();
+        let mut pause_watch = rt.pause_all_watch();
         tokio::spawn(async move {
             let mut dispatch = tokio::time::interval(DISPATCH_EVERY);
             let mut sweep = tokio::time::interval(SWEEP_EVERY);
+            let mut was_paused = pause_watch.borrow().paused;
             loop {
                 tokio::select! {
                     _ = dispatch.tick() => {
@@ -2526,6 +2529,14 @@ impl runtime::Plugin for TasksPlugin {
                     }
                     _ = sweep.tick() => {
                         if me.tell(Sweep).await.is_err() { break }
+                    }
+                    changed = pause_watch.changed() => {
+                        if changed.is_err() { break }
+                        let now_paused = pause_watch.borrow_and_update().paused;
+                        if was_paused && !now_paused && me.tell(Dispatch).await.is_err() {
+                            break;
+                        }
+                        was_paused = now_paused;
                     }
                 }
             }

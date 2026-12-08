@@ -557,6 +557,8 @@
   "notebook_update",
   "packet_get",
   "path_complete",
+  "pause_all_get",
+  "pause_all_set",
   "peer_chain_limit",
   "peer_deliver",
   "peer_message",

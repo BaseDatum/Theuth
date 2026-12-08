@@ -1846,7 +1846,7 @@ impl ModelCompactor {
         let started = Instant::now();
         let mut stream = self
             .backend
-            .stream(&self.model, req, &opts, self.session)
+            .stream_for_turn(&self.model, req, &opts, self.session, self.session)
             .await?;
         let mut reasoning = false;
         while let Some(ev) = stream.next().await {

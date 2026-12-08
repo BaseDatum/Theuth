@@ -1349,7 +1349,7 @@ impl Message<RunNow> for Night {
             )),
         };
         let session = sched
-            .ask(schedule::FireWith {
+            .ask(schedule::OwnerFireWith {
                 name: "dreaming".into(),
                 overrides,
             })
