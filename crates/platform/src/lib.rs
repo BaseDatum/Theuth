@@ -4,6 +4,7 @@
 //! name and the supported-target matrix. A leaf: no `runtime`, no actors.
 //! Feature crates call these instead of carrying their own `#[cfg]`.
 
+pub mod build_slots;
 pub mod env;
 pub mod files;
 pub mod fmt;
