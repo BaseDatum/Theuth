@@ -104,6 +104,7 @@ pub fn knowledge_review_task(
         blockers: vec![],
         accent: None,
         why: None,
+        item: None,
     }
 }
 

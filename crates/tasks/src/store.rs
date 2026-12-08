@@ -2101,6 +2101,7 @@ mod tests {
             cost: None,
             cost_flag: None,
             accent: None,
+            item: None,
         };
         let t_stale = mk("t-stale", super::TaskState::Doing, t0);
         let t_fresh = mk("t-fresh", super::TaskState::Doing, t0 + stale_ms - 1_000);
