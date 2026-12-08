@@ -13,7 +13,7 @@ import { Badge } from '@/components/ui/badge'
 import { parse as parseAttach } from '@/lib/attach'
 import { CAP } from '@/lib/contacts'
 import { fmtBytes } from '@/lib/files'
-import { humanSecs, type MovedNote, type RestartNote, type ResumeSection, tagAttrs } from '@/lib/injected'
+import { type Anomaly, humanSecs, type MovedNote, type RestartNote, type ResumeSection, tagAttrs } from '@/lib/injected'
 import { parseScreenLines } from '@/lib/screen-context'
 import { cn } from '@/lib/utils'
 import type { ContextEntry, Risk } from "@/rpc/bindings/method.agent.output"
@@ -80,7 +80,96 @@ export function DeskCard({ agent, charter, journal, manual }: Extract<Entry, { k
   )
 }
 
-export function WakeCard({ task, title, reason, count, state, owner, reviewer, thread, body, roster, comments }: Extract<Entry, { kind: 'wake' }>) {
+/** `health::AnomalyRule::as_str` wire name → how the card says it: the rule's label and the title for an agent. */
+const ANOMALY_RULES: Record<string, { label: string; title: (agent: string) => string }> = {
+  spawns: { label: 'Subagent spawns', title: (a) => `${a} is over its spawns limit` },
+  live_children: { label: 'Live subagents', title: (a) => `${a} has too many live subagents` },
+  model_calls: { label: 'Model calls', title: (a) => `${a} is over its model call limit` },
+  tokens: { label: 'Tokens', title: (a) => `${a} is over its token limit` },
+  tool_errors: { label: 'Tool errors', title: (a) => `${a} is over its tool error limit` },
+  stale_doing: { label: 'Tasks doing with no progress', title: (a) => `${a} has stale doing tasks` },
+  repeated_calls: { label: 'Repeated identical tool calls', title: (a) => `${a} keeps repeating the same tool call` },
+}
+
+const ANOMALY_HEAD = 'flex flex-wrap items-center gap-2 text-xs text-fg-secondary'
+const ANOMALY_BADGE = 'border-danger-border bg-danger-bg text-danger'
+
+/** `last 1 h`, `last 30 min`: the window the counter was read over. */
+export const anomalyWindow = (windowMs: number): string => `last ${humanSecs(windowMs / 1000)}`
+
+/** A team-health wake (`<anomaly>`): the agent, the rule, the value against its threshold, the window and the sessions
+ * that contributed, as links. A body that did not parse shows its text as written, never a half-empty card. */
+function AnomalyCard({ anomaly: { text, fields }, task }: { anomaly: Anomaly; task: string | undefined }) {
+  const head = (
+    <div className={ANOMALY_HEAD}>
+      <Badge variant="outline" className={ANOMALY_BADGE}>
+        Anomaly
+      </Badge>
+      <span>team health · wake, {task === undefined ? 'no task' : `task ${shortId(task)}`}</span>
+    </div>
+  )
+  if (fields === undefined) {
+    return (
+      <div className={`${SHELL} border-l-2 border-l-danger`}>
+        {head}
+        <pre className={`${CODE} whitespace-pre-wrap`}>{text}</pre>
+      </div>
+    )
+  }
+  const { agent, rule, value, threshold, windowMs, sessions, staleDoing } = fields
+  const known = ANOMALY_RULES[rule]
+  const scale = Math.max(value, threshold, 1)
+  return (
+    <div className={`${SHELL} border-l-2 border-l-danger`}>
+      {head}
+      <div className="mt-2 text-[15px] font-semibold text-foreground">{known?.title(agent) ?? `${agent} tripped its ${rule} rule`}</div>
+      <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+        <dt className="text-fg-tertiary">Agent</dt>
+        <dd className="font-mono text-xs leading-5">{agent}</dd>
+        <dt className="text-fg-tertiary">Rule</dt>
+        <dd>
+          {known?.label ?? rule.replaceAll('_', ' ')} <span className="font-mono text-xs text-fg-secondary">({rule})</span>
+        </dd>
+        <dt className="text-fg-tertiary">Value</dt>
+        <dd>
+          <b>{value}</b> against a threshold of <b>{threshold}</b>
+          <div className="relative mt-1.5 h-1.5 w-52 max-w-full rounded-full bg-layer-3" role="img" aria-label={`${value} of ${threshold}`}>
+            <i className="absolute inset-y-0 left-0 rounded-full bg-danger" style={{ width: `${(value / scale) * 100}%` }} />
+            <u className="absolute -top-0.5 -bottom-0.5 w-0.5 bg-foreground no-underline" style={{ left: `${(threshold / scale) * 100}%` }} />
+          </div>
+        </dd>
+        <dt className="text-fg-tertiary">Window</dt>
+        <dd>{anomalyWindow(windowMs)}</dd>
+        <dt className="text-fg-tertiary">Sessions</dt>
+        <dd className="min-w-0">
+          {sessions.length === 0
+            ? 'none'
+            : sessions.map((session, i) => (
+                <span key={session}>
+                  {i > 0 && ' · '}
+                  <Link to="/c/$session" params={{ session }} className="font-mono text-xs text-fg-accent underline underline-offset-2">
+                    {session.slice(0, 8)}
+                  </Link>
+                </span>
+              ))}
+        </dd>
+        {staleDoing.length > 0 && (
+          <>
+            <dt className="text-fg-tertiary">Tasks</dt>
+            <dd className="min-w-0 font-mono text-xs leading-5 break-all">
+              {staleDoing.map((id) => (
+                <div key={id}>{id}</div>
+              ))}
+            </dd>
+          </>
+        )}
+      </dl>
+    </div>
+  )
+}
+
+export function WakeCard({ task, title, reason, count, state, owner, reviewer, thread, body, roster, comments, anomaly }: Extract<Entry, { kind: 'wake' }>) {
+  if (anomaly !== undefined) return <AnomalyCard anomaly={anomaly} task={task} />
   return (
     <div className={SHELL}>
       <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-secondary">

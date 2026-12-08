@@ -208,6 +208,51 @@ test('comment text that looks like wake markup stays inside the one comments gro
   expectOne(wake(roster, head, `\n\n${ROSTER}`), roster, { roster: realRoster })
 })
 
+const ANOMALY_HEAD = 'Wake: no task. Reason: anomaly. Do not switch to another task until this wake is handled.'
+const anomalyWake = (body: string, head = ANOMALY_HEAD) => classify(`${head}\n\n<anomaly>\n${body}\n</anomaly>`)
+const SPAWNS_BODY = 'Team health anomaly for agent `looper`:\n- rule: spawns\n- value: 12 (threshold: 10)\n- window_ms: 3600000\n- sessions: 01a2475c-0d35-761e-99eb-528199b3fa37, 01a2576f-aaaa-7bbb-8ccc-000000000001'
+
+test('an anomaly wake parses the agent, rule, value against threshold, window and sessions', () => {
+  expect(anomalyWake(SPAWNS_BODY)).toEqual([
+    {
+      kind: 'wake',
+      reason: 'anomaly',
+      anomaly: {
+        text: SPAWNS_BODY,
+        fields: { agent: 'looper', rule: 'spawns', value: 12, threshold: 10, windowMs: 3600000, sessions: ['01a2475c-0d35-761e-99eb-528199b3fa37', '01a2576f-aaaa-7bbb-8ccc-000000000001'], staleDoing: [] },
+      },
+    },
+  ])
+})
+
+test('an anomaly wake with no sessions has an empty list, not "(none)"', () => {
+  const body = 'Team health anomaly for agent `looper`:\n- rule: tokens\n- value: 900000 (threshold: 500000)\n- window_ms: 1800000\n- sessions: (none)'
+  expect(anomalyWake(body)![0]).toMatchObject({ kind: 'wake', reason: 'anomaly', anomaly: { fields: { rule: 'tokens', value: 900000, threshold: 500000, windowMs: 1800000, sessions: [], staleDoing: [] } } })
+})
+
+test('a stale_doing anomaly carries the task ids', () => {
+  const body = 'Team health anomaly for agent `coder`:\n- rule: stale_doing\n- value: 2 (threshold: 1)\n- window_ms: 3600000\n- sessions: (none)\n- stale_doing: 01a25643-aaaa, 01a25652-bbbb'
+  expect(anomalyWake(body)![0]).toMatchObject({ kind: 'wake', anomaly: { fields: { agent: 'coder', rule: 'stale_doing', sessions: [], staleDoing: ['01a25643-aaaa', '01a25652-bbbb'] } } })
+})
+
+test('an anomaly body that does not parse is still a wake and keeps its text', () => {
+  for (const body of ['something the engine never wrote', 'Team health anomaly for agent `looper`:\n- rule: spawns\n- value: lots (threshold: 10)\n- window_ms: 3600000\n- sessions: (none)']) {
+    const out = anomalyWake(body)
+    expect(out).toEqual([{ kind: 'wake', reason: 'anomaly', anomaly: { text: body } }])
+  }
+})
+
+test('the anomaly tail does not swallow a task wake, and follows a task record when both are present', () => {
+  const plain = classify(`${WAKE_HEAD}\n\n${WAKE_TASK}`)![0] as { anomaly?: unknown }
+  expect(plain.anomaly).toBeUndefined()
+  expect(plain).toMatchObject({ kind: 'wake', task: '12', state: 'todo', body: 'The wildcard cert expires Friday.\nRenew and reload.\n\nExternal: https://jira/SRE-1' })
+  const withTask = anomalyWake(SPAWNS_BODY, 'Wake: task 12 — Rotate the relay certificate. Reason: anomaly. Do not switch to another task until this wake is handled.')
+  expect(withTask![0]).toMatchObject({ kind: 'wake', task: '12', anomaly: { fields: { agent: 'looper' } } })
+  // A comment that quotes an anomaly block is still the comments group of a task wake.
+  const quoted = `**agent:cto** (2023-11-14 22:14): saw\n\n<anomaly>\nx\n</anomaly>\n\nbye`
+  expect(classify(`${WAKE_HEAD}\n\n${WAKE_TASK}\n\n<comments>\n${quoted}\n</comments>`)![0]).toMatchObject({ kind: 'wake', comments: quoted })
+})
+
 test('a comments block keeps its omission line', () => {
   const block = '(3 earlier comments omitted; call task_get to read the full thread)\n\n**user** (2023-11-14 22:13): latest'
   const out = classify(`${WAKE_HEAD}\n\n${WAKE_TASK}${comments(block)}`)
