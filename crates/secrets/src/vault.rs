@@ -3270,10 +3270,41 @@ mod tests {
         assert_eq!(b.redact("x fresh-value-123 y"), "x {{secret:fresh}} y");
     }
 
-    /// Ship everything pending on `from` to `to` (the pattern of `replica::tests::pump`).
-    async fn pump(from: &replica::engine::ReplicaHandle, to: &replica::engine::Engine) {
-        while let Some(batch) = from.flush().await.unwrap() {
-            to.apply(&batch).await.unwrap();
+    struct TestReplica {
+        engine: Arc<replica::engine::Engine>,
+        handle: replica::engine::ReplicaHandle,
+        feed: tokio::sync::broadcast::Receiver<replica::ChangeBatch>,
+    }
+
+    /// Open a replica and subscribe to its change feed before `attach` starts the
+    /// background capture poll task, so no batch can be drained unseen.
+    async fn replica(dir: &Path, v: &Vault) -> TestReplica {
+        let engine = replica::engine::Engine::open(&dir.join("replica.sqlite"))
+            .await
+            .unwrap();
+        let feed = engine.subscribe();
+        let handle = engine.attach(v.pool(), store::TABLES).await.unwrap();
+        TestReplica {
+            engine,
+            handle,
+            feed,
+        }
+    }
+
+    /// Ship everything pending on `from` to `to`: flush `_replica_log` and drain
+    /// `from.feed` so batches already captured by `Engine::attach`'s background
+    /// 200ms poll task are not missed.
+    async fn pump(from: &mut TestReplica, to: &TestReplica) {
+        while from.handle.flush().await.unwrap().is_some() {}
+        loop {
+            match from.feed.try_recv() {
+                Ok(batch) if batch.origin == *from.engine.origin() => {
+                    to.engine.apply(&batch).await.unwrap();
+                }
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
+                Err(e) => panic!("replica test feed: {e}"),
+            }
         }
     }
 
@@ -3287,20 +3318,13 @@ mod tests {
         let a = open(da.path()).await;
         let b = open(db.path()).await;
         b.adopt_keyring(a.keyring()).await.unwrap();
-        let ea = replica::engine::Engine::open(&da.path().join("replica.sqlite"))
-            .await
-            .unwrap();
-        let eb = replica::engine::Engine::open(&db.path().join("replica.sqlite"))
-            .await
-            .unwrap();
-        let ha = ea.attach(a.pool(), store::TABLES).await.unwrap();
-        let hb = eb.attach(b.pool(), store::TABLES).await.unwrap();
+        let (mut ra, mut rb) = (replica(da.path(), &a).await, replica(db.path(), &b).await);
 
         // Set on A, resolve on B.
         a.set("gh", "first-value-long", Some("GitHub"), "user")
             .await
             .unwrap();
-        pump(&ha, &eb).await;
+        pump(&mut ra, &rb).await;
         b.refresh().await.unwrap();
         assert_eq!(b.get("gh", 0).unwrap().as_str(), "first-value-long");
         assert_eq!(b.list()[0].note, "GitHub");
@@ -3313,7 +3337,7 @@ mod tests {
             .await
             .unwrap();
         a.restore("gh", 1).await.unwrap();
-        pump(&ha, &eb).await;
+        pump(&mut ra, &rb).await;
         b.refresh().await.unwrap();
         let info = &b.list()[0];
         assert_eq!(info.current, 3);
@@ -3325,7 +3349,7 @@ mod tests {
         b.set("slack", "xoxb-long-token-value", None, "cli")
             .await
             .unwrap();
-        pump(&hb, &ea).await;
+        pump(&mut rb, &ra).await;
         a.refresh().await.unwrap();
         assert_eq!(list_names(&a), ["gh", "slack"]);
         assert_eq!(list_names(&a), list_names(&b));
@@ -3333,7 +3357,7 @@ mod tests {
 
         // A delete replicates too.
         a.delete("gh").await.unwrap();
-        pump(&ha, &eb).await;
+        pump(&mut ra, &rb).await;
         b.refresh().await.unwrap();
         assert_eq!(list_names(&b), ["slack"]);
     }
@@ -3347,20 +3371,13 @@ mod tests {
         let a = open(da.path()).await;
         let b = open(db.path()).await;
         b.adopt_keyring(a.keyring()).await.unwrap();
-        let ea = replica::engine::Engine::open(&da.path().join("replica.sqlite"))
-            .await
-            .unwrap();
-        let eb = replica::engine::Engine::open(&db.path().join("replica.sqlite"))
-            .await
-            .unwrap();
-        let ha = ea.attach(a.pool(), store::TABLES).await.unwrap();
-        let hb = eb.attach(b.pool(), store::TABLES).await.unwrap();
+        let (mut ra, mut rb) = (replica(da.path(), &a).await, replica(db.path(), &b).await);
 
         let at = now_ms() + 60_000;
         a.set_expiring("tok", "first-value-long", None, "user", Some(at))
             .await
             .unwrap();
-        pump(&ha, &eb).await;
+        pump(&mut ra, &rb).await;
         b.refresh().await.unwrap();
         assert_eq!(b.expires_ms("tok"), Some(at));
         assert_eq!(b.list()[0].expires.as_deref(), Some(rfc3339(at).as_str()));
@@ -3368,7 +3385,7 @@ mod tests {
         b.set("tok", "second-value-long", None, "user")
             .await
             .unwrap();
-        pump(&hb, &ea).await;
+        pump(&mut rb, &ra).await;
         a.refresh().await.unwrap();
         assert_eq!(
             a.expires_ms("tok"),
@@ -3379,7 +3396,7 @@ mod tests {
         a.set_expiring("tok", "third-value-long", None, "user", Some(now_ms() - 1))
             .await
             .unwrap();
-        pump(&ha, &eb).await;
+        pump(&mut ra, &rb).await;
         b.refresh().await.unwrap();
         let mut args = serde_json::json!({"h": "{{secret:tok:-1}}"});
         assert!(
@@ -3388,7 +3405,7 @@ mod tests {
                 .starts_with("secret tok expired at ")
         );
         assert!(a.delete_expired("tok", now_ms()).await.unwrap());
-        pump(&ha, &eb).await;
+        pump(&mut ra, &rb).await;
         b.refresh().await.unwrap();
         assert!(list_names(&b).is_empty(), "the sweep's delete replicates");
     }
@@ -3440,17 +3457,6 @@ mod tests {
     }
 
     // --- 183 §6.9: the keyring ------------------------------------------------
-
-    async fn replica(
-        dir: &Path,
-        v: &Vault,
-    ) -> (Arc<replica::engine::Engine>, replica::engine::ReplicaHandle) {
-        let e = replica::engine::Engine::open(&dir.join("replica.sqlite"))
-            .await
-            .unwrap();
-        let h = e.attach(v.pool(), store::TABLES).await.unwrap();
-        (e, h)
-    }
 
     async fn key_ids(v: &Vault) -> BTreeMap<String, usize> {
         let (rows, _) = store::rows(v.pool()).await.unwrap();
@@ -3704,9 +3710,9 @@ mod tests {
         let a = open(da.path()).await;
         let b = open(db.path()).await;
         b.adopt_keyring(a.keyring()).await.unwrap();
-        let ((_ea, ha), (eb, _hb)) = (replica(da.path(), &a).await, replica(db.path(), &b).await);
+        let (mut ra, rb) = (replica(da.path(), &a).await, replica(db.path(), &b).await);
         a.set("gh", "ghp-value-0123", None, "user").await.unwrap();
-        pump(&ha, &eb).await;
+        pump(&mut ra, &rb).await;
         b.refresh().await.unwrap();
         let k1 = a.rotate("a", vec![], vec![], 0, false).await.unwrap();
         a.set_engine("a");
@@ -3715,7 +3721,7 @@ mod tests {
         a.set("after", "written-after-rotation", None, "user")
             .await
             .unwrap();
-        pump(&ha, &eb).await;
+        pump(&mut ra, &rb).await;
         b.refresh().await.unwrap();
         assert_eq!(
             b.get("gh", 0).unwrap().as_str(),
@@ -3744,7 +3750,7 @@ mod tests {
         let (da, dd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let a = open(da.path()).await;
         let d = open(dd.path()).await;
-        let ((_ea, ha), (ed, _hd)) = (replica(da.path(), &a).await, replica(dd.path(), &d).await);
+        let (mut ra, rd) = (replica(da.path(), &a).await, replica(dd.path(), &d).await);
         a.set("gh", "ghp-old-key-row", None, "user").await.unwrap();
         let k1 = a.rotate("a", vec![], vec![], 0, false).await.unwrap(); // not swept yet
         d.set("mine", "joiner-own-row", None, "user").await.unwrap();
@@ -3759,7 +3765,7 @@ mod tests {
             3,
             "K1, the retained K0, its own old key"
         );
-        pump(&ha, &ed).await;
+        pump(&mut ra, &rd).await;
         d.refresh().await.unwrap();
         assert_eq!(d.get("gh", 0).unwrap().as_str(), "ghp-old-key-row");
         assert_eq!(d.get("mine", 0).unwrap().as_str(), "joiner-own-row");
