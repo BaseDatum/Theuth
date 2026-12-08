@@ -126,6 +126,10 @@ pub struct ScheduleConfig {
     pub enabled: bool,
     /// A run still going after this many seconds is cancelled and reported as `timeout`.
     pub run_timeout_secs: u64,
+    /// Round 5 / Round 6: whether an owner's manual "Run now" (`OwnerFire` / `OwnerFireWith`,
+    /// owner RPC ingress only) is allowed while `pause_all` is ON. Default `false` (held while
+    /// paused). Internal `Fire` / `FireWith` never take this carve-out.
+    pub pause_all_allow_manual_fire: bool,
 }
 
 impl Default for ScheduleConfig {
@@ -133,6 +137,7 @@ impl Default for ScheduleConfig {
         Self {
             enabled: true,
             run_timeout_secs: 1800,
+            pause_all_allow_manual_fire: false,
         }
     }
 }
@@ -186,15 +191,31 @@ pub struct SensorInfo {
     pub error: Option<String>,
 }
 
-/// `ask` → `Result<SessionId, String>`: fire now (`/schedules run`), ignoring `next`.
+/// `ask` → `Result<SessionId, String>`: internal fire now, ignoring `next`.
 /// `Err("no such schedule" | "busy" | "disabled" | "<parse error>")`.
+///
+/// Refused with [`runtime::PAUSED_ERROR`] while `pause_all` is ON even when
+/// `schedule.pause_all_allow_manual_fire` is `true`, and never marks the fired
+/// session owner-driven (prevents agent-reachable paths such as autoresearch
+/// `ControlOp::RunOnce` from minting an owner-driven tree while paused).
+/// Owner RPC ingress (`fire_schedule`) uses [`OwnerFire`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Fire {
     /// File stem.
     pub name: String,
 }
 
-/// Per-run overrides of [`FireWith`] (136 §2.3); each `None` = the file's value.
+/// `ask` → `Result<SessionId, String>`: owner-RPC-only manual fire now
+/// (`fire_schedule`), ignoring `next`. Only this owner-ingress message may
+/// take the `schedule.pause_all_allow_manual_fire` carve-out and mark the
+/// fired session owner-driven while `pause_all` is ON.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OwnerFire {
+    /// File stem.
+    pub name: String,
+}
+
+/// Per-run overrides of [`FireWith`] / [`OwnerFireWith`] (136 §2.3); each `None` = the file's value.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FireOverrides {
     /// Money cap for this run, in nanos of the file's currency (USD when the
@@ -210,10 +231,23 @@ pub struct FireOverrides {
     pub payload: Option<String>,
 }
 
-/// `ask` → `Result<SessionId, String>` (136 §2.3): [`Fire`] with `overrides`
-/// applied to that run only (`dreaming.run_now`). Same errors as [`Fire`].
+/// `ask` → `Result<SessionId, String>` (136 §2.3): internal [`Fire`] with `overrides`
+/// applied to that run only. Refused while `pause_all` is ON and never marks
+/// owner-driven. Owner RPC ingress (`dreaming.run_now`) uses [`OwnerFireWith`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FireWith {
+    /// File stem.
+    pub name: String,
+    /// What differs from the file for this run.
+    pub overrides: FireOverrides,
+}
+
+/// `ask` → `Result<SessionId, String>` (136 §2.3): owner-RPC-only manual fire
+/// with `overrides` (`dreaming.run_now`). Only this owner-ingress message may
+/// take the `schedule.pause_all_allow_manual_fire` carve-out and mark the
+/// fired session owner-driven while `pause_all` is ON.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OwnerFireWith {
     /// File stem.
     pub name: String,
     /// What differs from the file for this run.
@@ -390,6 +424,156 @@ pub struct PreflightSchedule {
     /// File stem.
     pub name: String,
 }
+
+/// `ask` → `Result<ScheduleInfo, String>`: write `engine:` into `<dir>/<name>.md`.
+/// With `engine: None`, pins to the engine serving the call. An unknown engine is `Err`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PinSchedule {
+    /// File stem.
+    pub name: String,
+    /// Target engine id (or `None` to pin to the engine serving the call).
+    #[serde(default)]
+    pub engine: Option<String>,
+}
+
+/// One engine known to this mesh, used for machine-selection refusals and `pin_schedule`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownEngine {
+    /// Mesh engine id (`mesh::EngineId`).
+    pub id: String,
+    /// Display name (`mesh.name`, hostname, or paired peer name).
+    pub name: String,
+    /// `true` for the engine serving the call.
+    pub is_self: bool,
+}
+
+/// Injectable source of known mesh engines (live mesh actor in production, stub in tests).
+pub type EngineLister =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Vec<KnownEngine>> + Send>> + Send + Sync>;
+
+/// Query the live mesh for this engine and every paired peer (same source as `mesh_peers`),
+/// falling back to `mesh::self_id()` / `fallback_self_id` when the mesh actor is not running.
+pub async fn live_known_engines(fallback_self_id: Option<&str>) -> Vec<KnownEngine> {
+    if let Some(m) = mesh::actor()
+        && let Ok(Ok(mp)) = tokio::time::timeout(Duration::from_secs(2), m.ask(mesh::Peers)).await
+    {
+        let mut out = Vec::with_capacity(1 + mp.peers.len());
+        out.push(KnownEngine {
+            id: mp.self_id.0,
+            name: mp.self_name,
+            is_self: true,
+        });
+        for p in mp.peers {
+            out.push(KnownEngine {
+                id: p.id.0,
+                name: p.name,
+                is_self: false,
+            });
+        }
+        return out;
+    }
+    match mesh::self_id().or_else(|| fallback_self_id.map(str::to_owned)) {
+        Some(id) => vec![KnownEngine {
+            id,
+            name: mesh::self_name(),
+            is_self: true,
+        }],
+        None => Vec::new(),
+    }
+}
+
+/// Format one engine choice: `333 (this Mac, <id>)` for self, `P50 (<id>)` for a peer.
+pub fn format_engine_choice(e: &KnownEngine) -> String {
+    let name = e.name.trim();
+    let here = if cfg!(target_os = "macos") {
+        "this Mac"
+    } else {
+        "this machine"
+    };
+    match (e.is_self, name.is_empty()) {
+        (true, false) => format!("{name} ({here}, {})", e.id),
+        (true, true) => format!("{here} ({})", e.id),
+        (false, false) => format!("{name} ({})", e.id),
+        (false, true) => e.id.clone(),
+    }
+}
+
+/// Refusal text when an agent creates or drafts a routine without `engine:`.
+pub fn engine_required_error(engines: &[KnownEngine]) -> String {
+    if engines.is_empty() {
+        return "engine: required — no machines known (check mesh_peers)".to_owned();
+    }
+    let list: Vec<String> = engines.iter().map(format_engine_choice).collect();
+    format!("engine: required — pick one of: {}", list.join(", "))
+}
+
+/// Refusal text when `pin_schedule` names an engine not known to this mesh.
+pub fn unknown_engine_error(requested: &str, engines: &[KnownEngine]) -> String {
+    if engines.is_empty() {
+        return format!("engine: unknown engine `{requested}`");
+    }
+    let list: Vec<String> = engines.iter().map(format_engine_choice).collect();
+    format!(
+        "engine: unknown engine `{requested}` — pick one of: {}",
+        list.join(", ")
+    )
+}
+
+/// Resolve `requested` (engine id, or unique display name) against `engines`.
+pub fn resolve_known_engine(requested: &str, engines: &[KnownEngine]) -> Option<String> {
+    let req = requested.trim();
+    if req.is_empty() {
+        return None;
+    }
+    if let Some(e) = engines.iter().find(|e| e.id == req) {
+        return Some(e.id.clone());
+    }
+    let mut by_name = engines
+        .iter()
+        .filter(|e| !e.name.trim().is_empty() && e.name.trim().eq_ignore_ascii_case(req));
+    let first = by_name.next()?;
+    if by_name.next().is_none() {
+        Some(first.id.clone())
+    } else {
+        None
+    }
+}
+
+/// One Attention item raised for an unpinned routine file (`engine:` absent).
+/// Deduplicated by file (`name`); targeted to `creator` when known, else the owner (`None`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnpinnedAttention {
+    /// Stable dedup id: `routine_unpinned:<name>`.
+    pub id: String,
+    /// Routine file stem.
+    pub name: String,
+    /// Target recipient: the routine's creator/agent when known, or `None` for the owner.
+    pub creator: Option<String>,
+    /// One-line title.
+    pub title: String,
+    /// Human-readable detail.
+    pub detail: String,
+    /// Unix ms when this file was first observed unpinned.
+    pub at_ms: u64,
+}
+
+/// Injectable sink for unpinned-routine Attention items (`schedule` sits below `tasks`/`roster`
+/// in the crate graph, so `roster` or tests register an implementation via [`RegisterAttentionSink`]).
+#[async_trait::async_trait]
+pub trait AttentionSink: Send + Sync {
+    /// Raise (once per unpinned file) an Attention item for an unpinned routine.
+    async fn raise_unpinned(&self, item: UnpinnedAttention);
+    /// Clear the Attention item when the routine is pinned or removed.
+    async fn clear_unpinned(&self, name: &str);
+}
+
+/// `ask` → `()`: register an [`AttentionSink`], replacing any earlier one and replaying
+/// currently unpinned routines once.
+pub struct RegisterAttentionSink(pub Arc<dyn AttentionSink>);
+
+/// `ask` → `Vec<UnpinnedAttention>`: snapshot of currently active unpinned-routine Attention items.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct ListUnpinnedAttention;
 
 /// `ask` → `Vec<validate::Check>`: run preflight on an in-memory spec using the
 /// actor's [`validate::PreflightCtx`].
@@ -655,6 +839,10 @@ pub struct ScheduleInfo {
     #[serde(default, rename = "lastPreflightOk")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub last_preflight_ok: Option<bool>,
+    /// `true` when the file has no `engine:` pinned in front matter.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub unpinned: bool,
 }
 
 /// What a history row is (108 §9.3), computed from the row on read.
@@ -1283,6 +1471,12 @@ pub struct Schedule {
     pending_events: HashMap<String, String>,
     /// In-memory per-`(routine, key)` latest-wins debounce slots (231 §3).
     debounced: HashMap<(String, String), DebounceSlot>,
+    /// Inbound `on:` webhook events held while `pause_all` is ON; dispatched once on resume.
+    paused_events: Vec<DispatchEvent>,
+    /// Debounced `on:` slots whose timer elapsed while `pause_all` was ON; fired once on resume.
+    paused_debounced: Vec<(String, String, u64)>,
+    /// Persisted debounced `(routine, rendered_block)` pairs reloaded across a paused restart.
+    paused_debounced_blocks: Vec<(String, String)>,
     /// Monotonic generation counter for debounce timers.
     debounce_seq: u64,
     /// Sliding 1-hour fire timestamps per `on:` routine for `max_per_hour` throttling (231 §3).
@@ -1304,15 +1498,35 @@ pub struct Schedule {
     /// Deduplicated per-routine log/notice keys: XTICK `(what, name)` and
     /// preflight `("preflight", "{name}\0{reason}")` (cleared on pass or file edit).
     told: HashSet<(&'static str, String)>,
+    /// Round 5 flag (`schedule.pause_all_allow_manual_fire`, default `false`):
+    /// when `true`, owner manual "Run now" (`fire_now`) runs even while `pause_all` is ON.
+    pause_all_allow_manual_fire: bool,
+    /// Active Attention items for unpinned routine files, deduplicated by file stem.
+    unpinned_attention: BTreeMap<String, UnpinnedAttention>,
+    /// Optional sink notified once per unpinned routine file.
+    attention_sink: Option<Arc<dyn AttentionSink>>,
     /// Stands in for `sensors.check` in tests: `(args, state) -> result`.
     #[cfg(test)]
     fake_sensor: Option<FakeSensor>,
     /// Stands in for [`mesh::is_paired`] in tests (no endpoint there).
     #[cfg(test)]
     fake_paired: Option<fn(&str) -> Option<bool>>,
+    /// Test-only hook: abort `ResumePauseAll` before delivering held webhook/debounced items.
+    #[cfg(test)]
+    pause_all_abort_before_deliver: bool,
+    /// Test-only hook (F1): abort `ResumePauseAll` right after delivering and persisting
+    /// the first held webhook event so mid-batch crash recovery can be verified.
+    #[cfg(test)]
+    pause_all_abort_after_first_event: bool,
     /// Overrides the preflight lookup context in tests.
     #[cfg(test)]
     fake_preflight: Option<validate::PreflightCtx>,
+    /// Overrides the local engine id in tests (isolated from process-global `mesh::self_id`).
+    #[cfg(test)]
+    fake_self: Option<String>,
+    /// Overrides the known mesh engines list in tests.
+    #[cfg(test)]
+    fake_engines: Option<EngineLister>,
 }
 
 impl Message<RegisterTaskCreator> for Schedule {
@@ -1357,6 +1571,33 @@ impl Message<ScheduleFor> for Schedule {
             tx.send(name);
         });
         reply
+    }
+}
+
+impl Message<RegisterAttentionSink> for Schedule {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: RegisterAttentionSink,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.attention_sink = Some(m.0.clone());
+        for item in self.unpinned_attention.values().cloned() {
+            m.0.raise_unpinned(item).await;
+        }
+    }
+}
+
+impl Message<ListUnpinnedAttention> for Schedule {
+    type Reply = Vec<UnpinnedAttention>;
+
+    async fn handle(
+        &mut self,
+        _: ListUnpinnedAttention,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.unpinned_attention.values().cloned().collect()
     }
 }
 
@@ -1406,7 +1647,8 @@ impl Schedule {
             }
             entries.insert(name, e);
         }
-        Self {
+        let (paused_events, paused_debounced_blocks) = load_paused_schedule(&rt.data_dir);
+        let mut s = Self {
             rt,
             dir,
             store,
@@ -1421,6 +1663,9 @@ impl Schedule {
             pending: HashMap::new(),
             pending_events: HashMap::new(),
             debounced: HashMap::new(),
+            paused_events,
+            paused_debounced: Vec::new(),
+            paused_debounced_blocks,
             debounce_seq: 0,
             event_fires: HashMap::new(),
             unvalidated,
@@ -1428,12 +1673,86 @@ impl Schedule {
             me,
             unclaimed: HashMap::new(),
             told: HashSet::new(),
+            pause_all_allow_manual_fire: false,
+            unpinned_attention: BTreeMap::new(),
+            attention_sink: None,
             #[cfg(test)]
             fake_sensor: None,
             #[cfg(test)]
             fake_paired: None,
             #[cfg(test)]
+            pause_all_abort_before_deliver: false,
+            #[cfg(test)]
+            pause_all_abort_after_first_event: false,
+            #[cfg(test)]
             fake_preflight: None,
+            #[cfg(test)]
+            fake_self: None,
+            #[cfg(test)]
+            fake_engines: None,
+        };
+        s.sync_unpinned_attention().await;
+        s
+    }
+
+    /// The engine id serving this actor (`mesh::self_id()`, falling back to `self.me`).
+    fn current_engine(&self) -> Option<String> {
+        #[cfg(test)]
+        if let Some(id) = &self.fake_self {
+            return Some(id.clone());
+        }
+        mesh::self_id().or_else(|| self.me.clone())
+    }
+
+    /// Engines known to this mesh (this engine + paired peers); injectable for tests.
+    async fn known_engines(&self) -> Vec<KnownEngine> {
+        #[cfg(test)]
+        if let Some(f) = &self.fake_engines {
+            return f().await;
+        }
+        let fallback = self.current_engine();
+        live_known_engines(fallback.as_deref()).await
+    }
+
+    /// Reconcile unpinned-routine Attention items: raise once per unpinned file,
+    /// clear once pinned or removed.
+    async fn sync_unpinned_attention(&mut self) {
+        let mut current: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for (name, e) in &self.entries {
+            if let Ok(spec) = &e.spec
+                && spec.engine.is_none()
+            {
+                current.insert(name.clone(), spec.agent.clone());
+            }
+        }
+        let cleared: Vec<String> = self
+            .unpinned_attention
+            .keys()
+            .filter(|name| !current.contains_key(*name))
+            .cloned()
+            .collect();
+        for name in cleared {
+            self.unpinned_attention.remove(&name);
+            if let Some(sink) = self.attention_sink.clone() {
+                sink.clear_unpinned(&name).await;
+            }
+        }
+        for (name, creator) in current {
+            if self.unpinned_attention.contains_key(&name) {
+                continue;
+            }
+            let item = UnpinnedAttention {
+                id: format!("routine_unpinned:{name}"),
+                name: name.clone(),
+                creator,
+                title: format!("Routine `{name}` has no machine pinned"),
+                detail: "error: no machine pinned — pin a machine in Routines or press 'Run on this machine'".to_owned(),
+                at_ms: platform::time::now_ms(),
+            };
+            self.unpinned_attention.insert(name, item.clone());
+            if let Some(sink) = self.attention_sink.clone() {
+                sink.raise_unpinned(item).await;
+            }
         }
     }
 
@@ -1607,8 +1926,17 @@ impl Schedule {
         overrides: Option<&FireOverrides>,
         extra_block: Option<&str>,
     ) -> Result<Fired, String> {
-        self.fire_with_inner(name, now, forced, when, overrides, extra_block, false)
-            .await
+        self.fire_with_inner(
+            name,
+            now,
+            forced,
+            when,
+            overrides,
+            extra_block,
+            false,
+            false,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1621,6 +1949,7 @@ impl Schedule {
         overrides: Option<&FireOverrides>,
         extra_block: Option<&str>,
         preflighted: bool,
+        owner_manual: bool,
     ) -> Result<Fired, String> {
         let entry = self.entries.get(name).ok_or("no such schedule")?;
         let spec = entry.spec.as_ref().map_err(Clone::clone)?;
@@ -1867,8 +2196,14 @@ impl Schedule {
             .flatten()
             .ok_or("agent is not running")?;
 
+        let owner_manual_paused =
+            owner_manual && forced && self.rt.is_paused_all() && self.pause_all_allow_manual_fire;
         let session = match session {
             Some(s) => {
+                if owner_manual_paused {
+                    let root = self.rt.pause_all_gate().owner_driven_tree(s).unwrap_or(s);
+                    self.rt.pause_all_gate().mark_owner_driven(s, root);
+                }
                 // 40 §1.11 / 231 §3: a watcher's or event routine's `memory: continue`
                 // keeps the frame; `clear` (and every clock-only file) is 34 §4 step 3.
                 if (sensor_file.is_none() && !is_event) || memory == file::Memory::Clear {
@@ -1897,7 +2232,7 @@ impl Schedule {
             }
             None => {
                 let pick = (model, effort);
-                new_session(
+                let s = new_session(
                     &agents,
                     name,
                     cwd.clone(),
@@ -1905,7 +2240,11 @@ impl Schedule {
                     subject.as_deref(),
                     project.as_deref(),
                 )
-                .await?
+                .await?;
+                if owner_manual_paused {
+                    self.rt.pause_all_gate().mark_owner_driven(s, s);
+                }
+                s
             }
         };
         // 140 F4E: the file's `cwd:` seats the session — relative file-tool
@@ -1999,18 +2338,23 @@ impl Schedule {
                 at: now,
             })
             .await;
-        agents
-            .ask(agent::SendInput {
-                session: Some(session),
-                text,
-                files: vec![],
-                delivery: agent::Delivery::default(),
-                id: None,
-                channel: None,
-                origin: Some(agent::InputOrigin::Harness),
-            })
-            .await
-            .map_err(|e| format!("agent: {e}"))?;
+        let send = agent::SendInput {
+            session: Some(session),
+            text,
+            files: vec![],
+            delivery: agent::Delivery::default(),
+            id: None,
+            channel: None,
+            origin: Some(agent::InputOrigin::Harness),
+        };
+        if owner_manual_paused {
+            agents
+                .ask(agent::OwnerSendInput(send))
+                .await
+                .map_err(|e| format!("agent: {e}"))?;
+        } else {
+            agents.ask(send).await.map_err(|e| format!("agent: {e}"))?;
+        }
         if one_shot {
             // The fire is the file's purpose; the reconcile that follows drops the entry.
             let path = self.dir.join(format!("{name}.md"));
@@ -2189,6 +2533,7 @@ impl Schedule {
                 tracing::error!(%name, "removal not recorded: {err:#}");
             }
         }
+        self.sync_unpinned_attention().await;
         self.rt.publish(ScheduleEvent::Changed).await;
     }
 
@@ -2270,6 +2615,11 @@ impl Schedule {
             self.adopt(now, hub, me).await;
         }
         let mut checks = Vec::new();
+        // Master kill switch (`pause_all`): defer every due routine without advancing
+        // `next`, so after resume a schedule that missed >= 2 fires runs ONCE.
+        if self.rt.is_paused_all() {
+            return checks;
+        }
         // A watcher ticks while its run is in flight: `mode` decides (40 §1.9).
         let due: Vec<(String, bool)> = self
             .entries
@@ -2373,6 +2723,7 @@ impl Schedule {
                         e.hold_first(now);
                     }
                     self.unclaimed.remove(&name);
+                    self.sync_unpinned_attention().await;
                 }
                 Err(err) => {
                     if self.told.insert(("unwritten", name.clone())) {
@@ -3440,6 +3791,7 @@ impl Schedule {
             agent: spec.and_then(|s| s.agent.clone()),
             project: spec.and_then(|s| s.project.clone()),
             engine: spec.and_then(|s| s.engine.clone()),
+            unpinned: spec.is_some_and(|s| s.engine.is_none()),
             waiting: self.waiting(name, e, now),
             renamed_from: file::renamed_from(
                 name,
@@ -3556,13 +3908,22 @@ impl Message<ListSchedules> for Schedule {
 }
 
 impl Schedule {
-    /// The forced fire behind [`Fire`] and [`FireWith`]: enabled check, the
-    /// sensor's payload (verdict ignored), then [`Self::fire_with`].
+    /// The forced fire behind [`Fire`], [`OwnerFire`], [`FireWith`], and
+    /// [`OwnerFireWith`]: enabled check, the sensor's payload (verdict
+    /// ignored), then [`Self::fire_with_inner`].
+    ///
+    /// Only `owner_manual = true` (owner RPC ingress [`OwnerFire`] /
+    /// [`OwnerFireWith`]) may take the `pause_all_allow_manual_fire` carve-out
+    /// and mark the fired session owner-driven while `pause_all` is ON.
     async fn fire_now(
         &mut self,
         name: &str,
         overrides: Option<&FireOverrides>,
+        owner_manual: bool,
     ) -> Result<SessionId, String> {
+        if self.rt.is_paused_all() && !(owner_manual && self.pause_all_allow_manual_fire) {
+            return Err(runtime::PAUSED_ERROR.to_owned());
+        }
         let e = self.entries.get(name).ok_or("no such schedule")?;
         let spec = e.spec.as_ref().map_err(Clone::clone)?.clone();
         let session = e.session;
@@ -3588,7 +3949,16 @@ impl Schedule {
         };
         // Not gated on the hub (67 §4.4): *run now* is the user's ask on this engine.
         match self
-            .fire_with_inner(name, Local::now(), true, when, overrides, None, preflighted)
+            .fire_with_inner(
+                name,
+                Local::now(),
+                true,
+                when,
+                overrides,
+                None,
+                preflighted,
+                owner_manual,
+            )
             .await?
         {
             Fired::Session(s) => Ok(s),
@@ -3607,6 +3977,9 @@ impl Schedule {
         now: DateTime<Local>,
         event: &TriggerEventPayload,
     ) -> Result<TriggerTarget, String> {
+        if self.rt.is_paused_all() {
+            return Err(runtime::PAUSED_ERROR.to_owned());
+        }
         let e = self.entries.get(name).ok_or("no such schedule")?;
         let spec = e.spec.as_ref().map_err(Clone::clone)?;
         if !spec.enabled {
@@ -3652,6 +4025,11 @@ impl Schedule {
         now: DateTime<Local>,
         actor: Option<&ActorRef<Self>>,
     ) -> Vec<EventMatch> {
+        if !m.dry_run && self.rt.is_paused_all() {
+            self.paused_events.push(m);
+            self.persist_paused_schedule();
+            return Vec::new();
+        }
         let hub = mesh::is_hub();
         let me = mesh::self_id().or_else(|| self.me.clone());
         let include_no_match = m.dry_run || m.only.is_some();
@@ -3936,6 +4314,12 @@ impl Schedule {
     }
 
     async fn fire_debounced(&mut self, routine: &str, key: &str, r#gen: u64, now: DateTime<Local>) {
+        if self.rt.is_paused_all() {
+            self.paused_debounced
+                .push((routine.to_owned(), key.to_owned(), r#gen));
+            self.persist_paused_schedule();
+            return;
+        }
         let matches = self
             .debounced
             .get(&(routine.to_owned(), key.to_owned()))
@@ -4007,11 +4391,214 @@ impl Message<DebounceFire> for Schedule {
     }
 }
 
+/// Internal `tell` sent when `pause_all` turns OFF: run one tick immediately
+/// (firing each missed schedule once) and flush held webhook events/debounces.
+///
+/// ## Crash-window delivery semantics (F2)
+/// Held webhook events and debounced slots persisted in
+/// `schedule_pause_all_held.json` are **at-least-once**: each item is delivered
+/// (`fire_debounced` / `fire_event_now` / `dispatch_event`) BEFORE it is removed
+/// from memory and atomically persisted to disk. A crash inside the narrow window
+/// between delivery and `persist_paused_schedule()` leaves that item on disk and
+/// re-fires it on the next unpaused boot (in-memory `seen` deduplicates only within
+/// one `ResumePauseAll` invocation, matching `agent::supervisor::pause_all`'s
+/// documented at-least-once contract).
+struct ResumePauseAll;
+
+impl Message<ResumePauseAll> for Schedule {
+    type Reply = ();
+
+    async fn handle(&mut self, _: ResumePauseAll, ctx: &mut Context<Self, Self::Reply>) {
+        if self.rt.is_paused_all() {
+            return;
+        }
+        let now = Local::now();
+        for check in self.tick(now).await {
+            let me = ctx.actor_ref().clone();
+            tokio::spawn(async move {
+                let _ = me.tell(check.await).await;
+            });
+        }
+        #[cfg(test)]
+        if self.pause_all_abort_before_deliver {
+            return;
+        }
+        // Deliver each held item BEFORE removing it and persisting to disk, matching
+        // `agent::supervisor::pause_all::deliver_pause_all_held` so a crash mid-release
+        // never drops undelivered webhook events or debounced slots.
+        while let Some((routine, key, r#gen)) = self.paused_debounced.first().cloned() {
+            if self.rt.is_paused_all() {
+                return;
+            }
+            self.fire_debounced(&routine, &key, r#gen, now).await;
+            self.paused_debounced.remove(0);
+            self.persist_paused_schedule();
+        }
+        if !self.paused_debounced_blocks.is_empty() {
+            let hub = mesh::is_hub();
+            let me = mesh::self_id().or_else(|| self.me.clone());
+            while let Some((routine, block)) = self.paused_debounced_blocks.first().cloned() {
+                if self.rt.is_paused_all() {
+                    return;
+                }
+                if let Some(entry) = self.entries.get(&routine)
+                    && self.fires_here(entry, hub, me.as_deref())
+                    && let Some(on) = entry
+                        .spec
+                        .as_ref()
+                        .ok()
+                        .and_then(file::Spec::on_event)
+                        .cloned()
+                {
+                    let _ = self.fire_event_now(&routine, &on, &block, now).await;
+                }
+                self.paused_debounced_blocks.remove(0);
+                self.persist_paused_schedule();
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        while let Some(ev) = self.paused_events.first().cloned() {
+            if self.rt.is_paused_all() {
+                return;
+            }
+            let dedup = (
+                ev.event.endpoint.clone(),
+                ev.event.delivery_id.clone(),
+                ev.event.event_type.clone(),
+                ev.only.clone(),
+            );
+            if ev.event.delivery_id.is_empty() || seen.insert(dedup) {
+                let _ = self.dispatch_event(ev, now, Some(ctx.actor_ref())).await;
+            }
+            self.paused_events.remove(0);
+            self.persist_paused_schedule();
+            #[cfg(test)]
+            if self.pause_all_abort_after_first_event {
+                return;
+            }
+        }
+        if self.paused_events.is_empty()
+            && self.paused_debounced.is_empty()
+            && self.paused_debounced_blocks.is_empty()
+            && self.rt.data_dir.join(PAUSE_ALL_SCHEDULE_HELD_FILE).exists()
+        {
+            self.persist_paused_schedule();
+        }
+    }
+}
+
+fn fsync_parent(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+static PAUSE_ALL_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+const PAUSE_ALL_SCHEDULE_HELD_FILE: &str = "schedule_pause_all_held.json";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct PersistedPausedSchedule {
+    #[serde(default)]
+    events: Vec<DispatchEvent>,
+    #[serde(default)]
+    debounced: Vec<(String, String)>,
+}
+
+fn load_paused_schedule(data_dir: &Path) -> (Vec<DispatchEvent>, Vec<(String, String)>) {
+    let path = data_dir.join(PAUSE_ALL_SCHEDULE_HELD_FILE);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return (Vec::new(), Vec::new());
+    };
+    match serde_json::from_str::<PersistedPausedSchedule>(&raw) {
+        Ok(p) => (p.events, p.debounced),
+        Err(e) => {
+            tracing::warn!(
+                path = %path.display(),
+                "pause_all: ignoring corrupt schedule held file: {e}"
+            );
+            (Vec::new(), Vec::new())
+        }
+    }
+}
+
+impl Schedule {
+    fn persist_paused_schedule(&self) {
+        use std::io::Write as _;
+        let path = self.rt.data_dir.join(PAUSE_ALL_SCHEDULE_HELD_FILE);
+        let mut debounced = self.paused_debounced_blocks.clone();
+        for (routine, key, r#gen) in &self.paused_debounced {
+            if let Some(slot) = self.debounced.get(&(routine.clone(), key.clone()))
+                && slot.r#gen == *r#gen
+            {
+                debounced.push((routine.clone(), slot.block.clone()));
+            }
+        }
+        if self.paused_events.is_empty() && debounced.is_empty() {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    let _ = fsync_parent(&path);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), "pause_all: remove schedule held file: {e}");
+                }
+            }
+            return;
+        }
+        let payload = PersistedPausedSchedule {
+            events: self.paused_events.clone(),
+            debounced,
+        };
+        let Ok(json) = serde_json::to_string_pretty(&payload) else {
+            return;
+        };
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let seq = PAUSE_ALL_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!(
+            "json.tmp.{}.{}.{}",
+            std::process::id(),
+            runtime::pause_all::now_ms(),
+            seq
+        ));
+        let write_res = (|| -> std::io::Result<()> {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(json.as_bytes())?;
+            f.sync_all()?;
+            drop(f);
+            std::fs::rename(&tmp, &path)?;
+            fsync_parent(&path)?;
+            Ok(())
+        })();
+        if let Err(e) = write_res {
+            tracing::warn!(path = %path.display(), "pause_all: persist schedule held events: {e}");
+        }
+    }
+}
+
 impl Message<Fire> for Schedule {
     type Reply = Result<SessionId, String>;
 
     async fn handle(&mut self, m: Fire, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.fire_now(&m.name, None).await
+        self.fire_now(&m.name, None, false).await
+    }
+}
+
+impl Message<OwnerFire> for Schedule {
+    type Reply = Result<SessionId, String>;
+
+    async fn handle(&mut self, m: OwnerFire, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.fire_now(&m.name, None, true).await
     }
 }
 
@@ -4019,7 +4606,19 @@ impl Message<FireWith> for Schedule {
     type Reply = Result<SessionId, String>;
 
     async fn handle(&mut self, m: FireWith, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.fire_now(&m.name, Some(&m.overrides)).await
+        self.fire_now(&m.name, Some(&m.overrides), false).await
+    }
+}
+
+impl Message<OwnerFireWith> for Schedule {
+    type Reply = Result<SessionId, String>;
+
+    async fn handle(
+        &mut self,
+        m: OwnerFireWith,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.fire_now(&m.name, Some(&m.overrides), true).await
     }
 }
 
@@ -4099,15 +4698,16 @@ impl Message<Get> for Schedule {
     }
 }
 
-impl Message<Put> for Schedule {
-    type Reply = Result<ScheduleInfo, String>;
-
-    async fn handle(&mut self, m: Put, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        let mut f = m.0;
+impl Schedule {
+    async fn put_file(&mut self, mut f: file::ScheduleFile) -> Result<ScheduleInfo, String> {
         let name = f.name.clone();
         if !file::valid_name(&name) {
             return Err("name: [a-z0-9][a-z0-9-]*, at most 40 chars".into());
         }
+        f.engine = f
+            .engine
+            .map(|e| e.trim().to_owned())
+            .filter(|e| !e.is_empty());
         // 185 C8: a create (no `engine:` — an edit sends the stamp it read) over
         // another engine's routine is refused; a legacy file can be either, so it stands.
         if f.engine.is_none()
@@ -4115,9 +4715,14 @@ impl Message<Put> for Schedule {
         {
             return Err(why);
         }
-        // 182 D6: a schedule the editor creates fires on this engine; an edit keeps the stamp.
-        if f.engine.is_none() && !self.entries.contains_key(&name) {
-            f.engine = mesh::self_id();
+        // User create/save without a picked machine defaults to the existing stamp or this engine.
+        if f.engine.is_none() {
+            f.engine = self
+                .entries
+                .get(&name)
+                .and_then(stamp_of)
+                .map(str::to_owned)
+                .or_else(|| self.current_engine());
         }
         // 194 D4b–d: `effort:` against the model it goes with; an edit that changes the model
         // drops one the new model does not take, no model clears it.
@@ -4130,9 +4735,80 @@ impl Message<Put> for Schedule {
         let text = file::render(&f.args());
         file::parse(&name, &text)?;
         file::write_atomic(&self.dir, &name, &text).map_err(|e| e.to_string())?;
-        self.reconcile(ctx.actor_ref()).await;
+        self.rescan(Local::now()).await;
         let e = self.entries.get(&name).ok_or("no such schedule")?;
         Ok(self.info(&name, e).await)
+    }
+
+    async fn pin_schedule(
+        &mut self,
+        name: &str,
+        engine: Option<String>,
+    ) -> Result<ScheduleInfo, String> {
+        if !self.entries.contains_key(name) {
+            return Err("no such schedule".into());
+        }
+        let target = engine.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let resolved = match target {
+            None => self
+                .current_engine()
+                .ok_or_else(|| "engine: no current engine id available".to_owned())?,
+            Some(req) => {
+                let engines = self.known_engines().await;
+                if let Some(id) = resolve_known_engine(req, &engines) {
+                    id
+                } else if self.current_engine().as_deref() == Some(req)
+                    || self.is_paired(req) == Some(true)
+                {
+                    req.to_owned()
+                } else {
+                    return Err(unknown_engine_error(req, &engines));
+                }
+            }
+        };
+        let raw = {
+            let e = self.entries.get(name).ok_or("no such schedule")?;
+            file::set_engine(&e.raw, &resolved)
+        };
+        file::write_atomic(&self.dir, name, &raw).map_err(|err| err.to_string())?;
+        let now = Local::now();
+        if let Some(e) = self.entries.get_mut(name) {
+            e.spec = file::parse(name, &raw);
+            e.raw = raw;
+            e.next = next_of(&e.spec, now, e.last);
+            e.last_preflight_ok = None;
+        }
+        self.clear_preflight_told(name);
+        self.unclaimed.remove(name);
+        self.sync_unpinned_attention().await;
+        let e = self.entries.get(name).ok_or("no such schedule")?;
+        let info = self.info(name, e).await;
+        self.rt.publish(ScheduleEvent::Changed).await;
+        Ok(info)
+    }
+}
+
+impl Message<Put> for Schedule {
+    type Reply = Result<ScheduleInfo, String>;
+
+    async fn handle(&mut self, m: Put, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let info = self.put_file(m.0).await?;
+        let _ = ctx.actor_ref().tell(Tick).await;
+        Ok(info)
+    }
+}
+
+impl Message<PinSchedule> for Schedule {
+    type Reply = Result<ScheduleInfo, String>;
+
+    async fn handle(
+        &mut self,
+        m: PinSchedule,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let info = self.pin_schedule(&m.name, m.engine).await?;
+        let _ = ctx.actor_ref().tell(Tick).await;
+        Ok(info)
     }
 }
 
@@ -4377,6 +5053,10 @@ fn spawn_schedules_mirror(
     })
 }
 
+#[cfg(test)]
+static TEST_BOOT_TASK_CREATOR: std::sync::Mutex<Option<Arc<dyn TaskCreator>>> =
+    std::sync::Mutex::new(None);
+
 /// The plugin (34 §5): reads `schedule`, opens the store, spawns [`Schedule`]
 /// as [`SCHEDULE_ACTOR`], subscribes it to [`agent::AgentEvent`], starts the
 /// watcher and the tick loop, and registers the `schedule` tool once the
@@ -4452,6 +5132,15 @@ impl runtime::Plugin for SchedulePlugin {
         }
         let mut schedule =
             Schedule::load(rt.clone(), dir.clone(), store, timeout, sensors.clone()).await;
+        schedule.pause_all_allow_manual_fire = cfg.pause_all_allow_manual_fire;
+        #[cfg(test)]
+        if let Some(tc) = TEST_BOOT_TASK_CREATOR
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            schedule.task_creator = Some(tc);
+        }
         schedule.reattach(spared);
         let actor = Schedule::spawn_with_mailbox(schedule, runtime::subscriber_mailbox());
         actor.register(SCHEDULE_ACTOR)?;
@@ -4491,17 +5180,35 @@ impl runtime::Plugin for SchedulePlugin {
         // most TICK, at least 1 s so a fire that keeps failing does not spin.
         let me = actor.clone();
         let rt2 = rt.clone();
+        let mut pause_watch = rt.pause_all_watch();
         tokio::spawn(async move {
+            let mut was_paused = pause_watch.borrow().paused;
+            if !was_paused && rt2.data_dir.join(PAUSE_ALL_SCHEDULE_HELD_FILE).exists() {
+                let _ = me.tell(ResumePauseAll).await;
+            }
             loop {
                 let Ok(wake) = me.ask(NextWake).await else {
                     break;
                 };
                 let wake = wake.unwrap_or(TICK).clamp(Duration::from_secs(1), TICK);
+                let mut resumed = false;
                 tokio::select! {
                     () = rt2.shutdown.cancelled() => break,
                     () = tokio::time::sleep(wake) => {}
+                    changed = pause_watch.changed() => {
+                        if changed.is_err() { break }
+                        let now_paused = pause_watch.borrow_and_update().paused;
+                        if was_paused && !now_paused {
+                            resumed = true;
+                        }
+                        was_paused = now_paused;
+                    }
                 }
-                if me.tell(Tick).await.is_err() {
+                if resumed {
+                    if me.tell(ResumePauseAll).await.is_err() {
+                        break;
+                    }
+                } else if me.tell(Tick).await.is_err() {
                     break;
                 }
             }
@@ -4635,6 +5342,615 @@ mod fire_tests {
             ::tools::JOBS_ACTOR,
         ] {
             actors.remove(name);
+        }
+    }
+
+    /// Item 3 (schedule half): a schedule that misses >= 2 fires while
+    /// `pause_all` is ON does not fire while paused and runs exactly ONCE after resume.
+    #[tokio::test]
+    async fn pause_all_schedule_missed_fires_once_after_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, rec) = actor(
+            dir.path(),
+            &[(
+                "minute_job",
+                "---\nevery: 1m\nagent: ops\n---\ncheck status\n",
+            )],
+        )
+        .await;
+        let t0 = Local::now();
+        // Arm next fire at t0 + 1m.
+        s.entries.get_mut("minute_job").unwrap().next = Some(t0 + chrono::Duration::minutes(1));
+
+        // Engage pause_all before the first scheduled fire.
+        s.rt.pause_all_gate()
+            .set(runtime::PauseAll::active(1_000, "test-engine"))
+            .unwrap();
+
+        // Advance through 3 missed fires (t0+1m, t0+2m, t0+3m) while paused: zero fires!
+        for mins in [1, 2, 3] {
+            let checks = s.tick(t0 + chrono::Duration::minutes(mins)).await;
+            assert!(checks.is_empty());
+            assert_eq!(
+                rec.calls.lock().unwrap().len(),
+                0,
+                "schedule must not fire while pause_all is ON (at +{mins}m)"
+            );
+        }
+
+        // Resume at t0 + 3m30s: first tick fires ONCE; second tick at t0 + 3m40s does NOT fire again.
+        s.rt.pause_all_gate()
+            .set(runtime::PauseAll::inactive())
+            .unwrap();
+        s.tick(t0 + chrono::Duration::seconds(210)).await;
+        assert_eq!(
+            rec.calls.lock().unwrap().len(),
+            1,
+            "schedule that missed >= 2 fires while paused must fire exactly ONCE after resume"
+        );
+        s.tick(t0 + chrono::Duration::seconds(220)).await;
+        assert_eq!(
+            rec.calls.lock().unwrap().len(),
+            1,
+            "schedule must not replay extra missed fires on subsequent ticks"
+        );
+    }
+
+    /// B9: `run-now` (`fire_now`, `Fire`, `FireWith`, `fire_trigger`) refuses with the
+    /// paused error while `pause_all` is ON and creates no run/task.
+    #[tokio::test]
+    async fn pause_all_refuses_run_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, rec) = actor(
+            dir.path(),
+            &[(
+                "minute_job",
+                "---\nevery: 1m\nagent: ops\n---\ncheck status\n",
+            )],
+        )
+        .await;
+        s.rt.pause_all_gate()
+            .set(runtime::PauseAll::active(1_000, "test-engine"))
+            .unwrap();
+
+        let err_now = s
+            .fire_now("minute_job", None, true)
+            .await
+            .expect_err("fire_now must be refused while paused");
+        assert!(
+            runtime::is_paused_error(&err_now),
+            "expected paused error from fire_now, got: {err_now}"
+        );
+
+        let err_with = s
+            .fire_now("minute_job", Some(&FireOverrides::default()), true)
+            .await
+            .expect_err("fire_now with overrides must be refused while paused");
+        assert!(
+            runtime::is_paused_error(&err_with),
+            "expected paused error from fire_now(overrides), got: {err_with}"
+        );
+
+        let err_trig = s
+            .fire_trigger(
+                "minute_job",
+                Local::now(),
+                &TriggerEventPayload {
+                    source: "deck".into(),
+                    source_id: "d1".into(),
+                    trigger_id: "t1".into(),
+                    payload: serde_json::json!({}),
+                },
+            )
+            .await
+            .expect_err("fire_trigger must be refused while paused");
+        assert!(
+            runtime::is_paused_error(&err_trig),
+            "expected paused error from fire_trigger, got: {err_trig}"
+        );
+
+        assert_eq!(
+            rec.calls.lock().unwrap().len(),
+            0,
+            "refused run-now must create zero tasks/runs"
+        );
+
+        s.rt.pause_all_gate()
+            .set(runtime::PauseAll::inactive())
+            .unwrap();
+    }
+
+    /// B5 (schedule half): A webhook event held while `pause_all` is ON survives a
+    /// restart while paused and fires exactly once after resume.
+    #[tokio::test]
+    async fn pause_all_held_webhook_event_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let routine = "---\non:\n  event: gh\n  type: push\nagent: ops\n---\nhandle push\n";
+
+        // Boot 1: pause, dispatch a webhook event while paused, verify 0 fires, drop Schedule.
+        {
+            let (mut s1, rec1) = actor(dir.path(), &[("gh_push", routine)]).await;
+            s1.rt
+                .pause_all_gate()
+                .set(runtime::PauseAll::active(1_000, "test-engine"))
+                .unwrap();
+
+            let ev = InboundEvent {
+                endpoint: "gh".into(),
+                event_type: "push".into(),
+                event_id: "ev_restart_1".into(),
+                delivery_id: "del-restart-1".into(),
+                received_ms: 1_796_083_200_000,
+                body: serde_json::json!({"ref": "refs/heads/main"}),
+            };
+            let matches = s1
+                .dispatch_event(
+                    DispatchEvent {
+                        event: ev,
+                        dry_run: false,
+                        only: None,
+                    },
+                    Local::now(),
+                    None,
+                )
+                .await;
+            assert!(matches.is_empty(), "event must be held while paused");
+            assert_eq!(rec1.calls.lock().unwrap().len(), 0);
+        }
+
+        // Boot 2 on the same data_dir: still paused; unpause and send ResumePauseAll.
+        let (s2, rec2) = actor(dir.path(), &[("gh_push", routine)]).await;
+        assert!(s2.rt.is_paused_all(), "Boot 2 must reload paused state");
+        let rt2 = s2.rt.clone();
+        let actor_ref = Schedule::spawn(s2);
+
+        rt2.pause_all_gate()
+            .set(runtime::PauseAll::inactive())
+            .unwrap();
+        actor_ref.tell(ResumePauseAll).await.unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            if !rec2.calls.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            rec2.calls.lock().unwrap().len(),
+            1,
+            "held webhook event must survive restart while paused and fire once after resume"
+        );
+        actor_ref.kill();
+        actor_ref.wait_for_shutdown().await;
+    }
+
+    /// Round-4 Blocking 4: crashing mid-`ResumePauseAll` (before delivery completes) must
+    /// NOT lose held webhook events — `schedule_pause_all_held.json` survives on disk and
+    /// the next release delivers the held event exactly once and removes the file.
+    #[tokio::test]
+    async fn pause_all_schedule_crash_mid_resume_preserves_and_delivers_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let routine = "---\non:\n  event: gh\n  type: push\nagent: ops\n---\nhandle push\n";
+        let held_file = dir.path().join(PAUSE_ALL_SCHEDULE_HELD_FILE);
+
+        // Boot 1: pause, hold a webhook event, unpause, and enter ResumePauseAll with the
+        // crash hook active before delivery completes.
+        {
+            let (mut s1, rec1) = actor(dir.path(), &[("gh_push", routine)]).await;
+            s1.rt
+                .pause_all_gate()
+                .set(runtime::PauseAll::active(1_000, "test-engine"))
+                .unwrap();
+
+            let ev = InboundEvent {
+                endpoint: "gh".into(),
+                event_type: "push".into(),
+                event_id: "ev_crash_1".into(),
+                delivery_id: "del-crash-1".into(),
+                received_ms: 1_796_083_200_000,
+                body: serde_json::json!({"ref": "refs/heads/main"}),
+            };
+            let matches = s1
+                .dispatch_event(
+                    DispatchEvent {
+                        event: ev,
+                        dry_run: false,
+                        only: None,
+                    },
+                    Local::now(),
+                    None,
+                )
+                .await;
+            assert!(matches.is_empty(), "event must be held while paused");
+            assert!(
+                held_file.exists(),
+                "held file must exist after holding event"
+            );
+
+            s1.pause_all_abort_before_deliver = true;
+            let rt1 = s1.rt.clone();
+            let actor1 = Schedule::spawn(s1);
+            rt1.pause_all_gate()
+                .set(runtime::PauseAll::inactive())
+                .unwrap();
+            actor1.ask(ResumePauseAll).await.unwrap();
+
+            assert_eq!(
+                rec1.calls.lock().unwrap().len(),
+                0,
+                "aborted ResumePauseAll must not have dispatched"
+            );
+            assert!(
+                held_file.exists(),
+                "ResumePauseAll must NOT delete schedule_pause_all_held.json before delivering items"
+            );
+            actor1.kill();
+            actor1.wait_for_shutdown().await;
+        }
+
+        // Boot 2 (unpaused): held event survives on disk, delivers once on release, file removed.
+        let (s2, rec2) = actor(dir.path(), &[("gh_push", routine)]).await;
+        assert!(!s2.rt.is_paused_all());
+        let actor2 = Schedule::spawn(s2);
+        actor2.ask(ResumePauseAll).await.unwrap();
+
+        assert_eq!(
+            rec2.calls.lock().unwrap().len(),
+            1,
+            "held webhook event must survive mid-resume crash and fire exactly once on next release"
+        );
+        assert!(
+            !held_file.exists(),
+            "schedule_pause_all_held.json must be removed after delivery completes"
+        );
+        actor2.kill();
+        actor2.wait_for_shutdown().await;
+    }
+
+    /// Round 5 / Round 6: Owner manual "Run now" (`OwnerFire` / `OwnerFireWith` ->
+    /// `fire_now(..., owner_manual = true)`) is gated behind `schedule.pause_all_allow_manual_fire`
+    /// (default `false` -> held while paused; `true` -> fires while paused). Internal `Fire` /
+    /// `FireWith` (`owner_manual = false`) is ALWAYS refused while paused, even when the flag is
+    /// `true`.
+    #[tokio::test]
+    async fn round5_schedule_manual_fire_now_respects_pause_all_allow_manual_fire_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let routine = "---\nevery: 1h\nagent: ops\n---\nmanual run check\n";
+        let (mut s, rec) = actor(dir.path(), &[("manual_ops", routine)]).await;
+        assert!(
+            !ScheduleConfig::default().pause_all_allow_manual_fire,
+            "pause_all_allow_manual_fire must default to false (HELD)"
+        );
+        assert!(!s.pause_all_allow_manual_fire);
+        s.rt.pause_all_gate()
+            .set(runtime::PauseAll::active(1_000, "test-engine"))
+            .unwrap();
+
+        // Flag = false (default): OwnerFire / OwnerFireWith -> PAUSED_ERROR, zero calls.
+        let err = s
+            .fire_now("manual_ops", None, true)
+            .await
+            .expect_err("default flag=false must hold owner fire_now while paused");
+        assert!(
+            runtime::is_paused_error(&err),
+            "expected PAUSED_ERROR when flag=false, got: {err}"
+        );
+        assert_eq!(rec.calls.lock().unwrap().len(), 0);
+
+        // Flag = true: internal (non-owner) Fire / FireWith STILL refused with PAUSED_ERROR.
+        s.pause_all_allow_manual_fire = true;
+        let err_internal = s
+            .fire_now("manual_ops", None, false)
+            .await
+            .expect_err("internal fire_now must stay refused while paused even with flag=true");
+        assert!(
+            runtime::is_paused_error(&err_internal),
+            "expected PAUSED_ERROR for internal fire_now, got: {err_internal}"
+        );
+        assert_eq!(rec.calls.lock().unwrap().len(), 0);
+
+        // Flag = true: owner manual "Run now" fires even while pause_all is ON.
+        let res = s.fire_now("manual_ops", None, true).await;
+        // For an `agent:` routine, `fire_now` returns `Err("created task task-1")` on success.
+        let msg = res.expect_err("agent routine fire_now reports created task id");
+        assert!(
+            msg.contains("created task task-1"),
+            "expected routine to fire with flag=true, got: {msg}"
+        );
+        assert_eq!(
+            rec.calls.lock().unwrap().len(),
+            1,
+            "flag=true must allow owner manual fire_now while paused"
+        );
+    }
+
+    /// Round 6 / Blocking 2: with `pause_all_allow_manual_fire = true` and `pause_all` ON,
+    /// internal `schedule::Fire` (and `schedule::FireWith`, as sent by agent-reachable paths
+    /// such as autoresearch `ControlOp::RunOnce`) is refused with `PAUSED_ERROR`, records no
+    /// run, and marks NO session owner-driven, while the owner RPC `RoutinesApiServer::fire_schedule`
+    /// (`OwnerFire`) and `OwnerFireWith` run and mark their sessions owner-driven.
+    #[tokio::test]
+    async fn round6_internal_fire_refused_while_owner_rpc_fire_schedule_runs_when_paused() {
+        use crate::rpc::RoutinesApiServer;
+
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("models.json"),
+            r#"{"testp":{"id":"testp","name":"T","models":{
+                "plain":{"id":"plain","name":"plain","limit":{"context":100000,"output":4096}}}}}"#,
+        )
+        .unwrap();
+
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        rt.pause_all_gate()
+            .set(runtime::PauseAll::active(1_000, "test-engine"))
+            .unwrap();
+
+        // Clean any stale actors before registering.
+        {
+            let mut reg = kameo::registry::ACTOR_REGISTRY
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            reg.remove(agent::AGENT_ACTOR);
+            reg.remove(SCHEDULE_ACTOR);
+        }
+
+        let agents = agent::spawn_engine_agents(rt.clone(), Default::default(), None).await;
+        agents.register(agent::AGENT_ACTOR).unwrap();
+
+        let sched_dir = dir.path().join(DIR);
+        std::fs::create_dir_all(&sched_dir).unwrap();
+        for (stem, body) in [
+            ("internal-study", "---\nevery: 1h\n---\ninternal run\n"),
+            ("owner-rpc-routine", "---\nevery: 1h\n---\nowner rpc run\n"),
+            (
+                "owner-dream-routine",
+                "---\nevery: 1h\n---\nowner dream run\n",
+            ),
+        ] {
+            std::fs::write(sched_dir.join(format!("{stem}.md")), body).unwrap();
+        }
+
+        let store = store::Store::open(&dir.path().join(DB)).await.unwrap();
+        let sensors = Arc::new(agent::sensor::SensorRunner::new(
+            dir.path().to_path_buf(),
+            None,
+            None,
+            agent::sensor::SensorProfile::default(),
+        ));
+        let mut sched = Schedule::load(
+            rt.clone(),
+            sched_dir,
+            store,
+            Duration::from_secs(60),
+            sensors,
+        )
+        .await;
+        sched.pause_all_allow_manual_fire = true;
+        let sched_ref = Schedule::spawn(sched);
+        sched_ref.register(SCHEDULE_ACTOR).unwrap();
+
+        struct Cleanup {
+            agents: ActorRef<agent::Agents>,
+            sched: ActorRef<Schedule>,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                self.sched.kill();
+                self.agents.kill();
+                let mut reg = kameo::registry::ACTOR_REGISTRY
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                reg.remove(SCHEDULE_ACTOR);
+                reg.remove(agent::AGENT_ACTOR);
+            }
+        }
+        let _cleanup = Cleanup {
+            agents: agents.clone(),
+            sched: sched_ref.clone(),
+        };
+
+        // 1. Internal `schedule::Fire` (agent-reachable path) must be refused with PAUSED_ERROR
+        //    and must NOT create a run or mark any session owner-driven.
+        let err_fire = sched_ref
+            .ask(Fire {
+                name: "internal-study".into(),
+            })
+            .await
+            .expect_err("internal schedule::Fire must be refused while paused even with allow_manual_fire=true");
+        assert!(
+            runtime::is_paused_error(&err_fire.to_string()),
+            "expected PAUSED_ERROR from internal Fire, got: {err_fire}"
+        );
+
+        let err_fire_with = sched_ref
+            .ask(FireWith {
+                name: "internal-study".into(),
+                overrides: FireOverrides::default(),
+            })
+            .await
+            .expect_err("internal schedule::FireWith must be refused while paused even with allow_manual_fire=true");
+        assert!(
+            runtime::is_paused_error(&err_fire_with.to_string()),
+            "expected PAUSED_ERROR from internal FireWith, got: {err_fire_with}"
+        );
+
+        let internal_history = sched_ref
+            .ask(History {
+                name: "internal-study".into(),
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert!(
+            internal_history.is_empty(),
+            "internal Fire/FireWith must record 0 runs while paused, got: {internal_history:?}"
+        );
+        assert!(
+            !dir.path()
+                .join(runtime::pause_all::PAUSE_ALL_OWNER_TREES_FILE)
+                .exists(),
+            "internal Fire must NOT mint any owner-driven tree while paused"
+        );
+
+        // 2. Owner RPC `fire_schedule` (`OwnerFire`) runs and marks its session owner-driven.
+        let rpc_server = rpc_core::Server::new(rt.clone());
+        let owner_sid = rpc_server
+            .fire_schedule("owner-rpc-routine".into())
+            .await
+            .expect("owner RPC fire_schedule must run while paused with allow_manual_fire=true");
+        assert!(
+            rt.is_owner_driven(owner_sid),
+            "owner RPC fire_schedule session must be marked owner-driven while paused"
+        );
+
+        // 3. Owner RPC `OwnerFireWith` (dreaming `RunNow` path) also runs and marks owner-driven.
+        let owner_with_sid = sched_ref
+            .ask(OwnerFireWith {
+                name: "owner-dream-routine".into(),
+                overrides: FireOverrides {
+                    payload: Some("mode: pass".into()),
+                    ..Default::default()
+                },
+            })
+            .await
+            .expect("OwnerFireWith must run while paused with allow_manual_fire=true");
+        assert!(
+            rt.is_owner_driven(owner_with_sid),
+            "OwnerFireWith session must be marked owner-driven while paused"
+        );
+    }
+
+    /// Round 5 / F1: mid-batch crash right AFTER the first held webhook event is delivered
+    /// and persisted-removed, followed by unpaused boot through `SchedulePlugin::start`
+    /// (covering lines `:4537-4539` boot recovery) delivers ONLY the remaining second event
+    /// and removes `schedule_pause_all_held.json`.
+    ///
+    /// Discriminates against round 3's take->persist->deliver order: under take->persist->deliver,
+    /// `schedule_pause_all_held.json` would already be deleted before `ev_1` finished delivering,
+    /// so Boot 2 would deliver 0 items and fail the `len == 1` assertion.
+    #[tokio::test]
+    async fn round5_f1_schedule_mid_batch_crash_and_plugin_boot_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let routine = "---\non:\n  event: gh\n  type: push\nagent: ops\n---\nhandle push\n";
+        let held_file = dir.path().join(PAUSE_ALL_SCHEDULE_HELD_FILE);
+
+        // Boot 1: pause, hold TWO webhook events, unpause, and crash right after delivering
+        // and persisting the removal of the FIRST event.
+        {
+            let (mut s1, rec1) = actor(dir.path(), &[("gh_push", routine)]).await;
+            s1.rt
+                .pause_all_gate()
+                .set(runtime::PauseAll::active(1_000, "test-engine"))
+                .unwrap();
+
+            for (idx, del) in [(1, "del-f1-1"), (2, "del-f1-2")] {
+                let ev = InboundEvent {
+                    endpoint: "gh".into(),
+                    event_type: "push".into(),
+                    event_id: format!("ev_f1_{idx}"),
+                    delivery_id: del.into(),
+                    received_ms: 1_796_083_200_000 + idx,
+                    body: serde_json::json!({"seq": idx}),
+                };
+                let matches = s1
+                    .dispatch_event(
+                        DispatchEvent {
+                            event: ev,
+                            dry_run: false,
+                            only: None,
+                        },
+                        Local::now(),
+                        None,
+                    )
+                    .await;
+                assert!(matches.is_empty(), "event {idx} must be held while paused");
+            }
+            assert!(held_file.exists());
+
+            s1.pause_all_abort_after_first_event = true;
+            let rt1 = s1.rt.clone();
+            let actor1 = Schedule::spawn(s1);
+            rt1.pause_all_gate()
+                .set(runtime::PauseAll::inactive())
+                .unwrap();
+            actor1.ask(ResumePauseAll).await.unwrap();
+
+            assert_eq!(
+                rec1.calls.lock().unwrap().len(),
+                1,
+                "Boot 1 must deliver exactly the first held event before mid-batch crash"
+            );
+            assert!(
+                held_file.exists(),
+                "schedule_pause_all_held.json must STILL exist with the remaining second event"
+            );
+            let (remaining_events, _) = load_paused_schedule(dir.path());
+            assert_eq!(
+                remaining_events.len(),
+                1,
+                "exactly 1 undelivered event must remain on disk after first event persisted"
+            );
+            assert_eq!(remaining_events[0].event.delivery_id, "del-f1-2");
+
+            actor1.kill();
+            actor1.wait_for_shutdown().await;
+        }
+
+        // Boot 2: start through the REAL `SchedulePlugin` so its unpaused-boot hook
+        // (`!was_paused && held_file.exists() -> tell(ResumePauseAll)`) delivers ONLY event 2.
+        let rec2 = Arc::new(Recorder::default());
+        {
+            *TEST_BOOT_TASK_CREATOR
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(rec2.clone());
+        }
+        // Clear any stale SCHEDULE_ACTOR entry from earlier tests before registering.
+        if let Ok(mut reg) = kameo::registry::ACTOR_REGISTRY.lock() {
+            reg.remove(SCHEDULE_ACTOR);
+        }
+        use runtime::Plugin as _;
+        let rt2 = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        assert!(!rt2.is_paused_all());
+        Box::new(SchedulePlugin)
+            .start(&rt2)
+            .await
+            .expect("SchedulePlugin::start");
+
+        // Wait for the spawned boot hook to deliver event 2 and remove the held file.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if !rec2.calls.lock().unwrap().is_empty() && !held_file.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let calls2 = rec2.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls2.len(),
+            1,
+            "SchedulePlugin boot hook must deliver ONLY the remaining 2nd event (not re-fire 1st)"
+        );
+        assert!(
+            calls2[0].3.contains("ev_f1_2"),
+            "Boot 2 must deliver ev_f1_2, got: {}",
+            calls2[0].3
+        );
+        assert!(
+            !held_file.exists(),
+            "schedule_pause_all_held.json must be removed after Boot 2 completes delivery"
+        );
+
+        rt2.shutdown.cancel();
+        if let Ok(Some(a)) = ActorRef::<Schedule>::lookup(SCHEDULE_ACTOR) {
+            a.kill();
+            let _ = a.wait_for_shutdown().await;
+        }
+        if let Ok(mut reg) = kameo::registry::ACTOR_REGISTRY.lock() {
+            reg.remove(SCHEDULE_ACTOR);
         }
     }
 
@@ -5792,12 +7108,12 @@ mod fire_tests {
         .await;
 
         // fire_now
-        let err = s.fire_now("plain-bad", None).await.unwrap_err();
+        let err = s.fire_now("plain-bad", None, true).await.unwrap_err();
         assert!(err.starts_with("preflight: cwd:"), "{err}");
         assert_eq!(s.entries["plain-bad"].last_preflight_ok, Some(false));
 
         // fire_now on a watcher skips before executing sensor check
-        let err = s.fire_now("watch-bad", None).await.unwrap_err();
+        let err = s.fire_now("watch-bad", None, true).await.unwrap_err();
         assert!(err.starts_with("preflight: cwd:"), "{err}");
         assert_eq!(s.entries["watch-bad"].last_preflight_ok, Some(false));
 
@@ -9100,5 +10416,445 @@ mod event_dispatch_tests {
         assert_eq!(store.history("daily", 5).await.unwrap().len(), 1);
 
         rt.shutdown.cancel();
+    }
+}
+
+#[cfg(test)]
+mod routine_machine_tests {
+    use std::sync::Mutex;
+
+    use super::fire_tests::actor;
+    use super::*;
+    use ::tools::{Tool, ToolCx};
+
+    fn test_cx(root: &Path) -> ToolCx {
+        ToolCx {
+            session: SessionId::new(),
+            call_id: String::new(),
+            quiet: false,
+            resources: Arc::new(::tools::SessionResources {
+                root: root.to_path_buf(),
+                retention: ::tools::Retention::Durable,
+                generation: 1,
+            }),
+            cancel: ::tools::CancellationToken::new(),
+            promote_after: None,
+        }
+    }
+
+    fn sample_engines() -> Vec<KnownEngine> {
+        vec![
+            KnownEngine {
+                id: "eng-333".into(),
+                name: "333".into(),
+                is_self: true,
+            },
+            KnownEngine {
+                id: "eng-p50".into(),
+                name: "P50".into(),
+                is_self: false,
+            },
+        ]
+    }
+
+    fn lister(engines: Vec<KnownEngine>) -> EngineLister {
+        Arc::new(move || {
+            let e = engines.clone();
+            Box::pin(async move { e })
+        })
+    }
+
+    #[derive(Default)]
+    struct RecordingAttentionSink {
+        raised: Mutex<Vec<UnpinnedAttention>>,
+        cleared: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AttentionSink for RecordingAttentionSink {
+        async fn raise_unpinned(&self, item: UnpinnedAttention) {
+            self.raised.lock().unwrap().push(item);
+        }
+        async fn clear_unpinned(&self, name: &str) {
+            self.cleared.lock().unwrap().push(name.to_owned());
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_schedule_without_engine_is_refused_with_machine_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = Arc::new(agent::sensor::SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        ));
+        let dir = tmp.path().join("schedules");
+        let tool = tools::ScheduleTool {
+            dir: dir.clone(),
+            sensors,
+            preflight_ctx: Some(validate::PreflightCtx::all_ok()),
+            known_engines: Some(lister(sample_engines())),
+        };
+        let args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "agent-watchdog",
+            "every": "5m",
+            "prompt": "check agents"
+        }))
+        .unwrap();
+        let out = tool.call(args, test_cx(tmp.path())).await.unwrap();
+        assert!(
+            out.is_error,
+            "agent schedule() without engine must be refused; got ok: {}",
+            out.content
+        );
+        let here = if cfg!(target_os = "macos") {
+            "this Mac"
+        } else {
+            "this machine"
+        };
+        let expected =
+            format!("engine: required — pick one of: 333 ({here}, eng-333), P50 (eng-p50)");
+        assert_eq!(out.content, expected);
+        assert!(!dir.join("agent-watchdog.md").exists());
+    }
+
+    #[tokio::test]
+    async fn agent_schedule_with_engine_creates_lists_and_names_engine() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = Arc::new(agent::sensor::SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        ));
+        let dir = tmp.path().join("schedules");
+        let tool = tools::ScheduleTool {
+            dir: dir.clone(),
+            sensors,
+            preflight_ctx: Some(validate::PreflightCtx::all_ok()),
+            known_engines: Some(lister(sample_engines())),
+        };
+        let args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "agent-watchdog",
+            "every": "5m",
+            "engine": "eng-333",
+            "prompt": "check agents"
+        }))
+        .unwrap();
+        let out = tool.call(args, test_cx(tmp.path())).await.unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            out.content.contains("eng-333") && out.content.contains("333"),
+            "schedule() result must name the pinned engine: {}",
+            out.content
+        );
+        assert_eq!(
+            out.structured
+                .as_ref()
+                .and_then(|v| v.get("engine"))
+                .and_then(serde_json::Value::as_str),
+            Some("eng-333")
+        );
+        let text = std::fs::read_to_string(dir.join("agent-watchdog.md")).unwrap();
+        assert!(
+            text.contains("engine: eng-333\n"),
+            "written file must stamp engine: eng-333:\n{text}"
+        );
+        // Reconciling into the Schedule actor lists it pinned (unpinned: false).
+        let (s, _) = actor(tmp.path(), &[]).await;
+        let info = s.info("agent-watchdog", &s.entries["agent-watchdog"]).await;
+        assert_eq!(info.engine.as_deref(), Some("eng-333"));
+        assert!(!info.unpinned);
+    }
+
+    #[tokio::test]
+    async fn routine_draft_without_engine_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = agent::sensor::SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        );
+        let engines = sample_engines();
+        let missing: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "draft-job",
+            "every": "10m",
+            "prompt": "check status"
+        }))
+        .unwrap();
+        let err = tools::validate_draft_args_with(&missing, &sensors, &engines).unwrap_err();
+        let here = if cfg!(target_os = "macos") {
+            "this Mac"
+        } else {
+            "this machine"
+        };
+        assert_eq!(
+            err,
+            format!("engine: required — pick one of: 333 ({here}, eng-333), P50 (eng-p50)")
+        );
+
+        let pinned: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "draft-job",
+            "every": "10m",
+            "engine": "eng-p50",
+            "prompt": "check status"
+        }))
+        .unwrap();
+        let spec = tools::validate_draft_args_with(&pinned, &sensors, &engines).unwrap();
+        assert_eq!(spec.engine.as_deref(), Some("eng-p50"));
+    }
+
+    #[tokio::test]
+    async fn user_put_schedule_without_engine_stamps_current_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(dir.path(), &[]).await;
+        s.fake_self = Some("eng-local".into());
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+
+        // Creating with engine: None stamps the current engine.
+        let file = file::ScheduleFile {
+            name: "editor-job".into(),
+            every: Some("10m".into()),
+            enabled: true,
+            approvals: true,
+            engine: None,
+            prompt: "hello".into(),
+            ..Default::default()
+        };
+        let info = sched_ref.ask(Put(file)).await.unwrap();
+        assert_eq!(
+            info.engine.as_deref(),
+            Some("eng-local"),
+            "user put_schedule without engine must stamp current engine"
+        );
+        assert!(!info.unpinned);
+        let on_disk = std::fs::read_to_string(dir.path().join(DIR).join("editor-job.md")).unwrap();
+        assert!(on_disk.contains("engine: eng-local\n"), "{on_disk}");
+
+        // Blank whitespace engine also defaults to the current engine.
+        let file2 = file::ScheduleFile {
+            name: "editor-job-2".into(),
+            every: Some("10m".into()),
+            enabled: true,
+            approvals: true,
+            engine: Some("   ".into()),
+            prompt: "hello".into(),
+            ..Default::default()
+        };
+        let info2 = sched_ref.ask(Put(file2)).await.unwrap();
+        assert_eq!(info2.engine.as_deref(), Some("eng-local"));
+        assert!(!info2.unpinned);
+    }
+
+    #[tokio::test]
+    async fn unpinned_file_appears_in_list_and_status_with_error_no_machine_pinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _) = actor(
+            dir.path(),
+            &[
+                ("unpinned-job", "---\nevery: 5m\n---\ncheck\n"),
+                (
+                    "pinned-job",
+                    "---\nevery: 5m\nengine: eng-333\n---\ncheck\n",
+                ),
+            ],
+        )
+        .await;
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+        let list = sched_ref.ask(ListSchedules).await.unwrap();
+        let unpinned = list
+            .iter()
+            .find(|i| i.name == "unpinned-job")
+            .expect("unpinned file must be listed");
+        assert!(unpinned.unpinned);
+        assert_eq!(unpinned.engine, None);
+        let json = serde_json::to_value(unpinned).unwrap();
+        assert_eq!(json.get("unpinned"), Some(&serde_json::Value::Bool(true)));
+
+        let pinned = list.iter().find(|i| i.name == "pinned-job").unwrap();
+        assert!(!pinned.unpinned);
+        assert_eq!(pinned.engine.as_deref(), Some("eng-333"));
+
+        let line = tools::status_line(unpinned, Local::now());
+        assert!(
+            line.contains("error: no machine pinned"),
+            "status line must report error: no machine pinned; got: {line}"
+        );
+        assert!(!line.contains("no such schedule"), "{line}");
+
+        let pinned_line = tools::status_line(pinned, Local::now());
+        assert!(
+            !pinned_line.contains("error: no machine pinned"),
+            "pinned routine must not report unpinned error: {pinned_line}"
+        );
+
+        // `schedule_status(name)` and `schedule_status()` both surface the unpinned error.
+        let one = tools::status_for(
+            &sched_ref,
+            tools::ScheduleStatusArgs {
+                name: Some("unpinned-job".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!one.is_error, "{}", one.content);
+        assert!(
+            one.content.contains("error: no machine pinned"),
+            "{}",
+            one.content
+        );
+        assert!(!one.content.contains("no such schedule"), "{}", one.content);
+
+        // Even a newly dropped unpinned file on disk is reconciled rather than "no such schedule".
+        std::fs::write(
+            dir.path().join(DIR).join("late-unpinned.md"),
+            "---\nevery: 5m\n---\nlate\n",
+        )
+        .unwrap();
+        let late = tools::status_for(
+            &sched_ref,
+            tools::ScheduleStatusArgs {
+                name: Some("late-unpinned".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!late.is_error, "{}", late.content);
+        assert!(
+            late.content.contains("error: no machine pinned"),
+            "{}",
+            late.content
+        );
+    }
+
+    #[tokio::test]
+    async fn pin_schedule_pins_current_or_errors_on_unknown() {
+        let has_rpc = rpc::rpc_descriptors()
+            .methods
+            .iter()
+            .any(|d| d.name == "pin_schedule");
+        assert!(has_rpc, "pin_schedule RPC must be registered");
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(
+            dir.path(),
+            &[("unpinned-job", "---\nevery: 5m\n---\ncheck\n")],
+        )
+        .await;
+        s.fake_self = Some("eng-333".into());
+        s.fake_engines = Some(lister(sample_engines()));
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+
+        // Unknown engine is an error and leaves the file unpinned.
+        let err = sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-job".into(),
+                engine: Some("eng-ghost".into()),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("unknown engine `eng-ghost`"),
+            "unexpected unknown-engine error: {err}"
+        );
+        let before = sched_ref.ask(ListSchedules).await.unwrap();
+        assert!(before[0].unpinned);
+
+        // No engine pins to the current engine serving the call.
+        let info = sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-job".into(),
+                engine: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(info.engine.as_deref(), Some("eng-333"));
+        assert!(!info.unpinned);
+        let text = std::fs::read_to_string(dir.path().join(DIR).join("unpinned-job.md")).unwrap();
+        assert!(text.contains("engine: eng-333\n"), "{text}");
+
+        // Explicit known peer engine re-pins to that peer.
+        let repinned = sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-job".into(),
+                engine: Some("eng-p50".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(repinned.engine.as_deref(), Some("eng-p50"));
+        assert!(!repinned.unpinned);
+    }
+
+    #[tokio::test]
+    async fn attention_emits_exactly_one_item_per_unpinned_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(
+            dir.path(),
+            &[
+                (
+                    "unpinned-agent",
+                    "---\nevery: 5m\nagent: desk\n---\ncheck\n",
+                ),
+                ("unpinned-owner", "---\nevery: 5m\n---\ncheck\n"),
+                ("pinned-ok", "---\nevery: 5m\nengine: eng-333\n---\ncheck\n"),
+            ],
+        )
+        .await;
+        s.fake_self = Some("eng-333".into());
+        s.fake_engines = Some(lister(sample_engines()));
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+
+        let sink = Arc::new(RecordingAttentionSink::default());
+        sched_ref
+            .ask(RegisterAttentionSink(sink.clone()))
+            .await
+            .unwrap();
+
+        // Repeated reconciles must NOT emit duplicate Attention items.
+        sched_ref.ask(Reconcile).await.unwrap();
+        sched_ref.ask(Reconcile).await.unwrap();
+
+        let raised = sink.raised.lock().unwrap().clone();
+        assert_eq!(
+            raised.len(),
+            2,
+            "expected exactly one Attention item per unpinned file: {raised:?}"
+        );
+        let by_name: HashMap<String, UnpinnedAttention> =
+            raised.into_iter().map(|i| (i.name.clone(), i)).collect();
+        assert_eq!(by_name["unpinned-agent"].creator.as_deref(), Some("desk"));
+        assert_eq!(by_name["unpinned-owner"].creator, None);
+        assert_eq!(
+            by_name["unpinned-agent"].id,
+            "routine_unpinned:unpinned-agent"
+        );
+        assert_eq!(
+            by_name["unpinned-owner"].id,
+            "routine_unpinned:unpinned-owner"
+        );
+        assert!(!by_name.contains_key("pinned-ok"));
+
+        // Snapshot matches.
+        let active = sched_ref.ask(ListUnpinnedAttention).await.unwrap();
+        assert_eq!(active.len(), 2);
+
+        // Pinning one clears its Attention item and leaves the other.
+        sched_ref
+            .ask(PinSchedule {
+                name: "unpinned-owner".into(),
+                engine: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            sink.cleared.lock().unwrap().as_slice(),
+            &["unpinned-owner".to_owned()]
+        );
+        let active_after = sched_ref.ask(ListUnpinnedAttention).await.unwrap();
+        assert_eq!(active_after.len(), 1);
+        assert_eq!(active_after[0].name, "unpinned-agent");
     }
 }

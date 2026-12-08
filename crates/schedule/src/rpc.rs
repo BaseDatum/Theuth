@@ -63,6 +63,14 @@ pub trait RoutinesApi {
     /// `Err` when unknown or the file does not parse.
     #[method(name = "preflight_schedule")]
     async fn preflight_schedule(&self, name: String) -> RpcResult<schedule::PreflightResult>;
+    /// Pin a schedule file to an engine (`engine:` in front matter); returns its live row.
+    /// With no `engine`, pins to the engine serving the call. `Err` when unknown schedule or engine.
+    #[method(name = "pin_schedule")]
+    async fn pin_schedule(
+        &self,
+        name: String,
+        engine: Option<String>,
+    ) -> RpcResult<schedule::ScheduleInfo>;
 }
 
 #[async_trait]
@@ -81,7 +89,7 @@ impl RoutinesApiServer for Server {
     }
 
     async fn fire_schedule(&self, name: String) -> RpcResult<SessionId> {
-        send(&schedule()?, schedule::Fire { name }).await
+        send(&schedule()?, schedule::OwnerFire { name }).await
     }
 
     async fn enable_schedule(
@@ -128,6 +136,14 @@ impl RoutinesApiServer for Server {
 
     async fn preflight_schedule(&self, name: String) -> RpcResult<schedule::PreflightResult> {
         send(&schedule()?, schedule::PreflightSchedule { name }).await
+    }
+
+    async fn pin_schedule(
+        &self,
+        name: String,
+        engine: Option<String>,
+    ) -> RpcResult<schedule::ScheduleInfo> {
+        send(&schedule()?, schedule::PinSchedule { name, engine }).await
     }
 }
 
@@ -201,13 +217,20 @@ mod tests {
             methods_list.iter().any(|m| m == "preflight_schedule"),
             "methods.json must contain preflight_schedule"
         );
+        assert!(
+            methods_list.iter().any(|m| m == "pin_schedule"),
+            "methods.json must contain pin_schedule"
+        );
 
-        // Verify the Verdict.checks and preflight_schedule additions are purely additive.
+        // Verify the Verdict.checks, ScheduleInfo.unpinned, preflight_schedule, and
+        // pin_schedule additions are purely additive.
         let mut before = openrpc.clone();
-        before["methods"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|m| m["name"].as_str() != Some("preflight_schedule"));
+        before["methods"].as_array_mut().unwrap().retain(|m| {
+            !matches!(
+                m["name"].as_str(),
+                Some("preflight_schedule" | "pin_schedule")
+            )
+        });
         for key in [
             "method.schedule.output.Verdict",
             "method.schedule.receiver.Verdict",
@@ -220,6 +243,18 @@ mod tests {
                 .as_array_mut()
                 .unwrap()
                 .retain(|r| r.as_str() != Some("checks"));
+        }
+        for key in [
+            "method.schedule.output.ScheduleInfo",
+            "method.schedule.receiver.ScheduleInfo",
+        ] {
+            let v = before["components"]["schemas"][key]
+                .as_object_mut()
+                .unwrap();
+            v["properties"].as_object_mut().unwrap().remove("unpinned");
+            if let Some(req) = v.get_mut("required").and_then(|r| r.as_array_mut()) {
+                req.retain(|r| r.as_str() != Some("unpinned"));
+            }
         }
         let report = rpc_core::compatibility::classify(&before, &openrpc);
         assert!(

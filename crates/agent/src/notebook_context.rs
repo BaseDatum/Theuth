@@ -1329,6 +1329,9 @@ pub async fn insight_side_call(
     user: String,
     budget: Duration,
 ) -> Result<SideReply, String> {
+    if agents.ask(crate::PauseAllGet).await.is_ok_and(|p| p.paused) {
+        return Err(runtime::PAUSED_ERROR.to_owned());
+    }
     let role = model.map_or(ModelRole::Title, ModelRole::Named);
     let mut candidates: Vec<SessionId> = session.into_iter().collect();
     for nb in notebooks {

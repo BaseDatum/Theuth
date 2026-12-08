@@ -665,7 +665,7 @@ fn estimate_elem_geometry(node: &roxmltree::Node<'_, '_>, fallback_center: [f64;
                 .filter_map(|s| s.parse::<f64>().ok())
                 .collect();
             let mut p = BezPath::new();
-            for (i, pair) in nums.chunks_exact(2).enumerate() {
+            for (i, pair) in nums.as_chunks::<2>().0.iter().enumerate() {
                 if i == 0 {
                     p.move_to((pair[0], pair[1]));
                 } else {

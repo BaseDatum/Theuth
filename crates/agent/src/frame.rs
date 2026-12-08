@@ -1484,6 +1484,7 @@ mod tests {
             "Shared rule.\n<!-- root-only -->\nRoot rule.\n<!-- /root-only -->\n",
         )
         .unwrap();
+        let no_hidden = std::collections::HashSet::new();
         let blocks = |attended| {
             crate::loop_::prompt_blocks(
                 vec![
@@ -1493,6 +1494,7 @@ mod tests {
                 ],
                 None,
                 attended,
+                &no_hidden,
             )
         };
         let attended = baseline(

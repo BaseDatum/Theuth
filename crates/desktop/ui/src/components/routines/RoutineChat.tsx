@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { useApi } from '@/lib/rpc'
 import { LiveSession } from '@/components/chat/LiveSession'
+import { PauseAllBanner } from '@/components/chat/PauseAllBanner'
 import { startRoutineChat } from './draft'
 
 const EXAMPLES = [
@@ -66,6 +67,8 @@ export function RoutineChat({
           <p className="text-sm text-fg-secondary">
             {seed ? `What should change about ${seed.name}? The current file goes along with your words.` : 'Describe the routine — when it should run, what it should do, when it should stop. The model asks only what it must and proposes a draft you can create or edit in the form.'}
           </p>
+          {/* This box is not the Composer: the master switch's banner stands above it the same way. */}
+          <PauseAllBanner />
           <Textarea
             rows={5}
             autoFocus

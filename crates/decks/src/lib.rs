@@ -166,6 +166,21 @@ impl ::runtime::Plugin for DecksPlugin {
     }
 }
 
+#[cfg(test)]
+static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+async fn evict_actor<A: kameo::Actor>(name: &str) {
+    if let Ok(Some(actor)) = kameo::actor::ActorRef::<A>::lookup(name) {
+        actor.kill();
+        actor.wait_for_shutdown().await;
+    }
+    kameo::registry::ACTOR_REGISTRY
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(name);
+}
+
 #[cfg(all(test, feature = "inproc-monty"))]
 mod tests {
     use std::sync::Arc;
@@ -193,7 +208,7 @@ mod tests {
     };
     use crate::store::DeckStore;
 
-    static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    use super::{TEST_LOCK, evict_actor};
 
     struct TestSecrets;
     impl ::tools::secrets::Secrets for TestSecrets {
@@ -240,17 +255,6 @@ mod tests {
         shared: crate::owner::SharedDeckState,
         registry: ActorRef<ToolRegistry>,
         approval: ActorRef<Approval>,
-    }
-
-    async fn evict_actor<A: kameo::Actor>(name: &str) {
-        if let Ok(Some(actor)) = ActorRef::<A>::lookup(name) {
-            actor.kill();
-            actor.wait_for_shutdown().await;
-        }
-        kameo::registry::ACTOR_REGISTRY
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(name);
     }
 
     async fn setup_harness() -> Harness {
@@ -8331,6 +8335,488 @@ async def on_step():
             .await
             .unwrap();
         assert_eq!(unpinned_a.pin, None);
+    }
+}
+
+#[cfg(test)]
+mod pin_replication_tests {
+    use ::runtime::Runtime;
+    use ::tools::{Approval, ToolRegistry};
+    use document::{DocumentActor, Principal};
+    use kameo::actor::{ActorRef, Spawn};
+
+    use super::{TEST_LOCK, evict_actor};
+    use crate::owner::{CreateDeckMsg, DeckSupervisor};
+    use crate::store::DeckStore;
+
+    struct PinEngine {
+        _tmp: tempfile::TempDir,
+        doc_store: document::store::Store,
+        doc_actor: ActorRef<DocumentActor>,
+        deck_store: DeckStore,
+        sup: ActorRef<DeckSupervisor>,
+    }
+
+    impl PinEngine {
+        async fn spawn(engine_id: &str, registry: ActorRef<ToolRegistry>) -> Self {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let data_dir = tmp.path().join("data");
+            std::fs::create_dir_all(&data_dir).unwrap();
+            let rt = Runtime::new(figment::Figment::new(), data_dir.clone());
+            let doc_store = document::store::Store::open(&data_dir).await.unwrap();
+            let (ev_tx, _ev_rx) = tokio::sync::mpsc::unbounded_channel();
+            let helper = document::helper::Helper::new(ev_tx, rt.shutdown.clone());
+            let doc_actor = DocumentActor::spawn(DocumentActor::new(
+                doc_store.clone(),
+                helper,
+                document::DocumentsConfig::default(),
+                rt.clone(),
+            ));
+            let deck_store = DeckStore::open(&data_dir).await.unwrap();
+            let (sup_inst, shared) =
+                DeckSupervisor::new(deck_store.clone(), rt, doc_actor.clone(), registry, None);
+            shared.set_local_engine_id(engine_id.to_owned());
+            let sup = DeckSupervisor::spawn(sup_inst);
+            Self {
+                _tmp: tmp,
+                doc_store,
+                doc_actor,
+                deck_store,
+                sup,
+            }
+        }
+
+        async fn create_deck(&self, title: &str) -> String {
+            self.sup
+                .ask(CreateDeckMsg {
+                    title: Some(title.into()),
+                    description: Some(format!("Description for {title}")),
+                    example: false,
+                    project: None,
+                    by: Principal::Owner { device: None },
+                })
+                .send()
+                .await
+                .unwrap()
+                .doc
+                .doc_id
+        }
+    }
+
+    async fn test_registry() -> (tempfile::TempDir, ActorRef<ToolRegistry>) {
+        evict_actor::<ToolRegistry>(::tools::REGISTRY_ACTOR).await;
+        evict_actor::<Approval>(::tools::APPROVAL_ACTOR).await;
+        evict_actor::<::tools::AskUser>(::tools::ASK_ACTOR).await;
+        evict_actor::<::tools::Jobs>(::tools::JOBS_ACTOR).await;
+        let tmp = tempfile::tempdir().expect("registry tempdir");
+        let rt = Runtime::new(figment::Figment::new(), tmp.path().to_path_buf());
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        (tmp, reg)
+    }
+
+    /// Replicate one Deck document from `from` to `to` through the exact `theuth/docsync/1`
+    /// encode -> `ApplyDocSync` -> `DocumentActor::merge_foreign_yjs` path used by the mesh.
+    async fn sync_deck_via_docsync(
+        from: &PinEngine,
+        to: &PinEngine,
+        deck_id: &str,
+        peer_state: Option<(Vec<u8>, u64)>,
+        need_meta: bool,
+    ) -> (Vec<u8>, u64) {
+        use yrs::{ReadTxn as _, Transact as _};
+        let doc_id = document::DocId(deck_id.to_owned());
+        let encoded = match from
+            .doc_actor
+            .ask(document::docsync::DocSyncEncode {
+                doc: doc_id.clone(),
+                peer_sv: peer_state.as_ref().map(|(sv, _)| sv.clone()),
+                peer_ds_hash: peer_state.as_ref().map(|(_, ds)| *ds),
+                need_meta,
+            })
+            .send()
+            .await
+            .unwrap()
+        {
+            document::docsync::DocSyncEncodeReply::Open(Some(enc)) => enc,
+            document::docsync::DocSyncEncodeReply::Closed => {
+                let loaded = from.doc_store.load(&doc_id).unwrap();
+                let update = loaded
+                    .doc
+                    .transact()
+                    .encode_state_as_update_v1(&yrs::StateVector::default());
+                let meta = if need_meta {
+                    Some(serde_json::to_vec_pretty(&loaded.meta).unwrap())
+                } else {
+                    None
+                };
+                document::docsync::EncodedUpdate {
+                    update,
+                    meta,
+                    sv: Vec::new(),
+                    ds_hash: 0,
+                }
+            }
+            document::docsync::DocSyncEncodeReply::Open(None) => {
+                panic!("expected non-empty docsync diff for {deck_id}")
+            }
+        };
+        let reply = to
+            .doc_actor
+            .ask(document::docsync::ApplyDocSync {
+                doc: doc_id,
+                update: encoded.update,
+                meta: encoded.meta,
+            })
+            .send()
+            .await
+            .unwrap();
+        reply.state.expect("synced deck state on engine B")
+    }
+
+    /// (a) A pin set on engine A appears on engine B after docsync merge, even when engine B is
+    /// a non-hub replica without a pre-populated `deck_meta` row.
+    #[tokio::test]
+    async fn deck_pin_replicates_from_engine_a_to_engine_b_via_docsync() {
+        let _guard = TEST_LOCK.lock().await;
+        let (_reg_tmp, reg) = test_registry().await;
+        let eng_a = PinEngine::spawn("engine-a", reg.clone()).await;
+        let eng_b = PinEngine::spawn("engine-b", reg).await;
+
+        // Mark engine B as a non-hub replica whose hub is engine A (matches real mesh peers).
+        eng_b
+            .doc_actor
+            .tell(document::hub::SelfId(::mesh::EngineId("engine-b".into())))
+            .await
+            .unwrap();
+        eng_b
+            .doc_actor
+            .tell(::mesh::MeshEvent::Lease(::mesh::LeaseState {
+                holder: Some(::mesh::EngineId("engine-a".into())),
+                since_ms: 0,
+                reason: "test".into(),
+            }))
+            .await
+            .unwrap();
+
+        let deck_id = eng_a.create_deck("Fleet Ops").await;
+        let pinned_a = eng_a
+            .sup
+            .ask(crate::owner::PinSetMsg {
+                deck_id: deck_id.clone(),
+                pinned: true,
+                icon: Some("rocket".into()),
+                color: Some("faience".into()),
+                label: Some("Ops".into()),
+                order: Some(3),
+            })
+            .send()
+            .await
+            .unwrap();
+        let expected_pin = pinned_a.pin.expect("engine A must return pin");
+
+        // Sync Deck CRDT doc from A to B through `theuth/docsync/1` (`merge_foreign_yjs`).
+        sync_deck_via_docsync(&eng_a, &eng_b, &deck_id, None, true).await;
+
+        let listed_b = eng_b
+            .sup
+            .ask(crate::owner::ListDecks { limit: Some(50) })
+            .send()
+            .await
+            .unwrap();
+        let found_b = listed_b
+            .iter()
+            .find(|d| d.id == deck_id)
+            .expect("synced deck must appear in engine B ListDecks");
+        assert_eq!(found_b.pin.as_ref(), Some(&expected_pin));
+        assert_eq!(found_b.description, "Description for Fleet Ops");
+    }
+
+    /// (b) An unpin on engine A replicates to engine B via tombstone and clears B's pin even
+    /// after B's local `deck_meta` cache previously held the pin.
+    #[tokio::test]
+    async fn deck_unpin_tombstone_replicates_from_engine_a_to_engine_b() {
+        let _guard = TEST_LOCK.lock().await;
+        let (_reg_tmp, reg) = test_registry().await;
+        let eng_a = PinEngine::spawn("engine-a", reg.clone()).await;
+        let eng_b = PinEngine::spawn("engine-b", reg).await;
+
+        let deck_id = eng_a.create_deck("Deploy Radar").await;
+        eng_a
+            .sup
+            .ask(crate::owner::PinSetMsg {
+                deck_id: deck_id.clone(),
+                pinned: true,
+                icon: Some("radar".into()),
+                color: Some("verdigris".into()),
+                label: Some("Deploy".into()),
+                order: Some(0),
+            })
+            .send()
+            .await
+            .unwrap();
+
+        let state_after_pin = sync_deck_via_docsync(&eng_a, &eng_b, &deck_id, None, true).await;
+        let before_unpin = eng_b
+            .sup
+            .ask(crate::owner::ListDecks { limit: Some(50) })
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            before_unpin
+                .iter()
+                .find(|d| d.id == deck_id)
+                .unwrap()
+                .pin
+                .is_some(),
+            "engine B should show pin before unpin"
+        );
+        // Confirm B's local `deck_meta` cache was populated with the pin.
+        assert!(
+            eng_b
+                .deck_store
+                .get_deck(&deck_id)
+                .await
+                .unwrap()
+                .and_then(|r| r.pin)
+                .is_some()
+        );
+
+        // Unpin on engine A and replicate incremental diff to engine B.
+        eng_a
+            .sup
+            .ask(crate::owner::PinSetMsg {
+                deck_id: deck_id.clone(),
+                pinned: false,
+                icon: None,
+                color: None,
+                label: None,
+                order: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        sync_deck_via_docsync(&eng_a, &eng_b, &deck_id, Some(state_after_pin), false).await;
+
+        let after_unpin = eng_b
+            .sup
+            .ask(crate::owner::ListDecks { limit: Some(50) })
+            .send()
+            .await
+            .unwrap();
+        let row_b = after_unpin.iter().find(|d| d.id == deck_id).unwrap();
+        assert_eq!(
+            row_b.pin, None,
+            "unpin tombstone must clear pin on engine B"
+        );
+        // Re-running boot recovery on B must never resurrect a cleared pin from legacy `deck_meta`.
+        eng_b
+            .sup
+            .ask(crate::owner::RecoverEnabledDecksMsg)
+            .send()
+            .await
+            .unwrap();
+        let after_recover = eng_b
+            .sup
+            .ask(crate::owner::ListDecks { limit: Some(50) })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            after_recover.iter().find(|d| d.id == deck_id).unwrap().pin,
+            None
+        );
+    }
+
+    /// (c) An existing `deck_meta`-only pin migrates idempotently into the replicated Deck Y.Doc
+    /// (`meta.pin`) and survives sync to engine B.
+    #[tokio::test]
+    async fn legacy_deck_meta_pin_migrates_to_replicated_doc_and_syncs_to_engine_b() {
+        let _guard = TEST_LOCK.lock().await;
+        let (_reg_tmp, reg) = test_registry().await;
+        let eng_a = PinEngine::spawn("engine-a", reg.clone()).await;
+        let eng_b = PinEngine::spawn("engine-b", reg).await;
+
+        let deck_id = eng_a.create_deck("Legacy Pinned Deck").await;
+
+        // Simulate a pre-fix database: write pin ONLY to local `deck_meta`, bypassing `meta.pin`.
+        let legacy_rec = eng_a
+            .deck_store
+            .set_pin(
+                &deck_id,
+                true,
+                Some("activity".into()),
+                Some("ochre".into()),
+                Some("Legacy".into()),
+                Some(4),
+            )
+            .await
+            .unwrap();
+        let legacy_pin = legacy_rec.pin.expect("legacy pin written to deck_meta");
+
+        // Confirm the Y.Doc has no `meta.pin` yet.
+        let pre_mirror = eng_a
+            .doc_actor
+            .ask(document::deck::ReadDeckMirror {
+                doc: document::DocId(deck_id.clone()),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pre_mirror.pin_state, document::deck::DeckPinState::Unset);
+
+        // Boot recovery migrates the legacy pin into `meta.pin` once (idempotent on re-run).
+        eng_a
+            .sup
+            .ask(crate::owner::RecoverEnabledDecksMsg)
+            .send()
+            .await
+            .unwrap();
+        eng_a
+            .sup
+            .ask(crate::owner::RecoverEnabledDecksMsg)
+            .send()
+            .await
+            .unwrap();
+
+        let post_mirror = eng_a
+            .doc_actor
+            .ask(document::deck::ReadDeckMirror {
+                doc: document::DocId(deck_id.clone()),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert!(matches!(
+            post_mirror.pin_state,
+            document::deck::DeckPinState::Pinned(ref p)
+                if p.icon == legacy_pin.icon
+                    && p.color == legacy_pin.color
+                    && p.label == legacy_pin.label
+                    && p.order == legacy_pin.order
+        ));
+
+        // Sync to engine B and verify engine B's ListDecks sees the migrated pin.
+        sync_deck_via_docsync(&eng_a, &eng_b, &deck_id, None, true).await;
+        let listed_b = eng_b
+            .sup
+            .ask(crate::owner::ListDecks { limit: Some(50) })
+            .send()
+            .await
+            .unwrap();
+        let found_b = listed_b
+            .iter()
+            .find(|d| d.id == deck_id)
+            .expect("migrated deck must appear on engine B");
+        assert_eq!(found_b.pin.as_ref(), Some(&legacy_pin));
+    }
+
+    /// (d) With 60 decks, pinning the oldest deck still returns it (with its pin fields and no
+    /// duplicates) when calling `ListDecks { limit: Some(50) }`.
+    #[tokio::test]
+    async fn list_decks_with_limit_50_always_includes_oldest_pinned_deck() {
+        let _guard = TEST_LOCK.lock().await;
+        let (_reg_tmp, reg) = test_registry().await;
+        let eng = PinEngine::spawn("engine-a", reg).await;
+
+        let mut ids = Vec::with_capacity(60);
+        for i in 0..60 {
+            ids.push(eng.create_deck(&format!("Deck {i:02}")).await);
+        }
+        let oldest_id = ids[0].clone();
+        let newest_id = ids[59].clone();
+
+        // Pin the oldest deck (index 0, outside the 50 most recently updated).
+        let oldest_pin = eng
+            .sup
+            .ask(crate::owner::PinSetMsg {
+                deck_id: oldest_id.clone(),
+                pinned: true,
+                icon: Some("bookmark".into()),
+                color: Some("lapis".into()),
+                label: Some("Oldest".into()),
+                order: Some(0),
+            })
+            .send()
+            .await
+            .unwrap()
+            .pin
+            .expect("oldest deck pinned");
+
+        // Prove that the raw top-50 `ListDocs` query does NOT contain the oldest deck.
+        let raw_top_50 = eng
+            .doc_actor
+            .ask(document::ListDocs {
+                kind: Some(document::DocKind::Deck),
+                limit: Some(50),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(raw_top_50.len(), 50);
+        assert!(
+            !raw_top_50.iter().any(|d| d.id.as_str() == oldest_id),
+            "oldest deck must fall outside the top-50 updated page"
+        );
+
+        // `ListDecks(limit = 50)` must include the 50 newest PLUS the oldest pinned deck (51 total, no dupes).
+        let listed = eng
+            .sup
+            .ask(crate::owner::ListDecks { limit: Some(50) })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 51, "50 page rows + 1 out-of-page pinned deck");
+        let unique_ids: std::collections::HashSet<&str> =
+            listed.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(unique_ids.len(), listed.len(), "no duplicate deck ids");
+        let found_oldest = listed
+            .iter()
+            .find(|d| d.id == oldest_id)
+            .expect("oldest pinned deck must be returned by ListDecks(50)");
+        assert_eq!(found_oldest.pin.as_ref(), Some(&oldest_pin));
+
+        // Also pin the newest deck (already inside the top-50 page): count stays 51 with no duplicate.
+        let newest_pin = eng
+            .sup
+            .ask(crate::owner::PinSetMsg {
+                deck_id: newest_id.clone(),
+                pinned: true,
+                icon: Some("star".into()),
+                color: None,
+                label: None,
+                order: Some(1),
+            })
+            .send()
+            .await
+            .unwrap()
+            .pin
+            .expect("newest deck pinned");
+        let listed2 = eng
+            .sup
+            .ask(crate::owner::ListDecks { limit: Some(50) })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(listed2.len(), 51, "in-page pinned deck must not duplicate");
+        assert_eq!(
+            listed2
+                .iter()
+                .find(|d| d.id == newest_id)
+                .unwrap()
+                .pin
+                .as_ref(),
+            Some(&newest_pin)
+        );
+        assert_eq!(
+            listed2
+                .iter()
+                .find(|d| d.id == oldest_id)
+                .unwrap()
+                .pin
+                .as_ref(),
+            Some(&oldest_pin)
+        );
     }
 }
 

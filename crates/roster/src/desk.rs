@@ -530,6 +530,21 @@ pub fn wake_text_with_comments(
             s.push_str("\n</comments>");
         }
     }
+    if let Some(body) = wake
+        .body
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+    {
+        if wake.reason == tasks::WakeReason::Anomaly {
+            s.push_str("\n\n<anomaly>\n");
+            s.push_str(body);
+            s.push_str("\n</anomaly>");
+        } else {
+            s.push_str("\n\n");
+            s.push_str(body);
+        }
+    }
     s
 }
 
@@ -1475,6 +1490,7 @@ pub(crate) mod tests {
             count: 2,
             claimed_by: None,
             created_ms: 0,
+            body: None,
         };
         assert_eq!(
             wake_text(&wake, Some(&task)),
@@ -1546,6 +1562,7 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             count: 2,
             claimed_by: None,
             created_ms: 0,
+            body: None,
         };
         let comments = vec![
             tasks::WakeComment {
@@ -1609,6 +1626,7 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             count: 2,
             claimed_by: None,
             created_ms: 0,
+            body: None,
         };
         let comments = vec![tasks::WakeComment {
             actor: "user".into(),
@@ -1763,6 +1781,7 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             count: 1,
             claimed_by: None,
             created_ms: 0,
+            body: None,
         };
         let serving = |reason, state, owner: &str| Serving {
             wake: wake(reason),
@@ -1956,6 +1975,7 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
                 count: 1,
                 claimed_by: None,
                 created_ms: 0,
+                body: None,
             },
             state: None,
             owner: None,
@@ -2039,6 +2059,7 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
                 count: 1,
                 claimed_by: None,
                 created_ms: 0,
+                body: None,
             },
             state: Some(state),
             owner: Some("agent:karol".parse().unwrap()),
@@ -2328,6 +2349,7 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             count: 1,
             claimed_by: None,
             created_ms: 0,
+            body: None,
         };
         let comments = vec![tasks::WakeComment {
             actor: "user".into(),

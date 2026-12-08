@@ -596,7 +596,7 @@ fn evaluate_svg_at_time(svg: &str, meta: &EmbeddedAnimMeta, t_ms: f64) -> anyhow
         edits.push((range.start, range.start + open_tag.len(), rebuilt));
     }
 
-    edits.sort_by(|a, b| b.0.cmp(&a.0));
+    edits.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut out = svg.to_owned();
     for (s, e, repl) in edits {
         out.replace_range(s..e, &repl);

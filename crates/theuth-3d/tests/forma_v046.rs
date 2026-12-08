@@ -1,8 +1,19 @@
 //! Tests for the forma v0.4.6 upgrade, Part UVs/normals/materials propagation,
 //! coplanar/grazing-faces booleans, and raised segment caps / `tol=`.
 
+use std::sync::Arc;
+
+use artifact::{ArtifactActor, State, Stores};
+use kameo::actor::Spawn as _;
+use runtime::{Runtime, SessionId};
+use tempfile::TempDir;
 use theuth_3d::backend::{Dialect, EvalOpts, FormaKernel, Format, Kernel};
+use theuth_3d::eval::ThreeD;
+use theuth_3d::limits::ThreeDConfig;
 use theuth_3d::scene::{BBox, Material, Model, Part, Unit};
+use theuth_3d::tools::{ModelEvalArgs, ModelEvalTool, Receipt};
+use theuth_3d::validate_gltf::validate_glb;
+use tools::{SessionResources, Tool, ToolCx};
 
 /// Extract the parsed glTF 2.0 JSON chunk and raw BIN chunk from a `.glb` byte slice.
 fn parse_glb(glb: &[u8]) -> (serde_json::Value, &[u8]) {
@@ -369,5 +380,135 @@ cap = box(10, 10, 5, z0=10)
     assert!(
         xml.contains(r#"pid="1" p1="#),
         "missing per-triangle p1: {xml}"
+    );
+}
+
+/// Cross-check: an `unwrap()` model with multiple PBR materials (including per-face `face_materials`
+/// and multiple parts) evaluated through `model_eval` produces a model-native GLB with `TEXCOORD_0`,
+/// `NORMAL`, and `materials.len() >= 2` that passes `validate_glb` with 0 errors.
+#[tokio::test]
+async fn unwrap_multi_material_model_eval_glb_passes_validate_glb() {
+    let dir = TempDir::new().expect("tempdir");
+    let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+    let state = Arc::new(
+        State::open(dir.path(), rt, Vec::new())
+            .await
+            .expect("state"),
+    );
+    let stores = Arc::new(Stores::new(state));
+    let actor = ArtifactActor::spawn(ArtifactActor::new(stores));
+    let engine = Arc::new(ThreeD::new(&ThreeDConfig::default()).with_artifact_actor(actor));
+    let eval_tool = ModelEvalTool(engine);
+    let session = SessionId::new();
+
+    let script = r#"
+units("mm")
+body = box(20, 20, 10, z0=0)
+  | unwrap()
+  | mat("slate", color=(0.2, 0.2, 0.25), metallic=0.1, roughness=0.7)
+  | mat("top_red", color=(1.0, 0.0, 0.0), metallic=0.2, roughness=0.4, faces=top)
+cap = box(10, 10, 5, z0=10)
+  | unwrap()
+  | mat("cobalt", color=(0.0, 0.2, 1.0), metallic=0.8, roughness=0.2)
+"#;
+
+    let cx = ToolCx {
+        session,
+        call_id: "call-unwrap-multi-mat".to_owned(),
+        quiet: false,
+        resources: SessionResources::durable_arc(dir.path()),
+        cancel: tokio_util::sync::CancellationToken::new(),
+        promote_after: None,
+    };
+
+    let out = eval_tool
+        .call(
+            ModelEvalArgs {
+                script: script.to_owned(),
+                dialect: None,
+                strict: Some(true),
+                unit: None,
+                base: None,
+                title: Some("UnwrapMultiMat".into()),
+                render: Some(false),
+                size: None,
+            },
+            cx,
+        )
+        .await
+        .expect("model_eval call");
+
+    assert!(
+        !out.is_error,
+        "model_eval must succeed for valid unwrapped multi-material model: {}",
+        out.content
+    );
+    let receipt: Receipt =
+        serde_json::from_value(out.structured.expect("structured receipt")).expect("parse receipt");
+    assert!(receipt.ok, "receipt.ok must be true");
+    assert!(
+        receipt.gltf_validation.is_none(),
+        "clean GLB should produce no glTF validation findings in receipt, got: {:?}",
+        receipt.gltf_validation
+    );
+
+    let art = receipt.artifact.expect("GLB artifact present");
+    let glb = std::fs::read(&art.path).expect("read exported GLB");
+
+    let report = validate_glb(&glb);
+    assert!(
+        report.errors.is_empty(),
+        "validate_glb must report 0 errors on unwrapped multi-material GLB, got: {:?}",
+        report.errors
+    );
+    assert!(
+        report.warnings.is_empty(),
+        "validate_glb should report 0 warnings on unwrapped multi-material GLB, got: {:?}",
+        report.warnings
+    );
+
+    let (json, _) = parse_glb(&glb);
+    let materials = json["materials"].as_array().expect("materials array");
+    assert!(
+        materials.len() >= 2,
+        "expected materials.len() >= 2, got {}",
+        materials.len()
+    );
+    let mat_names: Vec<&str> = materials
+        .iter()
+        .filter_map(|m| m["name"].as_str())
+        .collect();
+    assert!(mat_names.contains(&"slate"), "missing slate: {mat_names:?}");
+    assert!(
+        mat_names.contains(&"top_red"),
+        "missing top_red: {mat_names:?}"
+    );
+    assert!(
+        mat_names.contains(&"cobalt"),
+        "missing cobalt: {mat_names:?}"
+    );
+
+    let meshes = json["meshes"].as_array().expect("meshes array");
+    assert_eq!(meshes.len(), 2, "expected 2 meshes (body + cap)");
+    let mut total_primitives = 0usize;
+    for (mi, mesh) in meshes.iter().enumerate() {
+        let prims = mesh["primitives"].as_array().expect("primitives array");
+        assert!(!prims.is_empty(), "mesh {mi} must have primitives");
+        for (pi, prim) in prims.iter().enumerate() {
+            let attrs = &prim["attributes"];
+            assert!(
+                attrs.get("NORMAL").is_some(),
+                "mesh {mi} primitive {pi} missing NORMAL: {attrs}"
+            );
+            assert!(
+                attrs.get("TEXCOORD_0").is_some(),
+                "mesh {mi} primitive {pi} missing TEXCOORD_0: {attrs}"
+            );
+            total_primitives += 1;
+        }
+    }
+    assert!(
+        total_primitives >= 3,
+        "expected >= 3 primitives across multi-material body (per-face) and cap, got {total_primitives}"
     );
 }

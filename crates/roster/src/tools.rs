@@ -10,7 +10,9 @@ use tools::{RegisterTool, Risk, Tool, ToolCx, ToolOutput, ToolRegistry};
 
 use crate::desk::Shared;
 use crate::types::{AgentFile, AgentLimits, AgentName, AgentStatus, Budget};
-use crate::{CheckPauseAgent, GetAgent, ListAgents, PauseAgentAs, ProposeAgent, PutAgent};
+use crate::{
+    CheckPauseAgent, GetAgent, ListAgents, PauseAgentAs, ProposeAgent, PutAgent, TeamHealthQuery,
+};
 
 /// The roster's system-prompt paragraph (`RegisterPrompt { plugin: "roster" }`,
 /// 70 AGENTS-CHAT): hires are proposed in chat as cards; the user approves.
@@ -34,6 +36,7 @@ pub async fn register(reg: &ActorRef<ToolRegistry>, shared: Arc<Shared>) {
         .await;
     let _ = reg.ask(RegisterTool(Arc::new(AgentPutTool(shared)))).await;
     let _ = reg.ask(RegisterTool(Arc::new(AgentsListTool))).await;
+    let _ = reg.ask(RegisterTool(Arc::new(TeamHealthTool))).await;
 }
 
 /// Arguments for [`AgentProposeTool`]; also the agent part of [`AgentPutArgs`].
@@ -700,6 +703,73 @@ impl Tool for AgentsListTool {
         }
         Ok(ToolOutput {
             structured: Some(serde_json::Value::Array(rows)),
+            ..ToolOutput::ok(s)
+        })
+    }
+}
+
+/// Arguments for [`TeamHealthTool`].
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct TeamHealthArgs {
+    /// Optional manager agent name to filter direct reports (omit for every agent with `reports_to`).
+    #[serde(default)]
+    pub manager: Option<String>,
+}
+
+/// `team_health`: engine-computed per-agent trailing-hour health counters and anomalies.
+pub struct TeamHealthTool;
+
+#[async_trait::async_trait]
+impl Tool for TeamHealthTool {
+    const NAME: &'static str = "team_health";
+    const RISK: Risk = Risk::ReadOnly;
+    const RETURNS: &'static str = "dict";
+    type Args = TeamHealthArgs;
+
+    fn description(&self) -> String {
+        "Return engine-tracked trailing-hour health counters (spawns, live_children, model_calls, \
+         tokens, tool_errors, stale_doing, repeated_calls) and active anomalies for every agent \
+         that reports to a manager (or filter to one `manager`)."
+            .into()
+    }
+
+    async fn call(&self, a: TeamHealthArgs, _: ToolCx) -> anyhow::Result<ToolOutput> {
+        let Some(roster) = crate::actor() else {
+            return Ok(ToolOutput::err("roster is not running"));
+        };
+        let report = match roster.ask(TeamHealthQuery { manager: a.manager }).await {
+            Ok(r) => r,
+            Err(e) => return Ok(ToolOutput::err(e.to_string())),
+        };
+        let mut s = String::new();
+        for row in &report.agents {
+            s.push_str(&format!(
+                "{} (manager: {}) — spawns: {} live_children: {} model_calls: {} tokens: {} tool_errors: {} stale_doing: {} repeated_calls: {}",
+                row.agent,
+                row.manager,
+                row.spawns,
+                row.live_children,
+                row.model_calls,
+                row.tokens,
+                row.tool_errors,
+                row.stale_doing.len(),
+                row.repeated_calls,
+            ));
+            if !row.anomalies.is_empty() {
+                let rules: Vec<String> = row
+                    .anomalies
+                    .iter()
+                    .map(|an| format!("{}={}/{}", an.rule.as_str(), an.value, an.threshold))
+                    .collect();
+                s.push_str(&format!(" [ANOMALIES: {}]", rules.join(", ")));
+            }
+            s.push('\n');
+        }
+        if s.is_empty() {
+            s.push_str("no managed agents on the roster");
+        }
+        Ok(ToolOutput {
+            structured: Some(serde_json::to_value(&report)?),
             ..ToolOutput::ok(s)
         })
     }

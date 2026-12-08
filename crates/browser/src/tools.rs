@@ -12,7 +12,7 @@
 //! tile instead (209 §4.6, [`crate::tile`]); its replies start with `[tile web:<id> · <host>]`
 //! and its acting calls are always credentialed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -23,7 +23,7 @@ use runtime::{Runtime, SessionId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tools::{DynTool, Risk, SessionResources, Tool, ToolCx, ToolOutput, Tracked};
+use tools::{DynTool, PreviewCx, Risk, SessionResources, Tool, ToolCx, ToolOutput, Tracked};
 
 use crate::tile::{self, Target};
 use crate::{BrowserConfig, BrowserEvent, Browsers, Call, OwnOrigins, profile};
@@ -741,7 +741,7 @@ browser_tool!(
     ElementsTool, "browser_elements", NoArgs,
     concat!(
         "List every clickable or typeable element on the current page, one per line: `ref=e3 button \"Sign in\"`. ",
-        "Pass the ref to `browser_click`, `browser_fill`, `browser_type`, `browser_select` or `browser_scroll` instead of guessing a CSS selector.",
+        "Pass the ref to `browser_click`, `browser_fill`, `browser_upload`, `browser_type`, `browser_select` or `browser_scroll` instead of guessing a CSS selector.",
         " Refs like `e3` (from `browser_read` / `browser_elements`) go stale after ANY navigation or click, including the click you just made. Re-run `browser_elements` before the next ref, and never reuse a ref for a second action in the same batch (it fails with `unknown ref`). Batched fills that share one listing are fine; clicks must be sequential: click, then re-read, then click.",
     ),
     |ctx, _a, cx| ctx.call(cx.session, "browser_interactive_elements", json!({})).await,
@@ -801,6 +801,276 @@ browser_tool!(
     },
     credentialed: on_signed_in_page
 );
+
+/// Per-file size ceiling for `browser_upload` (100 MB).
+pub const MAX_UPLOAD_FILE_BYTES: u64 = 100 * 1024 * 1024;
+/// Total size ceiling per `browser_upload` call when attached to a web view tile (25 MB).
+pub const MAX_TILE_UPLOAD_TOTAL_BYTES: u64 = 25 * 1024 * 1024;
+
+/// Arguments for [`UploadTool`].
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct UploadArgs {
+    /// Element ref from `browser_read` / `browser_elements`, e.g. `e3`.
+    #[serde(default, rename = "ref")]
+    pub ref_: Option<String>,
+    /// CSS selector of the `<input type="file">` (useful when the input is hidden, e.g. `input[type=file]`).
+    #[serde(default)]
+    pub selector: Option<String>,
+    /// Paths to the local files to attach (canonicalised before reading; approved per call).
+    pub paths: Vec<String>,
+}
+
+/// Validated metadata for one file to upload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UploadEntry {
+    canonical: PathBuf,
+    name: String,
+    mime: &'static str,
+    size: u64,
+}
+
+/// Best-effort MIME type from a file extension for `File` objects constructed by `browser_upload`.
+fn guess_mime(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "pdf" => "application/pdf",
+        "txt" | "log" => "text/plain",
+        "md" | "markdown" => "text/markdown",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "js" | "mjs" => "text/javascript",
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "csv" => "text/csv",
+        "zip" => "application/zip",
+        "gz" => "application/gzip",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Format the files reported back by the page after `browser_upload`.
+pub(crate) fn format_uploaded(target: Option<&str>, files: &[(String, u64)]) -> String {
+    if files.is_empty() {
+        return match target.filter(|t| !t.is_empty()) {
+            Some(t) => format!("No files assigned on {t}"),
+            None => "No files assigned".to_owned(),
+        };
+    }
+    let list = files
+        .iter()
+        .map(|(name, size)| format!("{name} ({size} bytes)"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match target.filter(|t| !t.is_empty()) {
+        Some(t) => format!("Uploaded {list} to {t}"),
+        None => format!("Uploaded {list}"),
+    }
+}
+
+/// Check that `ref_` or `selector` is present and non-empty.
+fn check_upload_target(a: &UploadArgs) -> Result<(), String> {
+    let has_ref = a.ref_.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let has_sel = a.selector.as_deref().is_some_and(|s| !s.trim().is_empty());
+    if !has_ref && !has_sel {
+        return Err("pass `ref` or `selector`".to_owned());
+    }
+    Ok(())
+}
+
+/// Canonicalise and validate `paths` without reading their bytes (used by both
+/// `approval_preview` and `call`). Rejects empty `paths`, missing files, directories,
+/// non-regular files, any file over [`MAX_UPLOAD_FILE_BYTES`], and (when `is_tile` is true)
+/// totals over [`MAX_TILE_UPLOAD_TOTAL_BYTES`].
+async fn inspect_upload_paths(paths: &[String], is_tile: bool) -> Result<Vec<UploadEntry>, String> {
+    if paths.is_empty() {
+        return Err("pass at least one file path in `paths`".to_owned());
+    }
+    let mut entries = Vec::with_capacity(paths.len());
+    let mut total: u64 = 0;
+    for raw in paths {
+        if raw.trim().is_empty() {
+            return Err("upload path cannot be empty".to_owned());
+        }
+        let canonical = tokio::fs::canonicalize(raw).await.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                format!("file not found: {raw}")
+            } else {
+                format!("cannot access `{raw}`: {e}")
+            }
+        })?;
+        let meta = tokio::fs::metadata(&canonical)
+            .await
+            .map_err(|e| format!("cannot stat `{}`: {e}", canonical.display()))?;
+        if meta.is_dir() {
+            return Err(format!("cannot upload directory: {}", canonical.display()));
+        }
+        if !meta.is_file() {
+            return Err(format!("not a regular file: {}", canonical.display()));
+        }
+        let size = meta.len();
+        if size > MAX_UPLOAD_FILE_BYTES {
+            return Err(format!(
+                "file `{}` is {size} bytes, exceeding the 100 MB per-file limit",
+                canonical.display()
+            ));
+        }
+        total = total
+            .checked_add(size)
+            .ok_or_else(|| "total upload size overflow".to_owned())?;
+        if is_tile && total > MAX_TILE_UPLOAD_TOTAL_BYTES {
+            return Err(format!(
+                "total upload size ({total} bytes) exceeds the 25 MB tile limit"
+            ));
+        }
+        let name = canonical
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| format!("file name is not valid UTF-8: {}", canonical.display()))?
+            .to_owned();
+        let mime = guess_mime(&canonical);
+        entries.push(UploadEntry {
+            canonical,
+            name,
+            mime,
+            size,
+        });
+    }
+    Ok(entries)
+}
+
+/// Validate and read `paths` from disk, returning JSON `{ name, type, b64 }` specs ready for
+/// either the headless obscura isolate or an attached web view tile.
+async fn read_upload_files(paths: &[String], is_tile: bool) -> Result<Vec<Value>, String> {
+    let entries = inspect_upload_paths(paths, is_tile).await?;
+    let mut specs = Vec::with_capacity(entries.len());
+    let mut total: u64 = 0;
+    for entry in entries {
+        let bytes = tokio::fs::read(&entry.canonical)
+            .await
+            .map_err(|e| format!("cannot read `{}`: {e}", entry.canonical.display()))?;
+        let actual = bytes.len() as u64;
+        if actual > MAX_UPLOAD_FILE_BYTES {
+            return Err(format!(
+                "file `{}` is {actual} bytes, exceeding the 100 MB per-file limit",
+                entry.canonical.display()
+            ));
+        }
+        total = total
+            .checked_add(actual)
+            .ok_or_else(|| "total upload size overflow".to_owned())?;
+        if is_tile && total > MAX_TILE_UPLOAD_TOTAL_BYTES {
+            return Err(format!(
+                "total upload size ({total} bytes) exceeds the 25 MB tile limit"
+            ));
+        }
+        specs.push(json!({
+            "name": entry.name,
+            "type": entry.mime,
+            "b64": BASE64.encode(&bytes),
+        }));
+    }
+    Ok(specs)
+}
+
+/// `browser_upload`: attach local files to an `<input type="file">`.
+/// `Mutating`: reads arbitrary host paths chosen by the model, approved per call by the user
+/// with the file names and canonical paths shown on the approval card.
+pub struct UploadTool(Arc<Ctx>);
+
+#[async_trait::async_trait]
+impl Tool for UploadTool {
+    const NAME: &'static str = "browser_upload";
+    const RISK: Risk = Risk::Mutating;
+    const CREDENTIALED: bool = true;
+    const APPROVAL_PREVIEW: bool = true;
+    type Args = UploadArgs;
+
+    fn description(&self) -> String {
+        concat!(
+            "Attach one or more local files (`paths`) to an `<input type=\"file\">` element and fire its `input` and `change` events. ",
+            "Target by `ref` (from `browser_read` / `browser_elements`) or CSS `selector` (e.g. `input[type=file]` when the input is visually hidden). ",
+            "Requires user approval per call; the approval card shows the file names and canonical paths. ",
+            "Rejects missing files, directories, files over 100 MB, and totals over 25 MB on an attached web view tile. ",
+            "Returns the file names and byte sizes as the page reports them back on `input.files`.",
+        )
+        .to_owned()
+    }
+
+    fn credentialed(&self, session: SessionId, args: &UploadArgs) -> bool {
+        on_signed_in_page(&self.0, session, args)
+    }
+
+    async fn approval_preview(
+        &self,
+        a: UploadArgs,
+        cx: PreviewCx,
+    ) -> anyhow::Result<Option<serde_json::Map<String, Value>>> {
+        check_upload_target(&a).map_err(|e| anyhow::anyhow!(e))?;
+        let is_tile = self.0.tile(cx.session).is_some();
+        let entries = inspect_upload_paths(&a.paths, is_tile)
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+        let files: Vec<Value> = entries
+            .iter()
+            .map(|e| Value::String(e.name.clone()))
+            .collect();
+        let paths: Vec<Value> = entries
+            .iter()
+            .map(|e| Value::String(e.canonical.display().to_string()))
+            .collect();
+        let total_bytes: u64 = entries.iter().map(|e| e.size).sum();
+        let mut extra = serde_json::Map::new();
+        extra.insert("files".into(), Value::Array(files));
+        extra.insert("paths".into(), Value::Array(paths));
+        extra.insert("total_bytes".into(), json!(total_bytes));
+        Ok(Some(extra))
+    }
+
+    async fn call(&self, a: UploadArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        if !tools::egress::lan() {
+            return Ok(ToolOutput::err(NO_BROWSER));
+        }
+        let session = cx.session;
+        let on = self.0.tile(session);
+        let mut out = async {
+            if let Err(e) = check_upload_target(&a) {
+                return Ok(ToolOutput::err(e));
+            }
+            let files = match read_upload_files(&a.paths, on.is_some()).await {
+                Ok(files) => files,
+                Err(e) => return Ok(ToolOutput::err(e)),
+            };
+            let args = compact(json!({
+                "ref": a.ref_,
+                "selector": a.selector,
+                "files": files,
+            }));
+            self.0.call(session, "browser_upload", args).await
+        }
+        .await?;
+        profile::scrub(session, &mut out.content);
+        Ok(self.0.prefixed(session, on, out))
+    }
+}
 
 /// Arguments for [`TypeTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -1145,7 +1415,7 @@ pub struct AttachArgs {
 /// What `browser_attach` tells the model (209 §4.8: the trusted-input limit verbatim).
 const ATTACH_TEXT: &str = concat!(
     "Point every browser_* tool of this session at the user's web view tile `view` (`web:<id>` from show_web or web_views), or back at your own headless browser without `view`. Only a tile this session or a session of its tree opened. ",
-    "On a tile you act in the user's live, signed-in session in front of them: browser_open navigates their tile, browser_read / browser_elements read it (main frame only: frames and shadow roots are not read, and a short read says how many there were; text the user typed into fields is not shown, a field you did not fill reads `value=[set]`), browser_click / browser_fill / browser_type / browser_press / browser_select act, browser_eval runs in the page itself (the page can see it), browser_screenshot shows the visible part. ",
+    "On a tile you act in the user's live, signed-in session in front of them: browser_open navigates their tile, browser_read / browser_elements read it (main frame only: frames and shadow roots are not read, and a short read says how many there were; text the user typed into fields is not shown, a field you did not fill reads `value=[set]`), browser_click / browser_fill / browser_upload / browser_type / browser_press / browser_select act, browser_eval runs in the page itself (the page can see it), browser_screenshot shows the visible part. ",
     "Every reply starts with `[tile web:<id> · <host>]`; every acting call, and a read of a signed-in page, asks for approval first. Enter in a form submits it on a tile. browser_tabs and browser_show are not available there; browser_close only detaches and never closes the user's tile. ",
     "Input on a tile is synthetic: `isTrusted: false` everywhere except Windows, where CDP input is trusted; a site gating on it ignores it. Then ask the user to do that step. A click is dispatched at the element's centre without a real hit test: when something covers it there the reply says so, and canvas apps or custom pickers may ignore it. ",
     "Use it when a site refuses the sign-in your own browser carries, or when the user asks you to act on the page they have open. Fails with `no client holds tile web:<id>` when no app of the user shows that tile; when the user stops the agent on the page, leave it alone.",
@@ -1408,6 +1678,7 @@ pub fn all(actor: ActorRef<Browsers>, cfg: BrowserConfig, rt: Runtime) -> Vec<Dy
         Arc::new(ElementsTool(Arc::clone(&ctx))),
         Arc::new(ClickTool(Arc::clone(&ctx))),
         Arc::new(FillTool(Arc::clone(&ctx))),
+        Arc::new(UploadTool(Arc::clone(&ctx))),
         Arc::new(TypeTool(Arc::clone(&ctx))),
         Arc::new(PressTool(Arc::clone(&ctx))),
         Arc::new(SelectTool(Arc::clone(&ctx))),
@@ -1572,5 +1843,122 @@ mod tests {
         assert!(own.contains("http://10.0.0.2:8787/link"));
         assert!(!own.contains("http://localhost:7777/"));
         assert!(!own.contains("https://relay.theuth.io/link"));
+    }
+
+    #[test]
+    fn upload_tool_risk_and_mime_and_formatting() {
+        assert_eq!(UploadTool::NAME, "browser_upload");
+        assert_eq!(UploadTool::RISK, Risk::Mutating);
+        const { assert!(UploadTool::CREDENTIALED) };
+        const { assert!(UploadTool::APPROVAL_PREVIEW) };
+        assert_eq!(guess_mime(Path::new("shot.PNG")), "image/png");
+        assert_eq!(guess_mime(Path::new("a.jpg")), "image/jpeg");
+        assert_eq!(guess_mime(Path::new("doc.pdf")), "application/pdf");
+        assert_eq!(
+            guess_mime(Path::new("blob.unknown")),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            format_uploaded(Some("input \"f\""), &[("shot.png".into(), 67)]),
+            "Uploaded shot.png (67 bytes) to input \"f\""
+        );
+        assert_eq!(
+            format_uploaded(None, &[("a.png".into(), 10), ("b.txt".into(), 2)]),
+            "Uploaded a.png (10 bytes), b.txt (2 bytes)"
+        );
+    }
+
+    #[tokio::test]
+    async fn inspect_upload_paths_validates_canonical_missing_dir_and_size_caps() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shot.png");
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\n1234").unwrap();
+
+        // Empty list rejected.
+        let err = inspect_upload_paths(&[], false).await.unwrap_err();
+        assert!(err.contains("at least one"), "{err}");
+
+        // Missing file rejected.
+        let missing = dir.path().join("does-not-exist.png");
+        let err = inspect_upload_paths(&[missing.display().to_string()], false)
+            .await
+            .unwrap_err();
+        assert!(err.contains("file not found"), "{err}");
+
+        // Directory rejected.
+        let err = inspect_upload_paths(&[dir.path().display().to_string()], false)
+            .await
+            .unwrap_err();
+        assert!(err.contains("directory"), "{err}");
+
+        // Canonical path resolution (via `sub/../shot.png`).
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let dotdot = sub.join("..").join("shot.png");
+        let entries = inspect_upload_paths(&[dotdot.display().to_string()], false)
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].canonical, std::fs::canonicalize(&file).unwrap());
+        assert_eq!(entries[0].name, "shot.png");
+        assert_eq!(entries[0].mime, "image/png");
+        assert_eq!(entries[0].size, 12);
+
+        // Sparse file > 100 MB rejected on headless path.
+        let huge = dir.path().join("huge.bin");
+        let f = std::fs::File::create(&huge).unwrap();
+        f.set_len(MAX_UPLOAD_FILE_BYTES + 1).unwrap();
+        let err = inspect_upload_paths(&[huge.display().to_string()], false)
+            .await
+            .unwrap_err();
+        assert!(err.contains("100 MB"), "{err}");
+
+        // Sparse file between 25 MB and 100 MB: accepted on headless, rejected on tile.
+        let mid = dir.path().join("mid.bin");
+        let f = std::fs::File::create(&mid).unwrap();
+        f.set_len(MAX_TILE_UPLOAD_TOTAL_BYTES + 1).unwrap();
+        assert!(
+            inspect_upload_paths(&[mid.display().to_string()], false)
+                .await
+                .is_ok()
+        );
+        let err = inspect_upload_paths(&[mid.display().to_string()], true)
+            .await
+            .unwrap_err();
+        assert!(err.contains("25 MB"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn upload_approval_preview_includes_file_names_and_canonical_paths() {
+        use kameo::actor::Spawn as _;
+        let dir = tempfile::tempdir().unwrap();
+        let shot = dir.path().join("bug.png");
+        std::fs::write(&shot, b"hello").unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let cfg = BrowserConfig::default();
+        let actor = Browsers::spawn(Browsers::new(cfg.clone()));
+        let tools = all(actor, cfg, rt);
+        let tool = tools
+            .iter()
+            .find(|t| t.spec().name == "browser_upload")
+            .expect("browser_upload registered");
+        assert_eq!(tool.spec().risk, Risk::Mutating);
+        let preview = tool
+            .approval_preview(
+                &json!({ "selector": "#f", "paths": [shot.display().to_string()] }),
+                PreviewCx {
+                    session: SessionId::new(),
+                    call_id: "c1".into(),
+                },
+            )
+            .await
+            .expect("preview")
+            .expect("extra map");
+        assert_eq!(preview["files"], json!(["bug.png"]));
+        assert_eq!(
+            preview["paths"],
+            json!([std::fs::canonicalize(&shot).unwrap().display().to_string()])
+        );
+        assert_eq!(preview["total_bytes"], json!(5));
     }
 }

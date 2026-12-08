@@ -1,6 +1,6 @@
 // 104 A6: the kinds whose screen is the row's facts laid out large — hand-off, secret, hire, budget, node, blocked.
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { isLimitItem } from '@/lib/attention-actions'
+import { isGuardrailItem, isLimitItem } from '@/lib/attention-actions'
 import { useApi } from '@/lib/rpc'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { afterFirstLine, finalResponse } from './final-text'
@@ -119,8 +119,8 @@ export function HireScreen({ item }: { item: AttentionItem }) {
 /** Budget: spent / cap with the HUD's bar; Un-pause. */
 export function BudgetScreen({ item }: { item: AttentionItem }) {
   const a = useAgents().data?.find((x) => x.file.name === item.agent)
-  // A rate-limit breach (`limit:`) is not a spend: the engine's own text says what was hit and whether anything paused.
-  const cap = a?.file.budget.type === 'monthly' && !isLimitItem(item) ? a.file.budget.amount : null
+  // A rate-limit breach (`limit:`) or a guardrail flag (`guardrail:`) is not a spend: the engine's own text says what was hit and whether anything paused.
+  const cap = a?.file.budget.type === 'monthly' && !isLimitItem(item) && !isGuardrailItem(item) ? a.file.budget.amount : null
   const share = a && cap ? Math.min(1, a.spent_month / cap) : null
   return (
     <Plain item={item}>

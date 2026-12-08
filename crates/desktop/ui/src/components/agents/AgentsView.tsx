@@ -14,6 +14,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
 import { HiringInbox } from './HiringInbox'
 import { OrgChart } from './OrgChart'
+import { TeamHealth } from './TeamHealth'
 import { ActiveSwitch, ActivityChip, AgentAvatar, BudgetBar, PausedChip, RemoteChip } from './identity'
 import { proposed } from './hiring'
 import { AgentSessionRows } from './AgentSessionRows'
@@ -83,6 +84,7 @@ export function AgentsView() {
         </Button>
       </SectionRow>
       <HiringInbox agents={proposed(agents.data)} />
+      <TeamHealth />
       {agents.isPending && (
         <div className="space-y-2 p-3">
           <Skeleton className="h-8 w-2/3" />

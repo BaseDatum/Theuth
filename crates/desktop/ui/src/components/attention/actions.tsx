@@ -14,11 +14,11 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { FIRST_ANSWERS, contactFirstOf, useFirstWaiting } from '@/lib/contacts'
-import { actionCall, isLimitItem } from '@/lib/attention-actions'
+import { actionCall, isGuardrailItem, isLimitItem } from '@/lib/attention-actions'
 import { canPopout, openPopout } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
-import { useQuerySupport } from '@/rpc/capabilities'
+import { useQuerySupport, useSupported } from '@/rpc/capabilities'
 import type { InstallCard } from '@/rpc/bindings/method.plugins.output'
 import type { AttentionItem, AttentionOutcome } from '@/rpc/bindings/method.roster.output'
 import { dismissHint, dismissLabel, doubleIds, pluginRef } from './labels'
@@ -91,9 +91,44 @@ export function SnoozeDismiss({ item, ids = [item.id], size, onResolved }: { ite
   )
 }
 
-/** 182: an offline machine's `node:<engine>` item of kind `home` — Move them here · Keep waiting; a `misplaced:<task>` item opens the task. */
+/** The id prefix of the engine's item for a routine with no machine pinned; the rest is the routine's name. */
+const UNPINNED_PREFIX = 'routine_unpinned:'
+
+/**
+ * A routine with no machine pinned will not run: Open routine, and Run on this machine (`pin_schedule(name, null)`). The
+ * engine clears the item once the routine is pinned, so the press only refetches the list; a failure stays on the item.
+ */
+export function UnpinnedActions({ item, size }: { item: AttentionItem; size: Size }) {
+  const api = useApi()
+  const qc = useQueryClient()
+  const name = item.id.slice(UNPINNED_PREFIX.length)
+  const pin = useMutation({
+    mutationFn: () => api.pin_schedule(name, null),
+    onMutate: () => setItemError([item.id], null),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ATTENTION_KEY }),
+    onError: (e) => setItemError([item.id], errorText(e)),
+  })
+  const canPin = useSupported({ methods: ['pin_schedule'] })
+  return (
+    <>
+      {canPin && (
+        <Button size={size} disabled={pin.isPending} onClick={() => pin.mutate()}>
+          Run on this machine
+        </Button>
+      )}
+      <Button asChild size={size} variant="outline" className={paneClass(size, TONE_NEUTRAL)}>
+        <Link to="/routines/$name/$section" params={{ name, section: 'overview' }} search={{}}>
+          Open routine
+        </Link>
+      </Button>
+    </>
+  )
+}
+
+/** 182: an offline machine's `node:<engine>` item of kind `home` — Move them here · Keep waiting; a `misplaced:<task>` item opens the task; a `routine_unpinned:<name>` item pins the routine. */
 export function HomeActions({ item, size, busy, act, then }: { item: AttentionItem; size: Size; busy: boolean; act: ReturnType<typeof useInboxActions>; then(p: Promise<unknown>): void }) {
   const mesh = useMesh().data
+  if (item.id.startsWith(UNPINNED_PREFIX)) return <UnpinnedActions item={item} size={size} />
   if (item.id.startsWith('misplaced:')) {
     return (
       item.task && (
@@ -282,7 +317,7 @@ export function KindActions({ item, size = 'xs', onResolved }: { item: Attention
           {a.label}
         </Button>
       ))}
-      {item.kind === 'budget' && item.agent && !(isLimitItem(item) && own.length > 0) && (
+      {item.kind === 'budget' && item.agent && !isGuardrailItem(item) && !(isLimitItem(item) && own.length > 0) && (
         <Button size={size} variant="outline" className={paneClass(size, TONE_NEUTRAL)} disabled={busy} onClick={() => then(act.unpause.mutateAsync(item.agent as string))}>
           Un-pause
         </Button>

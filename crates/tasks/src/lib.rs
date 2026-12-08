@@ -54,9 +54,9 @@ use serde::{Deserialize, Serialize};
 
 pub use config::TasksConfig;
 pub use types::{
-    ACCENTS, Checkout, Disposition, DoneBecause, Owner, Priority, Task, TaskChangeKind,
-    TaskChanged, TaskCost, TaskCostFlag, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch,
-    TaskState, Wake, WakeComment, WakeReason, parse_accent,
+    ACCENTS, Checkout, Disposition, DoneBecause, Owner, Priority, StaleDoingTask, Task,
+    TaskChangeKind, TaskChanged, TaskCost, TaskCostFlag, TaskCreate, TaskEvent, TaskFilter, TaskId,
+    TaskPatch, TaskState, Wake, WakeComment, WakeReason, parse_accent,
 };
 
 /// Registry name of the [`Tasks`] actor.
@@ -561,6 +561,39 @@ pub struct EpisodeClosing {
     pub session: String,
 }
 
+/// `ask` → `Result<Wake, String>`: raise an engine-generated wake (for example
+/// `WakeReason::Anomaly` on a manager's desk) and trigger an immediate dispatch pass.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RaiseWake {
+    /// Bare agent name to wake.
+    pub agent: String,
+    /// Optional task the wake refers to (`None` for team-health anomaly wakes).
+    pub task: Option<TaskId>,
+    /// Wake reason.
+    pub reason: WakeReason,
+    /// Optional explicit coalescing key; defaults to [`Wake::key_of`].
+    pub key: Option<String>,
+    /// Optional body payload carried on the wake.
+    pub body: Option<String>,
+    /// Optional timestamp override (ms since epoch); defaults to current wall clock.
+    pub now_ms: Option<u64>,
+}
+
+/// `ask` → `Result<Vec<Wake>, String>`: all currently queued/claimed wakes, oldest first.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct ListWakes;
+
+/// `ask` → `Result<std::collections::HashMap<String, Vec<StaleDoingTask>>, String>`:
+/// `doing` tasks owned by an agent whose last progress note or event is at least
+/// `stale_ms` old at `now_ms`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct StaleDoing {
+    /// Reference time (ms since epoch).
+    pub now_ms: u64,
+    /// Staleness threshold (ms).
+    pub stale_ms: u64,
+}
+
 /// `tell`: the desk turn that took this wake is over — the roster judged it
 /// handled, or blocked the task (STALE-WAKE-DESKS). The row is deleted
 /// whether or not the agent wrote the task.
@@ -848,6 +881,44 @@ impl Actor for Tasks {
 }
 
 impl Tasks {
+    /// Flush any durably parked child results for continuing children whose
+    /// claiming `Doing` task just left `Doing` without a new checkout, unless
+    /// another `Doing` task on this engine still claims the same child.
+    async fn flush_released_continuing_children(&mut self) {
+        let released = self.ledger.take_released_continuing_children();
+        if released.is_empty() {
+            return;
+        }
+        let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
+            return;
+        };
+        for (child_str, owner) in released {
+            if self
+                .ledger
+                .is_continuing_child_claimed(&child_str)
+                .await
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let Ok(child) = child_str.parse::<runtime::SessionId>() else {
+                continue;
+            };
+            let owner_desk = match &owner {
+                Owner::Agent(agent_name) => self
+                    .ledger
+                    .router
+                    .as_ref()
+                    .and_then(|r| r.desk_for(agent_name))
+                    .and_then(|s| s.parse::<runtime::SessionId>().ok()),
+                _ => None,
+            };
+            let _ = agents
+                .tell(agent::DeliverParkedChildResult { child, owner_desk })
+                .await;
+        }
+    }
+
     /// The mesh's view: the connected engine set (ids and names, self
     /// included) and every paired peer as `(id, name, reachable)`; `None`
     /// when the mesh is not up (the sweep then triggers on staleness alone).
@@ -1148,9 +1219,12 @@ impl Message<UpdateTask> for Tasks {
     type Reply = Result<Task, String>;
 
     async fn handle(&mut self, m: UpdateTask, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.ledger
+        let out = self
+            .ledger
             .update(&m.id, m.patch, &m.actor, m.session.as_deref())
-            .await
+            .await?;
+        self.flush_released_continuing_children().await;
+        Ok(out)
     }
 }
 
@@ -1158,7 +1232,8 @@ impl Message<MoveTask> for Tasks {
     type Reply = Result<Task, String>;
 
     async fn handle(&mut self, m: MoveTask, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.ledger
+        let out = self
+            .ledger
             .move_to(
                 &m.id,
                 m.state,
@@ -1168,7 +1243,9 @@ impl Message<MoveTask> for Tasks {
                 &m.actor,
                 m.session.as_deref(),
             )
-            .await
+            .await?;
+        self.flush_released_continuing_children().await;
+        Ok(out)
     }
 }
 
@@ -1176,9 +1253,12 @@ impl Message<ReassignTask> for Tasks {
     type Reply = Result<Task, String>;
 
     async fn handle(&mut self, m: ReassignTask, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.ledger
+        let out = self
+            .ledger
             .reassign(&m.id, m.to, &m.why, &m.actor, m.session.as_deref())
-            .await
+            .await?;
+        self.flush_released_continuing_children().await;
+        Ok(out)
     }
 }
 
@@ -1307,6 +1387,7 @@ impl Message<Escalate> for Tasks {
             .ledger
             .escalate(&m.task, ask, &m.actor, m.session.as_deref())
             .await?;
+        self.flush_released_continuing_children().await;
         if manager == Owner::User {
             // The stored packet, not the message: a forward (103 F1) inherits
             // its question and options from the parent.
@@ -1601,7 +1682,9 @@ impl Message<EpisodeSessionsClosing> for Tasks {
         m: EpisodeSessionsClosing,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.ledger.episode_closing(&m.agent, &m.sessions).await
+        let out = self.ledger.episode_closing(&m.agent, &m.sessions).await?;
+        self.flush_released_continuing_children().await;
+        Ok(out)
     }
 }
 
@@ -1721,7 +1804,12 @@ impl Message<ContinuingChildFinished> for Tasks {
                     && let Ok(child) = m.child.parse::<runtime::SessionId>()
                     && let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
                 {
-                    let _ = agents.tell(agent::DeliverParkedChildResult { child }).await;
+                    let _ = agents
+                        .tell(agent::DeliverParkedChildResult {
+                            child,
+                            owner_desk: None,
+                        })
+                        .await;
                 }
             }
             Err(e) => {
@@ -1761,7 +1849,12 @@ impl Message<ContinuingChildFailed> for Tasks {
                     && let Ok(child) = m.child.parse::<runtime::SessionId>()
                     && let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
                 {
-                    let _ = agents.tell(agent::DeliverParkedChildResult { child }).await;
+                    let _ = agents
+                        .tell(agent::DeliverParkedChildResult {
+                            child,
+                            owner_desk: None,
+                        })
+                        .await;
                 }
             }
             Err(e) => {
@@ -1802,6 +1895,53 @@ impl Message<ContinuingReminderFired> for Tasks {
                 );
             }
         }
+    }
+}
+
+impl Message<RaiseWake> for Tasks {
+    type Reply = Result<Wake, String>;
+
+    async fn handle(&mut self, m: RaiseWake, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let now = m.now_ms.unwrap_or_else(platform::time::now_ms);
+        let wake = self
+            .ledger
+            .store
+            .raise_with_body(
+                &m.agent,
+                m.task.as_ref(),
+                m.reason,
+                m.key.as_deref(),
+                m.body.as_deref(),
+                now,
+            )
+            .await
+            .map_err(|e| format!("db: {e}"))?;
+        self.dispatch_now(ctx.actor_ref()).await;
+        Ok(wake)
+    }
+}
+
+impl Message<ListWakes> for Tasks {
+    type Reply = Result<Vec<Wake>, String>;
+
+    async fn handle(&mut self, _: ListWakes, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.ledger
+            .store
+            .wakes()
+            .await
+            .map_err(|e| format!("db: {e}"))
+    }
+}
+
+impl Message<StaleDoing> for Tasks {
+    type Reply = Result<std::collections::HashMap<String, Vec<StaleDoingTask>>, String>;
+
+    async fn handle(&mut self, m: StaleDoing, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.ledger
+            .store
+            .stale_doing(m.now_ms, m.stale_ms)
+            .await
+            .map_err(|e| format!("db: {e}"))
     }
 }
 
@@ -1904,9 +2044,12 @@ impl Message<NoContinuation> for Tasks {
         m: NoContinuation,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.ledger
+        let out = self
+            .ledger
             .no_continuation_by_id(&m.id, &m.agent, &m.why)
-            .await
+            .await?;
+        self.flush_released_continuing_children().await;
+        Ok(out)
     }
 }
 
@@ -1918,9 +2061,12 @@ impl Message<NoContinuationLive> for Tasks {
         m: NoContinuationLive,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.ledger
+        let out = self
+            .ledger
             .no_continuation_by_id_with_live(&m.id, &m.agent, &m.why, Some(&m.live_sessions))
-            .await
+            .await?;
+        self.flush_released_continuing_children().await;
+        Ok(out)
     }
 }
 
@@ -1947,7 +2093,9 @@ impl Message<CloseForSchedule> for Tasks {
         m: CloseForSchedule,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.ledger.close_for_schedule(&m.schedule, &m.why).await
+        self.ledger.close_for_schedule(&m.schedule, &m.why).await?;
+        self.flush_released_continuing_children().await;
+        Ok(())
     }
 }
 
@@ -2311,6 +2459,7 @@ impl runtime::Plugin for TasksPlugin {
         );
         // 182 D2: creates before `SetEngine` leave `home` unset; `set_engine` stamps them.
         ledger.homed = false;
+        ledger.pause_all = Some(rt.pause_all_gate());
         // 214 D3: the ledger's committed changes, published as `tasks.changed`.
         let (changed, mut changes) = tokio::sync::mpsc::unbounded_channel::<TaskChanged>();
         ledger.changed = Some(changed);
@@ -2363,9 +2512,11 @@ impl runtime::Plugin for TasksPlugin {
         }
 
         let me = actor.clone();
+        let mut pause_watch = rt.pause_all_watch();
         tokio::spawn(async move {
             let mut dispatch = tokio::time::interval(DISPATCH_EVERY);
             let mut sweep = tokio::time::interval(SWEEP_EVERY);
+            let mut was_paused = pause_watch.borrow().paused;
             loop {
                 tokio::select! {
                     _ = dispatch.tick() => {
@@ -2373,6 +2524,14 @@ impl runtime::Plugin for TasksPlugin {
                     }
                     _ = sweep.tick() => {
                         if me.tell(Sweep).await.is_err() { break }
+                    }
+                    changed = pause_watch.changed() => {
+                        if changed.is_err() { break }
+                        let now_paused = pause_watch.borrow_and_update().paused;
+                        if was_paused && !now_paused && me.tell(Dispatch).await.is_err() {
+                            break;
+                        }
+                        was_paused = now_paused;
                     }
                 }
             }
