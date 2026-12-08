@@ -3982,9 +3982,11 @@ impl Agents {
     /// `waits(child_result)` row on its parent. Once reminders, reaped jobs,
     /// native resumes, ACP respawns, and spared results have run, reconcile any
     /// remaining idle `child_result` wait whose child has `last_stop` set and
-    /// no open turn, re-armed reminder, reaped job, or live actor in its
-    /// subtree by delivering its last final from the transcript once (keyed by
-    /// `result:<last_finished_turn>`) and clearing the wait.
+    /// no open turn, re-armed reminder, reaped job, active `wait_peer`, boot
+    /// respawn, or remote pending descendant in its subtree by delivering its
+    /// last final from the transcript once (keyed by `result:<last_finished_turn>`)
+    /// and clearing the wait. When pending boot work remains, restore its
+    /// `SuppressedCandidate` and idle backstop instead of silently skipping.
     async fn reconcile_suppressed_child_waits(
         &mut self,
         open: &[crate::store::durability::OpenTurnRow],
@@ -4007,9 +4009,17 @@ impl Agents {
             .into_iter()
             .map(|r| r.session)
             .collect();
+        let all_wait_targets: HashSet<SessionId> = self
+            .store
+            .child_waits(crate::store::Scope::All)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|w| w.target.parse::<SessionId>().ok())
+            .collect();
 
         let mut seen = HashSet::new();
-        let mut entries: Vec<(SessionId, SessionId, Vec<SessionId>)> = Vec::new();
+        let mut entries = Vec::new();
         for w in waits {
             let Ok(child) = w.target.parse::<SessionId>() else {
                 continue;
@@ -4018,16 +4028,22 @@ impl Agents {
                 continue;
             }
             let mut subtree = vec![child];
+            let mut remote_descendants = Vec::new();
             if let Ok(desc) = self.store.descendants(child).await {
-                subtree.extend(desc.into_iter().map(|(_, s)| s.id));
+                for (_, s) in desc {
+                    if !s.here {
+                        remote_descendants.push(s.id);
+                    }
+                    subtree.push(s.id);
+                }
             }
-            entries.push((w.session, child, subtree));
+            entries.push((w.session, child, subtree, remote_descendants));
         }
         // Reconcile leaves before ancestors so a reconciled grandchild wakes
         // its parent before the parent is evaluated.
-        entries.sort_by_key(|(_, _, subtree)| subtree.len());
+        entries.sort_by_key(|(_, _, subtree, _)| subtree.len());
 
-        for (parent, child, subtree) in entries {
+        for (parent, child, subtree, remote_descendants) in entries {
             let Ok(Some(child_row)) = self.store.session(child).await else {
                 continue;
             };
@@ -4070,13 +4086,29 @@ impl Agents {
                 .flatten()
                 .unwrap_or_else(TurnId::new);
 
+            let in_boot = |s: SessionId| {
+                #[cfg(not(target_os = "ios"))]
+                {
+                    self.boot.as_ref().is_some_and(|b| b.contains(s))
+                }
+                #[cfg(target_os = "ios")]
+                {
+                    let _ = s;
+                    false
+                }
+            };
             let has_pending = subtree.iter().any(|s| {
                 open_sessions.contains(s)
                     || reminder_sessions.contains(s)
                     || reaped_sessions.contains(s)
                     || self.running.contains(s)
-                    || self.sessions.get(s).is_some_and(|l| l.actor.is_alive())
-            }) || self.ledger.child_pending_activity(child).is_some();
+                    || self.activity.waits.keys().any(|(caller, _)| caller == s)
+                    || in_boot(*s)
+            }) || remote_descendants
+                .iter()
+                .any(|d| all_wait_targets.contains(d))
+                || !self.ledger.is_idle(child)
+                || self.ledger.child_pending_activity(child).is_some();
             if has_pending {
                 // Pending boot work (persisted reminder, reaped job, open
                 // descendant, active wait_peer) may later cancel or settle
@@ -36705,6 +36737,83 @@ for line in sys.stdin:
                 rows.len(),
                 2,
                 "follow-up suppressed final lost across restart (no child_waits row): {rows:?}"
+            );
+        }
+
+        /// Boot reconciliation must count active `wait_peer` waits in
+        /// `self.activity.waits` as pending work so a child waiting on a
+        /// sibling with an open turn is not delivered early on boot.
+        #[cfg(not(target_os = "ios"))]
+        #[tokio::test]
+        async fn probe_r3_boot_reconcile_early_delivery_with_active_wait_peer() {
+            let scratch = crate::test_dir("quiet-probe-r3-wait-peer-early");
+            let dir = scratch.path().to_path_buf();
+            let mut a1 = agents_on(dir.clone(), Some("b"), true).await;
+            let (p, _) = in_turn(&mut a1).await;
+            let worker_a = quiet_kid(&mut a1, p, "worker-a").await;
+            let worker_b = quiet_kid(&mut a1, p, "worker-b").await;
+            child_waits::child_spawned(&mut a1, p, worker_a, "call-wa", None).await;
+            child_waits::child_spawned(&mut a1, p, worker_b, "call-wb", None).await;
+
+            // worker_b has an open turn (still running at crash).
+            let tb = TurnId::new();
+            a1.store
+                .step(
+                    worker_b,
+                    tb,
+                    crate::durability::StepKind::InputAccepted,
+                    None,
+                    &serde_json::json!({"source": "user"}),
+                )
+                .await
+                .unwrap();
+
+            // worker_a finished Turn 1 (suppressed) while waiting on worker_b via wait_peer.
+            let ta = TurnId::new();
+            a1.store
+                .append_final(
+                    worker_a,
+                    ta,
+                    &genai::chat::ChatMessage::assistant("interim: waiting on worker-b"),
+                    None,
+                    "end_turn",
+                )
+                .await
+                .unwrap();
+            a1.store
+                .wait_put(&tools::WaitRow {
+                    session: worker_a,
+                    tool_call_id: "wait-peer-a-on-b".into(),
+                    kind: tools::WaitKind::PeerState,
+                    target: worker_b.to_string(),
+                    deadline: None,
+                    payload: serde_json::json!({
+                        "until": ["done"],
+                        "name": "worker-b",
+                        "since_ms": Utc::now().timestamp_millis(),
+                    }),
+                })
+                .await
+                .unwrap();
+            drop(a1);
+
+            // Restart: rebuild_peer_waits keeps (worker_a, worker_b) active because worker_b
+            // has an open turn; reconcile_suppressed_child_waits must NOT deliver worker_a early.
+            let a2 = agents_on(dir.clone(), Some("b"), true).await;
+            let store2 = a2.store.clone();
+            let agents2 = Agents::spawn(a2);
+            agents2.ask(ActivityRegistered).await.unwrap();
+
+            let mut rows = store2.peer_records(p, None, 20).await.unwrap();
+            rows.retain(|r| r.receipt.to == format!("session:{p}"));
+            let waits = store2.child_waits(crate::store::Scope::Here).await.unwrap();
+            assert!(
+                rows.is_empty(),
+                "worker_a has an active re-armed wait_peer on worker_b and must NOT deliver early on boot: {rows:?}"
+            );
+            assert!(
+                waits.iter().any(|w| w.target == worker_a.to_string()),
+                "worker_a's child_result wait must stay open while wait_peer is active: {waits:?}"
             );
         }
     }
