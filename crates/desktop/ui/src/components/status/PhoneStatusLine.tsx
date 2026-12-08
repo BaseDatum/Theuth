@@ -15,7 +15,7 @@ import { usePauseAll } from '@/store/pause-all'
 import { isDown, secondsUntil } from './model'
 import { NoticeList, useMarkReadWhile } from './NoticeHistory'
 import { PauseAllStatus } from './PauseAll'
-import { StatusDot, closeNotice, useEngineStatus, useShownNotice, useStatusClock } from './parts'
+import { QueuedChip, StatusDot, closeNotice, useEngineStatus, useShownNotice, useStatusClock } from './parts'
 
 function openSpaceSwitcher(): void {
   window.dispatchEvent(new CustomEvent('theuth:workspace-switcher'))
@@ -73,6 +73,7 @@ function EngineLine({ defaultOpen }: { defaultOpen: boolean }) {
       }
       extra={
         <>
+          <QueuedChip />
           <PauseAllStatus phone />
           <PhoneSpacePill />
           <PublicSharePill compact />
@@ -84,6 +85,7 @@ function EngineLine({ defaultOpen }: { defaultOpen: boolean }) {
           <span className="truncate font-medium text-foreground">{s.name}</span>
           <PhoneSpacePill onOpen={close} />
           <span className="font-mono text-fg-tertiary">{rate}</span>
+          <QueuedChip />
           {s.needsYou > 0 && (
             <span className="text-warning">
               <span className="font-mono">{s.needsYou}</span> need you

@@ -1,6 +1,7 @@
 import { LoaderCircle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { LOCAL, LOCAL_NAME, useEngines } from '@/link/engines'
+import { useOutbox } from '@/lib/outbox'
 import { cn } from '@/lib/utils'
 import type { ConnState } from '@/rpc/client'
 import { useApprovals, useAsks, useSecretRequests } from '@/store/approvals'
@@ -107,6 +108,17 @@ export function StatusDot({ dot, small = false }: { dot: Dot; small?: boolean })
       data-pulse={dot.pulse || undefined}
       className={cn('status-dot inline-block aspect-square shrink-0 rounded-full', small ? 'size-[5px]' : 'size-[7px]', DOT_BG[dot.tone])}
     />
+  )
+}
+
+/** Writes waiting for the connection (`lib/outbox`); nothing when none wait. */
+export function QueuedChip() {
+  const n = useOutbox((s) => s.held.length)
+  if (n === 0) return null
+  return (
+    <span data-queued className="shrink-0 text-fg-secondary">
+      <span className="font-mono">{n}</span> queued
+    </span>
   )
 }
 

@@ -15,7 +15,7 @@ import { BUCKETS, formatRate } from '@/store/event-rate'
 import { useNotices } from '@/store/notices'
 import { SPARK_COMPACT_W, SPARK_FULL_W, SPARK_H, isDown, secondsUntil, sparkPath } from './model'
 import { NoticeHistory } from './NoticeHistory'
-import { type EngineStatus, KindTag, StatusDot, act, closeNotice, useEngineStatus, useShownNotice, useStatusClock } from './parts'
+import { type EngineStatus, KindTag, QueuedChip, StatusDot, act, closeNotice, useEngineStatus, useShownNotice, useStatusClock } from './parts'
 import { PAUSED_TINT, PauseAllStatus, usePausedTint } from './PauseAll'
 import { WorkspaceChip } from './WorkspaceChip'
 
@@ -55,6 +55,7 @@ function EngineBar({ defaultOpen }: { defaultOpen: boolean }) {
           <PublicSharePill />
           <EventsChip />
           <CloudCreatingChip />
+          <QueuedChip />
           {s.needsYou > 0 && <NeedsYou n={s.needsYou} />}
           {/* 216: plugin status placements (their dots never enter `dotOf`). */}
           <StatusStrip />

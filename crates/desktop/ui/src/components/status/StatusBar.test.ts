@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { useAnimations } from '@/lib/animations'
 import { notify } from '@/lib/notify'
+import { useOutbox } from '@/lib/outbox'
 import type { RpcClient } from '@/rpc/client'
 import { scope } from '@/store/engine-scope'
 import { useEventRate } from '@/store/event-rate'
@@ -79,6 +80,30 @@ test('reconnecting: carnelian, "<engine> disconnected", the countdown and Retry 
     expect(bar().textContent).toContain('Reconnecting in 2s')
     await act(async () => button(host, 'Retry now').click())
     expect(retryNow).toHaveBeenCalledOnce()
+    await act(async () => root.unmount())
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('the status line is the whole connection signal: reconnecting, then connected again, with what waits in between', async () => {
+  vi.useFakeTimers()
+  try {
+    const { host, root, bar } = await mount()
+    await act(async () => st.connection.setState({ state: 'reconnecting', retryAt: Date.now() + 3_000, attempt: 1, info: { name: 'Studio' } as never }))
+    expect(dot(host).dataset.tone).toBe('down')
+    expect(bar().textContent).toContain('Studio disconnected')
+    expect(bar().textContent).not.toContain('queued')
+    // A write made meanwhile waits for the connection and the bar says so.
+    await act(async () => useOutbox.setState({ held: [{ id: 'q1', key: 's1', text: 'hello' }, { id: 'q2', key: 's1', text: 'again' }] }))
+    expect(bar().textContent).toContain('2 queued')
+    await act(async () => st.connection.getState().setConnState('open'))
+    await act(async () => useOutbox.setState({ held: [] }))
+    expect(dot(host).dataset.tone).toBe('ok')
+    expect(bar().textContent).toContain('Studio')
+    expect(bar().textContent).not.toContain('disconnected')
+    expect(bar().textContent).not.toContain('Reconnecting')
+    expect(bar().textContent).not.toContain('queued')
     await act(async () => root.unmount())
   } finally {
     vi.useRealTimers()
