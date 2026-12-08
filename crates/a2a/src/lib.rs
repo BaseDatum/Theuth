@@ -1206,10 +1206,18 @@ impl Ctx {
         let Some(agents) = self.rt.lookup_when::<Agents>(AGENT_ACTOR).await else {
             return;
         };
-        let vault = secrets::handle(&self.rt).await;
-        if vault.is_none() {
-            tracing::warn!("secrets vault unavailable; peer credentials cannot be resolved");
-        }
+        let mut vault_rx = secrets::watch(&self.rt).await;
+        let (vault, waiting_unseal) = match vault_rx.borrow_and_update().clone() {
+            secrets::VaultState::Unsealed(v) => (Some(v), false),
+            secrets::VaultState::Sealed => {
+                tracing::info!("a2a: vault sealed; waiting for unseal");
+                (None, true)
+            }
+            secrets::VaultState::Unavailable => {
+                tracing::warn!("secrets vault unavailable; peer credentials cannot be resolved");
+                (None, false)
+            }
+        };
         let policy = match agents.ask(PeerPolicy).await {
             Ok(p) => p,
             Err(e) => {
@@ -1228,6 +1236,9 @@ impl Ctx {
             tracing::warn!("a2a peers.yaml: {e}");
             self.state.lock().error = Some(e);
         }
+        if waiting_unseal {
+            tokio::spawn(self.clone().watch_vault(vault_rx));
+        }
         tokio::spawn(self.clone().watch_file());
         tokio::spawn(self.clone().attach_mesh());
         let source = Arc::new(contacts::FirstContactItems(Arc::downgrade(&self)));
@@ -1242,6 +1253,30 @@ impl Ctx {
         });
         self.sync_listener().await;
         self.rt.publish(A2aChanged {}).await;
+    }
+
+    /// Park until the sealed vault opens, then attach it and reload peer credentials.
+    pub(crate) async fn watch_vault(
+        self: Arc<Self>,
+        mut vault_rx: tokio::sync::watch::Receiver<secrets::VaultState>,
+    ) {
+        let vault = tokio::select! {
+            () = self.rt.shutdown.cancelled() => return,
+            v = secrets::wait_unsealed(&mut vault_rx) => match v {
+                Some(v) => v,
+                None => return,
+            },
+        };
+        self.state.lock().vault = Some(vault);
+        if let Err(e) = self.reload().await {
+            tracing::warn!("a2a peers.yaml: {e}");
+            self.state.lock().error = Some(e);
+        } else {
+            self.state.lock().error = None;
+        }
+        self.sync_listener().await;
+        self.rt.publish(A2aChanged {}).await;
+        tracing::info!("a2a: vault unsealed; credentials loaded");
     }
 
     /// 183 §7.2: once the mesh plugin bound its endpoint, serve `theuth/a2a/1` on it, and

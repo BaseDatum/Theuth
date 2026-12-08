@@ -1944,6 +1944,7 @@ impl Net {
             let _ = self
                 .events
                 .send(PeerEvent::Connected(PeerId(peer.to_string())));
+            secrets::seal::nudge_unlock();
         }
         self.docs.changed.notify_one();
     }

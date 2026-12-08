@@ -3095,10 +3095,10 @@ impl Agents {
     /// Known vault values become placeholders (50 §9) before any peer
     /// persistence, event or transport; unknown literals cannot be detected.
     pub(crate) fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        self.auth
-            .vault
-            .as_deref()
-            .map_or(Cow::Borrowed(text), |v| v.redact(text))
+        match self.auth.vault() {
+            Some(v) => Cow::Owned(v.redact(text).into_owned()),
+            None => Cow::Borrowed(text),
+        }
     }
 
     /// Inject `text` (already wrapped) into `to` and announce it. Harness-made,
@@ -8564,10 +8564,10 @@ impl Message<crate::LedgerSince> for Agents {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
         let store = self.store.clone();
-        let vault = self.auth.vault.clone();
+        let auth = self.auth.clone();
         tokio::spawn(async move {
             let redact = move |text: &str| -> String {
-                vault
+                auth.vault()
                     .as_deref()
                     .map_or_else(|| text.to_owned(), |v| v.redact(text).into_owned())
             };
@@ -18175,9 +18175,10 @@ fn compacted(e: &Epoch, context: Option<ContextEntry>) -> HistoryEntry {
 /// vault, then a `/login`, then the adapter's env var (left to genai).
 #[derive(Clone)]
 pub(crate) struct Auth {
-    /// The vault (37 §3.7); `None` when it failed to open — keys then come
-    /// from the environment and `/login` only.
-    pub(crate) vault: Option<Arc<secrets::Vault>>,
+    /// The vault (37 §3.7); `None` while sealed or when it failed to open —
+    /// interior-mutable so a late unseal makes vault keys, OAuth grants and
+    /// gateways live across every clone without a restart.
+    vault: Arc<RwLock<Option<Arc<secrets::Vault>>>>,
     pub(crate) oauth: oauth::Store,
     /// Named OpenAI-compatible gateways; interior-mutable so `/provider add` is live.
     pub(crate) gateways: Arc<RwLock<HashMap<String, crate::providers::Gateway>>>,
@@ -18197,7 +18198,7 @@ impl Auth {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn stub(dir: &Path) -> Self {
         Self {
-            vault: None,
+            vault: Arc::new(RwLock::new(None)),
             oauth: oauth::Store::new(dir),
             gateways: Arc::new(RwLock::new(HashMap::new())),
             instances: Arc::default(),
@@ -18207,13 +18208,44 @@ impl Auth {
         }
     }
 
+    /// Current open vault handle, if any.
+    pub(crate) fn vault(&self) -> Option<Arc<secrets::Vault>> {
+        self.vault.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Swap the vault handle (and OAuth grants) live across every clone of `Auth`.
+    pub(crate) fn set_vault(&self, vault: Option<Arc<secrets::Vault>>) {
+        *self.vault.write().unwrap_or_else(|e| e.into_inner()) = vault.clone();
+        self.oauth
+            .set_grants(vault.map(|v| v as Arc<dyn oauth::Grants>));
+    }
+
+    /// Attach a newly-unsealed vault: update `vault`, wire `oauth` grants and
+    /// reload `gateways` from `providers.yaml` + vault keys.
+    pub(crate) fn apply_vault(&self, data_dir: &Path, vault: Arc<secrets::Vault>) {
+        let gateways = crate::providers::load(data_dir, Some(&vault));
+        *self.gateways.write().unwrap_or_else(|e| e.into_inner()) = gateways;
+        self.set_vault(Some(vault));
+    }
+
+    /// [`Auth::apply_vault`] plus migrating any legacy file-based OAuth grants
+    /// into the vault.
+    pub(crate) async fn apply_vault_and_migrate(
+        &self,
+        data_dir: &Path,
+        vault: Arc<secrets::Vault>,
+    ) {
+        self.apply_vault(data_dir, vault);
+        self.oauth.migrate_files().await;
+    }
+
     fn aws_profile(&self) -> Option<String> {
         self.aws_profile.read().clone()
     }
 
     /// The current vault value for genai namespace `ns`, read live.
     pub(crate) fn key(&self, ns: &str) -> Option<String> {
-        self.vault.as_ref()?.get(ns, 0).map(|k| k.to_string())
+        self.vault()?.get(ns, 0).map(|k| k.to_string())
     }
 
     /// 85 §0.1: the Zen key — vault `opencode`, else `OPENCODE_API_KEY`. Read by
@@ -18313,6 +18345,49 @@ impl Auth {
 /// A non-empty environment variable.
 fn env_key(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// Internal `tell`: the secrets vault unsealed after boot; reload catalog & role models.
+struct VaultUnsealed;
+
+impl Message<VaultUnsealed> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, _: VaultUnsealed, _: &mut Context<Self, ()>) {
+        self.reload_catalog().await;
+        if let Some(id) = self.cfg.title_model.as_deref() {
+            let mut slot = self.title_model.write().unwrap_or_else(|e| e.into_inner());
+            if slot.is_none()
+                && let Ok(r) = self.catalog.resolve(id, &*self.configured)
+            {
+                *slot = Some(r);
+            }
+        }
+    }
+}
+
+/// Park on `vault_rx` until the vault unseals (or `shutdown` fires), then swap
+/// the vault, OAuth grants and gateways into `auth`, migrate any legacy file
+/// grants, and tell `agents` to reload its catalog.
+pub(crate) async fn watch_vault_unseal(
+    mut vault_rx: tokio::sync::watch::Receiver<secrets::VaultState>,
+    auth: Auth,
+    data_dir: PathBuf,
+    shutdown: tokio_util::sync::CancellationToken,
+    agents: Option<ActorRef<Agents>>,
+) {
+    let vault = tokio::select! {
+        () = shutdown.cancelled() => return,
+        v = secrets::wait_unsealed(&mut vault_rx) => match v {
+            Some(v) => v,
+            None => return,
+        },
+    };
+    auth.apply_vault_and_migrate(&data_dir, vault).await;
+    if let Some(agents) = agents {
+        let _ = agents.tell(VaultUnsealed).await;
+    }
+    tracing::info!("agent: vault unsealed; credentials loaded");
 }
 
 /// Largest image a provider accepts (17 §1: Anthropic's 5 MB is the binding cap).
@@ -18696,22 +18771,27 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             tracing::info!("private: {swept} stale scratch dir(s) removed");
         }
     });
-    // Plugins start in order and `secrets` precedes `agent`, so the actor is
-    // registered by now or never (its vault failed to open).
-    let vault = match ActorRef::<secrets::SecretsActor>::lookup(secrets::SECRETS_ACTOR) {
-        Ok(Some(actor)) => actor.ask(secrets::Handle).await.ok(),
-        _ => None,
+    // Plugins start in order and `secrets` precedes `agent`, so the seal gate
+    // is installed by now (open or sealed) or the vault permanently failed.
+    let mut vault_rx = secrets::watch_now().await;
+    let (vault, waiting_unseal) = match vault_rx.borrow_and_update().clone() {
+        secrets::VaultState::Unsealed(v) => (Some(v), false),
+        secrets::VaultState::Sealed => {
+            tracing::info!("agent: vault sealed; waiting for unseal");
+            (None, true)
+        }
+        secrets::VaultState::Unavailable => {
+            tracing::error!(
+                "secrets vault unavailable; provider keys come from the environment and /login only"
+            );
+            (None, false)
+        }
     };
-    if vault.is_none() {
-        tracing::error!(
-            "secrets vault unavailable; provider keys come from the environment and /login only"
-        );
-    }
     let gateways = crate::providers::load(&rt.data_dir, vault.as_deref());
     let auth = Auth {
         oauth: oauth::Store::new(&rt.data_dir)
             .with_grants(vault.clone().map(|v| v as Arc<dyn oauth::Grants>)),
-        vault,
+        vault: Arc::new(RwLock::new(vault)),
         gateways: Arc::new(RwLock::new(gateways)),
         instances: Arc::new(RwLock::new(crate::providers::accounts(&rt.data_dir))),
         aws_profile: Arc::new(parking_lot::RwLock::new(cfg.aws_profile.clone())),
@@ -18903,9 +18983,10 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
     // 125 §4.14: the Advisors actor loads every link before `resume_scan`
     // (which the activity registration triggers later).
     let advisor_store = store.clone();
-    let vault = auth.vault.clone();
+    let redact_auth = auth.clone();
     let redact: Arc<dyn Fn(&str) -> String + Send + Sync> = Arc::new(move |text: &str| {
-        vault
+        redact_auth
+            .vault()
             .as_deref()
             .map_or_else(|| text.to_owned(), |v| v.redact(text).into_owned())
     });
@@ -19018,6 +19099,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         .map(|(id, session, engine)| (id, RemoteParent { session, engine }))
         .collect();
     register_session_project_resolver(store.clone());
+    let watcher_auth = auth.clone();
     let agents = Agents::spawn_with_mailbox(
         Agents {
             rt: rt.clone(),
@@ -19134,6 +19216,15 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         runtime::subscriber_mailbox(),
     );
     agents.register(AGENT_ACTOR)?;
+    if waiting_unseal {
+        tokio::spawn(watch_vault_unseal(
+            vault_rx,
+            watcher_auth,
+            rt.data_dir.clone(),
+            rt.shutdown.clone(),
+            Some(agents.clone()),
+        ));
+    }
     notice_authority(rt, &agents);
     // `agent.auto_archive`: inactive chats are archived, looked for shortly after
     // startup and then hourly; the switch is read per sweep, so Settings applies live.
@@ -20866,7 +20957,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn bedrock_profile_changes_reach_existing_clients_without_vault_keys() {
         let auth = Auth {
-            vault: None,
+            vault: Arc::new(RwLock::new(None)),
             oauth: oauth::Store::new(Path::new("/unused")),
             gateways: Arc::new(RwLock::new(HashMap::new())),
             instances: Arc::default(),
@@ -20906,10 +20997,8 @@ pub(crate) mod tests {
                 .await
                 .unwrap(),
         );
-        let auth = Auth {
-            vault: Some(vault.clone()),
-            ..Auth::stub(&dir)
-        };
+        let auth = Auth::stub(&dir);
+        auth.set_vault(Some(vault.clone()));
         let is = configured(auth.clone());
         let env_zen = std::env::var_os("OPENCODE_API_KEY").is_some();
         let env_or = ["OPENROUTER_API_KEY", "OPEN_ROUTER_API_KEY"]
@@ -20969,10 +21058,8 @@ pub(crate) mod tests {
                 .await
                 .unwrap(),
         );
-        let auth = Auth {
-            vault: Some(vault.clone()),
-            ..Auth::stub(&dir)
-        };
+        let auth = Auth::stub(&dir);
+        auth.set_vault(Some(vault.clone()));
         let is = configured(auth.clone());
         assert_eq!(is("gemini"), google_env());
 
@@ -21005,7 +21092,7 @@ pub(crate) mod tests {
                 .await
                 .unwrap(),
         );
-        a.auth.vault = Some(vault.clone());
+        a.auth.set_vault(Some(vault.clone()));
         let names = |a: &Agents| {
             a.list_providers()
                 .into_iter()
@@ -21117,7 +21204,7 @@ pub(crate) mod tests {
                 .unwrap(),
         );
         vault.set("gemini", "legacy", None, "test").await.unwrap();
-        a.auth.vault = Some(vault);
+        a.auth.set_vault(Some(vault));
         a.configured = configured(a.auth.clone());
         let user = serde_json::json!({
             "gemini": {
@@ -25995,7 +26082,7 @@ pub(crate) mod tests {
             .set("local_api_key", secret_val, None, "test")
             .await
             .unwrap();
-        a.auth.vault = Some(vault);
+        a.auth.set_vault(Some(vault));
 
         let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let sink = Sink::spawn_with_mailbox(Sink(Arc::clone(&seen)), runtime::subscriber_mailbox());
@@ -33977,7 +34064,7 @@ done
                 .unwrap(),
         );
         vault.set("rwx", "sk-new", None, "test").await.unwrap();
-        a.auth.vault = Some(vault.clone());
+        a.auth.set_vault(Some(vault.clone()));
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/v1/models"))
@@ -34066,7 +34153,7 @@ done
                 .await
                 .unwrap(),
         );
-        a.auth.vault = Some(vault.clone());
+        a.auth.set_vault(Some(vault.clone()));
         for kind in ["openai", "anthropic", "cursor", "xai"] {
             let row = a.provider_info(kind).unwrap();
             assert!(
@@ -34185,13 +34272,13 @@ done
     /// listing is public), not removable, and not a name a gateway may take.
     #[tokio::test]
     async fn opencode_go_is_a_builtin_row_keyed_by_its_secret() {
-        let (_scratch, mut a) = agents().await;
+        let (_scratch, a) = agents().await;
         let vault = Arc::new(
             secrets::Vault::open(&a.rt.data_dir, secrets::KeyStore::File)
                 .await
                 .unwrap(),
         );
-        a.auth.vault = Some(vault.clone());
+        a.auth.set_vault(Some(vault.clone()));
         let env_go = std::env::var_os("OPENCODE_GO_API_KEY").is_some();
         let p = a.provider_info("opencode-go").unwrap();
         assert_eq!(
@@ -40591,5 +40678,236 @@ for line in sys.stdin:
 
         assert_eq!(*gate.turns.lock(), vec![(child, true, 1, "ok".to_owned())]);
         agents.kill();
+    }
+
+    struct NoTestKeychain;
+
+    impl secrets::envelope::Keychain for NoTestKeychain {
+        fn read(&self, _: &Path) -> anyhow::Result<Option<[u8; 32]>> {
+            Ok(None)
+        }
+        fn write(&self, _: &Path, _: &[u8; 32]) -> anyhow::Result<()> {
+            anyhow::bail!("no keychain in tests")
+        }
+    }
+
+    /// Delayed unseal after supervisor/Auth startup wires `Auth.vault`, `Auth.oauth` grants, and
+    /// `Auth.gateways` live so replicated OAuth grants and providers become usable without restart.
+    #[tokio::test]
+    async fn delayed_unseal_after_supervisor_start_makes_oauth_providers_usable() {
+        const PW: &str = "correct-horse-battery-staple";
+        let (_scratch, mut a) = agents().await;
+        a.configured = configured(a.auth.clone());
+        let data_dir = a.rt.data_dir.clone();
+
+        // Populate a vault with a replicated Anthropic OAuth grant, a Cursor OAuth grant (no env
+        // fallback), and a custom gateway key, then protect it with a test password seal.
+        {
+            let gate =
+                secrets::seal::Gate::boot_with(&data_dir, secrets::KeyStore::File, &NoTestKeychain)
+                    .await
+                    .unwrap();
+            let v = gate.require().unwrap();
+            let store = oauth::Store::new(&data_dir).with_grants(Some(v.clone()));
+            for ns in ["anthropic", "openai", "cursor"] {
+                store
+                    .save(
+                        ns,
+                        &oauth::Tokens {
+                            access_token: format!("{ns}-replicated-token"),
+                            refresh_token: Some(format!("{ns}-refresh")),
+                            expires_at: 4_102_444_800,
+                            account_id: Some("acct-1".into()),
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            v.set("mygw", "gw-secret-key", None, "test").await.unwrap();
+            std::fs::write(
+                data_dir.join("providers.yaml"),
+                "mygw:\n  base_url: https://gw.example/v1/\n",
+            )
+            .unwrap();
+            gate.add_password(secrets::Zeroizing::new(PW.into()))
+                .await
+                .unwrap();
+        }
+
+        // Reboot sealed: simulates an engine booting with a sealed vault.
+        let gate =
+            secrets::seal::Gate::boot_with(&data_dir, secrets::KeyStore::Auto, &NoTestKeychain)
+                .await
+                .unwrap();
+        assert!(gate.is_sealed());
+
+        // Start supervisor Auth + Agents actor while the vault is still sealed.
+        let auth = a.auth.clone();
+        let pred = a.configured.clone();
+        let agents_actor = Agents::spawn(a);
+        assert!(auth.vault().is_none());
+        assert!(auth.oauth.load("anthropic").is_none());
+        assert!(!auth.login("anthropic"));
+        assert!(!pred("cursor"), "cursor has no env key and vault is sealed");
+        assert!(auth.gateway("mygw").is_none());
+
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let watcher = tokio::spawn(watch_vault_unseal(
+            gate.subscribe(),
+            auth.clone(),
+            data_dir.clone(),
+            shutdown.clone(),
+            Some(agents_actor.clone()),
+        ));
+        tokio::task::yield_now().await;
+        assert!(
+            !watcher.is_finished(),
+            "watcher parks while vault is sealed"
+        );
+
+        // Unseal after startup: watcher must pick up the vault without any restart.
+        gate.unseal_password(secrets::Zeroizing::new(PW.into()))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), watcher)
+            .await
+            .expect("watcher woke on unseal")
+            .unwrap();
+
+        assert!(auth.vault().is_some());
+        let grant = auth
+            .oauth
+            .load("anthropic")
+            .expect("replicated anthropic OAuth grant readable after unseal");
+        assert_eq!(grant.access_token, "anthropic-replicated-token");
+        assert!(auth.login("anthropic"));
+        assert!(pred("anthropic"));
+        assert!(pred("cursor"), "cursor OAuth provider now configured");
+        assert_eq!(
+            auth.gateway("mygw").map(|g| g.key),
+            Some("gw-secret-key".to_owned()),
+            "custom gateway loaded after unseal"
+        );
+        // Provider & model listing on the live Agents actor includes the OAuth providers.
+        let rows = agents_actor.ask(crate::ListProviders).await.unwrap();
+        let ant = rows.iter().find(|r| r.name == "anthropic").unwrap();
+        assert!(ant.configured && ant.supports_login, "{ant:?}");
+        let cur = rows.iter().find(|r| r.name == "cursor").unwrap();
+        assert!(cur.configured && cur.supports_login, "{cur:?}");
+        let models = agents_actor.ask(crate::ListModels).await.unwrap();
+        assert!(
+            models.iter().any(|m| m.provider == "anthropic"),
+            "model list includes anthropic after delayed unseal"
+        );
+        assert!(
+            models.iter().any(|m| m.provider == "openai"),
+            "model list includes openai after delayed unseal"
+        );
+        agents_actor.kill();
+    }
+
+    /// A poll-counting wrapper proving a waiting task is genuinely parked (never polled again
+    /// while time advances).
+    struct PollCounted<F> {
+        inner: std::pin::Pin<Box<F>>,
+        polls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl<F: Future> Future for PollCounted<F> {
+        type Output = F::Output;
+        fn poll(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Self::Output> {
+            self.polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.as_mut().poll(cx)
+        }
+    }
+
+    /// When a sealed vault never unseals, the watcher stays parked with zero CPU spin / repeated
+    /// work, nothing panics, and file `/login` (and env) paths keep working.
+    #[tokio::test]
+    async fn never_unsealed_vault_stays_on_env_login_path() {
+        const PW: &str = "correct-horse-battery-staple";
+        let scratch = crate::test_dir("never-unsealed");
+        let dir = scratch.path().to_path_buf();
+
+        // Build a password-sealed vault on real time (Argon2id), then pause time to assert no
+        // busy loop or timer wakeups occur while the vault stays sealed.
+        {
+            let gate =
+                secrets::seal::Gate::boot_with(&dir, secrets::KeyStore::File, &NoTestKeychain)
+                    .await
+                    .unwrap();
+            gate.add_password(secrets::Zeroizing::new(PW.into()))
+                .await
+                .unwrap();
+        }
+        let gate = secrets::seal::Gate::boot_with(&dir, secrets::KeyStore::Auto, &NoTestKeychain)
+            .await
+            .unwrap();
+        assert!(gate.is_sealed());
+
+        // Write a file-based `/login` grant on disk for `cursor` (no env fallback).
+        let auth = Auth::stub(&dir);
+        let pred = configured(auth.clone());
+        auth.oauth
+            .save(
+                "cursor",
+                &oauth::Tokens {
+                    access_token: "file-login-token".into(),
+                    refresh_token: None,
+                    expires_at: 4_102_444_800,
+                    account_id: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        tokio::time::pause();
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fut = PollCounted {
+            inner: Box::pin(watch_vault_unseal(
+                gate.subscribe(),
+                auth.clone(),
+                dir.clone(),
+                shutdown.clone(),
+                None,
+            )),
+            polls: polls.clone(),
+        };
+        let handle = tokio::spawn(fut);
+        tokio::task::yield_now().await;
+        let initial_polls = polls.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(initial_polls, 1, "parked after one initial poll");
+
+        // Advance simulated time by 6 hours in chunks; watcher must never spin or wake.
+        for _ in 0..12 {
+            tokio::time::advance(Duration::from_secs(1800)).await;
+            tokio::task::yield_now().await;
+        }
+        assert!(!handle.is_finished(), "watcher still parked while sealed");
+        assert_eq!(
+            polls.load(std::sync::atomic::Ordering::SeqCst),
+            initial_polls,
+            "zero repeated polls across 6 hours of simulated time"
+        );
+
+        // File `/login` path still works with no vault; vault remains None.
+        assert!(auth.vault().is_none());
+        assert_eq!(
+            auth.oauth.load("cursor").map(|t| t.access_token),
+            Some("file-login-token".to_owned())
+        );
+        assert!(auth.login("cursor"));
+        assert!(pred("cursor"));
+
+        // Clean exit on shutdown.
+        shutdown.cancel();
+        tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .expect("watcher exits cleanly on shutdown")
+            .unwrap();
     }
 }

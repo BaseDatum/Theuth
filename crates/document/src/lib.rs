@@ -268,15 +268,32 @@ impl runtime::Plugin for DocumentPlugin {
             }
         };
         // SEAL: share-link hashes are sealed with the mesh key; secrets starts before this plugin.
-        let store = match secrets::handle(rt).await {
-            Some(vault) => store.with_vault(vault),
-            None => {
+        let mut vault_rx = secrets::watch(rt).await;
+        let initial = vault_rx.borrow_and_update().clone();
+        match initial {
+            secrets::VaultState::Unsealed(vault) => store.set_vault(vault),
+            secrets::VaultState::Sealed => {
+                tracing::info!("documents: vault sealed; waiting for unseal");
+                let store_wait = store.clone();
+                let shutdown = rt.shutdown.clone();
+                tokio::spawn(async move {
+                    let vault = tokio::select! {
+                        () = shutdown.cancelled() => return,
+                        v = secrets::wait_unsealed(&mut vault_rx) => match v {
+                            Some(v) => v,
+                            None => return,
+                        },
+                    };
+                    store_wait.set_vault(vault);
+                    tracing::info!("documents: vault unsealed; credentials loaded");
+                });
+            }
+            secrets::VaultState::Unavailable => {
                 tracing::warn!(
                     "documents: secrets vault unavailable; share links cannot be created or verified"
                 );
-                store
             }
-        };
+        }
         // 69: the index row replicates; the replica plugin starts after this one. Local only on failure.
         let (rt2, pool) = (rt.clone(), store.pool().clone());
         tokio::spawn(async move {

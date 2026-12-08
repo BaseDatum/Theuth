@@ -881,7 +881,15 @@ impl runtime::Plugin for LinkPlugin {
             Some(s) => Devices::open(s.clone()).await,
             None => Devices::empty(),
         };
-        let vault = secrets::handle(rt).await;
+        let mut vault_rx = secrets::watch(rt).await;
+        let (vault, waiting_unseal) = match vault_rx.borrow_and_update().clone() {
+            secrets::VaultState::Unsealed(v) => (Some(v), false),
+            secrets::VaultState::Sealed => {
+                tracing::info!("link: vault sealed; waiting for unseal");
+                (None, true)
+            }
+            secrets::VaultState::Unavailable => (None, false),
+        };
         if let Some(pool) = store.as_ref().map(|s| s.pool().clone()) {
             let rt2 = rt.clone();
             tokio::spawn(async move {
@@ -939,6 +947,27 @@ impl runtime::Plugin for LinkPlugin {
         ctx.set_actor(actor.clone());
         actor.register(LINK_ACTOR)?;
         // 69 §2: the hub serves the mesh identity; the tables follow the replica.
+        if waiting_unseal {
+            let ctx_wait = ctx.clone();
+            let store_wait = store.clone();
+            let shutdown = rt.shutdown.clone();
+            tokio::spawn(async move {
+                let vault = tokio::select! {
+                    () = shutdown.cancelled() => return,
+                    v = secrets::wait_unsealed(&mut vault_rx) => match v {
+                        Some(v) => v,
+                        None => return,
+                    },
+                };
+                ctx_wait.lock().pending.set_vault(vault);
+                if let Some(s) = store_wait
+                    && let Ok(rows) = s.pending().await
+                {
+                    ctx_wait.lock().pending.reload(rows);
+                }
+                tracing::info!("link: vault unsealed; credentials loaded");
+            });
+        }
         follow::start(rt, &actor, ctx, store).await;
         // 224 §16.12: a link claim stored before a restart arms again (or is dropped when dead).
         let (me, data_dir) = (actor.clone(), rt.data_dir.clone());

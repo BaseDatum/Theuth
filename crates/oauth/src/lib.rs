@@ -20,7 +20,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -667,7 +667,7 @@ pub struct Store {
     http: reqwest::Client,
     /// One refresh at a time; concurrent model calls wait for it.
     refresh: Arc<tokio::sync::Mutex<()>>,
-    grants: Option<Arc<dyn Grants>>,
+    grants: Arc<RwLock<Option<Arc<dyn Grants>>>>,
     /// `None` = the process-wide [`HUB`]; tests pin their own.
     hub: Option<Arc<AtomicBool>>,
     /// `None` = the process-wide [`HUB_NOTIFY`]; tests pin their own.
@@ -681,23 +681,36 @@ impl Store {
             dir: data_dir.join("oauth"),
             http: reqwest::Client::new(),
             refresh: Arc::default(),
-            grants: None,
+            grants: Arc::new(RwLock::new(None)),
             hub: None,
             hub_notify: None,
         }
     }
 
     /// Read and write grants through `grants` (the vault) instead of files.
-    pub fn with_grants(mut self, grants: Option<Arc<dyn Grants>>) -> Store {
-        self.grants = grants;
+    pub fn with_grants(self, grants: Option<Arc<dyn Grants>>) -> Store {
+        self.set_grants(grants);
         self
+    }
+
+    /// Swap the grants store live across every clone of this [`Store`] (e.g. when a sealed vault
+    /// unseals after engine start).
+    pub fn set_grants(&self, grants: Option<Arc<dyn Grants>>) {
+        *self.grants.write().unwrap_or_else(PoisonError::into_inner) = grants;
+    }
+
+    fn grants(&self) -> Option<Arc<dyn Grants>> {
+        self.grants
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// First start after 67: every `<data_dir>/oauth/<ns>.json` becomes a
     /// vault row (when none exists for `ns` yet) and is renamed `.migrated`.
     /// No-op without grants.
     pub async fn migrate_files(&self) {
-        let Some(g) = &self.grants else { return };
+        let Some(g) = self.grants() else { return };
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
@@ -757,7 +770,7 @@ impl Store {
     /// Tokens for `ns` with their version (files: version 0); unreadable or
     /// invalid → warn + `None`.
     fn load_versioned(&self, ns: &str) -> Option<(u32, Tokens)> {
-        let (version, text, what) = match &self.grants {
+        let (version, text, what) = match self.grants() {
             Some(g) => {
                 let (v, text) = g.load(ns)?;
                 (v, text, format!("oauth/{ns}"))
@@ -795,7 +808,7 @@ impl Store {
         expected: Option<Option<u32>>,
     ) -> Result<bool, String> {
         let json = serde_json::to_string_pretty(t).map_err(|e| e.to_string())?;
-        match &self.grants {
+        match self.grants() {
             Some(g) => {
                 let expected = expected.unwrap_or_else(|| g.load(ns).map(|(v, _)| v));
                 g.store(ns, &json, expected).await
@@ -822,7 +835,7 @@ impl Store {
 
     /// Remove the grant; fine if absent.
     pub async fn remove(&self, ns: &str) -> Result<(), String> {
-        match &self.grants {
+        match self.grants() {
             Some(g) => g.remove(ns).await,
             None => match std::fs::remove_file(self.path(ns)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),

@@ -559,7 +559,18 @@ pub(crate) async fn boot(rt: runtime::Runtime, actor: ActorRef<PluginsActor>, cf
     }
     proc::reap_orphans(&paths.pgids(), Duration::from_millis(cfg.shutdown_grace_ms)).await;
     crate::logs::sweep(&paths.logs, cfg.log_days);
-    let vault = secrets::handle(&rt).await;
+    let mut vault_rx = secrets::watch(&rt).await;
+    let (vault, waiting_unseal) = match vault_rx.borrow_and_update().clone() {
+        secrets::VaultState::Unsealed(v) => (Some(v), false),
+        secrets::VaultState::Sealed => {
+            tracing::info!("plugins: vault sealed; waiting for unseal");
+            (None, true)
+        }
+        secrets::VaultState::Unavailable => {
+            tracing::warn!("plugins: no vault; nothing can be approved");
+            (None, false)
+        }
+    };
     let key = match &vault {
         Some(v) => match v.plugins_grants_key().await {
             Ok(k) => Some(k),
@@ -568,10 +579,7 @@ pub(crate) async fn boot(rt: runtime::Runtime, actor: ActorRef<PluginsActor>, cf
                 None
             }
         },
-        None => {
-            tracing::warn!("plugins: no vault; nothing can be approved");
-            None
-        }
+        None => None,
     };
     let env = Arc::new(base_env().await);
     let boot = Boot {
@@ -586,6 +594,30 @@ pub(crate) async fn boot(rt: runtime::Runtime, actor: ActorRef<PluginsActor>, cf
             return;
         }
     };
+    if waiting_unseal {
+        let actor_wait = actor.clone();
+        let shutdown = rt.shutdown.clone();
+        tokio::spawn(async move {
+            let vault = tokio::select! {
+                () = shutdown.cancelled() => return,
+                v = secrets::wait_unsealed(&mut vault_rx) => match v {
+                    Some(v) => v,
+                    None => return,
+                },
+            };
+            let key = match vault.plugins_grants_key().await {
+                Ok(k) => Some(k),
+                Err(e) => {
+                    tracing::warn!(error = %e, "plugins: no grants key after unseal; nothing can be approved");
+                    None
+                }
+            };
+            let _ = actor_wait
+                .tell(crate::actor::VaultUnsealed { key, vault })
+                .await;
+            tracing::info!("plugins: vault unsealed; credentials loaded");
+        });
+    }
     tokio::spawn(crate::attention::register(rt.clone(), reply.inbox));
     tokio::spawn(crate::route::feed_loop(
         rt.clone(),

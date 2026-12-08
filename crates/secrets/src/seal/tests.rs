@@ -303,3 +303,96 @@ async fn gated_hook_has_secret_and_has_connection_respect_seal_state() {
     assert_eq!(gated2.has_secret("MISSING", 0), Some(false));
     assert_eq!(gated2.has_connection("fake", "c"), Some(true));
 }
+
+#[tokio::test]
+async fn watch_transitions_sealed_to_unsealed_and_reseal() {
+    let net = Arc::new(Net::default());
+    let dir = tempfile::tempdir().unwrap();
+    let g = engine(&net, "node", dir.path(), KeyStore::File).await;
+    g.require()
+        .unwrap()
+        .set("TOKEN", "watch-secret-val", None, "test")
+        .await
+        .unwrap();
+    g.add_password(pw(PW)).await.unwrap();
+    drop(g);
+
+    // Boot sealed: watch starts Sealed, wait_unsealed resolves once unsealed.
+    let g = engine(&net, "node", dir.path(), KeyStore::Sealed).await;
+    let mut rx = g.subscribe();
+    assert!(rx.borrow().is_sealed());
+    let waiter = tokio::spawn(async move { crate::wait_unsealed(&mut rx).await });
+    tokio::task::yield_now().await;
+    assert!(!waiter.is_finished(), "must stay parked while sealed");
+
+    g.unseal_password(pw(PW)).await.unwrap();
+    let vault = tokio::time::timeout(Duration::from_secs(2), waiter)
+        .await
+        .expect("waiter woke on unseal")
+        .unwrap()
+        .expect("received unsealed vault");
+    assert_eq!(vault.get("TOKEN", 0).unwrap().as_str(), "watch-secret-val");
+    assert!(g.state().vault().is_some());
+
+    // Re-sealing transitions back to Sealed; re-unsealing flips back to Unsealed.
+    let mut rx2 = g.subscribe();
+    g.seal().unwrap();
+    assert!(rx2.borrow_and_update().is_sealed());
+    let waiter2 = tokio::spawn(async move { crate::wait_unsealed(&mut rx2).await });
+    tokio::task::yield_now().await;
+    assert!(!waiter2.is_finished());
+    g.unseal_password(pw(PW)).await.unwrap();
+    let vault2 = tokio::time::timeout(Duration::from_secs(2), waiter2)
+        .await
+        .expect("waiter woke on re-unseal")
+        .unwrap()
+        .expect("received re-unsealed vault");
+    assert_eq!(vault2.get("TOKEN", 0).unwrap().as_str(), "watch-secret-val");
+}
+
+#[tokio::test]
+async fn nudge_unlock_wakes_ask_until_open_without_waiting_for_backoff() {
+    let net = Arc::new(Net::default());
+    let (od, nd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let owner = engine(&net, "owner", od.path(), KeyStore::Sealed).await;
+    owner.add_password(pw(PW)).await.unwrap();
+    let node = engine(&net, "node", nd.path(), KeyStore::File).await;
+    node.require()
+        .unwrap()
+        .set("API", "fast-unlock-val", None, "test")
+        .await
+        .unwrap();
+    // Enrol owner with auto-unlock.
+    assert!(!node.add_device("owner").await.unwrap());
+    let req = owner.requests();
+    assert!(owner.answer(&req[0].id, true, true).await.unwrap());
+
+    // Restart node sealed WITHOUT owner reachable yet (simulates SecretsPlugin before MeshPlugin).
+    net.gates.lock().unwrap().remove("node");
+    let saved_owner = net.gates.lock().unwrap().remove("owner").unwrap();
+    drop(node);
+    let node = engine(&net, "node", nd.path(), KeyStore::Sealed).await;
+    assert!(node.is_sealed());
+
+    let asker = tokio::spawn(node.clone().ask_until_open());
+    // Let initial attempt fail and enter the 2s backoff sleep.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(node.is_sealed());
+
+    // Now the owner peer connects: nudge_unlock must wake ask_until_open promptly instead of
+    // waiting out the 2s+ backoff window.
+    net.gates
+        .lock()
+        .unwrap()
+        .insert("owner".into(), saved_owner);
+    node.nudge_unlock();
+    tokio::time::timeout(Duration::from_millis(800), asker)
+        .await
+        .expect("nudge_unlock woke ask_until_open before backoff elapsed")
+        .unwrap();
+    assert!(!node.is_sealed());
+    assert_eq!(
+        node.require().unwrap().get("API", 0).unwrap().as_str(),
+        "fast-unlock-val"
+    );
+}

@@ -664,6 +664,20 @@ impl Message<SetProviders> for SearchProviders {
     }
 }
 
+/// Internal `tell`: the sealed vault unsealed after boot.
+struct VaultUnsealed(Arc<secrets::Vault>);
+
+impl Message<VaultUnsealed> for SearchProviders {
+    type Reply = ();
+
+    async fn handle(&mut self, m: VaultUnsealed, _: &mut Context<Self, Self::Reply>) {
+        self.oauth
+            .set_grants(Some(m.0.clone() as Arc<dyn oauth::Grants>));
+        self.vault = Some(m.0);
+        self.sync().await;
+    }
+}
+
 impl Message<secrets::SecretsEvent> for SearchProviders {
     type Reply = ();
 
@@ -691,12 +705,20 @@ impl runtime::Plugin for SearchProvidersPlugin {
         });
         let rt = rt.clone();
         tokio::spawn(async move {
-            let vault = secrets::handle(&rt).await;
-            if vault.is_none() {
-                tracing::warn!(
-                    "search-providers: secrets vault unavailable; starting without API keys"
-                );
-            }
+            let mut vault_rx = secrets::watch(&rt).await;
+            let (vault, waiting_unseal) = match vault_rx.borrow_and_update().clone() {
+                secrets::VaultState::Unsealed(v) => (Some(v), false),
+                secrets::VaultState::Sealed => {
+                    tracing::info!("search-providers: vault sealed; waiting for unseal");
+                    (None, true)
+                }
+                secrets::VaultState::Unavailable => {
+                    tracing::warn!(
+                        "search-providers: secrets vault unavailable; starting without API keys"
+                    );
+                    (None, false)
+                }
+            };
             let Some(web) = rt.lookup_when::<web::WebActor>(web::WEB_ACTOR).await else {
                 tracing::warn!("web plugin not running; nothing to register with");
                 return;
@@ -727,6 +749,21 @@ impl runtime::Plugin for SearchProvidersPlugin {
             }
             rt.subscribe::<SearchProviders, secrets::SecretsEvent>(&actor)
                 .await;
+            if waiting_unseal {
+                let actor_wait = actor.clone();
+                let shutdown = rt.shutdown.clone();
+                tokio::spawn(async move {
+                    let vault = tokio::select! {
+                        () = shutdown.cancelled() => return,
+                        v = secrets::wait_unsealed(&mut vault_rx) => match v {
+                            Some(v) => v,
+                            None => return,
+                        },
+                    };
+                    let _ = actor_wait.tell(VaultUnsealed(vault)).await;
+                    tracing::info!("search-providers: vault unsealed; credentials loaded");
+                });
+            }
         });
         Ok(())
     }

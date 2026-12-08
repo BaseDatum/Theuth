@@ -201,17 +201,28 @@ impl runtime::Plugin for WebPlugin {
         );
         let rt = rt.clone();
         tokio::spawn(async move {
-            let vault = secrets::handle(&rt).await;
-            if vault.is_none() {
-                tracing::warn!("web: secrets vault unavailable; starting without API keys");
-            }
-            let creds: HashMap<String, String> = ["github"]
-                .iter()
-                .filter_map(|k| {
-                    let v = vault.as_ref()?.get(k, 0)?;
-                    Some((k.to_string(), v.as_str().to_owned()))
-                })
-                .collect();
+            let mut vault_rx = secrets::watch(&rt).await;
+            let (vault, waiting_unseal) = match vault_rx.borrow_and_update().clone() {
+                secrets::VaultState::Unsealed(v) => (Some(v), false),
+                secrets::VaultState::Sealed => {
+                    tracing::info!("web: vault sealed; waiting for unseal");
+                    (None, true)
+                }
+                secrets::VaultState::Unavailable => {
+                    tracing::warn!("web: secrets vault unavailable; starting without API keys");
+                    (None, false)
+                }
+            };
+            let load_creds = |v: Option<&secrets::Vault>| -> HashMap<String, String> {
+                ["github"]
+                    .iter()
+                    .filter_map(|k| {
+                        let val = v?.get(k, 0)?;
+                        Some(((*k).to_string(), val.as_str().to_owned()))
+                    })
+                    .collect()
+            };
+            let creds = load_creds(vault.as_deref());
             let providers: Vec<Arc<dyn Provider>> = cfg
                 .engines
                 .iter()
@@ -235,6 +246,29 @@ impl runtime::Plugin for WebPlugin {
             if let Err(e) = actor.register(WEB_ACTOR) {
                 tracing::error!("web: registering {WEB_ACTOR}: {e}");
                 return;
+            }
+            if waiting_unseal {
+                let actor_wait = actor.clone();
+                let engine_names = cfg.engines.clone();
+                let shutdown = rt.shutdown.clone();
+                tokio::spawn(async move {
+                    let vault = tokio::select! {
+                        () = shutdown.cancelled() => return,
+                        v = secrets::wait_unsealed(&mut vault_rx) => match v {
+                            Some(v) => v,
+                            None => return,
+                        },
+                    };
+                    let creds = load_creds(Some(&vault));
+                    if !creds.is_empty() {
+                        for name in &engine_names {
+                            if let Some(p) = engines::builtin(name, &creds) {
+                                let _ = actor_wait.ask(RegisterProvider(p)).await;
+                            }
+                        }
+                    }
+                    tracing::info!("web: vault unsealed; credentials loaded");
+                });
             }
             if let Some(reg) = rt.lookup_when::<ToolRegistry>(REGISTRY_ACTOR).await {
                 let _ = reg
