@@ -418,12 +418,13 @@ impl Tool for AgentPutTool {
          it after the user chose Hire / Hire paused / Replace on a draft card, or to update an existing agent \
          (including `theuth`'s own settings). From the root `theuth` desk, it may edit existing approved agents \
          directly with no approval, while new agent names are refused (use `agent_propose`); `theuth`'s own \
-         settings, budget or limits changes, un-pausing an agent over its monthly budget cap or rate limit, and \
-         pending hire proposals belong to the owner and are refused for desk callers. Other desks and subagent \
+         settings, budget or limits changes, setting or widening `environments`, un-pausing an agent over its \
+         monthly budget cap or rate limit, and pending hire proposals belong to the owner and are refused for desk \
+         callers (narrowing or clearing `environments` is allowed). Other desks and subagent \
          sessions may not call it: desks `agent_propose` and the user decides. When editing an existing agent, \
          omitted optional fields keep their stored values; pass `\"\"` to clear `model`, `effort`, `tools`, \
          `capabilities`, `memory_model`, or `memory_effort` to default, `[\"*\"]` to clear `mcp` to default (every \
-         server; `[]` = none), and `\"\"` or `\"none\"` to clear `budget` (owner only). `reports_to` must be \
+         server; `[]` = none), `[]` to clear `environments`, and `\"\"` or `\"none\"` to clear `budget` (owner only). `reports_to` must be \
          `theuth` or an existing agent on the roster and cannot form a cycle."
             .into()
     }
@@ -500,6 +501,14 @@ impl Tool for AgentPutTool {
         {
             return Ok(ToolOutput::err(format!(
                 "cannot change limits for `{name}` from a desk: limits belong to the owner (the Agents view or the owner's chat)"
+            )));
+        }
+        if caller.is_some()
+            && let Some(prev) = &old
+            && crate::file::widens_environments(&prev.environments, &file.environments)
+        {
+            return Ok(ToolOutput::err(format!(
+                "cannot set or widen environments for `{name}` from a desk: environments belong to the owner (the Agents view or the owner's chat)"
             )));
         }
         file.paused = target_paused;

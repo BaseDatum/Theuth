@@ -165,7 +165,7 @@ impl Tool for AgentDraftTool {
     fn description(&self) -> String {
         "Propose agents (hires) for the user's approval before anything is written. When the user describes a \
          standing role or asks to hire / add an agent, call `agents_list`, then this with 1..n drafts {name, \
-         title, reports_to, model?, effort?, tools?, mcp?, budget?, capabilities?, charter}. Each renders as a \
+         title, reports_to, model?, effort?, tools?, mcp?, budget?, capabilities?, environments?, charter}. Each renders as a \
          card (fields + charter) with three buttons: Hire, Hire paused, Discard — Replace instead of Hire when \
          the name already exists. Then STOP and wait: the press arrives as the user's next message (it begins \
          `[app agent-drafts …]`) naming the draft id and the choice; the receipt says which tool to call for \
@@ -192,6 +192,9 @@ impl Tool for AgentDraftTool {
         let mut seen = BTreeSet::new();
         for d in &args.agents {
             if let Err(e) = validate(d, &existing, desk.as_deref()) {
+                return Ok(ToolOutput::err(format!("agent_draft: {}: {e}", d.name)));
+            }
+            if let Err(e) = roster::validate_approved_environments(&d.environments).await {
                 return Ok(ToolOutput::err(format!("agent_draft: {}: {e}", d.name)));
             }
             if !seen.insert(d.name.as_str()) {
@@ -831,6 +834,20 @@ mod tests {
             AgentName::new("Ops").is_err()
                 && AgentName::new("").is_err()
                 && AgentName::new(&"a".repeat(33)).is_err()
+        );
+    }
+
+    #[test]
+    fn card_renders_environments_meta_when_present() {
+        let existing = BTreeSet::new();
+        let d = AgentDraft {
+            environments: vec!["acme-dev".into(), "acme-prod".into()],
+            ..draft("ops", "theuth")
+        };
+        let (src, _) = source(&[d], &existing, "e1", None);
+        assert!(
+            src.contains("environments `acme-dev, acme-prod`"),
+            "draft card must show listed environments: {src}"
         );
     }
 }

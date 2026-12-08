@@ -68,6 +68,19 @@ pub(crate) fn normalize_environments(raw: Vec<String>) -> Vec<String> {
     out
 }
 
+/// `true` when `next` adds at least one environment not already present in `prev`.
+pub(crate) fn widens_environments(prev: &[String], next: &[String]) -> bool {
+    next.iter().any(|env| !prev.iter().any(|old| old == env))
+}
+
+/// Environment names present in `prev` that were removed in `next` (order preserved).
+pub(crate) fn removed_environments(prev: &[String], next: &[String]) -> Vec<String> {
+    prev.iter()
+        .filter(|old| !next.iter().any(|env| env == *old))
+        .cloned()
+        .collect()
+}
+
 /// Parse one file's text as the agent `name`. `Err` is the user-facing reason
 /// (`agent name …`, `front matter: …`, `budget: …`, `tools: …`, `runs_in: …`,
 /// `memory: …`, `view_bytes: …`, `tail_…: …`, `profile: …`, `empty charter`,

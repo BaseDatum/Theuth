@@ -44,7 +44,7 @@ pub trait BoardsApi {
     #[method(name = "desk_open")]
     async fn desk_open(&self, name: String) -> RpcResult<SessionId>;
     /// Write `agents/<name>.md` from `file` (create or replace) — the file editor's save (67 §12).
-    #[method(name = "agent_put")]
+    #[method(name = "agent_put", with_extensions)]
     async fn agent_put(&self, file: roster::AgentFile) -> RpcResult<()>;
     /// Flip an agent's `paused:` line; paused agents receive no wakes (67 §6.4).
     #[method(name = "agent_pause")]
@@ -189,8 +189,24 @@ impl BoardsApiServer for Server {
         send(&roster_actor()?, roster::OpenDesk(name)).await
     }
 
-    async fn agent_put(&self, file: roster::AgentFile) -> RpcResult<()> {
-        roster_actor()?
+    async fn agent_put(&self, ext: &Extensions, file: roster::AgentFile) -> RpcResult<()> {
+        let actor = roster_actor()?;
+        let next_envs = roster::file::normalize_environments(file.environments.clone());
+        let old_envs = actor
+            .ask(roster::GetAgent(file.name.to_string()))
+            .await
+            .map(|f| f.environments)
+            .unwrap_or_default();
+        if roster::file::widens_environments(&old_envs, &next_envs)
+            && !secrets::rpc::human_press(ext)
+        {
+            return Err(jsonrpsee::types::ErrorObjectOwned::owned(
+                -32602,
+                "setting or widening agent environments requires an owner press in the Agents view",
+                None::<()>,
+            ));
+        }
+        actor
             .ask(roster::PutAgent(file))
             .await
             .map_err(|e| match e {
