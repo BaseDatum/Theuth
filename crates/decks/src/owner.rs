@@ -23,8 +23,9 @@ use std::time::Duration;
 use agent::repl::MontyPool;
 use chrono::{DateTime, Utc};
 use document::deck::{
-    CreateDeck, DeckCall, DeckCallReply, DeckCreated, DeckDocError, DeckDocSnapshot, DeckOp,
-    DeckScriptRef, DeckSection, SectionKind, SectionRevision,
+    CreateDeck, DeckCall, DeckCallReply, DeckCreated, DeckDocError, DeckDocPin, DeckDocSnapshot,
+    DeckMirrorSnapshot, DeckOp, DeckPinState, DeckScriptRef, DeckSection, ListPinnedDecks,
+    ReadDeckMirror, SectionKind, SectionRevision,
 };
 use document::{DocId, DocKind, DocumentActor, DocumentChanged, ListDocs, Principal};
 use kameo::actor::ActorRef;
@@ -49,11 +50,12 @@ use crate::mesh::{
     sanitize_and_validate_source_event, validate_engine_id,
 };
 use crate::model::{
-    DeckChanged, DeckDetail, DeckRuntimeEvent, DeckRuntimeStatus, DeckSnapshot, DeckSummary,
-    DeckTrustState, DeclaredAction, InteractErrorCode, InteractResponse, LastErrorInfo, LiveFrame,
-    MAX_INTERVAL_SECS, MAX_SCRIPT_CODE_BYTES, MetricSample, PendingApproval, RuntimeControlOp,
-    RuntimeState, RuntimeSummary, RuntimeSummaryState, ScriptCheckResult, ScriptMode,
-    ScriptRevision, ScriptStatus, TriggerSpec, canonical_json_string, clamp_interval_secs,
+    DeckChanged, DeckDetail, DeckPin, DeckRuntimeEvent, DeckRuntimeStatus, DeckSnapshot,
+    DeckSummary, DeckTrustState, DeclaredAction, InteractErrorCode, InteractResponse,
+    LastErrorInfo, LiveFrame, MAX_INTERVAL_SECS, MAX_SCRIPT_CODE_BYTES, MetricSample,
+    PendingApproval, RuntimeControlOp, RuntimeState, RuntimeSummary, RuntimeSummaryState,
+    ScriptCheckResult, ScriptMode, ScriptRevision, ScriptStatus, TriggerSpec,
+    canonical_json_string, clamp_interval_secs,
 };
 use crate::runtime::{
     DECK_POOL_MAX, DECK_TURN_CANCELLED, DeckCheckout, EmittedPayload, TurnContext, TurnEffects,
@@ -775,6 +777,42 @@ impl DeckSupervisor {
         match reply {
             DeckCallReply::Snapshot(s) => Ok(s),
             _ => Err("unexpected reply from document actor".into()),
+        }
+    }
+
+    /// Replica-safe Deck snapshot + `meta.pin` read that serves from any engine's replicated local
+    /// store without tripping the hub/home write gate (`NotHub`).
+    async fn read_doc_mirror(&self, deck_id: &str) -> Result<DeckMirrorSnapshot, String> {
+        self.shared
+            .document
+            .ask(ReadDeckMirror {
+                doc: DocId(deck_id.to_owned()),
+            })
+            .send()
+            .await
+            .map_err(|e| format!("{e}"))
+    }
+
+    /// One-time idempotent migration of a pre-replication `deck_meta` pin into the Deck Y.Doc's
+    /// replicated `meta.pin` map (`only_if_unset: true` guarantees an existing replicated pin or
+    /// unpin tombstone is never overwritten).
+    async fn migrate_legacy_pin(&self, deck_id: &str, legacy_pin: &DeckPin) {
+        if let Err(e) = self
+            .doc_op(
+                deck_id,
+                Principal::Helper,
+                DeckOp::SetPin {
+                    pin: Some(to_doc_pin(legacy_pin)),
+                    only_if_unset: true,
+                },
+            )
+            .await
+        {
+            tracing::debug!(
+                deck = %deck_id,
+                error = %e,
+                "deck pin migration skipped (non-serving or unavailable)"
+            );
         }
     }
 
@@ -2495,6 +2533,24 @@ fn validate_action_args(decl: &DeclaredAction, args: &Value) -> Result<(), Strin
 // Supervisor Actor Messages
 // ---------------------------------------------------------------------------
 
+fn to_doc_pin(pin: &DeckPin) -> DeckDocPin {
+    DeckDocPin {
+        icon: pin.icon.clone(),
+        color: pin.color.clone(),
+        label: pin.label.clone(),
+        order: pin.order,
+    }
+}
+
+fn from_doc_pin(pin: &DeckDocPin) -> DeckPin {
+    DeckPin {
+        icon: pin.icon.clone(),
+        color: pin.color.clone(),
+        label: pin.label.clone(),
+        order: pin.order,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ListDecks {
     pub limit: Option<u32>,
@@ -2504,16 +2560,7 @@ impl Message<ListDecks> for DeckSupervisor {
     type Reply = Result<Vec<DeckSummary>, String>;
 
     async fn handle(&mut self, m: ListDecks, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        let docs = self
-            .shared
-            .document
-            .ask(ListDocs {
-                kind: Some(DocKind::Deck),
-                limit: Some(m.limit.unwrap_or(100)),
-            })
-            .send()
-            .await
-            .map_err(|e| format!("{e}"))?;
+        let page_limit = m.limit.unwrap_or(100);
 
         let meta_by_id: HashMap<String, DeckRecord> = self
             .shared
@@ -2525,6 +2572,78 @@ impl Message<ListDecks> for DeckSupervisor {
             .map(|r| (r.deck_id.clone(), r))
             .collect();
 
+        // One-time idempotent migration for any legacy `deck_meta` pin whose Deck Y.Doc has not
+        // yet recorded `meta.pin` (`DeckPinState::Unset`).
+        let mut unmigrated_legacy_ids: HashSet<String> = HashSet::new();
+        for rec in meta_by_id.values() {
+            if let Some(ref legacy_pin) = rec.pin
+                && !self.shared.is_deleted(&rec.deck_id)
+                && let Ok(mirror) = self.read_doc_mirror(&rec.deck_id).await
+                && matches!(mirror.pin_state, DeckPinState::Unset)
+            {
+                self.migrate_legacy_pin(&rec.deck_id, legacy_pin).await;
+                if let Ok(after) = self.read_doc_mirror(&rec.deck_id).await
+                    && matches!(after.pin_state, DeckPinState::Unset)
+                {
+                    unmigrated_legacy_ids.insert(rec.deck_id.clone());
+                }
+            }
+        }
+
+        let page_docs = self
+            .shared
+            .document
+            .ask(ListDocs {
+                kind: Some(DocKind::Deck),
+                limit: Some(page_limit),
+            })
+            .send()
+            .await
+            .map_err(|e| format!("{e}"))?;
+
+        // Always include every pinned deck regardless of `limit`: fetch pinned decks from the
+        // replicated document store separately and union with the limited page without duplicates.
+        let pinned_entries = self
+            .shared
+            .document
+            .ask(ListPinnedDecks)
+            .send()
+            .await
+            .map_err(|e| format!("{e}"))?;
+
+        let mut seen: HashSet<String> =
+            HashSet::with_capacity(page_docs.len() + pinned_entries.len());
+        let mut docs = Vec::with_capacity(page_docs.len() + pinned_entries.len());
+        for d in page_docs {
+            if seen.insert(d.id.as_str().to_owned()) {
+                docs.push(d);
+            }
+        }
+        for entry in pinned_entries {
+            if seen.insert(entry.summary.id.as_str().to_owned()) {
+                docs.push(entry.summary);
+            }
+        }
+        if !unmigrated_legacy_ids.is_empty()
+            && unmigrated_legacy_ids.iter().any(|id| !seen.contains(id))
+            && let Ok(all_docs) = self
+                .shared
+                .document
+                .ask(ListDocs {
+                    kind: Some(DocKind::Deck),
+                    limit: Some(u32::MAX),
+                })
+                .send()
+                .await
+        {
+            for d in all_docs {
+                let id = d.id.as_str().to_owned();
+                if unmigrated_legacy_ids.contains(&id) && seen.insert(id) {
+                    docs.push(d);
+                }
+            }
+        }
+
         let mut out = Vec::with_capacity(docs.len());
         for d in docs {
             let id = d.id.as_str().to_owned();
@@ -2532,16 +2651,24 @@ impl Message<ListDecks> for DeckSupervisor {
                 continue;
             }
             let (status, _, _) = self.get_runtime_snapshot(&id).await?;
-            let doc_snap = self.read_doc(&id, Principal::Helper).await.ok();
-            let pin = meta_by_id.get(&id).and_then(|r| r.pin.clone());
+            let mirror = self.read_doc_mirror(&id).await.ok();
+            let pin = match mirror.as_ref().map(|m| &m.pin_state) {
+                Some(DeckPinState::Pinned(p)) => Some(from_doc_pin(p)),
+                Some(DeckPinState::Unpinned) => None,
+                Some(DeckPinState::Unset) | None => meta_by_id.get(&id).and_then(|r| r.pin.clone()),
+            };
+            if let Some(ref m_snap) = mirror
+                && !matches!(m_snap.pin_state, DeckPinState::Unset)
+                && meta_by_id.get(&id).and_then(|r| r.pin.as_ref()) != pin.as_ref()
+            {
+                let _ = self.shared.store.cache_pin(&id, pin.as_ref()).await;
+            }
+            let doc_snap = mirror.as_ref().map(|m| &m.doc);
             out.push(DeckSummary {
                 id,
                 title: d.title,
-                description: doc_snap
-                    .as_ref()
-                    .map(|s| s.description.clone())
-                    .unwrap_or_default(),
-                section_count: doc_snap.as_ref().map(|s| s.sections.len()).unwrap_or(0),
+                description: doc_snap.map(|s| s.description.clone()).unwrap_or_default(),
+                section_count: doc_snap.map(|s| s.sections.len()).unwrap_or(0),
                 session_id: status.session_id,
                 state: status.state,
                 stale: status.stale,
@@ -2860,6 +2987,14 @@ impl Message<RecoverEnabledDecksMsg> for DeckSupervisor {
                 );
                 self.cleanup_deleted_deck(&rec.deck_id, String::new()).await;
                 continue;
+            }
+            // One-time idempotent migration of pre-replication `deck_meta` pins into the Deck
+            // Y.Doc's replicated `meta.pin` map so pins replicate across mesh engines.
+            if let Some(ref legacy_pin) = rec.pin
+                && let Ok(mirror) = self.read_doc_mirror(&rec.deck_id).await
+                && matches!(mirror.pin_state, DeckPinState::Unset)
+            {
+                self.migrate_legacy_pin(&rec.deck_id, legacy_pin).await;
             }
             // Index every live Deck session on boot so approval routing and Deck-session guards
             // work even before the first RPC or Start after restart.
@@ -3247,7 +3382,8 @@ impl Message<ScheduleSetMsg> for DeckSupervisor {
     }
 }
 
-/// Owner-only sidebar pin update persisted on `deck_meta`.
+/// Owner-only sidebar pin update persisted in the replicated Deck Y.Doc (`meta.pin`) and mirrored
+/// into the engine-local `deck_meta` cache.
 #[derive(Clone, Debug)]
 pub struct PinSetMsg {
     pub deck_id: String,
@@ -3264,10 +3400,80 @@ impl Message<PinSetMsg> for DeckSupervisor {
     async fn handle(&mut self, m: PinSetMsg, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let doc = self.verify_deck_exists(&m.deck_id).await?;
         self.shared.check_deck_project_active(&m.deck_id).await?;
+
+        let existing_pin = match self.read_doc_mirror(&m.deck_id).await {
+            Ok(mirror) => match mirror.pin_state {
+                DeckPinState::Pinned(p) => Some(from_doc_pin(&p)),
+                DeckPinState::Unpinned => None,
+                DeckPinState::Unset => self
+                    .shared
+                    .store
+                    .get_deck(&m.deck_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|r| r.pin),
+            },
+            Err(_) => self
+                .shared
+                .store
+                .get_deck(&m.deck_id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|r| r.pin),
+        };
+
+        let max_other_order = if m.pinned && m.order.is_none() && existing_pin.is_none() {
+            let mut max_order: Option<i64> = None;
+            if let Ok(pinned_entries) = self.shared.document.ask(ListPinnedDecks).send().await {
+                for entry in pinned_entries {
+                    if entry.summary.id.as_str() != m.deck_id {
+                        max_order =
+                            Some(max_order.map_or(entry.pin.order, |cur| cur.max(entry.pin.order)));
+                    }
+                }
+            }
+            if let Ok(records) = self.shared.store.list_decks().await {
+                for rec in records {
+                    if rec.deck_id != m.deck_id
+                        && let Some(p) = rec.pin
+                    {
+                        max_order = Some(max_order.map_or(p.order, |cur| cur.max(p.order)));
+                    }
+                }
+            }
+            max_order
+        } else {
+            None
+        };
+
+        let next_pin = DeckStore::resolve_pin_update(
+            existing_pin.as_ref(),
+            max_other_order,
+            m.pinned,
+            m.icon,
+            m.color,
+            m.label,
+            m.order,
+        )
+        .map_err(|e| format!("{e:#}"))?;
+
+        self.doc_op(
+            &m.deck_id,
+            Principal::Owner { device: None },
+            DeckOp::SetPin {
+                pin: next_pin.as_ref().map(to_doc_pin),
+                only_if_unset: false,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
         let rec = self
             .shared
             .store
-            .set_pin(&m.deck_id, m.pinned, m.icon, m.color, m.label, m.order)
+            .cache_pin(&m.deck_id, next_pin.as_ref())
             .await
             .map_err(|e| format!("{e:#}"))?;
         let (status, _, _) = self.get_runtime_snapshot(&m.deck_id).await?;

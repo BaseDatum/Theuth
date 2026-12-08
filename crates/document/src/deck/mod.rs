@@ -35,7 +35,9 @@ use yrs::{
 use crate::FRAGMENT;
 use crate::actor::{DocumentActor, Homing, Open};
 use crate::hub::{DocError, Refusal};
-use crate::meta::{AgentStyle, Binding, DocId, DocKind, DocMeta, DocumentChanged, Principal};
+use crate::meta::{
+    AgentStyle, Binding, DocId, DocKind, DocMeta, DocSummary, DocumentChanged, Principal,
+};
 use crate::relay::{Client, CreateReq};
 
 fn now_ms() -> i64 {
@@ -252,6 +254,55 @@ pub struct DeckFocus {
     pub by: String,
     /// Timestamp (Unix ms).
     pub at: i64,
+}
+
+/// Sidebar pin metadata stored in the replicated Deck Y.Doc under `meta.pin`.
+///
+/// Replication mechanism: `DocKind::Deck` Y.Doc state replicates across all mesh engines via
+/// `theuth/docsync/1` (`crates/document/src/docsync.rs:484-503`, started in
+/// `crates/document/src/lib.rs:411`) and the pre-docsync `documents/mirror/` fallback
+/// (`crates/document/src/mirror.rs:1-15`, `crates/document/src/lib.rs:413-420`), both converging
+/// through `DocumentActor::merge_foreign_yjs` (`crates/document/src/actor.rs:3207-3304`). By
+/// contrast, `crates/decks/src/store.rs` (`deck_meta`) is strictly engine-local SQLite and never
+/// attached to `replica`. Storing the pin in `meta.pin` (following `meta.focus`) replicates pins
+/// and unpin tombstones across machines while keeping `deck_meta` as a local cache.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeckDocPin {
+    pub icon: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub order: i64,
+}
+
+/// Tri-state pin representation read from `meta.pin` in a Deck Y.Doc.
+///
+/// - `Unset`: `meta.pin` has never been written (legacy deck eligible for one-time idempotent
+///   migration from local `deck_meta`).
+/// - `Pinned(DeckDocPin)`: actively pinned (`meta.pin.pinned == true`).
+/// - `Unpinned`: explicitly unpinned tombstone (`meta.pin.pinned == false`), so an unpin
+///   replicates across engines and cannot be resurrected by an older replica or legacy `deck_meta`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeckPinState {
+    Unset,
+    Pinned(DeckDocPin),
+    Unpinned,
+}
+
+/// Replica-safe snapshot returned by [`ReadDeckMirror`]: carries the Deck's collaborative state
+/// plus its replicated `meta.pin` state without requiring the hub/home write gate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeckMirrorSnapshot {
+    pub doc: DeckDocSnapshot,
+    pub pin_state: DeckPinState,
+}
+
+/// One pinned Deck discovered from the replicated local document store by [`ListPinnedDecks`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct PinnedDeckEntry {
+    pub summary: DocSummary,
+    pub pin: DeckDocPin,
 }
 
 /// Read-only script pointer mirrored into `script_refs` for collaborative UI display.
@@ -812,6 +863,7 @@ pub(crate) fn validate_raw_update(doc: &Doc, update: &[u8], by: &Principal) -> R
 
     let (
         before_script_refs,
+        before_pin,
         before_bad_ranks,
         before_section_count,
         before_oversized_content,
@@ -824,6 +876,7 @@ pub(crate) fn validate_raw_update(doc: &Doc, update: &[u8], by: &Principal) -> R
             .iter(&txn)
             .map(|(k, v)| (k.to_owned(), format!("{v:?}")))
             .collect();
+        let pin_before = maps.meta.get(&txn, "pin").map(|v| format!("{v:?}"));
         let bad_ranks: BTreeSet<String> = maps
             .order
             .iter(&txn)
@@ -861,7 +914,9 @@ pub(crate) fn validate_raw_update(doc: &Doc, update: &[u8], by: &Principal) -> R
                 }
             }
         }
-        (sr, bad_ranks, sec_count, oversized, bad_revs, bad_kinds)
+        (
+            sr, pin_before, bad_ranks, sec_count, oversized, bad_revs, bad_kinds,
+        )
     };
 
     scratch
@@ -879,6 +934,13 @@ pub(crate) fn validate_raw_update(doc: &Doc, update: &[u8], by: &Principal) -> R
             .collect();
         if after_script_refs != before_script_refs {
             return Err("script_refs_readonly: script_refs is engine-managed".into());
+        }
+    }
+
+    if by.member().is_some() {
+        let after_pin = maps.meta.get(&txn, "pin").map(|v| format!("{v:?}"));
+        if after_pin != before_pin {
+            return Err("pin_owner_only: meta.pin is owner-only".into());
         }
     }
 
@@ -942,6 +1004,34 @@ pub(crate) fn validate_raw_update(doc: &Doc, update: &[u8], by: &Principal) -> R
     }
 
     Ok(())
+}
+
+/// Read the replicated sidebar pin state (`meta.pin`) from any Deck `yrs::Doc`.
+pub fn read_pin(doc: &Doc) -> DeckPinState {
+    let maps = Maps::of(doc);
+    let txn = doc.transact();
+    read_pin_in_txn(&maps, &txn)
+}
+
+fn read_pin_in_txn<T: ReadTxn>(maps: &Maps, txn: &T) -> DeckPinState {
+    let Some(Out::Any(any)) = maps.meta.get(txn, "pin") else {
+        return DeckPinState::Unset;
+    };
+    if !map_bool(&any, "pinned").unwrap_or(false) {
+        return DeckPinState::Unpinned;
+    }
+    let Some(icon) = map_str(&any, "icon").filter(|s| !s.is_empty()) else {
+        return DeckPinState::Unpinned;
+    };
+    let color = map_str(&any, "color").filter(|s| !s.is_empty());
+    let label = map_str(&any, "label").filter(|s| !s.is_empty());
+    let order = map_i64(&any, "order").unwrap_or(0);
+    DeckPinState::Pinned(DeckDocPin {
+        icon,
+        color,
+        label,
+        order,
+    })
 }
 
 /// Read the complete collaborative Deck snapshot from any `yrs::Doc`.
@@ -1216,10 +1306,39 @@ pub enum DeckOp {
     Focus {
         section_id: Option<String>,
     },
+    /// Owner-only update to the replicated sidebar pin (`meta.pin`).
+    ///
+    /// When `pin` is `None`, writes an explicit unpin tombstone (`{"pinned": false, "at": now}`)
+    /// rather than deleting the key so the unpin replicates and cannot be resurrected by an older
+    /// replica or legacy `deck_meta` migration. When `only_if_unset` is `true`, the write is a
+    /// no-op if `meta.pin` is already set (`Pinned` or `Unpinned`), making migration idempotent.
+    SetPin {
+        pin: Option<DeckDocPin>,
+        #[serde(default)]
+        only_if_unset: bool,
+    },
     UpdateScriptRef {
         script_ref: DeckScriptRef,
     },
 }
+
+/// Replica-safe read of a Deck document's snapshot and replicated `meta.pin` state.
+///
+/// Unlike [`DeckCall`] (which enforces `gate_here` for hub/home authority), `ReadDeckMirror`
+/// serves from any engine's replicated local store (`self.open` when loaded, or a read-only
+/// `self.store.load` when closed) — mirroring `Outline` and `Markdown` (`crates/document/src/hub.rs:4-5`).
+#[derive(Clone, Debug)]
+pub struct ReadDeckMirror {
+    pub doc: DocId,
+}
+
+/// Replica-safe listing of every live `DocKind::Deck` document whose replicated `meta.pin` is
+/// currently pinned (`DeckPinState::Pinned`).
+///
+/// Used by `ListDecks` so pinned decks older than the `limit` page are always returned, and so
+/// non-hub mesh engines discover replicated pins without a pre-populated local `deck_meta` cache.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ListPinnedDecks;
 
 /// Execute a collaborative Deck document operation on [`DocumentActor`].
 #[derive(Clone, Debug)]
@@ -1913,6 +2032,59 @@ impl DocumentActor {
                 .await?;
                 Ok(DeckCallReply::Ok)
             }
+            DeckOp::SetPin { pin, only_if_unset } => {
+                if m.by.member().is_some() {
+                    return Err(DeckDocError::Forbidden(
+                        "not_owner: members cannot pin decks".into(),
+                    ));
+                }
+                let prev_updated_ms = self.deck_open(&m.doc)?.meta.updated_ms;
+                let wrote = self
+                    .deck_write(&m.doc, m.by, |maps, txn, _who, now| {
+                        if only_if_unset
+                            && !matches!(read_pin_in_txn(maps, txn), DeckPinState::Unset)
+                        {
+                            return Ok((false, false));
+                        }
+                        let mut p: HashMap<String, Any> = HashMap::new();
+                        match pin {
+                            Some(ref spec) => {
+                                p.insert("pinned".into(), Any::Bool(true));
+                                p.insert("icon".into(), Any::String(spec.icon.clone().into()));
+                                if let Some(ref color) = spec.color {
+                                    p.insert("color".into(), Any::String(color.clone().into()));
+                                }
+                                if let Some(ref label) = spec.label {
+                                    p.insert("label".into(), Any::String(label.clone().into()));
+                                }
+                                p.insert("order".into(), any_int(spec.order));
+                                p.insert("at".into(), any_int(now));
+                            }
+                            None => {
+                                // Explicit tombstone: replicates over Y.Map LWW and prevents legacy
+                                // `deck_meta` migration or an older replica from resurrecting the pin.
+                                p.insert("pinned".into(), Any::Bool(false));
+                                p.insert("at".into(), any_int(now));
+                            }
+                        }
+                        maps.meta.insert(txn, "pin", Any::Map(p.into()));
+                        Ok((true, true))
+                    })
+                    .await?;
+                if wrote {
+                    self.deck_pin_cache.remove(&m.doc);
+                    if let Some(o) = self.open.get_mut(&m.doc) {
+                        // Sidebar pin metadata must not scramble "recently updated" ordering.
+                        o.meta.updated_ms = prev_updated_ms;
+                    }
+                    // Snapshot immediately so `docsync` broadcasts the pin/unpin right away and
+                    // mirror fallback stays current.
+                    if let Err(e) = self.snapshot(&m.doc, None) {
+                        tracing::warn!(doc = %m.doc, error = %e, "deck pin snapshot failed");
+                    }
+                }
+                Ok(DeckCallReply::Ok)
+            }
             DeckOp::UpdateScriptRef { script_ref } => {
                 if !matches!(m.by, Principal::Helper) {
                     return Err(DeckDocError::Forbidden(
@@ -2021,6 +2193,90 @@ impl Message<DeckCall> for DocumentActor {
         };
         tx.send(self.deck_call(m).await);
         reply
+    }
+}
+
+impl Message<ReadDeckMirror> for DocumentActor {
+    type Reply = Result<DeckMirrorSnapshot, DeckDocError>;
+
+    async fn handle(
+        &mut self,
+        m: ReadDeckMirror,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if let Some(o) = self.open.get(&m.doc) {
+            if o.meta.kind != DocKind::Deck {
+                return Err(DeckDocError::NotADeck(format!(
+                    "{} is a {}, not a deck",
+                    m.doc, o.meta.kind
+                )));
+            }
+            return Ok(DeckMirrorSnapshot {
+                doc: read_snapshot(o.meta.id.as_str(), &o.meta.title, &o.doc),
+                pin_state: read_pin(&o.doc),
+            });
+        }
+        let loaded = self
+            .store
+            .load(&m.doc)
+            .map_err(|e| DeckDocError::NotFound(format!("{e:#}")))?;
+        if loaded.meta.kind != DocKind::Deck {
+            return Err(DeckDocError::NotADeck(format!(
+                "{} is a {}, not a deck",
+                m.doc, loaded.meta.kind
+            )));
+        }
+        let pin_state = read_pin(&loaded.doc);
+        let disk_id = self.store.disk_identity(&m.doc);
+        self.deck_pin_cache
+            .insert(m.doc, (disk_id, pin_state.clone()));
+        Ok(DeckMirrorSnapshot {
+            doc: read_snapshot(loaded.meta.id.as_str(), &loaded.meta.title, &loaded.doc),
+            pin_state,
+        })
+    }
+}
+
+impl Message<ListPinnedDecks> for DocumentActor {
+    type Reply = Result<Vec<PinnedDeckEntry>, String>;
+
+    async fn handle(
+        &mut self,
+        _: ListPinnedDecks,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let all_decks = self
+            .store
+            .list(Some(DocKind::Deck), u32::MAX)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        let mut out = Vec::new();
+        for summary in all_decks {
+            let pin_state = if let Some(o) = self.open.get(&summary.id) {
+                read_pin(&o.doc)
+            } else {
+                let disk_id = self.store.disk_identity(&summary.id);
+                if let Some((cached_id, cached_state)) = self.deck_pin_cache.get(&summary.id)
+                    && *cached_id == disk_id
+                {
+                    cached_state.clone()
+                } else {
+                    match self.store.load(&summary.id) {
+                        Ok(loaded) => {
+                            let state = read_pin(&loaded.doc);
+                            self.deck_pin_cache
+                                .insert(summary.id.clone(), (disk_id, state.clone()));
+                            state
+                        }
+                        Err(_) => continue,
+                    }
+                }
+            };
+            if let DeckPinState::Pinned(pin) = pin_state {
+                out.push(PinnedDeckEntry { summary, pin });
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -4371,5 +4627,279 @@ mod tests {
             serde_json::from_value::<SectionKind>(json!("model_3d")).unwrap(),
             SectionKind::Model3d
         );
+    }
+
+    #[tokio::test]
+    async fn deck_meta_pin_tombstone_idempotent_migration_and_mirror_read_on_replica() {
+        let env_a = test_env().await;
+        let created = env_a
+            .actor
+            .ask(CreateDeck {
+                title: Some("Replicated Pin Deck".into()),
+                description: Some("Tracks mesh pin state".into()),
+                by: owner(),
+            })
+            .await
+            .unwrap();
+
+        // Initially unset in meta.pin.
+        let initial = env_a
+            .actor
+            .ask(ReadDeckMirror {
+                doc: created.doc.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(initial.pin_state, DeckPinState::Unset);
+        assert!(env_a.actor.ask(ListPinnedDecks).await.unwrap().is_empty());
+
+        // Member cannot set meta.pin via DeckCall.
+        let guest = Principal::Member {
+            pub_: "guest-pub".into(),
+            device: None,
+        };
+        let mut meta = env_a.store.read_meta(&created.doc).unwrap();
+        meta.members.push(Member {
+            pub_: "guest-pub".into(),
+            name: "Guest".into(),
+            color: "#22aa88".into(),
+            role: Role::Editor,
+            added_ms: now_ms(),
+            via: Some("lnk_test".into()),
+            last_seen_ms: 0,
+        });
+        env_a.store.write_meta(&meta).await.unwrap();
+        env_a.actor.stop_gracefully().await.unwrap();
+        env_a.actor.wait_for_shutdown().await;
+        let env_a = test_env_with_cfg(env_a.dir, crate::DocumentsConfig::default()).await;
+        let member_pin_err = env_a
+            .actor
+            .ask(DeckCall {
+                doc: created.doc.clone(),
+                by: guest.clone(),
+                op: DeckOp::SetPin {
+                    pin: Some(DeckDocPin {
+                        icon: "rocket".into(),
+                        color: None,
+                        label: None,
+                        order: 0,
+                    }),
+                    only_if_unset: false,
+                },
+            })
+            .await;
+        assert!(matches!(
+            member_pin_err,
+            Err(kameo::error::SendError::HandlerError(DeckDocError::Forbidden(ref m)))
+            if m.contains("not_owner")
+        ));
+
+        // Member cannot mutate meta.pin via raw ApplyUpdate either.
+        let raw_doc = Doc::new();
+        {
+            let maps = Maps::of(&raw_doc);
+            let mut txn = raw_doc.transact_mut();
+            let mut p: HashMap<String, Any> = HashMap::new();
+            p.insert("pinned".into(), Any::Bool(true));
+            p.insert("icon".into(), Any::String("siren".into()));
+            p.insert("order".into(), any_int(0));
+            maps.meta.insert(&mut txn, "pin", Any::Map(p.into()));
+        }
+        let raw_update = raw_doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        let raw_err = env_a
+            .actor
+            .ask(ApplyUpdate {
+                doc: created.doc.clone(),
+                update: base64::engine::general_purpose::STANDARD.encode(&raw_update),
+                by: guest,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            raw_err.to_string().contains("pin_owner_only"),
+            "expected pin_owner_only, got {raw_err}"
+        );
+
+        // One-time migration (`only_if_unset: true`) writes pin when Unset, then becomes a no-op.
+        let migrated = DeckDocPin {
+            icon: "rocket".into(),
+            color: Some("faience".into()),
+            label: Some("Launch".into()),
+            order: 2,
+        };
+        env_a
+            .actor
+            .ask(DeckCall {
+                doc: created.doc.clone(),
+                by: Principal::Helper,
+                op: DeckOp::SetPin {
+                    pin: Some(migrated.clone()),
+                    only_if_unset: true,
+                },
+            })
+            .await
+            .unwrap();
+        // Second migration attempt with different values must be ignored (idempotent).
+        env_a
+            .actor
+            .ask(DeckCall {
+                doc: created.doc.clone(),
+                by: Principal::Helper,
+                op: DeckOp::SetPin {
+                    pin: Some(DeckDocPin {
+                        icon: "flame".into(),
+                        color: None,
+                        label: None,
+                        order: 99,
+                    }),
+                    only_if_unset: true,
+                },
+            })
+            .await
+            .unwrap();
+        let after_mig = env_a
+            .actor
+            .ask(ReadDeckMirror {
+                doc: created.doc.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(after_mig.pin_state, DeckPinState::Pinned(migrated.clone()));
+
+        // Sync to Engine B (non-serving replica whose hub is Engine A) via docsync ApplyDocSync.
+        let env_b = test_env().await;
+        env_b
+            .actor
+            .tell(SelfId(mesh::EngineId("engine-b".into())))
+            .await
+            .unwrap();
+        env_b
+            .actor
+            .tell(mesh::MeshEvent::Lease(mesh::LeaseState {
+                holder: Some(mesh::EngineId("engine-a".into())),
+                since_ms: 0,
+                reason: "test".into(),
+            }))
+            .await
+            .unwrap();
+
+        let crate::docsync::DocSyncEncodeReply::Open(Some(encoded)) = env_a
+            .actor
+            .ask(crate::docsync::DocSyncEncode {
+                doc: created.doc.clone(),
+                peer_sv: None,
+                peer_ds_hash: None,
+                need_meta: true,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected open docsync encode on engine A");
+        };
+        env_b
+            .actor
+            .ask(crate::docsync::ApplyDocSync {
+                doc: created.doc.clone(),
+                update: encoded.update,
+                meta: encoded.meta,
+            })
+            .await
+            .unwrap();
+
+        // On non-serving Engine B, DeckCall returns NotHub, while ReadDeckMirror and
+        // ListPinnedDecks serve the replicated pin directly from B's local mirror.
+        assert!(
+            env_b
+                .actor
+                .ask(DeckCall {
+                    doc: created.doc.clone(),
+                    by: owner(),
+                    op: DeckOp::Read,
+                })
+                .await
+                .is_err()
+        );
+        let b_mirror = env_b
+            .actor
+            .ask(ReadDeckMirror {
+                doc: created.doc.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(b_mirror.pin_state, DeckPinState::Pinned(migrated.clone()));
+        let b_pinned = env_b.actor.ask(ListPinnedDecks).await.unwrap();
+        assert_eq!(b_pinned.len(), 1);
+        assert_eq!(b_pinned[0].summary.id, created.doc);
+        assert_eq!(b_pinned[0].pin, migrated);
+
+        // Unpin on Engine A writes explicit tombstone (`pinned: false`), blocks re-migration, and
+        // replicates to Engine B.
+        env_a
+            .actor
+            .ask(DeckCall {
+                doc: created.doc.clone(),
+                by: owner(),
+                op: DeckOp::SetPin {
+                    pin: None,
+                    only_if_unset: false,
+                },
+            })
+            .await
+            .unwrap();
+        // Tombstone must NOT be overwritten by a late `only_if_unset: true` migration.
+        env_a
+            .actor
+            .ask(DeckCall {
+                doc: created.doc.clone(),
+                by: Principal::Helper,
+                op: DeckOp::SetPin {
+                    pin: Some(migrated.clone()),
+                    only_if_unset: true,
+                },
+            })
+            .await
+            .unwrap();
+        let a_after_unpin = env_a
+            .actor
+            .ask(ReadDeckMirror {
+                doc: created.doc.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(a_after_unpin.pin_state, DeckPinState::Unpinned);
+
+        let crate::docsync::DocSyncEncodeReply::Open(Some(unpin_encoded)) = env_a
+            .actor
+            .ask(crate::docsync::DocSyncEncode {
+                doc: created.doc.clone(),
+                peer_sv: Some(encoded.sv),
+                peer_ds_hash: Some(encoded.ds_hash),
+                need_meta: false,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected incremental docsync diff for unpin tombstone");
+        };
+        env_b
+            .actor
+            .ask(crate::docsync::ApplyDocSync {
+                doc: created.doc.clone(),
+                update: unpin_encoded.update,
+                meta: unpin_encoded.meta,
+            })
+            .await
+            .unwrap();
+        let b_after_unpin = env_b
+            .actor
+            .ask(ReadDeckMirror {
+                doc: created.doc.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(b_after_unpin.pin_state, DeckPinState::Unpinned);
+        assert!(env_b.actor.ask(ListPinnedDecks).await.unwrap().is_empty());
     }
 }

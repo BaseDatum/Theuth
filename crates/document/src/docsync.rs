@@ -402,16 +402,20 @@ impl Message<DocSyncOpenStates> for DocumentActor {
 
 /// Encoded Yjs update ready to send to a peer.
 #[derive(Clone, Debug)]
-struct EncodedUpdate {
-    update: Vec<u8>,
-    meta: Option<Vec<u8>>,
-    sv: Vec<u8>,
-    ds_hash: u64,
+pub struct EncodedUpdate {
+    /// Yjs v1 update bytes (diff against peer SV or full state).
+    pub update: Vec<u8>,
+    /// Optional serialized `meta.json` bytes for peer bootstrap.
+    pub meta: Option<Vec<u8>>,
+    /// Sender's current Yjs v1 state vector.
+    pub sv: Vec<u8>,
+    /// Sender's current canonical delete-set hash.
+    pub ds_hash: u64,
 }
 
 /// Reply to [`DocSyncEncode`].
 #[derive(kameo::Reply)]
-enum DocSyncEncodeReply {
+pub enum DocSyncEncodeReply {
     /// Document is open in the actor; `None` means `needs_send == false` (skip).
     Open(Option<EncodedUpdate>),
     /// Document is not currently open in the actor; load and encode off-actor.
@@ -419,11 +423,15 @@ enum DocSyncEncodeReply {
 }
 
 /// `ask` → encode a diff (or full state + optional `meta.json`) if `doc` is currently open.
-struct DocSyncEncode {
-    doc: DocId,
-    peer_sv: Option<Vec<u8>>,
-    peer_ds_hash: Option<u64>,
-    need_meta: bool,
+pub struct DocSyncEncode {
+    /// Document to encode.
+    pub doc: DocId,
+    /// Peer's last known Yjs v1 state vector, if any.
+    pub peer_sv: Option<Vec<u8>>,
+    /// Peer's last known canonical delete-set hash, if any.
+    pub peer_ds_hash: Option<u64>,
+    /// Whether to attach serialized `meta.json` for peer bootstrap.
+    pub need_meta: bool,
 }
 
 impl Message<DocSyncEncode> for DocumentActor {
@@ -465,16 +473,21 @@ impl Message<DocSyncEncode> for DocumentActor {
 
 /// Reply to [`ApplyDocSync`].
 #[derive(kameo::Reply)]
-struct ApplyDocSyncReply {
-    applied: Applied,
-    state: Option<(Vec<u8>, u64)>,
+pub struct ApplyDocSyncReply {
+    /// How the incoming update was applied to the local store/actor.
+    pub applied: Applied,
+    /// Post-merge `(sv_v1, ds_hash)` when the document exists locally.
+    pub state: Option<(Vec<u8>, u64)>,
 }
 
 /// `ask` → merge an incoming docsync update through [`DocumentActor::merge_foreign_yjs`].
-struct ApplyDocSync {
-    doc: DocId,
-    update: Vec<u8>,
-    meta: Option<Vec<u8>>,
+pub struct ApplyDocSync {
+    /// Target document id.
+    pub doc: DocId,
+    /// Yjs v1 update bytes (diff or full state).
+    pub update: Vec<u8>,
+    /// Optional serialized `meta.json` bytes for peer bootstrap/merge.
+    pub meta: Option<Vec<u8>>,
 }
 
 impl Message<ApplyDocSync> for DocumentActor {

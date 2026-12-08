@@ -234,7 +234,7 @@ pub fn renderer_connected(rt: &Runtime) -> bool {
 #[cfg(test)]
 static TEST_FEED_OVERRIDE: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
 
-#[cfg(test)]
+#[cfg(all(test, feature = "inproc-monty"))]
 pub(crate) fn set_test_feed_override(state: Option<bool>) {
     let val = match state {
         None => -1,
