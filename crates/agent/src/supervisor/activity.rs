@@ -662,6 +662,7 @@ mod tests {
                     actor: LiveActor::Acp(actor.clone()),
                     parent: Some((self.parent, name.to_owned())),
                     kind: crate::SessionKind::Chat,
+                    direct_owner_turn: None,
                 },
             );
             (child, actor)

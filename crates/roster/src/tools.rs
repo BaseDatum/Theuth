@@ -111,6 +111,31 @@ async fn resolve_caller(shared: &Shared, session: runtime::SessionId) -> (Option
     (caller, is_subagent)
 }
 
+/// Whether `session` (already verified to be the root `theuth` desk, not a subagent) is currently
+/// executing a turn opened by the owner's own typed UI message and is not marked as owner-absent
+/// (`non_owner_thread` or contact-scoped). Fails closed whenever any signal is unavailable.
+async fn is_root_desk_direct_owner_turn(shared: &Shared, session: runtime::SessionId) -> bool {
+    if shared.stream_meta(session).is_some() {
+        return false;
+    }
+    let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
+        return false;
+    };
+    if !agents
+        .ask(agent::IsDirectOwnerTurn(session))
+        .await
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    let Ok(Some(reg)) = ActorRef::<ToolRegistry>::lookup(::tools::REGISTRY_ACTOR) else {
+        return false;
+    };
+    !reg.ask(::tools::IsOwnerAbsent(session))
+        .await
+        .unwrap_or(true)
+}
+
 /// Normalize a clearable optional string arg:
 /// - `None` (omitted) keeps `prev`.
 /// - `Some(s)` where `s.trim().is_empty()` (`""`) clears to `None` (default).
@@ -418,9 +443,10 @@ impl Tool for AgentPutTool {
          it after the user chose Hire / Hire paused / Replace on a draft card, or to update an existing agent \
          (including `theuth`'s own settings). From the root `theuth` desk, it may edit existing approved agents \
          directly with no approval, while new agent names are refused (use `agent_propose`); `theuth`'s own \
-         settings, budget or limits changes, setting or widening `environments`, un-pausing an agent over its \
-         monthly budget cap or rate limit, and pending hire proposals belong to the owner and are refused for desk \
-         callers (narrowing or clearing `environments` is allowed). Other desks and subagent \
+         settings, budget or limits changes, un-pausing an agent over its monthly budget cap or rate limit, and \
+         pending hire proposals belong to the owner and are refused for desk callers; setting or widening \
+         `environments` from the root `theuth` desk is allowed only during a turn opened by the owner's own typed \
+         message (narrowing or clearing `environments` is always allowed). Other desks and subagent \
          sessions may not call it: desks `agent_propose` and the user decides. When editing an existing agent, \
          omitted optional fields keep their stored values; pass `\"\"` to clear `model`, `effort`, `tools`, \
          `capabilities`, `memory_model`, or `memory_effort` to default, `[\"*\"]` to clear `mcp` to default (every \
@@ -507,9 +533,13 @@ impl Tool for AgentPutTool {
             && let Some(prev) = &old
             && crate::file::widens_environments(&prev.environments, &file.environments)
         {
-            return Ok(ToolOutput::err(format!(
-                "cannot set or widen environments for `{name}` from a desk: environments belong to the owner (the Agents view or the owner's chat)"
-            )));
+            let root_owner_turn = caller.as_deref() == Some(AgentName::DEFAULT)
+                && is_root_desk_direct_owner_turn(&self.0, cx.session).await;
+            if !root_owner_turn {
+                return Ok(ToolOutput::err(format!(
+                    "cannot set or widen environments for `{name}` from a desk: environments belong to the owner (the Agents view or the root `theuth` desk on a direct owner turn)"
+                )));
+            }
         }
         file.paused = target_paused;
         let will_change_pause = matches!(

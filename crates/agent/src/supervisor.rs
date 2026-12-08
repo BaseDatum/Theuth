@@ -463,6 +463,9 @@ struct Live {
     parent: Option<(SessionId, String)>,
     /// 238 D9: session kind (cached so `child_finished` and `SpawnChild` can distinguish streams).
     kind: SessionKind,
+    /// Native session live flag: `true` only while an in-flight turn was opened by a direct
+    /// owner-typed UI message (`Turn::user_opened`). `None` for external ACP harnesses.
+    direct_owner_turn: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// What runs a session's turns: theuth's own loop, or an external ACP harness
@@ -938,6 +941,28 @@ impl Message<SessionLineage> for Agents {
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.lineage_of(m.0).await
+    }
+}
+
+/// `ask` → `bool`: whether `session` currently has an in-flight native turn opened by a direct
+/// owner-typed UI message (`Turn::user_opened`). Fails closed (`false`) when no turn is running,
+/// the turn was opened by a wake/peer/schedule/channel/contact/harness input, or the session is
+/// a subagent, stream, or external harness.
+#[derive(Clone, Copy, Debug)]
+pub struct IsDirectOwnerTurn(pub SessionId);
+
+impl Message<IsDirectOwnerTurn> for Agents {
+    type Reply = bool;
+
+    async fn handle(
+        &mut self,
+        m: IsDirectOwnerTurn,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.sessions
+            .get(&m.0)
+            .and_then(|live| live.direct_owner_turn.as_ref())
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
     }
 }
 
@@ -1508,6 +1533,7 @@ impl Agents {
         if let Some((marker_count, marker_blocks, ledger)) = forked_log_frame {
             session = session.with_forked_log_frame(marker_count, marker_blocks, ledger);
         }
+        let direct_owner_turn = Some(session.direct_owner_turn_flag());
         let actor = Session::spawn_with_mailbox(session, runtime::subscriber_mailbox());
         let actor = LiveActor::Native(actor);
         self.ledger
@@ -1518,6 +1544,7 @@ impl Agents {
                 actor: actor.clone(),
                 parent,
                 kind,
+                direct_owner_turn,
             },
         );
         // A new child of a private tree joins it: the registry learns the
@@ -2150,6 +2177,7 @@ impl Agents {
                 actor: actor.clone(),
                 parent,
                 kind: SessionKind::Chat,
+                direct_owner_turn: None,
             },
         );
         Ok(actor)
@@ -27931,6 +27959,7 @@ pub(crate) mod tests {
                 actor: LiveActor::Acp(old.clone()),
                 parent: None,
                 kind: SessionKind::Chat,
+                direct_owner_turn: None,
             },
         );
         let agents = Agents::spawn(a);
@@ -32386,6 +32415,7 @@ done
                         actor: LiveActor::Acp(local_ref),
                         parent: Some((p, "local-acp".into())),
                         kind: SessionKind::Chat,
+                        direct_owner_turn: None,
                     },
                 );
             }))

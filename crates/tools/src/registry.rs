@@ -4508,6 +4508,19 @@ pub fn mark_non_owner_thread(session: SessionId, on: bool) {
     }
 }
 
+/// `ask` → `bool`: whether the owner is absent from `session` (a contact-scoped turn/inbox
+/// or a session/ancestor marked with [`SetNonOwnerThread`]).
+#[derive(Clone, Copy, Debug)]
+pub struct IsOwnerAbsent(pub SessionId);
+
+impl Message<IsOwnerAbsent> for ToolRegistry {
+    type Reply = bool;
+
+    async fn handle(&mut self, m: IsOwnerAbsent, _: &mut Context<Self, Self::Reply>) -> bool {
+        self.owner_absent(m.0)
+    }
+}
+
 /// `ask` → `Vec<String>` (183 Z3-R2): the names of `.1` a contact session's allowlist admits,
 /// so the loop's own tools (`python`, `todo`, …) obey it like the registry's. No allowlist on
 /// the session admits them all.
