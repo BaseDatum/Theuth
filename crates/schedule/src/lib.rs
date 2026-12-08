@@ -35,6 +35,7 @@ use agent::sensor::{SensorError, SensorRun};
 use chrono::{DateTime, Local};
 use kameo::actor::{ActorRef, Spawn};
 use kameo::message::{Context, Message};
+use kameo::reply::DelegatedReply;
 use notify::Watcher;
 use runtime::{Runtime, SessionId};
 use serde::{Deserialize, Serialize};
@@ -562,6 +563,11 @@ pub trait TaskCreator: Send + Sync {
 
 /// `ask` → `()`: the tasks plugin hands over its [`TaskCreator`]. Replaces any earlier one.
 pub struct RegisterTaskCreator(pub Arc<dyn TaskCreator>);
+
+/// `ask` → `Option<String>`: the schedule name whose run owns `session` (live run,
+/// child of a live run, bound watcher session, or stored run history); `None` if unknown.
+#[derive(Clone, Copy, Debug)]
+pub struct ScheduleFor(pub SessionId);
 
 /// One schedule as `/schedules` and Settings › Schedules show it.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply)]
@@ -1318,6 +1324,38 @@ impl Message<RegisterTaskCreator> for Schedule {
     ) -> Self::Reply {
         validate::register_live_task_creator(m.0.clone());
         self.task_creator = Some(m.0);
+    }
+}
+
+impl Message<ScheduleFor> for Schedule {
+    type Reply = DelegatedReply<Option<String>>;
+
+    async fn handle(
+        &mut self,
+        m: ScheduleFor,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        if let Some(run) = self.running.get(&m.0) {
+            tx.send(Some(run.name.clone()));
+            return reply;
+        }
+        if let Some(run) = self.running.values().find(|r| r.children.contains(&m.0)) {
+            tx.send(Some(run.name.clone()));
+            return reply;
+        }
+        if let Some((name, _)) = self.entries.iter().find(|(_, e)| e.session == Some(m.0)) {
+            tx.send(Some(name.clone()));
+            return reply;
+        }
+        let store = self.store.clone();
+        let session = m.0;
+        tokio::spawn(async move {
+            let name = store.schedule_for_session(session).await.ok().flatten();
+            tx.send(name);
+        });
+        reply
     }
 }
 

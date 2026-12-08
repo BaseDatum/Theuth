@@ -17817,6 +17817,34 @@ impl Message<CreateSession> for Agents {
     }
 }
 
+impl Message<crate::IsOwnerChat> for Agents {
+    type Reply = bool;
+
+    async fn handle(
+        &mut self,
+        m: crate::IsOwnerChat,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let id = m.0;
+        if self.closing.contains(&id) || self.network.is_inbox(id) {
+            return false;
+        }
+        if let Some(&root) = self.private_member.get(&id) {
+            if root != id {
+                return false;
+            }
+            let Some(p) = self.private.get(&root) else {
+                return false;
+            };
+            if p.closing {
+                return false;
+            }
+            return p.store.is_private_owner_chat(id).await.unwrap_or(false);
+        }
+        self.store.is_owner_chat(id).await.unwrap_or(false)
+    }
+}
+
 impl Message<Authorize> for Agents {
     type Reply = Result<Authorized, String>;
 
