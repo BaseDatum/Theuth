@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use agent::AgentEvent;
 use agent::store::Store;
 use anyhow::Context as _;
-use bytes::Bytes;
+use bytes::{Buf as _, Bytes, BytesMut};
 use futures::{SinkExt as _, StreamExt as _};
 use kameo::actor::ActorRef;
 use parking_lot::Mutex;
@@ -44,6 +44,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf, ReadHalf, WriteHalf};
 use tokio::sync::{Notify, Semaphore, broadcast, mpsc};
 use tokio_util::codec::{Framed, FramedRead, FramedWrite, LengthDelimitedCodec};
+use tracing::instrument::WithSubscriber as _;
 
 use crate::apply::{Applied, apply_log_row_offloaded};
 use crate::snapshot;
@@ -1291,7 +1292,31 @@ impl AsyncWrite for Counted {
     }
 }
 
-type InboundStream = FramedRead<ReadHalf<Counted>, LengthDelimitedCodec>;
+/// Serves any bytes already buffered in `Framed::read_buf` during the `Hello`
+/// exchange before delegating to `inner`, so `FramedRead` always wakes and
+/// decodes pipelined frames immediately instead of waiting for new I/O.
+struct PrependRead<R> {
+    prefix: BytesMut,
+    inner: R,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for PrependRead<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if !self.prefix.is_empty() {
+            let n = self.prefix.len().min(buf.remaining());
+            buf.put_slice(&self.prefix[..n]);
+            self.prefix.advance(n);
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+type InboundStream = FramedRead<PrependRead<ReadHalf<Counted>>, LengthDelimitedCodec>;
 type OutboundSink = FramedWrite<WriteHalf<Counted>, LengthDelimitedCodec>;
 
 /// Split `framed` over a [`Counted`] stream into independent read/write codec
@@ -1303,13 +1328,15 @@ fn split_counted(framed: Stream) -> (OutboundSink, InboundStream, Arc<AtomicU64>
         inner: parts.io,
         written: written.clone(),
     });
-    let mut inbound = FramedRead::new(
-        read_half,
+    let inbound = FramedRead::new(
+        PrependRead {
+            prefix: parts.read_buf,
+            inner: read_half,
+        },
         LengthDelimitedCodec::builder()
             .max_frame_length(MAX_FRAME)
             .new_codec(),
     );
-    inbound.read_buffer_mut().extend_from_slice(&parts.read_buf);
     let mut sink = FramedWrite::new(
         write_half,
         LengthDelimitedCodec::builder()
@@ -1859,46 +1886,53 @@ async fn stream(
     //   `reader` or `writer`, and posts coalesced non-blocking `Msg::Ack`s;
     // - `writer` ships catch-up/live frames (capped at `FRAME_CAP` for capable
     //   peers) and prioritizes replies between every frame/chunk.
-    let mut reader_task = AbortOnDrop(tokio::spawn({
-        let node = node.clone();
-        let remote = remote.clone();
-        let progressed = progressed.clone();
-        let peer_cursor = peer_cursor.clone();
-        async move {
-            read_loop(
-                &node,
-                &remote,
-                inbound,
-                work_tx,
-                apply_budget,
-                snap_acks_tx,
-                peer_cursor,
-                &progressed,
-            )
-            .await
+    let mut reader_task = AbortOnDrop(tokio::spawn(
+        {
+            let node = node.clone();
+            let remote = remote.clone();
+            let progressed = progressed.clone();
+            let peer_cursor = peer_cursor.clone();
+            async move {
+                read_loop(
+                    &node,
+                    &remote,
+                    inbound,
+                    work_tx,
+                    apply_budget,
+                    snap_acks_tx,
+                    peer_cursor,
+                    &progressed,
+                )
+                .await
+            }
         }
-    }));
-    let mut applier_task = AbortOnDrop(tokio::spawn({
-        let node = node.clone();
-        let remote = remote.clone();
-        let progressed = progressed.clone();
-        async move {
-            apply_loop(
-                &node,
-                &remote,
-                work_rx,
-                ack_queue,
-                control_tx,
-                peer_cursor,
-                &progressed,
-            )
-            .await
+        .with_current_subscriber(),
+    ));
+    let mut applier_task = AbortOnDrop(tokio::spawn(
+        {
+            let node = node.clone();
+            let remote = remote.clone();
+            let progressed = progressed.clone();
+            async move {
+                apply_loop(
+                    &node,
+                    &remote,
+                    work_rx,
+                    ack_queue,
+                    control_tx,
+                    peer_cursor,
+                    &progressed,
+                )
+                .await
+            }
         }
-    }));
-    let mut writer_task = AbortOnDrop(tokio::spawn({
-        let node = node.clone();
-        let remote = remote.clone();
-        async move {
+        .with_current_subscriber(),
+    ));
+    let mut writer_task = AbortOnDrop(tokio::spawn(
+        {
+            let node = node.clone();
+            let remote = remote.clone();
+            async move {
             // Origins whose shipping failed on this stream: retried on `retry`,
             // their live relay skipped meanwhile.
             let mut failed: HashSet<PeerId> = HashSet::new();
@@ -1992,7 +2026,9 @@ async fn stream(
                 }
             }
         }
-    }));
+        }
+        .with_current_subscriber(),
+    ));
 
     tokio::select! {
         r = &mut reader_task.0 => {
@@ -8564,8 +8600,10 @@ mod tests {
         use futures::SinkExt as _;
 
         let (store, _dir, _id) = engine_a().await;
+        let a_head = u64::try_from(store.log_head()).unwrap_or(0);
         let node = super::Node::new(store.clone(), None, Duration::from_secs(60));
         let ours = Some(agent::store::SESSIONS_WIRE_SCHEMA);
+        let peer_a = PeerId("A".into());
         let peer_z = PeerId("Z".into());
 
         // 1. Send a partial chunk (offset 0 of 100 bytes), then break stream.
@@ -8573,7 +8611,7 @@ mod tests {
             node.clone(),
             ours,
             crate::types::CAP_CHUNKED_SNAPSHOT | crate::types::CAP_ROW_CHUNKS,
-            vec![(peer_z.clone(), 1)],
+            vec![(peer_a.clone(), a_head), (peer_z.clone(), 1)],
         )
         .await;
         z.send(
@@ -8602,7 +8640,7 @@ mod tests {
             node.clone(),
             ours,
             crate::types::CAP_CHUNKED_SNAPSHOT | crate::types::CAP_ROW_CHUNKS,
-            vec![(peer_z.clone(), 1)],
+            vec![(peer_a, a_head), (peer_z.clone(), 1)],
         )
         .await;
         z.send(
