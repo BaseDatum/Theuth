@@ -18,7 +18,7 @@ Native 3D modeling and 3D data visualization built directly into theuth. One vie
 **Non-goals (be upfront about these):**
 - No B-rep fillets, parametric sketcher, constraint solver, feature tree, or assembly mates (Forma is a watertight polyhedral mesh kernel; use `bevel(...)` for chamfers/rounded edges).
 - No animation, rigging, physics, or interactive material authoring.
-- `.step` export is faceted mesh-derived geometry, not editable B-rep features.
+- `.step` export writes exact B-rep when analytic/B-rep surfaces are available, falling back to faceted geometry for mesh-only models (`notes` records `step: brep` vs `step: faceted (no B-rep)`); Forma has no editable parametric feature tree.
 
 ---
 
@@ -29,7 +29,7 @@ All four tools are called from Python (`await ...`) and return a uniform `Receip
 
 | Tool | Exact Arguments | Purpose |
 |---|---|---|
-| `model_eval` | `script: str`, `dialect: "pipe"\|"compact" = "pipe"`, `strict: bool = False`, `unit: str?`, `base: str?`, `title: str?`, `render: bool = True`, `size: int = 1024` | Evaluate Forma-Pipe/Compact script → `.glb` artifact + optional 2×2 contact sheet PNG (attached to tool result for visual inspection; `size` defaults to `agent.three_d.preview_size`, 1024, at most 2048). |
+| `model_eval` | `script: str`, `dialect: "pipe"\|"compact" = "pipe"`, `strict: bool = False`, `unit: str?`, `base: str?`, `title: str?`, `render: bool = True`, `size: int = 1024` | Evaluate Forma-Pipe/Compact script → `.glb` artifact + optional 2×2 contact sheet PNG (attached to tool result for visual inspection; `size` defaults to `agent.three_d.preview_size`, 1024, at most 2048). `base` accepts a `.glb` (exposed as `load("base.glb")`) or `.step`/`.stp` (imported via `forma-cad` into the initial scene; `script` may be empty) session artifact. |
 | `model_render` | `artifact: str?` **or** `script: str?` (exactly one), `view: "quad"\|"front"\|"back"\|"left"\|"right"\|"top"\|"iso"\|"hero" = "iso"`, `size: int = 1024`, `part: str?`, `camera: Camera?`, `labels: bool = False` | Render a PNG of an existing model artifact or inline script (`quad/front/…` use CPU ortho; `hero` uses GPU perspective when available). |
 | `model_export` | `artifact: str`, `format: "glb"\|"stl"\|"3mf"\|"step"\|"obj"\|"svg"`, `unit: str?` | Export an existing model artifact to a downloadable/printable format (`svg` writes a dimensioned 3-view blueprint). |
 | `scene3d_build` | `spec: Scene3d?` **or** `layers: list[Layer]?` (exactly one), `title: str?`, `render: bool = True`, `size: int = 1024`, `camera: Camera?` | Validate and store a `.scene3d` data-viz artifact + optional offscreen PNG (wgpu + SVG labels, or CPU ortho fallback). |
@@ -44,7 +44,8 @@ res = await model_eval(
     title="flange",
 )
 # Read res["observation"] (WT=ok, NM=0, bbox, queries) and inspect the preview image.
-# Iterate by editing the script — or pass base=res["artifact"]["id"] to load("base.glb").
+# Iterate by editing the script — or pass base=res["artifact"]["id"] to expose a .glb as load("base.glb")
+# (or pass a .step/.stp session artifact to base= to import STEP geometry into the initial scene).
 # For parameter sweeps (e.g. 20 variants), set render=False and render only the winner.
 
 # 2. Render a hero angle or single part
@@ -133,7 +134,7 @@ User request: *"80 × 40 × 8 mm mounting bracket with a Ø10 mm center through-
 | `tube([(x,y,z), ...], r=0.08, closed=false)` | Circular pipe along polyline or `bezier()`/`nurbs()` |
 | `sweep([(x,y), ...], [(x,y,z), ...], closed=false)` | Sweep 2D profile along 3D path |
 | `text3d("TEXT", height=0.3, depth=0.08)` | Watertight extruded 3D text |
-| `load("base.glb")` | Loads ONLY the artifact passed via `model_eval(base=...)` (filesystem import is disabled) |
+| `load("base.glb")` | Loads a `.glb` artifact passed via `model_eval(base=...)`; passing a `.step`/`.stp` artifact to `base=` imports it directly into the initial scene (filesystem import is disabled) |
 
 ### Booleans, Features, Selectors, Placement & Queries
 - **Booleans:** `add(b, at=)` · `cut(b, at=)` · `intersect(b)` — pass `at=[(x1,y1,z1), ...]` for fast batch CSG.
@@ -190,7 +191,7 @@ del("shank")
 - **Batch cuts:** Prefer `cut(cyl(r, h), at=[p1, p2, ...])` over chained single `cut(...)` calls.
 - **Strictness & warnings:** Non-manifold shells are warnings when `strict=False` and hard rollbacks when `strict=True`. Check `WT=ok NM=0` in `observation` before shipping printable/CAD parts.
 - **Sandbox & caps (`agent.three_d`):**
-  - Filesystem `load(...)` is always refused except `load("base.glb")` backed by `base=`.
+  - Filesystem `load(...)` is always refused; pass a session artifact via `base=` (`.glb` exposed as `load("base.glb")`, or `.step`/`.stp` imported into the initial scene).
   - Default caps (hard max): `max_statements` 512 (4,096), `max_faces_per_part` 500,000 (500,000), `eval_ms` 10 s (60 s), `glb_max_bytes` 100 MiB (100 MiB), `evals_per_min` 30 (burst 5), `max_zombies` 2.
   - Other `agent.three_d` keys: `enabled` (default `true`; `false` turns the tools and viewer off and fences fall back to text), `concurrent` (2, max 4), `png_max_bytes` (4 MiB; a render over it is refused, pass a smaller `size`), `scene_max_bytes` (256 KiB, up to 1 MiB), `renderer` (`auto` | `cpu` | `gpu`), `preview_size` (default 1024, `128..=2048`) and `appearance` (`auto` | `dark` | `light`). Values outside a key's range are clamped to it; the ceilings in parentheses above are the hard maxima.
   - Primitives clamp `segs` to a supported range and report it as `WARNING: resolution clamped` in the observation; check face counts (F=) to confirm the resolution you asked for.

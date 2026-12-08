@@ -98,8 +98,9 @@ pub struct ModelEvalArgs {
     /// Coordinate unit (`"m"`, `"cm"`, `"mm"`, `"um"`, `"in"`, `"ft"`).
     #[serde(default)]
     pub unit: Option<String>,
-    /// Optional previous session artifact id/name/call_id: `.glb` is exposed as `load("base.glb")`
-    /// and `.step`/`.stp` is imported via `forma-cad` into the initial scene.
+    /// Optional previous session artifact id/name/call_id accepting either a `.glb` or a
+    /// `.step`/`.stp` artifact: `.glb` is exposed as `load("base.glb")` and `.step`/`.stp` is
+    /// imported via `forma-cad` into the initial scene.
     #[serde(default)]
     pub base: Option<String>,
     /// Human-readable model title / filename stem (defaults to `"model"`).
