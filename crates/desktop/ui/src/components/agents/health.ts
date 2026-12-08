@@ -1,53 +1,26 @@
 import { useQuery } from '@tanstack/react-query'
 import { mockOn } from '@/components/tasks/mock'
 import { keys } from '@/components/tasks/queries'
-import type { MethodMap } from '@/rpc/bindings/client'
+import type { AnomalyRule, AgentHealth as AgentHealthRow, HealthAnomaly as HealthAnomalyRow, TeamHealthResult } from '@/rpc/bindings/method.roster.output'
 import { useQuerySupport } from '@/rpc/capabilities'
+import { useApi } from '@/lib/rpc'
 import { RpcError } from '@/rpc/client'
 import { UnsupportedCapability } from '@/rpc/discovery'
-import { useConnection } from '@/store/connection'
 
 /** The seven counters a health card shows, in the order it shows them; also the `rule` names an anomaly carries. */
-export type HealthRule = 'spawns' | 'live_children' | 'model_calls' | 'tokens' | 'tool_errors' | 'stale_doing' | 'repeated_calls'
-
-export interface HealthAnomaly {
-  rule: HealthRule
-  value: number
-  threshold: number
-  sessions: string[]
-  since_ms: number
-}
+export type HealthRule = AnomalyRule
+export type HealthAnomaly = HealthAnomalyRow
 
 /** One agent's trailing-window counters. All cover `window_ms` except `live_children` (now) and `stale_doing` (task ids). */
-export interface AgentHealth {
-  agent: string
-  manager: string
-  spawns: number
-  live_children: number
-  model_calls: number
-  tokens: number
-  tool_errors: number
-  stale_doing: string[]
-  repeated_calls: number
-  sessions: string[]
-  anomalies: HealthAnomaly[]
-}
+export type AgentHealth = AgentHealthRow
 
-export interface TeamHealth {
-  window_ms: number
-  generated_ms: number
-  agents: AgentHealth[]
-}
+export type TeamHealth = TeamHealthResult
 
 export const TEAM_HEALTH_REFETCH_MS = 60_000
 
-// `team_health` is not in the generated bindings yet (th/01a24df3-5ac9-team-health is unmerged), so `MethodMap` cannot name it.
-// Params are positional: `[]` = every agent that has a `reports_to`, `['eng-lead']` = that one manager's reports.
-const METHOD = 'team_health' as keyof MethodMap
-
 /** The engine advertises `team_health` (or runs the legacy ABI, where a missing method surfaces as a -32601 error instead). */
 export function useTeamHealthSupported(): boolean {
-  const can = useQuerySupport([METHOD])
+  const can = useQuerySupport(['team_health'])
   return can || mockOn()
 }
 
@@ -59,7 +32,7 @@ export function isUnsupported(e: unknown): boolean {
 /** `team_health` for every agent with a `reports_to`: refetched every minute and whenever the Agents view opens (`staleTime: 0`). */
 export function useTeamHealth() {
   const supported = useTeamHealthSupported()
-  const client = useConnection((s) => s.client)
+  const api = useApi()
   return useQuery({
     enabled: supported,
     queryKey: [...keys.agents, 'health', 'team'],
@@ -67,9 +40,8 @@ export function useTeamHealth() {
     refetchInterval: TEAM_HEALTH_REFETCH_MS,
     queryFn: async (): Promise<TeamHealth> => {
       if (mockOn()) return TEAM_HEALTH_FIXTURE
-      if (!client) throw new Error('not connected')
-      // swap for api.team_health(manager?) once th/01a24df3-5ac9-team-health lands its wire fixture
-      return client.call<TeamHealth>('team_health', [])
+      // Positional optional `manager`: no argument puts `[]` on the wire = every agent that has a `reports_to`.
+      return api.team_health()
     },
   })
 }

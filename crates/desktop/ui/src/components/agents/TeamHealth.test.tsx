@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { makeApi } from '@/rpc/bindings/client'
 import { RpcError } from '@/rpc/client'
 import { disconnected, type Discovery } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
@@ -53,7 +54,7 @@ async function mount() {
 beforeEach(() => {
   call.mockReset()
   localStorage.clear()
-  useConnection.setState({ client: { call } as never, discovery: legacy() })
+  useConnection.setState({ client: { call } as never, api: makeApi({ call }), discovery: legacy() })
 })
 afterEach(async () => {
   await act(async () => root.unmount())
