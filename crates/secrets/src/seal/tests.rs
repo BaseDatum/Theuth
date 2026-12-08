@@ -248,3 +248,58 @@ async fn pairing_pre_approves_enrolment_and_a_sealed_owner_answers_sealed() {
         other => panic!("{other:?}"),
     }
 }
+
+#[tokio::test]
+async fn gated_hook_has_secret_and_has_connection_respect_seal_state() {
+    use ::tools::secrets::Secrets as _;
+
+    let net = Arc::new(Net::default());
+    let dir = tempfile::tempdir().unwrap();
+    let g = engine(&net, "node", dir.path(), KeyStore::File).await;
+    let vault = g.require().unwrap();
+    let ext = Arc::new(crate::external::Externals::default());
+    ext.insert(Arc::new(crate::external::tests::Fake("c")))
+        .unwrap();
+    let gated = GatedHook::new(g.clone());
+    // Before inner hook is attached: both report None.
+    assert_eq!(gated.has_secret("API", 0), None);
+    assert_eq!(gated.has_connection("fake", "c"), None);
+
+    gated.set(Arc::new(crate::external::Hook::new(
+        vault.clone(),
+        ext.clone(),
+        Duration::from_secs(5),
+    )));
+    assert_eq!(gated.has_secret("API", 0), Some(false));
+    assert_eq!(gated.has_connection("fake", "c"), Some(true));
+    assert_eq!(gated.has_connection("fake", "missing"), Some(false));
+
+    vault
+        .set("API", "sekrit-value-123", None, "test")
+        .await
+        .unwrap();
+    assert_eq!(gated.has_secret("API", 0), Some(true));
+    assert_eq!(gated.has_secret("API", 1), Some(false));
+
+    // Seal via password + restart: has_secret must report None while sealed, then recover on unseal.
+    g.add_password(pw(PW)).await.unwrap();
+    drop(gated);
+    drop(vault);
+    drop(g);
+
+    let g2 = engine(&net, "node", dir.path(), KeyStore::Sealed).await;
+    assert!(g2.is_sealed());
+    let gated2 = GatedHook::new(g2.clone());
+    assert_eq!(gated2.has_secret("API", 0), None);
+
+    g2.unseal_password(pw(PW)).await.unwrap();
+    let v2 = g2.require().unwrap();
+    gated2.set(Arc::new(crate::external::Hook::new(
+        v2,
+        ext,
+        Duration::from_secs(5),
+    )));
+    assert_eq!(gated2.has_secret("API", 0), Some(true));
+    assert_eq!(gated2.has_secret("MISSING", 0), Some(false));
+    assert_eq!(gated2.has_connection("fake", "c"), Some(true));
+}

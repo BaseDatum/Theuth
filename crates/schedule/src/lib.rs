@@ -35,6 +35,7 @@ use agent::sensor::{SensorError, SensorRun};
 use chrono::{DateTime, Local};
 use kameo::actor::{ActorRef, Spawn};
 use kameo::message::{Context, Message};
+use kameo::reply::DelegatedReply;
 use notify::Watcher;
 use runtime::{Runtime, SessionId};
 use serde::{Deserialize, Serialize};
@@ -712,6 +713,11 @@ pub trait TaskCreator: Send + Sync {
 
 /// `ask` → `()`: the tasks plugin hands over its [`TaskCreator`]. Replaces any earlier one.
 pub struct RegisterTaskCreator(pub Arc<dyn TaskCreator>);
+
+/// `ask` → `Option<String>`: the schedule name whose run owns `session` (live run,
+/// child of a live run, bound watcher session, or stored run history); `None` if unknown.
+#[derive(Clone, Copy, Debug)]
+pub struct ScheduleFor(pub SessionId);
 
 /// One schedule as `/schedules` and Settings › Schedules show it.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply)]
@@ -1449,7 +1455,8 @@ pub struct Schedule {
     /// engine first saw them so (reset when it gains the hub): the hub
     /// claims one itself [`CLAIM_GRACE`] after that.
     unclaimed: HashMap<String, DateTime<Local>>,
-    /// XTICK: `(what, name)` already logged — one line per file, not per tick.
+    /// Deduplicated per-routine log/notice keys: XTICK `(what, name)` and
+    /// preflight `("preflight", "{name}\0{reason}")` (cleared on pass or file edit).
     told: HashSet<(&'static str, String)>,
     /// Active Attention items for unpinned routine files, deduplicated by file stem.
     unpinned_attention: BTreeMap<String, UnpinnedAttention>,
@@ -1482,6 +1489,38 @@ impl Message<RegisterTaskCreator> for Schedule {
     ) -> Self::Reply {
         validate::register_live_task_creator(m.0.clone());
         self.task_creator = Some(m.0);
+    }
+}
+
+impl Message<ScheduleFor> for Schedule {
+    type Reply = DelegatedReply<Option<String>>;
+
+    async fn handle(
+        &mut self,
+        m: ScheduleFor,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        if let Some(run) = self.running.get(&m.0) {
+            tx.send(Some(run.name.clone()));
+            return reply;
+        }
+        if let Some(run) = self.running.values().find(|r| r.children.contains(&m.0)) {
+            tx.send(Some(run.name.clone()));
+            return reply;
+        }
+        if let Some((name, _)) = self.entries.iter().find(|(_, e)| e.session == Some(m.0)) {
+            tx.send(Some(name.clone()));
+            return reply;
+        }
+        let store = self.store.clone();
+        let session = m.0;
+        tokio::spawn(async move {
+            let name = store.schedule_for_session(session).await.ok().flatten();
+            tx.send(name);
+        });
+        reply
     }
 }
 
@@ -1545,6 +1584,7 @@ impl Schedule {
                 e.session = l.session;
                 e.last = l.last;
                 e.last_result = l.last_result;
+                e.last_preflight_ok = l.last_preflight_ok;
                 e.ran_here = true;
                 e.arm(now, here);
             }
@@ -1777,8 +1817,18 @@ impl Schedule {
             }))
     }
 
+    /// Forget previously delivered preflight skip notices for `name` (after a pass
+    /// or a file edit/removal).
+    fn clear_preflight_told(&mut self, name: &str) {
+        let prefix = format!("{name}\0");
+        self.told
+            .retain(|(kind, key)| !(*kind == "preflight" && key.starts_with(&prefix)));
+    }
+
     /// Run preflight for `name`, record `last_preflight_ok`, and on failure
-    /// deliver a notice and write a `skipped: preflight: <item>: <reason>` row.
+    /// deliver a deduplicated notice (once per distinct reason until a pass or
+    /// file change, regardless of `quiet` like `finished` error/timeout, `end`,
+    /// and `strike`) and write a `skipped: preflight: <item>: <reason>` row.
     async fn gate_preflight(
         &mut self,
         name: &str,
@@ -1792,10 +1842,13 @@ impl Schedule {
             if let Some(e) = self.entries.get_mut(name) {
                 e.last_preflight_ok = Some(false);
             }
-            let notice = format!("Routine `{name}` aborted before run: {reason}");
-            deliver(session, name.to_owned(), notice);
+            if self.told.insert(("preflight", format!("{name}\0{reason}"))) {
+                let notice = format!("Routine `{name}` aborted before run: {reason}");
+                deliver(session, name.to_owned(), notice);
+            }
             return Err(self.skip(name, session, now, &reason).await);
         }
+        self.clear_preflight_told(name);
         if let Some(e) = self.entries.get_mut(name) {
             e.last_preflight_ok = Some(true);
         }
@@ -2334,9 +2387,11 @@ impl Schedule {
                     e.next = next_of(&spec, now, e.last);
                     e.spec = spec;
                     e.raw = raw;
+                    e.last_preflight_ok = None;
                     if claimed || !here {
                         e.hold_first(now);
                     }
+                    self.clear_preflight_told(&name);
                     if on_changed {
                         self.pending_events.remove(&name);
                         self.clear_debounce_for(&name);
@@ -2374,6 +2429,7 @@ impl Schedule {
             self.pending_events.remove(&name);
             self.event_fires.remove(&name);
             self.clear_debounce_for(&name);
+            self.clear_preflight_told(&name);
             self.unvalidated.remove(&name);
             if let Err(err) = self.store.watch_delete(&name).await {
                 tracing::error!(%name, "watch state not forgotten: {err:#}");
@@ -3070,7 +3126,9 @@ impl Schedule {
     /// (§1.9); else the check starts and is returned for the caller to await.
     /// `None` when nothing is left to await.
     async fn tick_when(&mut self, name: &str, now: DateTime<Local>) -> Option<Check> {
-        let spec = self.entries.get(name)?.spec.as_ref().ok()?.clone();
+        let entry = self.entries.get(name)?;
+        let spec = entry.spec.as_ref().ok()?.clone();
+        let session = entry.session;
         let sensor = spec.sensor.as_ref()?;
         let every = every_of(&spec);
         if let (Some(ttl), Some(created)) = (spec.expires, self.created_of(&spec))
@@ -3082,6 +3140,12 @@ impl Schedule {
         if self.checking.contains(name) {
             self.row(name, now, "skipped: check still running").await;
             self.set_next(name, plus(now, every));
+            return None;
+        }
+        // Gate preflight before executing the sensor (matching `fire_now`), so a broken
+        // routine (e.g. missing `cwd`) skips cleanly instead of striking out as `check broken`.
+        if let Err(e) = self.gate_preflight(name, &spec, session, now).await {
+            tracing::warn!(%name, "watcher preflight skipped: {e}");
             return None;
         }
         let state = self.state_of(name).await;
@@ -4376,7 +4440,9 @@ impl Schedule {
             e.spec = file::parse(name, &raw);
             e.raw = raw;
             e.next = next_of(&e.spec, now, e.last);
+            e.last_preflight_ok = None;
         }
+        self.clear_preflight_told(name);
         self.unclaimed.remove(name);
         self.sync_unpinned_attention().await;
         let e = self.entries.get(name).ok_or("no such schedule")?;
@@ -5031,6 +5097,7 @@ mod fire_tests {
 
     #[tokio::test]
     async fn fire_trigger_preserves_limits_returns_task_and_escapes_untrusted_payload() {
+        let _secrets = ::tools::secrets::test_secrets_read();
         let dir = tempfile::tempdir().unwrap();
         struct TestSecrets;
         impl ::tools::secrets::Secrets for TestSecrets {
@@ -5175,6 +5242,7 @@ mod fire_tests {
 
     #[test]
     fn trigger_event_render_block_caps_oversized_payload_as_valid_json() {
+        let _secrets = ::tools::secrets::test_secrets_read();
         let ev = TriggerEventPayload {
             source: "deck".into(),
             source_id: "d1".into(),
@@ -5196,6 +5264,7 @@ mod fire_tests {
     /// then `SendInput` on the same `Agents` ask path.)
     #[tokio::test]
     async fn confined_schedule_refuses_or_ends_without_its_toolset() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, _) = actor(
             dir.path(),
@@ -5245,6 +5314,7 @@ mod fire_tests {
 
     #[tokio::test]
     async fn max_runs_stops_new_tasks_and_until_closes_them() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, rec) = actor(
             dir.path(),
@@ -5276,6 +5346,7 @@ mod fire_tests {
 
     #[tokio::test]
     async fn plain_schedule_path_is_untouched() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut s, rec) = actor(dir.path(), &[("plain", "---\nevery: 1h\n---\ngo\n")]).await;
         // No agent actor in a unit test: the session path is the one taken, and it says so.
@@ -5843,6 +5914,7 @@ mod fire_tests {
     #[tokio::test]
     async fn preflight_missing_secret_skips_with_notice_and_no_session() {
         let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let _secrets = ::tools::secrets::test_secrets_read();
         let dir = tempfile::tempdir().unwrap();
         let (live, sink, mut rx) = setup_live_actors(dir.path()).await;
         let (mut s, _) = actor(
@@ -6032,6 +6104,7 @@ mod fire_tests {
 
     #[tokio::test]
     async fn preflight_gates_fire_now_trigger_event_when_and_debounced() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("sensors")).unwrap();
         std::fs::write(
@@ -6144,6 +6217,411 @@ mod fire_tests {
             rec.calls.lock().unwrap().is_empty(),
             "no entry point may create a task when preflight fails"
         );
+    }
+
+    #[tokio::test]
+    async fn preflight_last_ok_persists_across_restart() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(
+            dir.path(),
+            &[
+                (
+                    "bad-cwd",
+                    "---\nevery: 1h\nagent: ops\ncwd: /does/not/exist\n---\ncheck\n",
+                ),
+                ("ok-run", "---\nevery: 1h\nagent: ops\n---\nping\n"),
+            ],
+        )
+        .await;
+
+        let err = s
+            .fire("bad-cwd", Local::now(), true, None)
+            .await
+            .expect_err("missing cwd must fail preflight");
+        assert!(err.starts_with("preflight: cwd:"), "{err}");
+        assert_eq!(
+            s.info("bad-cwd", &s.entries["bad-cwd"])
+                .await
+                .last_preflight_ok,
+            Some(false)
+        );
+
+        s.fire("ok-run", Local::now(), true, None)
+            .await
+            .expect("ok-run must pass preflight and fire");
+        assert_eq!(
+            s.info("ok-run", &s.entries["ok-run"])
+                .await
+                .last_preflight_ok,
+            Some(true)
+        );
+
+        drop(s);
+
+        // Simulate engine restart against the same schedules dir and sqlite store.
+        let (reloaded, _) = actor(dir.path(), &[]).await;
+        assert_eq!(
+            reloaded
+                .info("bad-cwd", &reloaded.entries["bad-cwd"])
+                .await
+                .last_preflight_ok,
+            Some(false),
+            "just-failed routine must keep lastPreflightOk=false across restart"
+        );
+        assert_eq!(
+            reloaded
+                .info("ok-run", &reloaded.entries["ok-run"])
+                .await
+                .last_preflight_ok,
+            Some(true),
+            "just-ran routine must keep lastPreflightOk=true across restart"
+        );
+    }
+
+    #[tokio::test]
+    async fn preflight_last_ok_resets_on_rescan_file_fix() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(
+            dir.path(),
+            &[(
+                "bad-cwd",
+                "---\nevery: 1h\nagent: ops\ncwd: /does/not/exist\n---\ncheck\n",
+            )],
+        )
+        .await;
+
+        let err = s
+            .fire("bad-cwd", Local::now(), true, None)
+            .await
+            .expect_err("missing cwd must fail preflight");
+        assert!(err.starts_with("preflight: cwd:"), "{err}");
+        assert_eq!(
+            s.info("bad-cwd", &s.entries["bad-cwd"])
+                .await
+                .last_preflight_ok,
+            Some(false)
+        );
+
+        // Fix cwd on disk and rescan: stale false must clear to None until next fire.
+        let fixed = format!(
+            "---\nevery: 1h\nagent: ops\ncwd: {}\n---\ncheck\n",
+            dir.path().display()
+        );
+        std::fs::write(dir.path().join("schedules/bad-cwd.md"), fixed).unwrap();
+        s.rescan(Local::now()).await;
+        assert_eq!(
+            s.info("bad-cwd", &s.entries["bad-cwd"])
+                .await
+                .last_preflight_ok,
+            None,
+            "rescan must clear stale lastPreflightOk when the file changes"
+        );
+
+        // Firing after the fix passes and records Some(true).
+        s.fire("bad-cwd", Local::now(), true, None)
+            .await
+            .expect("fixed routine must fire");
+        assert_eq!(
+            s.info("bad-cwd", &s.entries["bad-cwd"])
+                .await
+                .last_preflight_ok,
+            Some(true)
+        );
+    }
+
+    #[tokio::test]
+    async fn preflight_skip_notice_dedupes_per_reason_until_pass() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (_live, sink, mut rx) = setup_live_actors(dir.path()).await;
+        let (mut s, _) = actor(
+            dir.path(),
+            &[
+                (
+                    "noisy",
+                    "---\nevery: 1m\nmodel: p/m\nagent: ops\n---\nping\n",
+                ),
+                (
+                    "quiet-noisy",
+                    "---\nevery: 1m\nquiet: true\nmodel: p/m\nagent: ops\n---\nping\n",
+                ),
+            ],
+        )
+        .await;
+
+        let state: Arc<Mutex<Result<(), String>>> =
+            Arc::new(Mutex::new(Err("provider down".to_owned())));
+        let state_cb = state.clone();
+        s.fake_preflight = Some(
+            validate::PreflightCtx::all_ok().with_model(move |_| state_cb.lock().unwrap().clone()),
+        );
+
+        // 3 consecutive fires with the same failure reason -> exactly 1 notice.
+        for _ in 0..3 {
+            let err = s
+                .fire("noisy", Local::now(), false, None)
+                .await
+                .expect_err("must skip on model error");
+            assert_eq!(err, "preflight: model: provider down");
+        }
+        let first = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("first failure must notify")
+            .expect("channel open");
+        assert_eq!(first.origin, "schedule noisy");
+        assert!(first.text.contains("provider down"), "{}", first.text);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(
+            sink.sent.lock().unwrap().len(),
+            1,
+            "3 identical failures on every-1m routine must deliver only 1 notice"
+        );
+
+        // Changed reason -> 2nd notice; repeated -> still 2.
+        *state.lock().unwrap() = Err("key revoked".to_owned());
+        let err = s
+            .fire("noisy", Local::now(), false, None)
+            .await
+            .expect_err("must skip on changed reason");
+        assert_eq!(err, "preflight: model: key revoked");
+        let second = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("changed failure reason must notify")
+            .expect("channel open");
+        assert!(second.text.contains("key revoked"), "{}", second.text);
+
+        let _ = s
+            .fire("noisy", Local::now(), false, None)
+            .await
+            .unwrap_err();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(
+            sink.sent.lock().unwrap().len(),
+            2,
+            "repeated changed reason must stay deduped"
+        );
+
+        // Pass clears dedupe state -> next occurrence of the original reason notifies again.
+        *state.lock().unwrap() = Ok(());
+        s.fire("noisy", Local::now(), false, None)
+            .await
+            .expect("passing preflight must fire");
+        *state.lock().unwrap() = Err("provider down".to_owned());
+        let _ = s
+            .fire("noisy", Local::now(), false, None)
+            .await
+            .unwrap_err();
+        let third = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("same failure after a pass must notify again")
+            .expect("channel open");
+        assert!(third.text.contains("provider down"), "{}", third.text);
+        assert_eq!(sink.sent.lock().unwrap().len(), 3);
+
+        // Quiet routine follows the same error-notice rule as finished/end/strike: notifies once
+        // per distinct failure reason (not silently lost, and not every minute).
+        for _ in 0..3 {
+            let _ = s
+                .fire("quiet-noisy", Local::now(), false, None)
+                .await
+                .unwrap_err();
+        }
+        let quiet_first = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("quiet routine failure must notify once")
+            .expect("channel open");
+        assert_eq!(quiet_first.origin, "schedule quiet-noisy");
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(sink.sent.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn preflight_real_vault_missing_secret_skips_and_existing_secret_fires() {
+        use secrets::external::{
+            ConnStatus, DeleteMode, DeleteOutcome, ExtEntry, ExtError, ExtRef, ExtVersion,
+            ExternalBackend, Externals, Hook, ListPage, ListQuery, Location, Value,
+        };
+
+        struct StubConn(&'static str, &'static str);
+        #[async_trait::async_trait]
+        impl ExternalBackend for StubConn {
+            fn backend(&self) -> &'static str {
+                self.0
+            }
+            fn conn(&self) -> &str {
+                self.1
+            }
+            fn status(&self) -> ConnStatus {
+                ConnStatus::Ready
+            }
+            async fn probe(&self) -> Result<ConnStatus, ExtError> {
+                Ok(ConnStatus::Ready)
+            }
+            async fn list(&self, _: ListQuery) -> Result<ListPage, ExtError> {
+                Ok(ListPage::default())
+            }
+            async fn describe(&self, _: &ExtRef) -> Result<ExtEntry, ExtError> {
+                Err(ExtError::Unsupported("describe".into()))
+            }
+            async fn get(
+                &self,
+                _: &ExtRef,
+            ) -> Result<(zeroize::Zeroizing<String>, ExtVersion), ExtError> {
+                Err(ExtError::NotFound)
+            }
+            async fn create(
+                &self,
+                _: &Location,
+                _: Value<'_>,
+            ) -> Result<(ExtRef, ExtVersion), ExtError> {
+                Err(ExtError::Unsupported("create".into()))
+            }
+            async fn update(
+                &self,
+                _: &ExtRef,
+                _: Value<'_>,
+                _: Option<&ExtVersion>,
+            ) -> Result<ExtVersion, ExtError> {
+                Err(ExtError::Unsupported("update".into()))
+            }
+            async fn delete(
+                &self,
+                _: &ExtRef,
+                _: DeleteMode,
+                _: Option<&ExtVersion>,
+            ) -> Result<DeleteOutcome, ExtError> {
+                Err(ExtError::Unsupported("delete".into()))
+            }
+            async fn restore(&self, _: &ExtRef) -> Result<ExtVersion, ExtError> {
+                Err(ExtError::Unsupported("restore".into()))
+            }
+            async fn lock(&self) {}
+        }
+
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let vault_dir = dir.path().join("vault");
+        std::fs::create_dir_all(&vault_dir).unwrap();
+        let vault = Arc::new(
+            secrets::Vault::open(&vault_dir, secrets::KeyStore::File)
+                .await
+                .unwrap(),
+        );
+        let externals = Arc::new(Externals::default());
+        externals.insert(Arc::new(StubConn("aws", "prod"))).unwrap();
+        let hook: Arc<dyn ::tools::secrets::Secrets> =
+            Arc::new(Hook::new(vault.clone(), externals, Duration::from_secs(5)));
+        let _secrets_guard = ::tools::secrets::test_override(hook);
+
+        let (live, _sink, mut rx) = setup_live_actors(dir.path()).await;
+        let (mut s, _) = actor(
+            dir.path(),
+            &[
+                (
+                    "uses-local",
+                    "---\nevery: 1h\n---\nuse {{secret:DEPLOY_KEY}}\n",
+                ),
+                (
+                    "uses-prev",
+                    "---\nevery: 1h\n---\nuse {{secret:DEPLOY_KEY:-1}}\n",
+                ),
+                (
+                    "uses-ext-missing",
+                    "---\nevery: 1h\n---\nuse {{secret:aws/staging/token}}\n",
+                ),
+                (
+                    "uses-ext-ok",
+                    "---\nevery: 1h\n---\nuse {{secret:aws/prod/token}}\n",
+                ),
+            ],
+        )
+        .await;
+
+        // 1. Missing local secret skips via real Vault::contains -> tools::secrets::has_secret.
+        assert_eq!(::tools::secrets::has_secret("DEPLOY_KEY", 0), Some(false));
+        let err = s
+            .fire("uses-local", Local::now(), true, None)
+            .await
+            .expect_err("missing secret in real vault must skip");
+        assert!(err.starts_with("preflight: secrets:"), "{err}");
+        assert_eq!(
+            s.info("uses-local", &s.entries["uses-local"])
+                .await
+                .last_preflight_ok,
+            Some(false)
+        );
+        assert!(
+            live.agents
+                .ask(agent::ListSessions)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let notice = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("missing secret notice")
+            .expect("channel open");
+        assert!(notice.text.contains("DEPLOY_KEY"), "{}", notice.text);
+
+        // 2. Write v1 to real vault -> uses-local passes and runs; uses-prev (:-1) still skips.
+        vault
+            .set("DEPLOY_KEY", "live-secret-value-1", None, "test")
+            .await
+            .unwrap();
+        assert_eq!(::tools::secrets::has_secret("DEPLOY_KEY", 0), Some(true));
+        assert_eq!(::tools::secrets::has_secret("DEPLOY_KEY", 1), Some(false));
+
+        let fired = s
+            .fire("uses-local", Local::now(), true, None)
+            .await
+            .expect("existing secret in real vault must pass preflight and fire");
+        assert!(matches!(fired, Fired::Session(_)));
+        assert_eq!(
+            s.info("uses-local", &s.entries["uses-local"])
+                .await
+                .last_preflight_ok,
+            Some(true)
+        );
+        assert_eq!(live.agents.ask(agent::ListSessions).await.unwrap().len(), 1);
+
+        let err_prev = s
+            .fire("uses-prev", Local::now(), true, None)
+            .await
+            .expect_err("missing :-1 version must skip");
+        assert!(err_prev.starts_with("preflight: secrets:"), "{err_prev}");
+
+        // 3. Write v2 -> uses-prev (:-1) now passes and runs.
+        vault
+            .set("DEPLOY_KEY", "live-secret-value-2", None, "test")
+            .await
+            .unwrap();
+        assert_eq!(::tools::secrets::has_secret("DEPLOY_KEY", 1), Some(true));
+        let fired_prev = s
+            .fire("uses-prev", Local::now(), true, None)
+            .await
+            .expect("existing :-1 version must pass preflight and fire");
+        assert!(matches!(fired_prev, Fired::Session(_)));
+
+        // 4. External connection: missing skips, registered passes and runs.
+        assert_eq!(
+            ::tools::secrets::has_connection("aws", "staging"),
+            Some(false)
+        );
+        assert_eq!(::tools::secrets::has_connection("aws", "prod"), Some(true));
+
+        let err_ext = s
+            .fire("uses-ext-missing", Local::now(), true, None)
+            .await
+            .expect_err("unconfigured external connection must skip");
+        assert!(err_ext.starts_with("preflight: secrets:"), "{err_ext}");
+
+        let fired_ext = s
+            .fire("uses-ext-ok", Local::now(), true, None)
+            .await
+            .expect("configured external connection must pass preflight and fire");
+        assert!(matches!(fired_ext, Fired::Session(_)));
     }
 }
 
@@ -7583,6 +8061,7 @@ mod watch_tests {
 
     #[tokio::test]
     async fn three_strikes_disable_and_resume_rearms() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         // Passes its load dry run (40 §1.12), then times out every tick.
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -7731,18 +8210,25 @@ mod watch_tests {
     #[tokio::test]
     async fn failed_load_dry_run_lists_check_broken_until_the_file_changes() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut sched, rec) = watcher(dir.path(), "when: nope.py path=/x\n", fs_exists()).await;
+        let fake: FakeSensor = Arc::new(|args, state| {
+            if args.get("path").map(String::as_str) == Some("/bad") {
+                Err(SensorError::Failed("bad path".into()))
+            } else {
+                fs_exists()(args, state)
+            }
+        });
+        let (mut sched, rec) = watcher(dir.path(), "when: fs_exists.py path=/bad\n", fake).await;
         let t0 = Local::now();
-        // `resolve` fails inside `tick_when`: the gate runs inline, no check is returned.
-        assert_eq!(step(&mut sched, t0).await, None);
+        // Sensor resolves through preflight, then fails its first check (dry run).
         assert_eq!(
-            results(&sched, 1).await,
-            ["check broken: when: no such sensor: nope.py"]
+            step(&mut sched, t0).await,
+            Some(CheckOutcome::Broken("bad path".into()))
         );
+        assert_eq!(results(&sched, 1).await, ["check broken: bad path"]);
         let e = &sched.entries["w"];
         assert_eq!(
             (e.spec.as_ref().err().map(String::as_str), e.next),
-            (Some("check broken: when: no such sensor: nope.py"), None)
+            (Some("check broken: bad path"), None)
         );
         assert_eq!(
             sched.store.watch_get("w").await.unwrap().unwrap().strikes,
@@ -7754,13 +8240,13 @@ mod watch_tests {
         let info = sched.info("w", &sched.entries["w"]).await;
         assert_eq!(
             (info.error.as_deref(), info.next),
-            (Some("check broken: when: no such sensor: nope.py"), None)
+            (Some("check broken: bad path"), None)
         );
 
         // The file changes → re-parsed, dry-run again, this time it holds.
         let text = std::fs::read_to_string(dir.path().join("schedules/w.md"))
             .unwrap()
-            .replace("nope.py", "fs_exists.py");
+            .replace("path=/bad", "path=/x");
         std::fs::write(dir.path().join("schedules/w.md"), text).unwrap();
         sched.rescan(t0 + s(3600)).await;
         assert!(
@@ -7806,6 +8292,7 @@ mod watch_tests {
 
     #[tokio::test]
     async fn a_failed_run_is_a_strike_and_a_good_one_commits() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let (mut sched, _) =
             watcher(dir.path(), "when: fs_exists.py path=/x\n", fs_exists_true()).await;
@@ -7906,6 +8393,7 @@ mod watch_tests {
 
     #[tokio::test]
     async fn expires_ends_the_file_and_still_running_is_a_row() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let created = (Local::now() - s(120)).to_rfc3339();
         let front = format!("when: fs_exists.py path=/x\nexpires: 1m\ncreated: \"{created}\"\n");
@@ -7977,6 +8465,64 @@ mod watch_tests {
             plain.bind_session("p", None).await.unwrap_err(),
             "not a watcher"
         );
+    }
+
+    #[tokio::test]
+    async fn watcher_missing_cwd_skips_preflight_without_running_sensor_or_disabling() {
+        let _lock = REGISTRY_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_cb = calls.clone();
+        let fake: FakeSensor = Arc::new(move |_, _| {
+            calls_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            panic!("sensor must never run when preflight fails");
+        });
+        let (mut sched, rec) = watcher(
+            dir.path(),
+            "when: fs_exists.py path=/x\ncwd: /does/not/exist\n",
+            fake,
+        )
+        .await;
+        let t0 = Local::now();
+
+        // Tick more than MAX_STRIKES times: must skip preflight every time, never run the sensor,
+        // never strike, and never disable or mark check broken.
+        for i in 0..4 {
+            let now = t0 + s(i * 30);
+            let checks = sched.tick(now).await;
+            assert!(
+                checks.is_empty(),
+                "tick {i}: failing preflight must not spawn a sensor check"
+            );
+        }
+
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "sensor must not be called"
+        );
+        assert!(rec.calls.lock().unwrap().is_empty());
+        let hist = results(&sched, 10).await;
+        assert_eq!(hist.len(), 4, "expected 4 preflight skip rows: {hist:?}");
+        assert!(
+            hist.iter()
+                .all(|r| r.starts_with("skipped: preflight: cwd:")),
+            "expected skipped: preflight: cwd: rows, got {hist:?}"
+        );
+        let entry = &sched.entries["w"];
+        assert!(
+            entry.spec.as_ref().is_ok_and(|sp| sp.enabled),
+            "watcher must remain enabled and not marked check broken: {:?}",
+            entry.spec
+        );
+        assert_eq!(entry.last_preflight_ok, Some(false));
+        let strikes = sched
+            .store
+            .watch_get("w")
+            .await
+            .unwrap()
+            .map_or(0, |w| w.strikes);
+        assert_eq!(strikes, 0, "preflight skips must not count as strikes");
     }
 }
 

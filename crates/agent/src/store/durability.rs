@@ -1345,6 +1345,20 @@ impl Store {
         }
     }
 
+    /// The `TurnId` of the newest `turn_steps(turn_finished)` row for
+    /// `session`, used to key `result:<turn>` boot reconciliation dedup.
+    pub async fn last_finished_turn(&self, session: SessionId) -> anyhow::Result<Option<TurnId>> {
+        let row: Option<(String,)> = sqlx::query_as(
+            "SELECT turn_id FROM turn_steps \
+             WHERE session_id = ? AND kind = 'turn_finished' \
+             ORDER BY at DESC, rowid DESC LIMIT 1",
+        )
+        .bind(session.to_string())
+        .fetch_optional(&self.read)
+        .await?;
+        row.map(|(t,)| parse_turn(&t)).transpose()
+    }
+
     /// The inner calls of one `python` cell (08 as-built), in `n` order: the
     /// python rule's F (finished) and U (`result: None`) sets (§4.2).
     pub async fn inner_calls_of(
