@@ -71,23 +71,14 @@ async fn scenarios() {
     let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
     tools::registry::start(&reg_rt).await.unwrap();
 
-    // Each scenario's future is boxed inside its own function so debug builds
-    // do not stack every sub-scenario temporary in `scenarios`'s poll frame.
-    type Scenario = std::pin::Pin<Box<dyn Future<Output = ()>>>;
-    let scenarios: [fn() -> Scenario; 6] = [
-        || Box::pin(direct_call_sets_state_events_and_title()),
-        || Box::pin(user_named_session_keeps_its_title()),
-        || Box::pin(title_model_is_held_by_either_guard()),
-        || Box::pin(suggestions_only_for_interactive_root_chats()),
-        || Box::pin(nudge_cadence()),
-        || Box::pin(status_tool_off()),
-    ];
-    for scenario in scenarios {
-        scenario().await;
-    }
+    Box::pin(direct_call_sets_state_events_and_title()).await;
+    Box::pin(user_named_session_keeps_its_title()).await;
+    Box::pin(title_model_is_held_by_either_guard()).await;
+    Box::pin(suggestions_only_for_interactive_root_chats()).await;
+    Box::pin(nudge_cadence()).await;
+    Box::pin(status_tool_off()).await;
     if let Some(pool) = worker_pool().await {
-        let cell: fn(Arc<Pool>) -> Scenario = |pool| Box::pin(cell_call_updates_the_turn(pool));
-        cell(pool).await;
+        Box::pin(cell_call_updates_the_turn(pool)).await;
     }
 }
 
