@@ -312,6 +312,7 @@ pub use communication::{
     ListPeerMessages, ListPeers, MeshRefusal, PeerConsumed, PeerDeliver, PeerDeliverError,
     PeerDelivered, PeerEnvelope, PeerInfo, PeerIntakeFailed, PeerMessageChanged, PeerMessagePage,
     PeerMessageState, PeerOrigin, PeerPage, PeerReceipt, PeerRecord, PeerScope, PeerTurnFinished,
+    TurnToolCall,
     PeerUplink, SetCommunication, SetPeerScope, ShareMode,
 };
 pub use compact::CompactStyle;
@@ -356,8 +357,9 @@ pub use models::LimitSource;
 pub use supervisor::{
     ActivityOf, AgentLimitGate, Agents, Broadcast, DeliverParkedChildResult, Identity,
     IdentitySource, InboxPersona, InstallIdentitySource, InstallLimitGate, LimitDecision,
-    ListActivity, ListLiveChildren, LiveChildInfo, ReparentChild, SessionLineage,
-    SuspendForBackground, ThawFromBackground, suspend_engine, suspended, thaw_engine,
+    ListActivity, ListLiveChildren, LiveChildInfo, OwnerStopSubagent, ReparentChild,
+    SessionLineage, StopChild, StopChildReceipt, StopChildStatus, SuspendForBackground,
+    ThawFromBackground, suspend_engine, suspended, thaw_engine,
 };
 #[cfg(not(target_os = "ios"))]
 pub use supervisor::{RegisterNode, UnregisterNode};

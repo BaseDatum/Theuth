@@ -20,11 +20,24 @@ fn calls_tools(m: &ChatMessage) -> bool {
         .any(|p| matches!(p, ContentPart::ToolCall(_)))
 }
 
+/// True if `m` is a coalesced whole-message trim stub (`[trimmed seq ...]`),
+/// which only replaces closed tool-call/result ranges and never sits between
+/// a tool call and its response.
+fn is_trimmed_seq_stub(m: &ChatMessage) -> bool {
+    m.role == ChatRole::User
+        && m.content.len() == 1
+        && matches!(
+            m.content.iter().next(),
+            Some(ContentPart::Text(t)) if t.starts_with("[trimmed seq ")
+        )
+}
+
 /// Indices where a turn starts: a user message (not a tool result) right
-/// after an assistant reply that called no tool. Index 0 is a start when it
-/// is a user message. A cut there never separates a tool call from its
-/// results. (A salvage note after a partial reply also matches; it is the
-/// only mid-turn position that does, and it splits no tool call either.)
+/// after an assistant reply that called no tool (or after a coalesced
+/// whole-message trim stub). Index 0 is a start when it is a user message.
+/// A cut there never separates a tool call from its results. (A salvage note
+/// after a partial reply also matches; it is the only mid-turn position that
+/// does, and it splits no tool call either.)
 pub fn turn_starts(history: &[(i64, ChatMessage)]) -> Vec<usize> {
     let mut out = Vec::new();
     for (i, (_, m)) in history.iter().enumerate() {
@@ -33,7 +46,10 @@ pub fn turn_starts(history: &[(i64, ChatMessage)]) -> Vec<usize> {
         }
         let start = match i.checked_sub(1).map(|p| &history[p].1) {
             None => true,
-            Some(prev) => prev.role == ChatRole::Assistant && !calls_tools(prev),
+            Some(prev) => {
+                (prev.role == ChatRole::Assistant && !calls_tools(prev))
+                    || is_trimmed_seq_stub(prev)
+            }
         };
         if start {
             out.push(i);

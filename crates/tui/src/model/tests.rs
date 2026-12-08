@@ -4020,6 +4020,7 @@
             file,
             status: roster::AgentStatus::Working,
             desk: None,
+            effective_limits: None,
             open_tasks: 2,
             spent_month: 0.0,
             error: None,

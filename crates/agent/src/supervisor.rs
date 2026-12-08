@@ -900,10 +900,6 @@ struct Undelivered {
     /// Pre-digest text for `last_delivered` dedup once the retry succeeds (`None` on error).
     raw_text: Option<String>,
     scope: Option<Uuid>,
-    /// True when parked because the parent was an archived parallel stream
-    /// (awaiting `ReparentChild` to a resume holder or `DeliverParkedChildResult`
-    /// fallback if unclaimed), so no `peer_exchanges` row was accepted yet.
-    archived_stream: bool,
 }
 
 /// The request scope a spawned child works for; `cancelled` once
@@ -1095,6 +1091,21 @@ pub trait AgentLimitGate: Send + Sync {
 
     /// Record the newly allocated child session id after a spawn is allowed, for breach evidence.
     fn record_spawned_child(&self, _lineage: &[SessionId], _child: SessionId) {}
+
+    /// Record the child's spawn brief for flag-only spawn-loop detection (never refuses or pauses).
+    fn record_spawn_brief(&self, _parent: SessionId, _lineage: &[SessionId], _brief: &str) {}
+
+    /// Record a completed turn's tool summary and final reply for flag-only pacer detection
+    /// (never refuses, pauses, or stops).
+    fn record_completed_turn(
+        &self,
+        _session: SessionId,
+        _lineage: &[SessionId],
+        _is_subagent: bool,
+        _tools: &[crate::TurnToolCall],
+        _reply: &str,
+    ) {
+    }
 
     /// Check before a turn issues a provider model call for `session` (`lineage[0] == session`).
     async fn check_model_call(&self, session: SessionId, lineage: &[SessionId]) -> LimitDecision;
@@ -2003,18 +2014,14 @@ impl Agents {
                             .into_owned()
                     })
                     .unwrap_or_default();
-                entry_cfg
-                    .env
-                    .insert("THEUTH_SESSION_ID".to_owned(), id.to_string());
-                entry_cfg.env.insert(
-                    "THEUTH_DATA_DIR".to_owned(),
-                    abs_data_dir.to_string_lossy().into_owned(),
+                crate::acp_child::apply_acp_child_env(
+                    &mut entry_cfg.env,
+                    id,
+                    &abs_data_dir,
+                    &theuth_bin,
+                    engine,
+                    &parent_env,
                 );
-                entry_cfg.env.insert("THEUTH_BIN".to_owned(), theuth_bin);
-                entry_cfg
-                    .env
-                    .insert("THEUTH_HARNESS".to_owned(), engine.to_owned());
-                entry_cfg.env.insert("THEUTH_PARENT".to_owned(), parent_env);
                 (
                     PendingTransport::Process(Box::new(entry_cfg)),
                     entry.model.clone(),
@@ -2244,6 +2251,10 @@ impl Agents {
                         for (k, v) in overlay_env {
                             entry_cfg.env.insert(k, v);
                         }
+                        platform::build_slots::prepend_shim_to_env_map(
+                            &mut entry_cfg.env,
+                            &self.rt.data_dir,
+                        );
                         if ov.guarded {
                             let Some(wrap) = tools::spawn_wrap::spawn_wrap() else {
                                 anyhow::bail!(
@@ -2291,6 +2302,10 @@ impl Agents {
                             entry_cfg.command = wrapped.program.to_string_lossy().into_owned();
                             entry_cfg.args = wrapped.args;
                             entry_cfg.env = wrapped.env;
+                            platform::build_slots::prepend_shim_to_env_map(
+                                &mut entry_cfg.env,
+                                &self.rt.data_dir,
+                            );
                         }
                     }
                     acp::Transport::Process(entry_cfg.config())
@@ -3745,6 +3760,7 @@ impl Agents {
             }
         }
         self.expire_waits(REASON, |w| !w.generation.live());
+        self.expire_blocking_waits(REASON, |w| !w.generation.live());
         self.network_revoked(subtree, REASON).await;
     }
 
@@ -3926,7 +3942,6 @@ impl Agents {
                             text: delivery_text,
                             raw_text: Some(text),
                             scope,
-                            archived_stream: false,
                         },
                     )
                     .await;
@@ -4153,7 +4168,6 @@ impl Agents {
                             text: text.clone(),
                             raw_text: (!is_error).then_some(text),
                             scope: None,
-                            archived_stream: false,
                         },
                     )
                     .await;
@@ -4235,6 +4249,12 @@ impl Agents {
         let error = self.child_errors.remove(&(child, turn));
         let text = self.turn_text.remove(&(child, turn));
         if stopped_by_parent && stop_reason == "cancelled" {
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::NotRunning,
+                "child was stopped by parent",
+            );
             child_waits::child_result_delivered(self, parent, child).await;
             if let Some(d) = self.child_delivery.get_mut(&child) {
                 d.clear_suppressed();
@@ -4253,6 +4273,12 @@ impl Agents {
                 })
                 .unwrap_or_default();
             tracing::error!(session = %child, %turn, "child turn finished without its PeerTurnFinished result");
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::Idle,
+                "child turn finished without a final result",
+            );
             let msg = if digest.is_empty() {
                 format!(
                     "result of subagent session:{child} (turn {turn}) is missing; inspect its transcript"
@@ -4425,7 +4451,6 @@ impl Agents {
                         text: delivery_text,
                         raw_text: (!is_error).then_some(text),
                         scope,
-                        archived_stream: false,
                     },
                 )
                 .await;
@@ -4449,52 +4474,35 @@ impl Agents {
         turn: TurnId,
         parent: SessionId,
         text: &str,
-        raw_text: Option<&str>,
+        _raw_text: Option<&str>,
         scope: Option<Uuid>,
         cancelled: bool,
         parent_answered: bool,
         retry: bool,
-    ) -> Result<bool, String> {
-        self.deliver_result_inner(
-            child,
-            turn,
-            parent,
-            text,
-            raw_text,
-            scope,
-            cancelled,
-            parent_answered,
-            retry,
-            false,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn deliver_result_inner(
-        &mut self,
-        child: SessionId,
-        turn: TurnId,
-        parent: SessionId,
-        text: &str,
-        raw_text: Option<&str>,
-        scope: Option<Uuid>,
-        cancelled: bool,
-        parent_answered: bool,
-        retry: bool,
-        allow_archived_stream: bool,
     ) -> Result<bool, String> {
         let generation = self.communication.0.write().route(child, parent);
         let Ok(generation) = generation else {
             tracing::info!(session = %child, %parent, "child result not delivered: communication off");
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::Idle,
+                "communication is off",
+            );
             return Ok(false);
         };
-        // Closed/archived parallel stream: park the result before accepting an
-        // exchange on the dead stream so `ReparentChild` can carry and deliver
-        // it to the resume holder (or `DeliverParkedChildResult` can flush it
-        // with the old delivery behaviour when no task claims the child).
-        if !allow_archived_stream
-            && !cancelled
+        let (from_key, to_key) = (format!("session:{child}"), format!("session:{parent}"));
+        let request_id = if retry {
+            format!("result:{turn}:retry")
+        } else {
+            format!("result:{turn}")
+        };
+        // Closed/archived parallel stream: durably record the exchange row in
+        // parked state (`parked = 1`) without enqueueing it, so it survives
+        // restart without waking the archived stream and can be atomically
+        // re-addressed and enqueued once by `ReparentChild` (to a resume
+        // holder) or `DeliverParkedChildResult` (to the owner desk).
+        if !cancelled
             && !parent_answered
             && self
                 .store
@@ -4504,31 +4512,31 @@ impl Agents {
                 .flatten()
                 .is_some_and(|r| r.kind == SessionKind::Stream && r.archived)
         {
-            let list = self.undelivered.entry(parent).or_default();
-            if !list.iter().any(|u| u.child == child && u.turn == turn) {
-                list.push(Undelivered {
-                    child,
-                    turn,
-                    text: text.to_owned(),
-                    raw_text: raw_text.map(str::to_owned),
-                    scope,
-                    archived_stream: true,
-                });
-            }
+            let (receipt, dedup) = self
+                .store
+                .park_exchange(&AcceptExchange {
+                    sender: &from_key,
+                    recipient: &to_key,
+                    sender_session: Some(child),
+                    recipient_session: Some(parent),
+                    request_id: Some(&request_id),
+                    reply_to: None,
+                    request_scope: scope,
+                    generation: generation.revision() as i64,
+                    body: text,
+                })
+                .await
+                .map_err(comm_err)?;
             tracing::info!(
                 session = %child,
                 %parent,
                 %turn,
-                "child result parked for archived stream parent"
+                id = %receipt.id,
+                dedup,
+                "child result durably parked for archived stream parent"
             );
             return Ok(false);
         }
-        let (from_key, to_key) = (format!("session:{child}"), format!("session:{parent}"));
-        let request_id = if retry {
-            format!("result:{turn}:retry")
-        } else {
-            format!("result:{turn}")
-        };
         let receipt = self
             .store
             .accept_exchange(&AcceptExchange {
@@ -4552,6 +4560,12 @@ impl Agents {
         if cancelled {
             // The scope was cancelled while the child ran: its result is
             // recorded, never a continuation of the cancelled request.
+            self.fail_final_waits(
+                parent,
+                child,
+                crate::activity::PeerStateWord::NotRunning,
+                "child turn was cancelled",
+            );
             self.enqueued.remove(&receipt.id);
             match self.store.fail_exchange(receipt.id, "cancelled").await {
                 Ok(r) => self.peer_changed(&r).await,
@@ -4562,7 +4576,37 @@ impl Agents {
         if parent_answered {
             // The parent already holds this result as the reply to its own
             // request (50 §7): the durable record exists, consumed without a
-            // second turn.
+            // second turn. Pass `take_ownership = false` so a concurrent
+            // `wait_peer` that gets cancelled never flips this exchange back
+            // to `accepted`.
+            self.settle_final_waits(parent, child, receipt.id, text, false);
+            let revision = generation.revision() as i64;
+            if let Ok(Some(r)) = self
+                .store
+                .consume_exchange_direct(receipt.id, parent, revision)
+                .await
+            {
+                self.peer_changed(&r).await;
+            }
+            self.enqueued.remove(&receipt.id);
+            return Ok(false);
+        }
+        // A parent blocked in `wait_peer(child, until=["final"])` takes the
+        // turn-final result directly, matching `send_message{await_reply}`:
+        // mark the exchange `consumed` and skip `enqueue_peer` so no duplicate
+        // `<message>` wakes the parent a second time.
+        //
+        // Crash window (after `consume_exchange_direct`, before `call_finished`):
+        // the `tool_calls` row stays `started`; for a direct `wait_peer` call
+        // (`WaitPeerTool::RISK == Risk::ReadOnly`), `Turn::resume_started`
+        // replans and replays `wait_peer` at boot, where Step 2
+        // (`latest_child_result(..., false)`) returns the `consumed` final once
+        // the child is idle. For a Python-hosted `wait_peer` call,
+        // `resume_python` marks the cell interrupted instead of replaying. If
+        // the parent turn is superseded or the child starts a new turn first,
+        // `deliver_spared_results` does not sweep `consumed` rows; the final
+        // stays readable via `peer_message` or a later idle `wait_peer`.
+        if self.settle_final_waits(parent, child, receipt.id, text, true) {
             let revision = generation.revision() as i64;
             if let Ok(Some(r)) = self
                 .store
@@ -4759,6 +4803,24 @@ impl Agents {
         };
         let revision = generation.revision() as i64;
         if self.settle_wait(&original) {
+            // `send_message{await_reply}` already owns this bound reply; wake
+            // any co-waiting `wait_peer(replied:<request>)` with
+            // `take_ownership = false` so a cancel cannot flip it back.
+            self.settle_reply_waits(requester, child, request, receipt.id, text, false);
+            if let Ok(Some(r)) = self
+                .store
+                .consume_exchange_direct(receipt.id, requester, revision)
+                .await
+            {
+                self.peer_changed(&r).await;
+            }
+            self.enqueued.remove(&receipt.id);
+            self.peer_changed(&original).await;
+            return Some(requester);
+        }
+        // If no `await_reply` waited (or it timed out), a live blocking
+        // `wait_peer(replied:<request>)` claims the bound reply directly.
+        if self.settle_reply_waits(requester, child, request, receipt.id, text, true) {
             if let Ok(Some(r)) = self
                 .store
                 .consume_exchange_direct(receipt.id, requester, revision)
@@ -6974,8 +7036,11 @@ pub struct StopChild {
     pub kill_jobs: bool,
 }
 
-/// Outcome status of [`StopChild`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Outcome status of [`StopChild`] and [`OwnerStopSubagent`].
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum StopChildStatus {
     /// Active child (and any descendants) were cancelled or shut down.
@@ -6990,8 +7055,12 @@ pub enum StopChildStatus {
     ObservedUnsupported,
 }
 
-/// Structured receipt returned by [`StopChild`] and `stop_subagent`.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Structured receipt returned by [`StopChild`], [`OwnerStopSubagent`], `stop_subagent`,
+/// and `subagent_stop`.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct StopChildReceipt {
     /// Canonical `session:<uuid>` of the targeted child.
     pub child: String,
@@ -7017,6 +7086,31 @@ impl Message<StopChild> for Agents {
         _: &mut Context<Self, Self::Reply>,
     ) -> Result<StopChildReceipt, String> {
         self.stop_child(m).await
+    }
+}
+
+/// `ask` → `Result<StopChildReceipt, String>`: owner-authorized stop of any
+/// session (and its descendants / queued spawns) on this engine, backing the
+/// owner-only `subagent_stop` RPC (e.g. from the subagent board).
+#[derive(Clone, Debug)]
+pub struct OwnerStopSubagent {
+    /// Target session to stop (with its descendants).
+    pub session: SessionId,
+    /// Immediately terminate local ACP harness subprocesses when `true`.
+    pub force: bool,
+    /// Kill background shell jobs/PTYs and cancel pending reminders when `true`.
+    pub kill_jobs: bool,
+}
+
+impl Message<OwnerStopSubagent> for Agents {
+    type Reply = Result<StopChildReceipt, String>;
+
+    async fn handle(
+        &mut self,
+        m: OwnerStopSubagent,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Result<StopChildReceipt, String> {
+        self.owner_stop_subagent(m).await
     }
 }
 
@@ -7052,14 +7146,11 @@ impl Message<ReparentChild> for Agents {
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("unknown child session:{}", m.child))?;
-        if store
+        let new_parent_row = store
             .session(m.new_parent)
             .await
             .map_err(|e| e.to_string())?
-            .is_none()
-        {
-            return Err(format!("unknown new parent session:{}", m.new_parent));
-        }
+            .ok_or_else(|| format!("unknown new parent session:{}", m.new_parent))?;
         let current_parent = self
             .sessions
             .get(&m.child)
@@ -7071,6 +7162,9 @@ impl Message<ReparentChild> for Agents {
             return Ok(false);
         }
         if current_parent == Some(m.new_parent) {
+            if !(new_parent_row.kind == SessionKind::Stream && new_parent_row.archived) {
+                self.deliver_parked_to(m.child, m.new_parent).await;
+            }
             return Ok(true);
         }
         store
@@ -7119,9 +7213,8 @@ impl Message<ReparentChild> for Agents {
                 }
             }
             for u in moved {
-                let retry = !u.archived_stream;
                 match self
-                    .deliver_result_inner(
+                    .deliver_result(
                         u.child,
                         u.turn,
                         m.new_parent,
@@ -7130,8 +7223,7 @@ impl Message<ReparentChild> for Agents {
                         u.scope,
                         false,
                         false,
-                        retry,
-                        false,
+                        true,
                     )
                     .await
                 {
@@ -7145,15 +7237,13 @@ impl Message<ReparentChild> for Agents {
                     }
                     Ok(false) => {}
                     Err(reason) => {
-                        let parked = Undelivered {
-                            archived_stream: false,
-                            ..u
-                        };
-                        self.result_refused(m.new_parent, &reason, true, parked)
-                            .await;
+                        self.result_refused(m.new_parent, &reason, true, u).await;
                     }
                 }
             }
+        }
+        if !(new_parent_row.kind == SessionKind::Stream && new_parent_row.archived) {
+            self.deliver_parked_to(m.child, m.new_parent).await;
         }
         tracing::info!(
             child = %m.child,
@@ -7165,101 +7255,356 @@ impl Message<ReparentChild> for Agents {
     }
 }
 
-/// `tell` / `ask`: deliver any child results parked because `child`'s parent
-/// was an archived parallel stream, when no task claimed `child` as a
-/// continuing child. Restores the pre-park delivery behaviour rather than
-/// dropping results for non-continuing children of archived streams.
+/// `tell` / `ask`: flush any durably parked child results for `child` to the
+/// archived stream's owner desk (never reopening the archived stream), when
+/// no task claims `child` or the claiming task left `Doing` without a new
+/// checkout.
 #[derive(Clone, Copy, Debug)]
 pub struct DeliverParkedChildResult {
     /// Child session whose parked archived-stream results should be delivered.
     pub child: SessionId,
+    /// Optional explicit owner desk session (e.g. from the tasks desk router).
+    /// When `None`, resolved from the archived stream's `stream_of` (falling
+    /// back to the agent's current live desk session if retired).
+    pub owner_desk: Option<SessionId>,
 }
 
 impl Message<DeliverParkedChildResult> for Agents {
     type Reply = ();
 
     async fn handle(&mut self, m: DeliverParkedChildResult, _: &mut Context<Self, Self::Reply>) {
-        let store = self.store_for(m.child);
-        let parent = match self
-            .sessions
-            .get(&m.child)
-            .and_then(|l| l.parent.as_ref().map(|(p, _)| *p))
-        {
-            Some(p) => Some(p),
-            None => store
-                .session(m.child)
+        let store = self.store_for(m.child).clone();
+        let parked = match store.parked_exchanges_for_child(m.child).await {
+            Ok(rows) if !rows.is_empty() => rows,
+            Ok(_) => return,
+            Err(e) => {
+                tracing::error!(child = %m.child, "parked_exchanges_for_child: {e:#}");
+                return;
+            }
+        };
+        let Some(parked_recipient) = PeerAddress::local(&parked[0].receipt.to) else {
+            return;
+        };
+        let Some(target) = self
+            .resolve_owner_desk(&store, parked_recipient, m.owner_desk)
+            .await
+        else {
+            match store
+                .fail_parked_exchanges(m.child, "archived stream has no active owner desk")
+                .await
+            {
+                Ok(receipts) => {
+                    for r in &receipts {
+                        self.peer_changed(r).await;
+                    }
+                }
+                Err(e) => tracing::error!(child = %m.child, "fail_parked_exchanges: {e:#}"),
+            }
+            tracing::warn!(
+                child = %m.child,
+                %parked_recipient,
+                "parked child result failed: archived stream has no active owner desk"
+            );
+            return;
+        };
+        // If `child` is still parented to the archived stream, reparent it to
+        // `target` (the owner desk) so policy routing succeeds even across a
+        // rotated desk and later turns never re-park on the archived stream.
+        if target != parked_recipient {
+            let child_row = store.session(m.child).await.ok().flatten();
+            let current_parent = self
+                .sessions
+                .get(&m.child)
+                .and_then(|l| l.parent.as_ref().map(|(p, _)| *p))
+                .or_else(|| child_row.as_ref().and_then(|r| r.parent));
+            if current_parent == Some(parked_recipient) {
+                if let Err(e) = store.reparent_session(m.child, target).await {
+                    tracing::warn!(child = %m.child, %target, "reparent_session to owner desk failed: {e:#}");
+                } else {
+                    if let Some(live) = self.sessions.get_mut(&m.child) {
+                        let name = live
+                            .parent
+                            .as_ref()
+                            .map(|(_, n)| n.clone())
+                            .or_else(|| child_row.and_then(|r| r.name))
+                            .unwrap_or_default();
+                        live.parent = Some((target, name));
+                    }
+                    self.mirror(target).await;
+                    self.mirror(m.child).await;
+                    if let Err(e) = self.communication.0.write().reparent_child(m.child, target) {
+                        tracing::warn!(
+                            child = %m.child,
+                            %target,
+                            "communication reparent_child to owner desk failed: {e}"
+                        );
+                    }
+                    child_waits::child_result_delivered(self, parked_recipient, m.child).await;
+                }
+            }
+        }
+        self.deliver_parked_to(m.child, target).await;
+    }
+}
+
+impl Agents {
+    /// Resolve the live target session for a parked child result whose original
+    /// recipient was `parked_recipient` (typically an archived `SessionKind::Stream`).
+    /// Never returns an archived stream: resolves the stream's owner desk via
+    /// `hint`, `stream_of`, or the agent's current live desk session.
+    async fn resolve_owner_desk(
+        &self,
+        store: &Store,
+        parked_recipient: SessionId,
+        hint: Option<SessionId>,
+    ) -> Option<SessionId> {
+        if let Some(d) = hint
+            && store
+                .session(d)
                 .await
                 .ok()
                 .flatten()
-                .and_then(|r| r.parent),
-        };
-        let Some(parent) = parent else {
-            return;
-        };
-        let mut flushed = Vec::new();
-        if let Some(list) = self.undelivered.get_mut(&parent) {
-            let mut kept = Vec::new();
-            for u in list.drain(..) {
-                if u.child == m.child && u.archived_stream {
-                    flushed.push(u);
-                } else {
-                    kept.push(u);
-                }
+                .is_some_and(|r| !r.archived && r.kind != SessionKind::Stream)
+        {
+            return Some(d);
+        }
+        let rec_row = store.session(parked_recipient).await.ok().flatten()?;
+        if rec_row.kind == SessionKind::Stream && rec_row.archived {
+            let desk_id = rec_row.stream_of.or(rec_row.parent)?;
+            let desk_row = store.session(desk_id).await.ok().flatten()?;
+            if !desk_row.archived {
+                return Some(desk_id);
             }
-            if kept.is_empty() {
-                self.undelivered.remove(&parent);
-            } else {
-                *list = kept;
+            if let Some(agent_name) = desk_row.desk.as_deref()
+                && let Some(live_id) = store.desk_session(agent_name).await.ok().flatten()
+                && store
+                    .session(live_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|r| !r.archived)
+            {
+                return Some(live_id);
+            }
+            return None;
+        }
+        (!rec_row.archived).then_some(parked_recipient)
+    }
+
+    /// Atomically claim every durably parked child result for `child`,
+    /// re-address it to `target`, and enqueue it once into `target`.
+    async fn deliver_parked_to(&mut self, child: SessionId, target: SessionId) {
+        let store = self.store_for(child).clone();
+        match store.parked_exchanges_for_child(child).await {
+            Ok(rows) if rows.is_empty() => return,
+            Ok(_) => {}
+            Err(e) => {
+                tracing::error!(%child, %target, "parked_exchanges_for_child: {e:#}");
+                return;
             }
         }
-        for u in flushed {
-            match self
-                .deliver_result_inner(
-                    u.child,
-                    u.turn,
-                    parent,
-                    &u.text,
-                    u.raw_text.as_deref(),
-                    u.scope,
-                    false,
-                    false,
-                    false,
-                    true,
-                )
+        self.mirror(target).await;
+        self.mirror(child).await;
+        let generation = match self.communication.0.write().route(child, target) {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::info!(%child, %target, "parked child result not delivered: {e}");
+                return;
+            }
+        };
+        let claimed = match store
+            .claim_parked_exchanges(child, target, generation.revision() as i64)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::error!(%child, %target, "claim_parked_exchanges: {e:#}");
+                return;
+            }
+        };
+        for record in claimed {
+            let id = record.receipt.id;
+            if !self.enqueued.insert(id) {
+                continue;
+            }
+            self.peer_changed(&record.receipt).await;
+            if let Some(owner) = self.remote_owner(target).await {
+                let m = Deliver {
+                    from: child,
+                    to: record.receipt.to.clone(),
+                    text: record.text.clone(),
+                    await_reply: false,
+                    reply_to: record.receipt.reply_to,
+                    request_id: None,
+                    admitted: CancellationToken::new(),
+                };
+                if let Err(e) = self
+                    .forward_peer(
+                        owner,
+                        target,
+                        &m,
+                        record.text,
+                        record.receipt,
+                        generation.clone(),
+                    )
+                    .await
+                {
+                    tracing::warn!(%child, %target, "parked child result not forwarded: {e}");
+                }
+                continue;
+            }
+            if let Err(reason) = self
+                .enqueue_peer(record, generation.clone(), false, false)
                 .await
             {
-                Ok(true) => {
-                    if let Some(raw) = u.raw_text {
-                        self.child_delivery
-                            .entry(u.child)
-                            .or_default()
-                            .last_delivered = Some(raw);
-                    }
+                self.enqueued.remove(&id);
+                match store.fail_exchange(id, &reason).await {
+                    Ok(r) => self.peer_changed(&r).await,
+                    Err(e) => tracing::error!(%id, "fail_exchange: {e:#}"),
                 }
-                Ok(false) => {}
-                Err(reason) => {
-                    let parked = Undelivered {
-                        archived_stream: false,
-                        ..u
-                    };
-                    self.result_refused(parent, &reason, true, parked).await;
-                }
+                self.error(
+                    target,
+                    format!("subagent result from session:{child} not delivered: {reason}"),
+                )
+                .await;
             }
         }
     }
 }
 
 impl Agents {
+    /// Whether `root` has `PeerScope::Owner` (in memory or persisted in its store).
+    async fn is_owner_root_scope(&self, root: SessionId) -> bool {
+        if self
+            .communication
+            .0
+            .read()
+            .state(Some(root))
+            .is_ok_and(|st| st.scope == PeerScope::Owner)
+        {
+            return true;
+        }
+        self.store_for(root)
+            .root_scope(root)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|(scope, _)| scope == PeerScope::Owner)
+    }
+
+    /// Resolve `to` for [`StopChild`]:
+    /// - Every caller may stop its own direct children (existing rule).
+    /// - The ROOT `theuth` desk (`parent == None`, `desk == Some("theuth")`) may stop any
+    ///   descendant in its tree (by name or `session:<uuid>`) and any durable session on this
+    ///   engine other than itself by `session:<uuid>`.
+    /// - An owner chat (`parent == None`, `desk == None`, `PeerScope::Owner`) may stop any
+    ///   descendant in its own tree (by name or `session:<uuid>`).
+    /// - Every other caller (non-root desks such as `ops`, desk streams, subagents, non-owner
+    ///   chats) keeps the direct-parent rule and gets the exact same error as before.
+    async fn resolve_stop_target(
+        &self,
+        caller: SessionId,
+        to: &str,
+    ) -> Result<(SessionId, String), String> {
+        if let Ok(direct) = self.resolve_child(caller, to).await {
+            return Ok(direct);
+        }
+        let not_child = || format!("{to} is not one of your children");
+        let store = self.store_for(caller);
+        let caller_row = store.session(caller).await.ok().flatten();
+        let is_root_theuth = caller_row
+            .as_ref()
+            .is_some_and(|r| r.parent.is_none() && r.desk.as_deref() == Some("theuth"));
+        let is_owner_chat = caller_row
+            .as_ref()
+            .is_some_and(|r| r.parent.is_none() && r.desk.is_none())
+            && self.is_owner_root_scope(caller).await;
+        if !is_root_theuth && !is_owner_chat {
+            return Err(not_child());
+        }
+
+        let descendants = store.descendants(caller).await.unwrap_or_default();
+        if let Some(id) = to.strip_prefix("session:") {
+            let target: SessionId = id.parse().map_err(|_| not_child())?;
+            if target == caller {
+                return Err(not_child());
+            }
+            if let Some((_, row)) = descendants.iter().find(|(_, r)| r.id == target) {
+                return Ok((
+                    target,
+                    row.name.clone().unwrap_or_else(|| target.to_string()),
+                ));
+            }
+            if is_root_theuth && let Some(row) = self.store.session(target).await.ok().flatten() {
+                return Ok((target, row.name.unwrap_or_else(|| target.to_string())));
+            }
+            return Err(not_child());
+        }
+
+        let mut matches = descendants
+            .iter()
+            .filter(|(_, r)| r.name.as_deref() == Some(to));
+        match (matches.next(), matches.next()) {
+            (Some((_, row)), None) => Ok((row.id, to.to_owned())),
+            (Some(_), Some(_)) => Err(format!(
+                "multiple descendants are named `{to}`; pass canonical `session:<uuid>`"
+            )),
+            (None, _) => Err(not_child()),
+        }
+    }
+
     /// [`StopChild`].
     pub(crate) async fn stop_child(&mut self, m: StopChild) -> Result<StopChildReceipt, String> {
-        let (child, _resolved_name) = self.resolve_child(m.caller, &m.to).await?;
-        let store = self.store_for(m.caller);
+        let (child, _resolved_name) = self.resolve_stop_target(m.caller, &m.to).await?;
+        let store_hint = if self.private_member.contains_key(&m.caller) {
+            m.caller
+        } else {
+            child
+        };
+        self.stop_session_subtree(
+            child,
+            store_hint,
+            Some(m.caller),
+            m.force,
+            m.kill_jobs,
+            true,
+        )
+        .await
+        .map_err(|_| format!("{} is not one of your children", m.to))
+    }
+
+    /// [`OwnerStopSubagent`]: owner-authorized stop of any session (and its descendants).
+    pub(crate) async fn owner_stop_subagent(
+        &mut self,
+        m: OwnerStopSubagent,
+    ) -> Result<StopChildReceipt, String> {
+        self.stop_session_subtree(m.session, m.session, None, m.force, m.kill_jobs, true)
+            .await
+    }
+
+    /// Core subtree stop shared by [`Self::stop_child`], [`Self::owner_stop_subagent`],
+    /// and [`Self::reap_idle_children`].
+    ///
+    /// When `unload_idle` is `true`, targets in the subtree that are already idle (not
+    /// running and not queued) are also unloaded from `self.sessions` after cleanup so
+    /// stopped idle subagents leave the live subagent board. Active targets with
+    /// `force == false` remain loaded so their cancelled `TurnFinished` lands cleanly.
+    async fn stop_session_subtree(
+        &mut self,
+        child: SessionId,
+        store_hint: SessionId,
+        caller_for_quiet: Option<SessionId>,
+        force: bool,
+        kill_jobs: bool,
+        unload_idle: bool,
+    ) -> Result<StopChildReceipt, String> {
+        let store = self.store_for(store_hint);
         let child_row = store
             .session(child)
             .await
             .ok()
             .flatten()
-            .ok_or_else(|| format!("{} is not one of your children", m.to))?;
+            .ok_or_else(|| format!("session:{child} not found"))?;
         let child_addr = format!("session:{child}");
 
         // Watch-only observed child whose harness does not support per-child cancel.
@@ -7270,7 +7615,7 @@ impl Agents {
                 child: child_addr,
                 name: child_row.name,
                 status: StopChildStatus::ObservedUnsupported,
-                force: m.force,
+                force,
                 descendants_stopped: 0,
                 jobs_killed: false,
             });
@@ -7296,10 +7641,13 @@ impl Agents {
         let child_is_remote_acp = false;
 
         let mut quiet = targets.clone();
-        quiet.push(m.caller);
+        if let Some(caller) = caller_for_quiet {
+            quiet.push(caller);
+        }
 
         let mut child_stopped = false;
         let mut descendants_stopped = 0usize;
+        let mut idle_to_unload: Vec<SessionId> = Vec::new();
 
         for &id in &targets {
             self.ledger.bump(id);
@@ -7329,9 +7677,7 @@ impl Agents {
                 };
 
                 #[cfg(not(target_os = "ios"))]
-                if m.force
-                    && let Some(a) = local_acp
-                {
+                if force && let Some(a) = local_acp {
                     if active {
                         self.stopped_by_parent.insert(id);
                     }
@@ -7352,6 +7698,8 @@ impl Agents {
                     } else {
                         descendants_stopped += 1;
                     }
+                } else if unload_idle {
+                    idle_to_unload.push(id);
                 }
                 actor.tell_cancel_drain(None).await;
             }
@@ -7386,7 +7734,7 @@ impl Agents {
         child_waits::child_gone(self, &targets, "was stopped", &quiet).await;
         self.clear_peer_waits_for(&targets).await;
 
-        if m.kill_jobs
+        if kill_jobs
             && let Ok(Some(jobs)) = ActorRef::<tools::jobs::Jobs>::lookup(tools::jobs::JOBS_ACTOR)
         {
             for &id in &targets {
@@ -7395,6 +7743,10 @@ impl Agents {
                 }
                 let _ = jobs.tell(tools::CancelReminders { session: id }).await;
             }
+        }
+
+        for id in idle_to_unload {
+            self.unload_session_only(id).await;
         }
 
         let status = if child_was_queued {
@@ -7411,10 +7763,124 @@ impl Agents {
             child: child_addr,
             name: child_row.name,
             status,
-            force: m.force,
+            force,
             descendants_stopped,
-            jobs_killed: m.kill_jobs,
+            jobs_killed: kill_jobs,
         })
+    }
+
+    /// Whether `id` is currently idle for reaping purposes:
+    /// no running turn, no queued spawn, no pending tool operation, no pending approval,
+    /// no live wait (`send_message` reply wait or `wait_peer`), and no active observed state.
+    async fn is_session_idle_for_reap(&self, id: SessionId, row: Option<&SessionSummary>) -> bool {
+        if self.running.contains(&id)
+            || self.child_turns.contains_key(&id)
+            || self.queued.contains_key(&id)
+            || self.approvals.contains_key(&id)
+            || !self.ledger.operations_of(id).is_empty()
+            || self.waits.values().any(|w| w.session == id)
+            || self.activity.waits.keys().any(|(caller, _)| *caller == id)
+        {
+            return false;
+        }
+        if let Some(obs) = row.and_then(|r| r.observed.as_ref())
+            && matches!(
+                obs.state,
+                crate::ObservedState::Running | crate::ObservedState::RequiresAction
+            )
+        {
+            return false;
+        }
+        if let Some(actor) = self.live(id).cloned()
+            && actor.is_running().await
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Reap every IDLE direct subagent child (and its descendants) of `parent` when `parent`
+    /// ends (stopped/unloaded or archived/closed).
+    ///
+    /// A direct child is reaped iff it AND every descendant in its subtree satisfies
+    /// [`Self::is_session_idle_for_reap`] (no running turn, no pending tool/approval, no live
+    /// wait). Reaped subtrees are stopped the same way `stop_child` stops them (with
+    /// `kill_jobs = true`) and unloaded from `self.sessions` so they leave the subagent board.
+    ///
+    /// **Busy-child policy**: a busy child (or a child with a busy descendant) is NOT reaped
+    /// and is left alone (it is not auto-reaped when it next goes idle). This preserves
+    /// continuing children of archived desk streams that park/reparent/flush results on
+    /// completion; any lingering child can still be stopped later by the owner (`subagent_stop`)
+    /// or the root `theuth` desk (`stop_subagent`).
+    pub(crate) async fn reap_idle_children(&mut self, parent: SessionId) -> Vec<SessionId> {
+        let store = self.store_for(parent).clone();
+        let all_desc = store.descendants(parent).await.unwrap_or_default();
+        let mut direct_children: Vec<(SessionId, Option<SessionSummary>)> = all_desc
+            .iter()
+            .filter(|(depth, row)| *depth == 1 && row.kind != SessionKind::Stream)
+            .map(|(_, row)| (row.id, Some(row.clone())))
+            .collect();
+        let mut seen: HashSet<SessionId> = direct_children.iter().map(|(id, _)| *id).collect();
+        for (&id, live) in &self.sessions {
+            if live.kind != SessionKind::Stream
+                && live.parent.as_ref().is_some_and(|(p, _)| *p == parent)
+                && seen.insert(id)
+            {
+                let row = store.session(id).await.ok().flatten();
+                direct_children.push((id, row));
+            }
+        }
+
+        let jobs_alive = ActorRef::<tools::jobs::Jobs>::lookup(tools::jobs::JOBS_ACTOR)
+            .ok()
+            .flatten()
+            .is_some();
+
+        let mut reaped = Vec::new();
+        for (child, child_row) in direct_children {
+            let sub_rows = store.descendants(child).await.unwrap_or_default();
+            let mut subtree: Vec<(SessionId, Option<SessionSummary>)> =
+                Vec::with_capacity(1 + sub_rows.len());
+            subtree.push((child, child_row));
+            for (_, row) in sub_rows {
+                subtree.push((row.id, Some(row)));
+            }
+
+            let has_reapable_state = jobs_alive
+                || subtree.iter().any(|(id, row)| {
+                    self.sessions.contains_key(id)
+                        || self.queued.contains_key(id)
+                        || self.waits.values().any(|w| w.session == *id)
+                        || self.activity.waits.keys().any(|(c, _)| c == id)
+                        || row
+                            .as_ref()
+                            .and_then(|r| r.observed.as_ref())
+                            .is_some_and(|o| o.can_cancel)
+                });
+            if !has_reapable_state {
+                continue;
+            }
+
+            let mut all_idle = true;
+            for (id, row) in &subtree {
+                if !self.is_session_idle_for_reap(*id, row.as_ref()).await {
+                    all_idle = false;
+                    break;
+                }
+            }
+            if !all_idle {
+                continue;
+            }
+
+            if self
+                .stop_session_subtree(child, parent, Some(parent), false, true, true)
+                .await
+                .is_ok()
+            {
+                reaped.push(child);
+            }
+        }
+        reaped
     }
 }
 
@@ -9089,6 +9555,7 @@ impl Message<SpawnChild> for Agents {
         .map_err(|e| format!("{e:#}"))?;
         if let (Some(gate), Some(lineage)) = (&limit_gate, &spawn_lineage) {
             gate.record_spawned_child(lineage, id);
+            gate.record_spawn_brief(m.parent, lineage, &m.task);
         }
         if agent_name.is_none() {
             let retention = if self.private_member.contains_key(&m.parent) {
@@ -10189,6 +10656,10 @@ impl Agents {
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "unknown message".to_string())?;
             if self.settle_wait(&original) {
+                // `send_message{await_reply}` already consumed this reply; pass
+                // `take_ownership = false` so a cancelled `wait_peer` cannot
+                // flip it back to `accepted`.
+                self.settle_reply_waits(to, m.from, request, receipt.id, &body, false);
                 let settled = self
                     .store
                     .consume_exchange_direct(receipt.id, to, generation.revision() as i64)
@@ -10207,6 +10678,44 @@ impl Agents {
                     reply,
                 }));
             }
+        }
+        // A caller blocked in `wait_peer(to, until=["replied:<request>"])`
+        // takes the matching reply directly, matching `send_message{await_reply}`:
+        // mark the reply exchange `consumed` and skip `enqueue_peer` so no
+        // duplicate `<message>` wakes the caller a second time.
+        //
+        // Crash window (after `consume_exchange_direct`, before `call_finished`):
+        // `Turn::resume_started` replays the `Risk::ReadOnly` `wait_peer` call
+        // at boot, where Step 1 (`latest_reply_from`, `state IN ('accepted', 'consumed')`)
+        // returns this reply immediately; if the turn is superseded instead, the
+        // row remains readable via `peer_message` or a later `wait_peer`.
+        if let Some(request) = m.reply_to
+            && self.settle_reply_waits(to, m.from, request, receipt.id, &body, true)
+        {
+            if let Some(t) = self.ledger.turn_of(m.from)
+                && self.bound.get(&(m.from, t)) == Some(&request)
+            {
+                self.delivered.insert((m.from, t), to);
+            }
+            let settled = self
+                .store
+                .consume_exchange_direct(receipt.id, to, generation.revision() as i64)
+                .await
+                .map_err(comm_err)?
+                .unwrap_or_else(|| receipt.clone());
+            self.enqueued.remove(&receipt.id);
+            self.peer_changed(&settled).await;
+            if let Ok(Some(original)) = self.store.exchange_receipt(request).await {
+                self.peer_changed(&original).await;
+            }
+            let reply = m
+                .await_reply
+                .then(|| self.wait(m.from, to_key, settled.id, generation))
+                .transpose()?;
+            return Ok(Step::Done(Delivered {
+                receipt: settled,
+                reply,
+            }));
         }
         // 69 P: the recipient lives on another engine — its owner runs the
         // intake; nothing here is woken.
@@ -10329,12 +10838,34 @@ impl Message<PeerTurnFinished> for Agents {
 
     async fn handle(&mut self, m: PeerTurnFinished, _: &mut Context<Self, Self::Reply>) {
         // Arrives before `TurnFinished`: `child_finished` takes the text by turn.
+        let is_subagent = match self.sessions.get(&m.session) {
+            Some(l) => l.parent.is_some() && l.kind != SessionKind::Stream,
+            None => self
+                .store_for(m.session)
+                .session(m.session)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|r| r.parent.is_some() && r.kind != SessionKind::Stream),
+        };
         if self
             .sessions
             .get(&m.session)
             .is_some_and(|l| l.parent.is_some())
         {
             self.turn_text.insert((m.session, m.turn), m.text.clone());
+        }
+        let completed = !matches!(
+            m.stop_reason.as_str(),
+            "cancelled" | "timed_out" | "interrupted" | "suspended"
+        );
+        let limit_gate = self.limit_gate.read().clone();
+        if completed
+            && is_subagent
+            && let Some(gate) = limit_gate
+        {
+            let lineage = self.lineage_of(m.session).await;
+            gate.record_completed_turn(m.session, &lineage, true, &m.tools, &m.text);
         }
         self.network_turn_finished(&m).await;
     }
@@ -11455,11 +11986,16 @@ impl Message<AnswerPeerRequest> for Agents {
         if request.from == me {
             // The blocked sender's own request: resolve its wait as the owner,
             // no peer identity forged, the recipient's copy untouched.
-            if !self
+            let awaiting_reply = self
                 .waits
                 .get(&m.reply_to)
                 .is_some_and(|w| w.session == m.session)
-            {
+                || self.activity.blocking_waits.values().any(|w| {
+                    w.caller == m.session
+                        && w.conditions
+                            .contains(&crate::activity::PeerMessageCondition::Replied(m.reply_to))
+                });
+            if !awaiting_reply {
                 return Err("this session is not awaiting a reply to that message".into());
             }
             let text = self.redact(&m.text).into_owned();
@@ -11480,6 +12016,18 @@ impl Message<AnswerPeerRequest> for Agents {
                 })
                 .await;
             self.settle_wait(&original);
+            if let Some(target) = PeerAddress::local(&request.receipt.to)
+                && let Some(reply_text) = original.reply.as_deref()
+            {
+                self.settle_reply_waits(
+                    m.session,
+                    target,
+                    m.reply_to,
+                    original.id,
+                    reply_text,
+                    false,
+                );
+            }
             self.peer_changed(&original).await;
             return Ok(original);
         }
@@ -11545,7 +12093,19 @@ impl Message<AnswerPeerRequest> for Agents {
                 contact: false,
             })
             .await;
-        if self.settle_wait(&original) {
+        let wait_settled = self.settle_wait(&original);
+        let mut taken = wait_settled;
+        if let Some(reply_text) = original.reply.as_deref() {
+            taken |= self.settle_reply_waits(
+                sender,
+                m.session,
+                m.reply_to,
+                reply.id,
+                reply_text,
+                !wait_settled,
+            );
+        }
+        if taken {
             let settled = self
                 .store
                 .consume_exchange_direct(reply.id, sender, generation.revision() as i64)
@@ -12385,12 +12945,10 @@ impl Message<TeardownEnvSession> for Agents {
 }
 
 impl Agents {
-    /// As `DeleteSession` stops an actor (68 §4.2): cancel the turn, stop
-    /// gracefully (139 D19: the cancel is processed, never dropped), forget
-    /// the live entry; rows and peer state stay. A demoted turn's
-    /// `finish_turn("cancelled")` is refused `NotOwner` by the fence, which
-    /// is correct — the new owner's rows stand.
-    pub(super) async fn unload_session(&mut self, session: SessionId) -> bool {
+    /// Unload `session`'s own actor without reaping its children (used internally
+    /// when [`Self::reap_idle_children`] or [`Self::stop_session_subtree`] tears down
+    /// an idle subtree).
+    pub(super) async fn unload_session_only(&mut self, session: SessionId) -> bool {
         self.drop_queued(session).await;
         let Some(live) = self.sessions.remove(&session) else {
             return false;
@@ -12411,6 +12969,16 @@ impl Agents {
             self.recheck_suppressed_for(p).await;
         }
         true
+    }
+
+    /// As `DeleteSession` stops an actor (68 §4.2): cancel the turn, stop
+    /// gracefully (139 D19: the cancel is processed, never dropped), forget
+    /// the live entry; rows and peer state stay. Also reaps any idle children
+    /// (and their idle descendants) while leaving busy children alone.
+    pub(super) async fn unload_session(&mut self, session: SessionId) -> bool {
+        let removed = self.unload_session_only(session).await;
+        self.reap_idle_children(session).await;
+        removed
     }
 }
 
@@ -14247,9 +14815,11 @@ impl Agents {
             .set_archived(session, archived)
             .await
             .map_err(|e| e.to_string())?;
-        // An archived child's queued spawn turn never starts (01 §2.6).
+        // An archived child's queued spawn turn never starts (01 §2.6),
+        // and any idle children of an ended/archived session are reaped.
         if archived {
             self.drop_queued(session).await;
+            self.reap_idle_children(session).await;
         }
         // Session hits carry the flag (49 §7): the next search rebuilds.
         self.search.invalidate();
@@ -14294,6 +14864,15 @@ impl Message<DeleteSession> for Agents {
         self.expire_waits("session deleted", |w| {
             ids.contains(&w.session) || PeerAddress::local(&w.to).is_some_and(|t| ids.contains(&t))
         });
+        self.expire_blocking_waits("session deleted", |w| {
+            ids.contains(&w.caller) || ids.contains(&w.target)
+        });
+        self.activity
+            .consumed_by_call
+            .retain(|(caller, _), _| !ids.contains(caller));
+        for id in &ids {
+            crate::peers::clear_enclosing_calls_for_session(*id);
+        }
         // 178 W8: before the rows go — a parent outside the tree is told once.
         child_waits::child_gone(self, &ids, "was deleted", &ids).await;
         let suppressed_ancestors: Vec<SessionId> = if self.has_suppressed_candidates() {
@@ -34924,7 +35503,7 @@ for line in sys.stdin:
 
             // Multi-byte UTF-8 digest cap check (never panics or exceeds 2 KiB).
             let mut d = ChildDelivery::default();
-            let huge = "🚀日本語—…".repeat(300);
+            let huge = "𐍈日本語—…".repeat(300);
             assert!(huge.len() > INTERIM_DIGEST_MAX_BYTES);
             d.record_suppressed(&huge);
             let digest = d.format_digest();
@@ -36761,6 +37340,7 @@ for line in sys.stdin:
                 scope: None,
                 text: "done".into(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();
@@ -37291,6 +37871,7 @@ for line in sys.stdin:
                 scope: None,
                 text: report_body.into(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();
@@ -37382,9 +37963,9 @@ for line in sys.stdin:
         agents.kill();
     }
 
-    /// B2 (unclaimed fallback): when no task claims a child of an archived
-    /// stream, `DeliverParkedChildResult` flushes its parked result using the
-    /// pre-park delivery behaviour rather than silently dropping it.
+    /// N3 (unclaimed fallback): when no task claims a child of an archived
+    /// stream, `DeliverParkedChildResult` flushes its durably parked result
+    /// once to the stream's owner desk (`desk`), NEVER reopening archived `s1`.
     #[tokio::test]
     async fn archived_stream_unclaimed_child_result_delivers_on_flush() {
         let (_scratch, mut a) = agents_with(true).await;
@@ -37444,6 +38025,7 @@ for line in sys.stdin:
                 scope: None,
                 text: report_body.into(),
                 stop_reason: "end_turn".into(),
+                tools: Vec::new(),
             })
             .await
             .unwrap();
@@ -37458,21 +38040,232 @@ for line in sys.stdin:
             .await
             .unwrap();
         let _ = agents.ask(ListActivity).await.unwrap();
+        assert_eq!(
+            store.parked_exchanges().await.unwrap().len(),
+            1,
+            "child result must be durably parked before flush"
+        );
+        while rx.try_recv().is_ok() {}
 
-        // Flush because no task claimed `child`.
+        // Flush because no task claimed `child`: must wake `desk`, never archived `s1`.
         agents
-            .ask(DeliverParkedChildResult { child })
+            .ask(DeliverParkedChildResult {
+                child,
+                owner_desk: None,
+            })
             .await
             .unwrap();
 
-        let delivered = tokio::time::timeout(Duration::from_secs(3), async {
-            while let Some(ev) = rx.recv().await {
+        let mut delivered_to_desk = false;
+        let mut s1_reopened = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(
+                    AgentEvent::TurnStarted { session, text, .. }
+                    | AgentEvent::MessageDelivered { session, text, .. },
+                )) if text.contains(report_body) => {
+                    if session == desk {
+                        delivered_to_desk = true;
+                        break;
+                    }
+                    if session == s1 {
+                        s1_reopened = true;
+                    }
+                }
+                Ok(Some(_)) => {}
+                _ => break,
+            }
+        }
+        assert!(
+            !s1_reopened,
+            "DeliverParkedChildResult must never reopen archived stream s1"
+        );
+        assert!(
+            delivered_to_desk,
+            "unclaimed child result on archived stream must flush to owner desk"
+        );
+        assert!(
+            store.parked_exchanges().await.unwrap().is_empty(),
+            "parked row must be claimed on flush"
+        );
+
+        // Calling DeliverParkedChildResult again must not deliver a duplicate or wake s1.
+        agents
+            .ask(DeliverParkedChildResult {
+                child,
+                owner_desk: None,
+            })
+            .await
+            .unwrap();
+        let _ = agents.ask(ListActivity).await.unwrap();
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::TurnStarted {
+                session, ref text, ..
+            }
+            | AgentEvent::MessageDelivered {
+                session, ref text, ..
+            } = ev
+                && text.contains(report_body)
+            {
+                assert_ne!(session, s1, "archived stream s1 must never receive a turn");
+                if matches!(ev, AgentEvent::MessageDelivered { .. }) {
+                    panic!("duplicate delivery on second DeliverParkedChildResult");
+                }
+            }
+        }
+
+        agents.kill();
+    }
+
+    /// N1 (restart durability): a parked child result for an archived parallel
+    /// stream is stored durably in `peer_exchanges` (`parked = 1`), survives
+    /// engine restart + `fail_interrupted` + `deliver_spared_results` without
+    /// waking archived `s1`, and is delivered exactly once to `s2` when a new
+    /// `Agents` on the same store handles `ReparentChild`.
+    #[tokio::test]
+    async fn archived_stream_parked_child_result_survives_restart_and_delivers_on_reparent() {
+        let (scratch, mut a1) = agents_with(true).await;
+        let dir = scratch.path().to_path_buf();
+        let store1 = a1.store.clone();
+        let (desk, _) = a1.session(None, None, None, (None, None)).await.unwrap();
+        store1.set_desk(desk, Some("ops")).await.unwrap();
+        store1
+            .set_session_memory(desk, MemoryMode::Log)
+            .await
+            .unwrap();
+        let agents1 = Agents::spawn(a1);
+        agents1
+            .ask(SetCommunication {
+                session: None,
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        let s1 = agents1
+            .ask(ForkStream {
+                desk,
+                label: "s1".into(),
+            })
+            .await
+            .unwrap();
+        let s2 = agents1
+            .ask(ForkStream {
+                desk,
+                label: "s2".into(),
+            })
+            .await
+            .unwrap();
+        let (_, child, _) = agents1
+            .ask(SpawnChild {
+                parent: s1,
+                name: Some("worker".into()),
+                task: "run".into(),
+                agent: None,
+                cwd: None,
+                model: None,
+                effort: None,
+                cap: None,
+                skills: Vec::new(),
+                call_id: String::new(),
+                progress: true,
+            })
+            .await
+            .unwrap();
+        agents1
+            .ask(ArchiveSession {
+                session: s1,
+                archived: true,
+            })
+            .await
+            .unwrap();
+
+        let report_body = "N1 durable parked report payload surviving engine restart";
+        let ct = TurnId::new();
+        agents1
+            .ask(PeerTurnFinished {
+                session: child,
+                turn: ct,
+                scope: None,
+                text: report_body.into(),
+                stop_reason: "end_turn".into(),
+            })
+            .await
+            .unwrap();
+        agents1
+            .tell(AgentEvent::TurnFinished {
+                session: child,
+                turn: ct,
+                stop_reason: "end_turn".into(),
+                usage: crate::Usage::default(),
+                context: 0,
+            })
+            .await
+            .unwrap();
+        let _ = agents1.ask(ListActivity).await.unwrap();
+
+        // Probe A4: durable `peer_exchanges` row exists after park.
+        let parked_before = store1.parked_exchanges().await.unwrap();
+        assert_eq!(
+            parked_before.len(),
+            1,
+            "parked child result must be durably recorded in peer_exchanges"
+        );
+        assert_eq!(parked_before[0].text, report_body);
+
+        // Simulate engine restart: stop first Agents and build a fresh Agents on the same store.
+        agents1.kill();
+        drop(store1);
+
+        let mut a2 = agents_on(dir, None, true).await;
+        let store2 = a2.store.clone();
+        let mut rx2 = tap(&a2.rt).await;
+        // Run restart accounting and boot spared-result pass on the fresh Agents.
+        store2
+            .fail_interrupted("interrupted_by_restart")
+            .await
+            .unwrap();
+        a2.deliver_spared_results(&[]).await;
+        assert_eq!(
+            store2.parked_exchanges().await.unwrap().len(),
+            1,
+            "parked row must survive fail_interrupted and deliver_spared_results on boot"
+        );
+        while let Ok(ev) = rx2.try_recv() {
+            if let AgentEvent::TurnStarted { session, text, .. }
+            | AgentEvent::MessageDelivered { session, text, .. } = ev
+                && session == s1
+                && text.contains(report_body)
+            {
+                panic!("boot must not deliver parked result to archived stream s1");
+            }
+        }
+
+        let agents2 = Agents::spawn(a2);
+        let moved = agents2
+            .ask(ReparentChild {
+                child,
+                old_parent: Some(s1),
+                new_parent: s2,
+            })
+            .await
+            .unwrap();
+        assert!(moved);
+
+        let delivered_to_s2 = tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(ev) = rx2.recv().await {
                 match ev {
+                    AgentEvent::TurnStarted { session, text, .. }
+                    | AgentEvent::MessageDelivered { session, text, .. }
+                        if session == s2 && text.contains(report_body) =>
+                    {
+                        return true;
+                    }
                     AgentEvent::TurnStarted { session, text, .. }
                     | AgentEvent::MessageDelivered { session, text, .. }
                         if session == s1 && text.contains(report_body) =>
                     {
-                        return true;
+                        panic!("archived stream s1 must never receive parked result");
                     }
                     _ => {}
                 }
@@ -37482,10 +38275,725 @@ for line in sys.stdin:
         .await
         .unwrap_or(false);
         assert!(
-            delivered,
-            "unclaimed child result on archived stream must be delivered rather than dropped"
+            delivered_to_s2,
+            "parked child result must survive restart and arrive at resumed holder s2"
+        );
+        assert!(
+            store2.parked_exchanges().await.unwrap().is_empty(),
+            "parked row must be cleared once delivered to s2"
         );
 
+        // Repeat reparent and fallback flush must deliver nothing extra.
+        let _ = agents2
+            .ask(ReparentChild {
+                child,
+                old_parent: Some(s2),
+                new_parent: s2,
+            })
+            .await;
+        agents2
+            .ask(DeliverParkedChildResult {
+                child,
+                owner_desk: None,
+            })
+            .await
+            .unwrap();
+        let _ = agents2.ask(ListActivity).await.unwrap();
+        while let Ok(ev) = rx2.try_recv() {
+            if let AgentEvent::MessageDelivered { session, text, .. } = ev
+                && text.contains(report_body)
+            {
+                panic!("parked child result delivered more than once after restart (to {session})");
+            }
+        }
+
+        agents2.kill();
+    }
+
+    /// Part 1(a): ending a parent (archive or unload) reaps its IDLE children
+    /// (and their idle descendants) while sparing busy children (running turn,
+    /// pending approval, or live wait). Documented policy: busy children are
+    /// left alone even when they later go idle.
+    #[tokio::test]
+    async fn ended_parent_reaps_idle_children_and_spares_busy_child() {
+        let (_scratch, mut a) = agents_with(true).await;
+        Arc::make_mut(&mut a.cfg).subagents.max_depth = 3;
+        let rt = a.rt.clone();
+        let (agents, parent) = rooted(a).await;
+
+        // Create an idle child with an idle grandchild, plus three busy children
+        // (running turn, pending approval, live wait).
+        let (idle_child, idle_gc, busy_child, approval_child, waiting_child) = (
+            SessionId::new(),
+            SessionId::new(),
+            SessionId::new(),
+            SessionId::new(),
+            SessionId::new(),
+        );
+
+        // Enable communication so we can obtain a real `Generation` for the live wait.
+        agents
+            .ask(SetCommunication {
+                session: None,
+                enabled: true,
+            })
+            .await
+            .unwrap();
+
+        // Populate live sessions directly on the isolated supervisor so their
+        // initial state is deterministic (no provider calls needed).
+        for (id, p, name) in [
+            (idle_child, parent, "idle-child"),
+            (idle_gc, idle_child, "idle-gc"),
+            (busy_child, parent, "busy-child"),
+            (approval_child, parent, "approval-child"),
+            (waiting_child, parent, "waiting-child"),
+        ] {
+            let store = agents
+                .ask(With(move |a: &mut Agents| a.store.clone()))
+                .await
+                .unwrap();
+            store
+                .create_session(id, "m", Some(p), Some(name), None)
+                .await
+                .unwrap();
+        }
+        // Load all 5 children as live actors in `self.sessions` first.
+        for id in [
+            idle_child,
+            idle_gc,
+            busy_child,
+            approval_child,
+            waiting_child,
+        ] {
+            agents
+                .ask(PinTitle {
+                    session: id,
+                    pinned: false,
+                })
+                .await
+                .unwrap();
+        }
+        // Mark the three busy states (running turn, pending approval, live wait).
+        let (idle_epoch_before, busy_epoch_before) = agents
+            .ask(With(move |a: &mut Agents| {
+                a.running.insert(busy_child);
+                a.approvals.insert(
+                    approval_child,
+                    (ApprovalId(Uuid::new_v4()), "shell".into(), 0),
+                );
+                let wait_id = Uuid::new_v4();
+                let (tx, _rx) = oneshot::channel();
+                {
+                    let mut policy = a.communication.0.write();
+                    let _ = policy.record_root(parent, PeerScope::Owner);
+                    let _ = policy.record_child(waiting_child, parent);
+                }
+                let generation = a
+                    .communication
+                    .0
+                    .write()
+                    .route(waiting_child, parent)
+                    .unwrap();
+                a.waits.insert(
+                    wait_id,
+                    Wait {
+                        session: waiting_child,
+                        to: format!("session:{parent}"),
+                        tx,
+                        generation,
+                        since_ms: Utc::now().timestamp_millis().max(0) as u64,
+                    },
+                );
+                (a.ledger.epoch(idle_child), a.ledger.epoch(busy_child))
+            }))
+            .await
+            .unwrap();
+        let all_loaded = agents
+            .ask(With(move |a: &mut Agents| {
+                [
+                    idle_child,
+                    idle_gc,
+                    busy_child,
+                    approval_child,
+                    waiting_child,
+                ]
+                .into_iter()
+                .all(|id| a.sessions.contains_key(&id))
+            }))
+            .await
+            .unwrap();
+        assert!(
+            all_loaded,
+            "all 5 children must start loaded in self.sessions"
+        );
+
+        // End the parent via ArchiveSession { archived: true }.
+        agents
+            .ask(ArchiveSession {
+                session: parent,
+                archived: true,
+            })
+            .await
+            .unwrap();
+
+        let (
+            idle_loaded,
+            idle_gc_loaded,
+            busy_loaded,
+            approval_loaded,
+            waiting_loaded,
+            idle_epoch_after,
+            busy_epoch_after,
+        ) = agents
+            .ask(With(move |a: &mut Agents| {
+                (
+                    a.sessions.contains_key(&idle_child),
+                    a.sessions.contains_key(&idle_gc),
+                    a.sessions.contains_key(&busy_child),
+                    a.sessions.contains_key(&approval_child),
+                    a.sessions.contains_key(&waiting_child),
+                    a.ledger.epoch(idle_child),
+                    a.ledger.epoch(busy_child),
+                )
+            }))
+            .await
+            .unwrap();
+        assert!(
+            !idle_loaded && !idle_gc_loaded,
+            "ended parent must reap idle child and its idle grandchild"
+        );
+        assert!(
+            idle_epoch_after > idle_epoch_before,
+            "reaping must stop the idle child via stop_child semantics (bumping ledger)"
+        );
+        assert!(
+            busy_loaded,
+            "busy child with running turn must NOT be reaped"
+        );
+        assert_eq!(
+            busy_epoch_after, busy_epoch_before,
+            "busy child's ledger must be untouched"
+        );
+        assert!(
+            approval_loaded,
+            "child with pending approval must NOT be reaped"
+        );
+        assert!(waiting_loaded, "child with live wait must NOT be reaped");
+
+        // Documented busy-child policy: when `busy_child` later finishes its turn
+        // and goes idle, it is left alone (not auto-reaped).
+        let bt = TurnId::new();
+        agents
+            .ask(PeerTurnFinished {
+                session: busy_child,
+                turn: bt,
+                scope: None,
+                text: "finished later".into(),
+                stop_reason: "end_turn".into(),
+                tools: Vec::new(),
+            })
+            .await
+            .unwrap();
+        agents
+            .ask(AgentEvent::TurnFinished {
+                session: busy_child,
+                turn: bt,
+                stop_reason: "end_turn".into(),
+                usage: crate::Usage::default(),
+                context: 0,
+            })
+            .await
+            .unwrap();
+        let busy_still_loaded = agents
+            .ask(With(move |a: &mut Agents| {
+                a.sessions.contains_key(&busy_child)
+            }))
+            .await
+            .unwrap();
+        assert!(
+            busy_still_loaded,
+            "busy child left alone when parent ended must remain unloaded-untouched when it later goes idle"
+        );
+
+        // Also verify UnloadSession reaps an idle child when a session is torn down.
+        let p2 = new_root(&agents).await;
+        let idle2 = SessionId::new();
+        let store = agents
+            .ask(With(move |a: &mut Agents| a.store.clone()))
+            .await
+            .unwrap();
+        store
+            .create_session(idle2, "m", Some(p2), Some("idle2"), None)
+            .await
+            .unwrap();
+        agents
+            .ask(PinTitle {
+                session: idle2,
+                pinned: false,
+            })
+            .await
+            .unwrap();
+        assert!(agents.ask(HasSession(idle2)).await.unwrap());
+        assert!(agents.ask(UnloadSession { session: p2 }).await.unwrap());
+        assert!(
+            !agents.ask(HasSession(idle2)).await.unwrap(),
+            "UnloadSession must reap idle children of the unloaded parent"
+        );
+
+        drop(rt);
+        agents.kill();
+    }
+
+    /// Part 1(b): the ROOT `theuth` desk stops a GRANDCHILD (and durable sessions
+    /// across the engine), and an owner chat stops its own GRANDCHILD while still
+    /// refusing sessions in an unrelated root's tree.
+    #[tokio::test]
+    async fn root_theuth_desk_stops_grandchild_and_owner_chat_stops_own_grandchild() {
+        let (_scratch, mut a) = agents_with(true).await;
+        Arc::make_mut(&mut a.cfg).subagents.max_depth = 3;
+        let store = a.store.clone();
+        let (theuth_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(theuth_desk, Some("theuth")).await.unwrap();
+        let agents = Agents::spawn(a);
+
+        // Build `theuth_desk -> child -> grandchild` (running) plus an unrelated durable tree.
+        let (_, child, _) = agents.ask(spawn(theuth_desk, "c1", "work")).await.unwrap();
+        let gc = SessionId::new();
+        store
+            .create_session(gc, "m", Some(child), Some("gc1"), None)
+            .await
+            .unwrap();
+        agents
+            .ask(PinTitle {
+                session: gc,
+                pinned: false,
+            })
+            .await
+            .unwrap();
+        agents
+            .ask(With(move |a: &mut Agents| {
+                a.running.insert(gc);
+            }))
+            .await
+            .unwrap();
+
+        let other_root = new_root(&agents).await;
+        let other_child = SessionId::new();
+        store
+            .create_session(other_child, "m", Some(other_root), Some("orphan"), None)
+            .await
+            .unwrap();
+        agents
+            .ask(PinTitle {
+                session: other_child,
+                pinned: false,
+            })
+            .await
+            .unwrap();
+
+        // Root `theuth` desk stops its own GRANDCHILD by `session:<uuid>`.
+        let r_gc = agents
+            .ask(StopChild {
+                caller: theuth_desk,
+                to: format!("session:{gc}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_gc.child, format!("session:{gc}"));
+        assert_eq!(r_gc.name.as_deref(), Some("gc1"));
+        assert_eq!(r_gc.status, StopChildStatus::Stopped);
+
+        // Root `theuth` desk stops an idle durable session in another tree and unloads it.
+        let r_other = agents
+            .ask(StopChild {
+                caller: theuth_desk,
+                to: format!("session:{other_child}"),
+                force: false,
+                kill_jobs: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_other.child, format!("session:{other_child}"));
+        assert_eq!(r_other.status, StopChildStatus::AlreadyIdle);
+        assert!(
+            !agents.ask(HasSession(other_child)).await.unwrap(),
+            "stopping an idle session must unload it from self.sessions"
+        );
+
+        // Owner chat stops its own GRANDCHILD, but is still refused for another root's tree.
+        let owner_chat = new_root(&agents).await;
+        let oc = SessionId::new();
+        let ogc = SessionId::new();
+        store
+            .create_session(oc, "m", Some(owner_chat), Some("oc"), None)
+            .await
+            .unwrap();
+        store
+            .create_session(ogc, "m", Some(oc), Some("ogc"), None)
+            .await
+            .unwrap();
+        agents
+            .ask(PinTitle {
+                session: ogc,
+                pinned: false,
+            })
+            .await
+            .unwrap();
+        let r_owner_gc = agents
+            .ask(StopChild {
+                caller: owner_chat,
+                to: format!("session:{ogc}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_owner_gc.child, format!("session:{ogc}"));
+        assert_eq!(r_owner_gc.status, StopChildStatus::AlreadyIdle);
+        assert!(!agents.ask(HasSession(ogc)).await.unwrap());
+
+        let err = agents
+            .ask(StopChild {
+                caller: owner_chat,
+                to: format!("session:{child}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, format!("session:{child} is not one of your children"));
+
+        agents.kill();
+    }
+
+    /// Part 1(b): a desk that is NOT root `theuth` (e.g. `ops`) keeps the
+    /// direct-parent rule and is refused for a grandchild with the exact same
+    /// error as before; a subagent / stream under `theuth` is also refused.
+    #[tokio::test]
+    async fn non_root_desk_is_refused_for_grandchild() {
+        let (_scratch, mut a) = agents_with(true).await;
+        Arc::make_mut(&mut a.cfg).subagents.max_depth = 3;
+        let store = a.store.clone();
+        let (ops_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(ops_desk, Some("ops")).await.unwrap();
+        let (theuth_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store.set_desk(theuth_desk, Some("theuth")).await.unwrap();
+        let agents = Agents::spawn(a);
+
+        // `ops_desk -> ops_child -> ops_gc`
+        let ops_child = SessionId::new();
+        let ops_gc = SessionId::new();
+        store
+            .create_session(ops_child, "m", Some(ops_desk), Some("ops-c"), None)
+            .await
+            .unwrap();
+        store
+            .create_session(ops_gc, "m", Some(ops_child), Some("ops-gc"), None)
+            .await
+            .unwrap();
+
+        let err_id = agents
+            .ask(StopChild {
+                caller: ops_desk,
+                to: format!("session:{ops_gc}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err_id,
+            format!("session:{ops_gc} is not one of your children")
+        );
+
+        let err_name = agents
+            .ask(StopChild {
+                caller: ops_desk,
+                to: "ops-gc".into(),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err_name, "ops-gc is not one of your children");
+
+        // Direct child of `ops_desk` still succeeds.
+        let r_direct = agents
+            .ask(StopChild {
+                caller: ops_desk,
+                to: "ops-c".into(),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(r_direct.child, format!("session:{ops_child}"));
+
+        // A child under `theuth` desk is NOT the root `theuth` desk and is refused for its grandchild.
+        let th_child = SessionId::new();
+        let th_gc = SessionId::new();
+        let th_ggc = SessionId::new();
+        store
+            .create_session(th_child, "m", Some(theuth_desk), Some("th-c"), None)
+            .await
+            .unwrap();
+        store
+            .create_session(th_gc, "m", Some(th_child), Some("th-gc"), None)
+            .await
+            .unwrap();
+        store
+            .create_session(th_ggc, "m", Some(th_gc), Some("th-ggc"), None)
+            .await
+            .unwrap();
+        let err_sub = agents
+            .ask(StopChild {
+                caller: th_child,
+                to: format!("session:{th_ggc}"),
+                force: false,
+                kill_jobs: false,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err_sub,
+            format!("session:{th_ggc} is not one of your children")
+        );
+
+        agents.kill();
+    }
+
+    /// Part 1(b): the owner-only `subagent_stop` RPC stops ANY session (including
+    /// a grandchild of a non-root desk and an idle orphan pacer under an ended
+    /// session), cascades to descendants, and rejects guest peers.
+    #[test]
+    fn owner_subagent_stop_rpc_stops_any_session_and_rejects_guest() {
+        use crate::rpc_sessions::AgentSessionsApiServer as _;
+        crate::with_test_registry(async {
+            let (_scratch, mut a) = agents_with(true).await;
+            let rt = a.rt.clone();
+            let store = a.store.clone();
+            let (ops_desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+            store.set_desk(ops_desk, Some("ops")).await.unwrap();
+            let agents = Agents::spawn(a);
+            // Evict any dead stale AGENT_ACTOR before registering our isolated test actor.
+            kameo::registry::ACTOR_REGISTRY
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(crate::AGENT_ACTOR);
+            agents.register(crate::AGENT_ACTOR).unwrap();
+
+            let child = SessionId::new();
+            let gc = SessionId::new();
+            let gc_child = SessionId::new();
+            store
+                .create_session(child, "m", Some(ops_desk), Some("child"), None)
+                .await
+                .unwrap();
+            store
+                .create_session(gc, "m", Some(child), Some("pacer-gc"), None)
+                .await
+                .unwrap();
+            store
+                .create_session(gc_child, "m", Some(gc), Some("gc-child"), None)
+                .await
+                .unwrap();
+            for id in [gc, gc_child] {
+                agents
+                    .ask(PinTitle {
+                        session: id,
+                        pinned: false,
+                    })
+                    .await
+                    .unwrap();
+            }
+
+            let server = rpc_core::Server::new(rt);
+            let (guest_peer, _guest_guard) = rpc_core::RpcPeer::open_guest([1; 32], [2; 32]);
+            let mut guest_ext = jsonrpsee::Extensions::new();
+            guest_ext.insert(guest_peer);
+            let guest_err = server
+                .subagent_stop(&guest_ext, gc, None, None)
+                .await
+                .expect_err("guest must be refused on owner-only subagent_stop RPC");
+            assert!(
+                guest_err.message().contains("owner only"),
+                "unexpected guest error: {guest_err:?}"
+            );
+
+            let (owner_peer, _owner_guard) = rpc_core::RpcPeer::open();
+            let mut owner_ext = jsonrpsee::Extensions::new();
+            owner_ext.insert(owner_peer);
+
+            // Owner RPC stops an idle grandchild under a non-root desk and unloads both
+            // the grandchild and its idle descendant.
+            let receipt = server
+                .subagent_stop(&owner_ext, gc, None, None)
+                .await
+                .unwrap();
+            assert_eq!(receipt.child, format!("session:{gc}"));
+            assert_eq!(receipt.name.as_deref(), Some("pacer-gc"));
+            assert_eq!(receipt.status, StopChildStatus::AlreadyIdle);
+            assert!(receipt.jobs_killed);
+            assert!(
+                !agents.ask(HasSession(gc)).await.unwrap(),
+                "stopped idle grandchild must be unloaded from self.sessions"
+            );
+            assert!(
+                !agents.ask(HasSession(gc_child)).await.unwrap(),
+                "stopped idle descendant must also be unloaded from self.sessions"
+            );
+
+            // Owner RPC also stops a running session and its running descendant.
+            let active = SessionId::new();
+            let active_kid = SessionId::new();
+            store
+                .create_session(active, "m", Some(ops_desk), Some("active"), None)
+                .await
+                .unwrap();
+            store
+                .create_session(active_kid, "m", Some(active), Some("active-kid"), None)
+                .await
+                .unwrap();
+            for id in [active, active_kid] {
+                agents
+                    .ask(PinTitle {
+                        session: id,
+                        pinned: false,
+                    })
+                    .await
+                    .unwrap();
+            }
+            agents
+                .ask(With(move |a: &mut Agents| {
+                    a.running.insert(active);
+                    a.running.insert(active_kid);
+                }))
+                .await
+                .unwrap();
+            let r_active = server
+                .subagent_stop(&owner_ext, active, Some(false), Some(true))
+                .await
+                .unwrap();
+            assert_eq!(r_active.status, StopChildStatus::Stopped);
+            assert_eq!(r_active.descendants_stopped, 1);
+
+            kameo::registry::ACTOR_REGISTRY
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(crate::AGENT_ACTOR);
+            agents.kill();
+        });
+    }
+
+    /// Part 2 wiring: `Agents` forwards `SpawnChild.task` to `AgentLimitGate::record_spawn_brief`
+    /// and completed subagent `PeerTurnFinished` (with tools + reply) to
+    /// `AgentLimitGate::record_completed_turn`, while ignoring cancelled turns and root turns.
+    #[tokio::test]
+    async fn guardrail_hooks_receive_spawn_brief_and_completed_subagent_turn() {
+        struct RecordingGate {
+            briefs: parking_lot::Mutex<Vec<(SessionId, String)>>,
+            turns: parking_lot::Mutex<Vec<(SessionId, bool, usize, String)>>,
+        }
+        #[async_trait::async_trait]
+        impl AgentLimitGate for RecordingGate {
+            async fn check_spawn(
+                &self,
+                _parent: SessionId,
+                _lineage: &[SessionId],
+                _live_children: &[LiveChildInfo],
+            ) -> LimitDecision {
+                LimitDecision::Allow
+            }
+            async fn check_model_call(
+                &self,
+                _session: SessionId,
+                _lineage: &[SessionId],
+            ) -> LimitDecision {
+                LimitDecision::Allow
+            }
+            fn record_spawn_brief(&self, parent: SessionId, _lineage: &[SessionId], brief: &str) {
+                self.briefs.lock().push((parent, brief.to_owned()));
+            }
+            fn record_completed_turn(
+                &self,
+                session: SessionId,
+                _lineage: &[SessionId],
+                is_subagent: bool,
+                tools: &[crate::TurnToolCall],
+                reply: &str,
+            ) {
+                self.turns
+                    .lock()
+                    .push((session, is_subagent, tools.len(), reply.to_owned()));
+            }
+        }
+
+        let (_scratch, a) = agents_with(true).await;
+        let (agents, parent) = rooted(a).await;
+        let gate = Arc::new(RecordingGate {
+            briefs: parking_lot::Mutex::new(Vec::new()),
+            turns: parking_lot::Mutex::new(Vec::new()),
+        });
+        agents.ask(InstallLimitGate(gate.clone())).await.unwrap();
+
+        let (_, child, _) = agents
+            .ask(spawn(parent, "pacer", "sleep 30s and reply ok"))
+            .await
+            .unwrap();
+        assert_eq!(
+            *gate.briefs.lock(),
+            vec![(parent, "sleep 30s and reply ok".to_owned())]
+        );
+
+        // Completed subagent turn is forwarded with its tool summary and reply.
+        let tool = crate::TurnToolCall {
+            name: "python".into(),
+            code: Some("await asyncio.sleep(30)".into()),
+            inner_calls: Vec::new(),
+        };
+        agents
+            .ask(PeerTurnFinished {
+                session: child,
+                turn: TurnId::new(),
+                scope: None,
+                text: "ok".into(),
+                stop_reason: "end_turn".into(),
+                tools: vec![tool.clone()],
+            })
+            .await
+            .unwrap();
+        // Cancelled subagent turn and root turn must NOT be forwarded to pacer detector.
+        agents
+            .ask(PeerTurnFinished {
+                session: child,
+                turn: TurnId::new(),
+                scope: None,
+                text: "ok".into(),
+                stop_reason: "cancelled".into(),
+                tools: vec![tool],
+            })
+            .await
+            .unwrap();
+        agents
+            .ask(PeerTurnFinished {
+                session: parent,
+                turn: TurnId::new(),
+                scope: None,
+                text: "ok".into(),
+                stop_reason: "end_turn".into(),
+                tools: Vec::new(),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(*gate.turns.lock(), vec![(child, true, 1, "ok".to_owned())]);
         agents.kill();
     }
 }
