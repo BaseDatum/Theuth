@@ -7,7 +7,7 @@ use std::time::Duration;
 use jsonrpsee::core::server::Subscription;
 use kameo::actor::ActorRef;
 use roster::alert::AlertClass;
-use roster::attention::{Attention, AttentionItem, AttentionKind, Finished};
+use roster::attention::{Attention, AttentionItem, AttentionKind, Finished, ForceRecheck};
 use rpc_core::{FocusMap, SeenMap, Server};
 use runtime::{Runtime, SessionId};
 use wire::RuntimeWire as _;
@@ -109,6 +109,12 @@ async fn attention_list_masks_alerts_per_connection() {
         .await
         .unwrap();
     let attention: ActorRef<Attention> = Attention::start(&rt, &store).await.unwrap();
+    // Settle the startup GatherTick so it cannot observe `record_finished` before
+    // `ApprovalRequested` and stagger their episode `start_ms` / `AlertDue` timers.
+    tokio::time::timeout(Duration::from_secs(5), attention.ask(ForceRecheck))
+        .await
+        .expect("startup ForceRecheck timed out")
+        .unwrap();
     let (done, asking) = (SessionId::new(), SessionId::new());
     // 207 §4: a stopped card expires `stopped_ttl_mins` after the stop: stamp it now.
     let now_ms = std::time::SystemTime::now()
@@ -157,6 +163,11 @@ async fn attention_list_masks_alerts_per_connection() {
             jsonrpsee::rpc_params![serde_json::Value::Null, serde_json::Value::Null],
         )
         .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), attention.ask(ForceRecheck))
+        .await
+        .expect("ForceRecheck timed out")
         .unwrap();
 
     // Inside the delay: items, no alerts; the AlertDue nudge then shows them.
@@ -240,5 +251,7 @@ fn rpc_module(server: rpc_core::Server) -> jsonrpsee::RpcModule<rpc_core::Server
         app::rpc_module(server.clone()),
         rpc::rpc_module(server.clone()),
         roster::rpc_module(server),
-    ]).expect("test RPC descriptors").module
+    ])
+    .expect("test RPC descriptors")
+    .module
 }
