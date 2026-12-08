@@ -98,6 +98,7 @@ impl ShellTool {
     /// A fresh non-interactive shell at the process cwd. Profile and rc files
     /// are skipped (speed, determinism); with `login_path`, `PATH` comes from
     /// [`login_path`] instead so tools installed by the user's rc are found.
+    #[cfg(test)]
     pub(crate) async fn build_shell(login_path: bool) -> anyhow::Result<Shell> {
         Self::build_shell_with_data_dir(login_path, None).await
     }
