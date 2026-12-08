@@ -687,7 +687,7 @@ impl UnpinnedRoutineSink {
     pub fn attention_item(u: &schedule::UnpinnedAttention) -> AttentionItem {
         let id = format!("routine_unpinned:{}", u.name);
         let title = format!(
-            "Routine `{}` has no machine pinned — it will not run",
+            "Routine `{}` has no machine pinned — runs only where the hub decides; pin it",
             u.name
         );
         let agent = u
@@ -7147,7 +7147,7 @@ mod tests {
         assert_eq!(items[0].kind, AttentionKind::Home);
         assert_eq!(
             items[0].title,
-            "Routine `nightly` has no machine pinned — it will not run"
+            "Routine `nightly` has no machine pinned — runs only where the hub decides; pin it"
         );
         assert_eq!(items[0].agent.as_deref(), Some("desk"));
         assert!(

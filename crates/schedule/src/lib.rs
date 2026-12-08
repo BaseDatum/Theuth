@@ -1745,8 +1745,10 @@ impl Schedule {
                 id: format!("routine_unpinned:{name}"),
                 name: name.clone(),
                 creator,
-                title: format!("Routine `{name}` has no machine pinned"),
-                detail: "error: no machine pinned — pin a machine in Routines or press 'Run on this machine'".to_owned(),
+                title: format!(
+                    "Routine `{name}` has no machine pinned — runs only where the hub decides; pin it"
+                ),
+                detail: "no machine pinned — runs only where the hub decides; pin a machine in Routines or press 'Run on this machine'".to_owned(),
                 at_ms: platform::time::now_ms(),
             };
             self.unpinned_attention.insert(name, item.clone());
@@ -4715,13 +4717,28 @@ impl Schedule {
         {
             return Err(why);
         }
-        // User create/save without a picked machine defaults to the existing stamp or this engine.
+        // User create/save without a picked machine defaults to the existing stamp,
+        // else the assigned agent's unique engine (matching `adopt()`), else this engine.
         if f.engine.is_none() {
-            f.engine = self
+            let existing_stamp = self
                 .entries
                 .get(&name)
                 .and_then(stamp_of)
-                .map(str::to_owned)
+                .map(str::to_owned);
+            let agent_engine = if existing_stamp.is_none() {
+                let agent = f.agent.as_deref().map(str::trim).filter(|a| !a.is_empty());
+                match (agent, &self.task_creator) {
+                    (Some(a), Some(tasks)) => match tasks.engines_with(a).await.as_slice() {
+                        [one] => Some(one.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            f.engine = existing_stamp
+                .or(agent_engine)
                 .or_else(|| self.current_engine());
         }
         // 194 D4b–d: `effort:` against the model it goes with; an edit that changes the model
@@ -4766,17 +4783,35 @@ impl Schedule {
                 }
             }
         };
+        let path = self.dir.join(format!("{name}.md"));
         let raw = {
             let e = self.entries.get(name).ok_or("no such schedule")?;
+            // Match `adopt()`: never overwrite a hand or replicated edit inside watcher debounce.
+            let on_disk = match std::fs::read_to_string(&path) {
+                Ok(s) => s,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    return Err("schedule vanished from disk; retry after rescan".into());
+                }
+                Err(err) => return Err(format!("read schedule from disk: {err}")),
+            };
+            if on_disk != e.raw {
+                return Err("schedule changed on disk; retry after rescan".into());
+            }
             file::set_engine(&e.raw, &resolved)
         };
         file::write_atomic(&self.dir, name, &raw).map_err(|err| err.to_string())?;
         let now = Local::now();
+        let is_here = self.current_engine().as_deref() == Some(resolved.as_str());
         if let Some(e) = self.entries.get_mut(name) {
             e.spec = file::parse(name, &raw);
             e.raw = raw;
             e.next = next_of(&e.spec, now, e.last);
             e.last_preflight_ok = None;
+            // Match `adopt()`: hold a never-run `every:` routine one interval when pinned here
+            // so pinning does not trigger an immediate burst fire on the follow-up Tick.
+            if is_here {
+                e.hold_first(now);
+            }
         }
         self.clear_preflight_told(name);
         self.unclaimed.remove(name);
@@ -10923,6 +10958,17 @@ mod routine_machine_tests {
             by_name["unpinned-owner"].id,
             "routine_unpinned:unpinned-owner"
         );
+        assert_eq!(
+            by_name["unpinned-owner"].title,
+            "Routine `unpinned-owner` has no machine pinned — runs only where the hub decides; pin it"
+        );
+        assert!(
+            by_name["unpinned-owner"]
+                .detail
+                .contains("runs only where the hub decides"),
+            "{}",
+            by_name["unpinned-owner"].detail
+        );
         assert!(!by_name.contains_key("pinned-ok"));
 
         // Snapshot matches.
@@ -10944,5 +10990,174 @@ mod routine_machine_tests {
         let active_after = sched_ref.ask(ListUnpinnedAttention).await.unwrap();
         assert_eq!(active_after.len(), 1);
         assert_eq!(active_after[0].name, "unpinned-agent");
+    }
+
+    #[tokio::test]
+    async fn agent_schedule_with_unknown_engine_is_refused_with_machine_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sensors = Arc::new(agent::sensor::SensorRunner::new(
+            tmp.path().to_path_buf(),
+            None,
+            None,
+            Default::default(),
+        ));
+        let dir = tmp.path().join("schedules");
+        let tool = tools::ScheduleTool {
+            dir: dir.clone(),
+            sensors,
+            preflight_ctx: Some(validate::PreflightCtx::all_ok()),
+            known_engines: Some(lister(sample_engines())),
+        };
+        let args: tools::ScheduleArgs = serde_json::from_value(serde_json::json!({
+            "name": "ghost-job",
+            "every": "5m",
+            "engine": "eng-ghost",
+            "prompt": "check agents"
+        }))
+        .unwrap();
+        let out = tool.call(args, test_cx(tmp.path())).await.unwrap();
+        assert!(
+            out.is_error,
+            "agent schedule() with unknown engine must be refused; got ok: {}",
+            out.content
+        );
+        let here = if cfg!(target_os = "macos") {
+            "this Mac"
+        } else {
+            "this machine"
+        };
+        let expected = format!(
+            "engine: unknown engine `eng-ghost` — pick one of: 333 ({here}, eng-333), P50 (eng-p50)"
+        );
+        assert_eq!(out.content, expected);
+        assert!(!dir.join("ghost-job.md").exists());
+    }
+
+    #[tokio::test]
+    async fn pin_schedule_refuses_when_file_changed_or_vanished_and_holds_first_fire() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = actor(
+            dir.path(),
+            &[
+                ("stale-job", "---\nevery: 5m\n---\noriginal\n"),
+                ("vanished-job", "---\nevery: 5m\n---\noriginal\n"),
+                ("hold-job", "---\nevery: 5m\n---\ncheck\n"),
+            ],
+        )
+        .await;
+        s.fake_self = Some("eng-333".into());
+        s.fake_engines = Some(lister(sample_engines()));
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+
+        // Edit stale-job on disk without rescanning: pin_schedule must refuse and not clobber.
+        let stale_path = dir.path().join(DIR).join("stale-job.md");
+        std::fs::write(&stale_path, "---\nevery: 5m\n---\nedited on disk\n").unwrap();
+        let err = sched_ref
+            .ask(PinSchedule {
+                name: "stale-job".into(),
+                engine: None,
+            })
+            .await
+            .expect_err("pin_schedule must refuse when on-disk file changed")
+            .to_string();
+        assert!(
+            err.contains("changed on disk"),
+            "unexpected error for changed file: {err}"
+        );
+        let on_disk = std::fs::read_to_string(&stale_path).unwrap();
+        assert!(
+            on_disk.contains("edited on disk"),
+            "on-disk edit must not be clobbered:\n{on_disk}"
+        );
+
+        // Delete vanished-job from disk without rescanning: pin_schedule must refuse and not recreate.
+        let vanished_path = dir.path().join(DIR).join("vanished-job.md");
+        std::fs::remove_file(&vanished_path).unwrap();
+        let err = sched_ref
+            .ask(PinSchedule {
+                name: "vanished-job".into(),
+                engine: None,
+            })
+            .await
+            .expect_err("pin_schedule must refuse when on-disk file vanished")
+            .to_string();
+        assert!(
+            err.contains("vanished"),
+            "unexpected error for vanished file: {err}"
+        );
+        assert!(
+            !vanished_path.exists(),
+            "vanished file must not be recreated"
+        );
+
+        // Pinning a never-run `every: 5m` routine to this engine holds its first fire one interval.
+        let before = Local::now();
+        let info = sched_ref
+            .ask(PinSchedule {
+                name: "hold-job".into(),
+                engine: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(info.engine.as_deref(), Some("eng-333"));
+        let next = info.next.expect("pinned enabled every routine has next");
+        assert!(
+            next >= before + chrono::Duration::seconds(240),
+            "pin_schedule must hold first fire ~5m (matching adopt); before={before}, next={next}"
+        );
+    }
+
+    #[tokio::test]
+    async fn user_edit_of_legacy_agent_file_prefers_agents_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, rec) = actor(
+            dir.path(),
+            &[
+                (
+                    "legacy-agent",
+                    "---\nevery: 5m\nagent: ops\n---\nold prompt\n",
+                ),
+                (
+                    "legacy-ambiguous",
+                    "---\nevery: 5m\nagent: shared\n---\nold prompt\n",
+                ),
+            ],
+        )
+        .await;
+        s.fake_self = Some("eng-333".into());
+        *rec.engines.lock().unwrap() = vec!["eng-p50".into()];
+        let sched_ref = Schedule::spawn_with_mailbox(s, runtime::subscriber_mailbox());
+
+        // Editing a legacy `agent:` file stamps the agent's unique engine (`eng-p50`), not `eng-333`.
+        let mut f = sched_ref
+            .ask(Get {
+                name: "legacy-agent".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(f.engine, None);
+        assert_eq!(f.agent.as_deref(), Some("ops"));
+        f.prompt = "updated prompt".into();
+        let info = sched_ref.ask(Put(f)).await.unwrap();
+        assert_eq!(
+            info.engine.as_deref(),
+            Some("eng-p50"),
+            "user edit of legacy agent file must prefer the agent's engine over serving engine"
+        );
+        let on_disk =
+            std::fs::read_to_string(dir.path().join(DIR).join("legacy-agent.md")).unwrap();
+        assert!(on_disk.contains("engine: eng-p50\n"), "{on_disk}");
+
+        // When the agent is on multiple engines (not unique), fall back to the serving engine.
+        *rec.engines.lock().unwrap() = vec!["eng-333".into(), "eng-p50".into()];
+        let mut f2 = sched_ref
+            .ask(Get {
+                name: "legacy-ambiguous".into(),
+            })
+            .await
+            .unwrap();
+        f2.prompt = "updated".into();
+        let info2 = sched_ref.ask(Put(f2)).await.unwrap();
+        assert_eq!(info2.engine.as_deref(), Some("eng-333"));
     }
 }
