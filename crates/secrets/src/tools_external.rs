@@ -371,7 +371,8 @@ pub struct ImportTool(pub ExtCx);
 #[async_trait::async_trait]
 impl Tool for ImportTool {
     const NAME: &'static str = "secret_external_import";
-    const RISK: Risk = Risk::ReadOnly;
+    // Mutating (design 244): snapshots an external secret into the encrypted local vault.
+    const RISK: Risk = Risk::Mutating;
     const CONSUMES_SECRETS: bool = false;
     type Args = ExtImportArgs;
 
@@ -1448,6 +1449,24 @@ mod tests {
                 e.mem.rows.lock().unwrap()["ci/npm"].0,
                 "npm_secret_value_123"
             );
+        });
+    }
+
+    #[test]
+    fn secret_external_import_risk_is_mutating_in_registry() {
+        crate::connections::tests::serial(async {
+            let dir = tempfile::tempdir().unwrap();
+            let e = env(dir.path()).await;
+            e.reg
+                .ask(RegisterTool(Arc::new(ImportTool(e.ext.clone()))))
+                .await
+                .unwrap();
+            let specs = e.reg.ask(tools::ListTools(None)).await.unwrap();
+            let spec = specs
+                .iter()
+                .find(|s| s.name == "secret_external_import")
+                .expect("secret_external_import registered");
+            assert_eq!(spec.risk, Risk::Mutating);
         });
     }
 }

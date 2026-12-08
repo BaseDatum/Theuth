@@ -294,7 +294,8 @@ pub struct ShareStopTool {
 #[async_trait::async_trait]
 impl Tool for ShareStopTool {
     const NAME: &'static str = "share_stop";
-    const RISK: Risk = Risk::ReadOnly;
+    // Mutating (design 244): stops live public share(s); reversible via `share_publish`.
+    const RISK: Risk = Risk::Mutating;
     type Args = StopArgs;
 
     fn description(&self) -> String {

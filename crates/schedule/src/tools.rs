@@ -438,9 +438,9 @@ pub struct ScheduleDoneTool;
 #[async_trait::async_trait]
 impl Tool for ScheduleDoneTool {
     const NAME: &'static str = "schedule_done";
-    // ReadOnly (33 §5.1): it only ever prevents action, and must work from an
-    // unattended run whose approvals would time out to deny.
-    const RISK: Risk = Risk::ReadOnly;
+    // Destructive (design 244): ends the calling loop and irreversibly removes its schedule
+    // file from disk (`Schedule::end` calls `fs::remove_file`).
+    const RISK: Risk = Risk::Destructive;
     type Args = ScheduleDoneArgs;
 
     fn description(&self) -> String {
@@ -1300,5 +1300,22 @@ mod tests {
             "fallback ctx must run preflight checks: {}",
             out.content
         );
+    }
+
+    #[tokio::test]
+    async fn schedule_done_risk_is_destructive_in_registry() {
+        let _lock = crate::tests::REGISTRY_TEST_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), tmp.path().to_path_buf());
+        let reg = tools::registry::start(&rt).await.unwrap();
+        reg.ask(RegisterTool(Arc::new(ScheduleDoneTool)))
+            .await
+            .unwrap();
+        let specs = reg.ask(tools::ListTools(None)).await.unwrap();
+        let spec = specs
+            .iter()
+            .find(|s| s.name == "schedule_done")
+            .expect("schedule_done registered");
+        assert_eq!(spec.risk, Risk::Destructive);
     }
 }
