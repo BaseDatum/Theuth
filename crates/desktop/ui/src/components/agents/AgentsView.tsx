@@ -14,7 +14,8 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
 import { HiringInbox } from './HiringInbox'
 import { OrgChart } from './OrgChart'
-import { TeamHealth } from './TeamHealth'
+import { HealthButton } from './HealthPopover'
+import { type HealthIndex, useHealthIndex } from './health'
 import { ActiveSwitch, ActivityChip, AgentAvatar, BudgetBar, PausedChip, RemoteChip } from './identity'
 import { proposed } from './hiring'
 import { AgentSessionRows } from './AgentSessionRows'
@@ -35,6 +36,8 @@ export function AgentsView() {
   const mesh = useMesh()
   const roster = useEngineAgents()
   const tasks = useTasks()
+  // The one `team_health` request: the cards and rows below read their agent's stats from it.
+  const health = useHealthIndex()
   const remote = remoteAgents(roster.data ?? [], mesh.data, tasks.data ?? [])
   const [view, setView] = useState<View>(() => (localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'org'))
   const list = agents.data ?? []
@@ -84,7 +87,6 @@ export function AgentsView() {
         </Button>
       </SectionRow>
       <HiringInbox agents={proposed(agents.data)} />
-      <TeamHealth />
       {agents.isPending && (
         <div className="space-y-2 p-3">
           <Skeleton className="h-8 w-2/3" />
@@ -97,13 +99,13 @@ export function AgentsView() {
           Only the built-in <b>theuth</b> so far. Hire an agent to give it a report — or ask theuth to propose one.
         </p>
       )}
-      {agents.data && (view === 'org' && !sidebar.isMobile ? <OrgChart root={root} info={info} /> : <Table root={root} info={info} />)}
+      {agents.data && (view === 'org' && !sidebar.isMobile ? <OrgChart root={root} info={info} health={health} /> : <Table root={root} info={info} health={health} />)}
     </article>
   )
 }
 
 /** The same tree as an indented table: status, manager, open tasks, budget. Phones always get this. */
-function Table({ root, info }: { root: Node; info: (n: Node) => NodeInfo }) {
+function Table({ root, info, health }: { root: Node; info: (n: Node) => NodeInfo; health: HealthIndex }) {
   const rows: { node: Node; depth: number }[] = []
   const walk = (n: Node, depth: number) => {
     rows.push({ node: n, depth })
@@ -125,7 +127,7 @@ function Table({ root, info }: { root: Node; info: (n: Node) => NodeInfo }) {
         </thead>
         <tbody>
           {rows.map(({ node, depth }) => (
-            <Row key={node.key} node={node} depth={depth} info={info(node)} />
+            <Row key={node.key} node={node} depth={depth} info={info(node)} health={health} />
           ))}
         </tbody>
       </table>
@@ -134,7 +136,7 @@ function Table({ root, info }: { root: Node; info: (n: Node) => NodeInfo }) {
 }
 
 /** One agent as a table row; its live sessions follow in a sibling `<tr>` (100 D3) while anything under its desk runs. */
-function Row({ node, depth, info }: { node: Node; depth: number; info: NodeInfo }) {
+function Row({ node, depth, info, health }: { node: Node; depth: number; info: NodeInfo; health: HealthIndex }) {
   const { name, agent: a, remote: r, on } = node
   const navigate = useNavigate()
   const title = a?.file.title ?? r?.title ?? name
@@ -156,6 +158,7 @@ function Row({ node, depth, info }: { node: Node; depth: number; info: NodeInfo 
                 <span className="block break-words font-mono text-[11px] text-fg-tertiary sm:truncate">{info.where}</span>
               </span>
               {a && <MemoryBadge agent={a} />}
+              {a && <HealthButton row={health.byAgent.get(name)} stamp={health.stamp} />}
             </span>
           </span>
         </td>

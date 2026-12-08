@@ -143,6 +143,7 @@ export function ResponsivePopover({
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         onOpenAutoFocus={onOpenAutoFocus}
+        aria-label={title}
         className={cn('max-w-[calc(100vw-1rem)]', popoverClassName)}
       >
         {children}

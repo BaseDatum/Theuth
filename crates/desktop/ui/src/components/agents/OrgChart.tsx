@@ -10,6 +10,8 @@ import { useTasks } from '@/components/tasks/queries'
 import { isStream, streamColor, streamTaskLabel } from '@/lib/session-tree'
 import { cn } from '@/lib/utils'
 import type { AgentInfo } from '@/store/ui-events'
+import { HealthDot, HealthHover } from './HealthPopover'
+import type { HealthIndex } from './health'
 import { ActiveSwitch, ActivityChip, AgentAvatar, BudgetBar, PausedChip, RemoteChip, statusDot } from './identity'
 import { CARD_STRIP_CAP, dotLabel, stateText } from './sessions'
 import { CARD, type Node, type NodeInfo, layout } from './tree'
@@ -21,7 +23,7 @@ const PAD = 32
  * Paperclip's OrgChart: cards on absolute coordinates from `layout`, elbow edges in an SVG layer underneath, one
  * `translate/scale` transform for pan (drag) and zoom (wheel, buttons). Fits the whole tree on first paint.
  */
-export function OrgChart({ root, info }: { root: Node; info: (n: Node) => NodeInfo }) {
+export function OrgChart({ root, info, health }: { root: Node; info: (n: Node) => NodeInfo; health: HealthIndex }) {
   const box = useRef<HTMLDivElement>(null)
   const l = layout(root)
   const [view, setView] = useState({ x: PAD, y: PAD, k: 1 })
@@ -82,7 +84,7 @@ export function OrgChart({ root, info }: { root: Node; info: (n: Node) => NodeIn
       </svg>
       <div className="absolute top-0 left-0" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})`, transformOrigin: '0 0' }}>
         {l.cards.map((p) => (
-          <Card key={p.node.key} node={p.node} info={info(p.node)} style={{ left: p.x, top: p.y, width: CARD.w, minHeight: CARD.h }} />
+          <Card key={p.node.key} node={p.node} info={info(p.node)} health={health} style={{ left: p.x, top: p.y, width: CARD.w, minHeight: CARD.h }} />
         ))}
       </div>
       <div className="absolute top-2 right-2 flex flex-col gap-1 rounded-lg border border-border-subtle bg-background p-1">
@@ -101,7 +103,7 @@ export function OrgChart({ root, info }: { root: Node; info: (n: Node) => NodeIn
 }
 
 /** One agent: the card body links to the detail page; under it the live-sessions strip (100 D4) — a sibling, so a dot tap opens the session, not the agent. */
-function Card({ node, info, style }: { node: Node; info: NodeInfo; style: React.CSSProperties }) {
+function Card({ node, info, health, style }: { node: Node; info: NodeInfo; health: HealthIndex; style: React.CSSProperties }) {
   const { name, agent: a, remote: r, on } = node
   const title = a?.file.title ?? r?.title ?? name
   // 182: another machine's agent — no page, desk or switch here; the file's status, dimmed.
@@ -124,36 +126,40 @@ function Card({ node, info, style }: { node: Node; info: NodeInfo; style: React.
         </div>
       </div>
     )
+  const row = a ? health.byAgent.get(name) : undefined
   return (
-    <div
-      draggable={false}
-      onPointerDown={(e) => e.stopPropagation()}
-      className={cn('absolute flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-background p-2.5 text-sm shadow-xs hover:bg-layer-2', a?.file.paused && 'opacity-60')}
-      style={style}
-    >
-      <Link to="/agents/$name/$tab" params={{ name, tab: 'overview' }} draggable={false} className="flex flex-col gap-1.5">
-        <div className="flex items-center gap-2">
-          <span className="relative shrink-0">
-            <AgentAvatar name={name} title={title} size={32} />
-            <span className={cn('absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-background', a ? statusDot(a.status) : 'bg-success')} aria-hidden />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate font-semibold leading-tight">
-              {title}
-              {on && <span className="font-normal text-fg-tertiary"> — on {on}</span>}
+    <HealthHover row={row} stamp={health.stamp}>
+      <div
+        draggable={false}
+        onPointerDown={(e) => e.stopPropagation()}
+        className={cn('absolute flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-background p-2.5 text-sm shadow-xs hover:bg-layer-2', a?.file.paused && 'opacity-60')}
+        style={style}
+      >
+        <Link to="/agents/$name/$tab" params={{ name, tab: 'overview' }} draggable={false} className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-2">
+            <span className="relative shrink-0">
+              <AgentAvatar name={name} title={title} size={32} />
+              <span className={cn('absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-background', a ? statusDot(a.status) : 'bg-success')} aria-hidden />
             </span>
-            <span className="block truncate font-mono text-[11px] text-fg-tertiary">{info.where}</span>
-          </span>
-          {name === THEUTH ? <Badge variant="outline">built-in</Badge> : a && <ActiveSwitch agent={a} withLabel={false} />}
-        </div>
-        <div className="flex items-center gap-1.5 text-xs text-fg-secondary">
-          {a && (a.status === 'paused' ? <PausedChip agent={a} /> : a.file.paused ? <span className="text-fg-tertiary">paused</span> : <ActivityChip status={a.status} waiting={a.waiting_on} />)}
-          {a && <span className="ml-auto shrink-0 tabular-nums">{info.open ?? a.open_tasks} open</span>}
-        </div>
-        {a && <BudgetBar agent={a} />}
-      </Link>
-      <CardStrip desk={a?.desk ?? null} />
-    </div>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-semibold leading-tight">
+                {title}
+                {on && <span className="font-normal text-fg-tertiary"> — on {on}</span>}
+              </span>
+              <span className="block truncate font-mono text-[11px] text-fg-tertiary">{info.where}</span>
+            </span>
+            {name === THEUTH ? <Badge variant="outline">built-in</Badge> : a && <ActiveSwitch agent={a} withLabel={false} />}
+          </div>
+          <div className="flex items-center gap-1.5 text-xs text-fg-secondary">
+            {a && (a.status === 'paused' ? <PausedChip agent={a} /> : a.file.paused ? <span className="text-fg-tertiary">paused</span> : <ActivityChip status={a.status} waiting={a.waiting_on} />)}
+            {a && <span className="ml-auto shrink-0 tabular-nums">{info.open ?? a.open_tasks} open</span>}
+          </div>
+          {a && <BudgetBar agent={a} />}
+        </Link>
+        <CardStrip desk={a?.desk ?? null} />
+        {row && row.anomalies.length > 0 && <HealthDot n={row.anomalies.length} className="absolute -top-1 -left-1" />}
+      </div>
+    </HealthHover>
   )
 }
 

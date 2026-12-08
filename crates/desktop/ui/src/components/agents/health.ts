@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { useMemo } from 'react'
 import { mockOn } from '@/components/tasks/mock'
 import { keys } from '@/components/tasks/queries'
 import type { AnomalyRule, AgentHealth as AgentHealthRow, HealthAnomaly as HealthAnomalyRow, TeamHealthResult } from '@/rpc/bindings/method.roster.output'
@@ -24,7 +25,7 @@ export function useTeamHealthSupported(): boolean {
   return can || mockOn()
 }
 
-/** An engine that predates `team_health`: the panel is not shown, instead of an error. */
+/** An engine that predates `team_health`: no stats are shown, instead of an error. */
 export function isUnsupported(e: unknown): boolean {
   return e instanceof UnsupportedCapability || (e instanceof RpcError && e.code === -32601)
 }
@@ -44,6 +45,15 @@ export function useTeamHealth() {
       return api.team_health()
     },
   })
+}
+
+/** Every agent's health row by name, and when the numbers were taken; empty while loading, on an error, or on an engine without `team_health`. */
+export type HealthIndex = { byAgent: ReadonlyMap<string, AgentHealth>; stamp: number }
+
+/** The one `team_health` request of the Agents view, indexed for the cards and rows it feeds. */
+export function useHealthIndex(): HealthIndex {
+  const { data, dataUpdatedAt } = useTeamHealth()
+  return useMemo(() => ({ byAgent: new Map((data?.agents ?? []).map((a) => [a.agent, a])), stamp: data ? data.generated_ms || dataUpdatedAt : 0 }), [data, dataUpdatedAt])
 }
 
 const COUNTERS: { rule: HealthRule; label: string; value: (a: AgentHealth) => number }[] = [
