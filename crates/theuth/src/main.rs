@@ -2,6 +2,7 @@
 //! Also the Python runtime worker: `t subprocess` (design doc 08 §9, [`worker`]).
 
 mod bench_models;
+mod build_shim_cli;
 mod external_backends;
 mod guard_cli;
 mod hook;
@@ -1811,6 +1812,12 @@ fn main() -> anyhow::Result<()> {
         let args: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(guard_cli::run(args));
     }
+    // Machine-wide build-slot shim (`cargo`/`rustc` in `<data_dir>/run/bin/`):
+    // runs before Tokio/clap/logging so light and nested invocations pass straight through.
+    if std::env::args().nth(1).as_deref() == Some("__cargo-shim") {
+        let args: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
+        std::process::exit(build_shim_cli::run(args));
+    }
     // 159 Z: the autoresearch handlers (begin → brief render → per-kind sections, log → gate →
     // finalize) are deep chains of large async fns; a debug build's poll frames pass tokio's
     // 2 MiB default worker stack once the seven kinds dispatch from one place (the golden
@@ -2264,6 +2271,18 @@ async fn run() -> anyhow::Result<()> {
     js_runtime::init_platform();
 
     let rt = Runtime::new(config, data_dir);
+    // Materialize machine-wide `cargo`/`rustc` build-slot shims in `<data_dir>/run/bin/`
+    // when this process owns the engine lease (never touches `~/.theuth` in tests).
+    if attached.is_none() {
+        let _builds_cfg: platform::build_slots::BuildsConfig =
+            rt.section("builds").unwrap_or_default();
+        if let Ok(exe) = std::env::current_exe() {
+            let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+            if let Err(e) = platform::build_slots::install_shims(&rt.data_dir, &exe) {
+                tracing::warn!("build-slot shims not installed: {e}");
+            }
+        }
+    }
     // 187: MCP servers start only on their home engine, so the tools plugin needs this
     // engine's mesh id before the mesh plugin (later in the list, absent under `--acp`) runs.
     if let Some(id) = mesh::stored_self_id(&rt.data_dir) {

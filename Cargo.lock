@@ -164,7 +164,7 @@ checksum = "415ed64958754dbe991900f3940677e6a7eefb4d7367afd70d642677b0c7d19d"
 
 [[package]]
 name = "access-rules"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "dirs 7.0.0",
  "globset",
@@ -6075,7 +6075,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "agent",
  "anstream",
@@ -7091,7 +7091,7 @@ dependencies = [
 
 [[package]]
 name = "environments"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "access-rules",
  "agent",
@@ -9934,7 +9934,7 @@ dependencies = [
 
 [[package]]
 name = "guard"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "access-rules",
  "anyhow",
@@ -18368,10 +18368,12 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "self-replace",
+ "serde",
  "serde_json",
  "sha2 0.11.1",
  "shlex 2.0.1",
  "sqlx",
+ "tempfile",
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
@@ -19997,7 +19999,7 @@ dependencies = [
 
 [[package]]
 name = "relay"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -24220,7 +24222,7 @@ dependencies = [
 
 [[package]]
 name = "svg-toolkit"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "anyhow",
  "artifact",
@@ -25133,7 +25135,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-ink"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -25185,7 +25187,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-push"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "block2",
  "hex",
@@ -25582,7 +25584,7 @@ dependencies = [
 
 [[package]]
 name = "theuth"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "a2a",
  "agent",
@@ -25670,7 +25672,7 @@ dependencies = [
 
 [[package]]
 name = "theuth-3d"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "anyhow",
  "artifact",
@@ -25701,7 +25703,7 @@ dependencies = [
 
 [[package]]
 name = "theuth-3d-spec"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -28880,7 +28882,7 @@ dependencies = [
 
 [[package]]
 name = "webhooks"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "agent",
  "anyhow",
@@ -29239,7 +29241,7 @@ dependencies = [
 
 [[package]]
 name = "whatsapp"
-version = "2.42.2"
+version = "2.43.0"
 dependencies = [
  "a2a",
  "agent",

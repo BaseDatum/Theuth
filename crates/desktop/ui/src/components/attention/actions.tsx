@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { FIRST_ANSWERS, contactFirstOf, useFirstWaiting } from '@/lib/contacts'
-import { actionCall, isLimitItem } from '@/lib/attention-actions'
+import { actionCall, isGuardrailItem, isLimitItem } from '@/lib/attention-actions'
 import { canPopout, openPopout } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
@@ -282,7 +282,7 @@ export function KindActions({ item, size = 'xs', onResolved }: { item: Attention
           {a.label}
         </Button>
       ))}
-      {item.kind === 'budget' && item.agent && !(isLimitItem(item) && own.length > 0) && (
+      {item.kind === 'budget' && item.agent && !isGuardrailItem(item) && !(isLimitItem(item) && own.length > 0) && (
         <Button size={size} variant="outline" className={paneClass(size, TONE_NEUTRAL)} disabled={busy} onClick={() => then(act.unpause.mutateAsync(item.agent as string))}>
           Un-pause
         </Button>

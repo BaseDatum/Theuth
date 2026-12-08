@@ -30,7 +30,7 @@ fn test_cx(dir: &Path, call_id: &str) -> ToolCx {
 #[tokio::test]
 async fn svg_build_shapes_booleans_stroke_outline_text_and_palette() {
     assert_eq!(SvgBuildTool::RISK, Risk::ReadOnly);
-    assert!(!SvgBuildTool::DIRECT);
+    const { assert!(!SvgBuildTool::DIRECT) };
 
     let dir = TempDir::new().unwrap();
     let args: SvgBuildArgs = serde_json::from_value(serde_json::json!({

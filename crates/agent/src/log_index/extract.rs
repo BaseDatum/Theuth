@@ -526,11 +526,11 @@ mod tests {
 
     #[test]
     fn cut_head_tail_handles_multibyte_utf8() {
-        let s = "🦀".repeat(50);
+        let s = "𐍈".repeat(50);
         let cut = cut_head_tail(&s, 15, 3);
-        assert!(cut.starts_with(&"🦀".repeat(10)));
+        assert!(cut.starts_with(&"𐍈".repeat(10)));
         assert!(cut.contains("[… 35 chars cut — log_read seq 3 for all]"));
-        assert!(cut.ends_with(&"🦀".repeat(5)));
+        assert!(cut.ends_with(&"𐍈".repeat(5)));
     }
 
     #[test]

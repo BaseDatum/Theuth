@@ -238,6 +238,8 @@ mod tests {
             text: text.to_owned(),
             size: (kind.as_str().len() + 2 + text.len()) as u32,
             at: None,
+            call_id: None,
+            attachments: Vec::new(),
         }
     }
 
