@@ -4504,4 +4504,22 @@ mod tests {
             "{preview_err}"
         );
     }
+
+    #[tokio::test]
+    async fn share_stop_risk_is_mutating_in_registry() {
+        let (dir, e) = engine(4).await;
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        reg.ask(::tools::RegisterTool(Arc::new(
+            crate::tools::ShareStopTool { engine: e },
+        )))
+        .await
+        .unwrap();
+        let specs = reg.ask(::tools::ListTools(None)).await.unwrap();
+        let spec = specs
+            .iter()
+            .find(|s| s.name == "share_stop")
+            .expect("share_stop registered");
+        assert_eq!(spec.risk, ::tools::Risk::Mutating);
+    }
 }

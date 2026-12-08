@@ -729,3 +729,134 @@ async fn live_backend_call_fills_anthropic_rows() {
         r.rates[0].limit
     );
 }
+
+/// B2: While `pause_all` is ON, network limits pollers (usage GETs and the paid
+/// Anthropic Haiku probe) make ZERO requests even when kicked, and poll after resume.
+#[tokio::test]
+async fn pause_all_gates_limits_poller_and_probe() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": {
+                "label": "sk-or-test",
+                "usage": 1.25,
+                "limit": 20.0,
+                "limit_remaining": 18.75,
+                "is_free_tier": false
+            }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("date", D1)
+                .insert_header("anthropic-ratelimit-tokens-limit", "1000")
+                .insert_header("anthropic-ratelimit-tokens-remaining", "950")
+                .insert_header("anthropic-ratelimit-tokens-reset", RESET)
+                .set_body_json(serde_json::json!({"id": "msg_1"})),
+        )
+        .mount(&server)
+        .await;
+
+    let scratch = crate::test_dir("limits-pause-all");
+    let dir = scratch.path().to_path_buf();
+    let gate = runtime::PauseAllGate::load(&dir);
+    gate.set(runtime::PauseAll::active(1_000, "test-engine"))
+        .unwrap();
+
+    let vault = Arc::new(
+        secrets::Vault::open(&dir, secrets::KeyStore::File)
+            .await
+            .unwrap(),
+    );
+    vault
+        .set("openrouter", "test-or-key", None, "test")
+        .await
+        .unwrap();
+    vault
+        .set("anthropic", "test-ant-key", None, "test")
+        .await
+        .unwrap();
+    let mut auth = Auth::stub(&dir);
+    auth.vault = Some(vault);
+
+    let hub = LimitsHub::default();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let ctx = Arc::new(Ctx {
+        auth,
+        http: reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap(),
+        db: open_db(&dir.join("sessions.sqlite")),
+        data_dir: dir.clone(),
+        pause_all: gate.clone(),
+        test_base_url: Some(server.uri()),
+    });
+
+    let wake_or = Arc::new(Notify::new());
+    let wake_probe = Arc::new(Notify::new());
+    hub.inner
+        .sources
+        .lock()
+        .push((Source::OpenRouter, wake_or.clone()));
+    hub.inner
+        .sources
+        .lock()
+        .push((Source::Probe, wake_probe.clone()));
+
+    let t_or = tokio::spawn({
+        let (hub, ctx, shutdown) = (hub.clone(), ctx.clone(), shutdown.clone());
+        async move { hub.run(Source::OpenRouter, ctx, wake_or, shutdown).await }
+    });
+    let t_probe = tokio::spawn({
+        let (hub, ctx, shutdown) = (hub.clone(), ctx.clone(), shutdown.clone());
+        async move { hub.run(Source::Probe, ctx, wake_probe, shutdown).await }
+    });
+
+    // Yield once so both tasks enter their select loops, then kick both while paused.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    hub.kick(None);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let paused_reqs = server.received_requests().await.unwrap();
+    assert_eq!(
+        paused_reqs.len(),
+        0,
+        "limits pollers must make ZERO network requests while pause_all is ON, got: {:?}",
+        paused_reqs
+            .iter()
+            .map(|r| (&r.method, r.url.path()))
+            .collect::<Vec<_>>()
+    );
+
+    // Resume: both OpenRouter usage GET and Anthropic probe POST must run.
+    gate.set(runtime::PauseAll::inactive()).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let reqs = server.received_requests().await.unwrap();
+        let saw_get = reqs.iter().any(|r| r.url.path() == "/api/v1/key");
+        let saw_post = reqs.iter().any(|r| r.url.path() == "/v1/messages");
+        if saw_get && saw_post {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "expected both OpenRouter GET and Probe POST after resume, saw: {:?}",
+            reqs.iter()
+                .map(|r| (&r.method, r.url.path()))
+                .collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    shutdown.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(2), t_or).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), t_probe).await;
+}

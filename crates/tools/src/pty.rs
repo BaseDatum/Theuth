@@ -4422,7 +4422,7 @@ fn reaction_due(
 /// The pty's foreground process group; `None` when it cannot be read (no
 /// master, no fd, `tcgetpgrp` failed).
 #[cfg(all(unix, not(target_os = "ios")))]
-fn foreground_pgrp(pty: &PtyHandle) -> Option<libc::pid_t> {
+pub(crate) fn foreground_pgrp(pty: &PtyHandle) -> Option<libc::pid_t> {
     let fd = lock(&pty.master).as_ref().and_then(|m| m.as_raw_fd())?;
     // SAFETY: `tcgetpgrp` reads one int from the kernel for a live fd.
     let fg = unsafe { libc::tcgetpgrp(fd) };

@@ -58,6 +58,10 @@ pub trait BoardsApi {
         name: String,
         limit: Option<roster::LimitKind>,
     ) -> RpcResult<()>;
+    /// Per-agent trailing-hour health counters and active anomaly breaches for manager desks.
+    /// Defaults to every agent that has a `reports_to`; pass `manager` to filter by manager.
+    #[method(name = "team_health")]
+    async fn team_health(&self, manager: Option<String>) -> RpcResult<roster::TeamHealthReport>;
     /// Approve a proposed agent: clears `proposed_by`, unpauses (67 §6.5).
     #[method(name = "agent_approve", with_extensions)]
     async fn agent_approve(&self, name: String) -> RpcResult<()>;
@@ -227,6 +231,10 @@ impl BoardsApiServer for Server {
         limit: Option<roster::LimitKind>,
     ) -> RpcResult<()> {
         send(&roster_actor()?, roster::LiftAgentLimits { name, limit }).await
+    }
+
+    async fn team_health(&self, manager: Option<String>) -> RpcResult<roster::TeamHealthReport> {
+        send(&roster_actor()?, roster::TeamHealthQuery { manager }).await
     }
 
     async fn agent_approve(&self, ext: &Extensions, name: String) -> RpcResult<()> {

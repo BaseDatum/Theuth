@@ -2048,6 +2048,42 @@
             "type": "object"
           },
           {
+            "description": "The owner's master kill switch changed, on this engine or another engine of the mesh.\nGlobal, no session; sent to every connection whatever its session filter.",
+            "properties": {
+              "paused": {
+                "description": "Every agent is paused.",
+                "type": "boolean"
+              },
+              "set_by": {
+                "description": "Name of the engine the switch was flipped on; `None` while not paused.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "since_ms": {
+                "description": "When it was paused (Unix ms); `None` while not paused.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "PauseAllChanged",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "paused",
+              "since_ms",
+              "set_by"
+            ],
+            "type": "object"
+          },
+          {
             "description": "An external harness (ACP child, design doc 06 §8.2) reported the LLM\nmodel its session runs on — at connect, or when it switched\nmid-session. `TurnStarted.model` stays the harness name.",
             "properties": {
               "model": {
@@ -5592,6 +5628,40 @@
             "required": [
               "type",
               "models"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The owner's master kill switch changed, on this engine or another engine of the mesh.\nGlobal, no session; sent to every connection whatever its session filter.",
+            "properties": {
+              "paused": {
+                "description": "Every agent is paused.",
+                "type": "boolean"
+              },
+              "set_by": {
+                "description": "Name of the engine the switch was flipped on; `None` while not paused.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "since_ms": {
+                "description": "When it was paused (Unix ms); `None` while not paused.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "PauseAllChanged",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "paused"
             ],
             "type": "object"
           },
@@ -59342,6 +59412,37 @@
         ],
         "type": "object"
       },
+      "method.agent.output.PauseAll": {
+        "description": "Wire and persisted state of the mesh-wide master kill switch (`pause_all`).\n\nWhile `paused` is `false`, `since_ms` and `set_by` are always `None`.",
+        "properties": {
+          "paused": {
+            "description": "Whether the master kill switch is active.",
+            "type": "boolean"
+          },
+          "set_by": {
+            "description": "Display name of the engine where `pause_all` was flipped; `None` while not paused.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since_ms": {
+            "description": "Unix epoch milliseconds when `pause_all` was turned on; `None` while not paused.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "paused",
+          "since_ms",
+          "set_by"
+        ],
+        "type": "object"
+      },
       "method.agent.output.PeerActivity": {
         "description": "Liveness detail for one directory row (62 §0.7): state, times and counts,\nnever content.",
         "properties": {
@@ -72754,6 +72855,35 @@
           "candidates",
           "truncated",
           "platform"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.PauseAll": {
+        "description": "Wire and persisted state of the mesh-wide master kill switch (`pause_all`).\n\nWhile `paused` is `false`, `since_ms` and `set_by` are always `None`.",
+        "properties": {
+          "paused": {
+            "description": "Whether the master kill switch is active.",
+            "type": "boolean"
+          },
+          "set_by": {
+            "description": "Display name of the engine where `pause_all` was flipped; `None` while not paused.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since_ms": {
+            "description": "Unix epoch milliseconds when `pause_all` was turned on; `None` while not paused.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "paused"
         ],
         "type": "object"
       },
@@ -125965,6 +126095,11 @@
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
             "type": "string"
+          },
+          {
+            "const": "proposed",
+            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
+            "type": "string"
           }
         ]
       },
@@ -126189,6 +126324,13 @@
       "method.knowledge.output.Meta": {
         "description": "A concept's frontmatter as the harness reads it (10 §2.2).",
         "properties": {
+          "approved_by": {
+            "description": "Frontmatter `approved_by`: who approved a shared `procedure` or\n`warning` (`user` or `agent:<manager>`). Serialised only when set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "consolidated_at": {
             "description": "Frontmatter `consolidated_at` (136 D5): RFC 3339 of dreaming's last\nwrite. Identity (`source`, `timestamp`) is never restamped by dreaming;\nthis is the only trace of its touch. Serialised only when set.",
             "type": [
@@ -126428,6 +126570,11 @@
           {
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
+            "type": "string"
+          },
+          {
+            "const": "proposed",
+            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
             "type": "string"
           }
         ]
@@ -126681,6 +126828,13 @@
       "method.knowledge.receiver.Meta": {
         "description": "A concept's frontmatter as the harness reads it (10 §2.2).",
         "properties": {
+          "approved_by": {
+            "description": "Frontmatter `approved_by`: who approved a shared `procedure` or\n`warning` (`user` or `agent:<manager>`). Serialised only when set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "consolidated_at": {
             "description": "Frontmatter `consolidated_at` (136 D5): RFC 3339 of dreaming's last\nwrite. Identity (`source`, `timestamp`) is never restamped by dreaming;\nthis is the only trace of its touch. Serialised only when set.",
             "type": [
@@ -126907,6 +127061,11 @@
           {
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
+            "type": "string"
+          },
+          {
+            "const": "proposed",
+            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
             "type": "string"
           }
         ]
@@ -142251,6 +142410,90 @@
         ],
         "type": "object"
       },
+      "method.roster.output.AgentHealth": {
+        "description": "Trailing-hour counters and active anomalies for one agent that reports to a manager.",
+        "properties": {
+          "agent": {
+            "description": "Agent name.",
+            "type": "string"
+          },
+          "anomalies": {
+            "description": "Active rule breaches for this agent.",
+            "items": {
+              "$ref": "#/components/schemas/method.roster.output.HealthAnomaly"
+            },
+            "type": "array"
+          },
+          "live_children": {
+            "description": "Current live subagent children across this agent's sessions.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "manager": {
+            "description": "Manager name (`reports_to`).",
+            "type": "string"
+          },
+          "model_calls": {
+            "description": "Trailing-hour provider model call count.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "repeated_calls": {
+            "description": "Maximum consecutive identical `(tool_name, args_hash)` streak in any session of this agent within the trailing hour.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "All contributing session ids (deduplicated, sorted).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "spawns": {
+            "description": "Trailing-hour `spawn_subagent` count.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stale_doing": {
+            "description": "Task ids in `doing` owned by this agent with no progress note or event for >= 3 hours.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tokens": {
+            "description": "Trailing-hour total tokens (input + output).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tool_errors": {
+            "description": "Trailing-hour tool error count.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent",
+          "manager",
+          "spawns",
+          "live_children",
+          "model_calls",
+          "tokens",
+          "tool_errors",
+          "stale_doing",
+          "repeated_calls",
+          "sessions",
+          "anomalies"
+        ],
+        "type": "object"
+      },
       "method.roster.output.AgentLimits": {
         "description": "Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).\nMissing fields fall back to engine defaults (`6` live children per session, `12` live children\nacross all sessions of the agent, `30` spawns/hour, `1500` model calls/hour).",
         "properties": {
@@ -142476,6 +142719,46 @@
           {
             "const": "finished",
             "description": "A session finished while unseen (done ≠ idle, per connection).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.roster.output.AnomalyRule": {
+        "description": "Deterministic anomaly rule checked per managed agent.",
+        "oneOf": [
+          {
+            "const": "spawns",
+            "description": "Trailing-hour subagent spawns `>= threshold`.",
+            "type": "string"
+          },
+          {
+            "const": "live_children",
+            "description": "Current live subagent children `>= threshold`.",
+            "type": "string"
+          },
+          {
+            "const": "model_calls",
+            "description": "Trailing-hour provider model calls `>= threshold`.",
+            "type": "string"
+          },
+          {
+            "const": "tokens",
+            "description": "Trailing-hour total tokens (input + output) `>= threshold`.",
+            "type": "string"
+          },
+          {
+            "const": "tool_errors",
+            "description": "Trailing-hour tool error results `>= threshold`.",
+            "type": "string"
+          },
+          {
+            "const": "stale_doing",
+            "description": "`doing` tasks with no progress note or event for >= `stale_doing_secs` `>= threshold`.",
+            "type": "string"
+          },
+          {
+            "const": "repeated_calls",
+            "description": "Consecutive identical `(tool_name, args_hash)` calls in one session `>= threshold`.",
             "type": "string"
           }
         ]
@@ -143480,6 +143763,52 @@
           "resolved_ms",
           "outcome",
           "hlc"
+        ],
+        "type": "object"
+      },
+      "method.roster.output.HealthAnomaly": {
+        "description": "One active anomaly reported in [`AgentHealth::anomalies`] and carried by manager wakes.",
+        "properties": {
+          "rule": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.output.AnomalyRule"
+              }
+            ],
+            "description": "Which rule breached."
+          },
+          "sessions": {
+            "description": "Contributing session ids (deduplicated, sorted).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "since_ms": {
+            "description": "Epoch ms when this breach episode began.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "threshold": {
+            "description": "Configured threshold that was reached or exceeded.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "value": {
+            "description": "Observed counter value.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rule",
+          "value",
+          "threshold",
+          "sessions",
+          "since_ms"
         ],
         "type": "object"
       },
@@ -144628,6 +144957,36 @@
           }
         ]
       },
+      "method.roster.output.TeamHealthReport": {
+        "description": "Wire payload returned by RPC `team_health` and runtime tool `team_health(manager=None)`.",
+        "properties": {
+          "agents": {
+            "description": "Per-agent health rows, sorted by agent name.",
+            "items": {
+              "$ref": "#/components/schemas/method.roster.output.AgentHealth"
+            },
+            "type": "array"
+          },
+          "generated_ms": {
+            "description": "Timestamp (ms since epoch) when this snapshot was generated.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "window_ms": {
+            "description": "Rolling counter window length in milliseconds (`3_600_000`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "window_ms",
+          "generated_ms",
+          "agents"
+        ],
+        "type": "object"
+      },
       "method.roster.receiver.ActivityEntry": {
         "description": "One row of the feed.",
         "properties": {
@@ -145018,6 +145377,90 @@
         ],
         "type": "object"
       },
+      "method.roster.receiver.AgentHealth": {
+        "description": "Trailing-hour counters and active anomalies for one agent that reports to a manager.",
+        "properties": {
+          "agent": {
+            "description": "Agent name.",
+            "type": "string"
+          },
+          "anomalies": {
+            "description": "Active rule breaches for this agent.",
+            "items": {
+              "$ref": "#/components/schemas/method.roster.receiver.HealthAnomaly"
+            },
+            "type": "array"
+          },
+          "live_children": {
+            "description": "Current live subagent children across this agent's sessions.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "manager": {
+            "description": "Manager name (`reports_to`).",
+            "type": "string"
+          },
+          "model_calls": {
+            "description": "Trailing-hour provider model call count.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "repeated_calls": {
+            "description": "Maximum consecutive identical `(tool_name, args_hash)` streak in any session of this agent within the trailing hour.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "All contributing session ids (deduplicated, sorted).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "spawns": {
+            "description": "Trailing-hour `spawn_subagent` count.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stale_doing": {
+            "description": "Task ids in `doing` owned by this agent with no progress note or event for >= 3 hours.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tokens": {
+            "description": "Trailing-hour total tokens (input + output).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tool_errors": {
+            "description": "Trailing-hour tool error count.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent",
+          "manager",
+          "spawns",
+          "live_children",
+          "model_calls",
+          "tokens",
+          "tool_errors",
+          "stale_doing",
+          "repeated_calls",
+          "sessions",
+          "anomalies"
+        ],
+        "type": "object"
+      },
       "method.roster.receiver.AgentLimits": {
         "description": "Optional per-agent concurrency and rolling-hour rate limits (`limits:` in `agents/<name>.md`).\nMissing fields fall back to engine defaults (`6` live children per session, `12` live children\nacross all sessions of the agent, `30` spawns/hour, `1500` model calls/hour).",
         "properties": {
@@ -145238,6 +145681,46 @@
           {
             "const": "finished",
             "description": "A session finished while unseen (done ≠ idle, per connection).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.roster.receiver.AnomalyRule": {
+        "description": "Deterministic anomaly rule checked per managed agent.",
+        "oneOf": [
+          {
+            "const": "spawns",
+            "description": "Trailing-hour subagent spawns `>= threshold`.",
+            "type": "string"
+          },
+          {
+            "const": "live_children",
+            "description": "Current live subagent children `>= threshold`.",
+            "type": "string"
+          },
+          {
+            "const": "model_calls",
+            "description": "Trailing-hour provider model calls `>= threshold`.",
+            "type": "string"
+          },
+          {
+            "const": "tokens",
+            "description": "Trailing-hour total tokens (input + output) `>= threshold`.",
+            "type": "string"
+          },
+          {
+            "const": "tool_errors",
+            "description": "Trailing-hour tool error results `>= threshold`.",
+            "type": "string"
+          },
+          {
+            "const": "stale_doing",
+            "description": "`doing` tasks with no progress note or event for >= `stale_doing_secs` `>= threshold`.",
+            "type": "string"
+          },
+          {
+            "const": "repeated_calls",
+            "description": "Consecutive identical `(tool_name, args_hash)` calls in one session `>= threshold`.",
             "type": "string"
           }
         ]
@@ -146200,6 +146683,52 @@
           "session",
           "reason",
           "created_ms"
+        ],
+        "type": "object"
+      },
+      "method.roster.receiver.HealthAnomaly": {
+        "description": "One active anomaly reported in [`AgentHealth::anomalies`] and carried by manager wakes.",
+        "properties": {
+          "rule": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.receiver.AnomalyRule"
+              }
+            ],
+            "description": "Which rule breached."
+          },
+          "sessions": {
+            "description": "Contributing session ids (deduplicated, sorted).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "since_ms": {
+            "description": "Epoch ms when this breach episode began.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "threshold": {
+            "description": "Configured threshold that was reached or exceeded.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "value": {
+            "description": "Observed counter value.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rule",
+          "value",
+          "threshold",
+          "sessions",
+          "since_ms"
         ],
         "type": "object"
       },
@@ -147302,6 +147831,36 @@
             "type": "string"
           }
         ]
+      },
+      "method.roster.receiver.TeamHealthReport": {
+        "description": "Wire payload returned by RPC `team_health` and runtime tool `team_health(manager=None)`.",
+        "properties": {
+          "agents": {
+            "description": "Per-agent health rows, sorted by agent name.",
+            "items": {
+              "$ref": "#/components/schemas/method.roster.receiver.AgentHealth"
+            },
+            "type": "array"
+          },
+          "generated_ms": {
+            "description": "Timestamp (ms since epoch) when this snapshot was generated.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "window_ms": {
+            "description": "Rolling counter window length in milliseconds (`3_600_000`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "window_ms",
+          "generated_ms",
+          "agents"
+        ],
+        "type": "object"
       },
       "method.rpc.output.Capabilities": {
         "description": "Cheap summary fetched on every authenticated connection, before cache reuse.",
@@ -149423,6 +149982,13 @@
       "method.rpc_2dcompose.output.Meta": {
         "description": "A concept's frontmatter as the harness reads it (10 §2.2).",
         "properties": {
+          "approved_by": {
+            "description": "Frontmatter `approved_by`: who approved a shared `procedure` or\n`warning` (`user` or `agent:<manager>`). Serialised only when set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "consolidated_at": {
             "description": "Frontmatter `consolidated_at` (136 D5): RFC 3339 of dreaming's last\nwrite. Identity (`source`, `timestamp`) is never restamped by dreaming;\nthis is the only trace of its touch. Serialised only when set.",
             "type": [
@@ -150731,6 +151297,11 @@
           {
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
+            "type": "string"
+          },
+          {
+            "const": "proposed",
+            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
             "type": "string"
           }
         ]
@@ -152632,6 +153203,13 @@
       "method.rpc_2dcompose.receiver.Meta": {
         "description": "A concept's frontmatter as the harness reads it (10 §2.2).",
         "properties": {
+          "approved_by": {
+            "description": "Frontmatter `approved_by`: who approved a shared `procedure` or\n`warning` (`user` or `agent:<manager>`). Serialised only when set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "consolidated_at": {
             "description": "Frontmatter `consolidated_at` (136 D5): RFC 3339 of dreaming's last\nwrite. Identity (`source`, `timestamp`) is never restamped by dreaming;\nthis is the only trace of its touch. Serialised only when set.",
             "type": [
@@ -153911,6 +154489,11 @@
           {
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
+            "type": "string"
+          },
+          {
+            "const": "proposed",
+            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
             "type": "string"
           }
         ]
@@ -188457,6 +189040,32 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "knowledge_approve",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.knowledge.output.Meta"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.knowledge.receiver.Meta"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "knowledge"
+    },
+    {
       "name": "knowledge_delete",
       "paramStructure": "by-position",
       "params": [
@@ -193890,6 +194499,49 @@
         },
         "x-theuth-receiverSchema": {
           "$ref": "#/components/schemas/method.agent.receiver.PathCompletion"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "pause_all_get",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.PauseAll"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.PauseAll"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "pause_all_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "paused",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.PauseAll"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.PauseAll"
         }
       },
       "x-theuth-audience": "owner",
@@ -203941,6 +204593,35 @@
             "$ref": "#/components/schemas/method.roster.receiver.Task"
           },
           "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "roster"
+    },
+    {
+      "name": "team_health",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "manager",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.roster.output.TeamHealthReport"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.roster.receiver.TeamHealthReport"
         }
       },
       "x-theuth-audience": "owner",

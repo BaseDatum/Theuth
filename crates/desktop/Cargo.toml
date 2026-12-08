@@ -145,6 +145,7 @@ web = { workspace = true }
 scrape = { workspace = true }
 routes = { workspace = true }
 artifact = { workspace = true }
+theuth-3d = { workspace = true }
 app = { workspace = true }
 search = { workspace = true }
 search-providers = { workspace = true }

@@ -95,12 +95,13 @@ pub use ask::{
     PendingAsks, Question, late_answer_text,
 };
 pub use builtins::{
-    BUILTIN_CATEGORY_PREFIX, BuiltinCategory, BuiltinTool, BuiltinsConfig, category_key,
-    category_of,
+    BUILTIN_CATEGORY_PREFIX, BuiltinCategory, BuiltinTool, BuiltinsConfig, CATEGORY_ALIASES,
+    CategoryAlias, category_alias, category_key, category_of, expand_category_key,
+    is_known_category_or_alias, set_hides_group, set_hides_tool,
 };
 pub use categories::{
     CustomCategoryDef, TOOL_CATEGORY_PREFIX, ToolCategoriesConfig, ToolCategoryInfo,
-    tool_category_key,
+    default_category_for_group, tool_category_key,
 };
 pub use communication::{CommunicationAccess, Disabled};
 pub use jobs::CloseSessions;
@@ -109,7 +110,7 @@ pub use jobs::SetOwnerIdle;
 pub use jobs::{
     Adopt, CancelJob, CancelOrigin, InstallActivity, InstallTerminalMesh, JOBS_ACTOR, JobCounts,
     JobEvent, JobExit, JobId, JobView, Jobs, KillEnvJobs, ListJobs, LiveCounts, LiveCountsRow,
-    format_terminal_rows,
+    PauseAllJobs, format_terminal_rows,
 };
 pub use journal::{
     Answerer, InstallJournal, JobKind, JobRow, JobState, Journal, NoopJournal, PtyScreenRow,
@@ -134,7 +135,7 @@ pub use pty::{
 pub use registry::{
     ActivityRecipient, AppInvoke, AppInvoked, ApprovalsState, CheckFence, DescribeTools,
     ExternalApproval, ExternalVerdict, FenceChecker, FenceError, GetApprovalUxSettings,
-    GetApprovals, GetPtyIdle, HiddenTools, InspectTool, InstallCommunicationAccess,
+    GetApprovals, GetPtyIdle, HiddenGroups, HiddenTools, InspectTool, InstallCommunicationAccess,
     InstallMcpAccess, Invoke, ListPrompts, ListTools, McpAccess, RegisterActivity,
     RegisterFenceChecker, RegisterPrompt, RegisterTool, SetApprovalUxSettings, SetApprovals,
     SetCap, SetHidden, SetParent, SetPtyIdle, ToolInspection, ToolRegistry, UnregisterPrompt,
