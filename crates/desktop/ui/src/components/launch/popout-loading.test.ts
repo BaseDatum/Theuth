@@ -44,7 +44,6 @@ beforeEach(() => {
     api: null,
     info: null,
     error: undefined,
-    outage: false,
     retryAt: null,
     attempt: 0,
   })

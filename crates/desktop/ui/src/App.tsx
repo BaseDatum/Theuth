@@ -40,6 +40,7 @@ import { POPOUT, closePopout, popoutMeeting, popoutSession } from '@/lib/popout'
 import { hydratePushPrefs, installPushForegroundWatcher, primePush, syncEnginePush, usePush } from '@/lib/push'
 import { onOwnerChanged, onPeerChange, remoteAmong, settleAfterFollowLoss, withdrawRelayed } from '@/lib/owner'
 import { usePrivateOwner } from '@/lib/private'
+import { queueing } from '@/lib/outbox'
 import { queryKeys, useInvalidateOn } from '@/lib/rpc'
 import { useSuffixSync } from '@/lib/suffix-sync'
 import { installSpeechListeners } from '@/lib/speech'
@@ -76,7 +77,8 @@ import { RpcClient, RpcError } from '@/rpc/client'
 import type { TopicEvent } from '@/rpc/bindings/client'
 import { disconnected, ready, supports } from '@/rpc/discovery'
 import { routeTree } from '@/routeTree.gen'
-import { mirror, routerMounted, useConnection, watchDrops } from '@/store/connection'
+import { useRelaunch } from '@/store/relaunch'
+import { followConnection, mirror, routerMounted, useConnection, watchDrops } from '@/store/connection'
 import { useEventRate } from '@/store/event-rate'
 import { EngineProvider, type Stores, dropScope, scope } from '@/store/engine-scope'
 import { hydrateMeeting, installMeetingListeners } from '@/store/meeting'
@@ -372,11 +374,10 @@ function boot(st: Stores, make: () => Promise<RpcClient>, signal: AbortSignal): 
   conn.setDiscovery(disconnected())
   // A relaunch: the client it replaces no longer reports (its listeners check `signal`), so its last state must not
   // stand in for the new one while `make()` launches the daemon.
-  st.connection.setState({ outage: false, state: 'connecting', retryAt: null, attempt: 0 })
+  st.connection.setState({ state: 'connecting', retryAt: null, attempt: 0 })
   let client: RpcClient | undefined
-  const drops = watchDrops(st.connection)
+  const drops = watchDrops()
   signal.addEventListener('abort', () => {
-    drops.stop()
     detach(st)
     client?.close()
   })
@@ -398,7 +399,7 @@ function boot(st: Stores, make: () => Promise<RpcClient>, signal: AbortSignal): 
         client.close()
         return
       }
-      const api = makeApi(client)
+      const api = makeApi(queueing(st.connection, client))
       let gap: number | undefined
       let initialized = -1
       mirror(st.connection, client, signal, (s) => {
@@ -749,15 +750,16 @@ function useEventFocus(st: Stores): void {
 
 /**
  * Everything under the active engine's provider: the router once connected, the startup screen before.
- * A link engine stays on the router through a reconnect: iOS kills the socket on every background,
- * so a resume would otherwise swap in the startup screen and remount the router each time (31 §7.3).
- * `refused` needs the user (re-pair or forget), so that still gets the screen. The local engine stays
- * for `ROUTER_GRACE_MS` (176 U3): a short drop shows only the chat's "Reconnecting…" strip.
+ * Every engine stays on the router through a reconnect, however long it takes: iOS kills the socket on every
+ * background and a desktop's on every sleep, and a resume must show the last state at once, the status line and the
+ * in-UI indicators saying the rest (217; 31 §7.3). `refused` needs the user (re-pair or forget) and a failed
+ * discovery has nothing to show, so those still get the screen, as does a start with no state yet.
  */
 function Shell({ engine, onRelaunch, onRetry }: { engine: string; onRelaunch(how?: RelaunchHow): void; onRetry(): void }) {
   const refused = useEngines((s) => s.presence[engine] === 'refused')
-  const ready = useConnection((s) => routerMounted(s, engine === LOCAL, refused, POPOUT !== null))
+  const ready = useConnection((s) => routerMounted(s, refused, POPOUT !== null))
   useInvalidateOn()
+  useEffect(() => followConnection(scope(engine).connection), [engine])
   usePowerLock()
   useSuffixSync()
   useEventSideEffects(scope(engine))
@@ -821,6 +823,12 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
       return primePush()
     })
   }, [hydrated, hasPaired, pushOff])
+  // The status line's Relaunch (a dead local daemon; `components/status/parts`) goes the way the startup screen's did.
+  useEffect(() => {
+    if (!hasLocal()) return
+    useRelaunch.setState({ run: (how) => setAttempt({ how }) })
+    return () => useRelaunch.setState({ run: null })
+  }, [])
   useEffect(watchNodes, [])
   useEffect(installSpeechListeners, [])
   // 96 §5: the island webview drives dictation for the voice panel; the overlays install nothing but their route's `point:*`.

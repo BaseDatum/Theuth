@@ -1,3 +1,4 @@
+import { onlineManager } from '@tanstack/react-query'
 import { type StoreApi, createStore } from 'zustand'
 import type { Api } from '@/rpc/bindings/client'
 import type { ConnState, RpcClient } from '@/rpc/client'
@@ -14,8 +15,6 @@ type ConnectionStore = {
   info: Info | null
   /** Last launch or socket failure shown by the startup screen. */
   error?: string
-  /** 176 U3: the socket has been down past `ROUTER_GRACE_MS`; the local engine's router gives way to the startup screen. */
-  outage: boolean
   /** 217 §4: when the client's pending backoff redials; `null` when none is pending. */
   retryAt: number | null
   /** Redials since the last open. */
@@ -39,7 +38,6 @@ export const createConnection = (): ConnectionApi =>
     api: null,
     discovery: disconnected(),
     info: null,
-    outage: false,
     retryAt: null,
     attempt: 0,
     retryNow: () => get().client?.retryNow(),
@@ -54,80 +52,56 @@ export const createConnection = (): ConnectionApi =>
 /** 227: the connection an `Api` aimed at another machine belongs to (Settings' remote scope), so `refreshInfo` updates that machine's `info`, not the connected engine's. */
 export const connectionOfApi = new WeakMap<Api, ConnectionApi>()
 
-/** 176 U3: the local engine keeps its router mounted (with a "Reconnecting…" pill) through a drop this long. */
-export const ROUTER_GRACE_MS = 10_000
-
 /**
- * Whether the router (else the startup screen) shows: once `info` arrived (or, for pop-outs with `allowBeforeInfo`,
- * once discovery is ready and the API handle is wired so `info` can load in parallel), while open; a link engine also
- * through a reconnect unless `refused` (iOS kills the socket on every background, 31 §7.3); the local one for
- * `ROUTER_GRACE_MS`.
+ * Whether the router (else the startup screen) shows. Once `info` arrived (or, for pop-outs with `allowBeforeInfo`,
+ * once discovery is ready and the API handle is wired so `info` can load in parallel) the app has booted, and it stays
+ * on the router through any drop, on every engine kind and however long the phone slept or the desktop was away: the
+ * last state stays on screen and only the status line and the in-UI indicators show the connection (217). Only
+ * `refused` (the engine needs the user: re-pair or forget) and a failed discovery give the screen back.
  */
-export const routerMounted = (
-  s: ConnectionStore,
-  local: boolean,
-  refused: boolean,
-  allowBeforeInfo = false,
-): boolean => {
+export const routerMounted = (s: ConnectionStore, refused: boolean, allowBeforeInfo = false): boolean => {
   if (s.discovery.phase === 'failed') return false
   const booted = s.info !== null || (allowBeforeInfo && !s.error && s.api !== null && ready(s.discovery))
-  return booted && (s.state === 'open' || (local ? !s.outage : !refused))
-}
-
-export type Drops = {
-  /** Feed every client state; an `open` that ends a drop returns its gap in ms. */
-  next(s: ConnState): number | undefined
-  /** The client is gone: cancel the pending outage. */
-  stop(): void
+  return booted && (s.state === 'open' || !refused)
 }
 
 /**
- * 176 U3: one client's drops as the screen shows them: `outage` after `ROUTER_GRACE_MS`. 217: the status bar's dot and
- * countdown are the only connection signal; nothing toasts.
+ * The app has been connected before and is not now (a drop, a backoff, a redial): what a write queues behind
+ * (`lib/outbox`) and what pauses reads (`useOnlineFollowsConnection`). A cold start (`info` still `null`) and a closed
+ * client are not it: those fail as they always did.
  */
-export function watchDrops(conn: ConnectionApi): Drops {
+export const connectionLost = (s: Pick<ConnectionStore, 'state' | 'info'>): boolean => s.info !== null && s.state !== 'open' && s.state !== 'closed'
+
+/**
+ * Reads follow the socket, not the browser's `navigator.onLine`: while `conn` is down its queries pause (the cached data
+ * stays: no error, no skeleton) and the stale ones refetch the moment it is open again. Returns the unfollow.
+ */
+export function followConnection(conn: ConnectionApi): () => void {
+  onlineManager.setEventListener(() => () => undefined)
+  const follow = () => onlineManager.setOnline(!connectionLost(conn.getState()))
+  follow()
+  const off = conn.subscribe(follow)
+  return () => {
+    off()
+    onlineManager.setOnline(true)
+  }
+}
+
+/** One client's drops: an `open` that ends a drop returns the gap in ms (what decides a cheap or a full reload). */
+export type Drops = { next(s: ConnState): number | undefined }
+
+export function watchDrops(): Drops {
   let downAt: number | undefined
-  let outageTimer: number | undefined
-  const hasDoc = typeof document !== 'undefined' && typeof document.addEventListener === 'function'
-  const hasWin = typeof window !== 'undefined' && typeof window.addEventListener === 'function'
-  const visible = () => !hasDoc || document.visibilityState !== 'hidden'
-  const clearTimer = () => {
-    clearTimeout(outageTimer)
-    outageTimer = undefined
-  }
-  const armTimer = () => {
-    if (downAt === undefined || outageTimer !== undefined || !visible()) return
-    outageTimer = window.setTimeout(() => {
-      outageTimer = undefined
-      if (downAt !== undefined && visible()) conn.setState({ outage: true })
-    }, ROUTER_GRACE_MS)
-  }
-  const onVisibility = () => {
-    if (visible()) armTimer()
-    else clearTimer()
-  }
-  if (hasDoc) document.addEventListener('visibilitychange', onVisibility)
-  if (hasWin) window.addEventListener('pageshow', onVisibility)
-  const stop = () => {
-    clearTimer()
-    if (hasDoc) document.removeEventListener('visibilitychange', onVisibility)
-    if (hasWin) window.removeEventListener('pageshow', onVisibility)
-  }
   return {
     next(s) {
-      if (s === 'reconnecting' && downAt === undefined) {
-        downAt = Date.now()
-        armTimer()
-      } else if (s === 'open' && downAt !== undefined) {
-        clearTimer()
-        conn.setState({ outage: false })
+      if (s === 'reconnecting' && downAt === undefined) downAt = Date.now()
+      else if (s === 'open' && downAt !== undefined) {
         const gap = Date.now() - downAt
         downAt = undefined
         return gap
       }
       return undefined
     },
-    stop,
   }
 }
 
