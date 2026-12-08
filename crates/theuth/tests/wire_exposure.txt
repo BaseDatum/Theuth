@@ -36,6 +36,7 @@ agent.events#ReasoningDelta public
 agent.events#ReasoningDone public
 agent.events#ResumePending public
 agent.events#ResumeReport public
+agent.events#SessionActivityChanged public
 agent.events#SessionClosing public
 agent.events#SessionDeleted public
 agent.events#SessionMetadataChanged public

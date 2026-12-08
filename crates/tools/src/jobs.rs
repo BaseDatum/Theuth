@@ -559,6 +559,23 @@ impl Message<LocalJobIds> for Jobs {
 #[derive(Clone, Debug)]
 pub struct JobCounts(pub Vec<SessionId>);
 
+/// `ask` → `HashMap<SessionId, SessionWaitingDetails>`: running non-PTY jobs,
+/// live PTYs (owned and watched), and pending reminders per requested session.
+/// Used by the supervisor's display activity projection (`SessionActivity.waiting_on`).
+#[derive(Clone, Debug)]
+pub struct JobWaitingDetails(pub Vec<SessionId>);
+
+/// Pending wakes owned by one session as known to [`Jobs`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionWaitingDetails {
+    /// Running non-PTY jobs: `(id, label)`.
+    pub jobs: Vec<(String, String)>,
+    /// Live PTYs (owned + watched): `(id, label)`.
+    pub ptys: Vec<(String, String)>,
+    /// Pending reminders: `(id, message, fires_at_unix_secs)`.
+    pub reminders: Vec<(String, String, i64)>,
+}
+
 /// `ask` → `Vec<LiveCountsRow>`: every session with a running job, a live
 /// PTY or a pending reminder (the desktop's sidebar snapshot; live
 /// `JobEvent`s / `ReminderEvent`s keep it current afterwards).
@@ -2441,6 +2458,104 @@ impl Message<JobCounts> for Jobs {
                     }
                 }
                 (jobs + ptys > 0).then_some((id, (jobs, ptys)))
+            })
+            .collect()
+    }
+}
+
+impl Message<JobWaitingDetails> for Jobs {
+    type Reply = HashMap<SessionId, SessionWaitingDetails>;
+
+    async fn handle(
+        &mut self,
+        m: JobWaitingDetails,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        #[cfg(not(target_os = "ios"))]
+        let local_engine = self.local_engine();
+        m.0.into_iter()
+            .filter_map(|id| {
+                let mut details = SessionWaitingDetails::default();
+                let mut seen_ptys: std::collections::HashSet<&str> =
+                    std::collections::HashSet::new();
+                if let Some(s) = self.sessions.get(&id) {
+                    for j in s
+                        .jobs
+                        .iter()
+                        .filter(|j| j.exit.is_none() && !is_cell(j.name.as_deref()))
+                    {
+                        let label = j
+                            .name
+                            .as_deref()
+                            .filter(|n| !n.trim().is_empty())
+                            .unwrap_or(&j.command)
+                            .to_owned();
+                        if j.on_pty {
+                            if seen_ptys.insert(j.id.0.as_str()) {
+                                details.ptys.push((j.id.0.clone(), label));
+                            }
+                        } else {
+                            details.jobs.push((j.id.0.clone(), label));
+                        }
+                    }
+                }
+                #[cfg(not(target_os = "ios"))]
+                {
+                    for term in self.owner_terminals.values() {
+                        if term.exit.is_none()
+                            && crate::pty::has_local_watcher(
+                                &term.watchers,
+                                id,
+                                self.mesh.as_ref(),
+                                &local_engine,
+                            )
+                            && seen_ptys.insert(term.id.as_str())
+                        {
+                            let label = term
+                                .name
+                                .as_deref()
+                                .filter(|n| !n.trim().is_empty())
+                                .unwrap_or(&term.command)
+                                .to_owned();
+                            details.ptys.push((term.id.clone(), label));
+                        }
+                    }
+                    for (&owner_session, s) in &self.sessions {
+                        if owner_session == id {
+                            continue;
+                        }
+                        for j in s.jobs.iter().filter(|j| {
+                            j.exit.is_none() && j.on_pty && !is_cell(j.name.as_deref())
+                        }) {
+                            if crate::pty::has_local_watcher(
+                                &j.watchers,
+                                id,
+                                self.mesh.as_ref(),
+                                &local_engine,
+                            ) && seen_ptys.insert(j.id.0.as_str())
+                            {
+                                let label = j
+                                    .name
+                                    .as_deref()
+                                    .filter(|n| !n.trim().is_empty())
+                                    .unwrap_or(&j.command)
+                                    .to_owned();
+                                details.ptys.push((j.id.0.clone(), label));
+                            }
+                        }
+                    }
+                }
+                if let Some(sr) = self.reminders.get(&id) {
+                    for r in &sr.pending {
+                        details
+                            .reminders
+                            .push((r.id.clone(), r.message.clone(), r.fires_at));
+                    }
+                }
+                (!details.jobs.is_empty()
+                    || !details.ptys.is_empty()
+                    || !details.reminders.is_empty())
+                .then_some((id, details))
             })
             .collect()
     }
