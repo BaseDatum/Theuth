@@ -86,11 +86,7 @@ pub trait ContactAlpn: Send + Sync + 'static {
 /// with `SendStream::reset` on GOP switch or backpressure drop.
 pub trait WindowAlpn: Send + Sync + 'static {
     /// Serve one dedicated `theuth/window/1` connection from an already-admitted paired peer.
-    fn accept(
-        &self,
-        peer: PeerId,
-        conn: Connection,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+    fn accept(&self, peer: PeerId, conn: Connection) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 }
 
 /// `mesh.relay` value meaning n0's public relays.
@@ -1854,6 +1850,7 @@ impl Net {
             hub_pref: p.hub_pref,
             path,
             rtt_ms,
+            version: None,
         }
     }
 
@@ -2250,10 +2247,7 @@ impl Net {
             .await
         {
             Ok(inserted) => {
-                let mut cache = self
-                    .peer_pq_keys
-                    .write()
-                    .unwrap_or_else(|p| p.into_inner());
+                let mut cache = self.peer_pq_keys.write().unwrap_or_else(|p| p.into_inner());
                 match cache.get(&expected) {
                     Some(existing) if *existing != vk => {
                         tracing::warn!(
@@ -4235,7 +4229,15 @@ pub(crate) mod tests {
 
         let (a, b, _da, _db) = connected_pair().await;
         let ds = tempfile::tempdir().unwrap();
-        let stranger = bind_at("stranger", 1_000, None, ds.path(), SecretKey::generate(), None).await;
+        let stranger = bind_at(
+            "stranger",
+            1_000,
+            None,
+            ds.path(),
+            SecretKey::generate(),
+            None,
+        )
+        .await;
 
         // 1. Paired peer dialing before any handler is installed gets closed by WindowGate.
         let peer_b = PeerId(b.id.0.clone());
@@ -4244,7 +4246,10 @@ pub(crate) mod tests {
             .await
             .expect("closed when no window handler installed");
         assert!(
-            matches!(reason, iroh::endpoint::ConnectionError::ApplicationClosed(_)),
+            matches!(
+                reason,
+                iroh::endpoint::ConnectionError::ApplicationClosed(_)
+            ),
             "expected application close without handler, got {reason:?}"
         );
 
@@ -4405,8 +4410,7 @@ pub(crate) mod tests {
             keyring: Vec::new(),
             pq_binding: Some(b1.clone()),
         };
-        let back: Msg =
-            serde_json::from_slice(&serde_json::to_vec(&hello_pq).unwrap()).unwrap();
+        let back: Msg = serde_json::from_slice(&serde_json::to_vec(&hello_pq).unwrap()).unwrap();
         let Msg::PairHello { pq_binding, .. } = back else {
             panic!("expected PairHello");
         };
@@ -4627,7 +4631,10 @@ pub(crate) mod tests {
             eventually(5, async || a.peer_pq_key(&peer_id.0) == Some(vk1.clone())).await,
             "valid PqIdentity should pin peer's ML-DSA-65 key"
         );
-        assert!(conn.close_reason().is_none(), "valid PqIdentity keeps conn open");
+        assert!(
+            conn.close_reason().is_none(),
+            "valid PqIdentity keeps conn open"
+        );
         assert_eq!(
             a.peer_pq_key(&stranger_sk.public().to_string()),
             None,
@@ -4791,8 +4798,12 @@ pub(crate) mod tests {
             tokio::spawn(async move {
                 let Some(inc) = ep.accept().await else { return };
                 let Ok(conn) = inc.await else { return };
-                let Ok((mut send, mut recv)) = conn.accept_bi().await else { return };
-                let Ok(Msg::PairHello { token, .. }) = read_msg(&mut recv).await else { return };
+                let Ok((mut send, mut recv)) = conn.accept_bi().await else {
+                    return;
+                };
+                let Ok(Msg::PairHello { token, .. }) = read_msg(&mut recv).await else {
+                    return;
+                };
                 let _ = write_msg(
                     &mut send,
                     &Msg::PairAck {
@@ -4858,7 +4869,10 @@ pub(crate) mod tests {
             err.to_string().contains("PQ identity binding rejected"),
             "unexpected error: {err:#}"
         );
-        assert!(!dialer.is_paired(&evil_eid), "bad PairAck must not learn peer");
+        assert!(
+            !dialer.is_paired(&evil_eid),
+            "bad PairAck must not learn peer"
+        );
         let _ = srv.await;
 
         // 4. Pre-pin evil's PQ key, then PairAck omits pq_binding -> add_peer errors and does NOT learn.

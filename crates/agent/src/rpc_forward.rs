@@ -425,7 +425,7 @@ pub async fn route<T: DeserializeOwned>(
 }
 
 /// The mesh transport, when the replica plugin runs and the mesh is up.
-pub(crate) async fn transport() -> Option<Arc<dyn Transport>> {
+pub async fn transport() -> Option<Arc<dyn Transport>> {
     replica::actor()?
         .ask(replica::GetTransport)
         .await
@@ -530,7 +530,7 @@ pub async fn to_peer_within<T: DeserializeOwned>(
 /// (such as `rpc_machines::classify`, which maps `-32601` to `NOT_APPLICABLE`).
 /// Public forwarding entry points go through [`to_peer_via_translated`] so a
 /// peer's `-32601` never reaches an RPC client verbatim.
-pub(crate) async fn to_peer_via<T: DeserializeOwned>(
+pub async fn to_peer_via<T: DeserializeOwned>(
     ext: &Extensions,
     transport: Option<Arc<dyn Transport>>,
     peer: &PeerId,

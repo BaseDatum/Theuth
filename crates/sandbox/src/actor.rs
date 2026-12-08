@@ -1706,6 +1706,7 @@ mod tests {
                 hub_pref: mesh::HubPref::Never,
                 path: mesh::PeerPath::Offline,
                 rtt_ms: None,
+                version: None,
             };
             self.peers.lock().push(p.clone());
             Ok(p)

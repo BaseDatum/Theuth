@@ -873,14 +873,22 @@ impl Ctx {
         let stats = self.store.stats().await.map_err(|e| e.to_string())?;
         let hub_by_id: HashMap<&EngineId, HubPref> =
             stats.iter().map(|s| (&s.id, s.hub_pref)).collect();
+        let version_by_id: HashMap<&EngineId, &str> = stats
+            .iter()
+            .filter(|s| !s.version.is_empty())
+            .map(|s| (&s.id, s.version.as_str()))
+            .collect();
         let peers = peers
             .iter()
             .map(|p| {
                 let mut peer = self.net.peer_of(p);
-                // Hydrate `hub_pref` from replicated `engine_stats` (fallback to `peers` table)
-                // so a peer's hub preference is never stale.
+                // Hydrate `hub_pref` and `version` from replicated `engine_stats`
+                // so a peer's hub preference and running version are never stale.
                 if let Some(&pref) = hub_by_id.get(&peer.id) {
                     peer.hub_pref = pref;
+                }
+                if let Some(&ver) = version_by_id.get(&peer.id) {
+                    peer.version = Some(ver.to_owned());
                 }
                 peer
             })
@@ -1093,7 +1101,11 @@ impl Ctx {
             "mesh: lease → {:?} ({reason})",
             holder.as_ref().map(|h| &h.0[..8.min(h.0.len())])
         );
-        if let Err(e) = self.store.lease_log(since_ms, holder.as_ref(), reason).await {
+        if let Err(e) = self
+            .store
+            .lease_log(since_ms, holder.as_ref(), reason)
+            .await
+        {
             tracing::warn!("mesh: lease_log: {e:#}");
         }
         self.emit(MeshEvent::Lease(lease)).await;
@@ -1427,6 +1439,7 @@ pub async fn start_pause_all_test_mesh(
                 host: name.to_owned(),
                 hub_pref: HubPref::Eligible,
                 class_pinned: false,
+                version: platform::version::get().to_owned(),
             },
             stats_hlc: String::new(),
             touches: store::Touches::new(600_000),
@@ -1938,11 +1951,7 @@ impl Message<SetWindowHandler> for Mesh {
 impl Message<DialWindow> for Mesh {
     type Reply = DelegatedReply<Result<iroh::endpoint::Connection, String>>;
 
-    async fn handle(
-        &mut self,
-        m: DialWindow,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, m: DialWindow, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
         let net = self.ctx.net.clone();
@@ -2121,6 +2130,7 @@ impl runtime::Plugin for MeshPlugin {
             host: machine.host.clone(),
             hub_pref: cfg.hub,
             class_pinned: cfg.class.is_some(),
+            version: platform::version::get().to_owned(),
         };
         // Spawn `stats::probe` (`pmset` + git walk) asynchronously so it never blocks
         // `MeshPlugin::start`; the background attach task joins it and writes the full row.
@@ -2750,6 +2760,7 @@ mod tests {
             host: "host".into(),
             hub_pref: HubPref::Eligible,
             class_pinned: false,
+            version: platform::version::get().to_owned(),
         };
         store
             .put_stats(&mk_stats(net.id.clone()), HubPref::Eligible, now, now)
@@ -2763,10 +2774,7 @@ mod tests {
             .availability_open(&net.id, &peer, true, now.saturating_sub(10_000))
             .await
             .unwrap();
-        store
-            .availability_touch(&net.id, &peer, now)
-            .await
-            .unwrap();
+        store.availability_touch(&net.id, &peer, now).await.unwrap();
 
         let (events, _) = broadcast::channel(16);
         let (gossip_tx, _) = broadcast::channel(16);

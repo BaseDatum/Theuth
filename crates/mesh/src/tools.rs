@@ -73,6 +73,7 @@ impl Tool for MeshPeersTool {
             hub_pref: crate::HubPref::Eligible,
             path: crate::PeerPath::default(),
             rtt_ms: None,
+            version: Some(platform::version::get().to_owned()),
         };
         for p in std::iter::once(&me).chain(status.peers.iter()) {
             if args.reachable && !p.reachable {
@@ -153,6 +154,7 @@ mod tests {
             hub_pref: crate::HubPref::Never,
             path: crate::PeerPath::Offline,
             rtt_ms: None,
+            version: None,
         };
         let s = crate::EngineStats {
             id: p.id.clone(),
@@ -170,6 +172,7 @@ mod tests {
             host: String::new(),
             hub_pref: crate::HubPref::Never,
             class_pinned: false,
+            version: String::new(),
         };
         assert_eq!(
             peer_line(&p, Some(&s), None),

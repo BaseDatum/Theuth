@@ -157,6 +157,7 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
     "mesh_set_class",
     "mesh_set_hub",
     "mesh_status",
+    "node_update_status",
     "peer_chain_limit",
     "plugin_approve",
     "plugin_get",

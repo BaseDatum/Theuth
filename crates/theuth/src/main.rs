@@ -1700,7 +1700,10 @@ fn first_run(data_dir: &Path, config_path: &Path) -> std::io::Result<()> {
             document::tools::WHITEBOARD_SKILL.to_owned(),
         ), // 218:A3
         ("decks.md", decks::DECKS_SKILL.to_owned()), // 229
-        ("environments.md", environments::ENVIRONMENTS_SKILL.to_owned()), // 232
+        (
+            "environments.md",
+            environments::ENVIRONMENTS_SKILL.to_owned(),
+        ), // 232
         ("decide.md", decision::tool::DECIDE_SKILL.to_owned()),
         ("double.md", double::tool::DOUBLE_SKILL.to_owned()),
         ("native-apps.md", computer::NATIVE_APPS_SKILL.to_owned()),
@@ -2341,7 +2344,7 @@ async fn run() -> anyhow::Result<()> {
             Box::new(external_backends::ExternalBackendsPlugin), // 221
             Box::new(document::DocumentPlugin),
             Box::new(decks::DecksPlugin),
-            Box::new(guard::GuardPlugin), // 232
+            Box::new(guard::GuardPlugin),                      // 232
             Box::new(environments::EnvironmentsPlugin::new()), // 232
             Box::new(knowledge::KnowledgePlugin),
             Box::new(web::WebPlugin),
@@ -2715,7 +2718,7 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(external_backends::ExternalBackendsPlugin), // 221
         Box::new(document::DocumentPlugin),
         Box::new(decks::DecksPlugin),
-        Box::new(guard::GuardPlugin), // 232
+        Box::new(guard::GuardPlugin),                      // 232
         Box::new(environments::EnvironmentsPlugin::new()), // 232
         Box::new(knowledge::KnowledgePlugin),
         Box::new(web::WebPlugin),
@@ -2802,6 +2805,9 @@ async fn start_plugins(
     mut plugins: Vec<Box<dyn Plugin>>,
     env: subsystems::Env,
 ) -> anyhow::Result<()> {
+    // Stage reporter: best-effort, non-blocking `starting` before mesh, sessions,
+    // or RPC/UI server initialize.
+    update::stage::report_lifecycle(rt, update::stage::Stage::Starting);
     // 227: `engine_caps` reports the same probe the subsystems gate used.
     agent::rpc_machines::install_host_caps(agent::rpc_machines::HostCaps {
         interactive: env.interactive,
@@ -3299,8 +3305,7 @@ mod tests {
             "environments skill description must be populated from front matter"
         );
 
-        let loaded =
-            agent::skills::body(&skills_dir, meta).expect("load environments skill body");
+        let loaded = agent::skills::body(&skills_dir, meta).expect("load environments skill body");
         assert_eq!(loaded.name, "environments");
         assert!(loaded.body.contains("env_put"));
         assert!(loaded.body.contains("env_test"));
