@@ -39,6 +39,9 @@ ts-rs = { workspace = true, optional = true }
 tempfile = "3"
 figment = { workspace = true }
 agent = { workspace = true, features = ["test-support"] }  # 194: a live model-less engine for the run's effort
+tools = { workspace = true, features = ["test-support"] }  # scoped secrets hook override for real-vault preflight fire tests
+secrets = { workspace = true }
+zeroize = { workspace = true }
 
 [features]
 ts = ["dep:ts-rs", "runtime/ts", "tools/ts", "agent/ts"]

@@ -21574,6 +21574,7 @@ dependencies = [
  "rpc-core-macros",
  "runtime",
  "schemars 1.2.3",
+ "secrets",
  "serde",
  "serde_json",
  "sqlx",
@@ -21583,6 +21584,7 @@ dependencies = [
  "tracing",
  "ts-rs",
  "wire",
+ "zeroize",
 ]
 
 [[package]]

@@ -24,6 +24,9 @@ pub struct Latest {
     pub last: Option<DateTime<Local>>,
     /// `result` of the newest finished row that is not a skip.
     pub last_result: Option<String>,
+    /// Outcome of the most recent preflight-decisive row (`skipped: preflight:…` → `Some(false)`,
+    /// a run → `Some(true)`, `removed` or none → `None`).
+    pub last_preflight_ok: Option<bool>,
 }
 
 /// Handle to `<data_dir>/schedule.sqlite`. Cheap to clone.
@@ -32,8 +35,15 @@ pub struct Store {
     pool: SqlitePool,
 }
 
-/// `(name, session, fired_at, result)` as `latest()` selects it.
-type LatestRow = (String, Option<String>, Option<String>, Option<String>);
+/// `(name, session, fired_at, result, pf_session, pf_result)` as `latest()` selects it.
+type LatestRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 /// `(session, fired_at, finished_at, result, report, envelope)` as `history()` selects it.
 type RunRow = (
     Option<String>,
@@ -206,7 +216,7 @@ impl Store {
     pub async fn latest(&self) -> anyhow::Result<HashMap<String, Latest>> {
         // Bare columns beside MAX() come from the max row (sqlite guarantee).
         let rows: Vec<LatestRow> = sqlx::query_as(
-            "SELECT n.name, s.session, l.fired_at, r.result \
+            "SELECT n.name, s.session, l.fired_at, r.result, p.session, p.result \
              FROM (SELECT DISTINCT name FROM runs) n \
              LEFT JOIN (SELECT name, session, MAX(id) FROM runs GROUP BY name) s \
                  ON s.name = n.name \
@@ -215,19 +225,36 @@ impl Store {
                  ON l.name = n.name \
              LEFT JOIN (SELECT name, result, MAX(id) FROM runs \
                  WHERE finished_at IS NOT NULL AND result NOT LIKE 'skipped%' GROUP BY name) r \
-                 ON r.name = n.name",
+                 ON r.name = n.name \
+             LEFT JOIN (SELECT name, session, result, MAX(id) FROM runs \
+                 WHERE result LIKE 'skipped: preflight:%' \
+                    OR result LIKE 'task %' \
+                    OR result = 'removed' \
+                    OR (session IS NOT NULL AND (result IS NULL OR ( \
+                        result NOT LIKE 'skipped:%' \
+                        AND result NOT LIKE 'done%' \
+                        AND NOT (result LIKE 'max_runs %' AND result LIKE '% reached') \
+                        AND result NOT LIKE 'until broken%' \
+                        AND result != 'expired' \
+                        AND result NOT LIKE 'check broken ×%' \
+                    ))) \
+                 GROUP BY name) p \
+                 ON p.name = n.name",
         )
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter()
-            .map(|(name, session, last, last_result)| {
-                let latest = Latest {
-                    session: session.as_deref().map(session_of).transpose()?,
-                    last: last.as_deref().map(time_of).transpose()?,
-                    last_result,
-                };
-                Ok((name, latest))
-            })
+            .map(
+                |(name, session, last, last_result, pf_session, pf_result)| {
+                    let latest = Latest {
+                        session: session.as_deref().map(session_of).transpose()?,
+                        last: last.as_deref().map(time_of).transpose()?,
+                        last_result,
+                        last_preflight_ok: preflight_of(pf_session.is_some(), pf_result.as_deref()),
+                    };
+                    Ok((name, latest))
+                },
+            )
             .collect()
     }
 
@@ -540,6 +567,15 @@ fn time_of(s: &str) -> anyhow::Result<DateTime<Local>> {
         .with_context(|| format!("runs timestamp {s:?}"))
 }
 
+fn preflight_of(has_session: bool, result: Option<&str>) -> Option<bool> {
+    match result {
+        Some(r) if r.starts_with("skipped: preflight:") => Some(false),
+        Some("removed") => None,
+        other if crate::RunKind::of(has_session, other) == crate::RunKind::Run => Some(true),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::TimeDelta;
@@ -574,10 +610,43 @@ mod tests {
         assert_eq!(a.session, Some(s2));
         assert_eq!(a.last, Some(t1));
         assert_eq!(a.last_result.as_deref(), Some("end_turn"));
+        assert_eq!(a.last_preflight_ok, Some(true));
         let b = &latest["b"];
         assert_eq!(b.session, None);
         assert_eq!(b.last, None);
         assert_eq!(b.last_result, None);
+        assert_eq!(b.last_preflight_ok, None);
+
+        // Preflight skip -> false; later task run -> true; removed -> None.
+        store
+            .insert_run("c", None, t0, Some("skipped: preflight: cwd: missing"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.latest().await.unwrap()["c"].last_preflight_ok,
+            Some(false)
+        );
+        store
+            .insert_run("c", None, t1, Some("task t-1"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.latest().await.unwrap()["c"].last_preflight_ok,
+            Some(true)
+        );
+        store
+            .insert_run("c", None, t2, Some("skipped: preflight: secrets: missing"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.latest().await.unwrap()["c"].last_preflight_ok,
+            Some(false)
+        );
+        store
+            .insert_run("c", None, t2, Some("removed"))
+            .await
+            .unwrap();
+        assert_eq!(store.latest().await.unwrap()["c"].last_preflight_ok, None);
 
         let h = store.history("a", 2).await.unwrap();
         assert_eq!(h.len(), 2);

@@ -1472,6 +1472,7 @@ mod tests {
 
     #[tokio::test]
     async fn preflight_secrets_checks_local_args_external_and_escaped() {
+        let _secrets = ::tools::secrets::test_secrets_read();
         let ctx = PreflightCtx::all_ok()
             .with_secret(|name, back| name == "EXISTING" && back <= 1)
             .with_connection(|backend, conn| {
@@ -1714,6 +1715,7 @@ mod tests {
     #[tokio::test]
     async fn test_schedule_plain_uses_actor_preflight_ctx() {
         use kameo::actor::Spawn as _;
+        let _secrets = ::tools::secrets::test_secrets_read();
         let dir = tempfile::tempdir().unwrap();
         let (mut s, _) = crate::fire_tests::actor(
             dir.path(),
