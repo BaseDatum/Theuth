@@ -2801,8 +2801,13 @@ async fn ship_log_capped(
                 Some(r) if u64::try_from(r.seq).unwrap_or(0) == after + 1 => {}
                 Some(first) => match anchor(node, after).await? {
                     Some(a) if a.changeset.len() + first.changeset.len() <= ROW_MAX => {
-                        let first_row = LogRow::from(first.clone());
-                        if header + row_wire_bound(&a) + row_wire_bound(&first_row) <= cap_budget {
+                        let first_bound = first
+                            .changeset
+                            .len()
+                            .saturating_add(first.session_id.len())
+                            .saturating_add(first.hlc.len())
+                            .saturating_add(ROW_WIRE_OVERHEAD);
+                        if header + row_wire_bound(&a) + first_bound <= cap_budget {
                             batch_size = row_wire_bound(&a);
                             batch.push(a);
                         } else {
