@@ -371,6 +371,7 @@ impl Agents {
                 .await;
         }
 
+        #[cfg(not(target_os = "ios"))]
         if replicate && let Ok(Some(m)) = ActorRef::<mesh::Mesh>::lookup(mesh::MESH_ACTOR) {
             let state_rep = state.clone();
             tokio::spawn(async move {
@@ -379,6 +380,8 @@ impl Agents {
                 }
             });
         }
+        #[cfg(target_os = "ios")]
+        let _ = replicate;
 
         Ok(state)
     }
