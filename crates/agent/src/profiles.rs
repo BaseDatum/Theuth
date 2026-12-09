@@ -9,7 +9,7 @@ use runtime::SessionId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tools::profiles::{GroupState, Profile, SessionLoadout, on_request_menu, resolve_profiles};
-use tools::{Risk, ToolSource, ToolSpec};
+use tools::{ListedProfile, ProfileSource, Risk, ToolSource, ToolSpec};
 
 use crate::loop_::{direct_specs, direct_tool, prompt_blocks};
 use crate::{frame, prompt_sections, repl, skills, tokens};
@@ -66,6 +66,12 @@ pub struct ProfileSummary {
     /// Optional profile description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Whether this profile name is a shipped built-in profile.
+    #[serde(default)]
+    pub builtin: bool,
+    /// Origin of this effective profile (`"builtin"` | `"user"` | `"offer"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ProfileSource>,
     /// Resolved state of every canonical builtin group (`included` | `on_request` | `off`).
     pub groups: BTreeMap<String, GroupState>,
     /// Extra single tools explicitly included by this profile.
@@ -374,6 +380,66 @@ pub fn summarize_profile(
     has_pool: bool,
     model: &str,
 ) -> Result<ProfileSummary, String> {
+    let builtin = tools::is_builtin_profile(&profile.name);
+    let source = if builtin {
+        ProfileSource::Builtin
+    } else {
+        ProfileSource::User
+    };
+    summarize_profile_with_meta(
+        data_dir,
+        profile,
+        builtin,
+        source,
+        catalog,
+        plugin_prompts,
+        runtime_only,
+        status_tool,
+        has_pool,
+        model,
+    )
+}
+
+/// Resolve a [`ListedProfile`] (carrying built-in/source metadata) and measure it from an
+/// actually assembled request (`profiles_list`).
+#[allow(clippy::too_many_arguments)]
+pub fn summarize_profile_entry(
+    data_dir: &Path,
+    entry: &ListedProfile,
+    catalog: &[(ToolSpec, ToolSource)],
+    plugin_prompts: Vec<(&'static str, String)>,
+    runtime_only: bool,
+    status_tool: bool,
+    has_pool: bool,
+    model: &str,
+) -> Result<ProfileSummary, String> {
+    summarize_profile_with_meta(
+        data_dir,
+        &entry.profile,
+        entry.builtin,
+        entry.source,
+        catalog,
+        plugin_prompts,
+        runtime_only,
+        status_tool,
+        has_pool,
+        model,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn summarize_profile_with_meta(
+    data_dir: &Path,
+    profile: &Profile,
+    builtin: bool,
+    source: ProfileSource,
+    catalog: &[(ToolSpec, ToolSource)],
+    plugin_prompts: Vec<(&'static str, String)>,
+    runtime_only: bool,
+    status_tool: bool,
+    has_pool: bool,
+    model: &str,
+) -> Result<ProfileSummary, String> {
     let loadout = resolve_profiles(std::slice::from_ref(profile), &[], &[], 0)?;
     let assembled = assemble_profile_request(
         data_dir,
@@ -398,6 +464,8 @@ pub fn summarize_profile(
     Ok(ProfileSummary {
         name: profile.name.clone(),
         description: profile.description.clone(),
+        builtin,
+        source: Some(source),
         groups: loadout.groups,
         tools: tools_list,
         mcp,
@@ -1877,6 +1945,364 @@ mod tests {
                 restart_err.to_string().contains("owner chat"),
                 "RestartWithProfiles must refuse narrowing a private owner chat, got: {restart_err}"
             );
+        });
+    }
+
+    #[test]
+    fn profiles_list_measures_all_builtins_from_assembled_request() {
+        let dir = crate::test_dir("profiles-builtins-measure");
+        let model = "anthropic/claude-sonnet-4-6";
+
+        // Install realistic bundled skill files so skill-carrying built-ins measure their
+        // real skills index contribution.
+        let skills_dir = skills::dir(dir.path());
+        std::fs::create_dir_all(&skills_dir).unwrap();
+        for skill in tools::BUNDLED_SKILLS {
+            std::fs::write(
+                skills_dir.join(format!("{skill}.md")),
+                format!("---\nname: {skill}\ndescription: Bundled {skill} skill instructions.\n---\n# {skill}\n"),
+            )
+            .unwrap();
+        }
+
+        // Representative native catalog covering all canonical groups (both direct and runtime
+        // tools, modeled after `docs/design/244-tools.csv`).
+        let catalog_specs: &[(&str, bool)] = &[
+            ("read_file", false),
+            ("write_file", false),
+            ("edit", false),
+            ("grep", false),
+            ("glob", false),
+            ("shell", false),
+            ("start", false),
+            ("screen", false),
+            ("jobs", false),
+            ("code_find", false),
+            ("code_outline", false),
+            ("code_refs", false),
+            ("code_map", false),
+            ("search_web", false),
+            ("read_url", false),
+            ("scrape_url", false),
+            ("crawl", false),
+            ("http_request", false),
+            ("browser_open", false),
+            ("browser_click", false),
+            ("browser_read", false),
+            ("browser_show_element", true),
+            ("computer_click", false),
+            ("computer_snapshot", false),
+            ("applescript", false),
+            ("shortcuts", false),
+            ("desktop_handoff", true),
+            ("sandbox_create", false),
+            ("sandbox_list", false),
+            ("sandbox_start", false),
+            ("knowledge_search", false),
+            ("knowledge_get", false),
+            ("knowledge_put", false),
+            ("search", false),
+            ("doc_create", false),
+            ("doc_read", false),
+            ("doc_insert", false),
+            ("notebook_create", false),
+            ("source_add", false),
+            ("show", true),
+            ("show_file", true),
+            ("show_diff", true),
+            ("show_view", true),
+            ("render_visual", true),
+            ("app", true),
+            ("svg_build", false),
+            ("svg_export", false),
+            ("image_edit", false),
+            ("media_control", false),
+            ("media_notes", false),
+            ("message_user", true),
+            ("ask_user", true),
+            ("deck_create", false),
+            ("deck_render", true),
+            ("show_deck", true),
+            ("wb_create", false),
+            ("wb_place", false),
+            ("model_eval", false),
+            ("model_render", false),
+            ("scene3d_build", false),
+            ("spawn_subagent", true),
+            ("stop_subagent", false),
+            ("send_message", true),
+            ("discover_peers", false),
+            ("agents_list", false),
+            ("agent_put", false),
+            ("task_create", false),
+            ("task_list", false),
+            ("escalate", false),
+            ("schedule", false),
+            ("remind_me_in", true),
+            ("autoresearch_start", false),
+            ("experiment_run", false),
+            ("meeting_read", false),
+            ("brief_search", false),
+            ("secret_list", false),
+            ("secret_request", true),
+            ("decide_many", false),
+            ("decide", false),
+            ("dreaming_state", false),
+            ("load_skill", false),
+            ("add_skill", false),
+            ("add_mcp_server", false),
+            ("plugin_list", false),
+            ("env_list", false),
+            ("env_request", true),
+            ("event_log", false),
+            ("share_publish", true),
+            ("slack_status", false),
+            ("signal_status", false),
+            ("trim", false),
+            ("pin", false),
+        ];
+        let catalog: Vec<(ToolSpec, ToolSource)> = catalog_specs
+            .iter()
+            .map(|&(name, direct)| {
+                (
+                    ToolSpec {
+                        name: name.to_owned(),
+                        description: format!("Representative tool specification for `{name}`."),
+                        schema: serde_json::json!({
+                            "type": "object",
+                            "properties": {
+                                "target": { "type": "string", "description": "Primary target argument" }
+                            }
+                        }),
+                        risk: Risk::ReadOnly,
+                        direct,
+                        returns: "str".to_owned(),
+                    },
+                    ToolSource::Native {
+                        version: "test".to_owned(),
+                    },
+                )
+            })
+            .collect();
+
+        let plugin_prompts: Vec<(&'static str, String)> = vec![
+            ("surface", "Surface rendering guide. ".repeat(40)),
+            ("artifact", "Artifact display guide. ".repeat(20)),
+            ("app", "Interactive OpenUI apps guide. ".repeat(20)),
+            ("document", "Documents and whiteboards guide. ".repeat(15)),
+            ("computer", "Desktop and native apps guide. ".repeat(15)),
+            ("meeting", "Meetings and briefs guide. ".repeat(12)),
+            ("codeindex", "Code index guide. ".repeat(10)),
+            ("secrets", "Secrets vault guide. ".repeat(10)),
+            ("tasks", "Task board guide. ".repeat(10)),
+            ("schedule", "Schedules and routines guide. ".repeat(10)),
+            ("environments", "Scoped environments guide. ".repeat(10)),
+            ("decks", "Collaborative decks guide. ".repeat(8)),
+            ("tools", "MCP and skill setup guide. ".repeat(8)),
+            ("roster", "Agent roster guide. ".repeat(8)),
+            ("autoresearch", "Autoresearch study guide. ".repeat(8)),
+            ("decision", "Local decision model guide. ".repeat(8)),
+            ("sandbox", "Isolated sandbox VM guide. ".repeat(8)),
+            ("svg_toolkit", "SVG and image editing guide. ".repeat(8)),
+            ("knowledge", "Knowledge base guide. ".repeat(6)),
+            ("web", "Web search and scraping guide. ".repeat(6)),
+            ("slack", "Channel messaging guide. ".repeat(6)),
+        ];
+
+        let entries = tools::profiles::list_profile_entries(dir.path()).unwrap();
+        assert_eq!(entries.len(), 15, "fresh store must list all 15 built-ins");
+
+        let mut summaries = Vec::with_capacity(entries.len());
+        println!(
+            "\n| Profile | Measured Tokens | Measured Bytes | Included Groups | On-Request Groups | Skills |"
+        );
+        println!("|---|---:|---:|---|---|---|");
+        for entry in &entries {
+            assert!(entry.builtin);
+            assert_eq!(entry.source, ProfileSource::Builtin);
+
+            let summary = summarize_profile_entry(
+                dir.path(),
+                entry,
+                &catalog,
+                plugin_prompts.clone(),
+                true,
+                true,
+                true,
+                model,
+            )
+            .unwrap();
+
+            assert!(summary.builtin);
+            assert_eq!(summary.source, Some(ProfileSource::Builtin));
+            assert!(summary.token_size > 0);
+
+            // Independently assemble the exact same ChatRequest and verify exact match.
+            let loadout =
+                resolve_profiles(std::slice::from_ref(&entry.profile), &[], &[], 0).unwrap();
+            let assembled = assemble_profile_request(
+                dir.path(),
+                &loadout,
+                &catalog,
+                plugin_prompts.clone(),
+                true,
+                true,
+                true,
+                model,
+            );
+            assert_eq!(
+                summary.token_size,
+                tokens::estimate(model, &assembled.request),
+                "profile `{}` token_size must match assembled ChatRequest",
+                summary.name
+            );
+            assert_eq!(summary.measured_bytes, assembled.measured_bytes);
+
+            let included: Vec<&str> = summary
+                .groups
+                .iter()
+                .filter(|(_, s)| **s == GroupState::Included)
+                .map(|(g, _)| g.as_str())
+                .collect();
+            let on_req: Vec<&str> = summary
+                .groups
+                .iter()
+                .filter(|(_, s)| **s == GroupState::OnRequest)
+                .map(|(g, _)| g.as_str())
+                .collect();
+            let included_col = if included.len() == tools::builtins::CATEGORIES.len() {
+                format!("all ({})", included.len())
+            } else if included.is_empty() {
+                "base only".to_owned()
+            } else {
+                included.join(", ")
+            };
+            let on_req_col = if on_req.is_empty() {
+                "—".to_owned()
+            } else {
+                on_req.join(", ")
+            };
+            let skills_col = if entry.profile.skills == vec!["*".to_owned()] {
+                format!("* ({})", summary.skills.len())
+            } else if summary.skills.is_empty() {
+                "—".to_owned()
+            } else {
+                summary.skills.join(", ")
+            };
+            println!(
+                "| `{}` | {} | {} | {} | {} | {} |",
+                summary.name,
+                summary.token_size,
+                summary.measured_bytes,
+                included_col,
+                on_req_col,
+                skills_col
+            );
+            summaries.push(summary);
+        }
+
+        let by_name = |n: &str| summaries.iter().find(|s| s.name == n).unwrap();
+        assert!(by_name("minimal").token_size < by_name("coding").token_size);
+        assert!(by_name("coding").token_size < by_name("everything").token_size);
+    }
+
+    #[test]
+    fn profile_offers_rpc_accept_and_dismiss_roundtrip() {
+        crate::with_test_registry(async {
+            use crate::rpc_profiles::ProfilesApiServer as _;
+
+            let dir = crate::test_dir("profiles-offers-rpc");
+            let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let server = rpc_core::Server::new(rt);
+            let (owner_peer, _owner_guard) = rpc_core::RpcPeer::open();
+            let mut ext = jsonrpsee::Extensions::new();
+            ext.insert(owner_peer);
+
+            // Record one plugin offer and one MCP offer.
+            let plugin_prof = Profile {
+                name: "from-plugin".into(),
+                description: Some("From plugin".into()),
+                groups: BTreeMap::from([("files".into(), GroupState::Included)]),
+                skills: vec![],
+                mcp: vec!["mcp:plugin.demo".into()],
+                tools: vec![],
+            };
+            let mcp_prof = Profile {
+                name: "from-mcp".into(),
+                description: Some("From MCP".into()),
+                groups: BTreeMap::from([("web".into(), GroupState::Included)]),
+                skills: vec![],
+                mcp: vec!["mcp:demo".into()],
+                tools: vec![],
+            };
+            tools::profiles::record_profile_offer(dir.path(), "plugin:demo", plugin_prof).unwrap();
+            tools::profiles::record_profile_offer(dir.path(), "mcp:demo", mcp_prof).unwrap();
+
+            // 1. `profile_offers_list` returns both pending offers; neither profile exists yet.
+            let listed = server.profile_offers_list(&ext).await.unwrap();
+            assert_eq!(listed.len(), 2);
+            assert!(load_profile(dir.path(), "from-plugin").is_err());
+            assert!(load_profile(dir.path(), "from-mcp").is_err());
+
+            // 2. `profile_offer_accept` creates the profile and removes that offer.
+            let plugin_offer = listed.iter().find(|o| o.source == "plugin:demo").unwrap();
+            let accepted = server
+                .profile_offer_accept(&ext, plugin_offer.id.clone(), None)
+                .await
+                .unwrap();
+            assert_eq!(accepted.name, "from-plugin");
+            assert_eq!(load_profile(dir.path(), "from-plugin").unwrap(), accepted);
+
+            // 2b. `profile_offer_accept` refuses a built-in clash and accepts with a `name` rename.
+            let colliding_prof = Profile {
+                name: "coding".into(),
+                description: Some("Collides with built-in".into()),
+                groups: BTreeMap::from([("files".into(), GroupState::Included)]),
+                skills: vec![],
+                mcp: vec![],
+                tools: vec![],
+            };
+            let tools::OfferRecordOutcome::Created(colliding_offer) =
+                tools::profiles::record_profile_offer(dir.path(), "plugin:clash", colliding_prof)
+                    .unwrap()
+            else {
+                panic!("expected colliding offer");
+            };
+            assert!(
+                server
+                    .profile_offer_accept(&ext, colliding_offer.id.clone(), None)
+                    .await
+                    .is_err()
+            );
+            let renamed = server
+                .profile_offer_accept(
+                    &ext,
+                    colliding_offer.id.clone(),
+                    Some("clash-renamed".into()),
+                )
+                .await
+                .unwrap();
+            assert_eq!(renamed.name, "clash-renamed");
+            assert_eq!(load_profile(dir.path(), "clash-renamed").unwrap(), renamed);
+
+            // 3. `profile_offer_dismiss` removes the other offer and leaves no profile.
+            let mcp_offer = listed.iter().find(|o| o.source == "mcp:demo").unwrap();
+            server
+                .profile_offer_dismiss(&ext, mcp_offer.id.clone())
+                .await
+                .unwrap();
+            assert!(load_profile(dir.path(), "from-mcp").is_err());
+            assert!(server.profile_offers_list(&ext).await.unwrap().is_empty());
+
+            // 4. Re-recording the dismissed offer does NOT re-offer it.
+            let outcome = tools::profiles::record_profile_offer(
+                dir.path(),
+                "mcp:demo",
+                mcp_offer.profile.clone(),
+            )
+            .unwrap();
+            assert_eq!(outcome, tools::OfferRecordOutcome::AlreadyDismissed);
+            assert!(server.profile_offers_list(&ext).await.unwrap().is_empty());
         });
     }
 }

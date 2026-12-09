@@ -3399,6 +3399,51 @@ mod tests {
     }
 
     #[test]
+    fn builtin_profile_skills_exist_in_engine_skills_index() {
+        let dir = std::env::temp_dir().join(format!(
+            "theuth-builtin-profile-skills-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = dir.join("config.yaml");
+
+        // Install every binary-owned bundled skill via `first_run` + the plugin-bundled skills.
+        first_run(&dir, &cfg).expect("first_run installs built-in skills");
+        autoresearch::install_skill(&dir).unwrap();
+        codeindex::skill::install(&dir).unwrap();
+        std::fs::write(dir.join("skills/dreaming.md"), dreaming::SKILL).unwrap();
+
+        let indexed: std::collections::BTreeSet<String> = agent::skills::index(&dir.join("skills"))
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+
+        // Every skill listed in `tools::BUNDLED_SKILLS` must really exist in the engine index.
+        for &skill in tools::BUNDLED_SKILLS {
+            assert!(
+                indexed.contains(skill),
+                "BUNDLED_SKILLS entry `{skill}` is not present in engine skills index: {indexed:?}"
+            );
+        }
+
+        // Every skill referenced by every shipped built-in profile must exist in the engine index.
+        for def in tools::BUILTIN_PROFILES {
+            for &skill in def.skills {
+                if skill == "*" {
+                    continue;
+                }
+                assert!(
+                    indexed.contains(skill),
+                    "built-in profile `{}` references skill `{skill}` not in engine skills index",
+                    def.name
+                );
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn worker_threads_enforces_floor_and_honors_override() {
         assert_eq!(resolve_worker_threads(None, 1), 4);
         assert_eq!(resolve_worker_threads(None, 2), 4);

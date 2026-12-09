@@ -594,6 +594,31 @@ impl PluginsActor {
                 e.code_files = files;
                 e.code_sha256 = sha;
                 if issues.is_empty() {
+                    if let Some(suggested) = parsed.manifest.suggested_profile.clone() {
+                        let source = format!("plugin:{name}");
+                        match tools::profiles::record_profile_offer(
+                            &self.rt.data_dir,
+                            &source,
+                            suggested,
+                        ) {
+                            Ok(tools::profiles::OfferRecordOutcome::Created(offer)) => {
+                                tracing::info!(
+                                    plugin = %name,
+                                    offer_id = %offer.id,
+                                    profile = %offer.profile.name,
+                                    "recorded pending profile offer from plugin"
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(err) => {
+                                tracing::warn!(
+                                    plugin = %name,
+                                    error = %err,
+                                    "failed to record suggested_profile offer from plugin"
+                                );
+                            }
+                        }
+                    }
                     e.issues = parsed.warnings.clone();
                     e.parsed = Some(parsed);
                 } else {
@@ -2939,6 +2964,106 @@ mod tests {
                 .state,
             PluginRunState::Running
         );
+        actor.ask(ShutdownAll).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn plugin_suggested_profile_creates_offer_until_accept_or_dismiss() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_a = write_plugin(
+            &tmp.path().join("src"),
+            "alpha",
+            "suggested_profile:\n\
+             \x20 name: alpha-workflow\n\
+             \x20 description: Suggested profile from alpha plugin\n\
+             \x20 groups:\n\
+             \x20   files: included\n\
+             \x20   web: on_request\n\
+             \x20 mcp:\n\
+             \x20   - mcp:plugin.alpha\n",
+        );
+        let src_b = write_plugin(
+            &tmp.path().join("src"),
+            "beta",
+            "suggested_profile:\n\
+             \x20 name: beta-workflow\n\
+             \x20 description: Suggested profile from beta plugin\n\
+             \x20 groups:\n\
+             \x20   knowledge: included\n",
+        );
+
+        let actor = booted(tmp.path()).await;
+
+        // Installing plugins creates pending offers, NEVER creates profiles silently.
+        actor.ask(Install { path: src_a }).await.unwrap();
+        actor.ask(Install { path: src_b }).await.unwrap();
+
+        let offers = tools::profiles::list_profile_offers(tmp.path()).unwrap();
+        assert_eq!(offers.len(), 2, "expected 2 plugin offers, got {offers:?}");
+        let offer_a = offers
+            .iter()
+            .find(|o| o.source == "plugin:alpha")
+            .expect("plugin:alpha offer");
+        let offer_b = offers
+            .iter()
+            .find(|o| o.source == "plugin:beta")
+            .expect("plugin:beta offer");
+        assert_eq!(offer_a.profile.name, "alpha-workflow");
+        assert_eq!(offer_b.profile.name, "beta-workflow");
+
+        // Profiles are unchanged until accept.
+        assert!(tools::profiles::load_profile(tmp.path(), "alpha-workflow").is_err());
+        assert!(tools::profiles::load_profile(tmp.path(), "beta-workflow").is_err());
+
+        // Accept alpha's offer -> profile created via `profile_put` path.
+        let created = tools::profiles::accept_profile_offer(tmp.path(), &offer_a.id, None).unwrap();
+        assert_eq!(created.name, "alpha-workflow");
+        assert_eq!(
+            tools::profiles::load_profile(tmp.path(), "alpha-workflow").unwrap(),
+            created
+        );
+
+        // Dismiss beta's offer -> leaves nothing and does not re-offer on reload.
+        tools::profiles::dismiss_profile_offer(tmp.path(), &offer_b.id).unwrap();
+        assert!(tools::profiles::load_profile(tmp.path(), "beta-workflow").is_err());
+        assert!(
+            tools::profiles::list_profile_offers(tmp.path())
+                .unwrap()
+                .is_empty()
+        );
+
+        // Reloading both plugins with unchanged manifests must NOT re-offer either.
+        actor
+            .tell(FolderChanged(BTreeSet::from([
+                "alpha".to_owned(),
+                "beta".to_owned(),
+            ])))
+            .await
+            .unwrap();
+        let _ = actor.ask(ListPlugins).await.unwrap();
+        assert!(
+            tools::profiles::list_profile_offers(tmp.path())
+                .unwrap()
+                .is_empty(),
+            "accepted and dismissed plugin offers must not be re-offered for the same content"
+        );
+
+        // Updating beta's `suggested_profile` content DOES create a new offer.
+        let beta_manifest = tmp.path().join("plugins/beta/plugin.yaml");
+        let updated = std::fs::read_to_string(&beta_manifest)
+            .unwrap()
+            .replace("knowledge: included", "documents: included");
+        std::fs::write(&beta_manifest, updated).unwrap();
+        actor
+            .tell(FolderChanged(BTreeSet::from(["beta".to_owned()])))
+            .await
+            .unwrap();
+        let _ = actor.ask(ListPlugins).await.unwrap();
+        let new_offers = tools::profiles::list_profile_offers(tmp.path()).unwrap();
+        assert_eq!(new_offers.len(), 1);
+        assert_eq!(new_offers[0].source, "plugin:beta");
+        assert_ne!(new_offers[0].content_sha256, offer_b.content_sha256);
+
         actor.ask(ShutdownAll).await.unwrap();
     }
 }
