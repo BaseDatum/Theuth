@@ -106,6 +106,31 @@ pub(crate) fn test_rpc_module(server: Server) -> jsonrpsee::RpcModule<Server> {
         }
     }
 
+    /// theuth has no per-kind attachment cap: a 20 MiB image and a 20 MiB audio
+    /// file (past the old 5 and 16 MiB caps) go through the real `put_attachment`
+    /// method and are stored byte for byte.
+    #[tokio::test]
+    async fn put_attachment_stores_20_mib_image_and_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let methods: jsonrpsee::Methods = test_rpc_module(crate::new_server(rt)).into();
+        for ext in ["png", "mp3"] {
+            let raw: Vec<u8> = (0..20 * 1024 * 1024u32)
+                .map(|i| ((i * 31) ^ (i >> 8)) as u8)
+                .collect();
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
+            let req = format!(
+                r#"{{"jsonrpc":"2.0","method":"put_attachment","params":["{b64}","{ext}"],"id":1}}"#
+            );
+            let (resp, _) = methods.raw_json_request(&req, 1).await.unwrap();
+            let v: serde_json::Value = serde_json::from_str(resp.get()).unwrap();
+            assert!(v["error"].is_null(), ".{ext}: {}", v["error"]);
+            let path = std::path::PathBuf::from(v["result"].as_str().expect("a path"));
+            assert_eq!(path.extension().and_then(|e| e.to_str()), Some(ext));
+            assert_eq!(std::fs::read(&path).unwrap(), raw, ".{ext}");
+        }
+    }
+
     /// 109 §10.3 wire shapes the desktop's bindings rely on: the interrupted
     /// history row, `Loaded.resume` (absent → `None`), the `resume` attention
     /// kind, and `resume_turn` registered on the module.
