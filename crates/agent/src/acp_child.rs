@@ -854,6 +854,87 @@ impl AcpChild {
         }
     }
 
+    /// Persist the harness's last-known `configOptions` so `harness_options`
+    /// and `set_harness_option` work while this child is parked or cold.
+    async fn persist_cached_options(&self, options: &[acp::ConfigOption]) {
+        if let Err(e) = self.store.set_harness_options(self.id, options).await {
+            tracing::warn!(session = %self.id, "set_harness_options: {e:#}");
+        }
+    }
+
+    /// Cached option list overlaid with any persisted or in-memory pending
+    /// changes (empty when never connected).
+    async fn cached_options_view(&self) -> Result<Vec<acp::ConfigOption>, String> {
+        let (mut options, mut pending) = self
+            .store
+            .harness_options_state(self.id)
+            .await
+            .map_err(|e| e.to_string())?;
+        for (k, v) in &self.pending_options {
+            upsert_pending_option(&mut pending, k.clone(), v.clone());
+        }
+        overlay_cached_options(&mut options, &pending);
+        Ok(options)
+    }
+
+    /// Record an option change while the harness connection is not up yet
+    /// (connecting or stopped); persisted in `harness_options` and applied on
+    /// `Connected` before any queued prompt runs.
+    async fn record_offline_option(
+        &mut self,
+        config_id: &str,
+        value: &str,
+    ) -> Result<acp::SetOptionResult, String> {
+        let (mut options, mut pending) = self
+            .store
+            .harness_options_state(self.id)
+            .await
+            .map_err(|e| e.to_string())?;
+        for (k, v) in &self.pending_options {
+            upsert_pending_option(&mut pending, k.clone(), v.clone());
+        }
+        overlay_cached_options(&mut options, &pending);
+        let recorded =
+            record_cached_option(&self.name, &mut options, &mut pending, config_id, value)?;
+        self.store
+            .save_harness_options_state(self.id, &options, &pending)
+            .await
+            .map_err(|e| e.to_string())?;
+        upsert_pending_option(
+            &mut self.pending_options,
+            recorded.config_id,
+            recorded.value,
+        );
+        if let Some(model) = recorded.model {
+            self.set_harness_model(model).await;
+        }
+        Ok(acp::SetOptionResult {
+            options,
+            pending: false,
+        })
+    }
+
+    /// Merge persisted pending options (recorded while parked) ahead of any
+    /// options queued in memory while connecting.
+    async fn merge_persisted_pending_options(&mut self) -> bool {
+        let persisted = match self.store.harness_options_state(self.id).await {
+            Ok((_, p)) => p,
+            Err(e) => {
+                tracing::warn!(session = %self.id, "harness_options_state: {e:#}");
+                Vec::new()
+            }
+        };
+        let had_persisted = !persisted.is_empty();
+        if had_persisted {
+            let mut merged = persisted;
+            for (k, v) in std::mem::take(&mut self.pending_options) {
+                upsert_pending_option(&mut merged, k, v);
+            }
+            self.pending_options = merged;
+        }
+        had_persisted
+    }
+
     /// 75 §8: one `set_config_option` on the live harness, with its model
     /// select re-read into [`Self::set_harness_model`]. `Err` is prefixed
     /// with the harness name, as the user and the model see it.
@@ -871,6 +952,7 @@ impl AcpChild {
             .map_err(|_| "set_config_option timed out".to_owned())
             .and_then(|r| r)
             .map_err(|e| format!("{}: {e}", self.name))?;
+        self.persist_cached_options(&options).await;
         if let Some(model) = h.model() {
             self.set_harness_model(model).await;
         }
@@ -889,6 +971,48 @@ impl AcpChild {
                 })
                 .await;
             }
+        }
+    }
+
+    /// Apply pending options on connect/relaunch (model options first so
+    /// model-dependent options like effort see the new model), then clear the
+    /// persisted pending list.
+    async fn apply_connect_pending_options(&mut self) {
+        let had_persisted = self.merge_persisted_pending_options().await;
+        if self.pending_options.is_empty() {
+            return;
+        }
+        let live_opts = self
+            .harness
+            .as_ref()
+            .map(Harness::options)
+            .unwrap_or_default();
+        let mut model_first = Vec::new();
+        let mut rest = Vec::new();
+        for (key, value) in std::mem::take(&mut self.pending_options) {
+            let is_model = key == "model"
+                || find_cached_option_idx(&live_opts, &key)
+                    .ok()
+                    .is_some_and(|i| is_model_option(&live_opts[i], &key));
+            if is_model {
+                model_first.push((key, value));
+            } else {
+                rest.push((key, value));
+            }
+        }
+        for (key, value) in model_first.into_iter().chain(rest) {
+            if let Err(message) = self.apply_option(&key, &value).await {
+                self.publish(AgentEvent::Error {
+                    session: self.id,
+                    turn: None,
+                    message,
+                })
+                .await;
+            }
+        }
+        if had_persisted && let Err(e) = self.store.set_harness_pending_options(self.id, &[]).await
+        {
+            tracing::warn!(session = %self.id, "clear harness pending options: {e:#}");
         }
     }
 
@@ -2315,12 +2439,6 @@ impl Message<Connected> for AcpChild {
                 if let Err(e) = self.store.set_acp_session(self.id, h.session_id()).await {
                     tracing::warn!(session = %self.id, "set_acp_session: {e:#}");
                 }
-                // 06 §8.2: the model select of the session response, else the
-                // entry's `model:`; nothing when neither says.
-                let model = h.model().or_else(|| self.fallback_model.clone());
-                if let Some(model) = model {
-                    self.set_harness_model(model).await;
-                }
                 // 51 §6.3: a session this wrapper created has a known-zero
                 // baseline; persist that before any prompt so the first
                 // cumulative total is attributed in full. Nothing has been
@@ -2333,6 +2451,19 @@ impl Message<Connected> for AcpChild {
                     self.apply_meter(zero).await;
                 }
                 self.harness = Some(h);
+                // Apply any option choices recorded while parked or connecting
+                // BEFORE publishing the active model or starting the next prompt.
+                self.apply_connect_pending_options().await;
+                // 06 §8.2: cache the post-connect option list and publish the
+                // model select of the session response, else the entry's `model:`.
+                if let Some(h) = &self.harness {
+                    let options = h.options();
+                    let model = h.model().or_else(|| self.fallback_model.clone());
+                    self.persist_cached_options(&options).await;
+                    if let Some(model) = model {
+                        self.set_harness_model(model).await;
+                    }
+                }
                 // 141 §7.2 item 5: the stored watch-only children, the omp feeds.
                 let me = ctx.actor_ref().clone();
                 self.observed_seed(&me).await;
@@ -2676,6 +2807,12 @@ impl Message<Update> for AcpChild {
                 update: SessionUpdate::ConfigOptionUpdate(u),
                 ..
             } => {
+                let options: Vec<acp::ConfigOption> = u
+                    .config_options
+                    .iter()
+                    .map(acp::ConfigOption::from)
+                    .collect();
+                self.persist_cached_options(&options).await;
                 if let Some(model) = acp::current_model(&u.config_options) {
                     self.set_harness_model(model).await;
                 }
@@ -3269,22 +3406,24 @@ impl Message<HarnessOptions> for AcpChild {
         _: HarnessOptions,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.harness
-            .as_ref()
-            .map(Harness::options)
-            .ok_or_else(|| format!("{}: harness process not running", self.name))
+        if let Some(h) = &self.harness {
+            return Ok(h.options());
+        }
+        self.cached_options_view().await
     }
 }
 
 /// 75 §8: idle → set now; a turn in flight (prompt or continuation) → queue
 /// it for the turn's end and say so. The queued change is validated
-/// against the option list now, so a refusal is immediate either way.
+/// against the option list now, so a refusal is immediate either way. When the
+/// harness connection is not up yet (connecting / stopped), record the choice
+/// against the cached option set for application on `Connected`.
 impl Message<SetOption> for AcpChild {
     type Reply = Result<acp::SetOptionResult, String>;
 
     async fn handle(&mut self, m: SetOption, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let Some(h) = &self.harness else {
-            return Err(format!("{}: harness process not running", self.name));
+            return self.record_offline_option(&m.config_id, &m.value).await;
         };
         if self.turn.is_some() {
             let options = h.options();
@@ -3303,6 +3442,150 @@ impl Message<SetOption> for AcpChild {
             pending: false,
         })
     }
+}
+
+/// Outcome of recording a `set_harness_option` against cached options while
+/// the harness process is not running.
+pub(crate) struct RecordedOption {
+    /// Resolved option id (`opt.id` when cached options exist, else `config_id`).
+    pub config_id: String,
+    /// Resolved value (`matched` when validated against cached options, else `value`).
+    pub value: String,
+    /// `Some(value)` when this option targets the harness's model select.
+    pub model: Option<String>,
+}
+
+/// Upsert `(key, value)` into a pending option list, keeping the latest value
+/// for `key` while preserving the position of earlier keys.
+pub(crate) fn upsert_pending_option(
+    pending: &mut Vec<(String, String)>,
+    key: String,
+    value: String,
+) {
+    if let Some((_, existing)) = pending.iter_mut().find(|(k, _)| *k == key) {
+        *existing = value;
+    } else {
+        pending.push((key, value));
+    }
+}
+
+fn is_model_option(opt: &acp::ConfigOption, key: &str) -> bool {
+    opt.category.as_deref() == Some("model")
+        || key == "model"
+        || opt.id.to_ascii_lowercase().contains("model")
+}
+
+/// Mirror `acp::harness::find_option` on cached wire-view [`acp::ConfigOption`]s.
+fn find_cached_option_idx(options: &[acp::ConfigOption], key: &str) -> Result<usize, String> {
+    let by_id = options.iter().position(|o| o.id == key);
+    let (label, found) = match key {
+        "model" => (
+            "model",
+            by_id.or_else(|| {
+                options
+                    .iter()
+                    .position(|o| o.category.as_deref() == Some("model"))
+                    .or_else(|| {
+                        options.iter().position(|o| {
+                            o.id.to_ascii_lowercase().contains("model")
+                                || o.name.to_ascii_lowercase().contains("model")
+                        })
+                    })
+            }),
+        ),
+        "effort" | "thought_level" | "thinking" => (
+            "effort",
+            by_id.or_else(|| {
+                options
+                    .iter()
+                    .position(|o| o.category.as_deref() == Some("thought_level"))
+            }),
+        ),
+        _ => (key, by_id),
+    };
+    found.ok_or_else(|| {
+        let ids: Vec<&str> = options.iter().map(|o| o.id.as_str()).collect();
+        format!(
+            "this harness offers no {label} option (has: {})",
+            ids.join(", ")
+        )
+    })
+}
+
+/// Overlay pending `(config_id, value)` choices onto a cached option list so
+/// each option's `current` reflects the latest recorded choice.
+pub(crate) fn overlay_cached_options(
+    options: &mut [acp::ConfigOption],
+    pending: &[(String, String)],
+) {
+    for (key, value) in pending {
+        if let Ok(idx) = find_cached_option_idx(options, key) {
+            options[idx].current = value.clone();
+        }
+    }
+}
+
+/// Validate and record `(config_id, value)` against cached options (updating
+/// `options` and `pending` in place). When `options` is empty (the session has
+/// never connected yet or advertised no options), records `(config_id, value)`
+/// as pending so it is applied on the next connect.
+pub(crate) fn record_cached_option(
+    harness_name: &str,
+    options: &mut [acp::ConfigOption],
+    pending: &mut Vec<(String, String)>,
+    config_id: &str,
+    value: &str,
+) -> Result<RecordedOption, String> {
+    if options.is_empty() {
+        upsert_pending_option(pending, config_id.to_owned(), value.to_owned());
+        return Ok(RecordedOption {
+            config_id: config_id.to_owned(),
+            value: value.to_owned(),
+            model: (config_id == "model").then(|| value.to_owned()),
+        });
+    }
+    let idx =
+        find_cached_option_idx(options, config_id).map_err(|e| format!("{harness_name}: {e}"))?;
+    let opt = &mut options[idx];
+    let offered: Vec<&str> = opt.options.iter().map(|v| v.value.as_str()).collect();
+    let is_model = is_model_option(opt, config_id);
+    let matched = if !offered.is_empty() {
+        let found = if is_model {
+            acp::harness::match_model_option(value, &offered).or_else(|| {
+                let is_antigravity = acp::HarnessKind::detect(Some(harness_name), None, &[], None)
+                    == Some(acp::HarnessKind::Antigravity);
+                if is_antigravity {
+                    let norm = acp::antigravity::normalize_model_id(value);
+                    (norm != value)
+                        .then(|| acp::harness::match_model_option(norm, &offered))
+                        .flatten()
+                } else {
+                    None
+                }
+            })
+        } else {
+            offered.iter().copied().find(|&v| v == value)
+        };
+        found
+            .ok_or_else(|| {
+                format!(
+                    "{harness_name}: unknown value `{value}` for {} (has: {})",
+                    opt.id,
+                    offered.join(", ")
+                )
+            })?
+            .to_owned()
+    } else {
+        value.to_owned()
+    };
+    opt.current = matched.clone();
+    let resolved_id = opt.id.clone();
+    upsert_pending_option(pending, resolved_id.clone(), matched.clone());
+    Ok(RecordedOption {
+        config_id: resolved_id,
+        value: matched.clone(),
+        model: is_model.then_some(matched),
+    })
 }
 
 /// Build ACP `ContentBlock`s for `(text, files)` according to the harness's
@@ -5641,6 +5924,58 @@ pub(crate) mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// Before the harness connection is up (`self.harness.is_none()`),
+    /// `HarnessOptions` returns an empty list (never `"harness process not
+    /// running"`), `SetOption` records the pick, and on `Connected` the
+    /// recorded model is applied via `session/set_config_option` BEFORE the
+    /// first queued prompt.
+    #[tokio::test]
+    async fn offline_options_before_connect_apply_before_first_prompt() {
+        let mut rig = Rig::tuned(Duration::from_secs(3600), |_| {}, false).await;
+        let opts = reply(rig.actor.ask(HarnessOptions).await)
+            .expect("HarnessOptions before connect must not error");
+        assert!(opts.is_empty(), "{opts:?}");
+
+        let res = reply(
+            rig.actor
+                .ask(SetOption {
+                    config_id: "model".into(),
+                    value: "openai/gpt-5.4".into(),
+                })
+                .await,
+        )
+        .expect("SetOption before connect must succeed");
+        assert!(!res.pending);
+
+        rig.input("go").await;
+        rig.fake
+            .handshake(omp_options("anthropic/claude-opus-4-8"), None)
+            .await;
+
+        let (id, config_id, value) = rig.fake.set_option().await;
+        assert_eq!(
+            (config_id.as_str(), value.as_str()),
+            ("model", "openai/gpt-5.4")
+        );
+        rig.fake.respond(
+            &id,
+            SetSessionConfigOptionResponse::new(omp_options("openai/gpt-5.4")),
+        );
+
+        let (prompt_id, text) = rig.fake.prompt().await;
+        assert_eq!(text, "go");
+        rig.fake.end_turn(&prompt_id);
+        let events = rig.until_finished().await;
+        assert_eq!(stop_reasons(&events), ["end_turn"]);
+        assert_eq!(
+            current(
+                &reply(rig.actor.ask(HarnessOptions).await).unwrap(),
+                "model"
+            ),
+            "openai/gpt-5.4"
+        );
     }
 
     /// R2.2: a cancel the harness never acknowledges hits the kill timer:
