@@ -28,6 +28,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -36,8 +38,8 @@ use std::time::{Duration, Instant};
 use crate::repl::MontyPool as Pool;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use futures::StreamExt;
 use futures::future::join_all;
+use futures::{FutureExt, StreamExt};
 use genai::Client;
 use genai::chat::{
     Binary, ChatMessage, ChatRole, ChatStreamEvent, ContentPart, MessageContent, ReasoningEffort,
@@ -1399,6 +1401,188 @@ impl Current {
     }
 }
 
+/// What a panicking turn task still owes the actor.
+struct GuardedTurn {
+    shared: Shared,
+    turn: Option<TurnId>,
+    /// Peer request scope, so a panic still closes [`PeerTurnFinished`].
+    scope: Option<Uuid>,
+    /// A contact cap was installed. A normal exit clears it in [`Turn::drive`].
+    clear_limits: bool,
+}
+
+/// One delegated reply, sent at most once. The panic path calls [`ReplySlot::fail`]
+/// so an `ask` of a mini-turn does not wait on a task that already died.
+struct ReplySlot<R> {
+    tx: Mutex<Option<kameo::reply::ReplySender<Result<R, String>>>>,
+}
+
+impl<R> ReplySlot<R> {
+    fn new(tx: kameo::reply::ReplySender<Result<R, String>>) -> Arc<Self> {
+        Arc::new(Self {
+            tx: Mutex::new(Some(tx)),
+        })
+    }
+
+    fn send(&self, value: Result<R, String>)
+    where
+        Result<R, String>: kameo::reply::Reply,
+    {
+        if let Some(tx) = self.tx.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            tx.send(value);
+        }
+    }
+
+    fn fail(&self, msg: &str)
+    where
+        Result<R, String>: kameo::reply::Reply,
+    {
+        self.send(Err(format!(
+            "turn failed: internal error (panic): {msg}"
+        )));
+    }
+}
+
+/// Spawn `fut` as the turn task. A panic is logged, shown in the chat, and the
+/// actor still receives [`TurnDone`] with state rebuilt from the store — the
+/// undo / [`RestartTurn`] path (`Store::frame` + [`SessionState::resume`] + the
+/// visible plan) — so `inflight` clears and queued inputs run.
+fn spawn_turn_task(
+    guard: GuardedTurn,
+    me: ActorRef<Session>,
+    fut: impl Future<Output = SessionState> + Send + 'static,
+    on_panic: impl FnOnce(&str) + Send + 'static,
+) {
+    tokio::spawn(async move {
+        let state = match AssertUnwindSafe(fut).catch_unwind().await {
+            Ok(state) => state,
+            Err(payload) => {
+                let msg = panic_payload(&payload);
+                on_panic(&msg);
+                recover_panicked_turn(&guard, &msg).await
+            }
+        };
+        let _ = me.tell(TurnDone(state)).await;
+    });
+}
+
+fn panic_payload(payload: &Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "Box<dyn Any>".to_owned()
+    }
+}
+
+/// Reload the frame the way [`Session::cut`] and [`RestartTurn`] do, and tell
+/// the UI the turn ended in an internal error.
+async fn recover_panicked_turn(guard: &GuardedTurn, msg: &str) -> SessionState {
+    let shared = &guard.shared;
+    let text = format!("turn failed: internal error (panic): {msg}");
+    tracing::error!(
+        session = %shared.id,
+        turn = ?guard.turn,
+        "turn task panicked: {msg}"
+    );
+    if guard.clear_limits
+        && let Err(e) = set_turn_limits(shared.id, None, None).await
+    {
+        tracing::warn!(session = %shared.id, "panic: contact turn limits not cleared: {e}");
+    }
+    if let Err(e) = shared.store.record_error(shared.id, &text).await {
+        tracing::warn!(session = %shared.id, "record_error: {e:#}");
+    }
+    shared
+        .rt
+        .publish(AgentEvent::Error {
+            session: shared.id,
+            turn: guard.turn,
+            message: text.clone(),
+        })
+        .await;
+    if let Some(turn) = guard.turn {
+        continuation::notify(PeerTurnFinished {
+            session: shared.id,
+            turn,
+            scope: guard.scope,
+            text: text.clone(),
+            stop_reason: "error".into(),
+            tools: Vec::new(),
+        })
+        .await;
+        shared
+            .rt
+            .publish(AgentEvent::TurnFinished {
+                session: shared.id,
+                turn,
+                stop_reason: "error".into(),
+                usage: Usage::default(),
+                context: 0,
+            })
+            .await;
+    }
+    let (epoch, head, history) = match shared.store.frame(shared.id).await {
+        Ok(frame) => frame,
+        Err(e) => {
+            tracing::error!(session = %shared.id, "panic recover: frame: {e:#}");
+            return SessionState::resume(0, None, Vec::new());
+        }
+    };
+    let mut state = SessionState::resume(epoch, head, history);
+    // [`Session::load_todos`] after undo / restart: the plan follows the frame.
+    match shared.store.todos(shared.id).await {
+        Ok(snapshot) => {
+            state.todo_version = snapshot.version;
+            state.todos = snapshot.items.clone();
+            shared
+                .rt
+                .publish(AgentEvent::TodoChanged {
+                    session: shared.id,
+                    snapshot,
+                })
+                .await;
+        }
+        Err(e) => tracing::warn!(session = %shared.id, "panic recover: todos: {e:#}"),
+    }
+    state
+}
+
+#[cfg(test)]
+static TURN_PANIC: Mutex<Option<(SessionId, &'static str)>> = Mutex::new(None);
+
+/// Arm a one-shot panic at `site` (`run`, `resume`, `compact`, `memory`, `harvest`)
+/// for `session` only. The next call of [`inject_turn_panic`] for that pair panics.
+#[cfg(test)]
+pub(crate) fn arm_turn_panic(session: SessionId, site: &'static str) {
+    *TURN_PANIC.lock().unwrap_or_else(|p| p.into_inner()) = Some((session, site));
+}
+
+fn inject_turn_panic(session: SessionId, site: &'static str) {
+    #[cfg(test)]
+    {
+        let hit = {
+            let mut slot = TURN_PANIC.lock().unwrap_or_else(|p| p.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|(id, armed)| *id == session && *armed == site)
+            {
+                slot.take().map(|(_, armed)| armed)
+            } else {
+                None
+            }
+        };
+        if let Some(site) = hit {
+            panic!("injected turn panic at {site}");
+        }
+    }
+    #[cfg(not(test))]
+    {
+        let _ = (session, site);
+    }
+}
+
 impl Session {
     /// Build a session around `state` (`SessionState::resume(0, None, vec![])`
     /// for a new one). `depth` ≥ `subagents.max_depth` hides `spawn_subagent`.
@@ -2156,10 +2340,20 @@ impl Session {
             })
             .await;
         let me = me.clone();
-        tokio::spawn(async move {
-            let state = task.run(turn, rest).await;
-            let _ = me.tell(TurnDone(state)).await;
-        });
+        let shared = task.shared.clone();
+        let scope = task.scope.scope;
+        let clear_limits = task.scope.cap.is_some();
+        spawn_turn_task(
+            GuardedTurn {
+                shared,
+                turn: Some(turn),
+                scope,
+                clear_limits,
+            },
+            me,
+            task.run(turn, rest),
+            |_| {},
+        );
         true
     }
 
@@ -2700,10 +2894,21 @@ impl Message<Resume> for Session {
             cause: m.cause,
             ..m.plan
         };
-        tokio::spawn(async move {
-            let state = task.resume(plan, m.slots).await;
-            let _ = me.tell(TurnDone(state)).await;
-        });
+        let shared = task.shared.clone();
+        let scope = task.scope.scope;
+        let clear_limits = task.scope.cap.is_some();
+        let turn = plan.turn;
+        spawn_turn_task(
+            GuardedTurn {
+                shared,
+                turn: Some(turn),
+                scope,
+                clear_limits,
+            },
+            me,
+            task.resume(plan, m.slots),
+            |_| {},
+        );
         true
     }
 }
@@ -4045,13 +4250,26 @@ impl Message<CompactNow> for Session {
         let cancel = self.shared.rt.shutdown.child_token();
         self.enter(cancel.clone(), None).await;
         let mut turn = Turn::new(self.shared.clone(), None, cancel, state);
+        let shared = turn.shared.clone();
         let me = ctx.actor_ref().clone();
         let CompactNow { style, head } = m;
-        tokio::spawn(async move {
-            let result = turn.compact_now(style, head).await;
-            let _ = me.tell(TurnDone(turn.state)).await;
-            tx.send(result);
-        });
+        let reply_slot = ReplySlot::new(tx);
+        let reply_ok = Arc::clone(&reply_slot);
+        spawn_turn_task(
+            GuardedTurn {
+                shared,
+                turn: None,
+                scope: None,
+                clear_limits: false,
+            },
+            me,
+            async move {
+                let result = turn.compact_now(style, head).await;
+                reply_ok.send(result);
+                turn.state
+            },
+            move |msg| reply_slot.fail(msg),
+        );
         reply
     }
 }
@@ -4083,12 +4301,25 @@ impl Message<SetMemoryNow> for Session {
         let cancel = self.shared.rt.shutdown.child_token();
         self.enter(cancel.clone(), None).await;
         let mut turn = Turn::new(self.shared.clone(), None, cancel, state);
+        let shared = turn.shared.clone();
         let me = ctx.actor_ref().clone();
-        tokio::spawn(async move {
-            let result = turn.set_memory(m.mode, m.filter, m.restore_previous).await;
-            let _ = me.tell(TurnDone(turn.state)).await;
-            tx.send(result);
-        });
+        let reply_slot = ReplySlot::new(tx);
+        let reply_ok = Arc::clone(&reply_slot);
+        spawn_turn_task(
+            GuardedTurn {
+                shared,
+                turn: None,
+                scope: None,
+                clear_limits: false,
+            },
+            me,
+            async move {
+                let result = turn.set_memory(m.mode, m.filter, m.restore_previous).await;
+                reply_ok.send(result);
+                turn.state
+            },
+            move |msg| reply_slot.fail(msg),
+        );
         reply
     }
 }
@@ -4114,17 +4345,31 @@ impl Message<HarvestNow> for Session {
         let cancel = self.shared.rt.shutdown.child_token();
         self.enter(cancel.clone(), None).await;
         let mut turn = Turn::new(self.shared.clone(), None, cancel, state);
+        let shared = turn.shared.clone();
         let me = ctx.actor_ref().clone();
-        tokio::spawn(async move {
-            let started = turn.harvest_now().await;
-            let _ = me.tell(TurnDone(turn.state)).await;
-            tx.send(match started {
-                Ok(landed) => landed
-                    .await
-                    .unwrap_or_else(|_| Err("session closed".into())),
-                Err(e) => Err(e),
-            });
-        });
+        let reply_slot = ReplySlot::new(tx);
+        let reply_ok = Arc::clone(&reply_slot);
+        spawn_turn_task(
+            GuardedTurn {
+                shared,
+                turn: None,
+                scope: None,
+                clear_limits: false,
+            },
+            me,
+            async move {
+                let started = turn.harvest_now().await;
+                let result = match started {
+                    Ok(landed) => landed
+                        .await
+                        .unwrap_or_else(|_| Err("session closed".into())),
+                    Err(e) => Err(e),
+                };
+                reply_ok.send(result);
+                turn.state
+            },
+            move |msg| reply_slot.fail(msg),
+        );
         reply
     }
 }
@@ -10016,6 +10261,7 @@ impl Turn {
     /// `inputs` are the turn's inputs after the first, which
     /// [`Session::start_turn`] already persisted.
     async fn run(mut self, turn: TurnId, inputs: Vec<Input>) -> SessionState {
+        inject_turn_panic(self.shared.id, "run");
         // 109 §4.1: what an earlier process left open is closed before this
         // turn's rows (a no-op after `Session::start_turn` did it).
         self.settle_open_turns(turn).await;
@@ -10034,6 +10280,7 @@ impl Turn {
     /// whichever comes first. A cancel while waiting proceeds into `drive`,
     /// whose first round stops on it.
     async fn resume(mut self, plan: ResumePlan, slots: Option<Arc<Semaphore>>) -> SessionState {
+        inject_turn_panic(self.shared.id, "resume");
         let turn = plan.turn;
         self.turn = Some(turn);
         let permit = match slots {
@@ -12375,6 +12622,7 @@ impl Turn {
         style: Option<CompactStyle>,
         head: Option<String>,
     ) -> Result<u32, String> {
+        inject_turn_panic(self.shared.id, "compact");
         if let Some(log) = self.log_enabled()
             && self.shared.store.session_memory(self.shared.id).await.ok() == Some(MemoryMode::Log)
         {
@@ -12448,6 +12696,7 @@ impl Turn {
         filter: UnitFilter,
         restore_previous: bool,
     ) -> Result<SetMode, String> {
+        inject_turn_panic(self.shared.id, "memory");
         let session = self.shared.id;
         let mode = if restore_previous {
             match &self.shared.log {
@@ -12703,6 +12952,7 @@ impl Turn {
     async fn harvest_now(
         &mut self,
     ) -> Result<oneshot::Receiver<Result<HarvestResult, String>>, String> {
+        inject_turn_panic(self.shared.id, "harvest");
         self.between_turns().await?;
         let (tx, rx) = oneshot::channel();
         self.spawn_harvest(Some(tx)).await?;
@@ -21649,5 +21899,271 @@ mod tests {
         );
         let stored_cm = store.load_context_marks(id).await.unwrap();
         assert_eq!(stored_cm.trimmed_ranges.len(), 1);
+    }
+
+    fn plain_input(text: &str) -> UserInput {
+        UserInput {
+            id: Some(InputId::new()),
+            text: text.to_owned(),
+            files: Vec::new(),
+            channel: None,
+            ticket: None,
+            scope: None,
+            defer: false,
+            origin: Some(crate::InputOrigin::User),
+        }
+    }
+
+    async fn wait_not_running(actor: &ActorRef<Session>, for_: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + for_;
+        loop {
+            if !actor.ask(IsRunning).await.unwrap() {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// A panicking `Turn::run` must not leave `inflight` set: the error is
+    /// published, Stop returns, and the next input starts a turn that finishes.
+    #[tokio::test]
+    async fn turn_panic_goes_idle_publishes_error_and_next_input_runs() {
+        use kameo::actor::Spawn as _;
+
+        let scratch = crate::test_dir("turn-panic-idle");
+        let dir = scratch.path();
+        let store = Store::open_memory().await.unwrap();
+        let id = SessionId::new();
+        store
+            .create_session(id, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        let (base_url, hits, _) = fake_openai(vec![sse(
+            r#"{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}"#,
+        )])
+        .await;
+        let (sess, mut rx) = gateway_session(dir, store.clone(), id, base_url).await;
+        let actor = Session::spawn_with_mailbox(sess, runtime::subscriber_mailbox());
+
+        arm_turn_panic(id, "run");
+        actor.tell(plain_input("first")).await.unwrap();
+
+        let mut saw_error = false;
+        let mut panic_finished = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline && !(saw_error && panic_finished) {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::Error {
+                    session, message, ..
+                })) if session == id => {
+                    assert!(
+                        message.contains("turn failed: internal error (panic):"),
+                        "{message}"
+                    );
+                    assert!(message.contains("injected turn panic at run"), "{message}");
+                    saw_error = true;
+                }
+                Ok(Some(AgentEvent::TurnFinished {
+                    session,
+                    stop_reason,
+                    ..
+                })) if session == id => {
+                    assert_eq!(stop_reason, "error");
+                    panic_finished = true;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("event bus closed"),
+                Err(_) => {}
+            }
+        }
+        assert!(saw_error, "panic error was not published");
+        assert!(panic_finished, "TurnFinished was not published for the panic");
+        assert!(
+            wait_not_running(&actor, Duration::from_secs(2)).await,
+            "session stayed running after the turn panicked"
+        );
+
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            actor.tell(CancelTurn {
+                keep: None,
+                drain_queue: false,
+            }),
+        )
+        .await
+        .expect("CancelTurn hung after a panicked turn")
+        .unwrap();
+        assert!(
+            !actor.ask(IsRunning).await.unwrap(),
+            "Stop left the session running"
+        );
+
+        actor.tell(plain_input("second")).await.unwrap();
+        let mut second_finished = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        while tokio::time::Instant::now() < deadline && !second_finished {
+            match tokio::time::timeout(Duration::from_millis(250), rx.recv()).await {
+                Ok(Some(AgentEvent::TurnFinished {
+                    session,
+                    stop_reason,
+                    ..
+                })) if session == id && stop_reason != "error" => {
+                    second_finished = true;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("event bus closed"),
+                Err(_) => {}
+            }
+        }
+        assert!(
+            second_finished,
+            "second input did not finish a new turn (gateway hits {})",
+            hits.load(Ordering::SeqCst)
+        );
+        assert!(
+            wait_not_running(&actor, Duration::from_secs(2)).await,
+            "session stayed running after the second turn"
+        );
+        let msgs = store.messages(id).await.unwrap();
+        assert!(
+            msgs.iter()
+                .any(|(_, m)| text_of(&m.content).contains("second")),
+            "rebuilt frame dropped the next input"
+        );
+        assert!(
+            msgs.iter().any(|(_, m)| text_of(&m.content).contains("hi")),
+            "second turn did not complete"
+        );
+    }
+
+    fn resume_plan(turn: TurnId) -> ResumePlan {
+        ResumePlan {
+            turn,
+            kind: crate::durability::ResumeKind::Interrupted,
+            cause: ResumeCause::Crash,
+            interrupted_at: chrono::Utc::now(),
+            ran_ms: 0,
+            bounded: false,
+            last: crate::durability::LastStep::InputAccepted,
+            calls: Vec::new(),
+            partial: None,
+        }
+    }
+
+    /// The four sibling spawns (resume, compact, set-memory, harvest) must
+    /// also hand the state back when their task panics.
+    #[tokio::test]
+    async fn sibling_turn_spawns_survive_panic() {
+        use kameo::actor::Spawn as _;
+
+        let scratch = crate::test_dir("turn-panic-siblings");
+        let dir = scratch.path();
+        let store = Store::open_memory().await.unwrap();
+
+        async fn boot(
+            dir: &Path,
+            store: &Store,
+        ) -> (SessionId, ActorRef<Session>) {
+            let id = SessionId::new();
+            store
+                .create_session(id, "fake/m", None, None, None)
+                .await
+                .unwrap();
+            let (sess, _rx) =
+                gateway_session(dir, store.clone(), id, "http://127.0.0.1:1".into()).await;
+            let actor = Session::spawn_with_mailbox(sess, runtime::subscriber_mailbox());
+            (id, actor)
+        }
+
+        // resume
+        {
+            let (id, actor) = boot(dir, &store).await;
+            arm_turn_panic(id, "resume");
+            let started = actor
+                .ask(Resume {
+                    plan: resume_plan(TurnId::new()),
+                    slots: None,
+                    cause: ResumeCause::Crash,
+                    from: None,
+                    lost_jobs: Vec::new(),
+                })
+                .await
+                .unwrap();
+            assert!(started, "resume did not reach the spawn");
+            assert!(
+                wait_not_running(&actor, Duration::from_secs(3)).await,
+                "resume panic left the session running"
+            );
+        }
+
+        // compact
+        {
+            let (id, actor) = boot(dir, &store).await;
+            arm_turn_panic(id, "compact");
+            let err = tokio::time::timeout(
+                Duration::from_secs(3),
+                actor.ask(CompactNow {
+                    style: None,
+                    head: None,
+                }),
+            )
+            .await
+            .expect("CompactNow hung after a panic")
+            .unwrap()
+            .expect_err("compact panic must answer the ask");
+            assert!(
+                err.contains("injected turn panic at compact"),
+                "{err}"
+            );
+            assert!(
+                wait_not_running(&actor, Duration::from_secs(2)).await,
+                "compact panic left the session running"
+            );
+        }
+
+        // set memory
+        {
+            let (id, actor) = boot(dir, &store).await;
+            arm_turn_panic(id, "memory");
+            let err = tokio::time::timeout(
+                Duration::from_secs(3),
+                actor.ask(SetMemoryNow {
+                    mode: MemoryMode::Epochs,
+                    filter: UnitFilter::All,
+                    restore_previous: false,
+                }),
+            )
+            .await
+            .expect("SetMemoryNow hung after a panic")
+            .unwrap()
+            .expect_err("memory panic must answer the ask");
+            assert!(err.contains("injected turn panic at memory"), "{err}");
+            assert!(
+                wait_not_running(&actor, Duration::from_secs(2)).await,
+                "set_memory panic left the session running"
+            );
+        }
+
+        // harvest
+        {
+            let (id, actor) = boot(dir, &store).await;
+            arm_turn_panic(id, "harvest");
+            let err = tokio::time::timeout(
+                Duration::from_secs(3),
+                actor.ask(HarvestNow),
+            )
+            .await
+            .expect("HarvestNow hung after a panic")
+            .unwrap()
+            .expect_err("harvest panic must answer the ask");
+            assert!(err.contains("injected turn panic at harvest"), "{err}");
+            assert!(
+                wait_not_running(&actor, Duration::from_secs(2)).await,
+                "harvest panic left the session running"
+            );
+        }
     }
 }
