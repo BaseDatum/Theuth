@@ -199746,6 +199746,17 @@
             "type": "string"
           },
           "x-theuth-aliases": []
+        },
+        {
+          "name": "name",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
         }
       ],
       "result": {
