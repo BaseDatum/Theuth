@@ -439,6 +439,16 @@ pub struct PeerActivity {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional, type = "number | null"))]
     pub stalled_secs: Option<u64>,
+    /// Coarse display activity (`running` | `waiting` | `idle`): `waiting` when not actively
+    /// running a turn (or blocked in `await_reply`) while owning any pending wake.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub activity: crate::SessionActivityState,
+    /// Pending wakes keeping this peer active (`reminder`, `schedule`, `job`, `terminal`,
+    /// `child`, `reply`). Empty when idle or explicitly stopped.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub waiting_on: Vec<crate::WaitingItem>,
 }
 
 impl PeerActivity {
@@ -446,6 +456,12 @@ impl PeerActivity {
     /// (62 §3.4 `active_only`).
     pub fn active(&self) -> bool {
         self.state.working() || self.jobs + self.ptys > 0 || self.working_children > 0
+    }
+
+    /// Display-active now: running a turn or waiting on any pending wake.
+    #[must_use]
+    pub const fn is_display_active(&self) -> bool {
+        self.activity.is_active()
     }
 }
 

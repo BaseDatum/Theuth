@@ -109,8 +109,8 @@ pub use jobs::CloseSessions;
 pub use jobs::SetOwnerIdle;
 pub use jobs::{
     Adopt, CancelJob, CancelOrigin, InstallActivity, InstallTerminalMesh, JOBS_ACTOR, JobCounts,
-    JobEvent, JobExit, JobId, JobView, Jobs, KillEnvJobs, ListJobs, LiveCounts, LiveCountsRow,
-    PauseAllJobs, format_terminal_rows,
+    JobEvent, JobExit, JobId, JobView, JobWaitingDetails, Jobs, KillEnvJobs, ListJobs, LiveCounts,
+    LiveCountsRow, PauseAllJobs, SessionWaitingDetails, format_terminal_rows,
 };
 pub use journal::{
     Answerer, InstallJournal, JobKind, JobRow, JobState, Journal, NoopJournal, PtyScreenRow,
