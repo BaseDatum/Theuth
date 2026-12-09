@@ -62,7 +62,7 @@ async function mount() {
 test('the Inbox page shows the offer on top of an otherwise empty list, counts it, and acting on it removes it', async () => {
   await mount()
   const list = host.querySelector('ul[aria-label="Suggested profiles"]')!
-  expect(list.textContent).toContain('Suggested profile from')
+  expect(list.textContent).toContain('Suggested profile')
   expect(list.textContent).toContain('demo-reader')
   expect(host.querySelector('h2')!.textContent).toBe('Inbox 1')
   await click(buttonByText(list, 'Dismiss')!)

@@ -290,7 +290,7 @@ describe('Settings › Profiles', () => {
   test('built-in profiles carry a Built-in badge, the others do not; opening one says editing saves a copy', async () => {
     offers = []
     const host = await settings()
-    const row = (name: string) => [...host.querySelectorAll('aside li button')].find((b) => b.querySelector('span span span')?.textContent === name)!
+    const row = (name: string) => [...host.querySelectorAll('aside li button')].find((b) => b.querySelector('span span')?.textContent === name)!
     expect(row('coding').textContent).toContain('Built-in')
     expect(row('minimal').textContent).toContain('Built-in')
     expect(row('research').textContent).not.toContain('Built-in')
@@ -306,7 +306,7 @@ describe('Attention', () => {
     mounted = await render(createElement(Fragment, null, createElement(Offers), createElement(Profiles)))
     await flush()
     const inbox = mounted.host.querySelector('ul[aria-label="Suggested profiles"]')!
-    expect(inbox.textContent).toContain('Suggested profile from')
+    expect(inbox.textContent).toContain('Suggested profile')
     expect(inbox.querySelectorAll('article')).toHaveLength(2)
     expect(suggested(mounted.host)!.querySelectorAll('article')).toHaveLength(2)
 

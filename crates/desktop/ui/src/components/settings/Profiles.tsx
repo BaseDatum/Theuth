@@ -186,15 +186,17 @@ function ProfileList({ list, open, onOpen }: { list: ProfileSummary[]; open: Sel
               )}
             >
               <span className="flex min-w-0 items-baseline justify-between gap-2">
-                <span className="flex min-w-0 items-baseline gap-1.5">
-                  <span className="min-w-0 truncate font-mono text-sm font-medium" title={p.name}>{p.name}</span>
-                  {p.builtin && <BuiltinBadge edited={p.source === 'user'} />}
-                </span>
+                <span className="min-w-0 truncate font-mono text-sm font-medium" title={p.name}>{p.name}</span>
                 <span className="shrink-0 text-xs text-fg-secondary tabular-nums" title={`${p.measured_bytes.toLocaleString()} bytes · measured for ${p.token_model}`}>
                   {formatTokens(p.token_size)}
                 </span>
               </span>
-              {p.description && <span className="line-clamp-2 text-[13px] text-fg-secondary">{p.description}</span>}
+              {(p.builtin || p.description) && (
+                <span className="flex min-w-0 items-start gap-1.5">
+                  {p.builtin && <BuiltinBadge edited={p.source === 'user'} />}
+                  {p.description && <span className="line-clamp-2 min-w-0 text-[13px] text-fg-secondary">{p.description}</span>}
+                </span>
+              )}
             </button>
           </li>
         )
@@ -208,7 +210,7 @@ function BuiltinBadge({ edited }: { edited: boolean }) {
   return (
     <span
       title={edited ? 'Ships with the app; you saved your own copy under this name' : 'Ships with the app'}
-      className="shrink-0 rounded-full border border-border-subtle bg-layer-2 px-1.5 text-[11px] leading-4 font-medium text-fg-secondary"
+      className="mt-px shrink-0 rounded-full border border-border-subtle bg-layer-2 px-1.5 text-[11px] leading-4 font-medium text-fg-secondary"
     >
       Built-in
     </span>

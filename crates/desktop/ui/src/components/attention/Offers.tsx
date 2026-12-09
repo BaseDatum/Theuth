@@ -13,7 +13,7 @@ export function Offers() {
   const existing = useMemo(() => profiles?.map((p) => p.name) ?? [], [profiles])
   if (!offers?.length) return null
   return (
-    <ul aria-label="Suggested profiles" className="flex max-h-[50vh] shrink-0 flex-col gap-2 overflow-y-auto border-b border-border-subtle p-3">
+    <ul aria-label="Suggested profiles" className="flex max-h-[45vh] shrink-0 flex-col gap-2 overflow-y-auto border-b border-border-subtle p-3">
       {offers.map((offer) => (
         <li key={offer.id} className="min-w-0">
           <OfferCard offer={offer} existing={existing} compact />

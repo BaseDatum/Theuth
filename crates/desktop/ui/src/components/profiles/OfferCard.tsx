@@ -19,11 +19,12 @@ const CHIP: Record<GroupState, string> = {
 }
 const PLAIN_CHIP = 'rounded-md border border-border-subtle bg-layer-2 px-2 py-0.5 font-mono text-xs text-fg-secondary'
 
-function Chips({ label, children }: { label: string; children: ReactNode }) {
+/** A labelled row of chips; `inline` puts the label beside them (the compact card in the Inbox). */
+function Chips({ label, inline, children }: { label: string; inline: boolean; children: ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <h5 className="text-xs font-medium text-fg-tertiary">{label}</h5>
-      <ul aria-label={label} className="flex min-w-0 flex-wrap gap-1.5">
+    <div className={cn('flex min-w-0 gap-1', inline ? 'items-baseline gap-2' : 'flex-col')}>
+      <h5 className={cn('text-xs font-medium text-fg-tertiary', inline && 'w-20 shrink-0')}>{label}</h5>
+      <ul aria-label={label} className="flex min-w-0 flex-1 flex-wrap gap-1.5">
         {children}
       </ul>
     </div>
@@ -101,11 +102,12 @@ export function OfferCard({ offer, existing, compact = false, measure }: { offer
   const measured = measure && Number.isFinite(measure.token_size) ? measure : undefined
 
   return (
-    <article aria-labelledby={`${uid}-title`} className={cn('@container flex min-w-0 flex-col gap-3 rounded-lg border border-border-subtle bg-layer-1', compact ? 'p-3' : 'p-4')}>
+    <article aria-labelledby={`${uid}-title`} className={cn('@container flex min-w-0 flex-col rounded-lg border border-border-subtle bg-layer-1', compact ? 'gap-2 p-3' : 'gap-3 p-4')}>
       <header className="flex min-w-0 flex-col gap-1">
         <p className="flex min-w-0 items-center gap-1.5 text-xs text-fg-secondary">
           <SourceIcon aria-hidden className="size-3.5 shrink-0" />
-          <span className="shrink-0">{compact ? 'Suggested profile from ' : ''}{kind === 'mcp' ? 'MCP server' : kind === 'plugin' ? 'Plugin' : 'Source'}</span>
+          {compact && <span className="shrink-0 font-medium text-fg-primary">Suggested profile ·</span>}
+          <span className="shrink-0">{kind === 'mcp' ? 'MCP server' : kind === 'plugin' ? 'Plugin' : 'Source'}</span>
           <span className="min-w-0 truncate font-mono font-medium text-fg-primary" title={offer.source}>
             {sourceName}
           </span>
@@ -123,9 +125,9 @@ export function OfferCard({ offer, existing, compact = false, measure }: { offer
         {offer.profile.description && <p className={cn('text-[13px] text-fg-secondary', compact && 'line-clamp-2')}>{offer.profile.description}</p>}
       </header>
 
-      <div className="flex min-w-0 flex-col gap-2.5">
+      <div className={cn('flex min-w-0 flex-col', compact ? 'gap-1.5' : 'gap-2.5')}>
         {groups.length > 0 && (
-          <Chips label="Groups">
+          <Chips inline={compact} label="Groups">
             {groups.map(([id, state]) => (
               <li key={id} data-group={id} data-state={state} className={cn('inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium', CHIP[state])}>
                 <span className="truncate">{groupLabel(id, meta.labels[id])}</span>
@@ -135,27 +137,27 @@ export function OfferCard({ offer, existing, compact = false, measure }: { offer
           </Chips>
         )}
         {skills.length > 0 && (
-          <Chips label="Skills">
+          <Chips inline={compact} label="Skills">
             {skills.map((s) => (
-              <li key={s} className={cn(PLAIN_CHIP, 'max-w-full truncate')}>
+              <li key={s} title={s} className={cn(PLAIN_CHIP, 'max-w-full truncate')}>
                 {s === '*' ? 'All skills' : s}
               </li>
             ))}
           </Chips>
         )}
         {mcp.length > 0 && (
-          <Chips label="MCP servers">
+          <Chips inline={compact} label="MCP servers">
             {mcp.map((s) => (
-              <li key={s} className={cn(PLAIN_CHIP, 'max-w-full truncate')}>
+              <li key={s} title={s} className={cn(PLAIN_CHIP, 'max-w-full truncate')}>
                 {s === '*' ? 'All servers' : s.replace(/^mcp:/, '')}
               </li>
             ))}
           </Chips>
         )}
         {tools.length > 0 && (
-          <Chips label="Single tools">
+          <Chips inline={compact} label="Single tools">
             {tools.map((s) => (
-              <li key={s} className={cn(PLAIN_CHIP, 'max-w-full truncate')}>
+              <li key={s} title={s} className={cn(PLAIN_CHIP, 'max-w-full truncate')}>
                 {s}
               </li>
             ))}
@@ -213,11 +215,12 @@ export function OfferCard({ offer, existing, compact = false, measure }: { offer
       )}
 
       <div className="flex min-w-0 flex-col gap-2 @sm:flex-row @sm:flex-wrap @sm:items-center">
-        <Button disabled={busy} aria-describedby={`${uid}-title`} onClick={() => send(undefined)} className="pointer-coarse:min-h-11">
+        <Button size={compact ? 'sm' : 'default'} disabled={busy} aria-describedby={`${uid}-title`} onClick={() => send(undefined)} className="pointer-coarse:min-h-11">
           {accept.isPending && !renaming ? 'Accepting…' : 'Accept'}
         </Button>
         <Button
           ref={opener}
+          size={compact ? 'sm' : 'default'}
           variant="outline"
           disabled={busy}
           aria-describedby={`${uid}-title`}
@@ -227,7 +230,7 @@ export function OfferCard({ offer, existing, compact = false, measure }: { offer
         >
           Accept as…
         </Button>
-        <Button variant="ghost" disabled={busy} aria-describedby={`${uid}-title`} onClick={() => (accept.reset(), dismiss.mutate(offer.id))} className="text-fg-secondary pointer-coarse:min-h-11 @sm:ml-auto">
+        <Button size={compact ? 'sm' : 'default'} variant="ghost" disabled={busy} aria-describedby={`${uid}-title`} onClick={() => (accept.reset(), dismiss.mutate(offer.id))} className="text-fg-secondary pointer-coarse:min-h-11 @sm:ml-auto">
           {dismiss.isPending ? 'Dismissing…' : 'Dismiss'}
         </Button>
       </div>
