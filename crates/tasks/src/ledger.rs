@@ -441,6 +441,9 @@ pub struct Ledger {
     delivered: HashMap<String, DeliveredWake>,
     /// Delivery failures per wake id: `(attempts, not before ms)`.
     retry: HashMap<String, (u32, u64)>,
+    /// Agent → Unix ms until which wakes are held because the desk's turn
+    /// parked on a provider usage limit (`resume_at`).
+    usage_hold_until: HashMap<String, u64>,
     /// Engine → first sweep that saw it unreachable (ms).
     unreachable_since: HashMap<String, u64>,
     /// Agent → the claimed wake id its waiting wakes were last reported held
@@ -711,6 +714,7 @@ impl Ledger {
             probe: Arc::new(crate::AgentProbe),
             delivered: HashMap::new(),
             retry: HashMap::new(),
+            usage_hold_until: HashMap::new(),
             unreachable_since: HashMap::new(),
             reported_busy: HashMap::new(),
             misplaced: HashSet::new(),
@@ -3628,16 +3632,20 @@ impl Ledger {
         // 178 W7: counters outlive deliveries; a wake that left the table
         // (finished, completed, stale) takes its counter with it.
         self.retry.retain(|id, _| all.iter().any(|w| w.id == *id));
+        self.usage_hold_until.retain(|_, &mut until| until > now);
         self.misplaced.retain(|id| all.iter().any(|w| w.id == *id));
         // 182 D3: only wakes of tasks this engine works; a peer's claims
         // (its desks serving its tasks) never make a local agent busy.
         // 179 D3: a paused agent's wakes stay in the table, unclaimed and
         // unattempted: no delivery, no back-off, no "held" line.
+        // Usage-limit park: a desk parked until `resume_at` has its wakes
+        // held until the clock passes `resume_at` so it is not re-woken into
+        // the same exhausted quota window.
         let wakes: Vec<(Wake, Option<Task>)> = self
             .ours(all)
             .await?
             .into_iter()
-            .filter(|(w, _)| !self.paused(&w.agent))
+            .filter(|(w, _)| !self.paused(&w.agent) && !self.usage_held(&w.agent, now))
             .collect();
         let mut active_claims: HashMap<&str, usize> = HashMap::new();
         let mut active_tasks: HashSet<(&str, &TaskId)> = HashSet::new();
@@ -4072,6 +4080,36 @@ impl Ledger {
                 .min(300_000)
                 .max(min_backoff_ms);
         self.store.claim(&wake.id, None, now).await.map_err(db)
+    }
+
+    /// Hold every wake for `agent` until `resume_at_ms` (a desk turn parked on
+    /// a provider usage limit).
+    pub fn hold_agent_until(&mut self, agent: &str, resume_at_ms: u64) {
+        let entry = self
+            .usage_hold_until
+            .entry(agent.to_owned())
+            .or_insert(resume_at_ms);
+        *entry = (*entry).max(resume_at_ms);
+    }
+
+    /// Clear any usage-limit wake hold for `agent` (turn resumed or finished).
+    pub fn clear_agent_hold(&mut self, agent: &str) {
+        self.usage_hold_until.remove(agent);
+    }
+
+    /// Whether `agent`'s wakes are currently held for a usage-limit park at `now`.
+    pub fn usage_held(&self, agent: &str, now: u64) -> bool {
+        self.usage_hold_until
+            .get(agent)
+            .is_some_and(|&until| until > now)
+    }
+
+    /// Release `wake` and hold both `wake` and `wake.agent` until `resume_at_ms`.
+    pub async fn release_wake_until(&mut self, wake: &Wake, resume_at_ms: u64) -> R<()> {
+        let now = self.now();
+        self.hold_agent_until(&wake.agent, resume_at_ms);
+        let floor = resume_at_ms.saturating_sub(now);
+        self.release_wake(wake, floor).await
     }
 
     /// The wake on `t` completed (67 §7.3): no field change since delivery —
@@ -8289,6 +8327,44 @@ pub(crate) mod tests {
         );
         r.tick(2_000);
         assert_eq!(r.ledger.dispatch().await.unwrap().len(), 1);
+    }
+
+    /// Usage-limit park: a desk wake held until `resume_at` is not re-delivered
+    /// after normal backoff (5 s .. 5 min) and neither is any newly arriving wake
+    /// for the same agent, until the clock passes `resume_at`.
+    #[tokio::test]
+    async fn desk_wake_held_until_usage_limit_resume_at() {
+        let mut r = rig().await;
+        r.task("agent:ops").await;
+        let d = r.ledger.dispatch().await.unwrap();
+        let w = &d[0].wake;
+        let reset_delay_ms = (3 * 3600 + 12 * 60) * 1000; // 3h 12m
+        let resume_at_ms = r.ledger.now() + reset_delay_ms;
+
+        r.ledger.release_wake_until(w, resume_at_ms).await.unwrap();
+        // Also queue a second task wake for the same parked agent.
+        r.task("agent:ops").await;
+
+        // Past the 5 min max normal backoff: still held.
+        r.tick(300_000);
+        assert!(
+            r.ledger.dispatch().await.unwrap().is_empty(),
+            "parked desk wake must not be re-delivered after 5 min"
+        );
+        // 1 minute before reset (3h 11m total): still held.
+        r.tick(reset_delay_ms - 300_000 - 60_000);
+        assert!(
+            r.ledger.dispatch().await.unwrap().is_empty(),
+            "parked desk wake must stay held before resume_at"
+        );
+        // At reset (3h 12m): delivered.
+        r.tick(60_000);
+        let again = r.ledger.dispatch().await.unwrap();
+        assert!(
+            !again.is_empty(),
+            "desk wake must be delivered once clock reaches resume_at"
+        );
+        assert_eq!(again[0].wake.agent, "ops");
     }
 
     /// 178 W7: a desk whose turns keep failing is re-woken 5 s, 10 s, 20 s

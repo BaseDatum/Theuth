@@ -167,6 +167,8 @@ pub use drain::{
 pub use pause::{
     HeldDesks, PauseReport, PauseTree, ReleaseTree, ResumeReport, ResumeTree, TreeSuspended,
 }; // 179
+#[cfg(test)]
+pub(crate) use resume::RunResumeScan;
 pub use resume::{OpenTurn, ResumeTurn, TakeoverPending};
 pub use transfer::{DrainSession, SessionDrainReport}; // 139 C
 // 109 W3: what a resumed human-wait / peer-wait call asks the supervisor for.
@@ -304,6 +306,15 @@ pub struct Agents {
     /// True when this engine booted while `pause_all` was ON, so resume must close
     /// skipped boot turns (native and ACP) without replaying them and deliver spared child results.
     pause_all_boot_pending: bool,
+    /// Injectable clock for rate-limit waits and usage-limit parking.
+    pub(crate) clock: Arc<dyn crate::clock::ParkClock>,
+    /// Limits hub shared with native sessions (`LimitsHub::global()` in prod).
+    pub(crate) limits: crate::limits::LimitsHub,
+    /// Pending usage-limit auto-resume timers: `session -> (turn, resume_at, abort_handle)`.
+    pub(crate) usage_parks:
+        HashMap<SessionId, (TurnId, chrono::DateTime<chrono::Utc>, AbortHandle)>,
+    /// Own actor ref (captured on first handler / boot) for scheduling boot-time timers.
+    pub(crate) self_ref: Option<ActorRef<Self>>,
     /// Test-only hook: stop inside `deliver_pause_all_leftovers` before delivering any
     /// queued or held item to simulate a crash mid-release after the gate was saved unpaused.
     #[cfg(test)]
@@ -1800,7 +1811,9 @@ impl Agents {
         .with_endless(self.endless.clone())
         .with_log(self.log_index.clone())
         .with_parent_view(parent_view)
-        .with_limit_gate(self.limit_gate.clone());
+        .with_limit_gate(self.limit_gate.clone())
+        .with_clock(self.clock.clone())
+        .with_limits(self.limits.clone());
         if let Some((marker_count, marker_blocks, ledger)) = forked_log_frame {
             session = session.with_forked_log_frame(marker_count, marker_blocks, ledger);
         }
@@ -2430,6 +2443,7 @@ impl Agents {
         )
         .with_activity(self.cfg.activity)
         .with_steer(steer)
+        .with_clock(self.clock.clone())
         .with_disable_inner_sandbox(disable_inner_sandbox);
         let child = match plugin_wire {
             Some((key, claude_dir)) => child.with_plugin(key, claude_dir),
@@ -5457,6 +5471,7 @@ impl Message<AgentEvent> for Agents {
                 turn_seq,
                 ..
             } => {
+                self.disarm_usage_park(session);
                 let cleaned = crate::approval_explain::scrub_last_user_message(&text);
                 if !cleaned.is_empty() {
                     self.last_user_messages.insert(session, cleaned);
@@ -5471,6 +5486,7 @@ impl Message<AgentEvent> for Agents {
                 interrupted_at,
                 ..
             } => {
+                self.disarm_usage_park(session);
                 self.turn_began(
                     session,
                     Some((turn, interrupted_at)),
@@ -5478,12 +5494,43 @@ impl Message<AgentEvent> for Agents {
                 )
                 .await;
             }
+            AgentEvent::TurnSuspended {
+                session,
+                turn,
+                reason,
+                resume_at,
+            } => {
+                self.self_ref = Some(ctx.actor_ref().clone());
+                self.running.remove(&session);
+                self.running_turn_seq.remove(&session);
+                self.emit_activity_changed(session).await;
+                if reason == crate::loop_::USAGE_LIMIT_REASON
+                    && let Some(at) = resume_at
+                {
+                    let is_live_acp = {
+                        #[cfg(not(target_os = "ios"))]
+                        {
+                            matches!(self.live(session), Some(LiveActor::Acp(_)))
+                        }
+                        #[cfg(target_os = "ios")]
+                        {
+                            false
+                        }
+                    };
+                    if !is_live_acp {
+                        self.schedule_usage_resume(session, turn, at, ctx.actor_ref().clone());
+                    }
+                }
+            }
             AgentEvent::TurnFinished {
                 session,
                 turn,
                 stop_reason,
                 ..
-            } => self.turn_finished(session, turn, &stop_reason).await,
+            } => {
+                self.disarm_usage_park(session);
+                self.turn_finished(session, turn, &stop_reason).await;
+            }
             // Nested `python` calls (08 as-built): the only durable trace of
             // an inner call, since none enters the model's messages. The
             // repl publishes with a bus `tell`, so this write never sits on
@@ -5919,7 +5966,8 @@ struct ActivityRegistered;
 impl Message<ActivityRegistered> for Agents {
     type Reply = ();
 
-    async fn handle(&mut self, _: ActivityRegistered, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, _: ActivityRegistered, ctx: &mut Context<Self, Self::Reply>) {
+        self.self_ref = Some(ctx.actor_ref().clone());
         self.ledger.certify();
         self.rearm_reminders_for(None).await;
         self.rebuild_peer_waits().await; // 155 §5.4
@@ -7819,6 +7867,11 @@ impl Message<Cancel> for Agents {
 }
 
 impl Agents {
+    #[cfg(test)]
+    pub(crate) fn auth_for_test(&self) -> &Auth {
+        &self.auth
+    }
+
     /// [`Cancel`].
     pub(crate) async fn cancel(&mut self, mut m: Cancel) {
         // `Tree`: every running descendant, not one level (design doc 19 §2.3).
@@ -7856,6 +7909,7 @@ impl Agents {
             self.ledger.bump(id);
             // A queued spawn turn is this stop's work too (01 §2.6): it never starts.
             self.drop_queued(id).await;
+            let had_usage_park = self.disarm_usage_park(id);
             if let Some(live) = self
                 .sessions
                 .get(&id)
@@ -7864,6 +7918,11 @@ impl Agents {
                 // 76 §7: only the target keeps its heard prefix; descendants drop theirs.
                 let keep = if id == m.session { m.keep.take() } else { None };
                 live.actor.tell_cancel(keep).await;
+            }
+            // Kill switch / Stop wins over a parked usage-limit turn: close the open
+            // parked turn in the journal so neither a timer nor a restart resumes it.
+            if had_usage_park || !self.running.contains(&id) {
+                self.cancel_parked_usage_turn(id).await;
             }
         }
         for row in observed {
@@ -19896,6 +19955,10 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             pause_all_held_persisted: pause_all::load_held(&rt.data_dir),
             pause_all_resume_trees: pause_all::load_resume_trees(&rt.data_dir),
             pause_all_boot_pending: rt.is_paused_all(),
+            clock: crate::clock::system_clock(),
+            limits: crate::limits::LimitsHub::global().clone(),
+            usage_parks: HashMap::new(),
+            self_ref: None,
             #[cfg(test)]
             pause_all_abort_before_deliver: false,
             #[cfg(test)]
@@ -21854,6 +21917,10 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         pausing: HashMap::new(),
         acp_cut: HashSet::new(),
         pause_all_boot_pending: pause_all_applied.paused,
+        clock: crate::clock::system_clock(),
+        limits: crate::limits::LimitsHub::global().clone(),
+        usage_parks: HashMap::new(),
+        self_ref: None,
         #[cfg(test)]
         pause_all_abort_before_deliver: false,
         #[cfg(test)]

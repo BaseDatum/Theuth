@@ -163,6 +163,7 @@ pub(crate) async fn drain_session(
             session: m.session,
             turn,
             reason: m.reason.to_owned(),
+            resume_at: None,
         })
         .await;
     }

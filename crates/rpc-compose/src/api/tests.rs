@@ -135,6 +135,7 @@ pub(crate) fn test_rpc_module(server: Server) -> jsonrpsee::RpcModule<Server> {
                 here: false,
                 cause: Some(agent::durability::ResumeCause::Transfer),
                 from: None,
+                resume_at: None,
             }),
             ..Default::default()
         };

@@ -86,7 +86,143 @@ impl Message<OpenTurn> for Agents {
     }
 }
 
+/// Internal `tell` fired when a parked usage-limit turn's `resume_at` clock deadline arrives.
+pub(crate) struct UsageResumeDue {
+    pub(crate) session: SessionId,
+    pub(crate) turn: TurnId,
+}
+
+impl Message<UsageResumeDue> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: UsageResumeDue, ctx: &mut Context<Self, Self::Reply>) {
+        self.self_ref = Some(ctx.actor_ref().clone());
+        let Some(&(scheduled_turn, resume_at, _)) = self.usage_parks.get(&m.session) else {
+            return;
+        };
+        if scheduled_turn != m.turn {
+            return;
+        }
+        self.usage_parks.remove(&m.session);
+        // Kill switch wins: a paused-all engine never resumes a parked turn.
+        if self.rt.is_paused_all() {
+            tracing::info!(
+                session = %m.session,
+                turn = %m.turn,
+                "usage_limit: pause_all is active; parked turn will not resume"
+            );
+            return;
+        }
+        let target_ms = u64::try_from(resume_at.timestamp_millis()).unwrap_or(0);
+        if self.clock.now_ms() < target_ms {
+            self.schedule_usage_resume(m.session, m.turn, resume_at, ctx.actor_ref().clone());
+            return;
+        }
+        // Verify the turn is still open and still parked on `usage_limit`.
+        let store = self.store_for(m.session);
+        let Ok(Some((open_turn, _))) = store.open_turn(m.session).await else {
+            return;
+        };
+        if open_turn != m.turn {
+            return;
+        }
+        let Ok(plan) = store.resume_plan(m.session, m.turn).await else {
+            return;
+        };
+        if plan.last == crate::durability::LastStep::Finished
+            || plan.cause != ResumeCause::UsageLimit
+        {
+            return;
+        }
+        self.resume_turn(m.session, m.turn, None, Some(ResumeCause::UsageLimit), None)
+            .await;
+    }
+}
+
+/// Test/internal `tell` to run `resume_scan` inside the actor's mailbox with `ctx.actor_ref()`.
+#[cfg(test)]
+pub(crate) struct RunResumeScan;
+
+#[cfg(test)]
+impl Message<RunResumeScan> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, _: RunResumeScan, ctx: &mut Context<Self, Self::Reply>) {
+        self.self_ref = Some(ctx.actor_ref().clone());
+        let open = self.open_here().await;
+        self.resume_scan(&open).await;
+    }
+}
+
 impl Agents {
+    /// Abort and remove any pending usage-limit auto-resume timer for `session`.
+    pub(crate) fn disarm_usage_park(&mut self, session: SessionId) -> bool {
+        if let Some((_, _, handle)) = self.usage_parks.remove(&session) {
+            handle.abort();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Arm a clock-driven wake that resumes `(session, turn)` once `self.clock.now_ms() >= resume_at`.
+    pub(crate) fn schedule_usage_resume(
+        &mut self,
+        session: SessionId,
+        turn: TurnId,
+        resume_at: chrono::DateTime<chrono::Utc>,
+        me: kameo::actor::ActorRef<Self>,
+    ) {
+        self.disarm_usage_park(session);
+        if self.rt.is_paused_all() {
+            tracing::info!(
+                %session,
+                %turn,
+                "usage_limit: pause_all is active; not scheduling resume timer"
+            );
+            return;
+        }
+        let deadline_ms = u64::try_from(resume_at.timestamp_millis()).unwrap_or(0);
+        let clock = self.clock.clone();
+        let handle = tokio::spawn(async move {
+            clock.sleep_until(deadline_ms).await;
+            let _ = me.tell(UsageResumeDue { session, turn }).await;
+        })
+        .abort_handle();
+        self.usage_parks.insert(session, (turn, resume_at, handle));
+    }
+
+    /// If `session` has an open usage-limit-parked turn in the journal, close it
+    /// as `cancelled` so neither timers nor future restarts resume a stopped turn.
+    pub(crate) async fn cancel_parked_usage_turn(&mut self, session: SessionId) -> bool {
+        self.disarm_usage_park(session);
+        let store = self.store_for(session);
+        let Ok(Some((turn, _))) = store.open_turn(session).await else {
+            return false;
+        };
+        let Ok(plan) = store.resume_plan(session, turn).await else {
+            return false;
+        };
+        if plan.last == crate::durability::LastStep::Finished
+            || plan.cause != ResumeCause::UsageLimit
+        {
+            return false;
+        }
+        if let Err(e) = store.finish_turn(session, turn, "cancelled").await {
+            tracing::warn!(%session, %turn, "usage_limit: cancel finish_turn: {e:#}");
+            return false;
+        }
+        self.rt
+            .publish(crate::AgentEvent::TurnFinished {
+                session,
+                turn,
+                context: 0,
+                stop_reason: "cancelled".into(),
+                usage: crate::Usage::default(),
+            })
+            .await;
+        true
+    }
     /// 146 D5: the one `open_turns(Scope::Here)` the boot pass shares.
     pub(super) async fn open_here(&self) -> Vec<OpenTurnRow> {
         self.store
@@ -142,6 +278,28 @@ impl Agents {
             ResumeMode::Auto => {
                 let slots = Arc::new(Semaphore::new(self.cfg.durability.resume_parallel.max(1)));
                 for (session, turn, _) in open.iter().copied() {
+                    if let Ok(plan) = self.store.resume_plan(session, turn).await
+                        && plan.cause == ResumeCause::UsageLimit
+                    {
+                        if self.rt.is_paused_all() {
+                            tracing::info!(
+                                %session,
+                                %turn,
+                                "usage_limit: pause_all is active; parked turn stays closed to auto-resume"
+                            );
+                            continue;
+                        }
+                        if let Some(resume_at) = plan.resume_at {
+                            let target_ms =
+                                u64::try_from(resume_at.timestamp_millis()).unwrap_or(0);
+                            if self.clock.now_ms() < target_ms {
+                                if let Some(me) = self.self_ref.clone() {
+                                    self.schedule_usage_resume(session, turn, resume_at, me);
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     self.resume_turn(session, turn, Some(slots.clone()), None, None)
                         .await;
                 }
@@ -174,11 +332,13 @@ impl Agents {
         if plan.last == crate::durability::LastStep::Finished {
             return;
         }
-        if self.rt.is_paused_all() && !self.rt.is_owner_driven(session) {
+        let is_usage_limit =
+            cause == Some(ResumeCause::UsageLimit) || plan.cause == ResumeCause::UsageLimit;
+        if self.rt.is_paused_all() && (is_usage_limit || !self.rt.is_owner_driven(session)) {
             return tracing::info!(
                 session = %session,
                 %turn,
-                "pause_all: engine is paused; non-owner turn stays suspended"
+                "pause_all: engine is paused; turn stays suspended"
             );
         }
         // 179 D8: a paused agent's turns resume on its un-pause

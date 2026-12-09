@@ -2172,6 +2172,11 @@ pub struct ResumeState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub from: Option<String>,
+    /// When a turn parked on a provider usage limit (`cause == usage_limit`)
+    /// is scheduled to resume automatically. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub resume_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 fn default_true() -> bool {
@@ -4988,14 +4993,20 @@ pub enum AgentEvent {
         /// ACP children replaced by a fresh child with a handoff (§7.3).
         children_handed_off: u32,
     },
-    /// 109 §9: a drain could not finish the turn; a `suspended` step was written.
+    /// 109 §9: a drain, an iOS background suspension or a usage-limit park suspended the turn; a
+    /// `suspended` step was written.
     TurnSuspended {
         /// Session.
         session: SessionId,
         /// Turn.
         turn: TurnId,
-        /// `shutdown` | `update` | `parent_gone`.
+        /// `shutdown` | `update` | `parent_gone` (engine drain), `ios_background` (mobile
+        /// background suspension) | `usage_limit` (provider usage-limit park).
         reason: String,
+        /// With `reason == "usage_limit"`: when the turn will resume automatically; `None` otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        resume_at: Option<chrono::DateTime<chrono::Utc>>,
     },
     /// 109 §8.2: the streamed partial of the open model call was discarded;
     /// the re-issued call regenerates it.
