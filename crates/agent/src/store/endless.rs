@@ -1303,6 +1303,33 @@ impl Store {
         tx.commit().await
     }
 
+    /// Log mode keeps suggestions off: drop whatever a legacy blob carried into
+    /// `desk_ledger_meta.suggested_json` (entries are untouched). Returns how many
+    /// suggestions were cleared; a ledger already without any writes nothing.
+    pub async fn ledger_clear_suggestions(&self, desk_id: SessionId) -> anyhow::Result<usize> {
+        let desk = desk_id.to_string();
+        let mut tx = self.begin_write().await?;
+        ensure_ledger_migrated_in(&mut tx, &desk).await?;
+        let raw: String =
+            sqlx::query_scalar("SELECT suggested_json FROM desk_ledger_meta WHERE desk_id = ?1")
+                .bind(&desk)
+                .fetch_one(&mut *tx)
+                .await?;
+        let n = serde_json::from_str::<Vec<crate::endless::ledger::Suggestion>>(&raw)
+            .map_or(0, |v| v.len());
+        if raw.trim() != "[]" {
+            sqlx::query(
+                "UPDATE desk_ledger_meta SET suggested_json = '[]', updated_at = ?1 WHERE desk_id = ?2",
+            )
+            .bind(chrono::Utc::now().to_rfc3339())
+            .bind(&desk)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(n)
+    }
+
     /// 238 D3: replace only `todo = 1` items scoped to `(desk_id, stream)`.
     pub async fn ledger_mirror_todos(
         &self,
@@ -1560,6 +1587,24 @@ impl Store {
                 .map_err(|e| format!("ledger: {e:#}"))?;
                 let mut suggested: Vec<Suggestion> =
                     serde_json::from_str(&raw).unwrap_or_default();
+                if id == "all" {
+                    let n = suggested.len();
+                    let now = chrono::Utc::now().to_rfc3339();
+                    sqlx::query(
+                        "UPDATE desk_ledger_meta SET suggested_json = '[]', updated_at = ?1 WHERE desk_id = ?2",
+                    )
+                    .bind(&now)
+                    .bind(&desk)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| format!("ledger: {e:#}"))?;
+                    tx.commit().await.map_err(|e| format!("ledger: {e:#}"))?;
+                    return Ok(LedgerOpResult {
+                        tool_output: format!("{n} suggestions dropped"),
+                        section: None,
+                        summary: None,
+                    });
+                }
                 let pos = suggested
                     .iter()
                     .position(|s| s.id == id || s.unit.to_string() == id)
@@ -2668,6 +2713,52 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+    /// Fix C: `ledger(op="drop", id="all")` in the item-level store clears
+    /// every suggestion (even legacy-migrated ones) and no entry.
+    #[tokio::test]
+    async fn drop_all_removes_every_suggestion_and_no_entry_in_the_store() {
+        use crate::endless::ledger::{Ledger, Op, Section, Suggestion};
+
+        let (store, _dir) = fresh().await;
+        let desk = SessionId::new();
+        store.create_session(desk, "m", None, None, None).await.unwrap();
+        let mut legacy = Ledger::default();
+        legacy
+            .apply(
+                &Op {
+                    section: "constraints".into(),
+                    op: "add".into(),
+                    text: Some("never force-push main".into()),
+                    ..Op::default()
+                },
+                1,
+            )
+            .unwrap();
+        legacy.suggested = (0..20)
+            .map(|i| Suggestion {
+                id: format!("{i}+1"),
+                unit: i,
+                section: Section::Constraints,
+                text: format!("never touch thing {i}"),
+                created: 1,
+            })
+            .collect();
+        store.endless_ledger_put(desk, &legacy.to_json()).await.unwrap();
+        let drop_all = Op {
+            op: "drop".into(),
+            id: Some("all".into()),
+            ..Op::default()
+        };
+        let r = store.ledger_apply_op(desk, &drop_all, 2, None).await.unwrap();
+        assert_eq!(r.tool_output, "20 suggestions dropped");
+        let l = store.ledger_load(desk).await.unwrap();
+        assert!(l.suggested.is_empty(), "{:?}", l.suggested);
+        assert_eq!(l.entries.len(), 1);
+        // Idempotent, and a single id that no longer exists still errors.
+        assert!(store.ledger_apply_op(desk, &drop_all, 2, None).await.is_ok());
+        let one = Op { id: Some("3+1".into()), ..drop_all };
+        assert!(store.ledger_apply_op(desk, &one, 2, None).await.is_err());
     }
 }
 

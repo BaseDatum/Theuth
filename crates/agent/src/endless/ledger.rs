@@ -411,6 +411,13 @@ impl Ledger {
             }
             "drop" => {
                 let id = need_id()?;
+                if id == "all" {
+                    let n = self.suggested.len();
+                    self.suggested.clear();
+                    let note = format!("{n} suggestions dropped");
+                    self.notes.push(note.clone());
+                    return Ok(note);
+                }
                 let k = self.suggestion(id).ok_or_else(|| {
                     format!("ledger drop: no suggestion {id} (close or replace an entry instead)")
                 })?;
@@ -1336,6 +1343,32 @@ mod tests {
         }
         assert!(l.render(1_500).len() <= 1_500 + "- [L42] Constraints: ne jamais forcer — 日本語\n".len());
         assert!(cue(&format!("{jp}never")).is_some());
+    }
+
+    fn sugg(i: u64, text: &str) -> Suggestion {
+        Suggestion {
+            id: format!("{i}+1"),
+            unit: i,
+            section: Section::Constraints,
+            text: text.to_owned(),
+            created: 1,
+        }
+    }
+
+    /// Fix C: `drop` with id "all" removes every suggestion and no entry.
+    #[test]
+    fn drop_all_removes_every_suggestion_and_no_entry() {
+        let mut l = Ledger::default();
+        l.add(Section::Constraints, "never force-push main".into(), None, 1, false);
+        l.suggested = (0..20).map(|i| sugg(i, &format!("never do {i}"))).collect();
+        let n = l.apply(&op("", "drop", None, Some("all")), 2).unwrap();
+        assert_eq!(n, "20 suggestions dropped");
+        assert!(l.suggested.is_empty());
+        assert_eq!(l.entries.len(), 1);
+        assert_eq!(l.entries[0].state, State::Open);
+        // Nothing left to drop is not an error for "all".
+        assert!(l.apply(&op("", "drop", None, Some("all")), 2).is_ok());
+        assert!(l.apply(&op("", "drop", None, Some("7+1")), 2).is_err());
     }
 
 }
