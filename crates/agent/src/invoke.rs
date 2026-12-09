@@ -1732,10 +1732,9 @@ res
                     "var placeholder was not sent verbatim: {body}"
                 );
             }
-            assert!(
-                !InvokeTool::CONSUMES_SECRETS,
-                "InvokeTool::CONSUMES_SECRETS must be false"
-            );
+            const {
+                assert!(!InvokeTool::CONSUMES_SECRETS);
+            }
         });
     }
 

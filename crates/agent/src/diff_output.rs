@@ -48,10 +48,9 @@ pub(crate) fn split_invoke_record(
     let before_end = output.strip_suffix(INVOKE_END)?;
     let (range_start, json) = if let Some(idx) = before_end.rfind(INVOKE_START) {
         (idx, &before_end[idx + INVOKE_START.len()..])
-    } else if let Some(rest) = before_end.strip_prefix("<theuth-invoke-record>\n") {
-        (0, rest)
     } else {
-        return None;
+        let rest = before_end.strip_prefix("<theuth-invoke-record>\n")?;
+        (0, rest)
     };
     if json.contains('\n') {
         return None;
