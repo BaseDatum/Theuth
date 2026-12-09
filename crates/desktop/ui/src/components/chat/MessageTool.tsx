@@ -3,6 +3,7 @@ import { memo, useEffect, useMemo, useState } from 'react'
 import { Streamdown } from 'streamdown'
 import { ToolSpinner } from './Indicators'
 import { codeDetails, describe, resultLine } from '@/lib/describe'
+import { invokeVisible } from '@/lib/invoke-record'
 import { toolDiff } from '@/lib/editDiff'
 import { DiffStats, DiffView } from './DiffView'
 import { cn } from '@/lib/utils'
@@ -166,6 +167,7 @@ function PlainTool({ tool, session, readOnly }: { tool: Tool; session: string; r
   const progress = useSessions((s) => (tool.pending ? s.sessions[session]?.progress.get(tool.callId) : undefined))
   const sandbox = useSessions((s) => (tool.pending ? s.sessions[session]?.sandbox.get(tool.callId) : undefined))
   const { result } = tool
+  const shown = result && tool.name === 'invoke' ? invokeVisible(result.output) : (result?.output ?? '')
   const running = !tool.interrupted && (tool.pending || !result)
   const edit = useMemo(() => toolDiff(tool.name, tool.args, result), [tool.name, tool.args, result])
   const callEnvs = useMemo(() => extractToolCallEnvs(tool.args), [tool.args])
@@ -201,7 +203,7 @@ function PlainTool({ tool, session, readOnly }: { tool: Tool; session: string; r
         {tool.interrupted && <div className="w-full font-mono text-xs text-fg-tertiary opacity-70">interrupted by restart</div>}
         {result && !edit && (
           <div className={cn('w-full truncate font-mono text-xs', result.isError ? 'text-danger' : 'text-success')}>
-            {result.isError ? '✗' : '✓'} {resultLine(result.output)}
+            {result.isError ? '✗' : '✓'} {resultLine(shown)}
           </div>
         )}
       </button>
@@ -221,7 +223,7 @@ function PlainTool({ tool, session, readOnly }: { tool: Tool; session: string; r
       {expanded && !tool.job && edit && <DiffView model={edit} disclosure={toolKey(tool.callId)} />}
       {expanded && !tool.job && result && (!edit || result.isError) && (
         <pre className="mt-2 max-h-56 overflow-auto rounded-lg bg-layer-2 p-3 font-mono text-xs leading-5 wrap-anywhere whitespace-pre-wrap">
-          {result.output}
+          {shown}
         </pre>
       )}
       {result && <Attachments files={result.files} occurrences={tool.context?.attachments} session={readOnly ? undefined : session} active={tool.context?.active} className="mt-2" />}
