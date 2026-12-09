@@ -3050,13 +3050,25 @@ impl Repl {
                                 *log_ms += ms;
                             }
                             knowledge_read.extend(knowledge_read_ids(&call.name, &call.args, &out));
+                            let raw_display =
+                                crate::diff_output::native(&out.content, out.structured.as_ref());
+                            let with_record = if call.name == crate::invoke::NAME
+                                && let Some(rec) = crate::invoke::take_record(cx.session, &call.id)
+                            {
+                                std::borrow::Cow::Owned(crate::diff_output::attach_invoke(
+                                    &raw_display,
+                                    &rec,
+                                ))
+                            } else {
+                                raw_display
+                            };
                             cx.rt
                                 .publish(AgentEvent::ToolCallFinished {
                                     session: cx.session,
                                     turn: cx.turn,
                                     call_id: call.id,
                                     output: crate::diff_output::display(
-                                        &crate::diff_output::native(&out.content, out.structured.as_ref()),
+                                        &with_record,
                                         DISPLAY_CHARS,
                                     ),
                                     is_error: out.is_error,
@@ -3123,6 +3135,7 @@ impl Repl {
 impl Drop for Repl {
     fn drop(&mut self) {
         crate::peers::clear_enclosing_calls_for_session(self.cx.session);
+        crate::invoke::clear_records_for_session(self.cx.session);
     }
 }
 
@@ -3256,7 +3269,7 @@ pub fn tool_result(name: &str, out: ToolOutput) -> ResumeValue {
         } else {
             ExcType::RuntimeError
         };
-        let msg = if out.content.starts_with(name) {
+        let msg = if out.content.starts_with(name) || out.content.starts_with("InvokeError") {
             out.content
         } else {
             format!("{name}: {}", out.content)
@@ -3265,6 +3278,7 @@ pub fn tool_result(name: &str, out: ToolOutput) -> ResumeValue {
     }
     let value = match out.structured {
         Some(v) => to_monty(&v),
+        None if name == crate::invoke::NAME => MontyObject::string(out.content),
         None => match serde_json::from_str::<Value>(&out.content) {
             Ok(v @ (Value::Object(_) | Value::Array(_))) => to_monty(&v),
             _ => MontyObject::string(out.content),

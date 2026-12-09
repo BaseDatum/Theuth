@@ -9936,6 +9936,39 @@ impl Message<SideCall> for Agents {
     }
 }
 
+/// 245: one-shot `invoke` side call forwarded to the session's actor, which
+/// bounds concurrency via its per-session semaphore and runs detached.
+impl Message<crate::loop_::InvokeSideCall> for Agents {
+    type Reply = kameo::reply::DelegatedReply<Result<SideReply, String>>;
+
+    async fn handle(
+        &mut self,
+        m: crate::loop_::InvokeSideCall,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let allowed_while_paused = self.rt.is_owner_driven(m.session)
+            && crate::loop_::side_call_allowed_while_paused(CallKind::Invoke);
+        if self.rt.is_paused_all() && !allowed_while_paused {
+            if let Some(tx) = tx {
+                tx.send(Err(runtime::PAUSED_ERROR.to_owned()));
+            }
+            return reply;
+        }
+        let actor = self.side_target(m.session);
+        tokio::spawn(async move {
+            let out = match actor {
+                Ok(a) => a.ask(m).await.map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            };
+            if let Some(tx) = tx {
+                tx.send(out);
+            }
+        });
+        reply
+    }
+}
+
 impl Agents {
     /// Resolve `id` through the catalog and refuse a provider without
     /// credentials — the check behind [`SetSubagentModel`] and [`ResolveModel`]
@@ -16016,6 +16049,7 @@ impl Message<DeleteSession> for Agents {
             .retain(|(caller, _), _| !ids.contains(caller));
         for id in &ids {
             crate::peers::clear_enclosing_calls_for_session(*id);
+            crate::invoke::clear_records_for_session(*id);
         }
         // 178 W8: before the rows go — a parent outside the tree is told once.
         child_waits::child_gone(self, &ids, "was deleted", &ids).await;
@@ -20066,6 +20100,10 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         let _ = reg.ask(RegisterTool(Arc::new(PeerMessageTool))).await;
         // 155 §5.2: the state wait, beside the directory and the record.
         let _ = reg.ask(RegisterTool(Arc::new(WaitPeerTool))).await;
+        // 245: one-shot schema-typed model call for Monty Python cells.
+        let _ = reg
+            .ask(RegisterTool(Arc::new(crate::invoke::InvokeTool::new())))
+            .await;
         let _ = reg.ask(RegisterTool(Arc::new(StopSubagentTool))).await;
         let _ = reg.ask(RegisterTool(Arc::new(MessageUserTool))).await;
         let _ = reg.ask(RegisterTool(Arc::new(ListModelsTool))).await;

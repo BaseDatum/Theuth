@@ -4,6 +4,7 @@
 //! the session's turn, fenced on the session's `closed` token, accounted under
 //! their own [`CallKind`] against the session (51 §6.1).
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
@@ -26,6 +27,10 @@ pub(crate) struct Side {
     pub closed: tokio_util::sync::CancellationToken,
     /// 136 §2.2: the session's money cap at the moment the call was asked for.
     pub budget: Option<crate::Budget>,
+    /// Per-agent hourly model-call gate (245: enforced on side calls as well as rounds).
+    pub limit_gate: Option<Arc<dyn crate::AgentLimitGate>>,
+    /// 238 D3: parent desk session id when `session` is a parallel desk stream.
+    pub stream_of: Option<runtime::SessionId>,
     client: genai::Client,
     auth: crate::supervisor::Auth,
     /// 177 R2-6: a title call (thinking off on a local server).
@@ -109,6 +114,14 @@ impl Shared {
                 own(&self.approval_model, &efforts.approval)
                     .or_else(|| own(&self.title_model, &efforts.title)),
             ),
+            ModelRole::Subagent => {
+                let sub_effort = self
+                    .subagent_effort
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                or_session(own(&self.subagent_model, &sub_effort))
+            }
             ModelRole::Title => or_session(own(&self.title_model, &efforts.title)),
             ModelRole::Polish => or_session(
                 own(&self.polish_model, &efforts.polish)
@@ -160,6 +173,8 @@ impl Shared {
             rt: self.rt.clone(),
             closed: self.closed.clone(),
             budget: self.budget.read().clone(),
+            limit_gate: self.limit_gate.read().clone(),
+            stream_of: self.stream_of,
             client: self.client.clone(),
             auth: self.auth.clone(),
             short: false,
@@ -226,6 +241,28 @@ impl Side {
         if cancel.is_cancelled() || self.closed.is_cancelled() {
             return Err("cancelled".to_owned());
         }
+        // 245: enforce per-agent hourly model-call gate on side calls as well as rounds.
+        let limit_lineage = if let Some(gate) = &self.limit_gate {
+            let mut lineage = self
+                .store
+                .lineage(self.session)
+                .await
+                .map(|l| l.chain)
+                .unwrap_or_else(|_| vec![self.session]);
+            if let Some(desk) = self.stream_of
+                && !lineage.contains(&desk)
+            {
+                lineage.push(desk);
+            }
+            if let crate::LimitDecision::Refuse(reason) =
+                gate.check_model_call(self.session, &lineage).await
+            {
+                return Err(reason);
+            }
+            Some(lineage)
+        } else {
+            None
+        };
         let mut current = Current::new(model, None, &self.client, &self.auth);
         current.effort = self.effort.clone();
         let transport = current.backend.transport(&current.model).await?;
@@ -323,15 +360,24 @@ impl Side {
         let priced = reserved.settle(status, usage, &current.model).await;
         let end = outcome.map_err(|(_, e)| e)?;
         let tokens = |n: Option<i32>| n.and_then(|n| u32::try_from(n).ok());
+        let input_tokens = tokens(end.captured_usage.as_ref().and_then(|u| u.prompt_tokens));
+        let output_tokens = tokens(
+            end.captured_usage
+                .as_ref()
+                .and_then(|u| u.completion_tokens),
+        );
+        if let (Some(gate), Some(lineage)) = (&self.limit_gate, &limit_lineage) {
+            let total = u64::from(input_tokens.unwrap_or(0))
+                .saturating_add(u64::from(output_tokens.unwrap_or(0)));
+            if total > 0 {
+                gate.record_model_usage(self.session, lineage, total);
+            }
+        }
         Ok(SideReply {
             text: end.captured_texts().map(|t| t.concat()).unwrap_or_default(),
             model: current.model.id.clone(),
-            input_tokens: tokens(end.captured_usage.as_ref().and_then(|u| u.prompt_tokens)),
-            output_tokens: tokens(
-                end.captured_usage
-                    .as_ref()
-                    .and_then(|u| u.completion_tokens),
-            ),
+            input_tokens,
+            output_tokens,
             latency,
             cost_nanos: priced.filter(|m| m.currency == "USD").map(|m| m.nanos),
             request_id: Some(request_id),
