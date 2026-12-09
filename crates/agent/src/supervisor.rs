@@ -9968,6 +9968,67 @@ impl Message<Harvest> for Agents {
     }
 }
 
+/// 238 D9: a desk stream (`SessionKind::Stream`) shares its parent desk's
+/// subagent depth budget (`depth.saturating_sub(1)`).
+pub(crate) fn effective_depth(depth: u8, kind: SessionKind) -> u8 {
+    if kind == SessionKind::Stream {
+        depth.saturating_sub(1)
+    } else {
+        depth
+    }
+}
+
+/// Whether a session at raw `depth` and `kind` may spawn subagents under
+/// `agent.subagents.max_depth`.
+pub(crate) fn can_spawn(depth: u8, kind: SessionKind, max_depth: u8) -> bool {
+    effective_depth(depth, kind) < max_depth
+}
+
+/// `ask` → `Result<Option<u8>, String>`: `None` when `session` may spawn
+/// subagents, or `Some(max_depth)` when it is at or above `agent.subagents.max_depth`.
+pub(crate) struct SpawnLimit(pub SessionId);
+
+impl Agents {
+    /// Check whether `session` may spawn subagents under `agent.subagents.max_depth`
+    /// (applying the 238 D9 stream exemption). Returns `(allowed, raw_depth, max_depth)`.
+    pub(crate) async fn check_can_spawn(
+        &self,
+        session: SessionId,
+    ) -> Result<(bool, u8, u8), String> {
+        let depth = self
+            .store_for(session)
+            .depth(session)
+            .await
+            .map_err(|e| e.to_string())?;
+        let kind = match self.sessions.get(&session).map(|l| l.kind) {
+            Some(k) => k,
+            None => self
+                .store_for(session)
+                .session(session)
+                .await
+                .ok()
+                .flatten()
+                .map(|r| r.kind)
+                .unwrap_or_default(),
+        };
+        let max_depth = self.cfg.subagents.max_depth;
+        Ok((can_spawn(depth, kind, max_depth), depth, max_depth))
+    }
+}
+
+impl Message<SpawnLimit> for Agents {
+    type Reply = Result<Option<u8>, String>;
+
+    async fn handle(
+        &mut self,
+        SpawnLimit(session): SpawnLimit,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (allowed, _, max_depth) = self.check_can_spawn(session).await?;
+        Ok((!allowed).then_some(max_depth))
+    }
+}
+
 impl Message<SpawnChild> for Agents {
     type Reply = Result<(String, SessionId, Option<String>), String>;
 
@@ -9988,35 +10049,12 @@ impl Message<SpawnChild> for Agents {
         if turn_contact || self.under_inbox(m.parent) {
             return Err("subagents are not available to a contact".into());
         }
-        let sub = &self.cfg.subagents;
         // 51 §4.1: nothing of a private tree leaves the process.
         if m.agent.is_some() && self.private_member.contains_key(&m.parent) {
             return Err("remote agents are unavailable in a private session".into());
         }
-        let depth = self
-            .store_for(m.parent)
-            .depth(m.parent)
-            .await
-            .map_err(|e| e.to_string())?;
-        // 238 D9: a desk stream (`kind == Stream`) has the same subagent depth
-        // budget as stream 0 (`effective_depth = depth.saturating_sub(1)`).
-        let parent_kind = match self.sessions.get(&m.parent).map(|l| l.kind) {
-            Some(k) => k,
-            None => self
-                .store_for(m.parent)
-                .session(m.parent)
-                .await
-                .ok()
-                .flatten()
-                .map(|r| r.kind)
-                .unwrap_or_default(),
-        };
-        let effective_depth = if parent_kind == SessionKind::Stream {
-            depth.saturating_sub(1)
-        } else {
-            depth
-        };
-        if effective_depth >= sub.max_depth {
+        let (allowed, depth, _) = self.check_can_spawn(m.parent).await?;
+        if !allowed {
             return Err(format!("subagents are not available at depth {depth}"));
         }
         // 67 §8: `agent` is `[<harness>@]<engine>`; a mesh engine may be
@@ -13495,11 +13533,22 @@ impl Message<ShowPrompt> for Agents {
             // 125 R1.6: the root's `consult` paragraph while the cap allows the tool.
             advised && self.advisor_cfg.max_consults > 0,
         );
+        let can_spawn = match m.session {
+            Some(s) => self
+                .check_can_spawn(s)
+                .await
+                .map(|(ok, _, _)| ok)
+                .unwrap_or(true),
+            None => true,
+        };
         if self.pool.is_some()
             && toolset.as_ref().is_none_or(|t| t.runtime)
             && let Some(reg) = registry
-            && let Ok(specs) = reg.ask(ListTools(m.session)).await
+            && let Ok(mut specs) = reg.ask(ListTools(m.session)).await
         {
+            if !can_spawn {
+                repl::filter_subagent_specs(&mut specs);
+            }
             let runtime_header = if prompt_state.is_disabled("core.runtime") {
                 Some("")
             } else {

@@ -5553,7 +5553,7 @@ pub(crate) fn direct_specs(
         .filter(|s| {
             listed(&s.name)
                 && (!floor || s.direct)
-                && (s.name != <SpawnSubagentTool as tools::Tool>::NAME || subagents)
+                && (subagents || !repl::is_subagent_tool(&s.name))
         })
         .collect();
     if listed(todo::NAME) {
@@ -8562,16 +8562,21 @@ impl Turn {
                 Vec::new()
             }
         };
+        // 238: a desk stream shares its desk's effective depth (0) and attended/notebook
+        // flags so the system prompt and tool list stay byte-identical for prompt caching.
+        let effective_depth =
+            crate::supervisor::effective_depth(self.shared.depth, self.shared.kind);
+        let can_spawn = crate::supervisor::can_spawn(
+            self.shared.depth,
+            self.shared.kind,
+            self.shared.cfg.subagents.max_depth,
+        );
+        if !can_spawn {
+            repl::filter_subagent_specs(&mut specs);
+        }
         // 109 §3.3 step 5: `tool_calls.risk` comes from the registry's spec.
         self.risks = specs.iter().map(|s| (s.name.clone(), s.risk)).collect();
         let toolset = self.shared.toolset.read().clone();
-        // 238: a desk stream shares its desk's effective depth (0) and attended/notebook
-        // flags so the system prompt and tool list stay byte-identical for prompt caching.
-        let effective_depth = if self.shared.kind == SessionKind::Stream {
-            self.shared.depth.saturating_sub(1)
-        } else {
-            self.shared.depth
-        };
         let prompt_subject = self.shared.stream_of.unwrap_or(self.shared.id);
         // Nobody reads a subagent (depth > 0) or a scheduler-opened root directly.
         let attended = effective_depth == 0
@@ -8830,7 +8835,7 @@ impl Turn {
             // Without `python` (a contact session) the admitted tools are direct.
             self.shared.pool.is_some() && local_ok(repl::NAME),
             self.shared.cfg.runtime_only,
-            effective_depth < self.shared.cfg.subagents.max_depth,
+            can_spawn,
             toolset.as_ref(),
             self.shared.cfg.status_tool,
             context_marks_on,
@@ -12110,6 +12115,11 @@ impl Turn {
                     permit: self.cell_permit(),
                     local,
                     endless: self.shared.endless.clone(),
+                    spawn_limit: repl::spawn_limit(
+                        self.shared.depth,
+                        self.shared.kind,
+                        self.shared.cfg.subagents.max_depth,
+                    ),
                 };
                 let mut r = Repl::open(pool, self.shared.id, &self.shared.resources.root, cx).await;
                 r.log = self.shared.log.clone();
@@ -15119,21 +15129,28 @@ mod tests {
             )),
             ["ask_user", "todo"]
         );
-        // The depth gate still applies to a listed `spawn_subagent`.
-        let spawn = Toolset {
-            tools: vec![<SpawnSubagentTool as tools::Tool>::NAME.into()],
+        // The depth gate applies to the entire `"subagents"` builtin group.
+        let subagents_group = Toolset {
+            tools: vec![
+                <SpawnSubagentTool as tools::Tool>::NAME.into(),
+                "stop_subagent".into(),
+                "list_models".into(),
+            ],
             prompts: vec![],
             runtime: false,
             hint_limit: None,
             status_every: None,
         };
+        let mut reg_with_subagents = registry();
+        reg_with_subagents.push(spec("stop_subagent", false));
+        reg_with_subagents.push(spec("list_models", false));
         assert!(
             names(direct_specs(
-                registry(),
+                reg_with_subagents,
                 true,
                 true,
                 false,
-                Some(&spawn),
+                Some(&subagents_group),
                 true,
                 true
             ))
