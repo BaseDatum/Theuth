@@ -368,7 +368,9 @@ pub struct Limit {
 }
 
 /// 177: who set a model's limits. A server-reported value never overwrites a user one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "lowercase")]
 pub enum LimitSource {
@@ -461,9 +463,7 @@ pub const ROUTABLE: &[&str] = &[
 const VENDORS: &[(&str, &str)] = &[
     ("claude", "anthropic"),
     ("gpt", "openai"),
-    ("o1", "openai"),
     ("o3", "openai"),
-    ("o4", "openai"),
     ("gemini", "google"),
     ("gemma", "google"),
     ("glm", "zai"),
@@ -471,7 +471,6 @@ const VENDORS: &[(&str, &str)] = &[
     ("kimi", "moonshotai"),
     ("grok", "xai"),
     ("qwen", "alibaba"),
-    ("qwen2", "alibaba"),
     ("qwen3", "alibaba"),
     ("minimax", "minimax"),
     ("command", "cohere"),
@@ -1067,6 +1066,31 @@ mod tests {
                 "{pid} has no {family} model"
             );
         }
+    }
+
+    #[test]
+    fn removed_vendor_prefixes_fall_back_to_plain_closest_match() {
+        assert_eq!(vendor_of("o1"), None);
+        assert_eq!(vendor_of("o4"), None);
+        assert_eq!(vendor_of("qwen2"), None);
+        assert_eq!(vendor_of("o3"), Some("openai"));
+        assert_eq!(vendor_of("qwen"), Some("alibaba"));
+        assert_eq!(vendor_of("qwen3"), Some("alibaba"));
+
+        let c = Catalog {
+            aliases: BTreeMap::new(),
+            providers: BUNDLED.clone(),
+        };
+        assert!(c.closest("o1-mini").is_none());
+        assert!(c.closest("gw/o1-mini").is_none());
+        let o4 = c.closest("o4-mini").expect("aihubmix o4-mini sibling");
+        assert_eq!(o4.id, "o4-mini");
+        assert!(o4.limit.context > 0);
+        let qwen2 = c
+            .closest("qwen2.5-72b-instruct")
+            .expect("openrouter qwen2 sibling");
+        assert_eq!(qwen2.id, "qwen/qwen2.5-vl-72b-instruct");
+        assert!(qwen2.limit.context > 0);
     }
 
     fn with_options(opts: Vec<ReasoningOption>) -> Model {
