@@ -45768,6 +45768,154 @@
         "format": "uuid",
         "type": "string"
       },
+      "event.update_2eprogress.output.UpdatePhase": {
+        "description": "Phase of an in-flight remote or local self-update (`update.progress`).",
+        "oneOf": [
+          {
+            "const": "checking",
+            "description": "Checking release manifests.",
+            "type": "string"
+          },
+          {
+            "const": "downloading",
+            "description": "Downloading the release payload.",
+            "type": "string"
+          },
+          {
+            "const": "verifying",
+            "description": "Verifying cryptographic signatures and integrity.",
+            "type": "string"
+          },
+          {
+            "const": "installing",
+            "description": "Staging and atomically swapping the binary or bundle.",
+            "type": "string"
+          },
+          {
+            "const": "restarting",
+            "description": "Scheduling a detached engine restart into the installed release.",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "Completed with no restart needed (e.g. already up to date).",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Update failed; the previous binary remains intact.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.update_2eprogress.output.UpdateProgress": {
+        "description": "Additive wire event emitted during `update_apply` so remote callers over the\nmesh can track progress phases (`update.progress`).",
+        "properties": {
+          "message": {
+            "description": "Human-readable status or error detail.",
+            "type": "string"
+          },
+          "phase": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.update_2eprogress.output.UpdatePhase"
+              }
+            ],
+            "description": "Current update lifecycle phase."
+          },
+          "type": {
+            "const": "UpdateProgress",
+            "type": "string"
+          },
+          "version": {
+            "description": "Target (or current) release version when known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "phase",
+          "message",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.update_2eprogress.receiver.UpdatePhase": {
+        "description": "Phase of an in-flight remote or local self-update (`update.progress`).",
+        "oneOf": [
+          {
+            "const": "checking",
+            "description": "Checking release manifests.",
+            "type": "string"
+          },
+          {
+            "const": "downloading",
+            "description": "Downloading the release payload.",
+            "type": "string"
+          },
+          {
+            "const": "verifying",
+            "description": "Verifying cryptographic signatures and integrity.",
+            "type": "string"
+          },
+          {
+            "const": "installing",
+            "description": "Staging and atomically swapping the binary or bundle.",
+            "type": "string"
+          },
+          {
+            "const": "restarting",
+            "description": "Scheduling a detached engine restart into the installed release.",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "Completed with no restart needed (e.g. already up to date).",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Update failed; the previous binary remains intact.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.update_2eprogress.receiver.UpdateProgress": {
+        "description": "Additive wire event emitted during `update_apply` so remote callers over the\nmesh can track progress phases (`update.progress`).",
+        "properties": {
+          "message": {
+            "description": "Human-readable status or error detail.",
+            "type": "string"
+          },
+          "phase": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.update_2eprogress.receiver.UpdatePhase"
+              }
+            ],
+            "description": "Current update lifecycle phase."
+          },
+          "type": {
+            "const": "UpdateProgress",
+            "type": "string"
+          },
+          "version": {
+            "description": "Target (or current) release version when known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "phase",
+          "message",
+          "type"
+        ],
+        "type": "object"
+      },
       "event.update_2eready.output.UpdateReady": {
         "description": "Event: a newer version was verified and is on disk (`applied: true`), or\nexists but the binary's directory is not writable (`applied: false`)\n(39 §3.2). Published once per version.",
         "properties": {
@@ -135774,6 +135922,13 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "version": {
+            "description": "Running engine product version (`platform::version::get()`); `None` from an older engine.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -136376,6 +136531,13 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "Running engine product version (`engine_stats.version`), when known.",
+            "type": [
+              "string",
               "null"
             ]
           }
@@ -137044,6 +137206,13 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "version": {
+            "description": "Running engine product version (`platform::version::get()`); `None` from an older engine.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -137626,6 +137795,13 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "Running engine product version (`engine_stats.version`), when known.",
+            "type": [
+              "string",
               "null"
             ]
           }
@@ -174326,6 +174502,148 @@
           }
         ]
       },
+      "method.update.output.InstallKind": {
+        "description": "How the running engine binary was installed.",
+        "oneOf": [
+          {
+            "const": "macos_app",
+            "description": "macOS `.app` desktop bundle (`<App>.app/Contents/MacOS/...`).",
+            "type": "string"
+          },
+          {
+            "const": "homebrew_cli",
+            "description": "Homebrew / tap CLI formula (`/Cellar/theuth/...` or Homebrew prefix).",
+            "type": "string"
+          },
+          {
+            "const": "windows",
+            "description": "Windows binary installation (`.exe`).",
+            "type": "string"
+          },
+          {
+            "const": "linux_headless",
+            "description": "Linux or standalone Unix headless CLI binary.",
+            "type": "string"
+          },
+          {
+            "const": "cloud_node",
+            "description": "Native cloud node provisioned by `cloudnodes` (`vm-cloud-init.sh`).",
+            "type": "string"
+          },
+          {
+            "const": "sandbox_vm",
+            "description": "Microsandbox VM guest (`/var/lib/theuth-vm/bootstrapped` or VM marker).",
+            "type": "string"
+          },
+          {
+            "const": "container",
+            "description": "Containerized engine (Docker, Podman, Kubernetes, Fly.io).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.update.output.NodeUpdateState": {
+        "description": "High-level update state for a node (`node_update_status` / `node_update_status_all`).",
+        "oneOf": [
+          {
+            "const": "up_to_date",
+            "description": "Running the latest eligible release (or no newer release observed yet).",
+            "type": "string"
+          },
+          {
+            "const": "available",
+            "description": "A newer eligible release is available to download and install.",
+            "type": "string"
+          },
+          {
+            "const": "applied",
+            "description": "A newer release is already staged/applied on disk, awaiting restart.",
+            "type": "string"
+          },
+          {
+            "const": "updating",
+            "description": "An update install/restart is currently in progress.",
+            "type": "string"
+          },
+          {
+            "const": "unreachable",
+            "description": "Peer is offline, not connected, or timed out.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.update.output.NodeUpdateStatus": {
+        "description": "Per-node update status returned by `node_update_status` and `node_update_status_all`.",
+        "properties": {
+          "applied": {
+            "default": false,
+            "description": "`true` when `latest_version` is already installed on disk awaiting restart.",
+            "type": "boolean"
+          },
+          "can_update": {
+            "description": "Whether this engine can self-update and restart remotely via `update_apply`.",
+            "type": "boolean"
+          },
+          "current_version": {
+            "description": "Currently running engine version (`None` when unreachable and unknown).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "install_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.update.output.InstallKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Detected install kind of the running binary (`None` when unreachable or legacy peer)."
+          },
+          "latest_version": {
+            "description": "Latest available eligible release for this engine's `(platform, install_kind)`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Display name of the node (mesh name or hostname).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "peer": {
+            "description": "Mesh engine id (`\"\"` on a lone engine with no mesh).",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Human-readable reason when `can_update` is `false`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.update.output.NodeUpdateState"
+              }
+            ],
+            "description": "Reachability and update lifecycle state."
+          }
+        },
+        "required": [
+          "peer",
+          "state",
+          "applied",
+          "can_update"
+        ],
+        "type": "object"
+      },
       "method.update.output.UpdateApplyResult": {
         "description": "Result of the `update_apply` RPC.",
         "properties": {
@@ -174432,6 +174750,147 @@
         "required": [
           "channel",
           "enabled"
+        ],
+        "type": "object"
+      },
+      "method.update.receiver.InstallKind": {
+        "description": "How the running engine binary was installed.",
+        "oneOf": [
+          {
+            "const": "macos_app",
+            "description": "macOS `.app` desktop bundle (`<App>.app/Contents/MacOS/...`).",
+            "type": "string"
+          },
+          {
+            "const": "homebrew_cli",
+            "description": "Homebrew / tap CLI formula (`/Cellar/theuth/...` or Homebrew prefix).",
+            "type": "string"
+          },
+          {
+            "const": "windows",
+            "description": "Windows binary installation (`.exe`).",
+            "type": "string"
+          },
+          {
+            "const": "linux_headless",
+            "description": "Linux or standalone Unix headless CLI binary.",
+            "type": "string"
+          },
+          {
+            "const": "cloud_node",
+            "description": "Native cloud node provisioned by `cloudnodes` (`vm-cloud-init.sh`).",
+            "type": "string"
+          },
+          {
+            "const": "sandbox_vm",
+            "description": "Microsandbox VM guest (`/var/lib/theuth-vm/bootstrapped` or VM marker).",
+            "type": "string"
+          },
+          {
+            "const": "container",
+            "description": "Containerized engine (Docker, Podman, Kubernetes, Fly.io).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.update.receiver.NodeUpdateState": {
+        "description": "High-level update state for a node (`node_update_status` / `node_update_status_all`).",
+        "oneOf": [
+          {
+            "const": "up_to_date",
+            "description": "Running the latest eligible release (or no newer release observed yet).",
+            "type": "string"
+          },
+          {
+            "const": "available",
+            "description": "A newer eligible release is available to download and install.",
+            "type": "string"
+          },
+          {
+            "const": "applied",
+            "description": "A newer release is already staged/applied on disk, awaiting restart.",
+            "type": "string"
+          },
+          {
+            "const": "updating",
+            "description": "An update install/restart is currently in progress.",
+            "type": "string"
+          },
+          {
+            "const": "unreachable",
+            "description": "Peer is offline, not connected, or timed out.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.update.receiver.NodeUpdateStatus": {
+        "description": "Per-node update status returned by `node_update_status` and `node_update_status_all`.",
+        "properties": {
+          "applied": {
+            "default": false,
+            "description": "`true` when `latest_version` is already installed on disk awaiting restart.",
+            "type": "boolean"
+          },
+          "can_update": {
+            "description": "Whether this engine can self-update and restart remotely via `update_apply`.",
+            "type": "boolean"
+          },
+          "current_version": {
+            "description": "Currently running engine version (`None` when unreachable and unknown).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "install_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.update.receiver.InstallKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Detected install kind of the running binary (`None` when unreachable or legacy peer)."
+          },
+          "latest_version": {
+            "description": "Latest available eligible release for this engine's `(platform, install_kind)`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Display name of the node (mesh name or hostname).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "peer": {
+            "description": "Mesh engine id (`\"\"` on a lone engine with no mesh).",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Human-readable reason when `can_update` is `false`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.update.receiver.NodeUpdateState"
+              }
+            ],
+            "description": "Reachability and update lifecycle state."
+          }
+        },
+        "required": [
+          "peer",
+          "state",
+          "can_update"
         ],
         "type": "object"
       },
@@ -195271,6 +195730,58 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "node_update_status",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "peer",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.update.output.NodeUpdateStatus"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.update.receiver.NodeUpdateStatus"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "update"
+    },
+    {
+      "name": "node_update_status_all",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.update.output.NodeUpdateStatus"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.update.receiver.NodeUpdateStatus"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "update"
+    },
+    {
       "name": "notebook_ask",
       "paramStructure": "by-position",
       "params": [
@@ -211136,6 +211647,17 @@
           "$ref": "#/components/schemas/event.tools_2ereminders.output.ReminderEvent"
         },
         "topic": "tools.reminders",
+        "version": 1
+      },
+      {
+        "exposure": "public",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.update_2eprogress.receiver.UpdateProgress"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.update_2eprogress.output.UpdateProgress"
+        },
+        "topic": "update.progress",
         "version": 1
       },
       {

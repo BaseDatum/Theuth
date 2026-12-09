@@ -1056,6 +1056,7 @@ mod tests {
             hub_pref: mesh::HubPref::Never,
             path: mesh::PeerPath::Offline,
             rtt_ms: None,
+            version: None,
         };
         let s = mesh::EngineStats {
             id: p.id.clone(),
@@ -1073,6 +1074,7 @@ mod tests {
             host: String::new(),
             hub_pref: mesh::HubPref::Eligible,
             class_pinned: false,
+            version: None,
         };
         assert_eq!(describe(&p, Some(&s)), "mesh · vm · harnesses: native, omp");
         assert_eq!(describe(&p, None), "mesh");

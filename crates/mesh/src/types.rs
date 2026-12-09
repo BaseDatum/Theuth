@@ -71,7 +71,15 @@ pub enum HubPref {
 
 /// What kind of machine an engine runs on; feeds the stability score.
 #[derive(
-    Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
     kameo::Reply,
 )]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -114,6 +122,10 @@ pub struct Peer {
     /// 183 §6.7: round-trip time of the live connection, when known.
     #[serde(default)]
     pub rtt_ms: Option<u32>,
+    /// Running engine product version (`engine_stats.version`), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub version: Option<String>,
 }
 
 /// 183 §3.3: how a peer is reached right now.
@@ -237,6 +249,10 @@ pub struct EngineStats {
     /// True when `mesh.class` is explicitly pinned in config (false = auto-detected).
     #[serde(default)]
     pub class_pinned: bool,
+    /// Running engine product version (`platform::version::get()`); `None` from an older engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub version: Option<String>,
 }
 
 /// The training-grade accelerator an engine advertises (126 §8.4), detected

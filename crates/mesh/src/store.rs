@@ -172,6 +172,12 @@ impl Store {
             .await
             .context("add engine_stats.class_pinned")?;
         }
+        if !cols.iter().any(|c| c == "version") {
+            sqlx::query("ALTER TABLE engine_stats ADD COLUMN version TEXT NOT NULL DEFAULT ''")
+                .execute(&pool)
+                .await
+                .context("add engine_stats.version")?;
+        }
         Ok(Self {
             pool,
             me,
@@ -479,9 +485,7 @@ impl Store {
             if stored.as_slice() == pk_bytes.as_slice() {
                 return Ok(false);
             }
-            anyhow::bail!(
-                "refusing ML-DSA-65 key swap for peer {id}: pinned key is immutable"
-            );
+            anyhow::bail!("refusing ML-DSA-65 key swap for peer {id}: pinned key is immutable");
         }
         sqlx::query(
             "INSERT INTO peer_pq_keys (id, mldsa_pk, binding_json, verified_ms) VALUES (?, ?, ?, ?)",
@@ -549,14 +553,14 @@ impl Store {
         let hlc = self.hlc(updated_ms);
         sqlx::query(
             "INSERT INTO engine_stats (id, uptime_since_ms, class, harnesses_json, repos_json, display, gpu,
-                                       hub_pref, first_seen_ms, updated_ms, hlc, accelerator, os, os_name, arch, host, class_pinned)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                       hub_pref, first_seen_ms, updated_ms, hlc, accelerator, os, os_name, arch, host, class_pinned, version)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET uptime_since_ms = excluded.uptime_since_ms, class = excluded.class,
              harnesses_json = excluded.harnesses_json, repos_json = excluded.repos_json, display = excluded.display,
              gpu = excluded.gpu, hub_pref = excluded.hub_pref, first_seen_ms = excluded.first_seen_ms,
              updated_ms = excluded.updated_ms, hlc = excluded.hlc, accelerator = excluded.accelerator,
              os = excluded.os, os_name = excluded.os_name, arch = excluded.arch, host = excluded.host,
-             class_pinned = excluded.class_pinned",
+             class_pinned = excluded.class_pinned, version = excluded.version",
         )
         .bind(&s.id.0)
         .bind(s.uptime_since_ms as i64)
@@ -575,6 +579,7 @@ impl Store {
         .bind(&s.arch)
         .bind(&s.host)
         .bind(i32::from(s.class_pinned))
+        .bind(s.version.as_deref().unwrap_or(""))
         .execute(&self.pool)
         .await?;
         Ok(hlc)
@@ -612,7 +617,7 @@ impl Store {
     /// Every known engine's stats (`availability_30d` filled from the ledger, cached).
     pub async fn stats(&self) -> anyhow::Result<Vec<EngineStats>> {
         let rows = sqlx::query(
-            "SELECT id, uptime_since_ms, class, harnesses_json, repos_json, display, gpu, accelerator, os, os_name, arch, host, hub_pref, class_pinned FROM engine_stats ORDER BY id",
+            "SELECT id, uptime_since_ms, class, harnesses_json, repos_json, display, gpu, accelerator, os, os_name, arch, host, hub_pref, class_pinned, version FROM engine_stats ORDER BY id",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -641,6 +646,10 @@ impl Store {
                 host: r.get("host"),
                 hub_pref: hub_pref_from(&r.get::<String, _>("hub_pref")),
                 class_pinned: r.get::<i32, _>("class_pinned") != 0,
+                version: {
+                    let v: String = r.get("version");
+                    (!v.is_empty()).then_some(v)
+                },
             });
         }
         Ok(out)
@@ -841,7 +850,10 @@ impl Store {
     /// and every delete flows through the normal replicated write path (`_replica_log`
     /// is never suppressed) so peers converge cleanly. Processes rows in bounded batches
     /// of at most [`COMPACT_BATCH_SIZE`] per short transaction.
-    pub async fn compact_availability(&self, now_ms: u64) -> anyhow::Result<AvailabilityCompaction> {
+    pub async fn compact_availability(
+        &self,
+        now_ms: u64,
+    ) -> anyhow::Result<AvailabilityCompaction> {
         let cutoff = now_ms.saturating_sub(WINDOW_MS) as i64;
         let subjects: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT subject FROM availability WHERE observer = ? ORDER BY subject",
@@ -857,20 +869,17 @@ impl Store {
             let mut subject_changed = false;
 
             loop {
-                let rows = fetch_own_availability_batch(
-                    &self.pool,
-                    &self.me.0,
-                    &subject,
-                    cursor.as_ref(),
-                )
-                .await?;
+                let rows =
+                    fetch_own_availability_batch(&self.pool, &self.me.0, &subject, cursor.as_ref())
+                        .await?;
                 if rows.is_empty() {
                     break;
                 }
                 let batch_len = rows.len();
                 let latest_id =
                     fetch_latest_own_availability_id(&self.pool, &self.me.0, &subject).await?;
-                let plan = plan_compaction_batch(&rows, latest_id.as_deref(), carry.clone(), cutoff);
+                let plan =
+                    plan_compaction_batch(&rows, latest_id.as_deref(), carry.clone(), cutoff);
 
                 if plan.is_empty() {
                     cursor = plan.next_cursor;
@@ -884,13 +893,9 @@ impl Store {
                 // Re-read the bounded chunk inside a short write transaction so `latest_id`
                 // and mutations are atomic with concurrent `availability_open`/`touch`.
                 let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-                let tx_rows = fetch_own_availability_batch(
-                    &mut *tx,
-                    &self.me.0,
-                    &subject,
-                    cursor.as_ref(),
-                )
-                .await?;
+                let tx_rows =
+                    fetch_own_availability_batch(&mut *tx, &self.me.0, &subject, cursor.as_ref())
+                        .await?;
                 if tx_rows.is_empty() {
                     tx.commit().await?;
                     break;
@@ -1150,7 +1155,9 @@ fn plan_compaction_batch(
         }
         None => None,
     };
-    let next_cursor = rows.last().map(|(id, from_ms, _, _)| (*from_ms, id.clone()));
+    let next_cursor = rows
+        .last()
+        .map(|(id, from_ms, _, _)| (*from_ms, id.clone()));
 
     CompactionBatchPlan {
         expired_ids,
@@ -1347,6 +1354,7 @@ mod tests {
             host: "xeus".into(),
             hub_pref: HubPref::Prefer,
             class_pinned: true,
+            version: Some("2.34.0".into()),
         };
         let hlc = store
             .put_stats(&stats, HubPref::Prefer, 5, 3_000)
@@ -1408,9 +1416,10 @@ mod tests {
             .unwrap();
         let batch = handle.flush().await.unwrap().expect("updated stats batch");
         assert!(
-            batch.changes.iter().any(|c| {
-                c.table == "engine_stats" && c.column.as_deref() == Some("hub_pref")
-            }),
+            batch
+                .changes
+                .iter()
+                .any(|c| { c.table == "engine_stats" && c.column.as_deref() == Some("hub_pref") }),
             "hub_pref update must replicate: {batch:?}"
         );
         assert!(
@@ -1851,7 +1860,10 @@ mod tests {
 
         let t0 = 1_000_000u64;
         // Repeated opens with the same state extend the open row rather than inserting duplicates.
-        store.availability_open(&me, &peer, false, t0).await.unwrap();
+        store
+            .availability_open(&me, &peer, false, t0)
+            .await
+            .unwrap();
         store
             .availability_open(&me, &peer, false, t0 + 10_000)
             .await
@@ -1882,10 +1894,7 @@ mod tests {
         assert_eq!(count, 2);
 
         // 30_000 ms down + 30_000 ms up = 0.5 availability.
-        let ratio = store
-            .availability_30d(&peer, t0 + 60_000)
-            .await
-            .unwrap();
+        let ratio = store.availability_30d(&peer, t0 + 60_000).await.unwrap();
         assert!((ratio - 0.5).abs() < 1e-6, "ratio={ratio}");
     }
 
@@ -2050,9 +2059,9 @@ mod tests {
         assert_eq!(final_a.len(), 8);
         assert_eq!(final_a.iter().filter(|r| r.1 == "b").count(), 4);
         assert!(
-            final_a
-                .iter()
-                .any(|r| r.0 == format!("a|peer|{}|8", t0 + 800_000) && r.4 == (t0 + 900_000) as i64),
+            final_a.iter().any(
+                |r| r.0 == format!("a|peer|{}|8", t0 + 800_000) && r.4 == (t0 + 900_000) as i64
+            ),
             "A's latest row must remain untouched: {final_a:?}"
         );
 
@@ -2187,7 +2196,10 @@ mod tests {
         .fetch_one(store.pool())
         .await
         .unwrap();
-        assert_eq!(redundant, 0, "redundant availability_subject index must be dropped");
+        assert_eq!(
+            redundant, 0,
+            "redundant availability_subject index must be dropped"
+        );
 
         let plan: Vec<String> = sqlx::query(
             "EXPLAIN QUERY PLAN SELECT from_ms, to_ms, reachable FROM availability WHERE subject = ? AND to_ms > ?",

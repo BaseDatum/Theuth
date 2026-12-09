@@ -4154,6 +4154,7 @@ mod tests {
                 hub_pref: mesh::HubPref::Eligible,
                 path: mesh::PeerPath::Offline,
                 rtt_ms: None,
+                version: None,
             }],
             ..Default::default()
         };
@@ -4501,6 +4502,7 @@ mod tests {
             hub_pref: mesh::HubPref::Eligible,
             path: mesh::PeerPath::Offline,
             rtt_ms: None,
+            version: None,
         };
         let waiting: Vec<tasks::Task> = (1..=7)
             .map(|i| {

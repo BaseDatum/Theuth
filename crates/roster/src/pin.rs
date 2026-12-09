@@ -126,6 +126,7 @@ mod tests {
                 hub_pref: mesh::HubPref::Never,
                 path: mesh::PeerPath::Offline,
                 rtt_ms: None,
+                version: None,
             }],
             lease: mesh::LeaseState {
                 holder: None,

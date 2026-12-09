@@ -436,6 +436,7 @@ mod tests {
                 host: String::new(),
                 hub_pref: mesh::HubPref::Eligible,
                 class_pinned: false,
+                version: None,
             },
         }
     }
