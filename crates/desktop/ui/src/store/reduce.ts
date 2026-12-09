@@ -1013,6 +1013,15 @@ export function apply(
         ? slice
         : { ...slice, queued };
     }
+    // A `hold_queue` Stop kept these out of the drain: they stay queued, flagged, and start no turn. A later input (and its
+    // turn) leaves them held; only a release, a discard (`InputWithdrawn`) or a withdraw takes the flag off or the chip away.
+    case "QueueHeld":
+    case "QueueReleased": {
+      const held = e.type === "QueueHeld";
+      const moves = (q: { id: string; held?: boolean }) => e.ids.includes(q.id) && Boolean(q.held) !== held;
+      if (!slice.queued.some(moves)) return slice;
+      return { ...slice, queued: slice.queued.map((q) => (moves(q) ? { ...q, held } : q)) };
+    }
     case "MessageDelivered":
       // 171F B4: a quiet cell run's result (`from: "cell <name>"`) shows in the cell itself, then with the message it joins.
       if (e.from.startsWith("cell ")) return slice;
