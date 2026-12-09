@@ -5,7 +5,7 @@ import type { CostCells } from "@/rpc/bindings/method.agent.output"
 import type { CostCube } from "@/rpc/bindings/method.agent.output"
 import type { CostRootEntry } from "@/rpc/bindings/method.agent.output"
 import { costsFixture } from '@/dev/costs-fixture'
-import { breakdown, emptyCube, heat, HOUR_MS, index, merge, options, previousPeriod, series, sessions, toCsv, tokenSeries, totals } from './cube'
+import { breakdown, emptyCube, heat, HOUR_MS, index, KIND_LABEL, merge, options, previousPeriod, series, sessions, toCsv, tokenSeries, totals } from './cube'
 import { resetIn } from './format'
 import { effectiveGran, granBlock, resolveRange, validateCostsSearch } from './search'
 
@@ -191,6 +191,20 @@ test('CSV: one line per bucket, a column per series, total and previous; labels 
     '2026-10-05T00:00:00.000Z,Mon 5 Oct 2026,0.000000,0.000000,0.000000,0.000000',
     '',
   ])
+})
+
+test('the ledger kind `invoke` shows as Invoke under its session; an unknown kind still shows raw', () => {
+  const ix = index(cube([{ hour: h('2026-10-04T05:00:00Z'), kind: 0, usd: 2, root: 1 }, { hour: h('2026-10-04T06:00:00Z'), kind: 1, usd: 1, root: 1 }], { kinds: ['invoke', 'future_kind'] }), 'UTC')
+  const r = range('2026-10-04T00:00:00Z', '2026-10-05T00:00:00Z')
+  expect(KIND_LABEL.invoke).toBe('Invoke')
+  expect(breakdown(ix, r, {}, 'kind').map((x) => [x.id, x.label])).toEqual([['invoke', 'Invoke'], ['future_kind', 'future_kind']])
+  expect(options(ix, r, {}).kind.map((x) => [x.id, x.label])).toEqual([['invoke', 'Invoke'], ['future_kind', 'future_kind']])
+  // Filtered by kind, the spend stays on the calling session's owner; ids and the CSV keep the raw kind.
+  const s = series(ix, { ...r, gran: 'day', groupBy: 'kind', metric: 'usd', filters: { kind: ['invoke'] } })
+  expect(s.series.map((x) => [x.id, x.label])).toEqual([['invoke', 'Invoke']])
+  expect(s.total).toBe(2)
+  expect(toCsv(s, 'usd', false).split('\n')[0]).toBe('bucket_start,bucket,invoke,total')
+  expect(breakdown(ix, r, { kind: ['invoke'] }, 'owner').map((x) => [x.label, x.usd])).toEqual([['builder', 2]])
 })
 
 test('the ledger kind `endless` shows as Fractal context; ids, filters and the CSV keep `endless`', () => {

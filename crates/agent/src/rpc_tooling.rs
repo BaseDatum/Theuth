@@ -251,6 +251,14 @@ async fn run_session_python(
     let cwd = tools::seat::seat_of(session)
         .cwd
         .unwrap_or_else(|| rt.data_dir.clone());
+    let spawn_limit = match rpc_core::lookup::<Agents>(agent::AGENT_ACTOR) {
+        Ok(agents) => agents
+            .ask(agent::supervisor::SpawnLimit(session))
+            .await
+            .ok()
+            .flatten(),
+        Err(_) => None,
+    };
     let cx = agent::repl::RunCx {
         session,
         turn: TurnId::new(),
@@ -261,6 +269,7 @@ async fn run_session_python(
         permit: None,
         local: Vec::new(),
         endless: None,
+        spawn_limit,
     };
     let mut repl = agent::repl::Repl::open(&pool, session, &rt.data_dir, cx).await;
     let call_id = format!("mcp-py-{}", Uuid::now_v7());

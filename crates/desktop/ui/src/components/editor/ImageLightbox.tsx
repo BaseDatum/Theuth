@@ -7,6 +7,7 @@ import { notify as toast } from '@/lib/notify'
 import { isDesktop, openExternal } from '@/lib/platform'
 import { useConnection } from '@/store/connection'
 import { cn } from 'cn'
+import { noSidebarSwipe } from '@/lib/sidebar-swipe'
 import { safeChromeStyle } from '@/components/ui/safe-chrome'
 
 export type ImageLightboxProps = {
@@ -454,6 +455,7 @@ export function ImageLightbox({ open, src: initialSrc, resolveSrc, name, caption
       <div
         ref={stageRef}
         data-pinch-zoom=""
+        {...noSidebarSwipe}
         className="note-lightbox-stage relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-4 py-2"
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}

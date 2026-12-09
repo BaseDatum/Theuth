@@ -5,6 +5,9 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, expect, type Mock, test, vi } from 'vitest'
 import type * as Rpc from '@/lib/rpc'
 import { queryKeys, useInvalidateOn } from '@/lib/rpc'
+import { harnessOptionsKey } from '@/lib/harness-options'
+import { notify } from '@/lib/notify'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import type { ConfigOption } from "@/rpc/bindings/method.agent.output"
 import type { ModelInfo } from "@/rpc/bindings/method.agent.output"
 import { useConnection } from '@/store/connection'
@@ -630,4 +633,112 @@ test('a local chat is unchanged: its model alone, no machine marker, the engine\
   await vi.waitFor(() => expect(chipText(p.host)).toBe('Claude Opus 4.1'))
   expect(list_models).toHaveBeenCalledWith(null)
   expect(p.host.textContent).not.toMatch(/\bon\b/)
+})
+
+// ── an idle external-harness session: the picker is always the picker ─────────────────────────────────────────────
+
+const idleHarness = async (api: Record<string, unknown>, running: boolean, room?: number) => {
+  engine()
+  seed('h1', { agent: 'omp', harnessModel: 'Claude Opus 4.8', running })
+  rpc.api = { list_sessions: async () => [], list_models: async () => catalog, ...api }
+  const qc = qcFor()
+  const p = await mount(createElement(QueryClientProvider, { client: qc }, createElement(TooltipProvider, null, createElement(ComposerModel, { session: 'h1', room }))))
+  const buttons = () => [...p.host.querySelectorAll('button')]
+  const resume = () => buttons().find((b) => b.textContent?.trim() === 'Resume')
+  return { p, qc, buttons, resume, trigger: () => p.host.querySelector<HTMLElement>('[data-tour="chat-model"]') }
+}
+const PLAIN = /harness process not running|External harness/
+
+for (const [name, size] of [['desktop', null], ['phone 390 px (touch dialog)', { w: 390, h: 844 }]] as const) {
+  test(`${name}: a turn ends on an external-harness session whose options refetch fails: the picker stays (cached options), opens, sets the model while idle, and Resume sits beside it`, async () => {
+    const view = size ? phone(size) : null
+    try {
+      let down = false
+      const harness_options = vi.fn(async () => {
+        if (down) throw new Error('omp: harness process not running')
+        return omp
+      })
+      const set_harness_option = vi.fn(async () => ({ options: omp, pending: false }))
+      const { p, qc, buttons, resume, trigger } = await idleHarness({ harness_options, set_harness_option }, true)
+      await vi.waitFor(() => expect(trigger()?.textContent).toContain('omp · Claude Opus 4.8'))
+      expect(resume()).toBeUndefined()
+      // The turn ends; the TurnFinished refresh finds the process gone.
+      down = true
+      await act(async () => seed('h1', { agent: 'omp', harnessModel: 'Claude Opus 4.8', running: false }))
+      await act(async () => void (await qc.invalidateQueries({ queryKey: harnessOptionsKey('h1') })))
+      await vi.waitFor(() => expect(resume()).toBeDefined())
+      // Not the plain-text label: the trigger is there, a button, and Resume is its sibling right after it.
+      expect(trigger()?.tagName).toBe('BUTTON')
+      expect(p.host.querySelector(`[title*="harness process not running"], [title="External harness"]`)).toBeNull()
+      expect(buttons().map((b) => b.textContent?.trim())).toEqual([expect.stringContaining('omp · Claude Opus 4.8'), 'Resume'])
+      // It opens (popover, or the touch dialog on a phone) on the cached options, and a pick while idle reaches the engine.
+      await p.click(trigger()!)
+      await p.click(document.querySelector('[data-value="provider:openai"]')!)
+      await p.click(document.querySelector('[data-value="model:openai/gpt-5.4"]')!)
+      expect(set_harness_option).toHaveBeenCalledWith('h1', 'model', 'openai/gpt-5.4')
+      expect(PLAIN.test(p.host.textContent ?? '')).toBe(false)
+    } finally {
+      view?.restore()
+    }
+  })
+}
+
+test('a failing set_harness_option while idle shows the failure as a toast (the pick is not swallowed)', async () => {
+  const error = vi.spyOn(notify, 'error').mockImplementation((() => '') as never)
+  const set_harness_option = vi.fn(async () => {
+    throw new Error('omp: harness process not running')
+  })
+  const { p, trigger } = await idleHarness({ harness_options: async () => omp, set_harness_option }, false)
+  await vi.waitFor(() => expect(trigger()?.tagName).toBe('BUTTON'))
+  await p.click(trigger()!)
+  await p.click(document.querySelector('[data-value="provider:openai"]')!)
+  await p.click(document.querySelector('[data-value="model:openai/gpt-5.4"]')!)
+  expect(set_harness_option).toHaveBeenCalledWith('h1', 'model', 'openai/gpt-5.4')
+  expect(error).toHaveBeenCalledWith('omp: harness process not running')
+  error.mockRestore()
+})
+
+test('options never loaded and the process is gone: the plain label with Resume; a successful Resume press reads the options again (the harness connects a moment later) and the picker replaces the label', async () => {
+  let resumed = false
+  let connected = false
+  const harness_options = vi.fn(async () => {
+    if (!connected) throw new Error('omp: harness process not running')
+    return omp
+  })
+  const resume_child = vi.fn(async () => {
+    resumed = true
+    // The process answers only on the read after the next one: `resume_child` returned before it connected.
+    setTimeout(() => (connected = true), 100)
+    return 'idle' as const
+  })
+  const { p, resume, trigger } = await idleHarness({ harness_options, resume_child }, false)
+  await vi.waitFor(() => expect(resume()).toBeDefined())
+  expect(trigger()).toBeNull()
+  await p.click(resume()!)
+  expect(resume_child).toHaveBeenCalledWith('h1')
+  expect(resumed).toBe(true)
+  await vi.waitFor(() => expect(trigger()?.tagName).toBe('BUTTON'), { timeout: 4000 })
+  await vi.waitFor(() => expect(resume()).toBeUndefined())
+  expect(trigger()?.textContent).toContain('omp · Claude Opus 4.8')
+  expect(harness_options.mock.calls.length).toBeGreaterThan(2)
+})
+
+test('a bar with room for the icon only: Resume does not crowd the sparkle trigger; it is the last row of the open picker and presses resume_child', async () => {
+  let down = false
+  const resume_child = vi.fn(async () => 'idle' as const)
+  const harness_options = async () => {
+    if (down) throw new Error('omp: harness process not running')
+    return omp
+  }
+  const { p, qc, buttons, trigger } = await idleHarness({ harness_options, resume_child }, false, 40)
+  await vi.waitFor(() => expect(trigger()?.getAttribute('data-step')).toBe('3'))
+  down = true
+  await act(async () => void (await qc.invalidateQueries({ queryKey: harnessOptionsKey('h1') })))
+  await vi.waitFor(() => expect(qc.getQueryState(harnessOptionsKey('h1'))?.status).toBe('error'))
+  expect(buttons()).toHaveLength(1)
+  await p.click(trigger()!)
+  const row = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Resume')!
+  expect(row).toBeDefined()
+  await p.click(row)
+  expect(resume_child).toHaveBeenCalledWith('h1')
 })

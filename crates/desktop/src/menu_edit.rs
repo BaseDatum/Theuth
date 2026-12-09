@@ -31,6 +31,8 @@ use objc2::{ClassType, MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{NSApp, NSView};
 use objc2_foundation::{NSError, NSString};
 use objc2_web_kit::WKWebView;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 /// Tauri event name emitted to the focused window for Edit-menu actions.
@@ -212,6 +214,34 @@ fn dispatch_paste_plain(host_view: *mut std::ffi::c_void) {
     }
 }
 
+/// `with_view` hands the webview to a closure; `forward` runs inside it (AppKit only) and says whether the
+/// action went to a native child webview; `emit` runs after `with_view` returned, only when it did not.
+///
+/// Why `emit` must not run inside the closure: on the main thread tauri-runtime-wry runs
+/// `WebviewDispatch::with_webview` inline, with the temporary `MutexGuard` of the dispatcher's
+/// `window_id: Arc<Mutex<WindowId>>` still alive (`tauri-runtime-wry` `lib.rs`, `with_webview`). `emit_to`
+/// evaluates JS on the target webview, whose dispatcher shares that `Arc` (`eval_script` locks it again), so
+/// an emit from inside the closure locks a non-reentrant pthread mutex the main thread already holds, and
+/// the app hangs for good.
+///
+/// The closure must have run by the time `with_view` returns (true on the main thread, where it is inline);
+/// [`dispatch`] hops to the main thread first. A closure that never ran reads as "not forwarded".
+fn forward_then_emit<V, E>(
+    with_view: impl FnOnce(Box<dyn FnOnce(V) + Send>) -> Result<(), E>,
+    forward: impl FnOnce(V) -> bool + Send + 'static,
+    emit: impl FnOnce(),
+) -> Result<(), E> {
+    let forwarded = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&forwarded);
+    with_view(Box::new(move |view| {
+        seen.store(forward(view), Ordering::Release);
+    }))?;
+    if !forwarded.load(Ordering::Acquire) {
+        emit();
+    }
+    Ok(())
+}
+
 /// Dispatch an Edit-menu [`Action`] to the currently focused window.
 pub fn dispatch(app: &AppHandle, action: Action) {
     let Some(win) = focused_window(app) else {
@@ -223,12 +253,20 @@ pub fn dispatch(app: &AppHandle, action: Action) {
             tracing::warn!(window = %win.label(), action = action.payload(), error = %e, "menu:edit paste_plain dispatch");
         }
     } else if let Some(native_sel) = action.native_selector() {
-        let handle = app.clone();
-        if let Err(e) = win.with_webview(move |wv| {
-            if !forward_to_child_webview(wv.inner(), native_sel) {
-                emit(&handle, &label, action);
+        if MainThreadMarker::new().is_none() {
+            // `with_webview` only runs inline on the main thread; `forward_then_emit` relies on that.
+            let handle = app.clone();
+            if let Err(e) = app.run_on_main_thread(move || dispatch(&handle, action)) {
+                tracing::warn!(action = action.payload(), error = %e, "menu:edit main-thread hop");
             }
-        }) {
+            return;
+        }
+        let res = forward_then_emit(
+            |f| win.with_webview(move |wv| f(wv.inner())),
+            move |view: *mut std::ffi::c_void| forward_to_child_webview(view, native_sel),
+            || emit(app, &label, action),
+        );
+        if let Err(e) = res {
             tracing::warn!(window = %win.label(), action = action.payload(), error = %e, "menu:edit webview dispatch");
         }
     } else {
@@ -286,5 +324,62 @@ mod tests {
         assert!(is_edit_target("popout-1"));
         assert!(is_edit_target("island"));
         assert!(!is_edit_target("overlay-0"));
+    }
+
+    /// Stand-in for `WebviewDispatch::with_webview` on the main thread: runs the closure inline while a
+    /// non-reentrant mutex (the dispatcher's `window_id`) is held, as tauri-runtime-wry does.
+    fn inline_with_view<'a>(
+        window_id: &'a std::sync::Mutex<()>,
+        log: &'a std::sync::Mutex<Vec<&'static str>>,
+    ) -> impl FnOnce(Box<dyn FnOnce(()) + Send>) -> Result<(), ()> + 'a {
+        move |f| {
+            let _guard = window_id.lock().unwrap();
+            log.lock().unwrap().push("with_view");
+            f(());
+            log.lock().unwrap().push("with_view done");
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn emit_runs_after_the_webview_closure_released_the_dispatcher_lock() {
+        let window_id = std::sync::Mutex::new(());
+        let log = std::sync::Mutex::new(Vec::new());
+        let res = forward_then_emit(
+            inline_with_view(&window_id, &log),
+            |()| false,
+            || {
+                // The real `emit_to` -> `eval_script` locks `window_id`; inside the closure it never returns.
+                assert!(window_id.try_lock().is_ok(), "emit ran while with_webview held the lock");
+                log.lock().unwrap().push("emit");
+            },
+        );
+        assert_eq!(res, Ok(()));
+        assert_eq!(*log.lock().unwrap(), ["with_view", "with_view done", "emit"]);
+    }
+
+    #[test]
+    fn forwarded_to_a_child_webview_does_not_emit() {
+        let window_id = std::sync::Mutex::new(());
+        let log = std::sync::Mutex::new(Vec::new());
+        let res = forward_then_emit(
+            inline_with_view(&window_id, &log),
+            |()| true,
+            || log.lock().unwrap().push("emit"),
+        );
+        assert_eq!(res, Ok(()));
+        assert_eq!(*log.lock().unwrap(), ["with_view", "with_view done"]);
+    }
+
+    #[test]
+    fn failed_with_webview_neither_forwards_nor_emits() {
+        let mut emitted = false;
+        let res = forward_then_emit(
+            |_f: Box<dyn FnOnce(()) + Send>| Err("gone"),
+            |()| false,
+            || emitted = true,
+        );
+        assert_eq!(res, Err("gone"));
+        assert!(!emitted);
     }
 }

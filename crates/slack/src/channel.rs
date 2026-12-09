@@ -3632,6 +3632,32 @@ pub(crate) mod tests {
         }
     }
 
+    /// A connected-identity handle backed by `FakeApi` (no network calls),
+    /// for lib-level tests that exercise channel startup after vault unseal.
+    pub(crate) fn fake_handle(cfg: SlackConfig, rt: Runtime) -> Handle {
+        let api = Arc::new(FakeApi::default());
+        let stub = Arc::new(Stub {
+            session: SessionId::new(),
+            calls: Mutex::new(Vec::new()),
+            origins: Mutex::new(Vec::new()),
+        });
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let chan = Arc::new(Channel::new(
+            Arc::clone(&api) as Arc<dyn SlackApi>,
+            None,
+            cfg,
+            rt,
+            Arc::clone(&stub) as Arc<dyn Port>,
+            tx,
+        ));
+        let _ = chan.identity.set(Identity {
+            bot_user: "UBOT".into(),
+            team: "T1".into(),
+            owner_dm: Some(OWNER_DM.into()),
+        });
+        Handle { chan }
+    }
+
     impl Fixture {
         /// Binds `DM:100.1` to the stub's session for `user`.
         pub(crate) fn bind(&self, user: &str) -> ThreadKey {

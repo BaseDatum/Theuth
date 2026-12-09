@@ -2426,7 +2426,16 @@ impl AcpChild {
             self.end_continuation().await;
         }
         if self.harness.is_none() || self.turn.is_some() || paused_hold {
-            if let Some(id) = q.id {
+            // Only inputs waiting behind an active turn, a pause hold, or an
+            // already-queued input are queued steers (`InputQueued`). The first
+            // input on a freshly connecting idle harness (`self.harness.is_none()`
+            // with no turn or prior queued item) is the opening turn's own input,
+            // matching native `Session::handle_user_input` and post-connect turns:
+            // emitting `InputQueued` for it produces a spurious queued chip while
+            // connecting and causes clients that already rendered the optimistic
+            // bubble (`markSent`) to append a second user bubble on `InputInjected`.
+            let queued_behind = self.turn.is_some() || paused_hold || !self.queue.is_empty();
+            if queued_behind && let Some(id) = q.id {
                 self.publish(AgentEvent::InputQueued {
                     session: self.id,
                     id,
@@ -7973,5 +7982,113 @@ reports:
         assert_eq!(text2, "second queued");
         rig.fake.end_turn(&p2);
         rig.until_finished().await;
+    }
+
+    /// Regression: on a freshly created root ACP session (e.g. `agy`, `claude-acp`,
+    /// `codex`, `omp`, `opencode`), the first `send_input` arrives with a client
+    /// `InputId` while `Harness::connect` is still in flight (`self.harness.is_none()`).
+    /// It must NOT publish a spurious `InputQueued` (which caused UIs that already
+    /// inserted an optimistic `markSent` bubble to render a second bubble on
+    /// `InputInjected`), and a `user_message_chunk` echo from the ACP harness must
+    /// never record a second user row.
+    #[tokio::test]
+    async fn acp_first_message_while_connecting_records_once_and_does_not_emit_input_queued() {
+        let mut rig = Rig::tuned(Duration::from_secs(3600), |_| {}, false).await;
+
+        let first_id = InputId::new();
+        rig.actor
+            .tell(UserInput {
+                channel: None,
+                id: Some(first_id),
+                text: "hello first turn".into(),
+                files: Vec::new(),
+                ticket: None,
+                scope: None,
+                defer: false,
+                origin: None,
+            })
+            .await
+            .unwrap();
+
+        // A second input arriving while still connecting IS queued behind the first.
+        let queued_second_id = InputId::new();
+        rig.actor
+            .tell(UserInput {
+                channel: None,
+                id: Some(queued_second_id),
+                text: "still connecting second".into(),
+                files: Vec::new(),
+                ticket: None,
+                scope: None,
+                defer: false,
+                origin: None,
+            })
+            .await
+            .unwrap();
+
+        // Complete initialize + session/new as an Antigravity ACP server.
+        rig.fake
+            .handshake(
+                Vec::new(),
+                Some(agent_client_protocol::v1::schema::Implementation::new(
+                    "Antigravity ACP Server",
+                    "1.5.20",
+                )),
+            )
+            .await;
+
+        let (p1, text1) = rig.fake.prompt().await;
+        assert_eq!(text1, "hello first turn");
+        // Echo the user message back as `user_message_chunk` (allowed by ACP),
+        // then stream the assistant reply and finish.
+        rig.fake.update(SessionUpdate::UserMessageChunk(ContentChunk::new(
+            ContentBlock::from("hello first turn"),
+        )));
+        rig.fake.update(chunk("OK"));
+        rig.fake.end_turn(&p1);
+        let evs1 = rig.until_finished().await;
+
+        assert!(
+            !evs1
+                .iter()
+                .any(|e| matches!(e, AgentEvent::InputQueued { id, .. } if *id == first_id)),
+            "opening input while connecting must not emit InputQueued: {evs1:?}"
+        );
+        assert!(
+            evs1.iter()
+                .any(|e| matches!(e, AgentEvent::InputQueued { id, .. } if *id == queued_second_id)),
+            "second input behind a pending opening input must still emit InputQueued: {evs1:?}"
+        );
+        assert_eq!(started(&evs1), 1, "exactly one TurnStarted for turn 1: {evs1:?}");
+
+        // Drain the second turn that was queued behind turn 1.
+        let (p2, text2) = rig.fake.prompt().await;
+        assert_eq!(text2, "still connecting second");
+        rig.fake.update(SessionUpdate::UserMessageChunk(ContentChunk::new(
+            ContentBlock::from("still connecting second"),
+        )));
+        rig.fake.update(chunk("second OK"));
+        rig.fake.end_turn(&p2);
+        let evs2 = rig.until_finished().await;
+        assert_eq!(started(&evs2), 1, "exactly one TurnStarted for turn 2: {evs2:?}");
+
+        // Stored transcript must have exactly one user row per turn.
+        let rows: Vec<(ChatRole, String)> = rig
+            .store
+            .messages(rig.session)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, m)| (m.role, m.content.joined_texts().unwrap_or_default()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (ChatRole::User, "hello first turn".into()),
+                (ChatRole::Assistant, "OK".into()),
+                (ChatRole::User, "still connecting second".into()),
+                (ChatRole::Assistant, "second OK".into()),
+            ]
+        );
     }
 }

@@ -1648,6 +1648,7 @@ impl Ledger {
             .and_then(|p| p.project.as_deref())
             .and_then(|p| agent::project::normalize_project(Some(p)).ok().flatten());
         let mut project = explicit_project.or(inherited_project);
+        tools::project_gate::check_not_archived(project.as_deref())?;
         let resolved_item = self
             .resolve_create_item(input.item.as_deref(), parent.as_ref(), project.as_deref())
             .await?;

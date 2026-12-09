@@ -202,23 +202,24 @@ describe('a mesh switch keeps the sidebar as it was', () => {
   })
 })
 
-// iPad (touch, not a phone): a leftward swipe collapses only from inside the sidebar itself, whatever its width — it
-// used to be any start left of 300 px, so an Inbox card's swipe-left (snooze) beside a 256 px sidebar collapsed it
-// too — and never from a row with its own swipe (a session row's swipe-left archives).
-describe('the touch edge swipe', () => {
+// iPad (touch, not a phone): a leftward swipe collapses the sidebar from anywhere (the content beside it too), and
+// never from a row with its own swipe (`data-swipe`: a session row's swipe-left archives, an Inbox card's snoozes).
+// The full gesture rules are in sidebar.swipe.test.tsx.
+describe('the touch swipe, from the sidebar and the content', () => {
   let seen: ReturnType<typeof useSidebar> | undefined
   const Probe = () => ((seen = useSidebar()), null)
   const swipe = async (target: Element, from: number, to: number) => {
     const ev = (type: string, x: number) => {
       const e = new Event(type, { bubbles: true })
-      Object.defineProperties(e, { pointerType: { value: 'touch' }, isPrimary: { value: true }, clientX: { value: x }, clientY: { value: 100 } })
+      const point = { clientX: x, clientY: 100 }
+      Object.defineProperties(e, { touches: { value: type === 'touchend' ? [] : [point] }, changedTouches: { value: [point] } })
       return e
     }
     await act(async () => {
-      target.dispatchEvent(ev('pointerdown', from))
-      target.dispatchEvent(ev('pointermove', (from + to) / 2))
-      target.dispatchEvent(ev('pointermove', to))
-      target.dispatchEvent(ev('pointerup', to))
+      target.dispatchEvent(ev('touchstart', from))
+      target.dispatchEvent(ev('touchmove', (from + to) / 2))
+      target.dispatchEvent(ev('touchmove', to))
+      target.dispatchEvent(ev('touchend', to))
     })
   }
   const ipad = async () => {
@@ -234,10 +235,10 @@ describe('the touch edge swipe', () => {
     )
   }
 
-  test('a swipe-left that starts outside the sidebar (an Inbox card beside it) leaves it open, even within 300 px', async () => {
+  test('a swipe-left that starts beside the sidebar (an Inbox card) collapses it too', async () => {
     const { root } = await ipad()
     await swipe(document.querySelector('[data-card]')!, 280, 100)
-    expect(seen!.state).toBe('expanded')
+    expect(seen!.state).toBe('collapsed')
     await act(async () => root.unmount())
   })
 

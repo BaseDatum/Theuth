@@ -132,7 +132,11 @@ test('the composer sends a pick at once through its own submit, and any send dro
   expect(effect).toContain('void submit(undefined, false, item)')
   expect(src).toContain('const line = spoken ?? typed ?? text.trim()')
   // Every submit (typed, spoken or a pick) dismisses before it sends.
-  const submit = src.slice(src.indexOf('const submit = async'), src.indexOf('const submit = async') + 900)
+  const submitStart = src.indexOf('  const submit = async')
+  const submitEnd = src.indexOf('\n  }\n', submitStart)
+  expect(submitStart).toBeGreaterThan(-1)
+  expect(submitEnd).toBeGreaterThan(submitStart)
+  const submit = src.slice(submitStart, submitEnd)
   expect(submit).toContain('dismissSuggestions(session)')
 })
 

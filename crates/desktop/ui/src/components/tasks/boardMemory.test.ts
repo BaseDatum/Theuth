@@ -88,7 +88,9 @@ test('takeOpenedTask returns the last opened task once', () => {
   expect(takeOpenedTask()).toBeNull()
 })
 
-test('parseBoardSearch keeps view=list/board and drops any other value', () => {
+test('parseBoardSearch keeps view=items/list/board and drops any other value', () => {
+  expect(parseBoardSearch({ view: 'items' })).toEqual({ view: 'items' })
+  expect(parseBoardSearch({ view: 'items', project: 'launch' })).toEqual({ view: 'items', project: 'launch' })
   expect(parseBoardSearch({ view: 'list' })).toEqual({ view: 'list' })
   expect(parseBoardSearch({ view: 'board', project: 'launch' })).toEqual({ view: 'board', project: 'launch' })
   expect(parseBoardSearch({ view: 'grid' })).toEqual({})
@@ -106,23 +108,31 @@ test('the view survives a reload: rememberBoard then recallBoard, per Space', ()
   // The other Space keeps its own choice.
   expect(recallBoard(s)).toEqual({ project: 'launch', view: 'list' })
   expect(recallBoard(s, 'other')).toEqual({})
+  // The items choice is remembered the same way, per Space.
+  rememberBoard({ view: 'items' }, s, 'work')
+  expect(s.map.get(`${BOARD_KEY}:work`)).toBe('{"view":"items"}')
+  expect(recallBoard(s, 'work')).toEqual({ view: 'items' })
+  expect(recallBoard(s)).toEqual({ project: 'launch', view: 'list' })
   s.map.set(BOARD_KEY, '{"view":"kanban"}')
   expect(recallBoard(s)).toEqual({})
 })
 
 test('a bare entry restores a remembered view even with no other filter', () => {
   expect(boardEntryRedirect('enter', {}, { view: 'list' })).toEqual({ view: 'list' })
+  expect(boardEntryRedirect('enter', {}, { view: 'items' })).toEqual({ view: 'items' })
 })
 
-test('resolveView: an explicit URL or saved choice wins, otherwise a phone gets the list', () => {
-  expect(resolveView({}, {}, true)).toBe('list')
-  expect(resolveView({}, {}, false)).toBe('board')
-  expect(resolveView({}, { view: 'board' }, true)).toBe('board')
-  expect(resolveView({}, { view: 'list' }, false)).toBe('list')
-  expect(resolveView({ view: 'list' }, {}, false)).toBe('list')
-  expect(resolveView({ view: 'board' }, { view: 'list' }, true)).toBe('board')
+test('resolveView: an explicit URL or saved choice wins, otherwise the page opens on items (no device decides)', () => {
+  expect(resolveView({}, {})).toBe('items')
+  expect(resolveView({}, { view: 'items' })).toBe('items')
+  expect(resolveView({ view: 'items' }, { view: 'list' })).toBe('items')
+  expect(resolveView({ view: 'board' }, { view: 'items' })).toBe('board')
+  expect(resolveView({}, { view: 'board' })).toBe('board')
+  expect(resolveView({}, { view: 'list' })).toBe('list')
+  expect(resolveView({ view: 'list' }, {})).toBe('list')
+  expect(resolveView({ view: 'board' }, { view: 'list' })).toBe('board')
   // Filters alone are not a view choice.
-  expect(resolveView({ project: 'launch' }, { project: 'sre' }, true)).toBe('list')
+  expect(resolveView({ project: 'launch' }, { project: 'sre' })).toBe('items')
 })
 
 // ---- 242: richer filters -------------------------------------------------------------------------------------------

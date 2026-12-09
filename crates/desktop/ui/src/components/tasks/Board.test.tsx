@@ -8,20 +8,22 @@ import type { BoardSearch } from './boardMemory'
 import { FLAGGED_COST, FLAG_5_2_CALLS, FLAG_7_2, HUGE_COST, THREE_SESSION_COST, TWO_X_COST, costed } from './cost.fixtures'
 
 // The tests drive the real `Board` (its `byId`, `applyFilters`, both views); only data and routing are faked.
-const env = vi.hoisted(() => ({ search: {} as Record<string, unknown>, all: [] as unknown[], phone: false, mesh: undefined as unknown }))
+const env = vi.hoisted(() => ({ search: {} as Record<string, unknown>, all: [] as unknown[], phone: false, mesh: undefined as unknown, navigate: (() => {}) as (o: { search: (s: Record<string, unknown>) => Record<string, unknown>; replace?: boolean }) => void }))
 // Every `useMoveTask().mutate` call: the drag, Start and the list's state menu share it.
 const moves = vi.hoisted(() => ({ mutate: vi.fn() }))
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ to, params, children }: { to: string; params?: { id: string }; children: unknown }) => createElement('a', { href: params ? to.replace('$id', params.id) : to }, children as never),
   useNavigate: () => () => {},
-  getRouteApi: () => ({ useSearch: () => env.search, useNavigate: () => () => {} }),
+  getRouteApi: () => ({ useSearch: () => env.search, useNavigate: () => (o: Parameters<typeof env.navigate>[0]) => env.navigate(o) }),
 }))
 vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => env.phone }))
 vi.mock('@/rpc/capabilities', () => ({ useSupported: () => false }))
 vi.mock('@/components/nav/SectionBand', () => ({ SectionBand: () => null }))
 vi.mock('./NewTaskSheet', () => ({ NewTaskSheet: () => null }))
 vi.mock('./MoveHome', () => ({ CardMenu: () => null }))
+// The items board has its own tests (items/ItemsBoard.test.tsx); here it is a marker with the props the page hands it.
+vi.mock('./items/ItemsBoard', () => ({ ItemsBoard: ({ project }: { project: string }) => createElement('div', { 'data-items-board': project }) }))
 vi.mock('./queries', () => {
   const rows = (f?: { owner?: string | null; project?: string | null; state?: string[] | null }) => {
     const all = env.all as Task[]
@@ -86,6 +88,7 @@ const has = (shown: string[], title: string) => shown.some((s) => s.includes(tit
 
 beforeEach(() => {
   env.phone = false
+  env.navigate = () => {}
   env.mesh = undefined
   localStorage.clear()
   moves.mutate.mockReset()
@@ -314,4 +317,58 @@ describe.each(['board', 'list'] as const)('%s view: task cost', (view) => {
     await titles({ view }, [costed(task({ id: 'z', title: 'Started', state: 'doing' }), { calls: 0, input_tokens: 0, output_tokens: 0, children: 0, sessions: 1 })])
     expect(chip('z')).toBeNull()
   })
+})
+
+// ---- the Items | Board | List toggle -----------------------------------------------------------------------------------------
+
+const viewButtons = (host: Element) => [...host.querySelectorAll<HTMLElement>('[aria-label="Tasks view"] button')]
+const shownView = (host: Element) => (host.querySelector('[data-items-board]') ? 'items' : host.querySelector('[data-state="todo"]') ? 'board' : host.querySelector('ul[aria-label="Tasks"]') ? 'list' : 'none')
+
+test.each([false, true])('the page opens on items with no URL view and no remembered one (phone: %s)', async (phone) => {
+  env.phone = phone
+  await titles({}, MIX)
+  expect(shownView(lastHost)).toBe('items')
+  expect(lastHost.querySelector('[data-state="todo"]')).toBeNull()
+})
+
+test('the toggle reads Items | Board | List, with the current view pressed', async () => {
+  await titles({}, MIX)
+  expect(viewButtons(lastHost).map((b) => b.textContent?.trim())).toEqual(['Items', 'Board', 'List'])
+  expect(viewButtons(lastHost).map((b) => b.getAttribute('aria-checked') ?? b.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false'])
+})
+
+test.each(['board', 'list'] as const)("a device that remembered '%s' keeps it, phone or desktop", async (view) => {
+  for (const phone of [false, true]) {
+    localStorage.setItem('theuth_tasks_board', JSON.stringify({ view }))
+    env.phone = phone
+    await titles({}, MIX)
+    expect(shownView(lastHost)).toBe(view)
+    await unmount()
+    document.body.replaceChildren()
+  }
+})
+
+test('the URL view wins over the remembered one: view=items on a device that kept the list', async () => {
+  localStorage.setItem('theuth_tasks_board', JSON.stringify({ view: 'list' }))
+  await titles({ view: 'items' }, MIX)
+  expect(shownView(lastHost)).toBe('items')
+})
+
+test('choosing a view writes view to the URL search, and the visit is remembered per device', async () => {
+  const calls: Record<string, unknown>[] = []
+  env.navigate = (o) => void calls.push(o.search({ project: 'sre' }))
+  await titles({ view: 'items' }, MIX)
+  await act(async () => viewButtons(lastHost).find((b) => b.textContent?.includes('List'))!.click())
+  expect(calls).toEqual([{ project: 'sre', view: 'list' }])
+  // The device remembers what the URL carried this visit (the router applies the navigation).
+  expect(JSON.parse(localStorage.getItem('theuth_tasks_board') ?? '{}')).toEqual({ view: 'items' })
+})
+
+test("the items page gets the page's project scope", async () => {
+  await titles({ project: 'sre', view: 'items' }, MIX)
+  expect(lastHost.querySelector('[data-items-board]')?.getAttribute('data-items-board')).toBe('sre')
+  await unmount()
+  document.body.replaceChildren()
+  await titles({ project: '', view: 'items' }, MIX)
+  expect(lastHost.querySelector('[data-items-board]')?.getAttribute('data-items-board')).toBe('')
 })

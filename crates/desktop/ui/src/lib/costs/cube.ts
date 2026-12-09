@@ -18,7 +18,7 @@ export const MAX_HOUR_DAYS = 7
 export const BASES: readonly CostBasis[] = ['known', 'reported', 'estimated', 'unpriced']
 export const BASIS_LABEL: Record<CostBasis, string> = { known: 'Known', reported: 'Reported', estimated: 'Estimated', unpriced: 'Unpriced' }
 /** How a ledger kind is shown; the stored kind, the RPC values, filter ids and the CSV keep the raw kind. */
-export const KIND_LABEL: Readonly<Record<string, string>> = { endless: 'Fractal context' }
+export const KIND_LABEL: Readonly<Record<string, string>> = { endless: 'Fractal context', invoke: 'Invoke' }
 /** D2: known = malachite, reported = lapis, estimated = sand, unpriced = slate. */
 export const BASIS_COLOR: Record<CostBasis, string> = { known: 'var(--chart-4)', reported: 'var(--chart-3)', estimated: 'var(--chart-2)', unpriced: 'var(--chart-6)' }
 

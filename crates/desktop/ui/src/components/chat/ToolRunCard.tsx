@@ -2,6 +2,7 @@ import { ChevronRight, Wrench } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { motionAllowed } from '@/lib/animations'
 import { codeDetails, resultLine } from '@/lib/describe'
+import { invokeVisible } from '@/lib/invoke-record'
 import { disclosureKey, useDisclosure } from '@/lib/tool-runs'
 import { cn } from '@/lib/utils'
 import { ToolSpinner } from './Indicators'
@@ -13,6 +14,7 @@ import { Message, PromptCard } from './Message'
 import { Source } from './MessageTool'
 import { PeerGroup } from './PeerGroup'
 import { toolKey, useDisclosed } from './disclosure'
+import { InvokeCard } from './InvokeCard'
 import { labelKind } from './peer-identity'
 import { toolCardFill } from './tool-card'
 import { ToolEnvChips, extractToolCallEnvs } from './ToolEnvChips'
@@ -283,7 +285,7 @@ export function summarizeGroup(group: Run): GroupSummary {
   const failed = done.filter((t) => t.result?.isError)
   const running = !call.interrupted && (call.pending || !call.result)
   const last = done[done.length - 1]
-  const lastLine = last?.result ? `${last.result.isError ? '✗' : '✓'} ${resultLine(last.result.output)}` : null
+  const lastLine = last?.result ? `${last.result.isError ? '✗' : '✓'} ${resultLine(last.name === 'invoke' ? invokeVisible(last.result.output) : last.result.output)}` : null
   const crashed = call.result?.isError === true
   const hint = crashed && call.result ? `✗ ${resultLine(call.result.output)}` : lastLine
   const count = calls.length ? `${calls.length} tool${calls.length === 1 ? '' : 's'}` : running ? '' : 'ran code'
@@ -487,6 +489,7 @@ function PythonGroup({ group, prompts, session }: { group: Run; prompts: Prompt[
   const [open, setOpen] = useDisclosure(disclosureKey('run', call.callId), member)
   const { text, running, failed, hint } = summarizeGroup(group)
   const runEnvs = collectRunEnvs(group)
+  const invokeCalls = calls.filter((e): e is Tool => e.kind === 'tool' && e.name === 'invoke')
   const { result } = call
   const { headerRef, foldIn, hintTick, pulseAbsorb } = useRunStackMotion(group.length, running, hint)
   const fold = useToolFold(open, pulseAbsorb)
@@ -516,7 +519,14 @@ function PythonGroup({ group, prompts, session }: { group: Run; prompts: Prompt[
               fold.phase === 'exiting' && 'tool-fold-out',
             )}
           >
-            {calls.map((e) => <Message key={e.id} entry={e} prompts={null} session={session} />)}
+            {calls.map((e) =>
+              e.kind === 'tool' && e.name === 'invoke' ? (
+                // One card for all of the cell's `invoke` calls, where the first of them sits.
+                e === invokeCalls[0] && <InvokeCard key={e.id} calls={invokeCalls} />
+              ) : (
+                <Message key={e.id} entry={e} prompts={null} session={session} />
+              ),
+            )}
           </div>
         </div>
       )}

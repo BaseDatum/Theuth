@@ -209,7 +209,11 @@ impl Ledger {
         Ok(Some(item))
     }
 
-    /// Resolve a task's initial item on `task_create` (explicit override, else inherit parent's item).
+    /// Resolve a task's initial item on `task_create`:
+    /// 1. Explicit `item` always wins (`""` / `"none"` detaches, `"Upkeep"` ensures Upkeep, else item id).
+    /// 2. Else, if `parent` has an item, inherit the parent's item.
+    /// 3. Else, if `project` is set, default to the project's built-in Upkeep item (auto-created if missing).
+    /// 4. Else (`project` is `None`), leave `item: None` without inventing a project.
     pub(crate) async fn resolve_create_item(
         &self,
         explicit: Option<&str>,
@@ -219,8 +223,13 @@ impl Ledger {
         if let Some(raw) = explicit {
             return self.resolve_item_ref(raw, project).await;
         }
-        if let Some(iid) = parent.and_then(|p| p.item.as_ref()) {
-            return self.store.get_item(iid).await.map_err(db);
+        if let Some(iid) = parent.and_then(|p| p.item.as_ref())
+            && let Some(item) = self.store.get_item(iid).await.map_err(db)?
+        {
+            return Ok(Some(item));
+        }
+        if let Some(proj) = project {
+            return Ok(Some(self.ensure_upkeep(Some(proj)).await?));
         }
         Ok(None)
     }
@@ -1802,5 +1811,167 @@ mod tests {
             move_err.contains("cannot move the built-in Upkeep item"),
             "unexpected error: {move_err}"
         );
+    }
+
+    #[tokio::test]
+    async fn task_create_no_item_inherits_parent_item() {
+        let r = rig().await;
+        let item_a = r
+            .ledger
+            .create_item(
+                ItemCreate {
+                    name: "Parent Item".into(),
+                    outcome: "Ship parent work".into(),
+                    project: Some("theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+
+        let mut parent_in = mk_task("parent task", Owner::Agent("ops".into()));
+        parent_in.item = Some(item_a.id.0.clone());
+        let parent = r
+            .ledger
+            .create(parent_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+
+        let mut child_in = mk_task("child task", Owner::Agent("ops".into()));
+        child_in.parent = Some(parent.id.clone());
+        child_in.item = None;
+        let child = r
+            .ledger
+            .create(child_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+        assert_eq!(child.item.as_ref(), Some(&item_a.id));
+    }
+
+    #[tokio::test]
+    async fn task_create_no_item_no_parent_defaults_to_project_upkeep() {
+        let r = rig().await;
+        assert!(
+            r.ledger
+                .list_items(&ItemFilter {
+                    project: Some("theuth".into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .is_empty(),
+            "no Upkeep should exist before the first defaulted task"
+        );
+
+        let mut t1_in = mk_task("standalone bug 1", Owner::Agent("ops".into()));
+        t1_in.parent = None;
+        t1_in.item = None;
+        let t1 = r
+            .ledger
+            .create(t1_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+        let upkeep_id = t1
+            .item
+            .clone()
+            .expect("task with project and no item/parent must default to Upkeep");
+        let upkeep = r.ledger.get_item(&upkeep_id).await.unwrap();
+        assert!(upkeep.is_upkeep);
+        assert_eq!(upkeep.name, UPKEEP_NAME);
+        assert_eq!(upkeep.project.as_deref(), Some("theuth"));
+
+        // Second task reuses the same per-project Upkeep without creating a duplicate.
+        let mut t2_in = mk_task("standalone bug 2", Owner::Agent("ops".into()));
+        t2_in.parent = None;
+        t2_in.item = None;
+        let t2 = r
+            .ledger
+            .create(t2_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+        assert_eq!(t2.item.as_ref(), Some(&upkeep_id));
+        let listed = r
+            .ledger
+            .list_items(&ItemFilter {
+                project: Some("theuth".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+
+        // Task with no project and no parent stays unfiled (does not invent a project).
+        let mut no_proj_in = mk_task("unscoped task", Owner::Agent("ops".into()));
+        no_proj_in.project = None;
+        no_proj_in.parent = None;
+        no_proj_in.item = None;
+        let no_proj = r
+            .ledger
+            .create(no_proj_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+        assert_eq!(no_proj.project, None);
+        assert_eq!(no_proj.item, None);
+    }
+
+    #[tokio::test]
+    async fn task_create_explicit_item_wins_over_parent() {
+        let r = rig().await;
+        let item_a = r
+            .ledger
+            .create_item(
+                ItemCreate {
+                    name: "Item A".into(),
+                    outcome: "Outcome A".into(),
+                    project: Some("theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+        let item_b = r
+            .ledger
+            .create_item(
+                ItemCreate {
+                    name: "Item B".into(),
+                    outcome: "Outcome B".into(),
+                    project: Some("theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+
+        let mut parent_in = mk_task("parent", Owner::Agent("ops".into()));
+        parent_in.item = Some(item_a.id.0.clone());
+        let parent = r
+            .ledger
+            .create(parent_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+
+        let mut child_in = mk_task("child override", Owner::Agent("ops".into()));
+        child_in.parent = Some(parent.id.clone());
+        child_in.item = Some(item_b.id.0.clone());
+        let child = r
+            .ledger
+            .create(child_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+        assert_eq!(child.item.as_ref(), Some(&item_b.id));
+
+        // Explicit "none" detaches even when both parent and project exist.
+        let mut detach_in = mk_task("child detached", Owner::Agent("ops".into()));
+        detach_in.parent = Some(parent.id.clone());
+        detach_in.item = Some("none".into());
+        let detached = r
+            .ledger
+            .create(detach_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+        assert_eq!(detached.item, None);
     }
 }
