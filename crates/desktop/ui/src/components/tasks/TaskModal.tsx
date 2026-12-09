@@ -93,6 +93,8 @@ export type TaskModalProps =
       initialParent?: string | null
       initialBlockedBy?: Task[]
       initialState?: 'backlog' | 'todo'
+      /** Create the task in this item (`task_create { item }`); the caller makes `project` the item's. */
+      initialItem?: string | null
       onCreated?: (task: Task) => void
     }
   | {
@@ -308,6 +310,7 @@ export function TaskModal(props: TaskModalProps): JSX.Element {
         initialParent={props.initialParent ?? null}
         initialBlockedBy={props.initialBlockedBy}
         initialState={props.initialState}
+        initialItem={props.initialItem ?? null}
         onCreated={props.onCreated}
       />
     )
@@ -377,6 +380,7 @@ export interface CreateTaskFormProps {
   initialParent?: string | null
   initialBlockedBy?: Task[]
   initialState?: 'backlog' | 'todo'
+  initialItem?: string | null
   onClose: () => void
   onCreated?: (task: Task) => void
 }
@@ -388,6 +392,7 @@ function CreateTaskModal({
   initialParent,
   initialBlockedBy,
   initialState,
+  initialItem,
   onCreated,
 }: {
   open: boolean
@@ -396,6 +401,7 @@ function CreateTaskModal({
   initialParent: string | null
   initialBlockedBy?: Task[]
   initialState?: 'backlog' | 'todo'
+  initialItem: string | null
   onCreated?: (task: Task) => void
 }) {
   const phone = useIsMobile()
@@ -410,6 +416,7 @@ function CreateTaskModal({
           initialParent={initialParent}
           initialBlockedBy={initialBlockedBy}
           initialState={initialState}
+          initialItem={initialItem}
           onClose={() => onOpenChange(false)}
           onCreated={onCreated}
         />
@@ -425,6 +432,7 @@ export function CreateTaskForm({
   initialParent = null,
   initialBlockedBy,
   initialState,
+  initialItem = null,
   onClose,
   onCreated,
 }: CreateTaskFormProps): JSX.Element {
@@ -515,6 +523,7 @@ export function CreateTaskForm({
         reviewer: parseOwner(effectiveReviewer),
         parent: parentId ?? null,
         project: project?.trim() || null,
+        ...(initialItem ? { item: initialItem } : {}),
         where: where || null,
         harness: harness || null,
         external: [],

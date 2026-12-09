@@ -167,7 +167,7 @@ const liveTasksRegistry = new WeakMap<ReturnType<typeof useQueryClient>, { refs:
 
 /**
  * 214 D5: every task list (and open task) refetches shortly after a task changes anywhere — an agent planning in a
- * chat, another window, the board. `tasks.changed@1` names every committed write; `tasks.activity@1` is the fallback
+ * chat, another window, the board. `tasks.changed@1` names every committed write, `items.changed@1` every item write (a task moved in or out of an item); `tasks.activity@1` is the fallback
  * an older engine still sends. Ref-counted per QueryClient so mounting at root and inside views never double-subscribes.
  */
 export function useLiveTasks(): void {
@@ -190,6 +190,8 @@ export function useLiveTasks(): void {
       }
       const offs = [
         on('tasks.changed@1', 'TaskChanged', bump),
+        // An item changed (created, renamed, closed, a task moved in or out): the tasks carry their item, so they refetch; the items themselves follow `useLiveItems`.
+        on('items.changed@1', 'ItemChanged', bump),
         on('tasks.activity@1', 'ActivityAppended', (e) => {
           if (/^(task_|child_|escalation_)/.test(e.entry.kind)) bump()
         }),

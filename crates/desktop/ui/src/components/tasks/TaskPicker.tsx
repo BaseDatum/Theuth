@@ -6,13 +6,14 @@ import { useTasks } from './queries'
 const OPEN: TaskState[] = ['backlog', 'todo', 'doing', 'review', 'blocked']
 
 /** Pick one task of `project` (`null` = every project) by title — open ones unless `states` says otherwise (blocked by /
- * blocks / parent / under); `exclude` hides ids already chosen or refused. */
+ * blocks / parent / under); `exclude` hides ids already chosen or refused; `item` keeps only the tasks of that item. */
 export function TaskPicker({
   open,
   onOpenChange,
   title,
   project,
   exclude,
+  item,
   onPick,
   states = OPEN,
 }: {
@@ -21,6 +22,7 @@ export function TaskPicker({
   title: string
   project: string | null
   exclude: readonly string[]
+  item?: string
   onPick(task: Task): void
   states?: TaskState[]
 }) {
@@ -32,7 +34,7 @@ export function TaskPicker({
         <CommandEmpty>{tasks.isPending ? 'Loading…' : tasks.isError ? tasks.error.message : 'No matching task'}</CommandEmpty>
         <CommandGroup>
           {tasks.data
-            ?.filter((t) => !exclude.includes(t.id))
+            ?.filter((t) => !exclude.includes(t.id) && (item === undefined || t.item === item))
             .map((t) => (
               <CommandItem
                 key={t.id}
