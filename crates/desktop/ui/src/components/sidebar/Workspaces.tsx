@@ -1,6 +1,15 @@
 import { useNavigate, useRouterState } from '@tanstack/react-router'
 import { Check, ChevronDown, Eye, Plus, RotateCcw, SlidersHorizontal } from 'lucide-react'
-import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactElement,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import { navigateToWorkspace } from '@/components/chat/Panes'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, useSidebar } from '@/components/ui/sidebar'
@@ -53,16 +62,12 @@ function useInWorkspaceView(): boolean {
 export function WorkspaceRow({ className }: { className?: string }) {
   const navigate = useNavigate()
   const { isMobile, setOpenMobile, state } = useSidebar()
-  const workspaces = usePanes((s) => s.workspaces)
-  const activeWorkspaceId = usePanes((s) => s.activeWorkspaceId)
-  const active = workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0]
-  const activeColor = workspaceColorClass(active?.color)
-  const isActiveView = useInWorkspaceView()
-  const [open, setOpen] = useState(false)
+  const spaces = useSpacesTrigger()
+  const { active, activeColor, isActiveView, setOpen } = spaces
 
   useEffect(() => {
     if (isMobile || state === 'collapsed') setOpen(false)
-  }, [isMobile, state])
+  }, [isMobile, state, setOpen])
 
   const rowContent = (
     <>
@@ -122,62 +127,167 @@ export function WorkspaceRow({ className }: { className?: string }) {
 
   return (
     <SidebarMenuItem className="group/ws-row" data-tour="nav-workspace">
-      <Popover
-        open={open}
-        onOpenChange={(next) => {
-          if (next && usePanes.getState().drag !== null) return
-          setOpen(next)
-        }}
-      >
-        <PopoverTrigger
-          asChild
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowRight' && !open && usePanes.getState().drag === null) {
-              e.preventDefault()
-              setOpen(true)
-            }
-          }}
-        >
-          <SidebarMenuButton
-            type="button"
-            isActive={isActiveView}
-            className={className}
-            aria-label="Spaces"
-            onContextMenu={(e) => {
-              e.preventDefault()
-              setOpen(true)
-            }}
-          >
-            {rowContent}
-          </SidebarMenuButton>
-        </PopoverTrigger>
-        <PopoverContent
-          side="right"
-          align="start"
-          sideOffset={8}
-          collisionPadding={8}
+      <SpacesPopover spaces={spaces} sideOffset={8}>
+        <SidebarMenuButton
+          type="button"
+          isActive={isActiveView}
+          className={className}
           aria-label="Spaces"
-          className={SPACES_POPOVER_CLASS}
+          {...spaces.triggerProps}
         >
-          <SpacesPopoverBody
-            workspaces={workspaces}
-            activeWorkspaceId={activeWorkspaceId}
-            onSelect={(ws) => {
-              setOpen(false)
-              selectWorkspace(navigate, ws)
-            }}
-            onNew={() => {
-              setOpen(false)
-              openNewWorkspaceDialog()
-            }}
-            onEdit={(ws) => {
-              setOpen(false)
-              openEditSpaceDialog(ws.id)
-            }}
-          />
-        </PopoverContent>
-      </Popover>
+          {rowContent}
+        </SidebarMenuButton>
+      </SpacesPopover>
     </SidebarMenuItem>
+  )
+}
+
+export interface SpacesTrigger {
+  open: boolean
+  setOpen(open: boolean): void
+  workspaces: readonly WorkspaceRecord[]
+  activeWorkspaceId: string
+  active: WorkspaceRecord | undefined
+  activeColor: string | undefined
+  isActiveView: boolean
+  triggerProps: {
+    onPointerEnter(e: ReactPointerEvent): void
+    onPointerLeave(e: ReactPointerEvent): void
+    onClick(e: ReactMouseEvent): void
+    onContextMenu(e: ReactMouseEvent): void
+    onKeyDown(e: ReactKeyboardEvent): void
+  }
+  contentProps: { onPointerEnter(e: ReactPointerEvent): void; onPointerLeave(e: ReactPointerEvent): void }
+  onSelect(ws: WorkspaceRecord): void
+  onNew(): void
+  onEdit(ws: WorkspaceRecord): void
+}
+
+/**
+ * Single source of truth for the Spaces entry's behaviour, used by the collapsed rail and the expanded row:
+ * mouse hover opens the popover (with a close delay so the pointer can cross to it), mouse click opens the active
+ * Space's view, touch/keyboard click toggles the popover, ArrowRight opens it, right-click opens the centered
+ * switcher dialog. A drag in progress blocks opening.
+ */
+export function useSpacesTrigger(): SpacesTrigger {
+  const navigate = useNavigate()
+  const workspaces = usePanes((s) => s.workspaces)
+  const activeWorkspaceId = usePanes((s) => s.activeWorkspaceId)
+  const active = workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0]
+  const activeColor = workspaceColorClass(active?.color)
+  const isActiveView = useInWorkspaceView()
+  const [open, setOpen] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  useEffect(() => () => clearTimeout(timer.current), [])
+
+  const cancel = () => clearTimeout(timer.current)
+  const onEnter = (e: ReactPointerEvent) => {
+    if (e.pointerType !== 'mouse' || usePanes.getState().drag !== null) return
+    cancel()
+    setOpen(true)
+  }
+  const onLeave = (e: ReactPointerEvent) => {
+    if (e.pointerType !== 'mouse') return
+    cancel()
+    timer.current = setTimeout(() => setOpen(false), CLOSE_DELAY)
+  }
+
+  const triggerProps = {
+    onPointerEnter: onEnter,
+    onPointerLeave: onLeave,
+    onClick: (e: ReactMouseEvent) => {
+      // Mouse click opens the active workspace immediately; touch/keyboard falls through to the popover toggle.
+      if (e.detail > 0 && window.matchMedia?.('(pointer: fine)')?.matches) {
+        e.preventDefault()
+        cancel()
+        setOpen(false)
+        navigateToWorkspace(navigate, active, { ignoreRoute: true })
+      }
+    },
+    onContextMenu: (e: ReactMouseEvent) => {
+      e.preventDefault()
+      cancel()
+      setOpen(false)
+      openWorkspaceSwitcher()
+    },
+    onKeyDown: (e: ReactKeyboardEvent) => {
+      if (e.key === 'ArrowRight' && !open && usePanes.getState().drag === null) {
+        e.preventDefault()
+        setOpen(true)
+      }
+    },
+  }
+
+  const contentProps = { onPointerEnter: onEnter, onPointerLeave: onLeave }
+
+  return {
+    open,
+    setOpen,
+    workspaces,
+    activeWorkspaceId,
+    active,
+    activeColor,
+    isActiveView,
+    triggerProps,
+    contentProps,
+    onSelect: (ws: WorkspaceRecord) => {
+      cancel()
+      setOpen(false)
+      selectWorkspace(navigate, ws)
+    },
+    onNew: () => {
+      cancel()
+      setOpen(false)
+      openNewWorkspaceDialog()
+    },
+    onEdit: (ws: WorkspaceRecord) => {
+      cancel()
+      setOpen(false)
+      openEditSpaceDialog(ws.id)
+    },
+  }
+}
+
+/** Popover + content around a trigger element; `wrap` lets the rail put its tooltip around the trigger. */
+export function SpacesPopover({
+  spaces,
+  children,
+  wrap = (trigger) => trigger,
+  sideOffset,
+}: {
+  spaces: SpacesTrigger
+  children: ReactElement
+  wrap?(trigger: ReactNode): ReactNode
+  sideOffset?: number
+}) {
+  return (
+    <Popover
+      open={spaces.open}
+      onOpenChange={(next) => {
+        if (next && usePanes.getState().drag !== null) return
+        spaces.setOpen(next)
+      }}
+    >
+      {wrap(<PopoverTrigger asChild>{children}</PopoverTrigger>)}
+      <PopoverContent
+        side="right"
+        align="start"
+        sideOffset={sideOffset}
+        collisionPadding={8}
+        aria-label="Spaces"
+        className={SPACES_POPOVER_CLASS}
+        {...spaces.contentProps}
+      >
+        <SpacesPopoverBody
+          workspaces={spaces.workspaces}
+          activeWorkspaceId={spaces.activeWorkspaceId}
+          onSelect={spaces.onSelect}
+          onNew={spaces.onNew}
+          onEdit={spaces.onEdit}
+        />
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -319,102 +429,33 @@ export function SpacesPopoverBody({
 export const WorkspacesRailMenu = SpacesPopoverBody
 
 /**
- * Collapsed icon rail's Workspace entry: hover opens popover listing workspaces to switch to;
- * click opens the active workspace view (on touch, taps open the popover).
+ * Collapsed icon rail's Spaces entry. All behaviour lives in `useSpacesTrigger` / `SpacesPopover`
+ * (shared with the expanded `WorkspaceRow`); this only supplies the icon-button look.
  */
 export function WorkspaceRail({ itemClass, wrap }: { itemClass: string; wrap(trigger: ReactNode): ReactNode }) {
-  const navigate = useNavigate()
-  const workspaces = usePanes((s) => s.workspaces)
-  const activeWorkspaceId = usePanes((s) => s.activeWorkspaceId)
-  const active = workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0]
-  const activeColor = workspaceColorClass(active?.color)
-  const isActiveView = useInWorkspaceView()
-  const [open, setOpen] = useState(false)
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-
-  useEffect(() => () => clearTimeout(timer.current), [])
-
-  const cancel = () => clearTimeout(timer.current)
-  const onEnter = (e: ReactPointerEvent) => {
-    if (e.pointerType !== 'mouse' || usePanes.getState().drag !== null) return
-    cancel()
-    setOpen(true)
-  }
-  const onLeave = (e: ReactPointerEvent) => {
-    if (e.pointerType !== 'mouse') return
-    cancel()
-    timer.current = setTimeout(() => setOpen(false), CLOSE_DELAY)
-  }
+  const spaces = useSpacesTrigger()
+  const { activeColor, isActiveView } = spaces
 
   return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        if (next && usePanes.getState().drag !== null) return
-        setOpen(next)
-      }}
-    >
-      {wrap(
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            aria-label="Spaces"
-            className={itemClass}
-            data-active={isActiveView || undefined}
-            data-tour="nav-workspace"
-            onPointerEnter={onEnter}
-            onPointerLeave={onLeave}
-            onClick={(e) => {
-              // Mouse click opens the active workspace immediately; touch/keyboard toggles the popover.
-              if (e.detail > 0 && window.matchMedia?.('(pointer: fine)')?.matches) {
-                setOpen(false)
-                navigateToWorkspace(navigate, active, { ignoreRoute: true })
-              }
-            }}
-            onContextMenu={(e) => {
-              e.preventDefault()
-              setOpen(false)
-              openWorkspaceSwitcher()
-            }}
-          >
-            <span className="relative inline-flex">
-              <Eye className="size-[18px]" />
-              {activeColor && (
-                <span
-                  className={cn('pointer-events-none absolute -top-1 -right-1 size-2 rounded-full ring-2 ring-sidebar', activeColor)}
-                  aria-hidden
-                />
-              )}
-            </span>
-          </button>
-        </PopoverTrigger>,
-      )}
-      <PopoverContent
-        side="right"
-        align="start"
-        collisionPadding={8}
+    <SpacesPopover spaces={spaces} wrap={wrap}>
+      <button
+        type="button"
         aria-label="Spaces"
-        className={SPACES_POPOVER_CLASS}
-        onPointerEnter={onEnter}
-        onPointerLeave={onLeave}
+        className={itemClass}
+        data-active={isActiveView || undefined}
+        data-tour="nav-workspace"
+        {...spaces.triggerProps}
       >
-        <SpacesPopoverBody
-          workspaces={workspaces}
-          activeWorkspaceId={activeWorkspaceId}
-          onSelect={(ws) => {
-            setOpen(false)
-            selectWorkspace(navigate, ws)
-          }}
-          onNew={() => {
-            setOpen(false)
-            openNewWorkspaceDialog()
-          }}
-          onEdit={(ws) => {
-            setOpen(false)
-            openEditSpaceDialog(ws.id)
-          }}
-        />
-      </PopoverContent>
-    </Popover>
+        <span className="relative inline-flex">
+          <Eye className="size-[18px]" />
+          {activeColor && (
+            <span
+              className={cn('pointer-events-none absolute -top-1 -right-1 size-2 rounded-full ring-2 ring-sidebar', activeColor)}
+              aria-hidden
+            />
+          )}
+        </span>
+      </button>
+    </SpacesPopover>
   )
 }
