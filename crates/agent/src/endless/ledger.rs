@@ -191,6 +191,8 @@ pub struct Artefact {
 pub const MAX_ARTEFACTS: usize = 40;
 /// A suggestion neither accepted nor dropped lapses this many trims after it appeared.
 pub const LAPSE_TRIMS: u32 = 2;
+/// The most unconfirmed suggestions one snapshot prints (the newest).
+pub const MAX_SUGGESTIONS_SHOWN: usize = 8;
 const SUGGESTION_CHARS: usize = 240;
 /// R3-6: an entry's text is cut to this many characters.
 pub const ENTRY_CHARS: usize = 300;
@@ -577,13 +579,17 @@ impl Ledger {
     /// closed tasks, then the oldest superseded decisions, then other
     /// closed entries, then the oldest artefacts, and last (R3-6) the
     /// oldest open entries leave the snapshot (they stay stored; one line
-    /// counts them, the `list` op shows them). Pinned open entries come
+    /// counts them, the `list` op shows them). At most eight suggestions (the
+    /// newest) print at all, and under the budget the rest of them leave
+    /// before any confirmed open entry does (one line counts them). Pinned open entries come
     /// first and are never evicted, even over the budget. Empty ledger → a
     /// one-line block naming the tool.
     pub fn render(&self, budget: usize) -> String {
         let mut hidden_entries: Vec<&str> = Vec::new();
         let mut hidden_artefacts = 0usize;
         let mut hidden_open = 0usize;
+        // Never more than MAX_SUGGESTIONS_SHOWN suggestions, the newest ones.
+        let mut hidden_sugg = self.suggested.len().saturating_sub(MAX_SUGGESTIONS_SHOWN);
         let mut order: Vec<&Entry> = self
             .entries
             .iter()
@@ -605,7 +611,8 @@ impl Ledger {
         open.sort_by_key(|e| e.created);
         let mut next_open = open.into_iter();
         loop {
-            let text = self.render_with(&hidden_entries, hidden_artefacts, hidden_open);
+            let text =
+                self.render_with(&hidden_entries, hidden_artefacts, hidden_open, hidden_sugg);
             if text.len() <= budget {
                 return text;
             }
@@ -613,6 +620,9 @@ impl Ledger {
                 hidden_entries.push(&e.id);
             } else if hidden_artefacts < self.artefacts.len() {
                 hidden_artefacts += 1;
+            } else if hidden_sugg < self.suggested.len() {
+                // Unconfirmed suggestions go before any confirmed open entry.
+                hidden_sugg += 1;
             } else if let Some(e) = next_open.next() {
                 hidden_entries.push(&e.id);
                 hidden_open += 1;
@@ -629,7 +639,13 @@ impl Ledger {
         }
     }
 
-    fn render_with(&self, hidden: &[&str], hidden_artefacts: usize, hidden_open: usize) -> String {
+    fn render_with(
+        &self,
+        hidden: &[&str],
+        hidden_artefacts: usize,
+        hidden_open: usize,
+        hidden_sugg: usize,
+    ) -> String {
         let mut out = String::from(
             "<ledger_snapshot>\nThe state ledger: what is true now. Record goals, decisions and constraints with the `ledger` tool when they are stated or change; accept or drop suggestions.\n",
         );
@@ -695,9 +711,10 @@ impl Ledger {
                 ));
             }
         }
-        if !self.suggested.is_empty() {
+        let shown_sugg = &self.suggested[hidden_sugg.min(self.suggested.len())..];
+        if !shown_sugg.is_empty() {
             out.push_str("Suggested (unconfirmed)\n");
-            for s in &self.suggested {
+            for s in shown_sugg {
                 out.push_str(&format!(
                     "- [{}] {}? \"{}\"\n",
                     s.id,
@@ -707,6 +724,12 @@ impl Ledger {
                         .replace('\n', "\\n")
                 ));
             }
+        }
+        if hidden_sugg > 0 {
+            out.push_str(&format!(
+                "{} suggestions not shown (ledger drop id=\"all\" clears them)\n",
+                hidden_sugg.min(self.suggested.len())
+            ));
         }
         out.push_str("</ledger_snapshot>");
         out
@@ -1353,6 +1376,43 @@ mod tests {
             text: text.to_owned(),
             created: 1,
         }
+    }
+
+    /// Fix D: under a tight budget the unconfirmed suggestions go before any
+    /// confirmed open entry.
+    #[test]
+    fn render_evicts_suggestions_before_open_entries() {
+        let mut l = Ledger::default();
+        l.add(Section::Constraints, "never force-push main".into(), None, 1, false);
+        l.add(Section::Goals, "ship the ledger".into(), None, 1, false);
+        l.suggested = (0..50)
+            .map(|i| sugg(i, &format!("never touch thing number {i} in the repository")))
+            .collect();
+        let s = l.render(1_500);
+        assert!(s.len() <= 1_500, "{} B\n{s}", s.len());
+        assert!(s.contains("never force-push main"), "{s}");
+        assert!(s.contains("ship the ledger"), "{s}");
+        assert!(!s.contains("older open entries not shown"), "{s}");
+        assert!(s.contains("suggestions not shown"), "{s}");
+        // A budget that fits no suggestion still keeps both entries.
+        let t = l.render(330);
+        assert!(t.contains("never force-push main") && t.contains("ship the ledger"), "{t}");
+        assert!(!t.contains("[49+1]"), "{t}");
+    }
+
+    /// Fix D: at most eight suggestions print, the newest, with a count line.
+    #[test]
+    fn render_caps_suggestions_at_eight() {
+        let mut l = Ledger::default();
+        l.suggested = (0..50).map(|i| sugg(i, &format!("never do {i}"))).collect();
+        let s = l.render(100_000);
+        assert_eq!(s.matches("? \"never do").count(), 8, "{s}");
+        assert!(s.contains("[49+1]") && s.contains("[42+1]"), "{s}");
+        assert!(!s.contains("[41+1]"), "{s}");
+        assert!(s.contains("42 suggestions not shown"), "{s}");
+        // Eight or fewer: no count line.
+        l.suggested.truncate(8);
+        assert!(!l.render(100_000).contains("not shown"));
     }
 
     /// Fix C: `drop` with id "all" removes every suggestion and no entry.
