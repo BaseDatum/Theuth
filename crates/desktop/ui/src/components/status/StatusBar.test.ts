@@ -9,6 +9,7 @@ import type { RpcClient } from '@/rpc/client'
 import { scope } from '@/store/engine-scope'
 import { useEventRate } from '@/store/event-rate'
 import { useNotices } from '@/store/notices'
+import { useUpdateWindow } from '@/store/update-window'
 import { SPARK_COMPACT_W, SPARK_FULL_W, SPARK_H, dotOf, smoothBuckets, sparkPath } from './model'
 import { PhoneStatusLine } from './PhoneStatusLine'
 import { StatusBar } from './StatusBar'
@@ -82,6 +83,25 @@ test('reconnecting: carnelian, "<engine> disconnected", the countdown and Retry 
     expect(retryNow).toHaveBeenCalledOnce()
     await act(async () => root.unmount())
   } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('an update window for the active engine: reconnecting reads as updating, not disconnected, until the window runs out', async () => {
+  vi.useFakeTimers()
+  try {
+    const { host, root, bar } = await mount()
+    useUpdateWindow.getState().begin('', '2.44.1', '2.44.2', Date.now() + 5_000, { engine: 'local', name: 'Studio' })
+    await act(async () => st.connection.setState({ state: 'reconnecting', retryAt: Date.now() + 3_000, attempt: 1, info: { name: 'Studio' } as never }))
+    expect(bar().textContent).toContain('Studio updating')
+    expect(bar().textContent).not.toContain('disconnected')
+    expect(bar().textContent).not.toContain('Reconnecting')
+    expect(dot(host).dataset.tone).not.toBe('down')
+    await act(async () => void vi.advanceTimersByTime(6_000))
+    expect(bar().textContent).toContain('Studio disconnected')
+    await act(async () => root.unmount())
+  } finally {
+    useUpdateWindow.setState({ windows: {} })
     vi.useRealTimers()
   }
 })

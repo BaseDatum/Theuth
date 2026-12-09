@@ -43,7 +43,7 @@ function EngineBar({ defaultOpen }: { defaultOpen: boolean }) {
         <>
           <span className="flex min-w-0 shrink-0 items-center gap-1.5" title={`${s.name} · ${s.state}`}>
             <StatusDot dot={s.dot} />
-            <span className={cn('max-w-48 truncate', down && 'text-danger')}>{down ? `${s.name} disconnected` : s.name}</span>
+            <span className={cn('max-w-48 truncate', down && 'text-danger')}>{down ? `${s.name} disconnected` : s.updating && s.state !== 'open' ? `${s.name} updating` : s.name}</span>
           </span>
           <Sep />
           <WorkspaceChip />
