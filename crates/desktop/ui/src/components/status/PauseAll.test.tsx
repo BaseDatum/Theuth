@@ -178,7 +178,7 @@ test('the bar control opens the guard popover and only its button pauses; Escape
   expect(banner()).toBeNull()
   await click(barPause())
   expect(set).not.toHaveBeenCalled()
-  expect(text(popover())).toContain('Stop every agent on all your machines?')
+  expect(text(popover())).toContain('Pause agent automation on all your machines?')
   await act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
   expect(popover()).toBeNull()
   expect(set).not.toHaveBeenCalled()
@@ -205,7 +205,9 @@ test('the bar control opens the guard popover and only its button pauses; Escape
 test('Settings › Agent loop opens with the Pause everything row and its one-line description', async () => {
   await mount(h(Loop))
   const row = toggle()!.closest('[data-settings-row]')!
-  expect(text(row)).toContain('Stops every running agent, subagent and agent job on all your machines, and holds agent wakes, reminders and routines, until you resume. Your own terminals keep running, and so do chats you start or message yourself.')
+  expect(text(row)).toContain('Stops agent automation on all your machines until you resume: desks, task pickups, reminders, schedules and their jobs. Sessions you drive keep running, subagents included, and so do your terminals.')
+  expect(text(row)).not.toContain('messages you send')
+  expect(text(row)).not.toContain('Stops every running agent')
   expect(document.querySelector('[data-settings-row]')).toBe(row)
 })
 

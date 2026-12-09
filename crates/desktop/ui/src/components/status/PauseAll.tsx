@@ -69,7 +69,7 @@ function PauseButton({ p, phone }: { p: PauseAllView; phone: boolean }) {
         data-pause-all-popover=""
         className="flex w-auto max-w-[calc(100vw-16px)] flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border-border bg-card p-2 pl-3 text-xs text-foreground shadow-lg"
       >
-        <p>Stop every agent on all your machines?</p>
+        <p>Pause agent automation on all your machines?</p>
         <Button type="button" size="sm" variant="destructive" className="pointer-coarse:min-h-11" disabled={p.pending} onClick={() => void p.set(true)}>
           Pause everything
         </Button>
