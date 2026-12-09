@@ -684,6 +684,13 @@ const BUSY: &str = "Session is busy; wait or stop it, then retry.";
 /// `turn_finished`; the next start resumes it.
 const SUSPENDED: &str = "suspended";
 
+/// `TurnSuspended.reason` and `turn_steps(suspended).payload.reason` for a
+/// turn parked on a provider usage limit until its reset instant.
+pub(crate) const USAGE_LIMIT_REASON: &str = "usage_limit";
+
+/// Fallback park duration when a usage-limit 429 names no reset in headers or text.
+pub(crate) const DEFAULT_USAGE_LIMIT_PARK_MS: u64 = 60_000;
+
 /// `tell` (from the turn task to its own session): the turn ended.
 pub struct TurnDone(SessionState);
 
@@ -879,6 +886,10 @@ pub struct SessionState {
     pub nudge_plan: Option<NudgePlan>,
     /// Model-directed `trim` / `pin` marks, applied at boundaries (or early payback).
     pub context_marks: crate::context_marks::ContextMarks,
+    /// Set by `Turn::drive` when a turn parks on a provider usage limit:
+    /// published as `AgentEvent::TurnSuspended` in `TurnDone` *after* the
+    /// session actor is idle so a fast resume never races `TurnDone`.
+    pub(crate) parked_event: Option<(TurnId, chrono::DateTime<chrono::Utc>)>,
 }
 
 impl SessionState {
@@ -931,6 +942,7 @@ impl SessionState {
             budget_note: None,
             nudge_plan: None,
             context_marks: crate::context_marks::ContextMarks::default(),
+            parked_event: None,
         }
     }
 
@@ -1296,6 +1308,10 @@ struct Shared {
     limit_gate: Arc<parking_lot::RwLock<Option<Arc<dyn crate::AgentLimitGate>>>>,
     /// 245: per-session semaphore bounding concurrent `invoke` calls (`agent.invoke.max_in_flight`).
     invoke_sem: Arc<Semaphore>,
+    /// Injectable clock for rate-limit waits and usage-limit parking.
+    clock: Arc<dyn crate::clock::ParkClock>,
+    /// Limits hub queried for 429 retry-after / reset deadlines (`LimitsHub::global()` in prod).
+    limits: crate::limits::LimitsHub,
     /// Test hook: the view an endless turn renders instead of asking the service.
     #[cfg(test)]
     test_view: Arc<parking_lot::Mutex<Option<ViewRender>>>,
@@ -1496,6 +1512,8 @@ impl Session {
                 window_noted: Arc::default(),
                 limit_gate: Arc::default(),
                 invoke_sem: Arc::new(Semaphore::new(invoke_max_in_flight)),
+                clock: crate::clock::system_clock(),
+                limits: crate::limits::LimitsHub::global().clone(),
                 #[cfg(test)]
                 test_view: Arc::default(),
                 permits,
@@ -1563,6 +1581,18 @@ impl Session {
         gate: Arc<parking_lot::RwLock<Option<Arc<dyn crate::AgentLimitGate>>>>,
     ) -> Self {
         self.shared.limit_gate = gate;
+        self
+    }
+
+    /// Inject the clock used for retry-after waits and usage-limit parking.
+    pub(crate) fn with_clock(mut self, clock: Arc<dyn crate::clock::ParkClock>) -> Self {
+        self.shared.clock = clock;
+        self
+    }
+
+    /// Inject the limits hub consulted for 429 headers (defaults to `LimitsHub::global()`).
+    pub(crate) fn with_limits(mut self, limits: crate::limits::LimitsHub) -> Self {
+        self.shared.limits = limits;
         self
     }
 
@@ -4167,6 +4197,7 @@ impl Message<TurnDone> for Session {
         if let Some(ls) = state.log_state.as_ref() {
             *self.shared.log_live.write() = LogLiveSnapshot::from_state(ls, &state.history);
         }
+        let parked_event = state.parked_event.take();
         self.state = Some(state);
         self.inflight = None;
         self.resumed = None;
@@ -4177,6 +4208,18 @@ impl Message<TurnDone> for Session {
                 turn,
             })
             .await;
+        }
+        if let Some((turn, resume_at)) = parked_event {
+            self.shared
+                .rt
+                .publish(AgentEvent::TurnSuspended {
+                    session: self.shared.id,
+                    turn,
+                    reason: USAGE_LIMIT_REASON.to_owned(),
+                    resume_at: Some(resume_at),
+                })
+                .await;
+            return;
         }
         let me = ctx.actor_ref().clone();
         self.drain_queued_batches(&me, true).await;
@@ -4794,6 +4837,12 @@ enum Abort {
         cap: u64,
         currency: String,
     },
+    /// Provider usage/quota limit reached: park the turn until `resume_at` and
+    /// re-enter through durability resume once the clock passes it.
+    UsageLimit {
+        resume_at: chrono::DateTime<chrono::Utc>,
+        err: String,
+    },
 }
 
 fn format_money_units(nanos: u64, currency: &str) -> String {
@@ -4902,6 +4951,11 @@ enum Round {
     /// A recognised, tool-free provider completion outside landing/recovery
     /// (47 §3.3): the one stop that may propose a same-turn continuation.
     Yield(String),
+    /// Parked on a provider usage limit until `resume_at` (durable open turn).
+    Park {
+        resume_at: chrono::DateTime<chrono::Utc>,
+        err: String,
+    },
 }
 
 /// genai namespace of a `adapter::model` id.
@@ -9397,10 +9451,48 @@ impl Turn {
                     continue;
                 }
             }
-            if runtime::is_paused_error(&e)
-                || !matches!(compact::classify(&e), compact::Failure::Transient)
-            {
+            if runtime::is_paused_error(&e) {
                 return Err(Abort::Model(e));
+            }
+            match compact::classify(&e) {
+                compact::Failure::UsageLimit => {
+                    if !text.is_empty() || calls {
+                        return Err(Abort::Partial { text, err: e });
+                    }
+                    if kind == CallKind::Round
+                        && live.is_some()
+                        && !self.cancel.is_cancelled()
+                        && !self.shared.rt.is_paused_all()
+                    {
+                        let now_ms = self.shared.clock.now_ms();
+                        let reset_ms = compact::parse_reset_ms(&e, now_ms)
+                            .or_else(|| {
+                                provider_of(&current.model).and_then(|p| {
+                                    self.shared.limits.limited_until_ms(
+                                        p,
+                                        &current.model.id,
+                                        now_ms,
+                                    )
+                                })
+                            })
+                            .unwrap_or_else(|| now_ms.saturating_add(DEFAULT_USAGE_LIMIT_PARK_MS));
+                        let resume_at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+                            i64::try_from(reset_ms).unwrap_or(i64::MAX),
+                        )
+                        .unwrap_or_else(|| self.shared.clock.now_utc());
+                        tracing::info!(
+                            session = %self.shared.id,
+                            %resume_at,
+                            "usage limit reached; parking turn until reset: {e}"
+                        );
+                        return Err(Abort::UsageLimit { resume_at, err: e });
+                    }
+                    return Err(Abort::Model(e));
+                }
+                compact::Failure::Transient => {}
+                compact::Failure::Overflow | compact::Failure::Deterministic => {
+                    return Err(Abort::Model(e));
+                }
             }
             if !text.is_empty() || calls {
                 return Err(Abort::Partial { text, err: e });
@@ -9413,8 +9505,22 @@ impl Turn {
             let jitter = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.subsec_nanos());
-            let wait =
+            let backoff =
                 Duration::from_secs(RETRY_BACKOFF[tries]) + Duration::from_nanos(jitter.into());
+            let now_ms = self.shared.clock.now_ms();
+            let retry_after_wait = compact::parse_retry_after_ms(&e, now_ms)
+                .map(|until| until.saturating_sub(now_ms))
+                .or_else(|| {
+                    provider_of(&current.model).and_then(|p| {
+                        self.shared
+                            .limits
+                            .explicit_retry_wait_ms(p, &current.model.id, now_ms)
+                    })
+                });
+            let wait = match retry_after_wait {
+                Some(ms) => backoff.max(Duration::from_millis(ms)),
+                None => backoff,
+            };
             tracing::info!(session = %self.shared.id, attempt, wait = ?wait, "retrying model call: {e}");
             self.retries.fetch_add(1, Ordering::Relaxed);
             attempt += 1;
@@ -9426,7 +9532,7 @@ impl Turn {
                     self.shared.keep.lock().take();
                     return Err(Abort::Cancelled);
                 }
-                _ = tokio::time::sleep(wait) => {}
+                _ = self.shared.clock.sleep(wait) => {}
             }
         }
     }
@@ -9483,12 +9589,14 @@ impl Turn {
             opts
         };
         let owner_session = side_call_allowed_while_paused(kind).then_some(self.shared.id);
-        let open = current.backend.stream_with_owner(
+        let open = current.backend.stream_with_context(
             &current.model,
             req,
             &opts,
             conversation,
             owner_session,
+            self.shared.limits.clone(),
+            self.shared.clock.clone(),
         );
         let mut stream = tokio::select! {
             _ = self.cancel.cancelled() => return Err(self.aborted()),
@@ -10253,6 +10361,7 @@ impl Turn {
             })
             .await;
         }
+        let mut parked: Option<(chrono::DateTime<chrono::Utc>, String)> = None;
         let stop_reason = match &registry {
             None => {
                 self.error("tool registry not running".into()).await;
@@ -10325,6 +10434,10 @@ impl Turn {
                         }
                         Round::Retry => {}
                         Round::Stop(reason) => break reason,
+                        Round::Park { resume_at, err } => {
+                            parked = Some((resume_at, err));
+                            break SUSPENDED.into();
+                        }
                         // 47 §4.3/§4.5: an accepted continuation appended its note and
                         // resumes this same turn — same id, rounds, landing state,
                         // counters and token; no `TurnFinished` in between.
@@ -10344,6 +10457,7 @@ impl Turn {
         // turn flag strictly before publishing `TurnFinished`.
         drop(_direct_owner_guard);
         self.log_turn_summary();
+        let ran_before_stop = crate::durability::run_clock::ran_ms(turn);
         crate::durability::run_clock::stop(turn);
         if let Some(timer) = deadline {
             timer.abort();
@@ -10355,6 +10469,12 @@ impl Turn {
             {
                 stop_reason = "timed_out".into();
             }
+        }
+        // Kill switch wins over a usage-limit park: if cancelled or paused_all while
+        // parking, close the turn as cancelled instead of persisting a park.
+        if parked.is_some() && (self.cancel.is_cancelled() || self.shared.rt.is_paused_all()) {
+            parked = None;
+            stop_reason = "cancelled".into();
         }
         // 109 §9.2: a cancel that came from the shutdown token (a drain's
         // deadline, SIGTERM) is a suspension — the turn stays open in the
@@ -10412,7 +10532,33 @@ impl Turn {
             tracing::warn!(session = %self.shared.id, "contact turn limits not cleared: {e}");
         }
         if suspended {
-            tracing::info!(session = %self.shared.id, %turn, "109: turn suspended; resumes on the next start");
+            if let Some((resume_at, err)) = parked {
+                let mut payload = serde_json::json!({
+                    "reason": USAGE_LIMIT_REASON,
+                    "resume_at": resume_at.to_rfc3339(),
+                    "error": err,
+                });
+                if let Some(ms) = ran_before_stop {
+                    payload["ran_ms"] = ms.into();
+                }
+                if let Err(e) = self
+                    .shared
+                    .store
+                    .step(self.shared.id, turn, StepKind::Suspended, None, &payload)
+                    .await
+                {
+                    tracing::error!(session = %self.shared.id, %turn, "usage_limit: suspended step: {e:#}");
+                }
+                self.state.parked_event = Some((turn, resume_at));
+                tracing::info!(
+                    session = %self.shared.id,
+                    %turn,
+                    %resume_at,
+                    "usage_limit: turn parked; resumes at reset"
+                );
+            } else {
+                tracing::info!(session = %self.shared.id, %turn, "109: turn suspended; resumes on the next start");
+            }
             return self.state;
         }
         // 109 §3.2 / §4.5: a turn whose last row was not a final reply (cancel,
@@ -11393,6 +11539,9 @@ impl Turn {
                 tracing::info!(session = %self.shared.id, %root, spent, cap, currency, "tree budget exceeded; turn ends");
                 self.state.budget_note = Some(tree_budget_note(root, spent, cap, &currency));
                 return Round::Stop("end_turn".into());
+            }
+            Err(Abort::UsageLimit { resume_at, err }) => {
+                return Round::Park { resume_at, err };
             }
         };
 
@@ -13580,7 +13729,9 @@ impl Turn {
                     ));
                     return Err(e);
                 }
-                Ok(Err(Abort::Model(e))) | Ok(Err(Abort::Partial { err: e, .. })) => return Err(e),
+                Ok(Err(Abort::Model(e)))
+                | Ok(Err(Abort::Partial { err: e, .. }))
+                | Ok(Err(Abort::UsageLimit { err: e, .. })) => return Err(e),
                 Ok(Err(Abort::Budget {
                     spent,
                     cap,
@@ -14172,7 +14323,9 @@ impl Turn {
                 return Err(format!("timed out after {}s", limit.as_secs()));
             }
             Ok(Err(Abort::Cancelled | Abort::Interrupted { .. })) => return Err("cancelled".into()),
-            Ok(Err(Abort::Model(e))) | Ok(Err(Abort::Partial { err: e, .. })) => return Err(e),
+            Ok(Err(Abort::Model(e)))
+            | Ok(Err(Abort::Partial { err: e, .. }))
+            | Ok(Err(Abort::UsageLimit { err: e, .. })) => return Err(e),
             Ok(Err(Abort::Budget {
                 spent,
                 cap,
@@ -15283,6 +15436,7 @@ mod tests {
             },
             calls: Vec::new(),
             partial: None,
+            resume_at: None,
         };
         let m = platform::process::machine();
         let note = restart_note(
@@ -18155,7 +18309,7 @@ mod tests {
     /// A local OpenAI-compatible endpoint: every connection is counted, its
     /// request body recorded, and answered with the next scripted response
     /// (500 once they run out).
-    async fn fake_openai(
+    pub(super) async fn fake_openai(
         responses: Vec<String>,
     ) -> (
         String,
@@ -18463,6 +18617,109 @@ mod tests {
             (2, 2, 1)
         );
         assert_eq!(cost.direct.returned[0].nanos, 250_000_000);
+    }
+
+    /// A plain 429 with `retry-after: 30` (HTTP header) waits at least 30 s on
+    /// the injected clock before retrying — never retrying at 29 s and retrying
+    /// immediately once 30 s elapse.
+    #[tokio::test]
+    async fn plain_429_with_retry_after_30_waits_at_least_30s_on_mocked_clock() {
+        let scratch = crate::test_dir("retry-after");
+        let dir = scratch.path().to_path_buf();
+        let store = Store::open_memory().await.unwrap();
+        let id = SessionId::new();
+        store
+            .create_session(id, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        let body_429 = "Too Many Requests";
+        let resp_429 = format!(
+            "HTTP/1.1 429 Too Many Requests\r\n\
+             Retry-After: 30\r\n\
+             Content-Type: text/plain\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\r\n{body_429}",
+            body_429.len()
+        );
+        let (base_url, hits, _) = fake_openai(vec![
+            resp_429,
+            sse(r#"{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}"#),
+        ])
+        .await;
+        let t0 = 1_800_000_000_000u64;
+        let clock = crate::clock::MockParkClock::new(t0);
+        let (mut session, _events) = gateway_session(&dir, store.clone(), id, base_url).await;
+        session = session
+            .with_clock(clock.clone())
+            .with_limits(crate::limits::LimitsHub::default());
+        let mut turn = Turn::new(
+            session.shared.clone(),
+            Some(TurnId::new()),
+            CancellationToken::new(),
+            session.state.take().unwrap(),
+        );
+        let (current, transport) = turn.resolve().await.unwrap();
+
+        let call_task = tokio::spawn(async move {
+            let history = [ChatMessage::user("hi")];
+            let frame = Frame {
+                tools: &[],
+                system: "s",
+                head: None,
+                history: &history,
+                trailer: None,
+                vision: false,
+                strip_reasoning: false,
+                max_tokens: None,
+            };
+            turn.call(
+                &current,
+                frame,
+                transport,
+                turn.turn,
+                id,
+                CallKind::Round,
+                &mut None,
+            )
+            .await
+        });
+
+        // Wait for the first 429 to land and park on `clock.sleep(...)`.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while clock.waiter_count() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("call entered retry wait");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Advance 29 s: must NOT have retried yet.
+        clock.advance(Duration::from_secs(29));
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "must not retry before 30 s retry-after"
+        );
+
+        // Advance past 30 s: retry fires immediately and succeeds.
+        clock.advance(Duration::from_secs(2));
+        let res = tokio::time::timeout(Duration::from_secs(5), call_task)
+            .await
+            .expect("call finishes once clock passes retry-after")
+            .unwrap();
+        assert!(res.is_ok(), "retried call succeeded");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        let waits = clock.recorded_waits();
+        assert!(
+            waits
+                .iter()
+                .any(|(start, end)| end.saturating_sub(*start) >= 30_000),
+            "recorded retry wait must be >= 30 s: {waits:?}"
+        );
     }
 
     /// The litellm/vLLM overflow body of the 116 incident, as the gateway returns it.

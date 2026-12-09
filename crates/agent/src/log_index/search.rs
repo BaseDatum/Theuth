@@ -1,5 +1,6 @@
 //! `log_search`, `log_describe`, prefetch (235 §6). Lane B.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -9,10 +10,13 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use chrono::{DateTime, SecondsFormat};
 use runtime::SessionId;
-use rusqlite::{Connection, ToSql, types::Value};
+use rusqlite::{Connection, OptionalExtension as _, ToSql, types::Value};
 use serde::Serialize;
 
-/// Default progress-handler deadline (ms) for search queries (FTS5, trigram, and LIKE scan).
+use super::LogConfig;
+
+/// Default progress-handler deadline (ms) for search queries (FTS5, trigram, and LIKE scan) when the caller
+/// has no [`LogConfig`] (prefetch, tests). `log_search` passes `agent.log.query_ms` instead.
 const SEARCH_TIMEOUT_MS: u64 = 2_000;
 /// Maximum unique 3-char trigrams emitted into a single `events_tri MATCH` expression.
 const MAX_TRIGRAM_TERMS: usize = 64;
@@ -72,8 +76,19 @@ pub struct Hit {
 }
 
 enum QueryRoute<'a> {
-    Fts(&'a str),
+    Fts(Cow<'a, str>),
     Substring(&'a str),
+}
+
+/// A single token made only of alphanumerics plus `-` / `_` (at least one alphanumeric), e.g.
+/// `eng-lead`, `log_search`, `2026-11-08`. `unicode61` indexes `-` and `_` as separators, so the
+/// quoted FTS5 phrase `"eng-lead"` matches the adjacent tokens `eng lead` exactly as indexed.
+fn is_separator_word(token: &str) -> bool {
+    token.chars().any(char::is_alphanumeric)
+        && token.chars().any(|c| c == '-' || c == '_')
+        && token
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
 }
 
 fn route_query(q: &str) -> QueryRoute<'_> {
@@ -83,20 +98,25 @@ fn route_query(q: &str) -> QueryRoute<'_> {
     }
     if !trimmed.contains(char::is_whitespace) {
         if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-            return QueryRoute::Fts(trimmed);
+            return QueryRoute::Fts(Cow::Borrowed(trimmed));
         }
         // Single-word FTS5 prefix wildcard such as `pump*`.
         if let Some(stem) = trimmed.strip_suffix('*')
             && !stem.is_empty()
             && stem.chars().all(char::is_alphanumeric)
         {
-            return QueryRoute::Fts(trimmed);
+            return QueryRoute::Fts(Cow::Borrowed(trimmed));
+        }
+        // Hyphenated / snake_case / date tokens: phrase over the separator-split tokens.
+        // Chars are only alphanumeric, `-`, `_`, so no `"` escaping is needed.
+        if is_separator_word(trimmed) {
+            return QueryRoute::Fts(Cow::Owned(format!("\"{trimmed}\"")));
         }
         if trimmed.chars().any(|c| !c.is_alphanumeric()) {
             return QueryRoute::Substring(trimmed);
         }
     }
-    QueryRoute::Fts(trimmed)
+    QueryRoute::Fts(Cow::Borrowed(trimmed))
 }
 
 fn role_name(role: i64) -> &'static str {
@@ -158,6 +178,12 @@ fn push_scope_and_filter(
             sql.push(')');
         }
     }
+    push_filter(sql, params, f);
+    true
+}
+
+/// Append the structured [`SearchFilter`] predicates (kind / tool / time window) over alias `e`.
+fn push_filter(sql: &mut String, params: &mut Vec<Value>, f: &SearchFilter) {
     if let Some(ref kind) = f.kind {
         sql.push_str(" AND e.kind = ?");
         params.push(Value::Text(kind.clone()));
@@ -174,7 +200,6 @@ fn push_scope_and_filter(
         sql.push_str(" AND e.at <= ?");
         params.push(Value::Integer(until));
     }
-    true
 }
 
 /// Build a `[match]` snippet around the first case-insensitive occurrence of
@@ -422,6 +447,7 @@ fn search_fts_with_timeout(
     Ok(out)
 }
 
+#[cfg(test)]
 fn search_substring_with_timeout(
     conn: &Connection,
     needle: &str,
@@ -430,8 +456,33 @@ fn search_substring_with_timeout(
     limit: usize,
     timeout_ms: u64,
 ) -> anyhow::Result<Vec<Hit>> {
+    search_substring_traced(
+        conn,
+        needle,
+        scope,
+        f,
+        limit,
+        timeout_ms,
+        &mut SearchTrace::default(),
+    )
+}
+
+/// Substring search. A single-session scope takes [`scan_session_substring`] (newest-first, stops at
+/// `limit`); desk / all scopes keep the trigram-intersection (or LIKE-scan) plan.
+fn search_substring_traced(
+    conn: &Connection,
+    needle: &str,
+    scope: &Scope,
+    f: &SearchFilter,
+    limit: usize,
+    timeout_ms: u64,
+    trace: &mut SearchTrace,
+) -> anyhow::Result<Vec<Hit>> {
     if needle.is_empty() {
         return Ok(Vec::new());
+    }
+    if let Scope::Session(id) = scope {
+        return scan_session_substring(conn, needle, *id, f, limit, timeout_ms, trace);
     }
 
     let like_pat = escape_like(needle);
@@ -517,7 +568,102 @@ fn search_substring_with_timeout(
     Ok(out)
 }
 
-/// Word/phrase → events_fts (bm25); a single punctuated token or a `backticked` query → events_tri (substring);
+/// Observability seam for [`search_cfg_traced`]: what a search actually did.
+#[derive(Debug, Default)]
+struct SearchTrace {
+    /// Progress-handler deadline (ms) the search ran under.
+    timeout_ms: u64,
+    /// Rows visited by the session-scoped substring scan; `None` when another plan ran.
+    session_rows_scanned: Option<usize>,
+}
+
+/// Session-scoped substring search (gap 7b): resolve the session to its `sid`, walk that session's
+/// events newest-first through `events_sid_seq`, apply the same `LIKE … ESCAPE` match as the global
+/// plan, and stop stepping as soon as `limit` hits are collected. Work is bounded by the distance to the
+/// `limit`-th match inside this session, never by other sessions' volume.
+fn scan_session_substring(
+    conn: &Connection,
+    needle: &str,
+    session: SessionId,
+    f: &SearchFilter,
+    limit: usize,
+    timeout_ms: u64,
+    trace: &mut SearchTrace,
+) -> anyhow::Result<Vec<Hit>> {
+    trace.session_rows_scanned = Some(0);
+    let Some((sid, stream)) = conn
+        .query_row(
+            "SELECT sid, stream_label FROM sessions WHERE uuid = ?",
+            [session.to_string()],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(Vec::new());
+    };
+    let session_uuid = session.to_string();
+
+    // The LIKE verdict is a result column (not a WHERE term) so the scan stays a lazy, ordered walk of
+    // the index that this function can count and abandon after `limit` matches.
+    let mut sql = String::from(
+        "SELECT e.seq, e.part, e.at, e.role, e.kind, e.tool, e.text LIKE ? ESCAPE '\\', e.text \
+         FROM events e INDEXED BY events_sid_seq \
+         WHERE e.sid = ?",
+    );
+    let mut params = vec![Value::Text(escape_like(needle)), Value::Integer(sid)];
+    push_filter(&mut sql, &mut params, f);
+    sql.push_str(" ORDER BY e.seq DESC, e.id DESC");
+
+    let guard = TimeoutGuard::install(conn, timeout_ms)?;
+    let timed_out = || anyhow::anyhow!("substring search timed out after {timeout_ms} ms");
+
+    let param_refs: Vec<&dyn ToSql> = params.iter().map(|v| v as &dyn ToSql).collect();
+    let mut stmt = match conn.prepare(&sql) {
+        Ok(s) => s,
+        Err(_) if guard.is_timed_out() => return Err(timed_out()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut rows = match stmt.query(param_refs.as_slice()) {
+        Ok(r) => r,
+        Err(_) if guard.is_timed_out() => return Err(timed_out()),
+        Err(e) => return Err(e.into()),
+    };
+
+    let mut out = Vec::new();
+    let mut scanned = 0usize;
+    loop {
+        let row = match rows.next() {
+            Ok(Some(row)) => row,
+            Ok(None) => break,
+            Err(_) if guard.is_timed_out() => return Err(timed_out()),
+            Err(e) => return Err(e.into()),
+        };
+        scanned += 1;
+        trace.session_rows_scanned = Some(scanned);
+        if row.get::<_, i64>(6)? == 0 {
+            continue;
+        }
+        let text: String = row.get(7)?;
+        let role_num: i64 = row.get(3)?;
+        out.push(Hit {
+            session: session_uuid.clone(),
+            stream: stream.clone(),
+            seq: row.get(0)?,
+            part: row.get(1)?,
+            at: format_at_ms(row.get(2)?),
+            role: role_name(role_num),
+            kind: row.get(4)?,
+            tool: row.get(5)?,
+            snippet: substring_snippet(&text, needle),
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Word/phrase (incl. single `-`/`_` tokens as a quoted phrase) → events_fts (bm25); a single code/path-punctuated token or a `backticked` query → events_tri (substring);
 /// trigram off → LIKE scan bounded by the progress handler.
 pub fn search(
     conn: &Connection,
@@ -526,36 +672,74 @@ pub fn search(
     f: &SearchFilter,
     limit: usize,
 ) -> anyhow::Result<Vec<Hit>> {
+    search_impl(
+        conn,
+        q,
+        scope,
+        f,
+        limit,
+        SEARCH_TIMEOUT_MS,
+        &mut SearchTrace::default(),
+    )
+}
+
+/// [`search`] under the configured `agent.log.query_ms` deadline (what `log_search` calls).
+pub fn search_with_cfg(
+    conn: &Connection,
+    q: &str,
+    scope: &Scope,
+    f: &SearchFilter,
+    limit: usize,
+    cfg: &LogConfig,
+) -> anyhow::Result<Vec<Hit>> {
+    search_cfg_traced(conn, q, scope, f, limit, cfg, &mut SearchTrace::default())
+}
+
+fn search_cfg_traced(
+    conn: &Connection,
+    q: &str,
+    scope: &Scope,
+    f: &SearchFilter,
+    limit: usize,
+    cfg: &LogConfig,
+    trace: &mut SearchTrace,
+) -> anyhow::Result<Vec<Hit>> {
+    search_impl(conn, q, scope, f, limit, u64::from(cfg.query_ms), trace)
+}
+
+fn search_impl(
+    conn: &Connection,
+    q: &str,
+    scope: &Scope,
+    f: &SearchFilter,
+    limit: usize,
+    timeout_ms: u64,
+    trace: &mut SearchTrace,
+) -> anyhow::Result<Vec<Hit>> {
+    trace.timeout_ms = timeout_ms;
     let trimmed = q.trim();
     if trimmed.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
     match route_query(trimmed) {
         QueryRoute::Substring(needle) => {
-            search_substring_with_timeout(conn, needle, scope, f, limit, SEARCH_TIMEOUT_MS)
+            search_substring_traced(conn, needle, scope, f, limit, timeout_ms, trace)
         }
         QueryRoute::Fts(expr) => {
-            match search_fts_with_timeout(conn, expr, scope, f, limit, SEARCH_TIMEOUT_MS) {
+            match search_fts_with_timeout(conn, &expr, scope, f, limit, timeout_ms) {
                 Ok(hits) => Ok(hits),
                 Err(FtsError::TimedOut) => {
-                    anyhow::bail!("FTS5 search timed out after {SEARCH_TIMEOUT_MS} ms");
+                    anyhow::bail!("FTS5 search timed out after {timeout_ms} ms");
                 }
                 Err(FtsError::Sql(first_err)) => {
                     // Fall back to literal quoted tokens when raw FTS5 syntax fails.
-                    if let Some(quoted) = quote_fts_fallback(expr)
-                        && quoted != expr
+                    if let Some(quoted) = quote_fts_fallback(&expr)
+                        && quoted != *expr
                     {
-                        match search_fts_with_timeout(
-                            conn,
-                            &quoted,
-                            scope,
-                            f,
-                            limit,
-                            SEARCH_TIMEOUT_MS,
-                        ) {
+                        match search_fts_with_timeout(conn, &quoted, scope, f, limit, timeout_ms) {
                             Ok(hits) => return Ok(hits),
                             Err(FtsError::TimedOut) => {
-                                anyhow::bail!("FTS5 search timed out after {SEARCH_TIMEOUT_MS} ms");
+                                anyhow::bail!("FTS5 search timed out after {timeout_ms} ms");
                             }
                             Err(FtsError::Sql(_)) => {}
                         }
@@ -1415,11 +1599,8 @@ mod tests {
         insert_session(&conn, 1, desk, "Desk");
         insert_session(&conn, 2, s1, "Desk · s1");
         insert_session(&conn, 3, plain, "Plain");
-        conn.execute(
-            "UPDATE sessions SET stream_label = 's0' WHERE sid = 1",
-            [],
-        )
-        .unwrap();
+        conn.execute("UPDATE sessions SET stream_label = 's0' WHERE sid = 1", [])
+            .unwrap();
         conn.execute(
             "UPDATE sessions SET stream_of = ?1, stream_label = 's1' WHERE sid = 2",
             [desk.to_string()],
@@ -1465,21 +1646,319 @@ mod tests {
             true,
         );
 
-        let hits = search(&conn, "staging cert", &Scope::All, &SearchFilter::default(), 10)
-            .unwrap();
+        let hits = search(
+            &conn,
+            "staging cert",
+            &Scope::All,
+            &SearchFilter::default(),
+            10,
+        )
+        .unwrap();
         assert_eq!(hits.len(), 3);
         let rendered = render_hits(&hits, 4096);
         assert!(
-            rendered.contains(&format!("seq=10.0 session={desk} stream=s0 role=assistant kind=text")),
+            rendered.contains(&format!(
+                "seq=10.0 session={desk} stream=s0 role=assistant kind=text"
+            )),
             "{rendered}"
         );
         assert!(
-            rendered.contains(&format!("seq=14.0 session={s1} stream=s1 role=assistant kind=text")),
+            rendered.contains(&format!(
+                "seq=14.0 session={s1} stream=s1 role=assistant kind=text"
+            )),
             "{rendered}"
         );
         assert!(
             rendered.contains(&format!("seq=5.0 session={plain} role=assistant kind=text")),
             "plain session omits stream= label: {rendered}"
         );
+    }
+
+    fn route_of(q: &str) -> (&'static str, String) {
+        match route_query(q) {
+            QueryRoute::Fts(e) => ("fts", e.to_string()),
+            QueryRoute::Substring(n) => ("substring", n.to_string()),
+        }
+    }
+
+    #[test]
+    fn route_query_sends_hyphenated_and_snake_case_to_fts_phrase_and_backticks_to_substring() {
+        let fts = |s: &str| ("fts", s.to_string());
+        let sub = |s: &str| ("substring", s.to_string());
+
+        // `-` / `_` tokens → quoted FTS5 phrase.
+        assert_eq!(route_of("eng-lead"), fts("\"eng-lead\""));
+        assert_eq!(route_of("log_search"), fts("\"log_search\""));
+        assert_eq!(route_of("backend-c"), fts("\"backend-c\""));
+        assert_eq!(route_of("2026-11-08"), fts("\"2026-11-08\""));
+        assert_eq!(route_of("  eng-lead  "), fts("\"eng-lead\""));
+        // Edge cases: separators around/between alphanumerics still phrase; no alphanumeric → scan.
+        assert_eq!(route_of("-x"), fts("\"-x\""));
+        assert_eq!(route_of("a--b"), fts("\"a--b\""));
+        assert_eq!(route_of("_"), sub("_"));
+        assert_eq!(route_of("--"), sub("--"));
+
+        // Backticks, paths and code punctuation stay on the substring path.
+        assert_eq!(route_of("`eng-lead`"), sub("eng-lead"));
+        assert_eq!(
+            route_of("crates/agent/src/loop_.rs"),
+            sub("crates/agent/src/loop_.rs")
+        );
+        assert_eq!(route_of("pump.rs"), sub("pump.rs"));
+        assert_eq!(route_of("a::b"), sub("a::b"));
+        assert_eq!(route_of("x[0]"), sub("x[0]"));
+        assert_eq!(route_of("k=v"), sub("k=v"));
+        assert_eq!(route_of("eng-lead.rs"), sub("eng-lead.rs"));
+
+        // Unchanged: plain word, prefix wildcard, quoted phrase, multi-word.
+        assert_eq!(route_of("pump"), fts("pump"));
+        assert_eq!(route_of("pump*"), fts("pump*"));
+        assert_eq!(route_of("\"eng lead\""), fts("\"eng lead\""));
+        assert_eq!(route_of("eng-lead said"), fts("eng-lead said"));
+
+        // UTF-8: no panic on backtick slicing, sensible routing.
+        assert_eq!(route_of("café-crème"), fts("\"café-crème\""));
+        assert_eq!(route_of("日本_語"), fts("\"日本_語\""));
+        assert_eq!(route_of("`é`"), sub("é"));
+        assert_eq!(route_of("`日本_語`"), sub("日本_語"));
+        assert_eq!(route_of("é"), fts("é"));
+        assert_eq!(route_of("é*"), fts("é*"));
+        assert_eq!(route_of("`"), sub("`"));
+    }
+
+    #[test]
+    fn search_finds_hyphenated_snake_case_and_date_tokens_via_fts_phrase() {
+        let conn = open_test_log(true);
+        let s1 = SessionId::new();
+        insert_session(&conn, 1, s1, "alpha");
+        let texts = [
+            "eng-lead said hi",
+            "log_search works",
+            "eng and lead apart",
+            "deploy on 2026-11-08 done",
+            "café-crème served",
+            "eng-leadership notes",
+        ];
+        for (i, t) in texts.iter().enumerate() {
+            insert_event(
+                &conn,
+                1,
+                i as i64 + 1,
+                0,
+                1_733_200_000_000,
+                1,
+                "text",
+                None,
+                None,
+                t,
+                true,
+            );
+        }
+        let run = |q: &str| {
+            search(&conn, q, &Scope::All, &SearchFilter::default(), 10)
+                .unwrap()
+                .iter()
+                .map(|h| h.seq)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        // unicode61 splits on `-`/`_`, so "eng-lead" = adjacent tokens `eng lead`: the
+        // non-adjacent "eng and lead apart" must NOT match, and neither does the longer token
+        // "eng-leadership" (the unfixed substring scan returns both).
+        assert_eq!(run("eng-lead"), vec![1]);
+        assert_eq!(run("log_search"), vec![2]);
+        assert_eq!(run("2026-11-08"), vec![4]);
+        assert_eq!(run("café-crème"), vec![5]);
+        // Backticks still use the literal substring path: "eng-leadership" contains it.
+        assert_eq!(run("`eng-lead`"), vec![1, 6]);
+    }
+
+    /// Gap 7b: a session-scoped substring search must (a) run under the configured `query_ms`, and
+    /// (b) walk only that session's events newest-first, stopping at LIMIT, however much noise the other
+    /// sessions hold.
+    #[test]
+    fn substring_session_scope_stops_at_limit_and_honors_timeout_cfg() {
+        const LIMIT: usize = 5;
+        const DISTRACTORS: i64 = 4;
+        const NOISE_PER_SESSION: i64 = 400;
+        const BASE: i64 = 1_733_200_000_000;
+
+        let conn = open_test_log(true);
+        let target = SessionId::new();
+        insert_session(&conn, 1, target, "target");
+        let distractors: Vec<SessionId> = (0..DISTRACTORS).map(|_| SessionId::new()).collect();
+        for (i, id) in distractors.iter().enumerate() {
+            insert_session(&conn, 2 + i as i64, *id, "noise");
+        }
+        let add = |sid: i64, seq: i64, at: i64, text: &str| {
+            insert_event(&conn, sid, seq, 0, at, 1, "text", None, None, text, true);
+        };
+
+        // Target: 12 events, every one containing the substring except seq 9, so the newest-first walk
+        // sees 11, 10, (9 skipped), 8, 7, 6 and must stop there.
+        let utf8_text = "caf\u{e9} \u{65e5}\u{672c}\u{8a9e} \u{1F680} launch ndl_xyz";
+        for seq in 0..12 {
+            let text = if seq == 9 {
+                "unrelated chatter without it".to_owned()
+            } else {
+                format!("target ndl_xyz hit number {seq}")
+            };
+            add(1, seq, BASE + seq, &text);
+        }
+        // Distractors: newer `at` than the target and the same trigrams / the substring itself.
+        for (i, _) in distractors.iter().enumerate() {
+            for seq in 0..NOISE_PER_SESSION {
+                add(
+                    2 + i as i64,
+                    seq,
+                    BASE + 1_000 + seq,
+                    &format!("noise ndl_xyz row {seq} of distractor {i}"),
+                );
+            }
+        }
+
+        let cfg = LogConfig {
+            query_ms: 1_234,
+            ..LogConfig::default()
+        };
+        let mut trace = SearchTrace::default();
+        let hits = search_cfg_traced(
+            &conn,
+            "`ndl_xyz`",
+            &Scope::Session(target),
+            &SearchFilter::default(),
+            LIMIT,
+            &cfg,
+            &mut trace,
+        )
+        .unwrap();
+
+        // Only the target session, newest first, exactly LIMIT.
+        assert_eq!(hits.len(), LIMIT);
+        assert!(hits.iter().all(|h| h.session == target.to_string()));
+        assert_eq!(
+            hits.iter().map(|h| h.seq).collect::<Vec<_>>(),
+            vec![11, 10, 8, 7, 6]
+        );
+        assert!(hits[0].snippet.contains("[ndl_xyz]"), "{}", hits[0].snippet);
+
+        // Configured deadline, not SEARCH_TIMEOUT_MS.
+        assert_ne!(SEARCH_TIMEOUT_MS, 1_234);
+        assert_eq!(trace.timeout_ms, 1_234);
+
+        // Early stop: visited rows are bounded by the distance to the LIMIT-th hit, while the log holds
+        // DISTRACTORS * NOISE_PER_SESSION other matching rows.
+        let scanned = trace.session_rows_scanned.expect("session path ran");
+        assert!(
+            (LIMIT..=LIMIT + 2).contains(&scanned),
+            "scanned {scanned} rows for LIMIT {LIMIT}"
+        );
+        assert!(scanned < (DISTRACTORS * NOISE_PER_SESSION) as usize / 100);
+
+        // Every distractor also matches on its own (the noise is real), and stays scoped.
+        for id in &distractors {
+            let hs = search(
+                &conn,
+                "`ndl_xyz`",
+                &Scope::Session(*id),
+                &SearchFilter::default(),
+                LIMIT,
+            )
+            .unwrap();
+            assert_eq!(hs.len(), LIMIT);
+            assert!(hs.iter().all(|h| h.session == id.to_string()));
+        }
+
+        // Unknown session -> no hits and no scan.
+        let mut t2 = SearchTrace::default();
+        let none = search_cfg_traced(
+            &conn,
+            "`ndl_xyz`",
+            &Scope::Session(SessionId::new()),
+            &SearchFilter::default(),
+            LIMIT,
+            &cfg,
+            &mut t2,
+        )
+        .unwrap();
+        assert!(none.is_empty());
+        assert_eq!(t2.session_rows_scanned, Some(0));
+
+        // Structured filters still apply in the session path.
+        let f = SearchFilter {
+            since_ms: Some(BASE + 7),
+            ..SearchFilter::default()
+        };
+        let hits = search(&conn, "`ndl_xyz`", &Scope::Session(target), &f, 50).unwrap();
+        assert_eq!(
+            hits.iter().map(|h| h.seq).collect::<Vec<_>>(),
+            vec![11, 10, 8, 7]
+        );
+
+        // Timeout handling survives on the session path: a deadline of 0 ms aborts a long non-matching walk.
+        let slow = SessionId::new();
+        insert_session(&conn, 100, slow, "slow");
+        conn.execute_batch("BEGIN").unwrap();
+        for seq in 0..3_000 {
+            add(100, seq, BASE + seq, "nothing to see here");
+        }
+        conn.execute_batch("COMMIT").unwrap();
+        let mut t3 = SearchTrace::default();
+        let err = search_impl(
+            &conn,
+            "`ndl_xyz`",
+            &Scope::Session(slow),
+            &SearchFilter::default(),
+            LIMIT,
+            0,
+            &mut t3,
+        )
+        .expect_err("0 ms deadline must interrupt the session scan");
+        assert!(
+            format!("{err:#}").contains("timed out after 0 ms"),
+            "{err:#}"
+        );
+
+        // UTF-8: multi-byte needles match in the session path exactly as in the global path (the
+        // snippet is cut on char boundaries). 1- and 2-char needles skip trigrams and use LIKE.
+        add(1, 20, BASE + 20, utf8_text);
+        add(2, 900, BASE + 5_000, utf8_text);
+        for needle in [
+            "caf\u{e9}",
+            "\u{e9}",
+            "\u{65e5}\u{672c}",
+            "\u{1F680}",
+            "\u{672c}\u{8a9e} \u{1F680} la",
+        ] {
+            let q = format!("`{needle}`");
+            let session_hits = search(
+                &conn,
+                &q,
+                &Scope::Session(target),
+                &SearchFilter::default(),
+                LIMIT,
+            )
+            .unwrap();
+            assert_eq!(session_hits.len(), 1, "needle {needle:?}");
+            assert_eq!(session_hits[0].seq, 20);
+            assert!(
+                session_hits[0].snippet.contains(&format!("[{needle}]")),
+                "{}",
+                session_hits[0].snippet
+            );
+            let global: Vec<(i64, i64, String)> =
+                search(&conn, &q, &Scope::All, &SearchFilter::default(), 50)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|h| h.session == target.to_string())
+                    .map(|h| (h.seq, h.part, h.snippet))
+                    .collect();
+            let scoped: Vec<(i64, i64, String)> = session_hits
+                .into_iter()
+                .map(|h| (h.seq, h.part, h.snippet))
+                .collect();
+            assert_eq!(scoped, global, "needle {needle:?}");
+        }
     }
 }

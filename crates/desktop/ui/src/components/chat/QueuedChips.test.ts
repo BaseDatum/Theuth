@@ -102,8 +102,9 @@ test('190: during a contact\'s turn (full, or an old cautious `<contact_message>
     const s = useSessions.getState().sessions[S]!
     expect(s.running).toBe(true)
     const chips = render(h(QueuedChips, { session: S, onEdit: () => undefined }))
-    // The wording of any chat: the interject chord, never "runs after <contact>'s turn".
-    expect(chips).toContain(`queued · ${chordLabel(useShortcuts.getState().chords.interject)} to interrupt`)
+    // The wording of any chat: plain "queued", never "runs after <contact>'s turn" and no chord.
+    expect(chips).toContain('queued')
+    expect(chips).not.toContain(chordLabel(useShortcuts.getState().chords.interject))
     expect(chips).not.toContain('runs after')
     expect(render(h(StopButton, { count: 0, ring: 0, onStop: () => undefined }))).toContain('aria-label="Stop"')
     expect(interrupt(phase(s.running, s.queued?.length ?? 0), true)).toBe('interject')

@@ -74,6 +74,8 @@ export const queryKeys = {
   acpRegistry: ['acp', 'registry'] as const,
   /** `profiles_list()`: every saved profile with its measured token size; `profile_put` / `profile_delete` invalidate it. */
   profiles: ['profiles'] as const,
+  /** `profile_offers_list()`: pending suggested profiles from plugins / MCP servers; `profile_offer_accept` / `profile_offer_dismiss` invalidate it (and `profiles` on accept). */
+  profileOffers: ['profile-offers'] as const,
   /** `list_tools()`: the registered tool catalog (names feed the profile tool picker). */
   listTools: ['list-tools'] as const,
   agents: (id: string) => ['agents', id] as const,
@@ -355,7 +357,11 @@ export function useInvalidateOn(): void {
         void qc.invalidateQueries({ queryKey: queryKeys.sessionsStatus })
         sessions()
       }),
-      on("tools.mcp-progress@1", 'McpProgress', () => void qc.invalidateQueries({ queryKey: ['mcp'] })),
+      // A server that just connected may carry a `suggested_profile`: the engine records the offer on connect.
+      on("tools.mcp-progress@1", 'McpProgress', () => {
+        void qc.invalidateQueries({ queryKey: ['mcp'] })
+        void qc.invalidateQueries({ queryKey: queryKeys.profileOffers })
+      }),
       on("agent.login@1", 'LoginFinished', () => {
         if (isIos()) void closeAuthBrowser()
         void qc.invalidateQueries({ queryKey: queryKeys.logins })
@@ -479,8 +485,15 @@ export function useInvalidateOn(): void {
       }),
       on("agent.endless-progress@1", 'EndlessProgress', (e) => applyEndlessProgress(qc, e)),
       // 216 §12.2: a lifecycle change or a changed set (placements, order, hidden flags, cards) re-reads Settings › Plugins.
-      on("plugins.ui@1", 'PluginState', () => void qc.invalidateQueries({ queryKey: queryKeys.plugins })),
-      on("plugins.ui@1", 'PluginsChanged', () => void qc.invalidateQueries({ queryKey: queryKeys.plugins })),
+      // An installed or changed plugin may carry a `suggested_profile`: the engine records the offer then.
+      on("plugins.ui@1", 'PluginState', () => {
+        void qc.invalidateQueries({ queryKey: queryKeys.plugins })
+        void qc.invalidateQueries({ queryKey: queryKeys.profileOffers })
+      }),
+      on("plugins.ui@1", 'PluginsChanged', () => {
+        void qc.invalidateQueries({ queryKey: queryKeys.plugins })
+        void qc.invalidateQueries({ queryKey: queryKeys.profileOffers })
+      }),
       // 232 §9: environment CRUD/approval/test and per-session activation updates (`environments.changed@1`).
       onTopic('environments.changed@1', (e) => {
         // A login check publishes `LoginState`; invalidating ['environments'] here refetched the check, which published

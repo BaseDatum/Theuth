@@ -3063,11 +3063,19 @@
             "type": "object"
           },
           {
-            "description": "109 §9: a drain could not finish the turn; a `suspended` step was written.",
+            "description": "109 §9: a drain, an iOS background suspension or a usage-limit park suspended the turn; a\n`suspended` step was written.",
             "properties": {
               "reason": {
-                "description": "`shutdown` | `update` | `parent_gone`.",
+                "description": "`shutdown` | `update` | `parent_gone` (engine drain), `ios_background` (mobile\nbackground suspension) | `usage_limit` (provider usage-limit park).",
                 "type": "string"
+              },
+              "resume_at": {
+                "description": "With `reason == \"usage_limit\"`: when the turn will resume automatically; `None` otherwise.",
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "session": {
                 "allOf": [
@@ -4187,6 +4195,11 @@
           {
             "const": "takeover",
             "description": "Taken from an unreachable owner, which may still be executing.",
+            "type": "string"
+          },
+          {
+            "const": "usage_limit",
+            "description": "`suspended{usage_limit}`: parked on a provider usage limit until reset.",
             "type": "string"
           }
         ]
@@ -6767,11 +6780,19 @@
             "type": "object"
           },
           {
-            "description": "109 §9: a drain could not finish the turn; a `suspended` step was written.",
+            "description": "109 §9: a drain, an iOS background suspension or a usage-limit park suspended the turn; a\n`suspended` step was written.",
             "properties": {
               "reason": {
-                "description": "`shutdown` | `update` | `parent_gone`.",
+                "description": "`shutdown` | `update` | `parent_gone` (engine drain), `ios_background` (mobile\nbackground suspension) | `usage_limit` (provider usage-limit park).",
                 "type": "string"
+              },
+              "resume_at": {
+                "description": "With `reason == \"usage_limit\"`: when the turn will resume automatically; `None` otherwise.",
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "session": {
                 "allOf": [
@@ -7884,6 +7905,11 @@
           {
             "const": "takeover",
             "description": "Taken from an unreachable owner, which may still be executing.",
+            "type": "string"
+          },
+          {
+            "const": "usage_limit",
+            "description": "`suspended{usage_limit}`: parked on a provider usage limit until reset.",
             "type": "string"
           }
         ]
@@ -51637,7 +51663,7 @@
             "type": "integer"
           },
           "marker_bytes": {
-            "default": 300,
+            "default": 500,
             "description": "Byte ceiling for a single rendered marker (120..=1,000).",
             "format": "uint32",
             "minimum": 0,
@@ -59297,7 +59323,7 @@
             "type": "integer"
           },
           "marker_bytes": {
-            "default": 300,
+            "default": 500,
             "description": "Byte ceiling for a single rendered marker (120..=1,000).",
             "format": "uint32",
             "minimum": 0,
@@ -61262,9 +61288,72 @@
         ],
         "type": "object"
       },
+      "method.agent.output.ProfileOffer": {
+        "description": "One pending `suggested_profile` offer from an external plugin or MCP server.",
+        "properties": {
+          "content_sha256": {
+            "description": "SHA-256 hex digest of the canonicalized `profile` JSON, used for deduplication.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Deterministic offer identifier derived from `(source, content_sha256)`.",
+            "type": "string"
+          },
+          "offered_at_ms": {
+            "description": "Unix timestamp in milliseconds when this offer was recorded.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "profile": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.Profile"
+              }
+            ],
+            "description": "Normalized suggested profile (same shape accepted by `profile_put`)."
+          },
+          "source": {
+            "description": "Source that proposed this profile: `\"plugin:<name>\"` or `\"mcp:<server>\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "profile",
+          "content_sha256",
+          "offered_at_ms"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.ProfileSource": {
+        "description": "Origin of an effective profile returned by `profiles_list`.",
+        "oneOf": [
+          {
+            "const": "builtin",
+            "description": "Unmodified shipped built-in profile.",
+            "type": "string"
+          },
+          {
+            "const": "user",
+            "description": "User-created profile, or a user-edited copy shadowing a shipped built-in.",
+            "type": "string"
+          },
+          {
+            "const": "offer",
+            "description": "Profile created by accepting a plugin or MCP `suggested_profile` offer.",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.output.ProfileSummary": {
         "description": "Wire reply of `profiles_list`: one profile's resolved groups, prompt sections, skills,\nand token size MEASURED from an actually assembled request (`ChatRequest`).",
         "properties": {
+          "builtin": {
+            "default": false,
+            "description": "Whether this profile name is a shipped built-in profile.",
+            "type": "boolean"
+          },
           "description": {
             "description": "Optional profile description.",
             "type": [
@@ -61313,6 +61402,17 @@
             },
             "type": "array"
           },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.ProfileSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Origin of this effective profile (`\"builtin\"` | `\"user\"` | `\"offer\"`)."
+          },
           "token_model": {
             "description": "Model id whose bytes-per-token ratio was used for `token_size`.",
             "type": "string"
@@ -61334,6 +61434,7 @@
         },
         "required": [
           "name",
+          "builtin",
           "groups",
           "tools",
           "mcp",
@@ -62540,6 +62641,11 @@
             "const": "takeover",
             "description": "Taken from an unreachable owner, which may still be executing.",
             "type": "string"
+          },
+          {
+            "const": "usage_limit",
+            "description": "`suspended{usage_limit}`: parked on a provider usage limit until reset.",
+            "type": "string"
           }
         ]
       },
@@ -62683,6 +62789,14 @@
             ],
             "default": null,
             "description": "The counts the resumed step settled with (`resume_reports`), once it\ndid; `None` while the resume is still running or for old engines."
+          },
+          "resume_at": {
+            "description": "When a turn parked on a provider usage limit (`cause == usage_limit`)\nis scheduled to resume automatically. Absent otherwise.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "resumed": {
             "default": false,
@@ -73335,7 +73449,7 @@
             "type": "integer"
           },
           "marker_bytes": {
-            "default": 300,
+            "default": 500,
             "description": "Byte ceiling for a single rendered marker (120..=1,000).",
             "format": "uint32",
             "minimum": 0,
@@ -75236,9 +75350,72 @@
         },
         "type": "object"
       },
+      "method.agent.receiver.ProfileOffer": {
+        "description": "One pending `suggested_profile` offer from an external plugin or MCP server.",
+        "properties": {
+          "content_sha256": {
+            "description": "SHA-256 hex digest of the canonicalized `profile` JSON, used for deduplication.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Deterministic offer identifier derived from `(source, content_sha256)`.",
+            "type": "string"
+          },
+          "offered_at_ms": {
+            "description": "Unix timestamp in milliseconds when this offer was recorded.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "profile": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.Profile"
+              }
+            ],
+            "description": "Normalized suggested profile (same shape accepted by `profile_put`)."
+          },
+          "source": {
+            "description": "Source that proposed this profile: `\"plugin:<name>\"` or `\"mcp:<server>\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "profile",
+          "content_sha256",
+          "offered_at_ms"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.ProfileSource": {
+        "description": "Origin of an effective profile returned by `profiles_list`.",
+        "oneOf": [
+          {
+            "const": "builtin",
+            "description": "Unmodified shipped built-in profile.",
+            "type": "string"
+          },
+          {
+            "const": "user",
+            "description": "User-created profile, or a user-edited copy shadowing a shipped built-in.",
+            "type": "string"
+          },
+          {
+            "const": "offer",
+            "description": "Profile created by accepting a plugin or MCP `suggested_profile` offer.",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.receiver.ProfileSummary": {
         "description": "Wire reply of `profiles_list`: one profile's resolved groups, prompt sections, skills,\nand token size MEASURED from an actually assembled request (`ChatRequest`).",
         "properties": {
+          "builtin": {
+            "default": false,
+            "description": "Whether this profile name is a shipped built-in profile.",
+            "type": "boolean"
+          },
           "description": {
             "description": "Optional profile description.",
             "type": [
@@ -75286,6 +75463,17 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.ProfileSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Origin of this effective profile (`\"builtin\"` | `\"user\"` | `\"offer\"`)."
           },
           "token_model": {
             "description": "Model id whose bytes-per-token ratio was used for `token_size`.",
@@ -76475,6 +76663,11 @@
             "const": "takeover",
             "description": "Taken from an unreachable owner, which may still be executing.",
             "type": "string"
+          },
+          {
+            "const": "usage_limit",
+            "description": "`suspended{usage_limit}`: parked on a provider usage limit until reset.",
+            "type": "string"
           }
         ]
       },
@@ -76618,6 +76811,14 @@
             ],
             "default": null,
             "description": "The counts the resumed step settled with (`resume_reports`), once it\ndid; `None` while the resume is still running or for old engines."
+          },
+          "resume_at": {
+            "description": "When a turn parked on a provider usage limit (`cause == usage_limit`)\nis scheduled to resume automatically. Absent otherwise.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "resumed": {
             "default": false,
@@ -199580,6 +199781,92 @@
         },
         "x-theuth-receiverSchema": {
           "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "profile_offer_accept",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "name",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.Profile"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.Profile"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "profile_offer_dismiss",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "profile_offers_list",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.output.ProfileOffer"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.receiver.ProfileOffer"
+          },
+          "type": "array"
         }
       },
       "x-theuth-audience": "owner",
