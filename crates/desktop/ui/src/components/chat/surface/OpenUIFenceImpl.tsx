@@ -2,6 +2,7 @@ import '@openuidev/react-ui/layered/styles/index.css'
 import { check, library } from '@theuth/apps'
 import { AppRenderer, type AppRendererProps } from '@theuth/apps/renderer'
 import { useContext, useMemo, useRef, useState } from 'react'
+import { openUrlAction } from '@/lib/open-link'
 import { cn } from '@/lib/utils'
 import { motionAllowed } from '@/lib/animations'
 import { claimSurfaceEntrance } from '../entrance'
@@ -23,8 +24,7 @@ import { INERT, openAsApp, staticProvider } from './OpenUIFenceShared'
 const onAction: NonNullable<AppRendererProps['onAction']> = (ev) => {
   if (ev.type === 'open_url') {
     const url = ev.params.url
-    if (typeof url === 'string' && /^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener')
-    else toast.error('Only http(s) links open from an app')
+    if (!openUrlAction(url)) toast.error('Only http(s) links open from an app')
   } else if (ev.type === 'CopyToClipboard') copyToClipboard(ev.params)
   else if (ev.type === 'continue_conversation') toast(INERT)
 }

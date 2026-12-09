@@ -1,6 +1,6 @@
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery } from '@tanstack/react-query'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { openLink } from '@/lib/open-link'
 import { notify as toast } from '@/lib/notify'
 import { ConfigFlagRow } from '@/components/settings/ConfigFlagRow'
 import { useFlagRuns } from '@/components/settings/flag-runs'
@@ -88,7 +88,7 @@ function Permission({ label, granted, pane }: { label: string; granted: boolean;
         <Button
           variant="outline"
           size="sm"
-          onClick={() => openUrl(`${PRIVACY}?${pane}`).catch((e) => toast.error(errorText(e)))}
+          onClick={() => openLink(`${PRIVACY}?${pane}`, { forceSystem: true, strict: true }).catch((e) => toast.error(errorText(e)))}
         >
           Open System Settings
         </Button>

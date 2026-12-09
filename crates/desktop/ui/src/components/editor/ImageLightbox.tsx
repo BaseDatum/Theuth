@@ -2,9 +2,10 @@ import { Check, Copy, Download, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-rea
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
+import { openLink } from '@/lib/open-link'
 import { blobOfUrl, extOf, peekBlob, saveBlob, saveLabel, saveOrOfferShare, sharesFiles, triggerDownload } from '@/lib/files'
 import { notify as toast } from '@/lib/notify'
-import { isDesktop, openExternal } from '@/lib/platform'
+import { isDesktop } from '@/lib/platform'
 import { useConnection } from '@/store/connection'
 import { cn } from 'cn'
 import { noSidebarSwipe } from '@/lib/sidebar-swipe'
@@ -103,7 +104,7 @@ export async function downloadImage(src: string, filename: string): Promise<void
       await saveOrOfferShare(filename, peekBlob(src), () => blobOfUrl(src))
     } catch (err) {
       if (!/^https?:/i.test(src)) throw err
-      openExternal(src)
+      void openLink(src, { forceSystem: true })
     }
     return
   }
@@ -120,7 +121,7 @@ export async function downloadImage(src: string, filename: string): Promise<void
         return
       } catch (err) {
         if (/^https?:/i.test(src)) {
-          openExternal(src)
+          void openLink(src, { forceSystem: true })
           return
         }
         throw err
@@ -137,7 +138,7 @@ export async function downloadImage(src: string, filename: string): Promise<void
       setTimeout(() => URL.revokeObjectURL(objUrl), 1000)
       return
     } catch {
-      openExternal(src)
+      void openLink(src, { forceSystem: true })
       return
     }
   }

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import { backgroundColors } from '@/lib/background-colors'
 import type { ChatLink } from '@/lib/chat-links'
 import { parseTheuthHref } from '@/lib/citations'
+import type { LinkClick } from '@/lib/open-link'
 import { useScope } from '@/store/engine-scope'
 import { useSessionField } from '@/store/sessions'
 import { BackgroundCard } from './BackgroundCard'
@@ -95,7 +96,7 @@ export function LinksCard({ session, links, settled }: { session: string; links:
   )
 }
 
-function LinkRow({ session, link, openLink }: { session: string; link: ChatLink; openLink(href: string): boolean }) {
+function LinkRow({ session, link, openLink }: { session: string; link: ChatLink; openLink(href: string, event?: LinkClick): boolean }) {
   const cite = link.internal ? parseTheuthHref(link.href) : null
   const where = link.internal ? (cite ? KIND_WORD[cite.kind] : 'theuth') : hostOf(link.href)
   return (
@@ -105,7 +106,10 @@ function LinkRow({ session, link, openLink }: { session: string; link: ChatLink;
         title={link.href}
         className="flex min-w-0 flex-1 items-center gap-2 rounded py-1 pr-1 outline-none hover:bg-layer-2 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
         onClick={(e) => {
-          if (openLink(link.href)) e.preventDefault()
+          if (openLink(link.href, e)) e.preventDefault()
+        }}
+        onAuxClick={(e) => {
+          if (e.button === 1 && openLink(link.href, e)) e.preventDefault()
         }}
       >
         <Favicon link={link} />

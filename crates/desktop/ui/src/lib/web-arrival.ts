@@ -14,6 +14,18 @@ import { arrival, isLoopback, isWeb, useWebViews, webId, webLeaf } from '@/lib/w
  * (205 §4.4, last bullet). The frame offers **Open in browser** and **Load anyway** instead. */
 export const remoteLoopback = (active: string, url: string): boolean => !isLocal(active) && isLoopback(url)
 
+/** Mounted `PhoneWebView`s: a phone shows a full-screen tile only while its chat surface (`Panes`) is on screen. */
+let phoneHosts = 0
+/** `PhoneWebView` mounted; returns the unmount. */
+export function registerPhoneHost(): () => void {
+  phoneHosts += 1
+  return () => {
+    phoneHosts -= 1
+  }
+}
+/** A full-screen tile would show now (`openLink` opens one only then). */
+export const phoneHosted = (): boolean => phoneHosts > 0
+
 /** 209 §7: the user is writing: focus is in a composer (`data-composer`), or `session`'s composer holds a draft (text
  * or a held chip). */
 export function writing(session: string): boolean {
@@ -28,15 +40,16 @@ export function writing(session: string): boolean {
  * else a tile opens right of the session's pane when that chat is on screen (`visible`); a view that is gone (its
  * pop-out window closed) answers `no web view …`: then it is no longer popped and the tile rule applies. On a phone it
  * opens full screen, or arrives as the pill while the user is writing or looks at another chat (`arrival`); a view
- * shown before navigates in place, keeping its history.
+ * shown before navigates in place, keeping its history. `user`: the user's own click asked for it (`openLink`), not an
+ * agent: a phone opens it full screen even while the user is writing, never as the pill.
  */
-export function webViewOpened(e: { id: string; session: string; url: string; title: string }, visible: boolean): void {
+export function webViewOpened(e: { id: string; session: string; url: string; title: string }, visible: boolean, opts: { user?: boolean } = {}): void {
   const store = useWebViews.getState()
   const old = store.views[e.id]
   store.open({ id: e.id, session: e.session, url: e.url, title: e.title })
   const phone = isMobileLayout()
   const remote = remoteLoopback(useEngines.getState().active, e.url)
-  const how = arrival({ phone, native: native.nativeWebViews(), visible, writing: phone && writing(e.session), remote })
+  const how = arrival({ phone, native: native.nativeWebViews(), visible, writing: phone && !opts.user && writing(e.session), remote })
   if (phone) {
     if (how === 'card') return
     // A view never attached answers `no web view`: its attach loads the new address.

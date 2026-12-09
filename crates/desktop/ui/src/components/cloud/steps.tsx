@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { StrengthMeter } from '@/components/vault/PasswordForm'
-import { openExternal } from '@/lib/platform'
+import { openLink } from '@/lib/open-link'
 import { cn } from '@/lib/utils'
 import {
   BRAND,
@@ -466,7 +466,7 @@ export function PriceNote({ kind, className }: { kind: ProviderKind; className?:
         className={cn('text-fg-accent hover:underline', className)}
         onClick={(e) => {
           e.preventDefault()
-          openExternal(FLY_PRICING)
+          void openLink(FLY_PRICING)
         }}
       >
         price from Fly
