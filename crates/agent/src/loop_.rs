@@ -20514,6 +20514,7 @@ mod tests {
                 op: "add".into(),
                 text: Some("Use staging cert".into()),
                 id: None,
+                pinned: None,
             })
             .await
             .unwrap();
@@ -20524,6 +20525,7 @@ mod tests {
                 op: "add".into(),
                 text: Some("Rotate ingress secret".into()),
                 id: None,
+                pinned: None,
             })
             .await
             .unwrap();

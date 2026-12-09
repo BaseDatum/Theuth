@@ -3822,6 +3822,53 @@ async fn seed_ledger(store: &Store, id: SessionId) {
         .unwrap();
 }
 
+/// Fix B: `ledger(op="pin")` through the tool pins an open entry; the next
+/// snapshot lists it first. An unknown id and a closed entry are refused;
+/// `unpin` puts it back in its section.
+#[tokio::test]
+async fn ledger_tool_pin_op_pins_an_entry_and_the_next_snapshot_lists_it_first() {
+    use super::ledger::Op;
+    let p = Probe::new("fake/a", Act::Fail);
+    let (_dir, endless, store, id) = harness_for(cfg_p1(16), p.clone()).await;
+    store.set_session_memory(id, MemoryMode::Endless).await.unwrap();
+    seed_ledger(&store, id).await;
+    endless.attach(id, attached()).await.unwrap();
+    endless.start_generation(id, None, 1_000_000, false).await.unwrap();
+    let op = |section: &str, op: &str, text: Option<&str>, id: Option<&str>| Op {
+        section: section.into(),
+        op: op.into(),
+        text: text.map(Into::into),
+        id: id.map(Into::into),
+        pinned: None,
+    };
+    endless
+        .ledger_op(id, &op("goals", "add", Some("ship the ledger"), None))
+        .await
+        .unwrap();
+    endless
+        .ledger_op(id, &op("constraints", "add", Some("never force-push main"), None))
+        .await
+        .unwrap();
+    let n = endless.ledger_op(id, &op("", "pin", None, Some("L2"))).await.unwrap();
+    assert!(n.starts_with("L2 pinned in Constraints"), "{n}");
+    assert!(endless.ledger_op(id, &op("", "pin", None, Some("L9"))).await.is_err());
+    assert!(endless.ledger_op(id, &op("", "pin", None, None)).await.is_err());
+    let g = endless.start_generation(id, None, 1_000_000, false).await.unwrap();
+    let s = g.ledger.expect("ledger on");
+    assert!(
+        s.contains("\nPinned\n- [L2] Constraints: never force-push main\nGoals\n- [L1] ship the ledger"),
+        "{s}"
+    );
+    let n = endless.ledger_op(id, &op("", "unpin", None, Some("L2"))).await.unwrap();
+    assert!(n.starts_with("L2 unpinned in Constraints"), "{n}");
+    endless.ledger_op(id, &op("", "close", None, Some("L1"))).await.unwrap();
+    assert!(endless.ledger_op(id, &op("", "pin", None, Some("L1"))).await.is_err(), "closed");
+    let g = endless.start_generation(id, None, 1_000_000, false).await.unwrap();
+    let s = g.ledger.expect("ledger on");
+    assert!(!s.contains("Pinned"), "{s}");
+    assert!(s.contains("Constraints\n- [L2] never force-push main"), "{s}");
+}
+
 /// R3-7: with no `endless_ledger` row (a session taken over from another
 /// node) the first trim rebuilds the ledger from the answered, error-free
 /// `ledger` tool calls of the message rows, and stores it.
@@ -3925,6 +3972,7 @@ async fn the_ledger_freezes_per_generation_folds_at_a_trim_and_survives_a_restar
         op: op.into(),
         text: text.map(Into::into),
         id: id.map(Into::into),
+        pinned: None,
     };
     endless
         .ledger_op(id, &op("goals", "add", Some("ship the ledger"), None))
@@ -4043,6 +4091,7 @@ async fn ledger_off_means_absent_until_the_next_trim() {
         op: "add".into(),
         text: Some("x".into()),
         id: None,
+        pinned: None,
     };
     assert!(endless.ledger_op(id, &op).await.is_err());
     assert_eq!(endless.memory(id).await.unwrap().ledger, None);
