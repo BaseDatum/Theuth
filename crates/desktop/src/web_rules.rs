@@ -180,7 +180,7 @@ pub(crate) mod popup {
     /// Identity providers that run on a customer subdomain: `<tenant>.okta.com`.
     const IDENTITY_SUFFIXES: [&str; 2] = [".okta.com", ".auth0.com"];
 
-    /// GitHub is an identity provider for its OAuth authorize pages only.
+    /// GitHub is an identity provider for its OAuth authorize pages only (this path and below, not `/login/oauthx`).
     const GITHUB_OAUTH: &str = "/login/oauth";
 
     /// Pop-ups one tile may have open at once; more are refused.
@@ -223,6 +223,12 @@ pub(crate) mod popup {
         }
     }
 
+    /// `path` is [`GITHUB_OAUTH`] or lies below it.
+    fn github_oauth_path(path: &str) -> bool {
+        path.strip_prefix(GITHUB_OAUTH)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    }
+
     fn identity_provider(url: &Url) -> bool {
         if url.scheme() != "https" {
             return false;
@@ -232,7 +238,7 @@ pub(crate) mod popup {
         };
         IDENTITY_HOSTS.contains(&host)
             || IDENTITY_SUFFIXES.iter().any(|s| host.ends_with(s))
-            || (host == "github.com" && url.path().starts_with(GITHUB_OAUTH))
+            || (host == "github.com" && github_oauth_path(url.path()))
     }
 
     /// Route a `window.open(target)` from the tile showing `opener`: a window of ours for the tile's own
@@ -296,6 +302,31 @@ pub(crate) mod popup {
                 assert_eq!(
                     route("https://example.org/", target),
                     PopupRoute::ChildView,
+                    "{target}"
+                );
+            }
+        }
+
+        #[test]
+        fn github_oauth_matches_its_path_exactly() {
+            for target in [
+                "https://github.com/login/oauth/authorize?client_id=x",
+                "https://github.com/login/oauth",
+                "https://github.com/login/oauth/",
+            ] {
+                assert_eq!(
+                    route("https://example.org/", target),
+                    PopupRoute::ChildView,
+                    "{target}"
+                );
+            }
+            for target in [
+                "https://github.com/login/oauthx",
+                "https://github.com/login/oauth-evil/x",
+            ] {
+                assert_eq!(
+                    route("https://example.org/", target),
+                    PopupRoute::SystemBrowser,
                     "{target}"
                 );
             }
