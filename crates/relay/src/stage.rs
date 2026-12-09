@@ -26,9 +26,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::extract::connect_info::ConnectInfo;
-use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::header::{CACHE_CONTROL, RETRY_AFTER};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::http::header::{
+    ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
+    CACHE_CONTROL, RETRY_AFTER,
+};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use base64::Engine as _;
@@ -247,6 +251,8 @@ pub struct Stages {
     rate_burst: f64,
     rate_per_sec: f64,
     max_ip_buckets: usize,
+    #[cfg(test)]
+    clock_override_s: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
 
 impl Default for Stages {
@@ -261,6 +267,8 @@ impl Default for Stages {
             rate_burst: DEFAULT_RATE_BURST,
             rate_per_sec: DEFAULT_RATE_PER_SEC,
             max_ip_buckets: DEFAULT_MAX_IP_BUCKETS,
+            #[cfg(test)]
+            clock_override_s: None,
         }
     }
 }
@@ -292,6 +300,21 @@ impl Stages {
         self
     }
 
+    /// Override the Unix-seconds clock used for read `at` freshness checks (tests).
+    #[cfg(test)]
+    pub fn with_clock_s(mut self, clock: Arc<std::sync::atomic::AtomicU64>) -> Self {
+        self.clock_override_s = Some(clock);
+        self
+    }
+
+    fn now_s(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(clock) = &self.clock_override_s {
+            return clock.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        unix_now_s()
+    }
+
     fn store(&self) -> std::sync::MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -320,12 +343,45 @@ impl Stages {
     }
 }
 
+/// Preflight handler for `OPTIONS /stage/v1/{stage_id}/read`.
+///
+/// Consumes no rate-limit tokens and performs no verification; CORS headers are
+/// attached by [`read_cors_middleware`].
+async fn read_stage_preflight() -> Response {
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// Attach CORS headers to every response on `/stage/v1/{stage_id}/read` (including
+/// `OPTIONS` preflight, `200`, `400`, `403`, `404`, `413`, and `429`).
+async fn read_cors_middleware(req: Request, next: Next) -> Response {
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    headers.insert(
+        ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("POST"),
+    );
+    headers.insert(
+        ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("content-type"),
+    );
+    resp
+}
+
 /// The stage routes, merged into `main`'s router.
 pub fn routes(stages: Arc<Stages>) -> Router {
     Router::new()
-        .route("/stage/v1/{stage_id}", post(post_stage))
-        .route("/stage/v1/{stage_id}/read", post(read_stage))
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .route(
+            "/stage/v1/{stage_id}",
+            post(post_stage).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
+        )
+        .route(
+            "/stage/v1/{stage_id}/read",
+            post(read_stage)
+                .options(read_stage_preflight)
+                .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+                .layer(middleware::from_fn(read_cors_middleware)),
+        )
         .with_state(stages)
 }
 
@@ -579,7 +635,7 @@ async fn read_stage(
         return no_store(StatusCode::BAD_REQUEST, "malformed read payload");
     };
 
-    if unix_now_s().abs_diff(req.at) > READ_CLOCK_SKEW_SECS {
+    if stages.now_s().abs_diff(req.at) > READ_CLOCK_SKEW_SECS {
         return no_store(StatusCode::FORBIDDEN, "");
     }
     let Ok(device_vk) = pqsig::VerifyingKey::from_b64url(&req.device_pubkey) else {
@@ -632,9 +688,10 @@ async fn read_stage(
 mod tests {
     use std::net::Ipv4Addr;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use axum::body::Body;
-    use axum::extract::Request;
+    use axum::http::header::ACCESS_CONTROL_ALLOW_CREDENTIALS;
     use tower::ServiceExt;
 
     use super::*;
@@ -1582,5 +1639,215 @@ mod tests {
         let t2 = t1 + IP_BUCKET_SWEEP_INTERVAL + Duration::from_secs(2);
         assert!(stages.allow_ip_at(ip6, t2).is_ok());
         assert_eq!(stages.ip_bucket_len(), 1);
+    }
+
+    async fn call_options_from(
+        r: &Router,
+        peer: SocketAddr,
+        uri: &str,
+        origin: &str,
+    ) -> (StatusCode, HeaderMap, String) {
+        let mut req = Request::builder()
+            .method("OPTIONS")
+            .uri(uri)
+            .header("origin", origin)
+            .header("access-control-request-method", "POST")
+            .header("access-control-request-headers", "content-type")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(peer));
+        let res = r.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    fn assert_read_cors_headers(headers: &HeaderMap) {
+        assert_eq!(
+            headers
+                .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("*")
+        );
+        assert_eq!(
+            headers
+                .get(ACCESS_CONTROL_ALLOW_METHODS)
+                .and_then(|v| v.to_str().ok()),
+            Some("POST")
+        );
+        assert_eq!(
+            headers
+                .get(ACCESS_CONTROL_ALLOW_HEADERS)
+                .and_then(|v| v.to_str().ok()),
+            Some("content-type")
+        );
+        assert!(headers.get(ACCESS_CONTROL_ALLOW_CREDENTIALS).is_none());
+    }
+
+    #[derive(Deserialize)]
+    struct StageReadVector {
+        device_seed_hex: String,
+        engine_seed_hex: String,
+        engine_pub_b64url: String,
+        stage_id: String,
+        at: u64,
+        body: serde_json::Value,
+    }
+
+    #[tokio::test]
+    async fn ts_vector_read_roundtrip_and_auth_and_cors() {
+        let fixture: StageReadVector =
+            serde_json::from_str(include_str!("../tests/fixtures/stage_read_vector.json"))
+                .expect("valid stage_read_vector.json fixture");
+
+        let eng_seed: [u8; pqsig::SEED_LEN] = hex::decode(&fixture.engine_seed_hex)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let eng_sk = pqsig::SigningKey::from_seed(&eng_seed);
+        let eng_vk = eng_sk.verifying_key();
+        assert_eq!(eng_vk.to_b64url(), fixture.engine_pub_b64url);
+        assert_eq!(b64url_nopad(&eng_vk.sha256()), fixture.stage_id);
+
+        let dev_seed: [u8; pqsig::SEED_LEN] = hex::decode(&fixture.device_seed_hex)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let dev_sk = pqsig::SigningKey::from_seed(&dev_seed);
+        let dev_vk = dev_sk.verifying_key();
+        assert_eq!(
+            fixture.body["device_pubkey"].as_str(),
+            Some(dev_vk.to_b64url().as_str())
+        );
+        let dev_id = b64url_nopad(&dev_vk.sha256());
+
+        let clock = Arc::new(AtomicU64::new(fixture.at));
+        let r = router(Stages::default().with_clock_s(Arc::clone(&clock)));
+        let post_uri = format!("/stage/v1/{}", fixture.stage_id);
+        let read_uri = format!("/stage/v1/{}/read", fixture.stage_id);
+
+        let entry = rec(
+            Stage::Restarting,
+            "2.44.0",
+            Some("2.44.1"),
+            None,
+            1_700_000_000_123,
+        );
+        let (post_status, post_headers, _) = call_json(
+            &r,
+            &post_uri,
+            signed_post(&eng_sk, &fixture.stage_id, 1, &entry, &[dev_id]),
+        )
+        .await;
+        assert_eq!(post_status, StatusCode::NO_CONTENT);
+        assert!(post_headers.get(ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+
+        // 1. Exact TS-produced body at matching clock -> 200 OK with record and CORS headers.
+        let (status, headers, resp_body) = call_json(&r, &read_uri, fixture.body.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_read_cors_headers(&headers);
+        let got: ReadResponse = serde_json::from_str(&resp_body).unwrap();
+        assert_eq!(got.stage_id, fixture.stage_id);
+        assert_eq!(got.last, entry);
+        assert_eq!(got.history, vec![entry]);
+        assert!(got.updated_ms > 0);
+
+        // 2. Same TS-produced body with clock outside ±120 s (past +120 s) -> 403 + CORS.
+        clock.store(fixture.at + READ_CLOCK_SKEW_SECS + 1, Ordering::Relaxed);
+        let (stale_future_status, stale_future_headers, _) =
+            call_json(&r, &read_uri, fixture.body.clone()).await;
+        assert_eq!(stale_future_status, StatusCode::FORBIDDEN);
+        assert_read_cors_headers(&stale_future_headers);
+
+        // 3. Same TS-produced body with clock outside ±120 s (past -120 s) -> 403 + CORS.
+        clock.store(
+            fixture.at.saturating_sub(READ_CLOCK_SKEW_SECS + 1),
+            Ordering::Relaxed,
+        );
+        let (stale_past_status, stale_past_headers, _) =
+            call_json(&r, &read_uri, fixture.body.clone()).await;
+        assert_eq!(stale_past_status, StatusCode::FORBIDDEN);
+        assert_read_cors_headers(&stale_past_headers);
+
+        // 4. Another device's key at matching clock -> 403 + CORS.
+        clock.store(fixture.at, Ordering::Relaxed);
+        let (other_dev_sk, _, _) = keypair(0x99);
+        let (other_status, other_headers, _) = call_json(
+            &r,
+            &read_uri,
+            signed_read(&other_dev_sk, &fixture.stage_id, fixture.at),
+        )
+        .await;
+        assert_eq!(other_status, StatusCode::FORBIDDEN);
+        assert_read_cors_headers(&other_headers);
+
+        // 5. Unknown stage_id -> 404 + CORS.
+        let (_, _, unknown_stage_id) = keypair(0x9a);
+        let unknown_read_uri = format!("/stage/v1/{unknown_stage_id}/read");
+        let (unknown_status, unknown_headers, _) = call_json(
+            &r,
+            &unknown_read_uri,
+            signed_read(&dev_sk, &unknown_stage_id, fixture.at),
+        )
+        .await;
+        assert_eq!(unknown_status, StatusCode::NOT_FOUND);
+        assert_read_cors_headers(&unknown_headers);
+    }
+
+    #[tokio::test]
+    async fn read_route_cors_preflight_and_error_responses() {
+        let r = router(Stages::default().with_rate_limit(1.0, 0.0, DEFAULT_MAX_IP_BUCKETS));
+        let (_, _, stage_id) = keypair(0xc1);
+        let (dev_sk, _, _) = keypair(0xc2);
+        let post_uri = format!("/stage/v1/{stage_id}");
+        let read_uri = format!("/stage/v1/{stage_id}/read");
+        let peer_a = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 41)), 5100);
+        let peer_b = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 42)), 5101);
+
+        // Multiple OPTIONS preflights from peer_a must succeed with CORS headers and consume 0 rate-limit tokens.
+        for origin in [
+            "tauri://localhost",
+            "https://tauri.localhost",
+            "tauri://localhost",
+        ] {
+            let (status, headers, body) = call_options_from(&r, peer_a, &read_uri, origin).await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+            assert!(body.is_empty());
+            assert_read_cors_headers(&headers);
+        }
+
+        // First POST from peer_a still gets its 1 token (answers 404, not 429) and carries CORS headers.
+        let (s1, h1, _) = call_json_from(
+            &r,
+            peer_a,
+            &read_uri,
+            signed_read(&dev_sk, &stage_id, unix_now_s()),
+        )
+        .await;
+        assert_eq!(s1, StatusCode::NOT_FOUND);
+        assert_read_cors_headers(&h1);
+
+        // Second POST from peer_a hits 429 and still carries CORS headers.
+        let (s2, h2, _) = call_raw_from(&r, peer_a, &read_uri, b"{}".to_vec()).await;
+        assert_eq!(s2, StatusCode::TOO_MANY_REQUESTS);
+        assert_read_cors_headers(&h2);
+
+        // POST /stage/v1/{stage_id} must NOT carry CORS headers and must NOT answer OPTIONS.
+        let (post_opt_status, post_opt_headers, _) =
+            call_options_from(&r, peer_b, &post_uri, "tauri://localhost").await;
+        assert_eq!(post_opt_status, StatusCode::METHOD_NOT_ALLOWED);
+        assert!(post_opt_headers.get(ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+
+        let (post_status, post_headers, _) =
+            call_raw_from(&r, peer_b, &post_uri, b"{}".to_vec()).await;
+        assert_eq!(post_status, StatusCode::BAD_REQUEST);
+        assert!(post_headers.get(ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
     }
 }
