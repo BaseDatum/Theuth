@@ -902,8 +902,11 @@ pub struct ToolRegistry {
     /// entry hides every tool of that MCP server, including tools it registers
     /// later. The persistent switch is `off` in `mcp/config.yaml`.
     hidden: HashMap<SessionId, HashSet<String>>,
-    /// Bumped whenever a [`SetHidden`] or [`RestoreHidden`] changes a hide set;
-    /// a running turn compares it before each model call ([`HiddenEpoch`]).
+    /// 245: frozen per-session profile loadouts installed at session start via [`SetLoadout`]
+    /// (and updated in-place only by explicit [`LoadGroup`] calls for `on_request` groups).
+    loadouts: HashMap<SessionId, crate::profiles::SessionLoadout>,
+    /// Bumped whenever a [`SetHidden`], [`RestoreHidden`], [`SetLoadout`], or [`LoadGroup`]
+    /// changes visibility; a running turn compares it before each model call ([`HiddenEpoch`]).
     hidden_epoch: u64,
     /// 206: the harness-wide builtin switch (`tools.builtins.disabled`): builtin
     /// names and [`builtins::category_key`]s hidden for every session. Seeded at
@@ -2087,6 +2090,7 @@ impl Message<Forget> for ToolRegistry {
             self.resources.remove(s);
             self.parents.remove(s);
             self.hidden.remove(s);
+            self.loadouts.remove(s);
             self.always_ask_session.remove(s);
             self.always_ask_unreadable.remove(s);
             self.session_secret_allow.remove(s);
@@ -2288,7 +2292,36 @@ impl ToolRegistry {
     /// outside a contact session's allowlist (183 Z3-R2), or is a builtin switched off by
     /// a builtin switch (206: [`Self::builtin_switched`]).
     fn is_hidden(&self, id: SessionId, name: &str) -> bool {
-        self.builtin_switched(id, name) || self.hidden_apart_from_switch(id, name)
+        self.builtin_switched(id, name)
+            || self.hidden_apart_from_switch(id, name)
+            || self.loadout_blocks_tool(id, name).is_some()
+    }
+
+    /// 245: effective frozen loadout for `id`, walking `parents` if the child has none of its own.
+    fn effective_loadout(&self, mut id: SessionId) -> Option<&crate::profiles::SessionLoadout> {
+        loop {
+            if let Some(loadout) = self.loadouts.get(&id) {
+                return Some(loadout);
+            }
+            id = *self.parents.get(&id)?;
+        }
+    }
+
+    /// 245: if `session`'s profile loadout forbids `name` (either `Off` or unloaded `OnRequest`),
+    /// returns the user-facing refusal reason; `None` when allowed.
+    fn loadout_blocks_tool(&self, session: SessionId, name: &str) -> Option<String> {
+        let loadout = self.effective_loadout(session)?;
+        if loadout.is_everything {
+            return None;
+        }
+        let tool = self.tools.get(name)?;
+        match tool.source() {
+            ToolSource::Native { .. } => loadout.native_tool_refusal(name),
+            ToolSource::Mcp { server, .. } => loadout.mcp_tool_refusal(&server, name),
+            ToolSource::Plugin { name: plugin, .. } => {
+                loadout.mcp_tool_refusal(&crate::mcp::plugin_server_key(&plugin), name)
+            }
+        }
     }
 
     /// [`Self::is_hidden`] without the builtin switch: what a [`HarnessInvoke`] honours.
@@ -2437,6 +2470,12 @@ impl ToolRegistry {
         let Some(sid) = session else {
             return false;
         };
+        if let Some(loadout) = self.effective_loadout(sid)
+            && !loadout.is_everything
+            && loadout.effective_group_state(group_id) != crate::profiles::GroupState::Included
+        {
+            return true;
+        }
         let chain = self.hidden_chain(sid);
         if chain
             .iter()
@@ -4591,9 +4630,105 @@ impl Message<Allowlisted> for ToolRegistry {
 
 /// `ask` → `HashSet<String>` (design 244): every builtin group id in [`CATEGORIES`] that is
 /// currently off for `session` (harness-wide `tools.builtins.disabled`, session/ancestor
-/// `cat:<id>` or legacy alias, or session/ancestor `tcat:<id>` covering that group).
+/// `cat:<id>` or legacy alias, or session/ancestor `tcat:<id>` covering that group, or
+/// session/ancestor profile loadout where the group is `off` or unloaded `on_request`).
 #[derive(Clone, Copy, Debug)]
 pub struct HiddenGroups(pub Option<SessionId>);
+
+/// `tell` (design 245): install or clear the frozen [`crate::profiles::SessionLoadout`] for a
+/// session. Called once at session start (or when restoring a persisted session's frozen loadout).
+#[derive(Clone, Debug)]
+pub struct SetLoadout {
+    /// Session receiving the frozen loadout.
+    pub session: SessionId,
+    /// Frozen loadout to install, or `None` to clear.
+    pub loadout: Option<crate::profiles::SessionLoadout>,
+}
+
+impl Message<SetLoadout> for ToolRegistry {
+    type Reply = ();
+
+    async fn handle(&mut self, m: SetLoadout, _: &mut Context<Self, Self::Reply>) {
+        match m.loadout {
+            Some(l) => {
+                self.loadouts.insert(m.session, l);
+            }
+            None => {
+                self.loadouts.remove(&m.session);
+            }
+        }
+        self.hidden_epoch += 1;
+    }
+}
+
+/// `ask` → `Option<SessionLoadout>` (design 245): return the session's effective frozen loadout
+/// (walking `parents` if no explicit loadout is attached to the child).
+#[derive(Clone, Copy, Debug)]
+pub struct GetLoadout(pub SessionId);
+
+impl Message<GetLoadout> for ToolRegistry {
+    type Reply = Option<crate::profiles::SessionLoadout>;
+
+    async fn handle(
+        &mut self,
+        GetLoadout(session): GetLoadout,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.effective_loadout(session).cloned()
+    }
+}
+
+/// `ask` → `Result<LoadGroupResult, String>` (design 245): load an
+/// `on_request` group into `session`'s active loadout and return the outcome plus updated loadout.
+#[derive(Clone, Debug)]
+pub struct LoadGroup {
+    /// Session loading the group.
+    pub session: SessionId,
+    /// Group name (e.g. `"browser"` or `"cat:browser"`).
+    pub group: String,
+    /// Unix timestamp in milliseconds of the load event.
+    pub loaded_at_ms: i64,
+}
+
+impl Message<LoadGroup> for ToolRegistry {
+    type Reply = Result<crate::profiles::LoadGroupResult, String>;
+
+    async fn handle(&mut self, m: LoadGroup, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let mut loadout = self
+            .effective_loadout(m.session)
+            .cloned()
+            .unwrap_or_else(|| crate::profiles::SessionLoadout::everything(m.loaded_at_ms));
+        let outcome = loadout.load_group(&m.group, m.loaded_at_ms)?;
+        if matches!(outcome, crate::profiles::LoadGroupOutcome::Loaded(_)) {
+            self.loadouts.insert(m.session, loadout.clone());
+            self.hidden_epoch += 1;
+        }
+        Ok(crate::profiles::LoadGroupResult { outcome, loadout })
+    }
+}
+
+/// `ask` → `Vec<(ToolSpec, ToolSource)>` (design 245): every registered tool's spec and source
+/// sorted by name, unfiltered by session, for real-request profile token measurement (`profiles_list`).
+#[derive(Clone, Copy, Debug)]
+pub struct ListToolCatalog;
+
+impl Message<ListToolCatalog> for ToolRegistry {
+    type Reply = Vec<(ToolSpec, ToolSource)>;
+
+    async fn handle(
+        &mut self,
+        _: ListToolCatalog,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let mut out: Vec<(ToolSpec, ToolSource)> = self
+            .tools
+            .values()
+            .map(|t| (t.spec(), t.source()))
+            .collect();
+        out.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        out
+    }
+}
 
 impl Message<HiddenGroups> for ToolRegistry {
     type Reply = HashSet<String>;
@@ -5091,8 +5226,13 @@ impl ToolRegistry {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
         let Some(tool) = self.visible(call.session, &call.name, harness) else {
-            // 206: a builtin the user switched off says so; anything else stays unknown.
-            let text = if harness
+            // 245: a tool blocked by the session's profile loadout is refused at dispatch with
+            // an explicit reason (off vs on-request). 206: a builtin the user switched off says so.
+            let text = if !harness
+                && let Some(reason) = self.loadout_blocks_tool(call.session, &call.name)
+            {
+                reason
+            } else if harness
                 || self.mcp_hidden(call.session, &call.name)
                 || !self.allowlist_admits(call.session, &call.name)
                 || !self.builtin_switched(call.session, &call.name)
@@ -5808,6 +5948,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<ActorRef<ToolRegistry>> {
             approval_ux: cfg.approval_ux,
             pin: HashMap::new(),
             hidden: HashMap::new(),
+            loadouts: HashMap::new(),
             hidden_epoch: 0,
             builtins_disabled: cfg.builtins.disabled.into_iter().collect(),
             categories: cfg.categories,
@@ -5900,6 +6041,7 @@ pub(crate) mod tests {
             approval_ux: crate::ApprovalUxSettings::default(),
             pin: HashMap::new(),
             hidden: HashMap::new(),
+            loadouts: HashMap::new(),
             hidden_epoch: 0,
             builtins_disabled: HashSet::new(),
             categories: ToolCategoriesConfig::default(),

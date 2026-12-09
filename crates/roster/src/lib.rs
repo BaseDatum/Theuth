@@ -110,6 +110,21 @@ pub struct GetAgent(pub String);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PutAgent(pub AgentFile);
 
+/// 245: Set an agent's `profiles`, `tools_extra`, and `never` lists in `agents/<name>.md`.
+/// Refused for `theuth` when any narrowing is requested (Ruling 5). Changes apply to the
+/// agent's NEXT session, leaving any running session's frozen loadout unchanged (Ruling 4).
+#[derive(Clone, Debug)]
+pub struct SetAgentProfiles {
+    /// Agent name.
+    pub name: String,
+    /// Stacked profile names (`None` = unprofiled Everything; `Some([])` = base-only).
+    pub profiles: Option<Vec<String>>,
+    /// Extra groups or single tools.
+    pub tools_extra: Vec<String>,
+    /// Groups, MCP servers, or non-base tools unconditionally turned off.
+    pub never: Vec<String>,
+}
+
 /// An approved server add grants only the caller's agent, through its file.
 struct GrantMcp {
     agent: String,
@@ -1982,6 +1997,75 @@ impl Roster {
                 })
                 .await;
         }
+        // 245 Ruling 4 & 5: resolve the agent's profile loadout once at desk session start and
+        // freeze it; reopened desks keep their already-frozen loadout (`only_if_absent`).
+        // On resolve failure for a scoped desk, fail CLOSED to base floor + `never:` and record
+        // an owner-visible session error rather than running on Everything.
+        {
+            let subject = if name == AgentName::DEFAULT {
+                ::tools::SessionSubject::RootTheuth
+            } else {
+                ::tools::SessionSubject::Scoped
+            };
+            let frozen_at_ms = i64::try_from(now_ms()).unwrap_or(i64::MAX);
+            match ::tools::profiles::resolve_for_subject(
+                &self.rt.data_dir,
+                subject,
+                f.profiles.as_deref(),
+                &f.tools_extra,
+                &f.never,
+                frozen_at_ms,
+            ) {
+                Ok(loadout) => {
+                    if let Err(e) = agents
+                        .ask(agent::InstallSessionLoadout {
+                            session,
+                            loadout,
+                            only_if_absent: existing.is_some(),
+                        })
+                        .await
+                    {
+                        tracing::error!(agent = %name, "desk loadout not installed: {e}");
+                    }
+                }
+                Err(e) => {
+                    let message = if subject == ::tools::SessionSubject::Scoped {
+                        tracing::error!(
+                            agent = %name,
+                            "desk loadout resolution failed, failing closed to base floor: {e}"
+                        );
+                        let closed = ::tools::SessionLoadout::fail_closed(&f.never, frozen_at_ms);
+                        if let Err(install_err) = agents
+                            .ask(agent::InstallSessionLoadout {
+                                session,
+                                loadout: closed,
+                                only_if_absent: existing.is_some(),
+                            })
+                            .await
+                        {
+                            tracing::error!(
+                                agent = %name,
+                                "desk fail-closed loadout not installed: {install_err}"
+                            );
+                        }
+                        format!(
+                            "desk `{name}` profile resolution failed ({e}); failed closed to base tools only"
+                        )
+                    } else {
+                        tracing::error!(
+                            agent = %name,
+                            "root desk `{name}` profile resolution failed (kept Everything): {e}"
+                        );
+                        format!(
+                            "root desk `{name}` profile resolution failed ({e}); kept Everything"
+                        )
+                    };
+                    let _ = agents
+                        .ask(agent::RecordSessionError { session, message })
+                        .await;
+                }
+            }
+        }
         let now = now_ms();
         let episode = match self
             .store
@@ -2345,6 +2429,15 @@ impl Roster {
         if norm(&f.effort) != current.effort {
             return Err(
                 "theuth is the built-in default agent: its effort is set in Settings".into(),
+            );
+        }
+        if f.profiles.is_some()
+            || f.tools_extra.iter().any(|s| !s.trim().is_empty())
+            || f.never.iter().any(|s| !s.trim().is_empty())
+        {
+            return Err(
+                "root theuth desk always resolves to Everything; narrower profiles are refused"
+                    .into(),
             );
         }
         f.environments = file::normalize_environments(f.environments);
@@ -4377,6 +4470,44 @@ impl Message<agent::EndlessConfigChanged> for Roster {
     }
 }
 
+impl Message<agent::DeskSessionRestarted> for Roster {
+    type Reply = ();
+
+    /// 245: `RestartWithProfiles` archived the old desk session and started a fresh one;
+    /// repoint `self.desks[desk].session` (or `self.held[desk].session`) and `self.shared`.
+    async fn handle(
+        &mut self,
+        ev: agent::DeskSessionRestarted,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        let mut repointed = false;
+        if let Some(d) = self.desks.get_mut(&ev.desk)
+            && d.session == ev.old_session
+        {
+            d.session = ev.new_session;
+            d.working = false;
+            d.serving = None;
+            d.primed = false;
+            repointed = true;
+        }
+        if let Some(h) = self.held.get_mut(&ev.desk)
+            && h.session == ev.old_session
+        {
+            h.session = ev.new_session;
+            repointed = true;
+        }
+        if repointed {
+            self.shared.set_desk(&ev.desk, ev.new_session);
+            tracing::info!(
+                agent = %ev.desk,
+                old_session = %ev.old_session,
+                new_session = %ev.new_session,
+                "desk session repointed after RestartWithProfiles"
+            );
+        }
+    }
+}
+
 impl Message<agent::MemoryDefaultsChanged> for Roster {
     type Reply = ();
 
@@ -5587,6 +5718,9 @@ impl Message<ListAgents> for Roster {
                             streams: 1,
                             suggestions: false,
                             limits: None,
+                            profiles: None,
+                            tools_extra: Vec::new(),
+                            never: Vec::new(),
                             environments: Vec::new(),
                             body: String::new(),
                         },
@@ -5816,6 +5950,65 @@ impl Message<PutAgent> for Roster {
         }
         let _ = ctx.actor_ref().tell(Reconcile).await;
         Ok(())
+    }
+}
+
+impl Message<SetAgentProfiles> for Roster {
+    type Reply = Result<AgentFile, String>;
+
+    async fn handle(
+        &mut self,
+        m: SetAgentProfiles,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let trimmed = m.name.trim();
+        let subject = if trimmed == AgentName::DEFAULT {
+            ::tools::SessionSubject::RootTheuth
+        } else {
+            ::tools::SessionSubject::Scoped
+        };
+        let profiles = m.profiles.map(|list| {
+            list.into_iter()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        });
+        let tools_extra: Vec<String> = m
+            .tools_extra
+            .into_iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let never: Vec<String> = m
+            .never
+            .into_iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let _ = ::tools::profiles::resolve_for_subject(
+            &self.rt.data_dir,
+            subject,
+            profiles.as_deref(),
+            &tools_extra,
+            &never,
+            i64::try_from(now_ms()).unwrap_or(i64::MAX),
+        )?;
+
+        if trimmed == AgentName::DEFAULT {
+            return Ok(self.theuth_file());
+        }
+        let mut current = self
+            .shared
+            .file(trimmed)
+            .ok_or_else(|| format!("unknown agent `{trimmed}`"))?;
+        current.profiles = profiles;
+        current.tools_extra = tools_extra;
+        current.never = never;
+        file::parse(current.name.as_str(), &file::render(&current))?;
+        self.write_file(&current).await?;
+        self.publish_agents().await;
+        Ok(current)
     }
 }
 
@@ -7248,6 +7441,9 @@ impl runtime::Plugin for RosterPlugin {
         rt.subscribe::<Roster, agent::MemoryDefaultsChanged>(&actor)
             .await;
         rt.subscribe::<Roster, agent::LogConfigChanged>(&actor)
+            .await;
+        // 245: repoint `desks[name].session` when `RestartWithProfiles` replaces a desk session.
+        rt.subscribe::<Roster, agent::DeskSessionRestarted>(&actor)
             .await;
         let me = actor.clone();
         let rt2 = rt.clone();
@@ -14250,6 +14446,617 @@ pub(crate) mod tests {
             roster_actor.kill();
             tasks_actor.kill();
             agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    #[test]
+    fn restart_with_profiles_preserves_risk_cap_state_and_repoints_roster_desk() {
+        with_engine_lock(async {
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                ::tools::REGISTRY_ACTOR,
+                ::tools::APPROVAL_ACTOR,
+                ::tools::ASK_ACTOR,
+                ::tools::JOBS_ACTOR,
+            ]);
+
+            #[derive(serde::Deserialize, schemars::JsonSchema)]
+            struct EmptyArgs {}
+            struct ReadFileStub;
+            #[async_trait::async_trait]
+            impl ::tools::Tool for ReadFileStub {
+                const NAME: &'static str = "read_file";
+                const RISK: ::tools::Risk = ::tools::Risk::ReadOnly;
+                type Args = EmptyArgs;
+                fn description(&self) -> String {
+                    "stub read_file".into()
+                }
+                async fn call(
+                    &self,
+                    _: Self::Args,
+                    _: ::tools::ToolCx,
+                ) -> anyhow::Result<::tools::ToolOutput> {
+                    Ok(::tools::ToolOutput::ok("read ok"))
+                }
+            }
+            struct WriteFileStub;
+            #[async_trait::async_trait]
+            impl ::tools::Tool for WriteFileStub {
+                const NAME: &'static str = "write_file";
+                const RISK: ::tools::Risk = ::tools::Risk::Mutating;
+                type Args = EmptyArgs;
+                fn description(&self) -> String {
+                    "stub write_file".into()
+                }
+                async fn call(
+                    &self,
+                    _: Self::Args,
+                    _: ::tools::ToolCx,
+                ) -> anyhow::Result<::tools::ToolOutput> {
+                    Ok(::tools::ToolOutput::ok("write ok"))
+                }
+            }
+
+            let data = tmp("restart-preserves-cap");
+            std::fs::write(
+                data.join(file::DIR).join("ro-ops.md"),
+                "---\ntools: read_only\n---\nRead-only ops desk.\n",
+            )
+            .unwrap();
+            ::tools::profiles::put_profile(
+                &data,
+                ::tools::Profile {
+                    name: "files-only".into(),
+                    description: Some("Files group included".into()),
+                    groups: std::collections::BTreeMap::from([(
+                        "files".into(),
+                        ::tools::GroupState::Included,
+                    )]),
+                    skills: vec![],
+                    mcp: vec![],
+                    tools: vec![],
+                },
+            )
+            .unwrap();
+
+            let cfg = figment::Figment::new()
+                .merge(("tools.approvals", false))
+                .merge(("tools.login_path", false));
+            let rt = Runtime::new(cfg, data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let reg = ::tools::registry::start(&rt).await.unwrap();
+            reg.ask(::tools::RegisterTool(Arc::new(ReadFileStub)))
+                .await
+                .unwrap();
+            reg.ask(::tools::RegisterTool(Arc::new(WriteFileStub)))
+                .await
+                .unwrap();
+
+            let r = roster_on(rt.clone(), &data).await;
+            let old_session = r.desks["ro-ops"].session;
+            let shared = r.shared.clone();
+            let roster_actor = Roster::spawn(r);
+            roster_actor.register(ROSTER_ACTOR).unwrap();
+            rt.subscribe::<Roster, agent::DeskSessionRestarted>(&roster_actor)
+                .await;
+
+            // Verify initial desk cap is ReadOnly.
+            assert_eq!(
+                reg.ask(::tools::EffectiveCap(old_session)).await.unwrap(),
+                Some(::tools::Risk::ReadOnly),
+                "desk with tools: read_only must start capped at ReadOnly"
+            );
+
+            // Seed hidden_tools, always_ask, and approvals pin on old_session.
+            // (We test `environments` carry-over on a second restart below so an unregistered
+            // test environment doesn't pause the session before we assert cap refusal.)
+            let store = agents.ask(agent::DurableStore).await.unwrap();
+            store
+                .set_session_hidden(old_session, &["grep".to_owned()])
+                .await
+                .unwrap();
+            store
+                .set_session_always_ask(old_session, &["read_file".to_owned()])
+                .await
+                .unwrap();
+            store
+                .set_session_approvals(old_session, Some(true))
+                .await
+                .unwrap();
+
+            // Restart desk with `files-only` profile (which includes `files`, i.e. `write_file`).
+            let restarted = agents
+                .ask(agent::RestartWithProfiles {
+                    session: old_session,
+                    profiles: vec!["files-only".into()],
+                    tools_extra: vec![],
+                    never: vec![],
+                })
+                .await
+                .unwrap();
+            let new_session = restarted.new_session;
+            assert_ne!(new_session, old_session);
+
+            // 1. Risk cap MUST still be ReadOnly on the restarted session.
+            assert_eq!(
+                reg.ask(::tools::EffectiveCap(new_session)).await.unwrap(),
+                Some(::tools::Risk::ReadOnly),
+                "RestartWithProfiles must preserve EffectiveCap(ReadOnly)"
+            );
+
+            // 2. Write tool MUST be refused at dispatch because of the cap despite `files: included`.
+            let write_out = reg
+                .ask(::tools::Invoke(::tools::ToolCall {
+                    id: "c-write".into(),
+                    name: "write_file".into(),
+                    args: serde_json::json!({}),
+                    session: new_session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                write_out.is_error && write_out.content.contains("capped"),
+                "write_file must be refused as capped on read_only desk after RestartWithProfiles, got: {}",
+                write_out.content
+            );
+
+            // 3. hidden_tools, always_ask, and approvals pin carried over.
+            assert_eq!(
+                store.session_hidden(new_session).await.unwrap(),
+                vec!["grep".to_owned()]
+            );
+            assert_eq!(
+                store.session_always_ask(new_session).await.unwrap(),
+                vec!["read_file".to_owned()]
+            );
+            assert_eq!(
+                store
+                    .session_settings(new_session)
+                    .await
+                    .unwrap()
+                    .and_then(|(pin, _)| pin),
+                Some(true)
+            );
+
+            // 4. Roster::desks["ro-ops"].session repointed to new_session.
+            // Ask Roster a message so the queued DeskSessionRestarted event is processed first.
+            let listed = roster_actor.ask(ListAgents).await.unwrap();
+            let ro_entry = listed
+                .iter()
+                .find(|a| a.file.name.as_str() == "ro-ops")
+                .expect("ro-ops listed");
+            assert_eq!(
+                ro_entry.desk.as_deref(),
+                Some(new_session.to_string()).as_deref(),
+                "Roster::desks[\"ro-ops\"].session must repoint to new_session"
+            );
+            assert_eq!(shared.desk("ro-ops"), Some(new_session));
+
+            // 5. Environments also carry over across RestartWithProfiles.
+            store
+                .set_session_environments(new_session, &["staging".to_owned()])
+                .await
+                .unwrap();
+            let restarted2 = agents
+                .ask(agent::RestartWithProfiles {
+                    session: new_session,
+                    profiles: vec!["files-only".into()],
+                    tools_extra: vec![],
+                    never: vec![],
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .session_environments(restarted2.new_session)
+                    .await
+                    .unwrap(),
+                vec!["staging".to_owned()]
+            );
+            ::tools::registry::set_session_env_paused(restarted2.new_session, None);
+
+            roster_actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    #[test]
+    fn desk_startup_fails_closed_on_bad_profile_and_records_error() {
+        with_engine_lock(async {
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                ::tools::REGISTRY_ACTOR,
+                ::tools::APPROVAL_ACTOR,
+                ::tools::ASK_ACTOR,
+                ::tools::JOBS_ACTOR,
+            ]);
+
+            #[derive(serde::Deserialize, schemars::JsonSchema)]
+            struct EmptyArgs {}
+            struct ReadFileStub;
+            #[async_trait::async_trait]
+            impl ::tools::Tool for ReadFileStub {
+                const NAME: &'static str = "read_file";
+                const RISK: ::tools::Risk = ::tools::Risk::ReadOnly;
+                type Args = EmptyArgs;
+                fn description(&self) -> String {
+                    "stub read_file".into()
+                }
+                async fn call(
+                    &self,
+                    _: Self::Args,
+                    _: ::tools::ToolCx,
+                ) -> anyhow::Result<::tools::ToolOutput> {
+                    Ok(::tools::ToolOutput::ok("read ok"))
+                }
+            }
+            struct SearchWebStub;
+            #[async_trait::async_trait]
+            impl ::tools::Tool for SearchWebStub {
+                const NAME: &'static str = "search_web";
+                const RISK: ::tools::Risk = ::tools::Risk::ReadOnly;
+                type Args = EmptyArgs;
+                fn description(&self) -> String {
+                    "stub search_web".into()
+                }
+                async fn call(
+                    &self,
+                    _: Self::Args,
+                    _: ::tools::ToolCx,
+                ) -> anyhow::Result<::tools::ToolOutput> {
+                    Ok(::tools::ToolOutput::ok("search ok"))
+                }
+            }
+
+            let data = tmp("desk-bad-profile-fail-closed");
+            // Malformed profile YAML on disk referenced by `bad-prof.md` which also has `never:`.
+            let prof_dir = data.join(::tools::profiles::PROFILES_DIR);
+            std::fs::create_dir_all(&prof_dir).unwrap();
+            std::fs::write(
+                prof_dir.join("broken.yaml"),
+                "groups: [not: a: valid: map\n",
+            )
+            .unwrap();
+            std::fs::write(
+                data.join(file::DIR).join("bad-prof.md"),
+                "---\nprofiles:\n  - broken\nnever:\n  - shell\n  - mcp:github\n---\nBroken profile desk.\n",
+            )
+            .unwrap();
+
+            let cfg = figment::Figment::new()
+                .merge(("tools.approvals", false))
+                .merge(("tools.login_path", false));
+            let rt = Runtime::new(cfg, data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let reg = ::tools::registry::start(&rt).await.unwrap();
+            reg.ask(::tools::RegisterTool(Arc::new(ReadFileStub)))
+                .await
+                .unwrap();
+            reg.ask(::tools::RegisterTool(Arc::new(SearchWebStub)))
+                .await
+                .unwrap();
+
+            let r = roster_on(rt.clone(), &data).await;
+            let session = r.desks["bad-prof"].session;
+
+            // 1. Loadout MUST be fail-closed (base floor + `never:`), NOT Everything.
+            let info = agents
+                .ask(agent::GetSessionLoadout { session })
+                .await
+                .unwrap();
+            assert!(
+                !info.loadout.is_everything,
+                "desk with bad profile must NOT fail open to Everything"
+            );
+            assert_eq!(
+                info.loadout.effective_group_state("files"),
+                ::tools::GroupState::Off
+            );
+            assert!(info.loadout.never_groups.contains("shell"));
+            assert!(info.loadout.never_mcp.contains("github"));
+            assert!(!info.loadout.is_mcp_server_callable("github"));
+
+            // 2. Non-base tool refused at dispatch; base floor tool still callable.
+            let read_out = reg
+                .ask(::tools::Invoke(::tools::ToolCall {
+                    id: "c-read".into(),
+                    name: "read_file".into(),
+                    args: serde_json::json!({}),
+                    session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                read_out.is_error
+                    && read_out
+                        .content
+                        .contains("disabled by this session's profile"),
+                "non-base tool must be refused on fail-closed desk, got: {}",
+                read_out.content
+            );
+            let base_out = reg
+                .ask(::tools::Invoke(::tools::ToolCall {
+                    id: "c-base".into(),
+                    name: "search_web".into(),
+                    args: serde_json::json!({}),
+                    session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                !base_out.is_error,
+                "base floor tool must remain callable on fail-closed desk: {}",
+                base_out.content
+            );
+
+            // 3. Owner-visible error recorded on the desk session.
+            let store = agents.ask(agent::DurableStore).await.unwrap();
+            let errs = store.errors(session).await.unwrap();
+            assert!(
+                errs.iter()
+                    .any(|(_, msg)| msg.contains("profile resolution failed")
+                        && msg.contains("failed closed")),
+                "expected owner-visible profile resolution error on desk session, got: {errs:?}"
+            );
+
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    #[test]
+    fn desk_without_profiles_field_resolves_to_everything() {
+        with_engine_lock(async {
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            let _cleanup = Cleanup(&[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                ::tools::REGISTRY_ACTOR,
+                ::tools::APPROVAL_ACTOR,
+                ::tools::ASK_ACTOR,
+                ::tools::JOBS_ACTOR,
+            ]);
+
+            let data = tmp("desk-upgrade-no-profiles");
+            std::fs::write(
+                data.join(file::DIR).join("legacy.md"),
+                "---\nmodel: test/m\n---\nLegacy agent with no profiles field.\n",
+            )
+            .unwrap();
+
+            let cfg = figment::Figment::new()
+                .merge(("tools.approvals", false))
+                .merge(("tools.login_path", false));
+            let rt = Runtime::new(cfg, data.clone());
+            let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let _reg = ::tools::registry::start(&rt).await.unwrap();
+
+            let r = roster_on(rt.clone(), &data).await;
+            let session = r.desks["legacy"].session;
+
+            let info = agents
+                .ask(agent::GetSessionLoadout { session })
+                .await
+                .unwrap();
+            assert!(
+                info.loadout.is_everything,
+                "upgrade behavior: desk with no `profiles:` field must still resolve to Everything"
+            );
+
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    #[test]
+    fn desk_reopen_with_corrupt_loadout_keeps_fail_closed() {
+        with_engine_lock(async {
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unregister(self.0);
+                }
+            }
+            const ACTORS: &[&str] = &[
+                ROSTER_ACTOR,
+                agent::AGENT_ACTOR,
+                ::tools::REGISTRY_ACTOR,
+                ::tools::APPROVAL_ACTOR,
+                ::tools::ASK_ACTOR,
+                ::tools::JOBS_ACTOR,
+            ];
+            let _cleanup = Cleanup(ACTORS);
+
+            #[derive(serde::Deserialize, schemars::JsonSchema)]
+            struct EmptyArgs {}
+            struct ReadFileStub;
+            #[async_trait::async_trait]
+            impl ::tools::Tool for ReadFileStub {
+                const NAME: &'static str = "read_file";
+                const RISK: ::tools::Risk = ::tools::Risk::ReadOnly;
+                type Args = EmptyArgs;
+                fn description(&self) -> String {
+                    "stub read_file".into()
+                }
+                async fn call(
+                    &self,
+                    _: Self::Args,
+                    _: ::tools::ToolCx,
+                ) -> anyhow::Result<::tools::ToolOutput> {
+                    Ok(::tools::ToolOutput::ok("read ok"))
+                }
+            }
+            struct SearchWebStub;
+            #[async_trait::async_trait]
+            impl ::tools::Tool for SearchWebStub {
+                const NAME: &'static str = "search_web";
+                const RISK: ::tools::Risk = ::tools::Risk::ReadOnly;
+                type Args = EmptyArgs;
+                fn description(&self) -> String {
+                    "stub search_web".into()
+                }
+                async fn call(
+                    &self,
+                    _: Self::Args,
+                    _: ::tools::ToolCx,
+                ) -> anyhow::Result<::tools::ToolOutput> {
+                    Ok(::tools::ToolOutput::ok("search ok"))
+                }
+            }
+
+            let data = tmp("desk-reopen-corrupt-loadout");
+            // Desk without `profiles:` — resolves to Everything on every open.
+            std::fs::write(
+                data.join(file::DIR).join("legacy.md"),
+                "---\nmodel: test/m\n---\nLegacy agent with no profiles field.\n",
+            )
+            .unwrap();
+
+            let cfg = figment::Figment::new()
+                .merge(("tools.approvals", false))
+                .merge(("tools.login_path", false));
+
+            // 1. First boot creates the desk and persists its Everything loadout.
+            let rt1 = Runtime::new(cfg.clone(), data.clone());
+            let agents1 = agent::spawn_test_agents(rt1.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let _reg1 = ::tools::registry::start(&rt1).await.unwrap();
+            let r1 = roster_on(rt1.clone(), &data).await;
+            let session = r1.desks["legacy"].session;
+            drop(r1);
+            agents1.kill();
+            unregister(ACTORS);
+
+            // 2. Corrupt the persisted `loadout_json` row directly in SQLite.
+            {
+                let opts = sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(data.join("sessions.sqlite"));
+                let pool = sqlx::SqlitePool::connect_with(opts).await.unwrap();
+                let res = sqlx::query(
+                    "UPDATE session_loadouts SET loadout_json = ? WHERE session_id = ?",
+                )
+                .bind("{corrupt-roster-reopen-json")
+                .bind(session.to_string())
+                .execute(&pool)
+                .await
+                .unwrap();
+                assert_eq!(res.rows_affected(), 1);
+                pool.close().await;
+            }
+
+            // 3. Reopen the desk (simulating daemon restart): Roster opens the existing
+            //    session and calls `InstallSessionLoadout { only_if_absent: true, loadout: Everything }`.
+            let rt2 = Runtime::new(cfg, data.clone());
+            let agents2 = agent::spawn_test_agents(rt2.clone(), |_: &str| true)
+                .await
+                .unwrap();
+            let reg2 = ::tools::registry::start(&rt2).await.unwrap();
+            reg2.ask(::tools::RegisterTool(Arc::new(ReadFileStub)))
+                .await
+                .unwrap();
+            reg2.ask(::tools::RegisterTool(Arc::new(SearchWebStub)))
+                .await
+                .unwrap();
+            let r2 = roster_on(rt2.clone(), &data).await;
+            assert_eq!(
+                r2.desks["legacy"].session, session,
+                "roster must reopen the existing desk session"
+            );
+
+            // 4. Reopened desk MUST stay fail-closed (NOT overwritten with Everything).
+            let info = agents2
+                .ask(agent::GetSessionLoadout { session })
+                .await
+                .unwrap();
+            assert!(
+                !info.loadout.is_everything,
+                "reopened desk with corrupt loadout_json must NOT fail open to Everything"
+            );
+            assert_eq!(
+                info.loadout.effective_group_state("files"),
+                ::tools::GroupState::Off
+            );
+
+            // 5. Off-group tool refused at dispatch; base floor tool still callable.
+            let read_out = reg2
+                .ask(::tools::Invoke(::tools::ToolCall {
+                    id: "c-reopen-read".into(),
+                    name: "read_file".into(),
+                    args: serde_json::json!({}),
+                    session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                read_out.is_error
+                    && read_out
+                        .content
+                        .contains("disabled by this session's profile"),
+                "off-group tool must be refused on reopened corrupt desk, got: {}",
+                read_out.content
+            );
+            let base_out = reg2
+                .ask(::tools::Invoke(::tools::ToolCall {
+                    id: "c-reopen-base".into(),
+                    name: "search_web".into(),
+                    args: serde_json::json!({}),
+                    session,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                !base_out.is_error,
+                "base floor tool must remain callable on fail-closed desk: {}",
+                base_out.content
+            );
+
+            // 6. SQLite row still corrupt (not overwritten with Everything) & error recorded.
+            let store = agents2.ask(agent::DurableStore).await.unwrap();
+            assert!(
+                store.session_loadout(session).await.is_err(),
+                "roster reopen must NOT overwrite corrupt session_loadouts row with Everything"
+            );
+            let errs = store.errors(session).await.unwrap();
+            assert!(
+                errs.iter()
+                    .any(|(_, msg)| msg.contains("corrupt") && msg.contains("failed closed")),
+                "expected owner-visible corrupt loadout error on reopened desk, got: {errs:?}"
+            );
+
+            agents2.kill();
             let _ = std::fs::remove_dir_all(&data);
         });
     }

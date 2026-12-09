@@ -2481,7 +2481,8 @@ impl Agents {
                 })
                 .await;
         }
-        let (pin, _) = match self.store.session_settings(id).await {
+        let store = self.store_for(id).clone();
+        let (pin, _) = match store.session_settings(id).await {
             Ok(Some(s)) => s,
             Ok(None) => return,
             Err(e) => {
@@ -2494,11 +2495,48 @@ impl Agents {
             let _ = reg.ask(RestoreApprovals { session: id, pin }).await;
             // Empty too, for the same reason; a list that does not parse
             // leaves the registry as it is.
-            match self.store.session_hidden(id).await {
+            match store.session_hidden(id).await {
                 Ok(tools) => {
                     let _ = reg.ask(RestoreHidden { session: id, tools }).await;
                 }
                 Err(e) => tracing::error!(session = %id, "hidden tools: {e:#}"),
+            }
+            // 245: restore the session's frozen profile loadout (never re-resolving from disk).
+            // Uses `store_for(id)` so private `:memory:` sessions also restore their loadout.
+            // Corrupt `loadout_json` fails CLOSED to base floor + owner-visible session error,
+            // never silently open to Everything.
+            match store.session_loadout(id).await {
+                Ok(loadout) => {
+                    let _ = reg
+                        .ask(tools::SetLoadout {
+                            session: id,
+                            loadout,
+                        })
+                        .await;
+                }
+                Err(e) => {
+                    tracing::error!(
+                        session = %id,
+                        "session loadout corrupt, failing closed to base floor: {e:#}"
+                    );
+                    let closed = tools::SessionLoadout::fail_closed(
+                        &[],
+                        chrono::Utc::now().timestamp_millis(),
+                    );
+                    let _ = reg
+                        .ask(tools::SetLoadout {
+                            session: id,
+                            loadout: Some(closed),
+                        })
+                        .await;
+                    self.error(
+                        id,
+                        format!(
+                            "session profile loadout is corrupt ({e:#}); failed closed to base tools only"
+                        ),
+                    )
+                    .await;
+                }
             }
             // 219 §3.2: as the hides, but a list that cannot be read fails
             // closed (`AlwaysAskUnreadable`), never silently open.
@@ -2507,7 +2545,7 @@ impl Agents {
             // parent) has neither its entries nor its own parent link in the
             // registry: restore both from the stored chain so the child
             // inherits them from its first call. A spawned one did this itself.
-            match self.store.ancestors(id).await {
+            match store.ancestors(id).await {
                 Ok(chain) => {
                     for (i, &a) in chain.iter().enumerate() {
                         if self.sessions.contains_key(&a) {
@@ -2519,6 +2557,33 @@ impl Agents {
                                 .await;
                         }
                         self.restore_always_ask(reg, a).await;
+                        match store.session_loadout(a).await {
+                            Ok(Some(loadout)) => {
+                                let _ = reg
+                                    .ask(tools::SetLoadout {
+                                        session: a,
+                                        loadout: Some(loadout),
+                                    })
+                                    .await;
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                tracing::error!(
+                                    session = %a,
+                                    "ancestor session loadout corrupt, failing closed to base floor: {e:#}"
+                                );
+                                let closed = tools::SessionLoadout::fail_closed(
+                                    &[],
+                                    chrono::Utc::now().timestamp_millis(),
+                                );
+                                let _ = reg
+                                    .ask(tools::SetLoadout {
+                                        session: a,
+                                        loadout: Some(closed),
+                                    })
+                                    .await;
+                            }
+                        }
                     }
                 }
                 Err(e) => {
@@ -2580,7 +2645,7 @@ impl Agents {
     /// the session (and its subagents) "every `Mutating`-or-above call asks"
     /// until a later restore reads it: unknown entries fail closed.
     async fn restore_always_ask(&self, reg: &ActorRef<ToolRegistry>, id: SessionId) {
-        match self.store.session_always_ask(id).await {
+        match self.store_for(id).session_always_ask(id).await {
             Ok(names) => {
                 let _ = reg.ask(RestoreAlwaysAsk { session: id, names }).await;
             }
@@ -10507,6 +10572,25 @@ impl Message<SpawnChild> for Agents {
         if let Some(cap) = m.cap {
             self.install_cap(id, cap).await;
         }
+        // 245 Ruling 6: subagent gets its parent's effective frozen loadout or narrower,
+        // NEVER wider (intersect with parent's frozen loadout before child's first ListTools).
+        {
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let parent_loadout = self.effective_loadout_of(m.parent).await;
+            let child_req = tools::SessionLoadout::everything(now_ms);
+            let effective = parent_loadout.intersect(&child_req, now_ms);
+            if let Err(e) = self.store_for(id).save_session_loadout(id, &effective).await {
+                tracing::warn!(child = %id, "save child loadout: {e:#}");
+            }
+            if let Some(reg) = &registry {
+                let _ = reg
+                    .ask(tools::SetLoadout {
+                        session: id,
+                        loadout: Some(effective),
+                    })
+                    .await;
+            }
+        }
         // The roster's model (and harness) at once, so the parent's row needs no reload.
         let model = match self.store_for(m.parent).session(id).await {
             Ok(Some(row)) => Some(view::effective_model(&row, self.requested_models.get(&id)))
@@ -13882,7 +13966,11 @@ impl Message<ShowPrompt> for Agents {
                 .flatten()
                 .is_some();
         }
-        let mut prompt = frame::baseline(
+        let loadout = match (m.session, &registry) {
+            (Some(s), Some(reg)) => reg.ask(tools::GetLoadout(s)).await.ok().flatten(),
+            _ => None,
+        };
+        let mut prompt = frame::baseline_dated_with_skills(
             &self.rt.data_dir,
             identity.as_deref(),
             &peers,
@@ -13893,6 +13981,9 @@ impl Message<ShowPrompt> for Agents {
             advised,
             // 125 R1.6: the root's `consult` paragraph while the cap allows the tool.
             advised && self.advisor_cfg.max_consults > 0,
+            true,
+            &std::env::current_dir().unwrap_or_default(),
+            loadout.as_ref(),
         );
         let can_spawn = match m.session {
             Some(s) => self
@@ -13923,6 +14014,13 @@ impl Message<ShowPrompt> for Agents {
             if !runtime_block.is_empty() {
                 prompt.push_str("\n\n");
                 prompt.push_str(&runtime_block);
+            }
+        }
+        if let Some(l) = &loadout {
+            let menu = tools::on_request_menu(l);
+            if !menu.is_empty() {
+                prompt.push_str("\n\n");
+                prompt.push_str(&menu);
             }
         }
         prompt
@@ -20702,6 +20800,29 @@ impl Message<CreateSession> for Agents {
                 });
             }
         }
+        // 245 Ruling 5: resolve and validate profile loadout BEFORE creating any session row.
+        // Owner chats (non-system root sessions without a parent) ALWAYS resolve to Everything;
+        // asking for a narrower profile set is refused with a clear error.
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let initial_subject = if m.options.parent_session.is_none() && !m.options.system {
+            tools::SessionSubject::OwnerChat
+        } else {
+            tools::SessionSubject::Scoped
+        };
+        let mut initial_loadout = tools::profiles::resolve_for_subject(
+            &self.rt.data_dir,
+            initial_subject,
+            m.options.profiles.as_deref(),
+            &m.options.tools_extra,
+            &m.options.never,
+            now_ms,
+        )?;
+        if let Some(parent_str) = m.options.parent_session.as_deref()
+            && let Ok(parent_id) = parent_str.parse::<SessionId>()
+        {
+            let parent_loadout = self.effective_loadout_of(parent_id).await;
+            initial_loadout = parent_loadout.intersect(&initial_loadout, now_ms);
+        }
         // Session-only model (`meetings/02-live.md` §0.2): resolved now so a typo
         // fails the create, not the first turn; the default and config.yaml stay.
         let model = match &m.options.model {
@@ -20781,6 +20902,8 @@ impl Message<CreateSession> for Agents {
             // The actor is attached by now: `set_mode` sets the column and
             // starts the (empty) tree, so the first turn is already endless.
             self.apply_durable_memory(id, memory).await?;
+            // 245 Ruling 4: freeze and install the session's initial loadout once at start.
+            self.install_frozen_loadout(id, initial_loadout).await;
             if let Some((model, effort)) = m.options.advisor {
                 self.advisor_on(id, model, effort)
                     .await
@@ -20845,14 +20968,24 @@ impl Message<CreateSession> for Agents {
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        // Before the actor attaches (below): it reads the mode and initial environments
-        // from this private store (defaults resolve against the durable store, joint review #5).
+        if m.options.system {
+            store
+                .set_kind(root, SessionKind::System)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        // Before the actor attaches (below): it reads the mode, frozen loadout, and initial
+        // environments from this private store (defaults resolve against the durable store, joint review #5).
         if memory == MemoryMode::Endless {
             store
                 .set_session_memory(root, memory)
                 .await
                 .map_err(|e| e.to_string())?;
         }
+        store
+            .save_session_loadout(root, &initial_loadout)
+            .await
+            .map_err(|e| e.to_string())?;
         let env_workspace = if m.options.system {
             None
         } else {
@@ -20901,15 +21034,10 @@ impl Message<CreateSession> for Agents {
     }
 }
 
-impl Message<crate::IsOwnerChat> for Agents {
-    type Reply = bool;
-
-    async fn handle(
-        &mut self,
-        m: crate::IsOwnerChat,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let id = m.0;
+impl Agents {
+    /// Whether `id` is an owner chat (durable OR private root owner chat).
+    /// Matches [`Message<crate::IsOwnerChat>`].
+    async fn is_owner_chat_session(&self, id: SessionId) -> bool {
         if self.closing.contains(&id) || self.network.is_inbox(id) {
             return false;
         }
@@ -20926,6 +21054,491 @@ impl Message<crate::IsOwnerChat> for Agents {
             return p.store.is_private_owner_chat(id).await.unwrap_or(false);
         }
         self.store.is_owner_chat(id).await.unwrap_or(false)
+    }
+}
+
+impl Message<crate::IsOwnerChat> for Agents {
+    type Reply = bool;
+
+    async fn handle(
+        &mut self,
+        m: crate::IsOwnerChat,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.is_owner_chat_session(m.0).await
+    }
+}
+
+/// 245: Install a frozen [`tools::SessionLoadout`] on `session`. When `only_if_absent` is true
+/// and `session` already has a persisted frozen loadout, the existing frozen loadout is kept
+/// unchanged (Ruling 4). When `session` has a parent, the loadout is intersected with the
+/// parent's frozen loadout so a subagent never exceeds its parent (Ruling 6).
+#[derive(Clone, Debug)]
+pub struct InstallSessionLoadout {
+    /// Target session.
+    pub session: SessionId,
+    /// Loadout to freeze on `session`.
+    pub loadout: tools::SessionLoadout,
+    /// Keep any already-persisted frozen loadout if true.
+    pub only_if_absent: bool,
+}
+
+/// 245: Read `session`'s effective frozen loadout and logged on-request load events.
+#[derive(Clone, Copy, Debug)]
+pub struct GetSessionLoadout {
+    /// Target session.
+    pub session: SessionId,
+}
+
+/// 245: End `session` and start a fresh session with the requested profile list (Ruling 4).
+/// Refused on root `theuth` desks and owner chats (Ruling 5).
+#[derive(Clone, Debug)]
+pub struct RestartWithProfiles {
+    /// Current session to end.
+    pub session: SessionId,
+    /// Profile names to stack for the new session.
+    pub profiles: Vec<String>,
+    /// Optional extra groups/tools added on top of `profiles`.
+    pub tools_extra: Vec<String>,
+    /// Optional groups/tools unconditionally disabled.
+    pub never: Vec<String>,
+}
+
+/// 245: Engine configuration snapshot used by `profiles_list` to assemble representative
+/// requests and measure token counts.
+#[derive(Clone, Debug, kameo::Reply)]
+pub struct ProfileMeasureConfig {
+    /// Default model id used for `tokens::estimate`.
+    pub model: String,
+    /// Whether `agent.runtime_only` is enabled.
+    pub runtime_only: bool,
+    /// Whether `agent.status_tool` is enabled.
+    pub status_tool: bool,
+    /// Whether a Python runtime pool is attached.
+    pub has_pool: bool,
+}
+
+/// `ask` → [`ProfileMeasureConfig`].
+#[derive(Clone, Copy, Debug)]
+pub struct GetProfileMeasureConfig;
+
+/// 245: Record a session-scoped error in the session's transcript (`errors` table /
+/// `HistoryEntry::Error`) and publish [`AgentEvent::Error`] on the runtime bus so the
+/// owner sees it in chat and Attention.
+#[derive(Clone, Debug)]
+pub struct RecordSessionError {
+    /// Target session.
+    pub session: SessionId,
+    /// Human-readable error message.
+    pub message: String,
+}
+
+impl Message<RecordSessionError> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: RecordSessionError, _: &mut Context<Self, Self::Reply>) {
+        self.error(m.session, m.message).await;
+    }
+}
+
+impl Agents {
+    /// Effective frozen loadout of `session` (live registry first, else persisted SQLite,
+    /// else `SessionLoadout::everything` when no row exists).
+    ///
+    /// A corrupt persisted `loadout_json` row fails CLOSED to [`tools::SessionLoadout::fail_closed`]
+    /// (base floor) and records an owner-visible session error, never silently falling open to
+    /// `Everything`.
+    pub(crate) async fn effective_loadout_of(&self, session: SessionId) -> tools::SessionLoadout {
+        if let Ok(Some(reg)) = Self::registry()
+            && let Ok(Some(l)) = reg.ask(tools::GetLoadout(session)).await
+        {
+            return l;
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        match self.store_for(session).session_loadout(session).await {
+            Ok(Some(l)) => l,
+            Ok(None) => tools::SessionLoadout::everything(now_ms),
+            Err(e) => {
+                tracing::error!(
+                    %session,
+                    "session loadout corrupt, failing closed to base floor: {e:#}"
+                );
+                let closed = tools::SessionLoadout::fail_closed(&[], now_ms);
+                if let Ok(Some(reg)) = Self::registry() {
+                    let _ = reg
+                        .ask(tools::SetLoadout {
+                            session,
+                            loadout: Some(closed.clone()),
+                        })
+                        .await;
+                }
+                self.error(
+                    session,
+                    format!(
+                        "session {session} profile loadout is corrupt ({e:#}); failed closed to base tools only"
+                    ),
+                )
+                .await;
+                closed
+            }
+        }
+    }
+
+    /// Persist `loadout` to SQLite and install it on `ToolRegistry` for `session`.
+    pub(crate) async fn install_frozen_loadout(
+        &self,
+        session: SessionId,
+        loadout: tools::SessionLoadout,
+    ) {
+        if let Err(e) = self
+            .store_for(session)
+            .save_session_loadout(session, &loadout)
+            .await
+        {
+            tracing::warn!(%session, "save_session_loadout: {e:#}");
+        }
+        if let Ok(Some(reg)) = Self::registry() {
+            let _ = reg
+                .ask(tools::SetLoadout {
+                    session,
+                    loadout: Some(loadout),
+                })
+                .await;
+        }
+    }
+}
+
+impl Message<GetProfileMeasureConfig> for Agents {
+    type Reply = ProfileMeasureConfig;
+
+    async fn handle(
+        &mut self,
+        _: GetProfileMeasureConfig,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let model = self.resolve_model(&self.default_model).0.id;
+        ProfileMeasureConfig {
+            model,
+            runtime_only: self.cfg.runtime_only,
+            status_tool: self.cfg.status_tool,
+            has_pool: self.pool.is_some(),
+        }
+    }
+}
+
+impl Message<InstallSessionLoadout> for Agents {
+    type Reply = Result<tools::SessionLoadout, String>;
+
+    async fn handle(
+        &mut self,
+        m: InstallSessionLoadout,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let store = self.store_for(m.session);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if m.only_if_absent {
+            match store.session_loadout(m.session).await {
+                Ok(Some(existing)) => {
+                    if let Ok(Some(reg)) = Self::registry() {
+                        let _ = reg
+                            .ask(tools::SetLoadout {
+                                session: m.session,
+                                loadout: Some(existing.clone()),
+                            })
+                            .await;
+                    }
+                    return Ok(existing);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::error!(
+                        session = %m.session,
+                        "session loadout corrupt on only_if_absent install, failing closed to base floor: {e:#}"
+                    );
+                    let mut closed = tools::SessionLoadout::fail_closed(&[], now_ms);
+                    closed
+                        .never_tools
+                        .extend(m.loadout.never_tools.iter().cloned());
+                    closed
+                        .never_groups
+                        .extend(m.loadout.never_groups.iter().cloned());
+                    closed.never_mcp.extend(m.loadout.never_mcp.iter().cloned());
+                    closed.never_all_mcp |= m.loadout.never_all_mcp;
+                    if let Ok(Some(reg)) = Self::registry() {
+                        let _ = reg
+                            .ask(tools::SetLoadout {
+                                session: m.session,
+                                loadout: Some(closed.clone()),
+                            })
+                            .await;
+                    }
+                    self.error(
+                        m.session,
+                        format!(
+                            "session {} profile loadout is corrupt ({e:#}); failed closed to base tools only",
+                            m.session
+                        ),
+                    )
+                    .await;
+                    return Ok(closed);
+                }
+            }
+        }
+        let effective = match store.session(m.session).await.ok().flatten() {
+            Some(row) if row.parent.is_some() => {
+                let parent_id = row.parent.unwrap();
+                let parent_loadout = self.effective_loadout_of(parent_id).await;
+                parent_loadout.intersect(&m.loadout, now_ms)
+            }
+            Some(row) => {
+                let is_root_theuth = row.parent.is_none() && row.desk.as_deref() == Some("theuth");
+                let is_owner_chat = self.is_owner_chat_session(m.session).await;
+                if (is_root_theuth || is_owner_chat) && !m.loadout.is_everything {
+                    return Err(if is_root_theuth {
+                        "root theuth desk always resolves to Everything; narrower profiles are refused"
+                            .into()
+                    } else {
+                        "owner chats always resolve to Everything; narrower profiles are refused"
+                            .into()
+                    });
+                }
+                m.loadout
+            }
+            None => m.loadout,
+        };
+        self.install_frozen_loadout(m.session, effective.clone())
+            .await;
+        Ok(effective)
+    }
+}
+
+impl Message<GetSessionLoadout> for Agents {
+    type Reply = Result<crate::profiles::SessionLoadoutInfo, String>;
+
+    async fn handle(
+        &mut self,
+        m: GetSessionLoadout,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let store = self.store_for(m.session);
+        if store
+            .session(m.session)
+            .await
+            .map_err(|e| e.to_string())?
+            .is_none()
+        {
+            return Err(format!("unknown session {}", m.session));
+        }
+        let loadout = self.effective_loadout_of(m.session).await;
+        let events = store
+            .session_loadout_events(m.session)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(crate::profiles::SessionLoadoutInfo {
+            session: m.session,
+            loadout,
+            events,
+        })
+    }
+}
+
+impl Message<RestartWithProfiles> for Agents {
+    type Reply = Result<crate::profiles::RestartWithProfilesResult, String>;
+
+    async fn handle(
+        &mut self,
+        m: RestartWithProfiles,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let store = self.store_for(m.session);
+        let row = store
+            .session(m.session)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("unknown session {}", m.session))?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+
+        // 245 Ruling 5: root `theuth` desk and owner chats (durable or private) ALWAYS resolve to Everything.
+        let is_root_theuth = row.parent.is_none() && row.desk.as_deref() == Some("theuth");
+        let is_owner_chat = self.is_owner_chat_session(m.session).await;
+        let subject = if is_root_theuth {
+            tools::SessionSubject::RootTheuth
+        } else if is_owner_chat {
+            tools::SessionSubject::OwnerChat
+        } else {
+            tools::SessionSubject::Scoped
+        };
+        let mut resolved = tools::profiles::resolve_for_subject(
+            &self.rt.data_dir,
+            subject,
+            Some(&m.profiles),
+            &m.tools_extra,
+            &m.never,
+            now_ms,
+        )?;
+        // 245 Ruling 6: if restarting a subagent, intersect with parent's frozen loadout.
+        if let Some(parent_id) = row.parent {
+            let parent_loadout = self.effective_loadout_of(parent_id).await;
+            resolved = parent_loadout.intersect(&resolved, now_ms);
+        }
+
+        // Capture the old session's security & runtime constraints BEFORE archiving it so
+        // `RestartWithProfiles` never widens past the old session's cap, hides, always-ask,
+        // approval pin, or active environments.
+        let reg = Self::registry().ok().flatten();
+        let effective_cap = match &reg {
+            Some(r) => r.ask(tools::EffectiveCap(m.session)).await.ok().flatten(),
+            None => None,
+        };
+        let old_approvals_pin = store
+            .session_settings(m.session)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|(pin, _)| pin);
+        let old_hidden = store.session_hidden(m.session).await.unwrap_or_default();
+        let old_always_ask = store.session_always_ask(m.session).await;
+        let old_environments = store.session_environments(m.session).await;
+
+        // End the current session cleanly (cancel active turn if any, then archive).
+        self.cancel(Cancel {
+            session: m.session,
+            keep: None,
+            scope: CancelScope::Root,
+            reason: crate::CancelReason::default(),
+        })
+        .await;
+        self.archive_session(m.session, true).await?;
+
+        // Start a fresh durable session inheriting model, effort, cwd, project, desk/parent.
+        let new_id = SessionId::new();
+        let parent_spec = row
+            .parent
+            .map(|p| (p, row.name.as_deref().unwrap_or("restarted")));
+        self.session(
+            Some(new_id),
+            parent_spec,
+            None,
+            (Some(row.model.as_str()), row.effort.as_deref()),
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+        if let Some(cwd) = row.cwd.as_deref() {
+            let _ = self.store.set_cwd(new_id, Path::new(cwd)).await;
+        }
+        if let Some(project) = row.project.as_deref() {
+            let _ = self.store.set_project(new_id, Some(project)).await;
+        }
+        if let Some(desk) = row.desk.as_deref() {
+            let _ = self.store.set_desk(new_id, Some(desk)).await;
+        }
+        // Carry over risk cap (`SetCap`), approvals pin, hidden_tools, always_ask, and
+        // environments onto `new_id`.
+        if old_approvals_pin.is_some()
+            && let Err(e) = self
+                .store
+                .set_session_approvals(new_id, old_approvals_pin)
+                .await
+        {
+            tracing::warn!(session = %new_id, "restart: copy approvals pin: {e:#}");
+        }
+        if let Some(r) = &reg {
+            let _ = r
+                .ask(RestoreApprovals {
+                    session: new_id,
+                    pin: old_approvals_pin,
+                })
+                .await;
+        }
+        if !old_hidden.is_empty()
+            && let Err(e) = self.store.set_session_hidden(new_id, &old_hidden).await
+        {
+            tracing::warn!(session = %new_id, "restart: copy hidden_tools: {e:#}");
+        }
+        if let Some(r) = &reg {
+            let _ = r
+                .ask(RestoreHidden {
+                    session: new_id,
+                    tools: old_hidden,
+                })
+                .await;
+        }
+        match old_always_ask {
+            Ok(names) => {
+                if !names.is_empty()
+                    && let Err(e) = self.store.set_session_always_ask(new_id, &names).await
+                {
+                    tracing::warn!(session = %new_id, "restart: copy always_ask: {e:#}");
+                }
+                if let Some(r) = &reg {
+                    let _ = r
+                        .ask(RestoreAlwaysAsk {
+                            session: new_id,
+                            names,
+                        })
+                        .await;
+                }
+            }
+            Err(e) => {
+                tracing::error!(
+                    session = %new_id,
+                    old = %m.session,
+                    "restart: old always_ask unreadable, failing closed: {e:#}"
+                );
+                if let Some(r) = &reg {
+                    let _ = r
+                        .ask(tools::registry::AlwaysAskUnreadable { session: new_id })
+                        .await;
+                }
+            }
+        }
+        match old_environments {
+            Ok(envs) => {
+                if !envs.is_empty()
+                    && let Err(e) = self.store.set_session_environments(new_id, &envs).await
+                {
+                    tracing::warn!(session = %new_id, "restart: copy environments: {e:#}");
+                }
+                self.restore_session_environments(new_id, row.parent, reg.as_ref())
+                    .await;
+            }
+            Err(e) => {
+                tracing::error!(
+                    session = %new_id,
+                    old = %m.session,
+                    "restart: old environments unreadable: {e:#}"
+                );
+                self.restore_session_environments(new_id, row.parent, reg.as_ref())
+                    .await;
+            }
+        }
+        if let Some(cap) = effective_cap
+            && let Some(r) = &reg
+        {
+            let _ = r
+                .ask(tools::SetCap {
+                    session: new_id,
+                    cap: Some(cap),
+                })
+                .await;
+        }
+        self.install_frozen_loadout(new_id, resolved.clone()).await;
+
+        if let Some(desk) = row.desk.as_deref() {
+            self.rt
+                .publish(crate::DeskSessionRestarted {
+                    desk: desk.to_owned(),
+                    old_session: m.session,
+                    new_session: new_id,
+                })
+                .await;
+        }
+
+        Ok(crate::profiles::RestartWithProfilesResult {
+            old_session: m.session,
+            new_session: new_id,
+            loadout: resolved,
+        })
     }
 }
 

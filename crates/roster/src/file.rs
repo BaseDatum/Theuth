@@ -52,6 +52,9 @@ struct FrontMatter {
     streams: Option<f64>,
     suggestions: Option<bool>,
     limits: Option<LimitsFrontMatter>,
+    profiles: Option<Vec<String>>,
+    tools_extra: Option<Vec<String>>,
+    never: Option<Vec<String>>,
     environments: Option<Vec<String>>,
 }
 
@@ -241,6 +244,26 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
         streams,
         suggestions: fm.suggestions.unwrap_or(false),
         limits,
+        profiles: fm.profiles.map(|l| {
+            l.into_iter()
+                .map(|p| p.trim().to_owned())
+                .filter(|p| !p.is_empty())
+                .collect()
+        }),
+        tools_extra: fm
+            .tools_extra
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
+            .collect(),
+        never: fm
+            .never
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
+            .collect(),
         environments: normalize_environments(fm.environments.unwrap_or_default()),
         body: body.to_owned(),
     })
@@ -363,6 +386,34 @@ pub fn render(f: &AgentFile) -> String {
             s.push_str(&format!("  max_model_calls_per_hour: {n}\n"));
         }
     }
+    if let Some(p) = &f.profiles {
+        let items: Vec<String> = p.iter().map(|x| yaml_str(x.trim())).collect();
+        s.push_str(&format!("profiles: [{}]\n", items.join(", ")));
+    }
+    if !f.tools_extra.is_empty() {
+        let items: Vec<String> = f
+            .tools_extra
+            .iter()
+            .map(|x| x.trim())
+            .filter(|x| !x.is_empty())
+            .map(yaml_str)
+            .collect();
+        if !items.is_empty() {
+            s.push_str(&format!("tools_extra: [{}]\n", items.join(", ")));
+        }
+    }
+    if !f.never.is_empty() {
+        let items: Vec<String> = f
+            .never
+            .iter()
+            .map(|x| x.trim())
+            .filter(|x| !x.is_empty())
+            .map(yaml_str)
+            .collect();
+        if !items.is_empty() {
+            s.push_str(&format!("never: [{}]\n", items.join(", ")));
+        }
+    }
     let envs = normalize_environments(f.environments.clone());
     if !envs.is_empty() {
         let rendered: Vec<String> = envs
@@ -482,6 +533,9 @@ pub fn default_agent(data_dir: &Path, model: Option<String>) -> AgentFile {
         streams: 1,
         suggestions: true,
         limits: None,
+        profiles: None,
+        tools_extra: Vec::new(),
+        never: Vec::new(),
         environments: Vec::new(),
         body: body.to_owned(),
     }
@@ -1043,6 +1097,9 @@ mod tests {
                 max_spawns_per_hour: Some(8),
                 max_model_calls_per_hour: Some(90),
             }),
+            profiles: Some(vec!["coding".into(), "ops".into()]),
+            tools_extra: vec!["shell".into(), "read_file".into()],
+            never: vec!["browser".into(), "mcp:prod".into()],
             environments: vec!["acme-dev".into(), "acme-prod".into()],
             body: "You are Ops.\n\nYour charter is production.".into(),
         };
@@ -1058,6 +1115,18 @@ mod tests {
             (Some("p/m"), None)
         );
         assert!(render(&f).contains("memory_effort: \"8000\"\n"));
+        assert!(render(&f).contains("profiles: [\"coding\", \"ops\"]\n"));
+        assert!(render(&f).contains("tools_extra: [\"shell\", \"read_file\"]\n"));
+        assert!(render(&f).contains("never: [\"browser\", \"mcp:prod\"]\n"));
+
+        // Explicit `profiles: []` (base-only) stays distinct from omitted `profiles` (`None`).
+        let base_only = parse("qa", "---\nprofiles: []\n---\nTest things.").unwrap();
+        assert_eq!(base_only.profiles, Some(vec![]));
+        assert_eq!(
+            parse("qa", &render(&base_only)).unwrap().profiles,
+            Some(vec![])
+        );
+        assert_eq!(minimal.profiles, None);
     }
 
     #[test]
@@ -1102,6 +1171,9 @@ mod tests {
                 max_spawns_per_hour: Some(8),
                 max_model_calls_per_hour: Some(90),
             }),
+            profiles: Some(vec!["coding".into(), "ops".into()]),
+            tools_extra: vec!["shell".into(), "read_file".into()],
+            never: vec!["browser".into(), "mcp:prod".into()],
             environments: vec!["acme-dev".into(), "acme-prod".into()],
             body: "You are Ops.\n\nYour charter is production.".into(),
         };

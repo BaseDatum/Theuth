@@ -419,6 +419,19 @@ pub struct AgentFile {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub limits: Option<AgentLimits>,
+    /// 245: Tool profiles stacked for this agent (`profiles: [a, b]` in `agents/<name>.md`).
+    /// `None` = unprofiled (Everything); `Some([])` = base-floor only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub profiles: Option<Vec<String>>,
+    /// 245: Extra groups or single tools added on top of stacked `profiles:`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub tools_extra: Vec<String>,
+    /// 245: Groups, MCP servers, or non-base tools unconditionally turned off (`never:` always wins).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub never: Vec<String>,
     /// Approved environment names auto-activated on every session this agent starts
     /// (`environments:` in `agents/<name>.md`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -483,6 +496,12 @@ struct AgentFileDe {
     #[serde(default)]
     limits: Option<AgentLimits>,
     #[serde(default)]
+    profiles: Option<Vec<String>>,
+    #[serde(default)]
+    tools_extra: Vec<String>,
+    #[serde(default)]
+    never: Vec<String>,
+    #[serde(default)]
     environments: Vec<String>,
     body: String,
 }
@@ -519,6 +538,9 @@ impl<'de> Deserialize<'de> for AgentFile {
             streams: raw.streams,
             suggestions,
             limits,
+            profiles: raw.profiles,
+            tools_extra: raw.tools_extra,
+            never: raw.never,
             environments: raw.environments,
             body: raw.body,
         })
@@ -723,6 +745,9 @@ mod tests {
                 max_spawns_per_hour: Some(20),
                 max_model_calls_per_hour: Some(500),
             }),
+            profiles: Some(vec!["coding".into(), "ops".into()]),
+            tools_extra: vec!["shell".into()],
+            never: vec!["browser".into()],
             environments: vec!["acme-dev".into(), "acme-prod".into()],
             body: "# Charter\n\nKeep production green.\n".into(),
         };
@@ -756,6 +781,9 @@ mod tests {
             streams: _,
             suggestions: _,
             limits: _,
+            profiles: _,
+            tools_extra: _,
+            never: _,
             environments: _,
             body: _,
         } = &full;
