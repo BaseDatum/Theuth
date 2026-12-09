@@ -45,6 +45,8 @@ pub enum CallKind {
     CellNudge,
     /// 239: plain-language explanation of a pending single or grouped tool approval.
     ApprovalExplain,
+    /// 245: one-shot, schema-typed model call from a Monty python cell (`invoke`).
+    Invoke,
 }
 
 impl CallKind {
@@ -65,6 +67,7 @@ impl CallKind {
             Self::Polish => "polish",
             Self::CellNudge => "cell_nudge",
             Self::ApprovalExplain => "approval_explain",
+            Self::Invoke => "invoke",
         }
     }
 }
@@ -93,6 +96,7 @@ impl FromStr for CallKind {
             "polish" => Ok(Self::Polish),
             "cell_nudge" => Ok(Self::CellNudge),
             "approval_explain" => Ok(Self::ApprovalExplain),
+            "invoke" => Ok(Self::Invoke),
             _ => Err(format!("unknown CallKind: {s:?}")),
         }
     }
@@ -124,6 +128,8 @@ pub enum ModelRole {
     Polish,
     /// `agent.approval_model` → `agent.title_model` → the session's model (239).
     Approval,
+    /// `agent.subagents.model` → the session's model (245: default model for `invoke`).
+    Subagent,
 }
 
 /// `ask` on the `agent` actor → `Result<SideReply, String>`: one non-streaming,
@@ -201,6 +207,7 @@ mod tests {
             CallKind::Polish,
             CallKind::CellNudge,
             CallKind::ApprovalExplain,
+            CallKind::Invoke,
         ] {
             assert_eq!(k.as_str().parse::<CallKind>().unwrap(), k);
         }

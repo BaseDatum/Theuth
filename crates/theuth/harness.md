@@ -63,6 +63,7 @@ agent:
   compaction: {tail_tokens: 40000, image_tokens: 30000, target_tokens: 120000}  # post-compaction CEILINGS (70 COMPACT-SIZE, 81 COMPACT-FLOOR): verbatim tail, snap archive images, head+tail total; the effective tail/head budgets are 35 %/25 % of the headroom over the trigger, capped by these
   communication: false                 # model-to-model communication (50): spawn_subagent, discover_peers, send_message; off is a ceiling; `/communication on always` writes true
   subagents: {model: null, effort: null, max_depth: 1, max_concurrent: 16, max_concurrent_external: 32, max_runtime_secs: 600, reply_timeout_secs: 120}  # the two caps are per orchestrator tree
+  invoke: {max_in_flight: 8}           # max concurrent one-shot invoke() calls in flight per session
   knowledge: {hint_limit: 5, hint_rounds: 4, harvest_every: 3, harvest_max: 8}
   three_d: {enabled: true, max_statements: 512, max_faces_per_part: 500000, eval_ms: 10000, max_zombies: 2, concurrent: 2, evals_per_min: 30, glb_max_bytes: 104857600, png_max_bytes: 4194304, scene_max_bytes: 262144, renderer: auto, preview_size: 1024, appearance: auto}  # native 3D layer (design 236): forma modeling + .scene3d viz tools; renderer: auto | cpu | gpu
 tools:
