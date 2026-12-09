@@ -332,8 +332,14 @@ pub const CATEGORIES: &[CategoryDef] = &[
     CategoryDef {
         id: "roster",
         label: "Agent roster",
-        description: "List, draft, propose and edit standing agent roles",
-        exact: &["agents_list", "agent_put", "agent_propose", "agent_draft"],
+        description: "List, draft, propose and edit standing agent roles and tool profiles",
+        exact: &[
+            "agents_list",
+            "agent_put",
+            "agent_propose",
+            "agent_draft",
+            "profile_draft",
+        ],
         prefixes: &[],
     },
     CategoryDef {
@@ -791,7 +797,13 @@ mod tests {
             ),
             (
                 "roster",
-                &["agents_list", "agent_put", "agent_propose", "agent_draft"],
+                &[
+                    "agents_list",
+                    "agent_put",
+                    "agent_propose",
+                    "agent_draft",
+                    "profile_draft",
+                ],
             ),
             (
                 "tasks",

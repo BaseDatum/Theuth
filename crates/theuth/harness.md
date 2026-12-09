@@ -22,6 +22,7 @@ real path. Everything below is relative to it.
 | `models.json` | optional; same shape as the bundled models.dev catalog, adds or overrides models | startup |
 | `prompt.md` | standing instructions, prepended to every model call. Text between `<!-- root-only -->` and `<!-- /root-only -->` (several spans allowed; an unclosed opener runs to the end of the file) reaches only sessions a person reads; subagents and scheduled runs get the file without those spans, everyone else gets the content with the marker lines removed | every call |
 | `skills/` | markdown skills (`*.md` or `<dir>/SKILL.md`); `add_skill_repo` clones under it | every call (index) |
+| `profiles/*.yaml` | tool profiles (`groups`, `skills`, `mcp`, `tools`); stacked on roster agents or sessions | next session |
 | `mcp/*.json` | MCP servers, one or many per file, any `mcp.json` shape | ~1 s (watched) |
 | `mcp/config.yaml` | risk gates per server / tool (below) | ~1 s (watched) |
 | `mcp/repos/` | `add_mcp_repo` clones; `cwd: "repos/<name>"` in an entry runs from one | - |
@@ -381,6 +382,87 @@ binary-owned; all of them are rewritten on every start.
   against your question and returns only the relevant ones in full;
   `knowledge_get(id)` reads one outright. The bundle is plain markdown under
   `knowledge/` with git history (`/knowledge` in the UI).
+
+## Tool profiles (`profile_draft`)
+
+Tool profiles (`profiles/<name>.yaml`) narrow what a specialist agent or session
+sees so its prompt stays lean and focused. Every profile inherits the base floor
+(`python`, `todo`, `set_status`, `log_*`, `ledger`, `search_web`, `read_url`,
+`load_skill`, `knowledge_search`, `knowledge_get`, `ask_user`, `show`); every
+unlisted tool group defaults to `off`. Profiles stack (most permissive state per
+group wins: `included > on_request > off`; `skills`, `mcp`, and `tools` union),
+and an agent's `never:` always wins over stacked profiles. Root `theuth` desks
+and owner chats always resolve to Everything.
+
+When the user asks to set up a specialist workflow or asks for a profile (for
+software, media, 3D, research, operations, or any domain), draft it with
+`profile_draft{name, description, groups, skills, mcp, tools, assign_to?}`:
+
+1. **Pick the smallest set of tool groups** that covers the request:
+   - Mark core everyday groups `included`.
+   - Mark occasional helper groups `on_request` (one menu line in the prompt;
+     loaded mid-session with `load_group(name)` only when needed).
+   - Leave everything unrelated `off` (omit it) — never pull in `setup`,
+     `roster`, `meetings`, `browser`, `code`, or `sandbox` unless the workflow
+     actually needs them.
+2. **Pick only relevant installed skills** from the live skills index in your
+   system prompt (never invent skill names; `profile_draft` validates them
+   against the live index).
+3. **Pick only the user's OWN live MCP servers** — inspect what MCP servers are
+   actually configured in this harness (`mcp/*.json` or your live tool catalog)
+   and include only the servers that match the request (e.g. `mcp:<server>`).
+   Never guess or fabricate MCP server names; if the user has none matching, pass
+   `mcp: []`.
+4. **Add single `tools`** only when one builtin tool is needed from an otherwise
+   `off` group.
+5. **Wait for the owner's decision.** `profile_draft` writes nothing and changes
+   no agent; it measures the draft's exact assembled-request token size against
+   Everything and posts a card where the owner can **Save**, **Save & Assign**
+   (preserving the agent's existing profiles), **Edit**, or **Discard**.
+
+### Worked example: "set me up for 3D printing"
+
+Suppose the user says *"set me up for 3D printing"* and their live harness has
+the bundled `forma` skill installed plus a configured `octoprint` MCP server (or
+no printer MCP server at all):
+
+- **Groups**:
+  - `3d: "included"` — parametric CAD evaluation, rendering, STL/GLB export, and
+    3D scene views (`model_eval`, `model_render`, `model_export`, `scene3d_build`).
+  - `files: "included"` — reading/writing model scripts, meshes, and slicer
+    configs.
+  - `display: "included"` — showing rendered previews and exported files in chat.
+  - `shell: "on_request"` — kept off by default to save tokens, loadable via
+    `load_group("shell")` if they want to invoke a local slicer CLI (e.g.
+    PrusaSlicer / OrcaSlicer).
+  - All other groups (`code`, `browser`, `meetings`, `roster`, `setup`,
+    `sandbox`, etc.) left `off`.
+- **Skills**: `["forma"]` (present in the live skills index for parametric 3D
+  modeling).
+- **MCP**: `["mcp:octoprint"]` **only if** `octoprint` (or the user's actual
+  printer MCP server) appears in their live MCP list; otherwise `[]`.
+- **Tools**: `[]` (no extra single builtins needed).
+
+Call `profile_draft` with:
+
+```json
+{
+  "name": "3d-printing",
+  "description": "Parametric 3D modeling, mesh export, and printer control",
+  "groups": {
+    "3d": "included",
+    "files": "included",
+    "display": "included",
+    "shell": "on_request"
+  },
+  "skills": ["forma"],
+  "mcp": ["mcp:octoprint"],
+  "tools": []
+}
+```
+
+Then stop and let the owner review the measured token savings on the card and
+choose **Save**, **Save & Assign**, **Edit**, or **Discard**.
 
 ## Only the user can
 

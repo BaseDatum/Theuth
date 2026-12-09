@@ -41,6 +41,7 @@ pub mod health;
 pub mod lease;
 pub mod limits;
 pub mod pin;
+pub mod profile_draft;
 pub mod proposals;
 pub mod routing;
 pub mod score;
@@ -66,6 +67,10 @@ pub use config::{RosterConfig, TeamHealthConfig, TheuthOverrides};
 pub use desk::Shared;
 pub use health::{AgentHealth, AnomalyRule, HealthAnomaly, TeamHealthReport};
 pub use limits::{LimitBreach, LimitKind};
+pub use profile_draft::{
+    ProfileDraftArgs, ProfileDraftCard, ProfileDraftChoice, ProfileDraftDecideResult,
+    ProfileDraftStore, ProfileDraftTool,
+};
 pub use types::{
     AgentFile, AgentLimits, AgentName, AgentStatus, AgentSummary, Budget,
     DEFAULT_MAX_LIVE_CHILDREN, DEFAULT_MAX_LIVE_CHILDREN_AGENT, DEFAULT_MAX_MODEL_CALLS_PER_HOUR,
@@ -7575,6 +7580,11 @@ impl runtime::Plugin for RosterPlugin {
                     .ask(::tools::InstallMcpAccess(Arc::new(Desks(shared.clone()))))
                     .await;
                 tools::register(&reg, shared).await;
+                let _ = reg
+                    .ask(::tools::RegisterTool(Arc::new(
+                        profile_draft::ProfileDraftTool::new(rt2.clone()),
+                    )))
+                    .await;
                 // 79 §6.6: on every engine, VM or not.
                 let _ = reg.ask(::tools::RegisterTool(Arc::new(handoff_tool))).await;
                 let _ = reg
@@ -7603,6 +7613,7 @@ pub(crate) mod tests {
     mod desk_roster_edits;
     mod guardrails;
     mod mcp_live;
+    mod profile_draft;
     mod team_health;
 
     #[test]

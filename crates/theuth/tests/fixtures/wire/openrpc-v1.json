@@ -143528,6 +143528,26 @@
           }
         ]
       },
+      "method.roster.input.GroupState": {
+        "description": "Availability state of a tool group in a profile or resolved loadout.\n\nOrdered from most restrictive to most permissive (`Off < OnRequest < Included`)\nso stacking two profiles takes `max(a, b)` and subagent intersection takes `min(a, b)`.",
+        "oneOf": [
+          {
+            "const": "off",
+            "description": "Absent from prompt and tool list, and refused at dispatch.",
+            "type": "string"
+          },
+          {
+            "const": "on_request",
+            "description": "Not described in prompt; one menu line is shown and `load_group(name)` loads it.",
+            "type": "string"
+          },
+          {
+            "const": "included",
+            "description": "Fully described and callable from session start.",
+            "type": "string"
+          }
+        ]
+      },
       "method.roster.input.Kind": {
         "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<id>` for an open terminal.",
         "oneOf": [
@@ -143687,6 +143707,76 @@
           {
             "const": "low",
             "description": "When nothing else waits.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.roster.input.Profile": {
+        "description": "One profile stored under `<data_dir>/profiles/<name>.yaml`.",
+        "properties": {
+          "description": {
+            "description": "Optional human-readable description.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "groups": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.roster.input.GroupState"
+            },
+            "default": {},
+            "description": "Group id -> state (`included` | `on_request` | `off`). Unlisted groups default to `off`.",
+            "type": "object"
+          },
+          "mcp": {
+            "default": [],
+            "description": "Allowed MCP server ids (`mcp:<server>` or `*` / `mcp:*`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "default": "",
+            "description": "Profile identifier (matches file stem `<name>.yaml`).",
+            "type": "string"
+          },
+          "skills": {
+            "default": [],
+            "description": "Skills narrowing the skills index. Empty = none; `[\"*\"]` = all skills.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tools": {
+            "default": [],
+            "description": "Optional single tools explicitly included regardless of their group's state.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "method.roster.input.ProfileDraftChoice": {
+        "description": "Owner decision on a drafted profile (`profile_draft_decide`).",
+        "oneOf": [
+          {
+            "const": "save",
+            "description": "Save the profile to `<data_dir>/profiles/<name>.yaml` without modifying any agent.",
+            "type": "string"
+          },
+          {
+            "const": "save_and_assign",
+            "description": "Save the profile and add it to the target agent's existing profiles list.",
+            "type": "string"
+          },
+          {
+            "const": "discard",
+            "description": "Drop the draft without writing any profile or modifying any agent.",
             "type": "string"
           }
         ]
@@ -145854,6 +145944,26 @@
         ],
         "type": "object"
       },
+      "method.roster.output.GroupState": {
+        "description": "Availability state of a tool group in a profile or resolved loadout.\n\nOrdered from most restrictive to most permissive (`Off < OnRequest < Included`)\nso stacking two profiles takes `max(a, b)` and subagent intersection takes `min(a, b)`.",
+        "oneOf": [
+          {
+            "const": "off",
+            "description": "Absent from prompt and tool list, and refused at dispatch.",
+            "type": "string"
+          },
+          {
+            "const": "on_request",
+            "description": "Not described in prompt; one menu line is shown and `load_group(name)` loads it.",
+            "type": "string"
+          },
+          {
+            "const": "included",
+            "description": "Fully described and callable from session start.",
+            "type": "string"
+          }
+        ]
+      },
       "method.roster.output.Handoff": {
         "description": "One `handoffs` row (79 §6.6, contract §2.7): an agent in a VM asked a human\nto take the desktop. Replicated; `resolved_ms` set by `handoff_resolve`.",
         "properties": {
@@ -146560,6 +146670,255 @@
             "type": "string"
           }
         ]
+      },
+      "method.roster.output.Profile": {
+        "description": "One profile stored under `<data_dir>/profiles/<name>.yaml`.",
+        "properties": {
+          "description": {
+            "description": "Optional human-readable description.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "groups": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.roster.output.GroupState"
+            },
+            "default": {},
+            "description": "Group id -> state (`included` | `on_request` | `off`). Unlisted groups default to `off`.",
+            "type": "object"
+          },
+          "mcp": {
+            "default": [],
+            "description": "Allowed MCP server ids (`mcp:<server>` or `*` / `mcp:*`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "default": "",
+            "description": "Profile identifier (matches file stem `<name>.yaml`).",
+            "type": "string"
+          },
+          "skills": {
+            "default": [],
+            "description": "Skills narrowing the skills index. Empty = none; `[\"*\"]` = all skills.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tools": {
+            "default": [],
+            "description": "Optional single tools explicitly included regardless of their group's state.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "groups",
+          "skills",
+          "mcp",
+          "tools"
+        ],
+        "type": "object"
+      },
+      "method.roster.output.ProfileDraftCard": {
+        "description": "Card payload emitted by `profile_draft` and exported to the wire / TS bindings so the\nfrontend can render the interactive draft card and call `profile_draft_decide`.",
+        "properties": {
+          "assign_to": {
+            "description": "Optional roster agent suggested for `save_and_assign`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "description": "Optional human-readable description.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "draft_id": {
+            "description": "Server-side draft id passed to `profile_draft_decide`.",
+            "type": "string"
+          },
+          "everything_measured_bytes": {
+            "description": "Exact serialized bytes of the `Everything` assembled `ChatRequest`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "everything_token_size": {
+            "description": "Measured token count of the unrestricted `Everything` loadout on the same catalog/config.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "exists": {
+            "default": false,
+            "description": "Whether `<data_dir>/profiles/<name>.yaml` already exists on disk (Save will replace it).",
+            "type": "boolean"
+          },
+          "groups": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.roster.output.GroupState"
+            },
+            "description": "Resolved state of every canonical builtin group (`included` | `on_request` | `off`).",
+            "type": "object"
+          },
+          "mcp": {
+            "default": [],
+            "description": "Normalized MCP server ids (`mcp:<server>` or `*`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "measured_bytes": {
+            "description": "Exact serialized bytes of the draft's assembled `ChatRequest`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "Proposed profile slug (`profiles/<name>.yaml` if saved).",
+            "type": "string"
+          },
+          "skills": {
+            "default": [],
+            "description": "Skills requested by the draft (`[\"*\"]` = all skills; empty = none).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "token_model": {
+            "description": "Model id whose bytes-per-token ratio was used for `token_size` and `everything_token_size`.",
+            "type": "string"
+          },
+          "token_size": {
+            "description": "Measured token count of the draft from an actually assembled `ChatRequest`\n(same measurement path as `profiles_list`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tools": {
+            "default": [],
+            "description": "Extra single tools explicitly included by the draft.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "draft_id",
+          "name",
+          "groups",
+          "skills",
+          "mcp",
+          "tools",
+          "exists",
+          "token_size",
+          "measured_bytes",
+          "everything_token_size",
+          "everything_measured_bytes",
+          "token_model"
+        ],
+        "type": "object"
+      },
+      "method.roster.output.ProfileDraftChoice": {
+        "description": "Owner decision on a drafted profile (`profile_draft_decide`).",
+        "oneOf": [
+          {
+            "const": "save",
+            "description": "Save the profile to `<data_dir>/profiles/<name>.yaml` without modifying any agent.",
+            "type": "string"
+          },
+          {
+            "const": "save_and_assign",
+            "description": "Save the profile and add it to the target agent's existing profiles list.",
+            "type": "string"
+          },
+          {
+            "const": "discard",
+            "description": "Drop the draft without writing any profile or modifying any agent.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.roster.output.ProfileDraftDecideResult": {
+        "description": "Wire reply of `profile_draft_decide`.",
+        "properties": {
+          "agent_profiles": {
+            "description": "Target agent's updated profiles list when `choice` is `save_and_assign`.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "assigned_to": {
+            "description": "Roster agent assigned when `choice` is `save_and_assign`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "card": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.output.ProfileDraftCard"
+              }
+            ],
+            "description": "Card payload of the draft that was decided."
+          },
+          "choice": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.output.ProfileDraftChoice"
+              }
+            ],
+            "description": "Applied owner choice (`save` | `save_and_assign` | `discard`)."
+          },
+          "draft_id": {
+            "description": "Decided draft identifier.",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.output.Profile"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Normalized profile written to disk when saved."
+          },
+          "saved_profile": {
+            "description": "Saved profile name when `choice` is `save` or `save_and_assign`; `None` on `discard`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "draft_id",
+          "choice",
+          "card"
+        ],
+        "type": "object"
       },
       "method.roster.output.Question": {
         "description": "One question. The user picks an option, types a freeform answer, or skips.",
@@ -148820,6 +149179,26 @@
         ],
         "type": "object"
       },
+      "method.roster.receiver.GroupState": {
+        "description": "Availability state of a tool group in a profile or resolved loadout.\n\nOrdered from most restrictive to most permissive (`Off < OnRequest < Included`)\nso stacking two profiles takes `max(a, b)` and subagent intersection takes `min(a, b)`.",
+        "oneOf": [
+          {
+            "const": "off",
+            "description": "Absent from prompt and tool list, and refused at dispatch.",
+            "type": "string"
+          },
+          {
+            "const": "on_request",
+            "description": "Not described in prompt; one menu line is shown and `load_group(name)` loads it.",
+            "type": "string"
+          },
+          {
+            "const": "included",
+            "description": "Fully described and callable from session start.",
+            "type": "string"
+          }
+        ]
+      },
       "method.roster.receiver.Handoff": {
         "description": "One `handoffs` row (79 §6.6, contract §2.7): an agent in a VM asked a human\nto take the desktop. Replicated; `resolved_ms` set by `handoff_resolve`.",
         "properties": {
@@ -149499,6 +149878,244 @@
             "type": "string"
           }
         ]
+      },
+      "method.roster.receiver.Profile": {
+        "description": "One profile stored under `<data_dir>/profiles/<name>.yaml`.",
+        "properties": {
+          "description": {
+            "description": "Optional human-readable description.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "groups": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.roster.receiver.GroupState"
+            },
+            "default": {},
+            "description": "Group id -> state (`included` | `on_request` | `off`). Unlisted groups default to `off`.",
+            "type": "object"
+          },
+          "mcp": {
+            "default": [],
+            "description": "Allowed MCP server ids (`mcp:<server>` or `*` / `mcp:*`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "default": "",
+            "description": "Profile identifier (matches file stem `<name>.yaml`).",
+            "type": "string"
+          },
+          "skills": {
+            "default": [],
+            "description": "Skills narrowing the skills index. Empty = none; `[\"*\"]` = all skills.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tools": {
+            "default": [],
+            "description": "Optional single tools explicitly included regardless of their group's state.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "method.roster.receiver.ProfileDraftCard": {
+        "description": "Card payload emitted by `profile_draft` and exported to the wire / TS bindings so the\nfrontend can render the interactive draft card and call `profile_draft_decide`.",
+        "properties": {
+          "assign_to": {
+            "description": "Optional roster agent suggested for `save_and_assign`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "description": "Optional human-readable description.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "draft_id": {
+            "description": "Server-side draft id passed to `profile_draft_decide`.",
+            "type": "string"
+          },
+          "everything_measured_bytes": {
+            "description": "Exact serialized bytes of the `Everything` assembled `ChatRequest`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "everything_token_size": {
+            "description": "Measured token count of the unrestricted `Everything` loadout on the same catalog/config.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "exists": {
+            "default": false,
+            "description": "Whether `<data_dir>/profiles/<name>.yaml` already exists on disk (Save will replace it).",
+            "type": "boolean"
+          },
+          "groups": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.roster.receiver.GroupState"
+            },
+            "description": "Resolved state of every canonical builtin group (`included` | `on_request` | `off`).",
+            "type": "object"
+          },
+          "mcp": {
+            "default": [],
+            "description": "Normalized MCP server ids (`mcp:<server>` or `*`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "measured_bytes": {
+            "description": "Exact serialized bytes of the draft's assembled `ChatRequest`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "Proposed profile slug (`profiles/<name>.yaml` if saved).",
+            "type": "string"
+          },
+          "skills": {
+            "default": [],
+            "description": "Skills requested by the draft (`[\"*\"]` = all skills; empty = none).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "token_model": {
+            "description": "Model id whose bytes-per-token ratio was used for `token_size` and `everything_token_size`.",
+            "type": "string"
+          },
+          "token_size": {
+            "description": "Measured token count of the draft from an actually assembled `ChatRequest`\n(same measurement path as `profiles_list`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tools": {
+            "default": [],
+            "description": "Extra single tools explicitly included by the draft.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "draft_id",
+          "name",
+          "groups",
+          "token_size",
+          "measured_bytes",
+          "everything_token_size",
+          "everything_measured_bytes",
+          "token_model"
+        ],
+        "type": "object"
+      },
+      "method.roster.receiver.ProfileDraftChoice": {
+        "description": "Owner decision on a drafted profile (`profile_draft_decide`).",
+        "oneOf": [
+          {
+            "const": "save",
+            "description": "Save the profile to `<data_dir>/profiles/<name>.yaml` without modifying any agent.",
+            "type": "string"
+          },
+          {
+            "const": "save_and_assign",
+            "description": "Save the profile and add it to the target agent's existing profiles list.",
+            "type": "string"
+          },
+          {
+            "const": "discard",
+            "description": "Drop the draft without writing any profile or modifying any agent.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.roster.receiver.ProfileDraftDecideResult": {
+        "description": "Wire reply of `profile_draft_decide`.",
+        "properties": {
+          "agent_profiles": {
+            "description": "Target agent's updated profiles list when `choice` is `save_and_assign`.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "assigned_to": {
+            "description": "Roster agent assigned when `choice` is `save_and_assign`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "card": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.receiver.ProfileDraftCard"
+              }
+            ],
+            "description": "Card payload of the draft that was decided."
+          },
+          "choice": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.receiver.ProfileDraftChoice"
+              }
+            ],
+            "description": "Applied owner choice (`save` | `save_and_assign` | `discard`)."
+          },
+          "draft_id": {
+            "description": "Decided draft identifier.",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.receiver.Profile"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Normalized profile written to disk when saved."
+          },
+          "saved_profile": {
+            "description": "Saved profile name when `choice` is `save` or `save_and_assign`; `None` on `discard`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "draft_id",
+          "choice",
+          "card"
+        ],
+        "type": "object"
       },
       "method.roster.receiver.Question": {
         "description": "One question. The user picks an option, types a freeform answer, or skips.",
@@ -199585,6 +200202,70 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "profile_draft_decide",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "draft_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "draftId"
+          ]
+        },
+        {
+          "name": "choice",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.roster.input.ProfileDraftChoice"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "assign_to",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "assignTo"
+          ]
+        },
+        {
+          "name": "edited",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.input.Profile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.roster.output.ProfileDraftDecideResult"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.roster.receiver.ProfileDraftDecideResult"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "roster"
     },
     {
       "name": "profile_put",

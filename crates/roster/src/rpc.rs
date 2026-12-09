@@ -56,6 +56,18 @@ pub trait BoardsApi {
         tools_extra: Option<Vec<String>>,
         never: Option<Vec<String>>,
     ) -> RpcResult<roster::AgentFile>;
+    /// 245: Owner decision on a pending profile draft created by `profile_draft`:
+    /// `save` writes the profile, `save_and_assign` saves and adds it to the agent's existing
+    /// profiles (keeping them), and `discard` drops the draft. Optional `edited` replaces the
+    /// draft before acting. Unknown or already-decided `draft_id` returns an error.
+    #[method(name = "profile_draft_decide", with_extensions)]
+    async fn profile_draft_decide(
+        &self,
+        draft_id: String,
+        choice: roster::ProfileDraftChoice,
+        assign_to: Option<String>,
+        edited: Option<tools::Profile>,
+    ) -> RpcResult<roster::ProfileDraftDecideResult>;
     /// Flip an agent's `paused:` line; paused agents receive no wakes (67 §6.4).
     #[method(name = "agent_pause")]
     async fn agent_pause(&self, name: String, paused: bool) -> RpcResult<()>;
@@ -251,6 +263,22 @@ impl BoardsApiServer for Server {
                     jsonrpsee::types::ErrorObjectOwned::owned(-32602, message, None::<()>)
                 }
                 e => rpc_core::failed(e.to_string()),
+            })
+    }
+
+    async fn profile_draft_decide(
+        &self,
+        ext: &Extensions,
+        draft_id: String,
+        choice: roster::ProfileDraftChoice,
+        assign_to: Option<String>,
+        edited: Option<tools::Profile>,
+    ) -> RpcResult<roster::ProfileDraftDecideResult> {
+        rpc_core::owner(ext)?;
+        roster::profile_draft::decide(&self.rt, draft_id, choice, assign_to, edited)
+            .await
+            .map_err(|message| {
+                jsonrpsee::types::ErrorObjectOwned::owned(-32602, message, None::<()>)
             })
     }
 

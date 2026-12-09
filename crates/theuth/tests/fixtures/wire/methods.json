@@ -593,6 +593,7 @@
   "preflight_schedule",
   "probe_secret_connection",
   "profile_delete",
+  "profile_draft_decide",
   "profile_put",
   "profiles_list",
   "project_create",
