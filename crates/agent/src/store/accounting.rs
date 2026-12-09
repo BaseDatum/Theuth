@@ -6,6 +6,7 @@
 //! rows, never transcript state.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Weak};
 
 use runtime::{SessionId, TurnId};
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,128 @@ use crate::cost::{
 
 /// Ancestry/subtree walks stop here: deeper is a cycle in persisted topology.
 pub(super) const LINEAGE_MAX: i64 = 64;
+
+/// Per-root in-memory budget reservations for calls in flight in this process.
+///
+/// Serializes the check-and-reserve critical section per root so concurrent
+/// calls (e.g. parallel children or `asyncio.gather`) cannot all pass the tree
+/// budget check before any `model_calls` row commits, and tracks each in-flight
+/// call's reserved estimate until settlement (or drop/failure).
+///
+/// Scope: per-process only; children running on other mesh engines are not
+/// coordinated here until their `model_calls` rows replicate.
+#[derive(Default)]
+pub(crate) struct TreeBudgetReservations {
+    /// Per-root check+reserve serialization lock (never held across provider I/O).
+    gates: parking_lot::Mutex<HashMap<SessionId, Weak<tokio::sync::Mutex<()>>>>,
+    /// Active reservations keyed by `(root_id, currency)`.
+    active: parking_lot::Mutex<HashMap<(SessionId, String), TreeReservedBucket>>,
+}
+
+#[derive(Default)]
+struct TreeReservedBucket {
+    /// Total reserved nanos across all in-flight calls in this process for `(root, currency)`.
+    nanos: u64,
+    /// Number of those calls whose `pending`/`dispatched` row is already committed in SQLite.
+    /// Subtracted from SQLite's in-flight count so in-process calls are never double-counted
+    /// while untracked DB rows (e.g. direct `reserve_call` or replicated rows) still count.
+    committed_rows: u64,
+}
+
+impl TreeBudgetReservations {
+    /// Per-root async mutex serializing the quick SQLite check + reservation step.
+    pub(crate) fn gate(&self, root: SessionId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut gates = self.gates.lock();
+        if let Some(arc) = gates.get(&root).and_then(Weak::upgrade) {
+            return arc;
+        }
+        if gates.len() > 64 {
+            gates.retain(|_, w| w.strong_count() > 0);
+        }
+        let arc = Arc::new(tokio::sync::Mutex::new(()));
+        gates.insert(root, Arc::downgrade(&arc));
+        arc
+    }
+
+    /// Snapshot `(reserved_nanos, committed_rows)` currently held in memory for `(root, currency)`.
+    pub(crate) fn snapshot(&self, root: SessionId, currency: &str) -> (u64, u64) {
+        let active = self.active.lock();
+        active
+            .get(&(root, currency.to_owned()))
+            .map_or((0, 0), |b| (b.nanos, b.committed_rows))
+    }
+
+    /// Add an in-flight reservation for `(root, currency)`. Released when the
+    /// returned guard is explicitly released or dropped.
+    pub(crate) fn reserve(
+        self: &Arc<Self>,
+        root: SessionId,
+        currency: String,
+        nanos: u64,
+    ) -> TreeReservationGuard {
+        {
+            let mut active = self.active.lock();
+            let entry = active.entry((root, currency.clone())).or_default();
+            entry.nanos = entry.nanos.saturating_add(nanos);
+        }
+        TreeReservationGuard {
+            tracker: Arc::clone(self),
+            root,
+            currency,
+            nanos,
+            committed_row: false,
+            released: false,
+        }
+    }
+}
+
+/// RAII guard for one in-flight call's tree budget reservation.
+pub(crate) struct TreeReservationGuard {
+    tracker: Arc<TreeBudgetReservations>,
+    root: SessionId,
+    currency: String,
+    nanos: u64,
+    committed_row: bool,
+    released: bool,
+}
+
+impl TreeReservationGuard {
+    /// Record that this call's `pending` row is now committed in `model_calls`.
+    pub(crate) fn mark_row_committed(&mut self) {
+        if !self.committed_row && !self.released {
+            let mut active = self.tracker.active.lock();
+            if let Some(entry) = active.get_mut(&(self.root, self.currency.clone())) {
+                entry.committed_rows = entry.committed_rows.saturating_add(1);
+            }
+            self.committed_row = true;
+        }
+    }
+
+    /// Release the reservation (idempotent; also called on `Drop`).
+    pub(crate) fn release(&mut self) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        let mut active = self.tracker.active.lock();
+        let key = (self.root, self.currency.clone());
+        if let Some(entry) = active.get_mut(&key) {
+            entry.nanos = entry.nanos.saturating_sub(self.nanos);
+            if self.committed_row {
+                entry.committed_rows = entry.committed_rows.saturating_sub(1);
+            }
+            if entry.nanos == 0 && entry.committed_rows == 0 {
+                active.remove(&key);
+            }
+        }
+    }
+}
+
+impl Drop for TreeReservationGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
 
 fn now() -> String {
     chrono::Utc::now().to_rfc3339()
@@ -744,6 +867,112 @@ impl Store {
             .map_or(0, |m| m.nanos);
         let settled = u64::try_from(settled).unwrap_or(0);
         let in_flight = u64::try_from(in_flight).unwrap_or(0);
+        Ok((
+            settled.saturating_add(in_flight.saturating_mul(estimate)),
+            estimate,
+        ))
+    }
+
+    /// Resolve `owner`'s accounting root from `cost_owners.root_id` (one PK
+    /// lookup on the hot path), falling back to walking `sessions.parent` if
+    /// the ledger row has not been derived yet (180 D1a).
+    pub async fn owner_root(&self, owner: SessionId) -> anyhow::Result<Option<SessionId>> {
+        let sid = owner.to_string();
+        if let Some(root) =
+            sqlx::query_scalar::<_, String>("SELECT root_id FROM cost_owners WHERE id = ?1")
+                .bind(&sid)
+                .fetch_optional(&self.read)
+                .await?
+        {
+            return Ok(Some(parse_id(&root)?));
+        }
+        let root: Option<String> = sqlx::query_scalar(
+            "WITH RECURSIVE up(id, parent, depth) AS ( \
+                 SELECT id, parent, 0 FROM sessions WHERE id = ?1 \
+                 UNION ALL \
+                 SELECT s.id, s.parent, up.depth + 1 \
+                 FROM sessions s JOIN up ON s.id = up.parent WHERE up.depth < ?2 \
+             ) \
+             SELECT id FROM up ORDER BY depth DESC LIMIT 1",
+        )
+        .bind(&sid)
+        .bind(LINEAGE_MAX)
+        .fetch_optional(&self.read)
+        .await?;
+        root.as_deref().map(parse_id).transpose()
+    }
+
+    /// `(settled_nanos, in_flight_count, next_call_estimate)` over every owner
+    /// in `root`'s call tree (`cost_owners.root_id = root`, root and tombstoned
+    /// descendants included), using the exact same measure and `since` window as
+    /// [`Store::budget_spent`].
+    ///
+    /// Uses `cost_owners_root(root_id)` + `model_calls_created(owner_id, created_at)`.
+    pub(crate) async fn tree_budget_parts(
+        &self,
+        root: SessionId,
+        currency: &str,
+        model: Option<&str>,
+        since: &str,
+    ) -> anyhow::Result<(u64, u64, u64)> {
+        let rid = root.to_string();
+        let (settled, in_flight): (i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(SUM(CASE \
+                WHEN m.returned_nanos IS NOT NULL THEN IIF(m.returned_currency = ?2, m.returned_nanos, 0) \
+                WHEN m.estimated_currency = ?2 THEN m.estimated_nanos ELSE 0 END), 0), \
+                COALESCE(SUM(m.status IN (?4, ?5)), 0) \
+             FROM cost_owners c \
+             CROSS JOIN model_calls m ON m.owner_id = c.id \
+             WHERE c.root_id = ?1 AND m.created_at >= ?3",
+        )
+        .bind(&rid)
+        .bind(currency)
+        .bind(since)
+        .bind(CallStatus::Pending.as_str())
+        .bind(CallStatus::Dispatched.as_str())
+        .fetch_one(&self.read)
+        .await?;
+        /// `(returned_nanos, returned_currency, estimated_nanos, estimated_currency)`.
+        type MoneyRow = (Option<i64>, Option<String>, Option<i64>, Option<String>);
+        let estimate = if let Some(model) = model {
+            let last: Option<MoneyRow> = sqlx::query_as(
+                "SELECT m.returned_nanos, m.returned_currency, m.estimated_nanos, m.estimated_currency \
+                 FROM cost_owners c \
+                 CROSS JOIN model_calls m ON m.owner_id = c.id \
+                 WHERE c.root_id = ?1 AND m.requested_model = ?2 AND m.status = ?3 \
+                 ORDER BY m.created_at DESC LIMIT 1",
+            )
+            .bind(&rid)
+            .bind(model)
+            .bind(CallStatus::Settled.as_str())
+            .fetch_optional(&self.read)
+            .await?;
+            last.and_then(|(rn, rc, en, ec)| {
+                money(rn, rc.as_deref()).or_else(|| money(en, ec.as_deref()))
+            })
+            .filter(|m| m.currency == currency)
+            .map_or(0, |m| m.nanos)
+        } else {
+            0
+        };
+        let settled = u64::try_from(settled).unwrap_or(0);
+        let in_flight = u64::try_from(in_flight).unwrap_or(0);
+        Ok((settled, in_flight, estimate))
+    }
+
+    /// Subtree spend over every owner whose `cost_owners.root_id = root` (the
+    /// root and all descendants, live or tombstoned) for attempts created at or
+    /// after `since`, mirroring [`Store::budget_spent`]'s measure and filters.
+    /// Returns `(settled + in_flight * estimate, estimate)`.
+    pub async fn tree_budget_spent(
+        &self,
+        root: SessionId,
+        currency: &str,
+        model: Option<&str>,
+        since: &str,
+    ) -> anyhow::Result<(u64, u64)> {
+        let (settled, in_flight, estimate) =
+            self.tree_budget_parts(root, currency, model, since).await?;
         Ok((
             settled.saturating_add(in_flight.saturating_mul(estimate)),
             estimate,
@@ -2773,6 +3002,218 @@ mod tests {
         let (spent, est) = store.budget_spent(s, "USD", "m", since).await.unwrap();
         assert_eq!(est, 100_000_000, "newest settled attempt");
         assert_eq!(spent, 300_000_000 + 100_000_000 + 100_000_000);
+    }
+
+    #[tokio::test]
+    async fn tree_budget_spent_sums_whole_subtree_only() {
+        let (store, _dir) = fresh().await;
+        let root_a = SessionId::new();
+        let child_a = SessionId::new();
+        let grandchild_a = SessionId::new();
+        let dead_child_a = SessionId::new();
+        let root_b = SessionId::new();
+        let child_b = SessionId::new();
+
+        store.ensure_owner(root_a, None).await.unwrap();
+        store.ensure_owner(child_a, Some(root_a)).await.unwrap();
+        store
+            .ensure_owner(grandchild_a, Some(child_a))
+            .await
+            .unwrap();
+        store
+            .ensure_owner(dead_child_a, Some(root_a))
+            .await
+            .unwrap();
+        store.ensure_owner(root_b, None).await.unwrap();
+        store.ensure_owner(child_b, Some(root_b)).await.unwrap();
+
+        // Spend before `since` must be excluded from the windowed sum.
+        charge(
+            &store,
+            child_a,
+            CostObservation {
+                returned: Some(usd(0.90)),
+                ..Default::default()
+            },
+        )
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let since = now();
+
+        // Tree A: root $0.10 (estimated), child $0.20 (returned), grandchild $0.30 (returned),
+        // tombstoned child $0.15 (returned), plus EUR $0.50 (ignored for USD).
+        charge(
+            &store,
+            root_a,
+            CostObservation {
+                estimated: Some(usd(0.10)),
+                ..Default::default()
+            },
+        )
+        .await;
+        charge(
+            &store,
+            child_a,
+            CostObservation {
+                returned: Some(usd(0.20)),
+                ..Default::default()
+            },
+        )
+        .await;
+        charge(
+            &store,
+            grandchild_a,
+            CostObservation {
+                returned: Some(usd(0.30)),
+                ..Default::default()
+            },
+        )
+        .await;
+        charge(
+            &store,
+            dead_child_a,
+            CostObservation {
+                returned: Some(usd(0.15)),
+                ..Default::default()
+            },
+        )
+        .await;
+        let mut tx = store.begin_write().await.unwrap();
+        tombstone_owner_in(&mut tx, dead_child_a).await.unwrap();
+        tx.commit().await.unwrap();
+        charge(
+            &store,
+            grandchild_a,
+            CostObservation {
+                returned: Some(Money::from_f64(0.50, "EUR").unwrap()),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        // Tree B: must be completely excluded from Tree A's total.
+        charge(
+            &store,
+            root_b,
+            CostObservation {
+                returned: Some(usd(5.00)),
+                ..Default::default()
+            },
+        )
+        .await;
+        charge(
+            &store,
+            child_b,
+            CostObservation {
+                returned: Some(usd(3.00)),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        // Without model filter: settled sum only, estimate 0.
+        let (spent_no_model, est_none) = store
+            .tree_budget_spent(root_a, "USD", None, &since)
+            .await
+            .unwrap();
+        assert_eq!(
+            (spent_no_model, est_none),
+            (750_000_000, 0),
+            "tree A settled spend = 0.10 + 0.20 + 0.30 + 0.15 = $0.75, excluding tree B and pre-since"
+        );
+
+        // With model filter "m": newest settled attempt in tree A is EUR ($0.50 EUR -> 0 for USD),
+        // so add one newer USD attempt of "m" ($0.05) on grandchild_a to verify newest estimate.
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        charge(
+            &store,
+            grandchild_a,
+            CostObservation {
+                returned: Some(usd(0.05)),
+                ..Default::default()
+            },
+        )
+        .await;
+        let (spent, est) = store
+            .tree_budget_spent(root_a, "USD", Some("m"), &since)
+            .await
+            .unwrap();
+        assert_eq!(spent, 800_000_000, "tree A spend = $0.80");
+        assert_eq!(est, 50_000_000, "newest settled USD estimate in tree A");
+
+        // Verify tree B's total is isolated as well.
+        let (spent_b, _) = store
+            .tree_budget_spent(root_b, "USD", Some("m"), &since)
+            .await
+            .unwrap();
+        assert_eq!(spent_b, 8_000_000_000, "tree B spend = $8.00");
+
+        // Verify owner_root resolves the whole lineage.
+        assert_eq!(store.owner_root(root_a).await.unwrap(), Some(root_a));
+        assert_eq!(store.owner_root(child_a).await.unwrap(), Some(root_a));
+        assert_eq!(store.owner_root(grandchild_a).await.unwrap(), Some(root_a));
+
+        // Verify EXPLAIN QUERY PLAN uses indexes (cost_owners_root + model_calls_created),
+        // with no full table SCAN.
+        let plan_sum: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN \
+             SELECT COALESCE(SUM(CASE \
+                WHEN m.returned_nanos IS NOT NULL THEN IIF(m.returned_currency = ?2, m.returned_nanos, 0) \
+                WHEN m.estimated_currency = ?2 THEN m.estimated_nanos ELSE 0 END), 0), \
+                COALESCE(SUM(m.status IN (?4, ?5)), 0) \
+             FROM cost_owners c \
+             CROSS JOIN model_calls m ON m.owner_id = c.id \
+             WHERE c.root_id = ?1 AND m.created_at >= ?3",
+        )
+        .bind(root_a.to_string())
+        .bind("USD")
+        .bind(&since)
+        .bind(CallStatus::Pending.as_str())
+        .bind(CallStatus::Dispatched.as_str())
+        .fetch_all(&store.read)
+        .await
+        .unwrap();
+        let plan_text: String = plan_sum
+            .iter()
+            .map(|r| r.3.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            plan_text.contains("cost_owners_root"),
+            "sum query must use cost_owners_root index: {plan_text}"
+        );
+        assert!(
+            plan_text.contains("model_calls_created"),
+            "sum query must use model_calls_created index: {plan_text}"
+        );
+        assert!(
+            !plan_text.contains("SCAN "),
+            "sum query must not full-scan any table: {plan_text}"
+        );
+
+        let plan_est: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN \
+             SELECT m.returned_nanos, m.returned_currency, m.estimated_nanos, m.estimated_currency \
+             FROM cost_owners c \
+             CROSS JOIN model_calls m ON m.owner_id = c.id \
+             WHERE c.root_id = ?1 AND m.requested_model = ?2 AND m.status = ?3 \
+             ORDER BY m.created_at DESC LIMIT 1",
+        )
+        .bind(root_a.to_string())
+        .bind("m")
+        .bind(CallStatus::Settled.as_str())
+        .fetch_all(&store.read)
+        .await
+        .unwrap();
+        let est_plan_text: String = plan_est
+            .iter()
+            .map(|r| r.3.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            !est_plan_text.contains("SCAN "),
+            "estimate query must not full-scan any table: {est_plan_text}"
+        );
     }
 
     /// `(id, root_id, parent_id, history_coverage, tombstoned, hlc)` of every ledger row, by id.
