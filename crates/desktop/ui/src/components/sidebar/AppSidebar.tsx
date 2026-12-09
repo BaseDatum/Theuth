@@ -168,8 +168,8 @@ function RailTip({ label, actions, children }: { label: string; actions?: RailTi
 }
 
 /**
- * Left sidebar & collapsed icon rail: Inbox, Spaces, Chat, Task, Agents, Projects, Library, Vault, Costs, then Desks,
- * plugin items, the chat list, and Settings; Search sits in the header beside the toggle (49 §5.1). 97: the Agents
+ * Left sidebar & collapsed icon rail: Inbox, Spaces, Chat, Task, Agents, Projects, Library, Vault, Costs, pinned decks,
+ * then Desks, plugin items, the chat list, and Settings; Search sits in the header beside the toggle (49 §5.1). 97: the Agents
  * pages and Library pages are grouped under their rows; the page under them carries the tab band (`SectionBand`), so
  * the rail stays short.
  */
@@ -418,12 +418,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               </RailTip>
             )}
             <LibraryRail itemClass={RAIL_ITEM} wrap={(t) => <RailTip label="Library">{t}</RailTip>} />
-            <Capability required={deckRequirements} hide>
-              <PinnedDecksRail
-                itemClass={RAIL_ITEM}
-                wrap={(label, actions, t) => <RailTip label={label} actions={actions}>{t}</RailTip>}
-              />
-            </Capability>
             <Capability required={secretsRequirements} hide>
               <RailTip
                 label="Vault"
@@ -451,6 +445,12 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                   <Scale />
                 </Link>
               </RailTip>
+            </Capability>
+            <Capability required={deckRequirements} hide>
+              <PinnedDecksRail
+                itemClass={RAIL_ITEM}
+                wrap={(label, actions, t) => <RailTip label={label} actions={actions}>{t}</RailTip>}
+              />
             </Capability>
             <div role="separator" className="my-1.5 h-px w-8 shrink-0 bg-sidebar-border" />
             <RailSections active={session} />
@@ -606,7 +606,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
             />
           </SidebarMenuItem>)}
           <LibraryRow className="h-9 rounded-[10px] px-2.5" />
-          <Capability required={deckRequirements} hide><PinnedDecksRows className="h-9 rounded-[10px] px-2.5" /></Capability>
           <Capability required={secretsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-vault">
             <SidebarMenuButton asChild isActive={section === 'vault'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
               <Link to="/secrets" preload="intent" {...dragVault} onClick={closeMobile}>
@@ -634,6 +633,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               className="absolute top-1.5 right-1.5 z-10"
             />
           </SidebarMenuItem></Capability>
+          <Capability required={deckRequirements} hide><PinnedDecksRows className="h-9 rounded-[10px] px-2.5" /></Capability>
           <Capability required={{ methods: ['desk_open', 'list_sessions'] }} hide><Desks active={session} /></Capability>
         </SidebarMenu>
         {/* 216: plugin icons between the desks and the chat list. */}
