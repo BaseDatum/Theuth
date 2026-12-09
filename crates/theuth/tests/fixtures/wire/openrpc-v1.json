@@ -3345,6 +3345,47 @@
               "text"
             ],
             "type": "object"
+          },
+          {
+            "description": "A session's display activity (`running` | `waiting` | `idle`) or pending wakes changed.\nEmitted on turn edges, explicit stop, and whenever a pending wake (reminder, schedule,\nbackground job, live terminal, active child, or awaited reply) is added, fires, or finishes,\nand propagated up through ancestors so parent views stay current.",
+            "properties": {
+              "activity": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.output.SessionActivityState"
+                  }
+                ],
+                "default": "idle",
+                "description": "Coarse display activity (`running` | `waiting` | `idle`)."
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.output.SessionId"
+                  }
+                ],
+                "description": "Session whose display activity changed."
+              },
+              "type": {
+                "const": "SessionActivityChanged",
+                "type": "string"
+              },
+              "waiting_on": {
+                "default": [],
+                "description": "Pending wakes keeping this session active.",
+                "items": {
+                  "$ref": "#/components/schemas/event.agent_2eevents.output.WaitingItem"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "activity",
+              "waiting_on"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -4185,6 +4226,26 @@
           }
         ]
       },
+      "event.agent_2eevents.output.SessionActivityState": {
+        "description": "Coarse display activity of a session: running a turn, waiting on a pending wake, or idle.\n\nDisplay state only — never alters wake, liveness, or quiet-children delivery rules.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "A turn is actively running (or waiting on an approval prompt).",
+            "type": "string"
+          },
+          {
+            "const": "waiting",
+            "description": "Not actively running a turn (or blocked in `send_message{await_reply}`), while owning at\nleast one pending wake (reminder, schedule, background job, live terminal, active child,\nor awaited reply).",
+            "type": "string"
+          },
+          {
+            "const": "idle",
+            "description": "Neither running nor waiting on any pending wake (or explicitly stopped).",
+            "type": "string"
+          }
+        ]
+      },
       "event.agent_2eevents.output.SessionId": {
         "description": "Identifies a conversation; every event carries one.",
         "format": "uuid",
@@ -4447,6 +4508,77 @@
           {
             "const": "failed",
             "description": "The note committed with every image failed (or no note could be built).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.agent_2eevents.output.WaitingItem": {
+        "description": "One pending wake owned by a session.",
+        "properties": {
+          "due_ms": {
+            "description": "Optional Unix timestamp in milliseconds when this wake is due (reminders / schedules).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Stable identifier (`r1`, `j3`, schedule name, child session UUID, or message UUID).",
+            "type": "string"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.agent_2eevents.output.WaitingKind"
+              }
+            ],
+            "description": "Category of pending wake."
+          },
+          "label": {
+            "description": "Short human-readable label (reminder message, job command/name, child name, or peer name).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
+      "event.agent_2eevents.output.WaitingKind": {
+        "description": "Category of pending wake keeping a session active for display.",
+        "oneOf": [
+          {
+            "const": "reminder",
+            "description": "Pending `remind_me_in` timer.",
+            "type": "string"
+          },
+          {
+            "const": "schedule",
+            "description": "Scheduled fire owned by this session.",
+            "type": "string"
+          },
+          {
+            "const": "job",
+            "description": "Running non-PTY background shell job.",
+            "type": "string"
+          },
+          {
+            "const": "terminal",
+            "description": "Live PTY / terminal.",
+            "type": "string"
+          },
+          {
+            "const": "child",
+            "description": "Active direct child subagent (running or waiting).",
+            "type": "string"
+          },
+          {
+            "const": "reply",
+            "description": "Outstanding `send_message{await_reply: true}`.",
             "type": "string"
           }
         ]
@@ -6917,6 +7049,45 @@
               "text"
             ],
             "type": "object"
+          },
+          {
+            "description": "A session's display activity (`running` | `waiting` | `idle`) or pending wakes changed.\nEmitted on turn edges, explicit stop, and whenever a pending wake (reminder, schedule,\nbackground job, live terminal, active child, or awaited reply) is added, fires, or finishes,\nand propagated up through ancestors so parent views stay current.",
+            "properties": {
+              "activity": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.receiver.SessionActivityState"
+                  }
+                ],
+                "default": "idle",
+                "description": "Coarse display activity (`running` | `waiting` | `idle`)."
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.receiver.SessionId"
+                  }
+                ],
+                "description": "Session whose display activity changed."
+              },
+              "type": {
+                "const": "SessionActivityChanged",
+                "type": "string"
+              },
+              "waiting_on": {
+                "default": [],
+                "description": "Pending wakes keeping this session active.",
+                "items": {
+                  "$ref": "#/components/schemas/event.agent_2eevents.receiver.WaitingItem"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "type",
+              "session"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -7752,6 +7923,26 @@
           }
         ]
       },
+      "event.agent_2eevents.receiver.SessionActivityState": {
+        "description": "Coarse display activity of a session: running a turn, waiting on a pending wake, or idle.\n\nDisplay state only — never alters wake, liveness, or quiet-children delivery rules.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "A turn is actively running (or waiting on an approval prompt).",
+            "type": "string"
+          },
+          {
+            "const": "waiting",
+            "description": "Not actively running a turn (or blocked in `send_message{await_reply}`), while owning at\nleast one pending wake (reminder, schedule, background job, live terminal, active child,\nor awaited reply).",
+            "type": "string"
+          },
+          {
+            "const": "idle",
+            "description": "Neither running nor waiting on any pending wake (or explicitly stopped).",
+            "type": "string"
+          }
+        ]
+      },
       "event.agent_2eevents.receiver.SessionId": {
         "description": "Identifies a conversation; every event carries one.",
         "format": "uuid",
@@ -8009,6 +8200,77 @@
           {
             "const": "failed",
             "description": "The note committed with every image failed (or no note could be built).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.agent_2eevents.receiver.WaitingItem": {
+        "description": "One pending wake owned by a session.",
+        "properties": {
+          "due_ms": {
+            "description": "Optional Unix timestamp in milliseconds when this wake is due (reminders / schedules).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Stable identifier (`r1`, `j3`, schedule name, child session UUID, or message UUID).",
+            "type": "string"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.agent_2eevents.receiver.WaitingKind"
+              }
+            ],
+            "description": "Category of pending wake."
+          },
+          "label": {
+            "description": "Short human-readable label (reminder message, job command/name, child name, or peer name).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
+      "event.agent_2eevents.receiver.WaitingKind": {
+        "description": "Category of pending wake keeping a session active for display.",
+        "oneOf": [
+          {
+            "const": "reminder",
+            "description": "Pending `remind_me_in` timer.",
+            "type": "string"
+          },
+          {
+            "const": "schedule",
+            "description": "Scheduled fire owned by this session.",
+            "type": "string"
+          },
+          {
+            "const": "job",
+            "description": "Running non-PTY background shell job.",
+            "type": "string"
+          },
+          {
+            "const": "terminal",
+            "description": "Live PTY / terminal.",
+            "type": "string"
+          },
+          {
+            "const": "child",
+            "description": "Active direct child subagent (running or waiting).",
+            "type": "string"
+          },
+          {
+            "const": "reply",
+            "description": "Outstanding `send_message{await_reply: true}`.",
             "type": "string"
           }
         ]
@@ -8769,6 +9031,15 @@
       "event.agent_2egraph.output.SessionActivity": {
         "description": "Live facts about one session, computed on `Agents` (62 §0.5, §3.2).",
         "properties": {
+          "activity": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.agent_2egraph.output.SessionActivityState"
+              }
+            ],
+            "default": "idle",
+            "description": "Coarse display activity (`running` | `waiting` | `idle`): `waiting` when not actively\nrunning a turn (or blocked in `await_reply`) while owning any pending wake."
+          },
           "asks": {
             "description": "Reserved: sessions blocked in `ask_user` (not in v1, always `None`).",
             "format": "uint16",
@@ -8828,6 +9099,14 @@
               "null"
             ]
           },
+          "waiting_on": {
+            "default": [],
+            "description": "Pending wakes keeping this session active (`reminder`, `schedule`, `job`, `terminal`,\n`child`, `reply`). Empty when idle or explicitly stopped.",
+            "items": {
+              "$ref": "#/components/schemas/event.agent_2egraph.output.WaitingItem"
+            },
+            "type": "array"
+          },
           "waiting_since_ms": {
             "default": null,
             "description": "130 E2: ms since epoch `state` entered `awaiting` / `approval`; `None` otherwise.",
@@ -8857,9 +9136,102 @@
           "working_children",
           "asks",
           "live",
-          "waiting_since_ms"
+          "waiting_since_ms",
+          "activity",
+          "waiting_on"
         ],
         "type": "object"
+      },
+      "event.agent_2egraph.output.SessionActivityState": {
+        "description": "Coarse display activity of a session: running a turn, waiting on a pending wake, or idle.\n\nDisplay state only — never alters wake, liveness, or quiet-children delivery rules.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "A turn is actively running (or waiting on an approval prompt).",
+            "type": "string"
+          },
+          {
+            "const": "waiting",
+            "description": "Not actively running a turn (or blocked in `send_message{await_reply}`), while owning at\nleast one pending wake (reminder, schedule, background job, live terminal, active child,\nor awaited reply).",
+            "type": "string"
+          },
+          {
+            "const": "idle",
+            "description": "Neither running nor waiting on any pending wake (or explicitly stopped).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.agent_2egraph.output.WaitingItem": {
+        "description": "One pending wake owned by a session.",
+        "properties": {
+          "due_ms": {
+            "description": "Optional Unix timestamp in milliseconds when this wake is due (reminders / schedules).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Stable identifier (`r1`, `j3`, schedule name, child session UUID, or message UUID).",
+            "type": "string"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.agent_2egraph.output.WaitingKind"
+              }
+            ],
+            "description": "Category of pending wake."
+          },
+          "label": {
+            "description": "Short human-readable label (reminder message, job command/name, child name, or peer name).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
+      "event.agent_2egraph.output.WaitingKind": {
+        "description": "Category of pending wake keeping a session active for display.",
+        "oneOf": [
+          {
+            "const": "reminder",
+            "description": "Pending `remind_me_in` timer.",
+            "type": "string"
+          },
+          {
+            "const": "schedule",
+            "description": "Scheduled fire owned by this session.",
+            "type": "string"
+          },
+          {
+            "const": "job",
+            "description": "Running non-PTY background shell job.",
+            "type": "string"
+          },
+          {
+            "const": "terminal",
+            "description": "Live PTY / terminal.",
+            "type": "string"
+          },
+          {
+            "const": "child",
+            "description": "Active direct child subagent (running or waiting).",
+            "type": "string"
+          },
+          {
+            "const": "reply",
+            "description": "Outstanding `send_message{await_reply: true}`.",
+            "type": "string"
+          }
+        ]
       },
       "event.agent_2egraph.receiver.AgentGraphChanged": {
         "description": "208 §4: coalesced changes since the previous event (at most one per `FLUSH_MS`). `PartialEq` only.",
@@ -9599,6 +9971,15 @@
       "event.agent_2egraph.receiver.SessionActivity": {
         "description": "Live facts about one session, computed on `Agents` (62 §0.5, §3.2).",
         "properties": {
+          "activity": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.agent_2egraph.receiver.SessionActivityState"
+              }
+            ],
+            "default": "idle",
+            "description": "Coarse display activity (`running` | `waiting` | `idle`): `waiting` when not actively\nrunning a turn (or blocked in `await_reply`) while owning any pending wake."
+          },
           "asks": {
             "description": "Reserved: sessions blocked in `ask_user` (not in v1, always `None`).",
             "format": "uint16",
@@ -9658,6 +10039,14 @@
               "null"
             ]
           },
+          "waiting_on": {
+            "default": [],
+            "description": "Pending wakes keeping this session active (`reminder`, `schedule`, `job`, `terminal`,\n`child`, `reply`). Empty when idle or explicitly stopped.",
+            "items": {
+              "$ref": "#/components/schemas/event.agent_2egraph.receiver.WaitingItem"
+            },
+            "type": "array"
+          },
           "waiting_since_ms": {
             "default": null,
             "description": "130 E2: ms since epoch `state` entered `awaiting` / `approval`; `None` otherwise.",
@@ -9685,6 +10074,97 @@
           "live"
         ],
         "type": "object"
+      },
+      "event.agent_2egraph.receiver.SessionActivityState": {
+        "description": "Coarse display activity of a session: running a turn, waiting on a pending wake, or idle.\n\nDisplay state only — never alters wake, liveness, or quiet-children delivery rules.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "A turn is actively running (or waiting on an approval prompt).",
+            "type": "string"
+          },
+          {
+            "const": "waiting",
+            "description": "Not actively running a turn (or blocked in `send_message{await_reply}`), while owning at\nleast one pending wake (reminder, schedule, background job, live terminal, active child,\nor awaited reply).",
+            "type": "string"
+          },
+          {
+            "const": "idle",
+            "description": "Neither running nor waiting on any pending wake (or explicitly stopped).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.agent_2egraph.receiver.WaitingItem": {
+        "description": "One pending wake owned by a session.",
+        "properties": {
+          "due_ms": {
+            "description": "Optional Unix timestamp in milliseconds when this wake is due (reminders / schedules).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Stable identifier (`r1`, `j3`, schedule name, child session UUID, or message UUID).",
+            "type": "string"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.agent_2egraph.receiver.WaitingKind"
+              }
+            ],
+            "description": "Category of pending wake."
+          },
+          "label": {
+            "description": "Short human-readable label (reminder message, job command/name, child name, or peer name).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
+      "event.agent_2egraph.receiver.WaitingKind": {
+        "description": "Category of pending wake keeping a session active for display.",
+        "oneOf": [
+          {
+            "const": "reminder",
+            "description": "Pending `remind_me_in` timer.",
+            "type": "string"
+          },
+          {
+            "const": "schedule",
+            "description": "Scheduled fire owned by this session.",
+            "type": "string"
+          },
+          {
+            "const": "job",
+            "description": "Running non-PTY background shell job.",
+            "type": "string"
+          },
+          {
+            "const": "terminal",
+            "description": "Live PTY / terminal.",
+            "type": "string"
+          },
+          {
+            "const": "child",
+            "description": "Active direct child subagent (running or waiting).",
+            "type": "string"
+          },
+          {
+            "const": "reply",
+            "description": "Outstanding `send_message{await_reply: true}`.",
+            "type": "string"
+          }
+        ]
       },
       "event.agent_2elogin.output.LoginFinished": {
         "description": "Event: the login started by [`Login`] ended.",
@@ -52638,6 +53118,7 @@
               }
             ],
             "default": {
+              "activity": "idle",
               "asks": null,
               "children": 0,
               "jobs": 0,
@@ -52648,6 +53129,7 @@
                 "state": "idle"
               },
               "turn_started_at": null,
+              "waiting_on": [],
               "waiting_since_ms": null,
               "working_children": 0
             },
@@ -59721,6 +60203,15 @@
       "method.agent.output.PeerActivity": {
         "description": "Liveness detail for one directory row (62 §0.7): state, times and counts,\nnever content.",
         "properties": {
+          "activity": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.SessionActivityState"
+              }
+            ],
+            "default": "idle",
+            "description": "Coarse display activity (`running` | `waiting` | `idle`): `waiting` when not actively\nrunning a turn (or blocked in `await_reply`) while owning any pending wake."
+          },
           "children": {
             "description": "Descendants with a live actor.",
             "format": "uint16",
@@ -59777,6 +60268,14 @@
               "null"
             ]
           },
+          "waiting_on": {
+            "default": [],
+            "description": "Pending wakes keeping this peer active (`reminder`, `schedule`, `job`, `terminal`,\n`child`, `reply`). Empty when idle or explicitly stopped.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.output.WaitingItem"
+            },
+            "type": "array"
+          },
           "working_children": {
             "default": 0,
             "description": "Live descendants currently working (running/approval/awaiting or running jobs/PTYs).",
@@ -59794,7 +60293,9 @@
           "ptys",
           "children",
           "working_children",
-          "stalled_secs"
+          "stalled_secs",
+          "activity",
+          "waiting_on"
         ],
         "type": "object"
       },
@@ -61930,6 +62431,15 @@
       "method.agent.output.SessionActivity": {
         "description": "Live facts about one session, computed on `Agents` (62 §0.5, §3.2).",
         "properties": {
+          "activity": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.SessionActivityState"
+              }
+            ],
+            "default": "idle",
+            "description": "Coarse display activity (`running` | `waiting` | `idle`): `waiting` when not actively\nrunning a turn (or blocked in `await_reply`) while owning any pending wake."
+          },
           "asks": {
             "description": "Reserved: sessions blocked in `ask_user` (not in v1, always `None`).",
             "format": "uint16",
@@ -61989,6 +62499,14 @@
               "null"
             ]
           },
+          "waiting_on": {
+            "default": [],
+            "description": "Pending wakes keeping this session active (`reminder`, `schedule`, `job`, `terminal`,\n`child`, `reply`). Empty when idle or explicitly stopped.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.output.WaitingItem"
+            },
+            "type": "array"
+          },
           "waiting_since_ms": {
             "default": null,
             "description": "130 E2: ms since epoch `state` entered `awaiting` / `approval`; `None` otherwise.",
@@ -62018,9 +62536,31 @@
           "working_children",
           "asks",
           "live",
-          "waiting_since_ms"
+          "waiting_since_ms",
+          "activity",
+          "waiting_on"
         ],
         "type": "object"
+      },
+      "method.agent.output.SessionActivityState": {
+        "description": "Coarse display activity of a session: running a turn, waiting on a pending wake, or idle.\n\nDisplay state only — never alters wake, liveness, or quiet-children delivery rules.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "A turn is actively running (or waiting on an approval prompt).",
+            "type": "string"
+          },
+          {
+            "const": "waiting",
+            "description": "Not actively running a turn (or blocked in `send_message{await_reply}`), while owning at\nleast one pending wake (reminder, schedule, background job, live terminal, active child,\nor awaited reply).",
+            "type": "string"
+          },
+          {
+            "const": "idle",
+            "description": "Neither running nor waiting on any pending wake (or explicitly stopped).",
+            "type": "string"
+          }
+        ]
       },
       "method.agent.output.SessionCost": {
         "description": "Owner summary answered by `session_cost` (§6.5).",
@@ -65543,6 +66083,77 @@
           }
         ]
       },
+      "method.agent.output.WaitingItem": {
+        "description": "One pending wake owned by a session.",
+        "properties": {
+          "due_ms": {
+            "description": "Optional Unix timestamp in milliseconds when this wake is due (reminders / schedules).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Stable identifier (`r1`, `j3`, schedule name, child session UUID, or message UUID).",
+            "type": "string"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.WaitingKind"
+              }
+            ],
+            "description": "Category of pending wake."
+          },
+          "label": {
+            "description": "Short human-readable label (reminder message, job command/name, child name, or peer name).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.WaitingKind": {
+        "description": "Category of pending wake keeping a session active for display.",
+        "oneOf": [
+          {
+            "const": "reminder",
+            "description": "Pending `remind_me_in` timer.",
+            "type": "string"
+          },
+          {
+            "const": "schedule",
+            "description": "Scheduled fire owned by this session.",
+            "type": "string"
+          },
+          {
+            "const": "job",
+            "description": "Running non-PTY background shell job.",
+            "type": "string"
+          },
+          {
+            "const": "terminal",
+            "description": "Live PTY / terminal.",
+            "type": "string"
+          },
+          {
+            "const": "child",
+            "description": "Active direct child subagent (running or waiting).",
+            "type": "string"
+          },
+          {
+            "const": "reply",
+            "description": "Outstanding `send_message{await_reply: true}`.",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.output.WhiteboardSession": {
         "description": "One session bound to a whiteboard (218 §4.2).",
         "properties": {
@@ -66263,6 +66874,7 @@
               }
             ],
             "default": {
+              "activity": "idle",
               "asks": null,
               "children": 0,
               "jobs": 0,
@@ -66273,6 +66885,7 @@
                 "state": "idle"
               },
               "turn_started_at": null,
+              "waiting_on": [],
               "waiting_since_ms": null,
               "working_children": 0
             },
@@ -73165,6 +73778,15 @@
       "method.agent.receiver.PeerActivity": {
         "description": "Liveness detail for one directory row (62 §0.7): state, times and counts,\nnever content.",
         "properties": {
+          "activity": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.SessionActivityState"
+              }
+            ],
+            "default": "idle",
+            "description": "Coarse display activity (`running` | `waiting` | `idle`): `waiting` when not actively\nrunning a turn (or blocked in `await_reply`) while owning any pending wake."
+          },
           "children": {
             "description": "Descendants with a live actor.",
             "format": "uint16",
@@ -73220,6 +73842,14 @@
               "integer",
               "null"
             ]
+          },
+          "waiting_on": {
+            "default": [],
+            "description": "Pending wakes keeping this peer active (`reminder`, `schedule`, `job`, `terminal`,\n`child`, `reply`). Empty when idle or explicitly stopped.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.receiver.WaitingItem"
+            },
+            "type": "array"
           },
           "working_children": {
             "default": 0,
@@ -75306,6 +75936,15 @@
       "method.agent.receiver.SessionActivity": {
         "description": "Live facts about one session, computed on `Agents` (62 §0.5, §3.2).",
         "properties": {
+          "activity": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.SessionActivityState"
+              }
+            ],
+            "default": "idle",
+            "description": "Coarse display activity (`running` | `waiting` | `idle`): `waiting` when not actively\nrunning a turn (or blocked in `await_reply`) while owning any pending wake."
+          },
           "asks": {
             "description": "Reserved: sessions blocked in `ask_user` (not in v1, always `None`).",
             "format": "uint16",
@@ -75365,6 +76004,14 @@
               "null"
             ]
           },
+          "waiting_on": {
+            "default": [],
+            "description": "Pending wakes keeping this session active (`reminder`, `schedule`, `job`, `terminal`,\n`child`, `reply`). Empty when idle or explicitly stopped.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.receiver.WaitingItem"
+            },
+            "type": "array"
+          },
           "waiting_since_ms": {
             "default": null,
             "description": "130 E2: ms since epoch `state` entered `awaiting` / `approval`; `None` otherwise.",
@@ -75392,6 +76039,26 @@
           "live"
         ],
         "type": "object"
+      },
+      "method.agent.receiver.SessionActivityState": {
+        "description": "Coarse display activity of a session: running a turn, waiting on a pending wake, or idle.\n\nDisplay state only — never alters wake, liveness, or quiet-children delivery rules.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "A turn is actively running (or waiting on an approval prompt).",
+            "type": "string"
+          },
+          {
+            "const": "waiting",
+            "description": "Not actively running a turn (or blocked in `send_message{await_reply}`), while owning at\nleast one pending wake (reminder, schedule, background job, live terminal, active child,\nor awaited reply).",
+            "type": "string"
+          },
+          {
+            "const": "idle",
+            "description": "Neither running nor waiting on any pending wake (or explicitly stopped).",
+            "type": "string"
+          }
+        ]
       },
       "method.agent.receiver.SessionCost": {
         "description": "Owner summary answered by `session_cost` (§6.5).",
@@ -78807,6 +79474,77 @@
           {
             "const": "failed",
             "description": "Not inspected: unreadable, missing from the reply, or the request failed.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.receiver.WaitingItem": {
+        "description": "One pending wake owned by a session.",
+        "properties": {
+          "due_ms": {
+            "description": "Optional Unix timestamp in milliseconds when this wake is due (reminders / schedules).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Stable identifier (`r1`, `j3`, schedule name, child session UUID, or message UUID).",
+            "type": "string"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.WaitingKind"
+              }
+            ],
+            "description": "Category of pending wake."
+          },
+          "label": {
+            "description": "Short human-readable label (reminder message, job command/name, child name, or peer name).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.WaitingKind": {
+        "description": "Category of pending wake keeping a session active for display.",
+        "oneOf": [
+          {
+            "const": "reminder",
+            "description": "Pending `remind_me_in` timer.",
+            "type": "string"
+          },
+          {
+            "const": "schedule",
+            "description": "Scheduled fire owned by this session.",
+            "type": "string"
+          },
+          {
+            "const": "job",
+            "description": "Running non-PTY background shell job.",
+            "type": "string"
+          },
+          {
+            "const": "terminal",
+            "description": "Live PTY / terminal.",
+            "type": "string"
+          },
+          {
+            "const": "child",
+            "description": "Active direct child subagent (running or waiting).",
+            "type": "string"
+          },
+          {
+            "const": "reply",
+            "description": "Outstanding `send_message{await_reply: true}`.",
             "type": "string"
           }
         ]

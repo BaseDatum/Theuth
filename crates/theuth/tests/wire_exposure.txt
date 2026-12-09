@@ -205,8 +205,10 @@ share.traffic#ShareTraffic public
 signal.events#Connected public
 signal.events#DaemonOnly public
 signal.events#Disconnected public
+signal.events#LinkExpired public
 signal.events#LinkUrl dropped
 signal.events#Linked public strip=number
+signal.events#NotLinked public
 signal.events#Unlinked public
 slack.events#Connected public
 slack.events#DaemonOnly public
@@ -271,6 +273,9 @@ web.scrape-progress#ScrapeProgress public
 whatsapp.events#Connected public
 whatsapp.events#DaemonOnly public
 whatsapp.events#Disconnected public
+whatsapp.events#LinkExpired public
+whatsapp.events#LinkRefused public
 whatsapp.events#LinkUrl dropped
 whatsapp.events#Linked public strip=number
+whatsapp.events#NotLinked public
 whatsapp.events#Unlinked public
