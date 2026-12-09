@@ -32,9 +32,11 @@ pub trait ProfilesApi {
     #[method(name = "profile_offers_list", with_extensions)]
     async fn profile_offers_list(&self) -> RpcResult<Vec<ProfileOffer>>;
     /// Accept a pending `suggested_profile` offer by id, creating the profile via the
-    /// same path as `profile_put` and returning the normalized profile.
+    /// same path as `profile_put` and returning the normalized profile. Pass `name` to
+    /// rename the profile (required when the offer's name clashes with a built-in or
+    /// existing user profile).
     #[method(name = "profile_offer_accept", with_extensions)]
-    async fn profile_offer_accept(&self, id: String) -> RpcResult<Profile>;
+    async fn profile_offer_accept(&self, id: String, name: Option<String>) -> RpcResult<Profile>;
     /// Dismiss a pending `suggested_profile` offer by id so the same source and content
     /// is not re-offered.
     #[method(name = "profile_offer_dismiss", with_extensions)]
@@ -96,9 +98,15 @@ impl ProfilesApiServer for Server {
         tools::profiles::list_profile_offers(&self.rt.data_dir).map_err(failed)
     }
 
-    async fn profile_offer_accept(&self, ext: &Extensions, id: String) -> RpcResult<Profile> {
+    async fn profile_offer_accept(
+        &self,
+        ext: &Extensions,
+        id: String,
+        name: Option<String>,
+    ) -> RpcResult<Profile> {
         rpc_core::owner(ext)?;
-        tools::profiles::accept_profile_offer(&self.rt.data_dir, &id).map_err(failed)
+        tools::profiles::accept_profile_offer(&self.rt.data_dir, &id, name.as_deref())
+            .map_err(failed)
     }
 
     async fn profile_offer_dismiss(&self, ext: &Extensions, id: String) -> RpcResult<()> {

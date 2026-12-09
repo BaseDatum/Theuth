@@ -429,8 +429,11 @@ struct ServerGate {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     tools: BTreeMap<String, Gate>,
     /// Optional suggested tool profile offered to the owner on load (never applied silently).
+    /// Stored as raw YAML value so one malformed `suggested_profile` cannot fail parsing of
+    /// `mcp/config.yaml` and wipe risk gates for every other server; validated per server in
+    /// [`sync_mcp_suggested_profiles`].
     #[serde(skip_serializing_if = "Option::is_none")]
-    suggested_profile: Option<crate::profiles::Profile>,
+    suggested_profile: Option<serde_yaml::Value>,
 }
 
 impl Gates {
@@ -3705,9 +3708,24 @@ fn sync_mcp_suggested_profiles(data_dir: &Path, mcp_dir: &Path, gates: &Gates) {
         if server.starts_with(PLUGIN_SERVER_PREFIX) {
             continue;
         }
-        if let Some(suggested) = &gate.suggested_profile {
+        if let Some(raw_suggested) = &gate.suggested_profile {
+            if raw_suggested.is_null() {
+                continue;
+            }
+            let parsed: crate::profiles::Profile =
+                match serde_yaml::from_value(raw_suggested.clone()) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        tracing::warn!(
+                            server = %server,
+                            error = %e,
+                            "mcp/config.yaml: invalid suggested_profile; ignoring"
+                        );
+                        continue;
+                    }
+                };
             let source = format!("mcp:{server}");
-            match crate::profiles::normalize_suggested_profile(&source, suggested.clone()) {
+            match crate::profiles::normalize_suggested_profile(&source, parsed) {
                 Ok(norm) => {
                     by_server.insert(server.clone(), norm);
                 }
@@ -7174,7 +7192,8 @@ mod tests {
         );
 
         // Accepting creates the profile via the `profile_put` path and removes the offer.
-        let accepted = crate::profiles::accept_profile_offer(root.path(), &k8s_offer.id).unwrap();
+        let accepted =
+            crate::profiles::accept_profile_offer(root.path(), &k8s_offer.id, None).unwrap();
         assert_eq!(accepted.name, "k8s-operator");
         assert_eq!(
             crate::profiles::load_profile(root.path(), "k8s-operator").unwrap(),
@@ -7211,5 +7230,57 @@ mod tests {
             registry.ask(crate::GetLoadout(session)).await.unwrap(),
             Some(initial_loadout)
         );
+    }
+
+    #[test]
+    fn malformed_suggested_profile_does_not_reset_other_servers_risk_gates() {
+        let root = crate::test_dir("mcp-malformed-suggested-profile-gates");
+        let mcp_dir = root.path().join("mcp");
+        std::fs::create_dir_all(&mcp_dir).unwrap();
+
+        std::fs::write(
+            mcp_dir.join("config.yaml"),
+            "servers:\n\
+             \x20 broken:\n\
+             \x20   risk: read_only\n\
+             \x20   suggested_profile:\n\
+             \x20     name: bad-profile\n\
+             \x20     groups:\n\
+             \x20       files: not_a_valid_group_state\n\
+             \x20 critical:\n\
+             \x20   risk: destructive\n\
+             \x20   tools:\n\
+             \x20     drop_table: off\n\
+             \x20 healthy:\n\
+             \x20   risk: mutating\n\
+             \x20   suggested_profile:\n\
+             \x20     name: healthy-ops\n\
+             \x20     groups:\n\
+             \x20       files: included\n",
+        )
+        .unwrap();
+
+        // Another server's risk gates (and the broken server's own risk gate) must still be honoured.
+        assert_eq!(
+            gate_for(&mcp_dir, "critical", "list_tables"),
+            Some(Gate::Destructive)
+        );
+        assert_eq!(
+            gate_for(&mcp_dir, "critical", "drop_table"),
+            Some(Gate::Off)
+        );
+        assert_eq!(gate_for(&mcp_dir, "broken", "ping"), Some(Gate::ReadOnly));
+        assert_eq!(gate_for(&mcp_dir, "healthy", "run"), Some(Gate::Mutating));
+
+        // Per-server offer scan ignores only the malformed `suggested_profile` and still records valid ones.
+        scan_mcp_suggested_profiles(root.path());
+        let offers = crate::profiles::list_profile_offers(root.path()).unwrap();
+        assert_eq!(
+            offers.len(),
+            1,
+            "expected only healthy offer, got {offers:?}"
+        );
+        assert_eq!(offers[0].source, "mcp:healthy");
+        assert_eq!(offers[0].profile.name, "healthy-ops");
     }
 }

@@ -2247,11 +2247,43 @@ mod tests {
             // 2. `profile_offer_accept` creates the profile and removes that offer.
             let plugin_offer = listed.iter().find(|o| o.source == "plugin:demo").unwrap();
             let accepted = server
-                .profile_offer_accept(&ext, plugin_offer.id.clone())
+                .profile_offer_accept(&ext, plugin_offer.id.clone(), None)
                 .await
                 .unwrap();
             assert_eq!(accepted.name, "from-plugin");
             assert_eq!(load_profile(dir.path(), "from-plugin").unwrap(), accepted);
+
+            // 2b. `profile_offer_accept` refuses a built-in clash and accepts with a `name` rename.
+            let colliding_prof = Profile {
+                name: "coding".into(),
+                description: Some("Collides with built-in".into()),
+                groups: BTreeMap::from([("files".into(), GroupState::Included)]),
+                skills: vec![],
+                mcp: vec![],
+                tools: vec![],
+            };
+            let tools::OfferRecordOutcome::Created(colliding_offer) =
+                tools::profiles::record_profile_offer(dir.path(), "plugin:clash", colliding_prof)
+                    .unwrap()
+            else {
+                panic!("expected colliding offer");
+            };
+            assert!(
+                server
+                    .profile_offer_accept(&ext, colliding_offer.id.clone(), None)
+                    .await
+                    .is_err()
+            );
+            let renamed = server
+                .profile_offer_accept(
+                    &ext,
+                    colliding_offer.id.clone(),
+                    Some("clash-renamed".into()),
+                )
+                .await
+                .unwrap();
+            assert_eq!(renamed.name, "clash-renamed");
+            assert_eq!(load_profile(dir.path(), "clash-renamed").unwrap(), renamed);
 
             // 3. `profile_offer_dismiss` removes the other offer and leaves no profile.
             let mcp_offer = listed.iter().find(|o| o.source == "mcp:demo").unwrap();

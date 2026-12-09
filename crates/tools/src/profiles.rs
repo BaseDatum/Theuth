@@ -943,7 +943,7 @@ pub fn list_profile_entries(data_dir: &Path) -> Result<Vec<ListedProfile>, Strin
                 continue;
             }
             let ext = path.extension().and_then(|s| s.to_str());
-            if !matches!(ext, Some("yaml" | "yml")) {
+            if ext != Some("yaml") {
                 continue;
             }
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
@@ -1700,5 +1700,33 @@ mod tests {
         assert_eq!(coding_restored.source, ProfileSource::Builtin);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn yml_extension_is_neither_listed_nor_loaded() {
+        let tmp = crate::test_dir("profiles-yml-ignored");
+        let dir = profiles_dir(tmp.path());
+        std::fs::create_dir_all(&dir).unwrap();
+
+        std::fs::write(
+            dir.join("ignored-ext.yml"),
+            "name: ignored-ext\ngroups:\n  files: included\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("valid-ext.yaml"),
+            "name: valid-ext\ngroups:\n  files: included\n",
+        )
+        .unwrap();
+
+        let listed: BTreeSet<String> = list_profiles(tmp.path())
+            .unwrap()
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert!(listed.contains("valid-ext"));
+        assert!(!listed.contains("ignored-ext"));
+        assert!(load_profile(tmp.path(), "valid-ext").is_ok());
+        assert!(load_profile(tmp.path(), "ignored-ext").is_err());
     }
 }

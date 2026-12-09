@@ -3016,7 +3016,7 @@ mod tests {
         assert!(tools::profiles::load_profile(tmp.path(), "beta-workflow").is_err());
 
         // Accept alpha's offer -> profile created via `profile_put` path.
-        let created = tools::profiles::accept_profile_offer(tmp.path(), &offer_a.id).unwrap();
+        let created = tools::profiles::accept_profile_offer(tmp.path(), &offer_a.id, None).unwrap();
         assert_eq!(created.name, "alpha-workflow");
         assert_eq!(
             tools::profiles::load_profile(tmp.path(), "alpha-workflow").unwrap(),
