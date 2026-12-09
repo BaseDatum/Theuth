@@ -1046,26 +1046,11 @@ impl runtime::Plugin for WebProfilePlugin {
         actor.register(WEBPROFILE_ACTOR)?;
         let rt = rt.clone();
         tokio::spawn(async move {
-            let profile = open(&rt, &actor).await;
-            if let Err(e) = &profile {
-                tracing::warn!("webprofile: {e}; the browser profile is off");
-            }
-            let keys = profile.as_ref().ok().map(|p| p.vault().clone());
-            let _ = actor.tell(Opened(profile)).await;
-            if let Some(vault) = keys {
-                tokio::spawn(watch_keys(vault, actor.clone()));
-            }
-            let mut tick = tokio::time::interval(MAINTAIN_EVERY);
-            tick.tick().await;
-            loop {
-                tokio::select! {
-                    () = rt.shutdown.cancelled() => return,
-                    _ = tick.tick() => {}
-                }
-                if actor.tell(Maintain).await.is_err() {
-                    return;
-                }
-            }
+            let vault_rx = tokio::select! {
+                () = rt.shutdown.cancelled() => return,
+                rx = secrets::watch(&rt) => rx,
+            };
+            boot_from_vault(rt, actor, vault_rx).await;
         });
         Ok(())
     }
@@ -1081,12 +1066,68 @@ impl Message<Opened> for WebProfileActor {
     }
 }
 
-/// Open the store once the vault is up, and attach replication once the replica plugin is up (it
-/// may start after this one); a peer's rows then reach `actor` through [`watch_replica`].
-async fn open(rt: &Runtime, actor: &ActorRef<WebProfileActor>) -> Result<Profile, String> {
-    let vault: Arc<secrets::Vault> = secrets::handle(rt)
-        .await
-        .ok_or_else(|| "secrets vault unavailable".to_owned())?;
+/// Wait on `vault_rx` until the vault is open (or permanently unavailable / `rt.shutdown`), open
+/// `webprofile.sqlite` with it, hand the opened store to `actor`, start [`watch_keys`], and run
+/// the periodic [`Maintain`] loop.
+async fn boot_from_vault(
+    rt: Runtime,
+    actor: ActorRef<WebProfileActor>,
+    mut vault_rx: tokio::sync::watch::Receiver<secrets::VaultState>,
+) {
+    let state = vault_rx.borrow_and_update().clone();
+    let vault = match state {
+        secrets::VaultState::Unsealed(v) if !v.is_sealed() => Some(v),
+        secrets::VaultState::Unavailable => None,
+        secrets::VaultState::Sealed | secrets::VaultState::Unsealed(_) => {
+            tracing::info!("webprofile: vault sealed; waiting for unseal");
+            let _ = actor
+                .tell(Opened(Err(
+                    "the browser profile is waiting for vault unseal".into(),
+                )))
+                .await;
+            let waited = tokio::select! {
+                () = rt.shutdown.cancelled() => return,
+                v = secrets::wait_unsealed(&mut vault_rx) => v,
+            };
+            if waited.is_some() {
+                tracing::info!("webprofile: vault unsealed; opening browser profile");
+            }
+            waited
+        }
+    };
+    let profile = match vault {
+        Some(vault) => open_with_vault(&rt, &actor, vault).await,
+        None => Err("secrets vault unavailable".to_owned()),
+    };
+    if let Err(e) = &profile {
+        tracing::warn!("webprofile: {e}; the browser profile is off");
+    }
+    let keys = profile.as_ref().ok().map(|p| p.vault().clone());
+    let _ = actor.tell(Opened(profile)).await;
+    let Some(vault) = keys else {
+        return;
+    };
+    tokio::spawn(watch_keys(vault, actor.clone()));
+    let mut tick = tokio::time::interval(MAINTAIN_EVERY);
+    tick.tick().await;
+    loop {
+        tokio::select! {
+            () = rt.shutdown.cancelled() => return,
+            _ = tick.tick() => {}
+        }
+        if actor.tell(Maintain).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Open the store with `vault`, and attach replication once the replica plugin is up (it may
+/// start after this one); a peer's rows then reach `actor` through [`watch_replica`].
+async fn open_with_vault(
+    rt: &Runtime,
+    actor: &ActorRef<WebProfileActor>,
+    vault: Arc<secrets::Vault>,
+) -> Result<Profile, String> {
     let profile = Profile::open(&rt.data_dir.join(store::DB), vault)
         .await
         .map_err(|e| format!("{e:#}"))?;
@@ -1110,4 +1151,174 @@ async fn open(rt: &Runtime, actor: &ActorRef<WebProfileActor>) -> Result<Profile
         }
     });
     Ok(profile)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use std::time::Duration;
+
+    struct NoTestKeychain;
+
+    impl secrets::envelope::Keychain for NoTestKeychain {
+        fn read(&self, _: &Path) -> anyhow::Result<Option<[u8; 32]>> {
+            Ok(None)
+        }
+        fn write(&self, _: &Path, _: &[u8; 32]) -> anyhow::Result<()> {
+            anyhow::bail!("no keychain in tests")
+        }
+    }
+
+    async fn sealed_gate(dir: &Path, pw: &str) -> Arc<secrets::seal::Gate> {
+        {
+            let gate =
+                secrets::seal::Gate::boot_with(dir, secrets::KeyStore::File, &NoTestKeychain)
+                    .await
+                    .unwrap();
+            gate.add_password(secrets::Zeroizing::new(pw.into()))
+                .await
+                .unwrap();
+        }
+        let gate = secrets::seal::Gate::boot_with(dir, secrets::KeyStore::Auto, &NoTestKeychain)
+            .await
+            .unwrap();
+        assert!(gate.is_sealed());
+        gate
+    }
+
+    #[tokio::test]
+    async fn delayed_unseal_opens_profile_via_watch() {
+        const PW: &str = "correct-horse-battery-staple";
+        let dir = tempfile::tempdir().unwrap();
+        let gate = sealed_gate(dir.path(), PW).await;
+
+        let rt = Runtime::new(Default::default(), dir.path().to_path_buf());
+        rt.mark_plugins_started();
+        let actor = WebProfileActor::spawn(WebProfileActor::new(
+            Some(rt.clone()),
+            Err("the browser profile is starting".into()),
+        ));
+        let wp = Handle::from_actor(actor.clone());
+        let task = tokio::spawn(boot_from_vault(rt.clone(), actor, gate.subscribe()));
+
+        // While sealed, the actor reports waiting for unseal (not off) and the boot task stays parked.
+        let waiting_msg = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match wp.status().await {
+                    Err(ProfileError::Unavailable(msg))
+                        if msg.contains("waiting for vault unseal") =>
+                    {
+                        return msg;
+                    }
+                    _ => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            }
+        })
+        .await
+        .expect("actor should report waiting for vault unseal");
+        assert!(
+            !waiting_msg.contains("secrets vault unavailable"),
+            "{waiting_msg}"
+        );
+        assert!(
+            !task.is_finished(),
+            "boot_from_vault must park while sealed"
+        );
+
+        // Unseal: profile opens without restart and serves push/load/status normally.
+        gate.unseal_password(secrets::Zeroizing::new(PW.into()))
+            .await
+            .unwrap();
+        let status = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(s) = wp.status().await {
+                    return s;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("profile should open after late vault unseal");
+        assert_eq!(status.profile, ProfileMode::Shared);
+        assert_eq!(status.sites, 0);
+
+        let pushed = wp
+            .push(Push {
+                epoch: status.epoch,
+                writer: format!("{WRITER_TILE}test"),
+                basis_ms: None,
+                changes: vec![CookieChange::Set {
+                    cookie: Cookie {
+                        name: "sid".into(),
+                        value: "secret-cookie-value".into(),
+                        domain: "example.com".into(),
+                        host_only: true,
+                        path: "/".into(),
+                        expires: None,
+                        secure: true,
+                        http_only: true,
+                        same_site: "Lax".into(),
+                        partitioned: false,
+                    },
+                }],
+                storage: vec![],
+            })
+            .await
+            .expect("push should succeed once open");
+        assert_eq!(pushed.sites, vec!["example.com".to_owned()]);
+        let loaded = wp.load(None).await.expect("load should succeed once open");
+        assert_eq!(loaded.sites.len(), 1);
+        assert_eq!(loaded.sites[0].jar.cookies[0].name, "sid");
+
+        rt.shutdown.cancel();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("boot_from_vault exits on shutdown")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn unavailable_vault_marks_profile_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(Default::default(), dir.path().to_path_buf());
+        let actor = WebProfileActor::spawn(WebProfileActor::new(
+            Some(rt.clone()),
+            Err("the browser profile is starting".into()),
+        ));
+        let wp = Handle::from_actor(actor.clone());
+        let (_tx, rx) = tokio::sync::watch::channel(secrets::VaultState::Unavailable);
+
+        tokio::time::timeout(Duration::from_secs(2), boot_from_vault(rt, actor, rx))
+            .await
+            .expect("unavailable vault should not hang");
+
+        match wp.status().await {
+            Err(ProfileError::Unavailable(msg)) => {
+                assert_eq!(msg, "secrets vault unavailable");
+            }
+            other => panic!("expected Unavailable(secrets vault unavailable), got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_while_sealed_stops_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(Default::default(), dir.path().to_path_buf());
+        let actor = WebProfileActor::spawn(WebProfileActor::new(
+            Some(rt.clone()),
+            Err("the browser profile is starting".into()),
+        ));
+        let (_tx, rx) = tokio::sync::watch::channel(secrets::VaultState::Sealed);
+
+        let task = tokio::spawn(boot_from_vault(rt.clone(), actor, rx));
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished(), "must park while sealed");
+
+        rt.shutdown.cancel();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("shutdown must cancel wait while sealed")
+            .unwrap();
+    }
 }

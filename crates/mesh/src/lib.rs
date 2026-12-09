@@ -2406,13 +2406,12 @@ pub fn actor() -> Option<ActorRef<Mesh>> {
     ActorRef::<Mesh>::lookup(MESH_ACTOR).ok().flatten()
 }
 
-/// Hand this engine's id to the secrets actor ([`secrets::SetEngine`]) once it is registered.
+/// Hand this engine's id to the secrets actor ([`secrets::SetEngine`]) once the vault is open
+/// and the actor is registered (including after a late unseal).
 #[cfg(not(target_os = "ios"))]
-async fn tell_secrets_engine(rt: Runtime, id: EngineId) {
-    if let Some(s) = rt
-        .lookup_when::<secrets::SecretsActor>(secrets::SECRETS_ACTOR)
-        .await
-    {
+#[doc(hidden)]
+pub async fn tell_secrets_engine(rt: Runtime, id: EngineId) {
+    if let Some(s) = secrets::actor_when_open(&rt).await {
         let _ = s.tell(secrets::SetEngine(id.0)).await;
     }
 }

@@ -471,14 +471,30 @@ pub fn boot(rt: &Runtime) {
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         let rt = rt.clone();
         handle.spawn(async move {
-            let _guard = EDGE_LOCK.lock().await;
-            if share::mcp::status().await.state == "off"
-                && let Some(vault) = secrets::handle(&rt).await
-                && !vault.is_sealed()
-            {
-                let _ = vault.delete_local_prefix(EDGE_TOKEN_SECRET).await;
-            }
+            let vault_rx = tokio::select! {
+                () = rt.shutdown.cancelled() => return,
+                rx = secrets::watch(&rt) => rx,
+            };
+            scrub_stale_token_when_open(rt, vault_rx).await;
         });
+    }
+}
+
+/// Wait for `vault_rx` to open (or shutdown / unavailable) without holding `EDGE_LOCK`, then
+/// remove any stale edge bearer token left over while Edge MCP is off.
+async fn scrub_stale_token_when_open(
+    rt: Runtime,
+    mut vault_rx: tokio::sync::watch::Receiver<secrets::VaultState>,
+) {
+    let Some(vault) = (tokio::select! {
+        () = rt.shutdown.cancelled() => None,
+        v = secrets::wait_unsealed(&mut vault_rx) => v,
+    }) else {
+        return;
+    };
+    let _guard = EDGE_LOCK.lock().await;
+    if share::mcp::status().await.state == "off" && !vault.is_sealed() {
+        let _ = vault.delete_local_prefix(EDGE_TOKEN_SECRET).await;
     }
 }
 
