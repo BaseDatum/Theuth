@@ -13,7 +13,7 @@
 //! - [`rpc_messaging`]: `whatsapp_*` RPC methods.
 //!
 //! - commands on the `"whatsapp"` actor: [`Link`], [`Status`], [`Allow`],
-//!   [`RemoveAllowed`], [`Unlink`]
+//!   [`RemoveAllowed`], [`SetOwner`], [`Unlink`]
 //! - events: [`WhatsAppEvent`]
 
 use std::path::{Path, PathBuf};
@@ -226,6 +226,21 @@ pub struct Allow(pub String);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RemoveAllowed(pub String);
 
+/// `ask` → `Result<WhatsAppOwner, String>`: validate and set `whatsapp.owner`
+/// live and in `config.yaml` without linking or unlinking.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetOwner(pub String);
+
+/// Wire response for `whatsapp_owner_set`.
+#[derive(
+    Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct WhatsAppOwner {
+    /// Normalised E.164 owner phone number.
+    pub owner: String,
+}
+
 /// `ask` → `Result<(), String>`: stop the pump, delete `wa.db`, return
 /// to linking. Threads are kept.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -265,21 +280,12 @@ pub fn store_path(data_dir: &Path) -> PathBuf {
 
 /// Normalize `s` and check it is E.164: `+` followed by 8–15 digits.
 pub fn e164(s: &str) -> std::result::Result<String, String> {
-    let n = channel::normalize_number(s);
-    let digits = n.strip_prefix('+').unwrap_or("");
-    if !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit())
-        && (8..=15).contains(&digits.len())
-    {
-        Ok(n)
-    } else {
-        Err(format!("not an E.164 number (+ and 8–15 digits): {s}"))
-    }
+    chat_common::e164(s)
 }
 
 /// YAML value for a string key: double-quoted (`+1…` would otherwise parse as an int).
 fn yaml_str(s: &str) -> String {
-    serde_json::to_string(s).expect("a str serialises to JSON")
+    chat_common::yaml_str(s)
 }
 
 /// `whatsapp.allowed` as a single-line YAML flow list of quoted strings.
@@ -422,6 +428,41 @@ impl Message<RemoveAllowed> for WhatsApp {
     }
 }
 
+impl Message<SetOwner> for WhatsApp {
+    type Reply = std::result::Result<WhatsAppOwner, String>;
+
+    async fn handle(&mut self, m: SetOwner, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let owner = chat_common::persist_owner(&self.config_path, "whatsapp", &m.0)?;
+        self.cfg.owner = owner.clone();
+        self.cfg.allowed.retain(|a| *a != owner);
+        if let Some(h) = &self.handle {
+            h.set_owner(owner.clone());
+        }
+        Ok(WhatsAppOwner { owner })
+    }
+}
+
+/// Validate `owner` as E.164, persist `whatsapp.owner` to `config.yaml`, and
+/// update the running `"whatsapp"` actor (if any) without linking or unlinking.
+pub async fn set_owner(
+    rt: &runtime::Runtime,
+    owner: String,
+) -> std::result::Result<WhatsAppOwner, String> {
+    let normalized = e164(&owner)?;
+    match ActorRef::<WhatsApp>::lookup(WHATSAPP_ACTOR) {
+        Ok(Some(actor)) => match actor.ask(SetOwner(normalized.clone())).await {
+            Ok(res) => return Ok(res),
+            Err(kameo::error::SendError::ActorNotRunning(_)) => {}
+            Err(e) => return Err(e.to_string()),
+        },
+        Ok(None) => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    let config_path = rt.data_dir.join("config.yaml");
+    let owner = chat_common::persist_owner(&config_path, "whatsapp", &normalized)?;
+    Ok(WhatsAppOwner { owner })
+}
+
 impl Message<Unlink> for WhatsApp {
     type Reply = std::result::Result<(), String>;
 
@@ -497,6 +538,11 @@ impl runtime::Plugin for WhatsAppPlugin {
                 .await;
             let _ = reg
                 .ask(tools::RegisterTool(Arc::new(WhatsAppStatusTool)))
+                .await;
+            let _ = reg
+                .ask(tools::RegisterTool(Arc::new(WhatsAppOwnerSetTool {
+                    rt: rt.clone(),
+                })))
                 .await;
             if let Some(sink) = sink
                 && let Some(user) = rt
@@ -797,6 +843,36 @@ impl Tool for WhatsAppStatusTool {
     }
 }
 
+/// Arguments for [`WhatsAppOwnerSetTool`].
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct WhatsAppOwnerSetArgs {
+    /// Owner E.164 (`+15551234567`) written to `whatsapp.owner`; owner-only commands come from it.
+    pub owner: String,
+}
+
+/// Set or change `whatsapp.owner` live without linking or unlinking.
+pub struct WhatsAppOwnerSetTool {
+    rt: runtime::Runtime,
+}
+
+#[async_trait::async_trait]
+impl Tool for WhatsAppOwnerSetTool {
+    const NAME: &'static str = "whatsapp_owner_set";
+    const RISK: Risk = Risk::Mutating;
+    type Args = WhatsAppOwnerSetArgs;
+
+    fn description(&self) -> String {
+        "Set or change the WhatsApp owner E.164 phone number live (and in config) without linking or unlinking.".into()
+    }
+
+    async fn call(&self, args: WhatsAppOwnerSetArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        match set_owner(&self.rt, args.owner).await {
+            Ok(res) => Ok(ToolOutput::ok(format!("owner: {}", res.owner))),
+            Err(e) => Ok(ToolOutput::err(e)),
+        }
+    }
+}
+
 /// Plain-text rendering of a [`WhatsAppStatus`].
 pub fn render_status(s: &WhatsAppStatus) -> String {
     let state = match &s.state {
@@ -989,5 +1065,216 @@ mod tests {
             ..pairing
         };
         assert!(render_status(&connected).contains("registered: true\n"));
+    }
+
+    static OWNER_RPC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[test]
+    fn whatsapp_owner_set_rpc_descriptor_matches_contract() {
+        let descs = rpc_messaging::rpc_descriptors();
+        let m = descs
+            .methods
+            .iter()
+            .find(|m| m.name == "whatsapp_owner_set")
+            .expect("whatsapp_owner_set descriptor");
+        assert_eq!(m.owner, "whatsapp");
+        assert_eq!(m.audience, rpc_core::Audience::Owner);
+        assert_eq!(m.params.len(), 1);
+        assert_eq!(m.params[0].name, "owner");
+        assert!(!m.params[0].optional);
+    }
+
+    #[tokio::test]
+    async fn whatsapp_owner_set_rejects_invalid_number() {
+        use rpc_messaging::WhatsAppMessagingApiServer as _;
+
+        let _guard = OWNER_RPC_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let server = rpc_core::Server::new(rt.clone());
+        let transport = mock::MockTransport::new();
+        let cfg = WhatsAppConfig {
+            owner: "+15550001111".into(),
+            ..WhatsAppConfig::default()
+        };
+        let handle = channel::unstarted(Arc::new(transport), cfg.clone(), rt.clone());
+        let chan = Arc::clone(&handle.chan);
+        let actor = WhatsApp::spawn(WhatsApp {
+            handle: Some(handle),
+            cfg,
+            data_dir: dir.path().to_path_buf(),
+            config_path: dir.path().join("config.yaml"),
+        });
+        actor.register(WHATSAPP_ACTOR).unwrap();
+
+        let err = server
+            .whatsapp_owner_set("not-a-phone".into())
+            .await
+            .unwrap_err();
+        let expected = e164("not-a-phone").unwrap_err();
+        assert!(
+            err.message().contains(&expected),
+            "expected e164 message `{expected}`, got `{}`",
+            err.message()
+        );
+        assert!(chan.is_owner("+15550001111"));
+        assert!(!dir.path().join("config.yaml").exists());
+
+        actor.kill();
+        actor.wait_for_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn whatsapp_owner_set_updates_config_status_and_live_is_owner() {
+        use rpc_messaging::WhatsAppMessagingApiServer as _;
+
+        let _guard = OWNER_RPC_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let server = rpc_core::Server::new(rt.clone());
+        let old_owner = "+15550001111";
+        let new_owner_raw = "+1 (555) 777-8888";
+        let new_owner = "+15557778888";
+        let transport = mock::MockTransport::new();
+        let cfg = WhatsAppConfig {
+            owner: old_owner.into(),
+            ..WhatsAppConfig::default()
+        };
+        let handle = channel::unstarted(Arc::new(transport), cfg.clone(), rt.clone());
+        let chan = Arc::clone(&handle.chan);
+        let actor = WhatsApp::spawn(WhatsApp {
+            handle: Some(handle),
+            cfg,
+            data_dir: dir.path().to_path_buf(),
+            config_path: dir.path().join("config.yaml"),
+        });
+        actor.register(WHATSAPP_ACTOR).unwrap();
+
+        assert!(chan.is_owner(old_owner));
+        assert!(!chan.is_owner(new_owner));
+
+        let res = server
+            .whatsapp_owner_set(new_owner_raw.into())
+            .await
+            .unwrap();
+        assert_eq!(
+            res,
+            WhatsAppOwner {
+                owner: new_owner.into()
+            }
+        );
+
+        // Config persisted.
+        let yaml = std::fs::read_to_string(dir.path().join("config.yaml")).unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(parsed["whatsapp"]["owner"].as_str(), Some(new_owner));
+
+        // Status immediately reflects the new owner.
+        let status = server.whatsapp_status().await.unwrap();
+        assert_eq!(status.owner, new_owner);
+
+        // Live channel actor's is_owner switched immediately.
+        assert!(
+            !chan.is_owner(old_owner),
+            "old owner must no longer be owner"
+        );
+        assert!(chan.is_owner(new_owner), "new owner must be owner live");
+
+        actor.kill();
+        actor.wait_for_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn whatsapp_owner_set_preserves_linked_account_without_pairing_or_unlink() {
+        use rpc_messaging::WhatsAppMessagingApiServer as _;
+
+        let _guard = OWNER_RPC_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let server = rpc_core::Server::new(rt.clone());
+        let bot_jid = Jid::parse("14092230336@s.whatsapp.net").unwrap();
+        let transport = mock::MockTransport::new().with_saved_session(bot_jid.clone());
+        let cfg = WhatsAppConfig {
+            owner: "+15550001111".into(),
+            ..WhatsAppConfig::default()
+        };
+        let handle = channel::spawn(Arc::new(transport.clone()), cfg.clone(), rt.clone());
+        let chan = Arc::clone(&handle.chan);
+        let actor = WhatsApp::spawn(WhatsApp {
+            handle: Some(handle),
+            cfg,
+            data_dir: dir.path().to_path_buf(),
+            config_path: dir.path().join("config.yaml"),
+        });
+        actor.register(WHATSAPP_ACTOR).unwrap();
+
+        // Wait until the spawned channel connects with its saved session.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if server.whatsapp_status().await.unwrap().is_live_linked() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("channel should connect as linked");
+
+        let ops_before = transport.ops().len();
+        let res = server
+            .whatsapp_owner_set("+15559990000".into())
+            .await
+            .unwrap();
+        assert_eq!(res.owner, "+15559990000");
+
+        let status = server.whatsapp_status().await.unwrap();
+        assert!(status.registered, "linked account must remain registered");
+        assert!(
+            status.is_live_linked(),
+            "linked account must remain live linked"
+        );
+        assert_eq!(status.owner, "+15559990000");
+        assert_eq!(
+            transport.link_state(),
+            LinkState::Linked { jid: bot_jid },
+            "transport link state must stay Linked"
+        );
+        let new_ops = &transport.ops()[ops_before..];
+        assert!(
+            new_ops.is_empty(),
+            "owner_set must not unlink or start pairing; unexpected transport ops: {new_ops:?}"
+        );
+        assert!(chan.is_owner("+15559990000"));
+        assert!(!chan.is_owner("+15550001111"));
+
+        rt.shutdown.cancel();
+        actor.kill();
+        actor.wait_for_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn whatsapp_owner_set_writes_config_when_actor_not_running() {
+        use rpc_messaging::WhatsAppMessagingApiServer as _;
+
+        let _guard = OWNER_RPC_LOCK.lock().await;
+        assert!(
+            ActorRef::<WhatsApp>::lookup(WHATSAPP_ACTOR)
+                .unwrap()
+                .is_none()
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let server = rpc_core::Server::new(rt);
+
+        let res = server
+            .whatsapp_owner_set("1 555 222 3333".into())
+            .await
+            .unwrap();
+        assert_eq!(res.owner, "+15552223333");
+
+        let yaml = std::fs::read_to_string(dir.path().join("config.yaml")).unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(parsed["whatsapp"]["owner"].as_str(), Some("+15552223333"));
     }
 }
