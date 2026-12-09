@@ -12,7 +12,7 @@ export const LOG_DEFAULTS: LogConfig = {
   trigram: true,
   index_cap_chars: 65_536,
   marker_turns: 8,
-  marker_bytes: 300,
+  marker_bytes: 500,
   view_bytes: 16_000,
   prefetch_bytes: 2_000,
   query_ms: 2_000,

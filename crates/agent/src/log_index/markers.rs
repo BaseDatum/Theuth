@@ -14,11 +14,15 @@ use super::LogConfig;
 const TOP_TOOLS: usize = 5;
 const TOP_FILES: usize = 5;
 const TOP_ERROR_TOOLS: usize = 5;
+const TOP_TASKS: usize = 3;
+const TOP_DECISIONS: usize = 3;
 const USER_SNIPPET_CHARS: usize = 80;
+const DECISION_CHARS: usize = 80;
+const OUTCOME_CHARS: usize = 100;
 const COARSEN_MAX_USERS: usize = 4;
 
 /// Deterministic summary marker for a trimmed turn range (235 §4.2).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Marker {
     /// First `messages.seq` covered by this marker.
     pub from_seq: i64,
@@ -40,6 +44,18 @@ pub struct Marker {
     pub error_tools: Vec<String>,
     /// Truncated first-line user prompts (≤ 80 chars each, harness blocks excluded).
     pub users: Vec<String>,
+    /// Task ids touched in this range (`task_*` tool `id`/`task` args, `Wake: task <id>` rows).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<String>,
+    /// Texts of `ledger` `add`/`replace` calls (≤ 80 chars each): what was decided.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<String>,
+    /// Last non-empty line of the last assistant text in the range (≤ 100 chars): the outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    /// A non-harness user line in this range carried a correction cue ("no,", "don't", "wrong"…).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub corrected: bool,
 }
 
 /// Borrowed turn slice handed to [`build`] at a trim boundary.
@@ -182,25 +198,79 @@ fn is_harness_block(raw: &str, stripped: &str) -> bool {
         "<skill ",
         "<contact_inbox",
         "<todo",
+        "<nudge",
+        "<stream>",
+        "<stream ",
+        "Wake:",
     ];
-    PREFIXES.iter().any(|p| stripped.starts_with(p))
+    PREFIXES.iter().any(|p| stripped.starts_with(p)) || crate::context::injected(raw).is_some()
 }
 
-fn compact_user_text(raw: &str) -> Option<String> {
+/// The user's own words of one text part (clock stamp stripped, whitespace collapsed); `None`
+/// for a harness block.
+fn user_text(raw: &str) -> Option<String> {
     let stripped = crate::clock::strip(raw).trim();
     if is_harness_block(raw, stripped) {
         return None;
     }
     let collapsed: String = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() {
-        return None;
+    (!collapsed.is_empty()).then_some(collapsed)
+}
+
+/// `s` cut to at most `max` chars (on char boundaries), the last one `…` when it was cut.
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_owned();
     }
-    if collapsed.chars().count() <= USER_SNIPPET_CHARS {
-        return Some(collapsed);
-    }
-    let mut out: String = collapsed.chars().take(USER_SNIPPET_CHARS - 1).collect();
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
     out.push('…');
-    Some(out)
+    out
+}
+
+fn collapse(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn push_unique(list: &mut Vec<String>, item: String) {
+    if !item.is_empty() && !list.contains(&item) {
+        list.push(item);
+    }
+}
+
+fn wake_task_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"Wake: task ([A-Za-z0-9][A-Za-z0-9_.\-]*)").expect("valid wake regex")
+    })
+}
+
+/// Cues of an owner correcting the agent, matched on a word start in the lowercased line.
+fn has_correction_cue(text: &str) -> bool {
+    const CUES: &[&str] = &[
+        "no,",
+        "don't",
+        "do not",
+        "stop",
+        "wrong",
+        "instead",
+        "not what i",
+    ];
+    let lower = text.to_lowercase().replace('\u{2019}', "'");
+    CUES.iter().any(|cue| {
+        lower.match_indices(cue).any(|(i, _)| {
+            lower[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric())
+        })
+    })
+}
+
+fn last_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(collapse)
+        .rfind(|l| !l.is_empty())
+        .map(|l| truncate_chars(&l, OUTCOME_CHARS))
 }
 
 fn is_tool_error(content: &str) -> bool {
@@ -257,18 +327,57 @@ pub fn build(turns: &[MarkerTurn<'_>], cfg: &LogConfig) -> Vec<Marker> {
         let mut errors = 0u32;
         let mut error_tool_counts: HashMap<String, u32> = HashMap::new();
         let mut users: Vec<String> = Vec::new();
+        let mut tasks: Vec<String> = Vec::new();
+        let mut decisions: Vec<String> = Vec::new();
+        let mut outcome: Option<String> = None;
+        let mut corrected = false;
 
         for turn in chunk {
             for msg in turn.messages {
                 for part in msg.content.iter() {
                     match (part, &msg.role) {
                         (ContentPart::Text(t), ChatRole::User) => {
-                            if let Some(snippet) = compact_user_text(t) {
-                                users.push(snippet);
+                            for caps in wake_task_regex().captures_iter(t) {
+                                let id = caps[1].trim_end_matches('.').to_owned();
+                                push_unique(&mut tasks, id);
+                            }
+                            if let Some(full) = user_text(t) {
+                                corrected |= has_correction_cue(&full);
+                                users.push(truncate_chars(&full, USER_SNIPPET_CHARS));
+                            }
+                        }
+                        (ContentPart::Text(t), ChatRole::Assistant) => {
+                            if let Some(line) = last_line(t) {
+                                outcome = Some(line);
                             }
                         }
                         (ContentPart::ToolCall(c), _) => {
                             *tool_counts.entry(c.fn_name.clone()).or_insert(0) += 1;
+                            if c.fn_name.starts_with("task_") {
+                                for key in ["id", "task"] {
+                                    if let Some(id) =
+                                        c.fn_arguments.get(key).and_then(|v| v.as_str())
+                                    {
+                                        push_unique(&mut tasks, id.trim().to_owned());
+                                    }
+                                }
+                            }
+                            if c.fn_name == "ledger"
+                                && matches!(
+                                    c.fn_arguments.get("op").and_then(|v| v.as_str()),
+                                    Some("add" | "replace")
+                                )
+                                && let Some(text) =
+                                    c.fn_arguments.get("text").and_then(|v| v.as_str())
+                            {
+                                let text = collapse(text);
+                                if !text.is_empty() {
+                                    push_unique(
+                                        &mut decisions,
+                                        truncate_chars(&text, DECISION_CHARS),
+                                    );
+                                }
+                            }
                             call_to_tool.insert(c.call_id.clone(), c.fn_name.clone());
                             extract_files_from_args(
                                 &c.fn_arguments,
@@ -306,6 +415,10 @@ pub fn build(turns: &[MarkerTurn<'_>], cfg: &LogConfig) -> Vec<Marker> {
             errors,
             error_tools,
             users,
+            tasks: tasks.into_iter().take(TOP_TASKS).collect(),
+            decisions: decisions.into_iter().take(TOP_DECISIONS).collect(),
+            outcome,
+            corrected,
         });
     }
 
@@ -356,7 +469,7 @@ fn escape_marker_text(s: &str) -> String {
     s.replace('<', "&lt;").replace('"', "'")
 }
 
-/// `<log seq="a-b" at="…" turns="n">tools: … · files: … · errors: … · user: "…"</log>`, ≤ cfg.marker_bytes.
+/// `<log seq="a-b" at="…" turns="n">user: "…" · corrected · tasks: … · decided: "…" · outcome: "…" · errors: … · tools: … · files: …</log>`, ≤ cfg.marker_bytes (the tail is cut first).
 pub fn render(m: &Marker, cfg: &LogConfig) -> String {
     let max_bytes = cfg.marker_bytes as usize;
     let mut open = format!("<log seq=\"{}-{}\"", m.from_seq, m.to_seq);
@@ -366,7 +479,55 @@ pub fn render(m: &Marker, cfg: &LogConfig) -> String {
     let _ = write!(open, " turns=\"{}\">", m.turns);
     let close = "</log>";
 
+    // What was asked, touched, decided and concluded comes first; tools and files are last so the
+    // byte cap cuts them before anything else.
     let mut sections: Vec<String> = Vec::new();
+    if !m.users.is_empty() {
+        let list = m
+            .users
+            .iter()
+            .map(|u| format!("\"{}\"", escape_marker_text(u)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        sections.push(format!("user: {list}"));
+    }
+    if m.corrected {
+        sections.push("corrected".to_owned());
+    }
+    if !m.tasks.is_empty() {
+        let list = m
+            .tasks
+            .iter()
+            .map(|t| escape_marker_text(t))
+            .collect::<Vec<_>>()
+            .join(", ");
+        sections.push(format!("tasks: {list}"));
+    }
+    if !m.decisions.is_empty() {
+        let list = m
+            .decisions
+            .iter()
+            .map(|d| format!("\"{}\"", escape_marker_text(d)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        sections.push(format!("decided: {list}"));
+    }
+    if let Some(outcome) = &m.outcome {
+        sections.push(format!("outcome: \"{}\"", escape_marker_text(outcome)));
+    }
+    if m.errors > 0 {
+        if m.error_tools.is_empty() {
+            sections.push(format!("errors: {}", m.errors));
+        } else {
+            let list = m
+                .error_tools
+                .iter()
+                .map(|t| escape_marker_text(t))
+                .collect::<Vec<_>>()
+                .join(", ");
+            sections.push(format!("errors: {} ({list})", m.errors));
+        }
+    }
     if !m.tools.is_empty() {
         let list = m
             .tools
@@ -384,28 +545,6 @@ pub fn render(m: &Marker, cfg: &LogConfig) -> String {
             .collect::<Vec<_>>()
             .join(", ");
         sections.push(format!("files: {list}"));
-    }
-    if m.errors > 0 {
-        if m.error_tools.is_empty() {
-            sections.push(format!("errors: {}", m.errors));
-        } else {
-            let list = m
-                .error_tools
-                .iter()
-                .map(|t| escape_marker_text(t))
-                .collect::<Vec<_>>()
-                .join(", ");
-            sections.push(format!("errors: {} ({list})", m.errors));
-        }
-    }
-    if !m.users.is_empty() {
-        let list = m
-            .users
-            .iter()
-            .map(|u| format!("\"{}\"", escape_marker_text(u)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        sections.push(format!("user: {list}"));
     }
 
     let body = sections.join(" · ");
@@ -447,8 +586,16 @@ fn merge_chunk(chunk: &[Marker]) -> Marker {
     let mut error_tool_counts: HashMap<String, u32> = HashMap::new();
     let mut seen_users: HashSet<String> = HashSet::new();
     let mut users: Vec<String> = Vec::new();
+    let mut tasks: Vec<String> = Vec::new();
+    let mut decisions: Vec<String> = Vec::new();
 
     for m in chunk {
+        for t in &m.tasks {
+            push_unique(&mut tasks, t.clone());
+        }
+        for d in &m.decisions {
+            push_unique(&mut decisions, d.clone());
+        }
         for (name, count) in &m.tools {
             *tool_counts.entry(name.clone()).or_insert(0) += *count;
         }
@@ -485,6 +632,10 @@ fn merge_chunk(chunk: &[Marker]) -> Marker {
             .map(|(name, _)| name)
             .collect(),
         users,
+        tasks: tasks.into_iter().take(TOP_TASKS).collect(),
+        decisions: decisions.into_iter().take(TOP_DECISIONS).collect(),
+        outcome: chunk.iter().rev().find_map(|m| m.outcome.clone()),
+        corrected: chunk.iter().any(|m| m.corrected),
     }
 }
 
@@ -606,10 +757,10 @@ mod tests {
         assert_eq!(
             rendered,
             "<log seq=\"10-18\" at=\"2026-12-03 08:41–09:02\" turns=\"2\">\
-             tools: shell×2, read_file×1 · \
-             files: crates/agent/src/endless/pump.rs, docs/design/235-log-mode.md, crates/agent · \
+             user: \"keep the markers\", \"second turn request\" · \
              errors: 1 (shell) · \
-             user: \"keep the markers\", \"second turn request\"</log>"
+             tools: shell×2, read_file×1 · \
+             files: crates/agent/src/endless/pump.rs, docs/design/235-log-mode.md, crates/agent</log>"
         );
         assert!(rendered.len() <= 300);
 
@@ -641,6 +792,7 @@ mod tests {
                 vec![]
             },
             users: vec![format!("prompt {i}")],
+            ..Marker::default()
         };
 
         let markers: Vec<Marker> = (0..8).map(mk).collect();
@@ -676,5 +828,168 @@ mod tests {
         assert_eq!(built[0].users.len(), 1);
         assert_eq!(built[0].users[0].chars().count(), 80);
         assert!(built[0].users[0].ends_with('…'));
+    }
+
+    fn one_turn<'a>(msgs: &'a [ChatMessage]) -> Vec<MarkerTurn<'a>> {
+        vec![MarkerTurn {
+            from_seq: 1,
+            to_seq: 9,
+            from_at: Some(dt(10, 0)),
+            to_at: Some(dt(10, 5)),
+            messages: msgs,
+        }]
+    }
+
+    fn tool_call(id: &str, name: &str, args: serde_json::Value) -> ContentPart {
+        ContentPart::ToolCall(ToolCall {
+            call_id: id.into(),
+            fn_name: name.into(),
+            fn_arguments: args,
+            thought_signatures: None,
+        })
+    }
+
+    fn wide_cfg() -> LogConfig {
+        LogConfig {
+            marker_turns: 8,
+            marker_bytes: 1_000,
+            ..LogConfig::default()
+        }
+    }
+
+    #[test]
+    fn build_captures_tasks_ledger_ops_and_assistant_outcome() {
+        let msgs = vec![
+            ChatMessage::user("please ship the routing fix"),
+            ChatMessage::assistant(MessageContent::from_parts(vec![
+                ContentPart::Text("Looking at it now.\n\nShipped the fix at abc123.".into()),
+                tool_call("c1", "task_get", json!({"id": "01a2589c-d5b8"})),
+                tool_call("c2", "task_note", json!({"id": "t-2", "text": "n"})),
+                tool_call(
+                    "c3",
+                    "ledger",
+                    json!({"section": "decisions", "op": "add", "text": "use an FTS phrase for  hyphenated tokens"}),
+                ),
+                tool_call("c4", "ledger", json!({"op": "list"})),
+                tool_call(
+                    "c5",
+                    "ledger",
+                    json!({"section": "decisions", "op": "replace", "id": "L1", "text": "keep backticks on substring"}),
+                ),
+            ])),
+            ChatMessage::user("no, instead keep the old name"),
+            ChatMessage::user("Wake: task t-9 \u{2014} Fix CI. Reason: assigned. Do not switch."),
+        ];
+        let built = build(&one_turn(&msgs), &wide_cfg());
+        let rendered = render(&built[0], &wide_cfg());
+        assert!(
+            rendered.contains(
+                "user: \"please ship the routing fix\", \"no, instead keep the old name\""
+            ),
+            "{rendered}"
+        );
+        assert!(rendered.contains("corrected"), "{rendered}");
+        assert!(
+            rendered.contains("tasks: t-9, 01a2589c-d5b8, t-2")
+                || rendered.contains("tasks: 01a2589c-d5b8, t-2, t-9"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "decided: \"use an FTS phrase for hyphenated tokens\", \"keep backticks on substring\""
+            ),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("outcome: \"Shipped the fix at abc123.\""),
+            "{rendered}"
+        );
+        // The wake row is a harness block, never an ask; `ledger list` is not a decision.
+        assert!(!rendered.contains("Wake:"), "{rendered}");
+        assert!(!rendered.contains("list"), "{rendered}");
+        let at = |needle: &str| rendered.find(needle).unwrap();
+        assert!(at("user:") < at("tasks:") && at("tasks:") < at("decided:"));
+        assert!(at("decided:") < at("outcome:") && at("outcome:") < at("tools:"));
+    }
+
+    #[test]
+    fn render_preserves_user_and_outcome_under_byte_cap() {
+        let paths: Vec<String> = (0..5)
+            .map(|i| format!("crates/agent/src/very/long/module/path/number{i}/file_name_{i}.rs"))
+            .collect();
+        let msgs = vec![
+            ChatMessage::user("make the markers say what was asked"),
+            ChatMessage::assistant(MessageContent::from_parts(vec![
+                ContentPart::Text("Markers now carry the outcome.".into()),
+                tool_call("a", "read_file", json!({"path": paths[0]})),
+                tool_call("b", "edit", json!({"path": paths[1]})),
+                tool_call("c", "shell", json!({"path": paths[2]})),
+                tool_call("d", "grep", json!({"path": paths[3]})),
+                tool_call("e", "write_file", json!({"path": paths[4]})),
+            ])),
+        ];
+        let cfg = LogConfig {
+            marker_turns: 8,
+            marker_bytes: 300,
+            ..LogConfig::default()
+        };
+        let built = build(&one_turn(&msgs), &cfg);
+        let rendered = render(&built[0], &cfg);
+        assert!(rendered.len() <= 300, "len={} {rendered}", rendered.len());
+        assert!(rendered.ends_with("</log>"), "{rendered}");
+        assert!(
+            rendered.contains("user: \"make the markers say what was asked\""),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("outcome: \"Markers now carry the outcome.\""),
+            "{rendered}"
+        );
+        // Tools and files are the tail: the cap cuts them, never the ask or the outcome.
+        assert!(!rendered.contains(&paths[4]), "{rendered}");
+    }
+
+    #[test]
+    fn wake_only_range_shows_task_id() {
+        let msgs = vec![ChatMessage::user(
+            "<stream>\nYou are parallel stream `s1`.\n</stream>\n\nWake: task 01a2589c-d5b8 \u{2014} Fix the marker. Reason: assigned. Do not switch.",
+        )];
+        let built = build(&one_turn(&msgs), &wide_cfg());
+        let rendered = render(&built[0], &wide_cfg());
+        assert!(rendered.contains("tasks: 01a2589c-d5b8"), "{rendered}");
+        assert!(!rendered.contains("user:"), "{rendered}");
+        assert!(!rendered.contains("stream"), "{rendered}");
+    }
+
+    #[test]
+    fn multibyte_outcome_and_ask_truncate_on_char_boundaries() {
+        let ask = "café ".repeat(40);
+        let outcome = "日本語のまとめ。".repeat(30);
+        let msgs = vec![
+            ChatMessage::user(ask),
+            ChatMessage::assistant(MessageContent::from_parts(vec![ContentPart::Text(
+                format!("first line\n{outcome}"),
+            )])),
+        ];
+        let built = build(&one_turn(&msgs), &wide_cfg());
+        let rendered = render(&built[0], &wide_cfg());
+        let o = rendered
+            .split("outcome: \"")
+            .nth(1)
+            .and_then(|r| r.split('"').next())
+            .unwrap_or_else(|| panic!("{rendered}"));
+        assert_eq!(o.chars().count(), 100, "{rendered}");
+        assert!(o.ends_with('…'));
+        assert!(!rendered.contains("first line"), "{rendered}");
+        // Every cap, down to the minimum, cuts on a char boundary and keeps the tag closed.
+        for bytes in 120..=240 {
+            let cfg = LogConfig {
+                marker_bytes: bytes,
+                ..wide_cfg()
+            };
+            let capped = render(&built[0], &cfg);
+            assert!(capped.len() <= bytes as usize, "{bytes}: {capped}");
+            assert!(capped.ends_with("</log>"), "{bytes}: {capped}");
+        }
     }
 }
