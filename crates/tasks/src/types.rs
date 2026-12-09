@@ -867,6 +867,23 @@ impl ItemId {
     pub fn new() -> Self {
         Self(uuid::Uuid::now_v7().to_string())
     }
+
+    /// Deterministic per-project Upkeep item id (UUIDv5 over `NAMESPACE_OID`).
+    ///
+    /// Expects an already-normalized project name (`None` = unfiled). Uses no
+    /// per-engine salt so concurrent callers and replicated mesh peers derive
+    /// the exact same primary key and converge via `ON CONFLICT(id)` / LWW.
+    pub fn upkeep_for(project: Option<&str>) -> Self {
+        let mut key = Vec::with_capacity(32 + project.map_or(0, str::len));
+        match project {
+            None => key.extend_from_slice(b"theuth/tasks/upkeep/unfiled"),
+            Some(p) => {
+                key.extend_from_slice(b"theuth/tasks/upkeep/project/");
+                key.extend_from_slice(p.as_bytes());
+            }
+        }
+        Self(uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, &key).to_string())
+    }
 }
 
 impl Default for ItemId {

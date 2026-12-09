@@ -175,29 +175,15 @@ impl Ledger {
             Some(raw) => agent::project::normalize_project(Some(raw))?,
             None => None,
         };
-        if let Some(existing) = self
-            .store
-            .upkeep_item(project.as_deref())
-            .await
-            .map_err(db)?
-        {
-            return Ok(existing);
-        }
         let now = self.now();
-        let row = StoredItem {
-            id: ItemId::new(),
-            project: project.clone(),
-            name: UPKEEP_NAME.to_owned(),
-            outcome: UPKEEP_OUTCOME.to_owned(),
-            owner: Owner::User,
-            is_upkeep: true,
-            task_order: Vec::new(),
-            created_ms: now,
-            closed_ms: None,
-            updated_ms: now,
-        };
-        self.store.put_item(&row).await.map_err(db)?;
-        self.emit_item_changed(&row.id, row.project.as_deref(), ItemChangeKind::Created);
+        let (row, created) = self
+            .store
+            .ensure_upkeep(project.as_deref(), UPKEEP_NAME, UPKEEP_OUTCOME, now)
+            .await
+            .map_err(db)?;
+        if created {
+            self.emit_item_changed(&row.id, row.project.as_deref(), ItemChangeKind::Created);
+        }
         Ok(row)
     }
 
@@ -454,6 +440,9 @@ impl Ledger {
             } else {
                 agent::project::normalize_project(Some(&raw_project))?
             };
+            if next_project != row.project && row.is_upkeep {
+                return Err("cannot move the built-in Upkeep item to another project".into());
+            }
             tools::project_gate::check_not_archived(next_project.as_deref())?;
             if next_project != row.project {
                 row.project = next_project;
@@ -1680,6 +1669,148 @@ mod tests {
         let got = ledger.get_item(&item.id).await.unwrap();
         assert_eq!(got.name, "Replicated item");
         assert!(!got.events.is_empty());
+    }
+
+    /// 9. Concurrent `ensure_upkeep` calls (across two Ledgers on one Store) yield
+    /// ONE Upkeep item per project — including a non-ASCII UTF-8 project and unfiled (`None`).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_ensure_upkeep_yields_single_item_including_non_ascii() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&dir.path().join("tasks.sqlite"))
+            .await
+            .unwrap();
+        let mk_ledger = |s: crate::store::Store| {
+            Ledger::new(
+                s,
+                crate::TasksConfig::default(),
+                std::sync::Arc::new(crate::ledger::tests::MemThread::default()),
+                std::sync::Arc::new(platform::time::now_ms),
+                "test-engine".into(),
+            )
+        };
+        let l1 = std::sync::Arc::new(mk_ledger(store.clone()));
+        let l2 = std::sync::Arc::new(mk_ledger(store.clone()));
+
+        let spawn_all = |inputs: Vec<(std::sync::Arc<Ledger>, Option<&'static str>)>| async move {
+            let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(inputs.len()));
+            let handles: Vec<_> = inputs
+                .into_iter()
+                .map(|(ledger, proj)| {
+                    let b = barrier.clone();
+                    tokio::spawn(async move {
+                        b.wait().await;
+                        ledger.ensure_upkeep(proj).await
+                    })
+                })
+                .collect();
+            let mut out = Vec::with_capacity(handles.len());
+            for h in handles {
+                out.push(h.await.unwrap());
+            }
+            out
+        };
+
+        // 8 concurrent ensure_upkeep calls across spawned tasks and two Ledgers.
+        let ascii_results = spawn_all(vec![
+            (l1.clone(), Some("theuth")),
+            (l2.clone(), Some("theuth")),
+            (l1.clone(), Some("  theuth  ")),
+            (l2.clone(), Some("theuth")),
+            (l1.clone(), Some("theuth")),
+            (l2.clone(), Some(" theuth")),
+            (l1.clone(), Some("theuth")),
+            (l2.clone(), Some("theuth")),
+        ])
+        .await;
+        let expected_ascii = ItemId::upkeep_for(Some("theuth"));
+        assert!(
+            uuid::Uuid::parse_str(&expected_ascii.0).is_ok(),
+            "deterministic id must be valid UUID: {}",
+            expected_ascii.0
+        );
+        for res in ascii_results {
+            let row = res.unwrap();
+            assert_eq!(row.id, expected_ascii);
+            assert_eq!(row.project.as_deref(), Some("theuth"));
+            assert!(row.is_upkeep);
+        }
+        let ascii_items = l1
+            .list_items(&ItemFilter {
+                project: Some("theuth".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            ascii_items.iter().filter(|i| i.is_upkeep).count(),
+            1,
+            "expected exactly one Upkeep item for 'theuth', got: {ascii_items:?}"
+        );
+
+        // Non-ASCII UTF-8 project (with surrounding whitespace normalized before derivation).
+        let utf8_proj = "プロジェクト🚀";
+        let utf8_results = spawn_all(vec![
+            (l1.clone(), Some("  プロジェクト🚀  ")),
+            (l2.clone(), Some(utf8_proj)),
+            (l1.clone(), Some(utf8_proj)),
+            (l2.clone(), Some("\u{3000}プロジェクト🚀")),
+            (l1.clone(), Some(utf8_proj)),
+            (l2.clone(), Some("プロジェクト🚀 ")),
+            (l1.clone(), Some(utf8_proj)),
+            (l2.clone(), Some(utf8_proj)),
+        ])
+        .await;
+        let expected_utf8 = ItemId::upkeep_for(Some(utf8_proj));
+        assert!(uuid::Uuid::parse_str(&expected_utf8.0).is_ok());
+        assert_ne!(expected_utf8, expected_ascii);
+        for res in utf8_results {
+            let row = res.unwrap();
+            assert_eq!(row.id, expected_utf8);
+            assert_eq!(row.project.as_deref(), Some(utf8_proj));
+        }
+        let utf8_items = l1
+            .list_items(&ItemFilter {
+                project: Some(utf8_proj.into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(utf8_items.iter().filter(|i| i.is_upkeep).count(), 1);
+
+        // Unfiled (None / whitespace-only) is distinct from a project literally named "unfiled".
+        let unfiled_results = spawn_all(vec![
+            (l1.clone(), None),
+            (l2.clone(), Some("   ")),
+            (l1.clone(), None),
+            (l2.clone(), None),
+        ])
+        .await;
+        let expected_unfiled = ItemId::upkeep_for(None);
+        assert_ne!(expected_unfiled, ItemId::upkeep_for(Some("unfiled")));
+        for res in unfiled_results {
+            let row = res.unwrap();
+            assert_eq!(row.id, expected_unfiled);
+            assert_eq!(row.project, None);
+        }
+        let all_items = l1.list_items(&ItemFilter::default()).await.unwrap();
+        assert_eq!(all_items.iter().filter(|i| i.is_upkeep).count(), 3);
+
+        // Built-in Upkeep item cannot be moved to another project via update_item.
+        let move_err = l1
+            .update_item(
+                &expected_ascii,
+                ItemPatch {
+                    project: Some("other".into()),
+                    ..Default::default()
+                },
+                "user",
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            move_err.contains("cannot move the built-in Upkeep item"),
+            "unexpected error: {move_err}"
+        );
     }
 
     #[tokio::test]
