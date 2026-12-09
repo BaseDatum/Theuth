@@ -196,15 +196,20 @@ impl Store {
         platform::startup::migrate::run("tasks", &sqlx::migrate!("./migrations"), &pool)
             .await
             .context("run migrations")?;
+        let store = Self {
+            pool,
+            local_clock: None,
+        };
+        store
+            .dedup_upkeep_items(platform::time::now_ms())
+            .await
+            .context("dedup upkeep items")?;
         if let Err(e) =
-            platform::startup::ensure_incremental_auto_vacuum(&pool, path, "tasks").await
+            platform::startup::ensure_incremental_auto_vacuum(&store.pool, path, "tasks").await
         {
             tracing::warn!("tasks: auto_vacuum migration failed: {e:#}; continuing");
         }
-        Ok(Self {
-            pool,
-            local_clock: None,
-        })
+        Ok(store)
     }
 
     /// Return a handle to the same pool that stamps `hlc` with an independent
@@ -1579,6 +1584,9 @@ impl Store {
                 GROUP BY (project IS NULL), project
                 HAVING COUNT(*) > 1
             ) OR EXISTS(
+                SELECT 1 FROM items i JOIN upkeep_redirects r ON i.id = r.old_id
+                WHERE i.is_upkeep = 1
+            ) OR EXISTS(
                 SELECT 1 FROM tasks t JOIN upkeep_redirects r ON t.item = r.old_id
             ) OR EXISTS(
                 SELECT 1 FROM item_events e
@@ -1614,19 +1622,24 @@ impl Store {
         }
 
         for (project, mut rows) in by_project {
-            if rows.len() <= 1 {
+            let canonical = ItemId::upkeep_for(project.as_deref());
+            rows.sort_by(|a, b| cmp_upkeep_winner(&canonical, a, b));
+            let mut winner = rows.remove(0);
+            // Clear any prior outgoing redirect for the surviving winner before
+            // inserting loser redirects or rewriting chains to point at it, so
+            // a stale `(winner -> loser)` entry can never become `(winner -> winner)`.
+            sqlx::query("DELETE FROM upkeep_redirects WHERE old_id = ?1")
+                .bind(&winner.id.0)
+                .execute(&mut *tx)
+                .await?;
+            if rows.is_empty() {
                 continue;
             }
-            let canonical = ItemId::upkeep_for(project.as_deref());
-            rows.sort_by(|a, b| {
-                (a.id != canonical)
-                    .cmp(&(b.id != canonical))
-                    .then_with(|| a.created_ms.cmp(&b.created_ms))
-                    .then_with(|| a.id.cmp(&b.id))
-            });
-            let mut winner = rows.remove(0);
             let orig_order_len = winner.task_order.len();
             for loser in rows {
+                if loser.id == winner.id {
+                    continue;
+                }
                 for tid in loser.task_order {
                     if !winner.task_order.contains(&tid) {
                         winner.task_order.push(tid);
@@ -1639,11 +1652,13 @@ impl Store {
                 .bind(&winner.id.0)
                 .execute(&mut *tx)
                 .await?;
-                sqlx::query("UPDATE upkeep_redirects SET new_id = ?1 WHERE new_id = ?2")
-                    .bind(&winner.id.0)
-                    .bind(&loser.id.0)
-                    .execute(&mut *tx)
-                    .await?;
+                sqlx::query(
+                    "UPDATE upkeep_redirects SET new_id = ?1 WHERE new_id = ?2 AND old_id <> ?1",
+                )
+                .bind(&winner.id.0)
+                .bind(&loser.id.0)
+                .execute(&mut *tx)
+                .await?;
                 let del = sqlx::query("DELETE FROM items WHERE id = ?")
                     .bind(&loser.id.0)
                     .execute(&mut *tx)
@@ -1818,6 +1833,20 @@ impl Store {
             )
             .collect())
     }
+}
+
+/// Total order for selecting the surviving Upkeep item within a project:
+/// 1. The deterministic canonical id ([`ItemId::upkeep_for`]) always wins.
+/// 2. Otherwise the oldest `(created_ms ASC, id ASC)`.
+///
+/// Used by [`Store::dedup_upkeep_items`] (called both on [`Store::open`] and
+/// during replica convergence) so every peer and every code path agrees on one
+/// winner.
+fn cmp_upkeep_winner(canonical: &ItemId, a: &StoredItem, b: &StoredItem) -> std::cmp::Ordering {
+    (a.id != *canonical)
+        .cmp(&(b.id != *canonical))
+        .then_with(|| a.created_ms.cmp(&b.created_ms))
+        .then_with(|| a.id.cmp(&b.id))
 }
 
 /// Raw `items` table row as sqlite returns it.
@@ -2595,6 +2624,277 @@ mod tests {
                 .filter(|i| i.is_upkeep)
                 .count(),
             1
+        );
+    }
+
+    /// B1 regression: opening a pre-0017 DB seeded with an OLDER legacy random-id
+    /// Upkeep `L` and a NEWER canonical `C = ItemId::upkeep_for(project)` must
+    /// keep `C` (canonical-first, matching `dedup_upkeep_items`), merge
+    /// `task_order`, re-point both tasks to `C`, record `L -> C` in
+    /// `upkeep_redirects`, and leave no `old_id = C` or `old_id = new_id` rows.
+    #[tokio::test]
+    async fn open_dedup_prefers_newer_canonical_over_older_legacy_upkeep() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.sqlite");
+
+        // Build a pre-0017 DB (migrations 1..=16 only).
+        let opts = super::SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let raw_pool = super::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+                version BIGINT PRIMARY KEY,
+                description TEXT NOT NULL,
+                installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                success BOOLEAN NOT NULL,
+                checksum BLOB NOT NULL,
+                execution_time BIGINT NOT NULL
+            )",
+        )
+        .execute(&raw_pool)
+        .await
+        .unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        for m in migrator.iter().filter(|m| m.version < 17) {
+            sqlx::raw_sql(m.sql.clone())
+                .execute(&raw_pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+                 VALUES (?, ?, 1, ?, 0)",
+            )
+            .bind(m.version)
+            .bind(&*m.description)
+            .bind(&*m.checksum)
+            .execute(&raw_pool)
+            .await
+            .unwrap();
+        }
+
+        let proj = "theuth";
+        let legacy_id = super::ItemId::new();
+        let canon_id = super::ItemId::upkeep_for(Some(proj));
+        assert_ne!(legacy_id, canon_id);
+
+        let t_legacy = super::TaskId::new();
+        let t_canon = super::TaskId::new();
+
+        // Older legacy L (created_ms = 1_000) + newer canonical C (created_ms = 5_000).
+        for (id, created_ms, order_json) in [
+            (
+                &legacy_id.0,
+                1_000i64,
+                serde_json::to_string(&vec![&t_legacy]).unwrap(),
+            ),
+            (
+                &canon_id.0,
+                5_000i64,
+                serde_json::to_string(&vec![&t_canon]).unwrap(),
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO items (id, project, name, outcome, owner, is_upkeep, task_order_json, \
+                 created_ms, closed_ms, updated_ms) \
+                 VALUES (?1, ?2, 'Upkeep', '', 'user', 1, ?3, ?4, NULL, ?4)",
+            )
+            .bind(id)
+            .bind(proj)
+            .bind(order_json)
+            .bind(created_ms)
+            .execute(&raw_pool)
+            .await
+            .unwrap();
+        }
+
+        for (tid, item_id) in [(&t_legacy.0, &legacy_id.0), (&t_canon.0, &canon_id.0)] {
+            sqlx::query(
+                "INSERT INTO tasks (id, title, brief, owner, state, blockers_json, project, \
+                 external_json, created_by, created_ms, updated_ms, item) \
+                 VALUES (?1, 't', '', 'user', 'todo', '[]', ?2, '[]', 'user', 1000, 1000, ?3)",
+            )
+            .bind(tid)
+            .bind(proj)
+            .bind(item_id)
+            .execute(&raw_pool)
+            .await
+            .unwrap();
+        }
+
+        raw_pool.close().await;
+
+        // Opening Store runs migration 0017 + Rust startup dedup.
+        let store = super::Store::open(&path).await.unwrap();
+
+        let items = store.list_items(Some(proj), None).await.unwrap();
+        let upkeeps: Vec<_> = items.iter().filter(|i| i.is_upkeep).collect();
+        assert_eq!(upkeeps.len(), 1, "expected 1 upkeep, got {items:?}");
+        assert_eq!(
+            upkeeps[0].id, canon_id,
+            "canonical Upkeep C must survive over older legacy L"
+        );
+        assert!(store.get_item(&legacy_id).await.unwrap().is_none());
+        assert!(
+            upkeeps[0].task_order.contains(&t_canon) && upkeeps[0].task_order.contains(&t_legacy),
+            "expected merged task_order on winner C, got {:?}",
+            upkeeps[0].task_order
+        );
+
+        // Both tasks point to C.
+        assert_eq!(
+            store.get(&t_legacy).await.unwrap().unwrap().item.as_ref(),
+            Some(&canon_id)
+        );
+        assert_eq!(
+            store.get(&t_canon).await.unwrap().unwrap().item.as_ref(),
+            Some(&canon_id)
+        );
+
+        // Redirect table has L -> C, no old_id = C rows, and no self-redirects.
+        let redirects: Vec<(String, String)> =
+            sqlx::query_as("SELECT old_id, new_id FROM upkeep_redirects")
+                .fetch_all(store.pool())
+                .await
+                .unwrap();
+        assert_eq!(
+            redirects,
+            vec![(legacy_id.0.clone(), canon_id.0.clone())],
+            "expected exact redirect L -> C, got {redirects:?}"
+        );
+        assert!(
+            !redirects.iter().any(|(old, _)| old == &canon_id.0),
+            "must have no old_id = C rows: {redirects:?}"
+        );
+        assert!(
+            !redirects.iter().any(|(old, new)| old == new),
+            "must have no self-redirect rows: {redirects:?}"
+        );
+    }
+
+    /// B2 regression: seeding a prior `(winner -> loser)` redirect before
+    /// running `dedup_upkeep_items` must clear `old_id = winner` without
+    /// creating a `(winner -> winner)` self-redirect, and a second dedup pass
+    /// must be a no-op (`Ok(0)`).
+    #[tokio::test]
+    async fn dedup_upkeep_clears_prior_winner_redirect_without_self_redirect() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::Store::open(&dir.path().join("tasks.sqlite"))
+            .await
+            .unwrap();
+
+        let proj = "proj-b2";
+        let legacy_id = super::ItemId::new();
+        let canon_id = super::ItemId::upkeep_for(Some(proj));
+        let older_retired = super::ItemId::new();
+        assert_ne!(legacy_id, canon_id);
+
+        for (id, created_ms) in [(&legacy_id, 1_000u64), (&canon_id, 5_000u64)] {
+            store
+                .put_item(&super::StoredItem {
+                    id: id.clone(),
+                    project: Some(proj.to_owned()),
+                    name: "Upkeep".into(),
+                    outcome: String::new(),
+                    owner: super::Owner::User,
+                    is_upkeep: true,
+                    task_order: Vec::new(),
+                    created_ms,
+                    closed_ms: None,
+                    updated_ms: created_ms,
+                })
+                .await
+                .unwrap();
+        }
+
+        let t_canon = super::TaskId::new();
+        let t_legacy = super::TaskId::new();
+        for (tid, item_id) in [(&t_canon, &canon_id), (&t_legacy, &legacy_id)] {
+            sqlx::query(
+                "INSERT INTO tasks (id, title, brief, owner, state, blockers_json, project, \
+                 external_json, created_by, created_ms, updated_ms, item) \
+                 VALUES (?1, 't', '', 'user', 'todo', '[]', ?2, '[]', 'user', 1000, 1000, ?3)",
+            )
+            .bind(&tid.0)
+            .bind(proj)
+            .bind(&item_id.0)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        }
+
+        // Seed a prior reversed redirect `(winner -> loser)` plus a chained
+        // redirect `(older_retired -> loser)`.
+        sqlx::query("INSERT INTO upkeep_redirects (old_id, new_id) VALUES (?1, ?2)")
+            .bind(&canon_id.0)
+            .bind(&legacy_id.0)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO upkeep_redirects (old_id, new_id) VALUES (?1, ?2)")
+            .bind(&older_retired.0)
+            .bind(&legacy_id.0)
+            .execute(store.pool())
+            .await
+            .unwrap();
+
+        let first = store.dedup_upkeep_items(6_000).await.unwrap();
+        assert!(first > 0, "first dedup pass must collapse loser");
+
+        assert!(store.get_item(&canon_id).await.unwrap().is_some());
+        assert!(store.get_item(&legacy_id).await.unwrap().is_none());
+        assert_eq!(
+            store.get(&t_canon).await.unwrap().unwrap().item.as_ref(),
+            Some(&canon_id)
+        );
+        assert_eq!(
+            store.get(&t_legacy).await.unwrap().unwrap().item.as_ref(),
+            Some(&canon_id)
+        );
+
+        let redirects: Vec<(String, String)> =
+            sqlx::query_as("SELECT old_id, new_id FROM upkeep_redirects ORDER BY old_id")
+                .fetch_all(store.pool())
+                .await
+                .unwrap();
+        assert!(
+            !redirects.iter().any(|(old, new)| old == new),
+            "must have no self-redirect rows: {redirects:?}"
+        );
+        assert!(
+            !redirects.iter().any(|(old, _)| old == &canon_id.0),
+            "must have no old_id = winner rows: {redirects:?}"
+        );
+        assert!(
+            redirects
+                .iter()
+                .any(|(old, new)| old == &legacy_id.0 && new == &canon_id.0),
+            "expected L -> C redirect: {redirects:?}"
+        );
+        assert!(
+            redirects
+                .iter()
+                .any(|(old, new)| old == &older_retired.0 && new == &canon_id.0),
+            "expected flattened chain older_retired -> C: {redirects:?}"
+        );
+
+        // Second pass must be a complete no-op.
+        let second = store.dedup_upkeep_items(7_000).await.unwrap();
+        assert_eq!(second, 0, "second dedup pass must be a no-op");
+
+        // Table CHECK (old_id <> new_id) rejects direct self-redirect inserts.
+        let self_insert =
+            sqlx::query("INSERT INTO upkeep_redirects (old_id, new_id) VALUES (?1, ?1)")
+                .bind(&canon_id.0)
+                .execute(store.pool())
+                .await;
+        assert!(
+            self_insert.is_err(),
+            "CHECK (old_id <> new_id) must reject self-redirect"
         );
     }
 }

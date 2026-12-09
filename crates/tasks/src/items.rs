@@ -431,11 +431,11 @@ impl Ledger {
             } else {
                 agent::project::normalize_project(Some(&raw_project))?
             };
+            if next_project != row.project && row.is_upkeep {
+                return Err("cannot move the built-in Upkeep item to another project".into());
+            }
             tools::project_gate::check_not_archived(next_project.as_deref())?;
             if next_project != row.project {
-                if row.is_upkeep {
-                    return Err("cannot move the built-in Upkeep item to another project".into());
-                }
                 row.project = next_project;
                 changed = true;
             }
@@ -1679,27 +1679,47 @@ mod tests {
                 "test-engine".into(),
             )
         };
-        let l1 = mk_ledger(store.clone());
-        let l2 = mk_ledger(store.clone());
+        let l1 = std::sync::Arc::new(mk_ledger(store.clone()));
+        let l2 = std::sync::Arc::new(mk_ledger(store.clone()));
 
-        // 8 concurrent ensure_upkeep calls for the same ASCII project across two Ledgers.
-        let (a1, a2, a3, a4, a5, a6, a7, a8) = tokio::join!(
-            l1.ensure_upkeep(Some("theuth")),
-            l2.ensure_upkeep(Some("theuth")),
-            l1.ensure_upkeep(Some("  theuth  ")),
-            l2.ensure_upkeep(Some("theuth")),
-            l1.ensure_upkeep(Some("theuth")),
-            l2.ensure_upkeep(Some(" theuth")),
-            l1.ensure_upkeep(Some("theuth")),
-            l2.ensure_upkeep(Some("theuth")),
-        );
+        let spawn_all = |inputs: Vec<(std::sync::Arc<Ledger>, Option<&'static str>)>| async move {
+            let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(inputs.len()));
+            let handles: Vec<_> = inputs
+                .into_iter()
+                .map(|(ledger, proj)| {
+                    let b = barrier.clone();
+                    tokio::spawn(async move {
+                        b.wait().await;
+                        ledger.ensure_upkeep(proj).await
+                    })
+                })
+                .collect();
+            let mut out = Vec::with_capacity(handles.len());
+            for h in handles {
+                out.push(h.await.unwrap());
+            }
+            out
+        };
+
+        // 8 concurrent ensure_upkeep calls across spawned tasks and two Ledgers.
+        let ascii_results = spawn_all(vec![
+            (l1.clone(), Some("theuth")),
+            (l2.clone(), Some("theuth")),
+            (l1.clone(), Some("  theuth  ")),
+            (l2.clone(), Some("theuth")),
+            (l1.clone(), Some("theuth")),
+            (l2.clone(), Some(" theuth")),
+            (l1.clone(), Some("theuth")),
+            (l2.clone(), Some("theuth")),
+        ])
+        .await;
         let expected_ascii = ItemId::upkeep_for(Some("theuth"));
         assert!(
             uuid::Uuid::parse_str(&expected_ascii.0).is_ok(),
             "deterministic id must be valid UUID: {}",
             expected_ascii.0
         );
-        for res in [a1, a2, a3, a4, a5, a6, a7, a8] {
+        for res in ascii_results {
             let row = res.unwrap();
             assert_eq!(row.id, expected_ascii);
             assert_eq!(row.project.as_deref(), Some("theuth"));
@@ -1720,20 +1740,21 @@ mod tests {
 
         // Non-ASCII UTF-8 project (with surrounding whitespace normalized before derivation).
         let utf8_proj = "プロジェクト🚀";
-        let (u1, u2, u3, u4, u5, u6, u7, u8) = tokio::join!(
-            l1.ensure_upkeep(Some("  プロジェクト🚀  ")),
-            l2.ensure_upkeep(Some(utf8_proj)),
-            l1.ensure_upkeep(Some(utf8_proj)),
-            l2.ensure_upkeep(Some("\u{3000}プロジェクト🚀")),
-            l1.ensure_upkeep(Some(utf8_proj)),
-            l2.ensure_upkeep(Some("プロジェクト🚀 ")),
-            l1.ensure_upkeep(Some(utf8_proj)),
-            l2.ensure_upkeep(Some(utf8_proj)),
-        );
+        let utf8_results = spawn_all(vec![
+            (l1.clone(), Some("  プロジェクト🚀  ")),
+            (l2.clone(), Some(utf8_proj)),
+            (l1.clone(), Some(utf8_proj)),
+            (l2.clone(), Some("\u{3000}プロジェクト🚀")),
+            (l1.clone(), Some(utf8_proj)),
+            (l2.clone(), Some("プロジェクト🚀 ")),
+            (l1.clone(), Some(utf8_proj)),
+            (l2.clone(), Some(utf8_proj)),
+        ])
+        .await;
         let expected_utf8 = ItemId::upkeep_for(Some(utf8_proj));
         assert!(uuid::Uuid::parse_str(&expected_utf8.0).is_ok());
         assert_ne!(expected_utf8, expected_ascii);
-        for res in [u1, u2, u3, u4, u5, u6, u7, u8] {
+        for res in utf8_results {
             let row = res.unwrap();
             assert_eq!(row.id, expected_utf8);
             assert_eq!(row.project.as_deref(), Some(utf8_proj));
@@ -1748,15 +1769,16 @@ mod tests {
         assert_eq!(utf8_items.iter().filter(|i| i.is_upkeep).count(), 1);
 
         // Unfiled (None / whitespace-only) is distinct from a project literally named "unfiled".
-        let (n1, n2, n3, n4) = tokio::join!(
-            l1.ensure_upkeep(None),
-            l2.ensure_upkeep(Some("   ")),
-            l1.ensure_upkeep(None),
-            l2.ensure_upkeep(None),
-        );
+        let unfiled_results = spawn_all(vec![
+            (l1.clone(), None),
+            (l2.clone(), Some("   ")),
+            (l1.clone(), None),
+            (l2.clone(), None),
+        ])
+        .await;
         let expected_unfiled = ItemId::upkeep_for(None);
         assert_ne!(expected_unfiled, ItemId::upkeep_for(Some("unfiled")));
-        for res in [n1, n2, n3, n4] {
+        for res in unfiled_results {
             let row = res.unwrap();
             assert_eq!(row.id, expected_unfiled);
             assert_eq!(row.project, None);
