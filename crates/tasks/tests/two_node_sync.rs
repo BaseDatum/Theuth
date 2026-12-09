@@ -1110,3 +1110,584 @@ async fn task_events_replicate_in_hlc_order_preserving_actors_across_partition()
             .is_empty()
     );
 }
+
+/// Two partitioned replicas creating Upkeep (and tasks in Upkeep) for the same
+/// project — including a non-ASCII UTF-8 project — converge to ONE Upkeep item
+/// after sync, with tasks from both peers attached.
+#[tokio::test]
+async fn two_replicas_creating_upkeep_converge_to_one() {
+    use tasks::types::{ItemFilter, ItemId};
+
+    let t0 = base_time_ms();
+    let switch = Arc::new(Switch::default());
+    let a = Node::new("engine-a", &switch, t0).await;
+    let b = Node::new("engine-b", &switch, t0).await;
+    // Start partitioned: neither node has seen the other.
+    link(&switch, &a.transport, &b.transport, false);
+
+    let proj = "プロジェクト-α";
+    let mut ta_in = new_task("upkeep task from A", Owner::User);
+    ta_in.project = Some(proj.to_owned());
+    ta_in.item = Some("Upkeep".to_owned());
+    let ta = a
+        .ledger
+        .create(ta_in, "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+    a.flush().await;
+
+    b.set_time(t0 + 1_000);
+    let mut tb_in = new_task("upkeep task from B", Owner::User);
+    tb_in.project = Some(format!("  {proj}  "));
+    tb_in.item = Some("upkeep".to_owned());
+    let tb = b
+        .ledger
+        .create(tb_in, "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+    b.flush().await;
+
+    let expected_id = ItemId::upkeep_for(Some(proj));
+    assert_eq!(ta.item.as_ref(), Some(&expected_id));
+    assert_eq!(tb.item.as_ref(), Some(&expected_id));
+
+    // Reconnect and wait for both nodes to hold both tasks under one Upkeep item.
+    link(&switch, &a.transport, &b.transport, true);
+    wait_for(
+        "both replicas see both tasks in converged Upkeep",
+        || async {
+            let a_ok = a
+                .ledger
+                .get_item(&expected_id)
+                .await
+                .is_ok_and(|it| it.tasks.len() == 2);
+            let b_ok = b
+                .ledger
+                .get_item(&expected_id)
+                .await
+                .is_ok_and(|it| it.tasks.len() == 2);
+            a_ok && b_ok
+        },
+    )
+    .await;
+
+    let filter = ItemFilter {
+        project: Some(proj.to_owned()),
+        ..Default::default()
+    };
+    let items_a = a.ledger.list_items(&filter).await.unwrap();
+    let items_b = b.ledger.list_items(&filter).await.unwrap();
+    assert_eq!(
+        items_a.iter().filter(|i| i.is_upkeep).count(),
+        1,
+        "node A must have exactly one Upkeep item: {items_a:?}"
+    );
+    assert_eq!(
+        items_b.iter().filter(|i| i.is_upkeep).count(),
+        1,
+        "node B must have exactly one Upkeep item: {items_b:?}"
+    );
+    assert_eq!(items_a[0].id, expected_id);
+    assert_eq!(items_b[0].id, expected_id);
+
+    let a_task_ids: Vec<&TaskId> = items_a[0].tasks.iter().map(|t| &t.id).collect();
+    let b_task_ids: Vec<&TaskId> = items_b[0].tasks.iter().map(|t| &t.id).collect();
+    assert!(a_task_ids.contains(&&ta.id) && a_task_ids.contains(&&tb.id));
+    assert!(b_task_ids.contains(&&ta.id) && b_task_ids.contains(&&tb.id));
+}
+
+/// Legacy pre-fix scenario: two partitioned replicas each created a DIFFERENT
+/// random-id `is_upkeep = 1` row for the same project before upgrading, each
+/// with a task pointing to its own Upkeep id. After sync, replica merge must
+/// converge both nodes to ONE Upkeep row (the oldest) with BOTH tasks re-pointed.
+#[tokio::test]
+async fn two_replicas_legacy_random_upkeep_rows_converge_and_repoint_tasks() {
+    use tasks::store::StoredItem;
+    use tasks::types::{ItemFilter, ItemId};
+
+    let t0 = base_time_ms();
+    let switch = Arc::new(Switch::default());
+    let a = Node::new("engine-a", &switch, t0).await;
+    let b = Node::new("engine-b", &switch, t0).await;
+    link(&switch, &a.transport, &b.transport, false);
+
+    let proj = "legacy-sync";
+    // Simulate pre-fix random-id Upkeep created on A (older) and on B (newer).
+    let legacy_a_id = ItemId::new();
+    let legacy_b_id = ItemId::new();
+    assert_ne!(legacy_a_id, legacy_b_id);
+
+    a.store
+        .put_item(&StoredItem {
+            id: legacy_a_id.clone(),
+            project: Some(proj.to_owned()),
+            name: tasks::items::UPKEEP_NAME.to_owned(),
+            outcome: tasks::items::UPKEEP_OUTCOME.to_owned(),
+            owner: Owner::User,
+            is_upkeep: true,
+            task_order: Vec::new(),
+            created_ms: t0,
+            closed_ms: None,
+            updated_ms: t0,
+        })
+        .await
+        .unwrap();
+    let mut ta_in = new_task("legacy task on A", Owner::User);
+    ta_in.project = Some(proj.to_owned());
+    ta_in.item = Some(legacy_a_id.0.clone());
+    let ta = a
+        .ledger
+        .create(ta_in, "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+    a.flush().await;
+
+    b.set_time(t0 + 1_000);
+    b.store
+        .put_item(&StoredItem {
+            id: legacy_b_id.clone(),
+            project: Some(proj.to_owned()),
+            name: tasks::items::UPKEEP_NAME.to_owned(),
+            outcome: tasks::items::UPKEEP_OUTCOME.to_owned(),
+            owner: Owner::User,
+            is_upkeep: true,
+            task_order: Vec::new(),
+            created_ms: t0 + 1_000,
+            closed_ms: None,
+            updated_ms: t0 + 1_000,
+        })
+        .await
+        .unwrap();
+    let mut tb_in = new_task("legacy task on B", Owner::User);
+    tb_in.project = Some(proj.to_owned());
+    tb_in.item = Some(legacy_b_id.0.clone());
+    let tb = b
+        .ledger
+        .create(tb_in, "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+    b.flush().await;
+
+    // Reconnect: replica merge + watch_upkeep_dedup collapses legacy_b_id into legacy_a_id.
+    link(&switch, &a.transport, &b.transport, true);
+    let filter = ItemFilter {
+        project: Some(proj.to_owned()),
+        ..Default::default()
+    };
+    wait_for(
+        "both replicas converge legacy random Upkeeps to one with both tasks",
+        || async {
+            let ia = a.ledger.list_items(&filter).await.unwrap();
+            let ib = b.ledger.list_items(&filter).await.unwrap();
+            let ua: Vec<_> = ia.iter().filter(|i| i.is_upkeep).collect();
+            let ub: Vec<_> = ib.iter().filter(|i| i.is_upkeep).collect();
+            ua.len() == 1
+                && ub.len() == 1
+                && ua[0].id == legacy_a_id
+                && ub[0].id == legacy_a_id
+                && ua[0].tasks.len() == 2
+                && ub[0].tasks.len() == 2
+        },
+    )
+    .await;
+
+    // Both tasks resolve to the surviving oldest Upkeep id on both peers.
+    for store in [&a.store, &b.store] {
+        let ga = store.get(&ta.id).await.unwrap().unwrap();
+        let gb = store.get(&tb.id).await.unwrap().unwrap();
+        assert_eq!(ga.item.as_ref(), Some(&legacy_a_id));
+        assert_eq!(gb.item.as_ref(), Some(&legacy_a_id));
+        assert!(store.get_item(&legacy_b_id).await.unwrap().is_none());
+    }
+}
+
+/// B1 + B2 two-node convergence regression:
+/// Peer A upgrades from a pre-0017 DB (with replica triggers already installed)
+/// holding an OLDER legacy random-id Upkeep `L` and a NEWER canonical Upkeep
+/// `C = ItemId::upkeep_for(project)` (each with a task), going through
+/// `Store::open`. Peer B has already run `dedup_upkeep_items` on the same pair.
+///
+/// After sync, both peers must converge on `C` alive with both tasks pointing
+/// to `C`, and a SECOND dedup + flush/sync round must be completely quiet (no
+/// new batches, unchanged `col_clock` and row HLCs).
+#[tokio::test]
+async fn two_replicas_open_upgrade_and_replica_dedup_converge_and_quiesce() {
+    use tasks::store::StoredItem;
+    use tasks::types::ItemId;
+
+    let t0 = base_time_ms();
+    let switch = Arc::new(Switch::default());
+    let proj = "upgrade-sync-b1";
+
+    let legacy_id = ItemId::new();
+    let canon_id = ItemId::upkeep_for(Some(proj));
+    assert_ne!(legacy_id, canon_id);
+
+    let t_legacy = TaskId::new();
+    let t_canon = TaskId::new();
+
+    // --- Peer A pre-upgrade state (migrations 1..=16 + replica triggers installed) ---
+    let dir_a = tempfile::tempdir().unwrap();
+    let tasks_a_path = dir_a.path().join("tasks.sqlite");
+    let replica_a_path = dir_a.path().join("replica.sqlite");
+    {
+        let raw_pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(&tasks_a_path)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+                version BIGINT PRIMARY KEY,
+                description TEXT NOT NULL,
+                installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                success BOOLEAN NOT NULL,
+                checksum BLOB NOT NULL,
+                execution_time BIGINT NOT NULL
+            )",
+        )
+        .execute(&raw_pool)
+        .await
+        .unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        for m in migrator.iter().filter(|m| m.version < 17) {
+            sqlx::raw_sql(m.sql.clone())
+                .execute(&raw_pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+                 VALUES (?, ?, 1, ?, 0)",
+            )
+            .bind(m.version)
+            .bind(&*m.description)
+            .bind(&*m.checksum)
+            .execute(&raw_pool)
+            .await
+            .unwrap();
+        }
+
+        // Attach replica BEFORE upgrade so `_replica_ad_items` / `_replica_au_tasks`
+        // triggers exist in Peer A's DB when `Store::open` upgrades it.
+        let engine_pre = Engine::open(&replica_a_path).await.unwrap();
+        let handle_pre = engine_pre
+            .attach(&raw_pool, tasks::REPLICATED_TABLES)
+            .await
+            .unwrap();
+
+        let hlc_legacy = Hlc {
+            wall_ms: t0,
+            counter: 0,
+            origin: PeerId("engine-a".into()),
+        }
+        .to_text();
+        let hlc_canon = Hlc {
+            wall_ms: t0 + 1_000,
+            counter: 0,
+            origin: PeerId("engine-b".into()),
+        }
+        .to_text();
+
+        for (id, created_ms, order_json, hlc_val) in [
+            (
+                &legacy_id.0,
+                t0 as i64,
+                serde_json::to_string(&vec![&t_legacy]).unwrap(),
+                &hlc_legacy,
+            ),
+            (
+                &canon_id.0,
+                (t0 + 1_000) as i64,
+                serde_json::to_string(&vec![&t_canon]).unwrap(),
+                &hlc_canon,
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO items (id, project, name, outcome, owner, is_upkeep, task_order_json, \
+                 created_ms, closed_ms, updated_ms, hlc) \
+                 VALUES (?1, ?2, 'Upkeep', '', 'user', 1, ?3, ?4, NULL, ?4, ?5)",
+            )
+            .bind(id)
+            .bind(proj)
+            .bind(order_json)
+            .bind(created_ms)
+            .bind(hlc_val)
+            .execute(&raw_pool)
+            .await
+            .unwrap();
+        }
+        for (tid, item_id, hlc_val) in [
+            (&t_legacy.0, &legacy_id.0, &hlc_legacy),
+            (&t_canon.0, &canon_id.0, &hlc_canon),
+        ] {
+            sqlx::query(
+                "INSERT INTO tasks (id, title, brief, owner, state, blockers_json, project, \
+                 external_json, created_by, created_ms, updated_ms, item, hlc) \
+                 VALUES (?1, 'upkeep task', '', 'user', 'todo', '[]', ?2, '[]', 'user', ?3, ?3, ?4, ?5)",
+            )
+            .bind(tid)
+            .bind(proj)
+            .bind(t0 as i64)
+            .bind(item_id)
+            .bind(hlc_val)
+            .execute(&raw_pool)
+            .await
+            .unwrap();
+        }
+
+        // Capture baseline pre-upgrade rows so `_replica_log` is clean prior to upgrade.
+        handle_pre.flush().await.unwrap();
+        drop(handle_pre);
+        drop(engine_pre);
+        raw_pool.close().await;
+    }
+
+    // --- Peer B: upgraded node that has already run `dedup_upkeep_items` ---
+    let b = Node::new("engine-b", &switch, t0).await;
+    for (id, created_ms, order) in [
+        (&legacy_id, t0, vec![t_legacy.clone()]),
+        (&canon_id, t0 + 1_000, vec![t_canon.clone()]),
+    ] {
+        b.store
+            .put_item(&StoredItem {
+                id: id.clone(),
+                project: Some(proj.to_owned()),
+                name: tasks::items::UPKEEP_NAME.to_owned(),
+                outcome: tasks::items::UPKEEP_OUTCOME.to_owned(),
+                owner: Owner::User,
+                is_upkeep: true,
+                task_order: order,
+                created_ms,
+                closed_ms: None,
+                updated_ms: created_ms,
+            })
+            .await
+            .unwrap();
+    }
+    for (tid, item_id, ts) in [
+        (&t_legacy, &legacy_id, t0),
+        (&t_canon, &canon_id, t0 + 1_000),
+    ] {
+        sqlx::query(
+            "INSERT INTO tasks (id, title, brief, owner, state, blockers_json, project, \
+             external_json, created_by, created_ms, updated_ms, item, hlc) \
+             VALUES (?1, 'upkeep task', '', 'user', 'todo', '[]', ?2, '[]', 'user', ?3, ?3, ?4, ?5)",
+        )
+        .bind(&tid.0)
+        .bind(proj)
+        .bind(ts as i64)
+        .bind(&item_id.0)
+        .bind(
+            Hlc {
+                wall_ms: ts,
+                counter: 0,
+                origin: PeerId("engine-b".into()),
+            }
+            .to_text(),
+        )
+        .execute(b.store.pool())
+        .await
+        .unwrap();
+    }
+    assert!(
+        b.store.dedup_upkeep_items(t0 + 2_000).await.unwrap() > 0,
+        "peer B must collapse L -> C"
+    );
+    b.flush().await;
+
+    // --- Peer A upgrades via `Store::open` (migration 0017 + startup dedup) ---
+    let store_a = Store::open(&tasks_a_path)
+        .await
+        .unwrap()
+        .with_hlc_origin("engine-a");
+    let engine_a = Engine::open(&replica_a_path).await.unwrap();
+    let handle_a = tasks::attach_replica(&engine_a, &store_a).await.unwrap();
+    let transport_a = Loop::new("engine-a", &switch);
+    engine_a.register_transport(transport_a.clone());
+    // Flush whatever the upgrade path logged into `_replica_log`.
+    handle_a.flush().await.unwrap();
+
+    // Connect Peer A and Peer B and sync.
+    link(&switch, &transport_a, &b.transport, true);
+    wait_for(
+        "both peers converge with C alive and both tasks on C",
+        || async {
+            let a_c = store_a.get_item(&canon_id).await.unwrap().is_some();
+            let b_c = b.store.get_item(&canon_id).await.unwrap().is_some();
+            let a_l = store_a.get_item(&legacy_id).await.unwrap().is_none();
+            let b_l = b.store.get_item(&legacy_id).await.unwrap().is_none();
+            let a_t1 = store_a
+                .get(&t_legacy)
+                .await
+                .unwrap()
+                .and_then(|t| t.item)
+                .as_ref()
+                == Some(&canon_id);
+            let a_t2 = store_a
+                .get(&t_canon)
+                .await
+                .unwrap()
+                .and_then(|t| t.item)
+                .as_ref()
+                == Some(&canon_id);
+            let b_t1 = b
+                .store
+                .get(&t_legacy)
+                .await
+                .unwrap()
+                .and_then(|t| t.item)
+                .as_ref()
+                == Some(&canon_id);
+            let b_t2 = b
+                .store
+                .get(&t_canon)
+                .await
+                .unwrap()
+                .and_then(|t| t.item)
+                .as_ref()
+                == Some(&canon_id);
+            a_c && b_c && a_l && b_l && a_t1 && a_t2 && b_t1 && b_t2
+        },
+    )
+    .await;
+
+    // Drain any remaining round-1 replication / watcher flushes, then verify state.
+    let _ = handle_a.flush().await.unwrap();
+    let _ = b.handle.flush().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let _ = handle_a.flush().await.unwrap();
+    let _ = b.handle.flush().await.unwrap();
+
+    // After full sync, C must STILL be alive on both peers with both tasks on C,
+    // and neither peer may have `old_id = C` or any self-redirect.
+    for (label, store) in [("peer A", &store_a), ("peer B", &b.store)] {
+        let upkeeps: Vec<_> = store
+            .list_items(Some(proj), None)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|i| i.is_upkeep)
+            .collect();
+        assert_eq!(
+            upkeeps.len(),
+            1,
+            "{label}: expected 1 upkeep, got {upkeeps:?}"
+        );
+        assert_eq!(upkeeps[0].id, canon_id, "{label}: C must survive");
+        assert!(store.get_item(&legacy_id).await.unwrap().is_none());
+        assert_eq!(
+            store.get(&t_legacy).await.unwrap().unwrap().item.as_ref(),
+            Some(&canon_id)
+        );
+        assert_eq!(
+            store.get(&t_canon).await.unwrap().unwrap().item.as_ref(),
+            Some(&canon_id)
+        );
+        let redirects: Vec<(String, String)> =
+            sqlx::query_as("SELECT old_id, new_id FROM upkeep_redirects")
+                .fetch_all(store.pool())
+                .await
+                .unwrap();
+        assert_eq!(
+            redirects,
+            vec![(legacy_id.0.clone(), canon_id.0.clone())],
+            "{label}: unexpected redirects {redirects:?}"
+        );
+    }
+
+    // Snapshot col_clock + row HLCs on both peers, then run a SECOND dedup + flush
+    // round and assert complete quiescence (no new batches, unchanged clocks).
+    async fn snapshot_col_clock(
+        replica_path: &std::path::Path,
+    ) -> Vec<(String, String, String, String)> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(replica_path))
+            .await
+            .unwrap();
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT table_name, pk, column_name, hlc FROM col_clock \
+             ORDER BY table_name, pk, column_name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        rows
+    }
+    async fn snapshot_row_hlcs(
+        store: &Store,
+    ) -> (Vec<(String, Option<String>)>, Vec<(String, Option<String>)>) {
+        let tasks_hlc: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT id, hlc FROM tasks ORDER BY id")
+                .fetch_all(store.pool())
+                .await
+                .unwrap();
+        let items_hlc: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT id, hlc FROM items ORDER BY id")
+                .fetch_all(store.pool())
+                .await
+                .unwrap();
+        (tasks_hlc, items_hlc)
+    }
+
+    let replica_b_path = b._dir.path().join("replica.sqlite");
+    let cc_a_before = snapshot_col_clock(&replica_a_path).await;
+    let cc_b_before = snapshot_col_clock(&replica_b_path).await;
+    let hlcs_a_before = snapshot_row_hlcs(&store_a).await;
+    let hlcs_b_before = snapshot_row_hlcs(&b.store).await;
+
+    // Second round: dedup + flush on both peers must write nothing.
+    assert_eq!(
+        store_a.dedup_upkeep_items(t0 + 10_000).await.unwrap(),
+        0,
+        "peer A second dedup must be a no-op"
+    );
+    assert_eq!(
+        b.store.dedup_upkeep_items(t0 + 10_000).await.unwrap(),
+        0,
+        "peer B second dedup must be a no-op"
+    );
+    assert!(
+        handle_a.flush().await.unwrap().is_none(),
+        "peer A second flush must emit no batch"
+    );
+    assert!(
+        b.handle.flush().await.unwrap().is_none(),
+        "peer B second flush must emit no batch"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        handle_a.flush().await.unwrap().is_none(),
+        "peer A must remain quiet after settle"
+    );
+    assert!(
+        b.handle.flush().await.unwrap().is_none(),
+        "peer B must remain quiet after settle"
+    );
+
+    assert_eq!(
+        snapshot_col_clock(&replica_a_path).await,
+        cc_a_before,
+        "peer A col_clock must not advance on second round"
+    );
+    assert_eq!(
+        snapshot_col_clock(&replica_b_path).await,
+        cc_b_before,
+        "peer B col_clock must not advance on second round"
+    );
+    assert_eq!(
+        snapshot_row_hlcs(&store_a).await,
+        hlcs_a_before,
+        "peer A row HLCs must not change on second round"
+    );
+    assert_eq!(
+        snapshot_row_hlcs(&b.store).await,
+        hlcs_b_before,
+        "peer B row HLCs must not change on second round"
+    );
+}
