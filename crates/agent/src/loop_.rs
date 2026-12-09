@@ -8029,7 +8029,10 @@ impl Turn {
                     self.state.history = pinned_keep;
                     self.state.history.extend(tail_rest);
                 }
-                self.clamp_history_cursors();
+                // `ls` borrows `state.log_state`: clamp through the disjoint fields.
+                let n = self.state.history.len();
+                self.since = self.since.min(n);
+                self.hint_since = self.hint_since.min(n);
                 ls.first_seq = self
                     .state
                     .history
