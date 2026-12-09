@@ -402,6 +402,7 @@ pub use supervisor::{
     RecordSessionError,
     RestartWithProfiles,
 };
+#[cfg(not(target_os = "ios"))]
 pub use supervisor::{RegisterNode, UnregisterNode};
 #[cfg(feature = "test-support")]
 pub use supervisor::{spawn_engine_agents, spawn_test_agents};

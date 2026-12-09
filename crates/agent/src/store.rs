@@ -2598,6 +2598,7 @@ impl Store {
 
     /// Cached ACP `configOptions` and pending `(config_id, value)` changes for
     /// `id` (node-local table `harness_options`). Empty when never connected.
+    #[cfg(not(target_os = "ios"))]
     pub async fn harness_options_state(
         &self,
         id: SessionId,
@@ -2619,6 +2620,7 @@ impl Store {
 
     /// Persist the last-known ACP `configOptions` for `id`, preserving any
     /// pending option changes recorded while parked.
+    #[cfg(not(target_os = "ios"))]
     pub async fn set_harness_options(
         &self,
         id: SessionId,
@@ -2640,6 +2642,7 @@ impl Store {
 
     /// Persist the pending `(config_id, value)` option changes for `id`,
     /// preserving the cached option list.
+    #[cfg(not(target_os = "ios"))]
     pub async fn set_harness_pending_options(
         &self,
         id: SessionId,
@@ -2661,6 +2664,7 @@ impl Store {
 
     /// Atomically persist both cached ACP `configOptions` and pending option
     /// changes for `id`.
+    #[cfg(not(target_os = "ios"))]
     pub async fn save_harness_options_state(
         &self,
         id: SessionId,
