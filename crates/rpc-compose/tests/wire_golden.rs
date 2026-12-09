@@ -373,7 +373,9 @@ async fn pending_snapshot(rt: &Runtime, methods: &jsonrpsee::Methods, live: &mut
                 .unwrap()
         }
     });
-    let approval_id = live.next().await["params"]["result"]["id"].clone();
+    let approval_event = live.next().await;
+    let approval_id = approval_event["params"]["result"]["id"].clone();
+    let approval_deadline_ms = approval_event["params"]["result"]["deadline_ms"].clone();
     let asked = tokio::spawn({
         let actor = ask.clone();
         async move {
@@ -421,8 +423,11 @@ async fn pending_snapshot(rt: &Runtime, methods: &jsonrpsee::Methods, live: &mut
     let mut snapshot = subscriber.next().await;
     let pending = &mut snapshot["params"]["result"];
     assert_eq!(pending["approvals"][0]["id"], approval_id);
+    assert!(approval_deadline_ms.as_u64().is_some());
+    assert_eq!(pending["approvals"][0]["deadline_ms"], approval_deadline_ms);
     assert_eq!(pending["asks"][0]["id"], ask_id);
     pending["approvals"][0]["id"] = serde_json::json!("<approval-id>");
+    pending["approvals"][0]["deadline_ms"] = serde_json::json!("<deadline-ms>");
     pending["asks"][0]["id"] = serde_json::json!("<ask-id>");
     golden("rpc.stream.pending", &[snapshot]);
     approval

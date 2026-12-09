@@ -76,6 +76,6 @@ test('mentionedAgents mirrors mentioned_agents in the ledger', () => {
   expect(mentionedAgents('@@ops @ops', ROSTER)).toEqual(['ops'])
   expect(mentionedAgents('é@ops 1@ops user@ops.dev', ROSTER)).toEqual([])
   expect(mentionedAgents('@ops-x @ops_x @', ROSTER)).toEqual([])
-  expect(mentionedAgents('[@ops](agent:ops) 😀@qa_lead', ROSTER)).toEqual(['ops', 'qa_lead'])
+  expect(mentionedAgents('[@ops](agent:ops) \u{1F600}@qa_lead', ROSTER)).toEqual(['ops', 'qa_lead'])
   expect(commentWakesAgent(task(USER, 'doing', null), '@ops', ROSTER)).toBe(true)
 })
