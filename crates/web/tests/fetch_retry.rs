@@ -122,33 +122,61 @@ async fn non_retryable_500_is_one_attempt() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
+/// Read from `stream` until the HTTP/1.1 request header terminator (`\r\n\r\n`) or EOF.
+async fn read_request_headers(stream: &mut tokio::net::TcpStream) {
+    use tokio::io::AsyncReadExt as _;
+    let mut buf = Vec::with_capacity(512);
+    let mut chunk = [0u8; 256];
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        match stream.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() >= 16 * 1024 {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn connection_reset_then_200_is_retried() {
-    // A listener that accepts and drops the first connection, then proxies nothing:
-    // the second attempt goes to wiremock through a redirect-free second URL.
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    // A listener that reads the first request and sends a deliberate TCP RST
+    // (`SO_LINGER=0`), then on the retry reads the request, returns a 302 to
+    // wiremock, and shuts down cleanly so macOS never turns the close into an
+    // unintended RST.
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/ok"))
         .respond_with(html_200())
         .mount(&server)
         .await;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let target = format!("{}/ok", server.uri());
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&calls);
-    std::thread::spawn(move || {
-        for (n, stream) in listener.incoming().enumerate() {
-            let mut stream = stream.unwrap();
+    let server_task = tokio::spawn(async move {
+        for n in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
             seen.fetch_add(1, Ordering::SeqCst);
+            read_request_headers(&mut stream).await;
             if n == 0 {
-                drop(stream); // reset before any bytes
+                // Deliberate TCP RST after receiving the request so attempt 1
+                // fails with a real connection reset that the fetcher retries.
+                stream.set_zero_linger().unwrap();
+                drop(stream);
             } else {
                 let body = format!(
                     "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 );
-                let _ = stream.write_all(body.as_bytes());
-                break;
+                stream.write_all(body.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+                let mut drain = [0u8; 64];
+                while matches!(stream.read(&mut drain).await, Ok(k) if k > 0) {}
             }
         }
     });
@@ -159,6 +187,7 @@ async fn connection_reset_then_200_is_retried() {
         .fetch(&format!("http://{addr}/first"), FetchFormat::Markdown, 4000)
         .await
         .expect("second attempt succeeded");
+    server_task.await.unwrap();
     assert_eq!(r.attempts, 2);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert!(r.url.ends_with("/ok"));

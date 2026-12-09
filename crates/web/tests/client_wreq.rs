@@ -214,23 +214,40 @@ async fn read_timeout_fires_against_a_sleeping_mock() {
 
 #[tokio::test]
 async fn connect_timeout_fires() {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(0)
-        .mount(&server)
-        .await;
-    // A zero connect budget: the non-blocking connect is pending on its first
-    // poll and the deadline has already passed on the second.
+    // RFC 5737 TEST-NET-1: non-routable IP literal (bypasses DNS/SSRF resolver)
+    // so the TCP handshake hangs until `connect_timeout` fires, independent of
+    // loopback speed. `read_timeout` stays at 5 s so only `connect_timeout`
+    // can fire inside the 2 s ceiling.
+    let target = Url::parse("http://192.0.2.1:81/").unwrap();
     let cfg = ClientConfig {
-        connect_timeout: Duration::from_nanos(1),
+        connect_timeout: Duration::from_millis(200),
         ..cfg()
     };
+    let started = Instant::now();
     let err = client(&cfg)
-        .get(&url(&server, "/"), &[])
+        .get(&target, &[])
         .await
         .err()
         .expect("must fail");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(150),
+        "failed too fast ({elapsed:?}), expected connect timeout: {err}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "connect_timeout did not fire in time ({elapsed:?}): {err}"
+    );
     assert!(matches!(err, ClientError::Transport(_)), "{err}");
     assert!(err.as_rejected().is_none());
+    // `ClientError::Transport` flattens `wreq::Error`'s single-level Display
+    // (`"client error (Connect)"`) without its nested `TimedOut` source, so
+    // the connect-phase message plus the [150 ms, 2 s) window (vs. 200 ms
+    // connect_timeout and 5 s read_timeout) proves the connect timeout fired
+    // rather than an immediate EHOSTUNREACH/ENETUNREACH or read_timeout.
+    let msg = err.to_string().to_ascii_lowercase();
+    assert!(
+        msg.contains("connect") || msg.contains("timed out") || msg.contains("timeout"),
+        "expected connect/timeout error, got: {err}"
+    );
 }
