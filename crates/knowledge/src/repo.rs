@@ -6,6 +6,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::Context as _;
 use gix::bstr::ByteSlice as _;
@@ -16,6 +18,14 @@ use gix::{Commit, ObjectId, Repository};
 use okf::{ConceptId, RESERVED_FILENAMES};
 
 use crate::types::{Change, ChangeStatus, ChangedFile, Revision};
+
+/// Diff bases (first-parent oid; `None` = the empty tree) of every
+/// [`tree_changes`] call, keyed by the repository workdir. Manifest tests read
+/// this to prove a cache hit does no tree diff and a moved HEAD diffs only
+/// against the previous head.
+#[cfg(test)]
+pub(crate) static TREE_DIFF_BASES: OnceLock<Mutex<HashMap<PathBuf, Vec<Option<String>>>>> =
+    OnceLock::new();
 
 /// One concept file changed between a commit and its first parent, as the
 /// tree diff reports it (rename detection off; a rename is delete + add).
@@ -297,9 +307,30 @@ impl Repo {
     /// tips excluded) with its concept changes against its first parent.
     /// Blob bytes are not read here; see [`Self::blob`].
     pub fn changes_from(&self, head: ObjectId) -> anyhow::Result<Vec<CommitChanges>> {
-        let repo = self.inner.to_thread_local();
+        self.changes_hiding(head, None)
+    }
+
+    /// Like [`Self::changes_from`], but exclude `hide` and its ancestors
+    /// (`git log <head> ^<hide>`). `hide: None` is the full walk. A root
+    /// commit still diffs against the empty tree.
+    ///
+    /// Manifest rebuilds pass the last computed HEAD as `hide` so a new
+    /// commit does not re-inflate every historical tree.
+    pub fn changes_hiding(
+        &self,
+        head: ObjectId,
+        hide: Option<ObjectId>,
+    ) -> anyhow::Result<Vec<CommitChanges>> {
+        let mut repo = self.inner.to_thread_local();
+        // A commit's tree is the next commit's parent tree. Cache it so the
+        // walk inflates each tree once instead of twice.
+        repo.object_cache_size_if_unset(32 * 1024 * 1024);
+        let mut walk = repo.rev_walk([head]);
+        if let Some(hide) = hide {
+            walk = walk.with_hidden([hide]);
+        }
         let mut out = Vec::new();
-        for info in repo.rev_walk([head]).all()? {
+        for info in walk.all()? {
             let c = info?.object()?;
             out.push(CommitChanges {
                 commit: c.id,
@@ -310,6 +341,18 @@ impl Repo {
             });
         }
         Ok(out)
+    }
+
+    /// `ancestor` is an ancestor of `descendant`, or the same commit.
+    pub fn is_ancestor(&self, ancestor: ObjectId, descendant: ObjectId) -> anyhow::Result<bool> {
+        if ancestor == descendant {
+            return Ok(true);
+        }
+        let repo = self.inner.to_thread_local();
+        let base = repo
+            .merge_base(ancestor, descendant)
+            .context("merge-base")?;
+        Ok(base.is_some_and(|id| id.detach() == ancestor))
     }
 
     /// Bytes of the blob `id`.
@@ -416,6 +459,36 @@ impl Repo {
 
 #[cfg(test)]
 impl Repo {
+    fn diff_key(&self) -> PathBuf {
+        self.inner
+            .to_thread_local()
+            .workdir()
+            .unwrap_or(Path::new(""))
+            .to_path_buf()
+    }
+
+    /// Drop recorded tree-diff bases for this repo (see [`TREE_DIFF_BASES`]).
+    pub(crate) fn clear_tree_diff_bases(&self) {
+        if let Some(slot) = TREE_DIFF_BASES.get() {
+            slot.lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&self.diff_key());
+        }
+    }
+
+    /// Tree-diff bases recorded since the last [`Self::clear_tree_diff_bases`].
+    pub(crate) fn tree_diff_bases(&self) -> Vec<Option<String>> {
+        TREE_DIFF_BASES
+            .get()
+            .and_then(|m| {
+                m.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&self.diff_key())
+                    .cloned()
+            })
+            .unwrap_or_default()
+    }
+
     /// Test probe: `(name, email)` of `commit`'s author (abbreviated or full id).
     pub(crate) fn author(&self, commit: &str) -> anyhow::Result<(String, String)> {
         let repo = self.inner.to_thread_local();
@@ -492,6 +565,18 @@ impl Repo {
 /// a root): `*.md` blobs that are not `index.md`/`log.md` and parse as a
 /// [`ConceptId`]. Rewrite tracking is off.
 fn tree_changes(repo: &Repository, c: &Commit<'_>) -> anyhow::Result<Vec<TreeChange>> {
+    #[cfg(test)]
+    {
+        let key = repo.workdir().unwrap_or(Path::new("")).to_path_buf();
+        let base = c.parent_ids().next().map(|p| p.detach().to_string());
+        TREE_DIFF_BASES
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(key)
+            .or_default()
+            .push(base);
+    }
     let old = match c.parent_ids().next() {
         Some(p) => p.object()?.into_commit().tree()?,
         None => repo.empty_tree(),
@@ -781,7 +866,10 @@ mod tests {
         assert_eq!(repo.show(&b, &c1).unwrap(), Some(b"b1\n".to_vec()));
 
         // Reconciling an unchanged path produces no commit.
-        assert_eq!(repo.reconcile_paths(std::slice::from_ref(&a), &[]).unwrap(), None);
+        assert_eq!(
+            repo.reconcile_paths(std::slice::from_ref(&a), &[]).unwrap(),
+            None
+        );
 
         // Updating a and removing b keeps everything consistent.
         put(&root, "a.md", "v2\n");
@@ -821,7 +909,10 @@ mod tests {
         let sha = repo.commit(&[a.clone(), b.clone()], &[], "seed").unwrap();
 
         let count = repo.loose_bucket_count().unwrap();
-        assert!(count >= 2, "expected at least 2 loose objects in 00, got {count}");
+        assert!(
+            count >= 2,
+            "expected at least 2 loose objects in 00, got {count}"
+        );
         // Below threshold: skipped without running git.
         assert!(!repo.maybe_gc(count + 1).unwrap());
         assert_eq!(repo.loose_bucket_count().unwrap(), count);
@@ -840,8 +931,14 @@ mod tests {
                 "loose objects should be packed and pruned"
             );
             // Existing Repo handle must still read commits/blobs after repack.
-            assert_eq!(repo.show(&a, &sha).unwrap(), Some(payloads[0].as_bytes().to_vec()));
-            assert_eq!(repo.show(&b, &sha).unwrap(), Some(payloads[1].as_bytes().to_vec()));
+            assert_eq!(
+                repo.show(&a, &sha).unwrap(),
+                Some(payloads[0].as_bytes().to_vec())
+            );
+            assert_eq!(
+                repo.show(&b, &sha).unwrap(),
+                Some(payloads[1].as_bytes().to_vec())
+            );
             assert_eq!(repo.history(None, 10).unwrap().len(), 1);
         }
     }
