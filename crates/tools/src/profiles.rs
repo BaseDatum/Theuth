@@ -11,8 +11,20 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::builtin_profiles::{
+    ListedProfile, ProfileSource, builtin_profile, builtin_profiles, is_builtin_profile,
+};
 use crate::builtins::{self, BUILTIN_CATEGORY_PREFIX, CATEGORIES};
+use crate::profile_offers::{accepted_profile_names, clear_accepted_profile_origin};
 use crate::registry::MCP_SERVER_HIDE_PREFIX;
+
+pub use crate::builtin_profiles::{
+    BUILTIN_PROFILES, BUNDLED_SKILLS, BuiltinProfileDef, builtin_profile as shipped_profile,
+};
+pub use crate::profile_offers::{
+    OFFERS_FILE, OfferRecordOutcome, ProfileOffer, accept_profile_offer, dismiss_profile_offer,
+    list_profile_offers, normalize_suggested_profile, offers_path, record_profile_offer,
+};
 
 /// Subdirectory under `<data_dir>` storing profile YAML files (`<data_dir>/profiles/<name>.yaml`).
 pub const PROFILES_DIR: &str = "profiles";
@@ -864,18 +876,15 @@ pub fn profile_path(data_dir: &Path, name: &str) -> PathBuf {
     profiles_dir(data_dir).join(format!("{name}.yaml"))
 }
 
-/// Load a single profile by name from `<data_dir>/profiles/<name>.yaml`.
-pub fn load_profile(data_dir: &Path, name: &str) -> Result<Profile, String> {
-    let trimmed = name.trim();
-    validate_profile_name(trimmed)?;
+/// Load a single user profile YAML file from `<data_dir>/profiles/<name>.yaml` without falling
+/// back to built-ins.
+fn load_user_profile_file(data_dir: &Path, trimmed: &str) -> Result<Option<Profile>, String> {
     let path = profile_path(data_dir, trimmed);
-    let raw = std::fs::read_to_string(&path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            format!("unknown profile `{trimmed}`")
-        } else {
-            format!("read profile `{trimmed}`: {e}")
-        }
-    })?;
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("read profile `{trimmed}`: {e}")),
+    };
     let mut profile: Profile =
         serde_yaml::from_str(&raw).map_err(|e| format!("parse profile `{trimmed}`: {e}"))?;
     if profile.name.trim().is_empty() {
@@ -886,44 +895,107 @@ pub fn load_profile(data_dir: &Path, name: &str) -> Result<Profile, String> {
             profile.name
         ));
     }
-    normalize_profile(profile)
+    normalize_profile(profile).map(Some)
 }
 
-/// List all valid profiles under `<data_dir>/profiles/`, sorted by name.
-pub fn list_profiles(data_dir: &Path) -> Result<Vec<Profile>, String> {
+/// Load a single profile by name: user YAML copy under `<data_dir>/profiles/<name>.yaml`
+/// if present, otherwise the shipped built-in definition.
+pub fn load_profile(data_dir: &Path, name: &str) -> Result<Profile, String> {
+    let trimmed = name.trim();
+    validate_profile_name(trimmed)?;
+    if let Some(user_copy) = load_user_profile_file(data_dir, trimmed)? {
+        return Ok(user_copy);
+    }
+    if let Some(shipped) = builtin_profile(trimmed) {
+        return Ok(shipped);
+    }
+    Err(format!("unknown profile `{trimmed}`"))
+}
+
+/// List every effective profile (shipped built-ins overlaid with valid user YAML files under
+/// `<data_dir>/profiles/`), sorted by name, together with built-in/source metadata.
+pub fn list_profile_entries(data_dir: &Path) -> Result<Vec<ListedProfile>, String> {
+    let mut by_name: BTreeMap<String, ListedProfile> = BTreeMap::new();
+    for shipped in builtin_profiles() {
+        let name = shipped.name.clone();
+        by_name.insert(
+            name,
+            ListedProfile {
+                profile: shipped,
+                builtin: true,
+                source: ProfileSource::Builtin,
+            },
+        );
+    }
+
     let dir = profiles_dir(data_dir);
     let entries = match std::fs::read_dir(&dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Ok(e) => Some(e),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("read profiles directory: {e}")),
     };
-    let mut names = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let ext = path.extension().and_then(|s| s.to_str());
-        if !matches!(ext, Some("yaml" | "yml")) {
-            continue;
-        }
-        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+
+    if let Some(entries) = entries {
+        let mut names = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let ext = path.extension().and_then(|s| s.to_str());
+            if !matches!(ext, Some("yaml" | "yml")) {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            // Skip internal metadata files such as `_offers.yaml` and hidden dotfiles.
+            if stem.starts_with('.') || stem.starts_with('_') {
+                continue;
+            }
             names.push(stem.to_owned());
         }
-    }
-    names.sort();
-    names.dedup();
-    let mut out = Vec::with_capacity(names.len());
-    for name in names {
-        match load_profile(data_dir, &name) {
-            Ok(p) => out.push(p),
-            Err(e) => {
-                tracing::warn!(profile = %name, error = %e, "skipping invalid profile file");
+        names.sort();
+        names.dedup();
+        let accepted = accepted_profile_names(data_dir);
+        for name in names {
+            match load_user_profile_file(data_dir, &name) {
+                Ok(Some(p)) => {
+                    let builtin = is_builtin_profile(&p.name);
+                    let source = if accepted.contains(&p.name) {
+                        ProfileSource::Offer
+                    } else {
+                        ProfileSource::User
+                    };
+                    by_name.insert(
+                        p.name.clone(),
+                        ListedProfile {
+                            profile: p,
+                            builtin,
+                            source,
+                        },
+                    );
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(profile = %name, error = %e, "skipping invalid profile file");
+                }
             }
         }
     }
-    Ok(out)
+
+    Ok(by_name.into_values().collect())
 }
 
-/// Create or update `<data_dir>/profiles/<name>.yaml` atomically.
-pub fn put_profile(data_dir: &Path, profile: Profile) -> Result<Profile, String> {
+/// List all effective profiles (shipped built-ins overlaid with `<data_dir>/profiles/*.yaml`),
+/// sorted by name.
+pub fn list_profiles(data_dir: &Path) -> Result<Vec<Profile>, String> {
+    list_profile_entries(data_dir).map(|v| v.into_iter().map(|e| e.profile).collect())
+}
+
+/// Shared normalize + atomic YAML write used by both [`put_profile`] and
+/// [`accept_profile_offer`].
+pub(crate) fn put_profile_raw(data_dir: &Path, profile: Profile) -> Result<Profile, String> {
     let normalized = normalize_profile(profile)?;
     let dir = profiles_dir(data_dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("create profiles directory: {e}"))?;
@@ -935,15 +1007,37 @@ pub fn put_profile(data_dir: &Path, profile: Profile) -> Result<Profile, String>
     Ok(normalized)
 }
 
-/// Delete `<data_dir>/profiles/<name>.yaml`. Returns `Err` if the profile does not exist.
+/// Create or update `<data_dir>/profiles/<name>.yaml` atomically.
+///
+/// Editing a shipped built-in id creates a user copy on disk and NEVER mutates the shipped
+/// definition in [`BUILTIN_PROFILES`].
+pub fn put_profile(data_dir: &Path, profile: Profile) -> Result<Profile, String> {
+    let normalized = put_profile_raw(data_dir, profile)?;
+    clear_accepted_profile_origin(data_dir, &normalized.name);
+    Ok(normalized)
+}
+
+/// Delete `<data_dir>/profiles/<name>.yaml`.
+///
+/// Deleting a user copy of a built-in restores visibility of the shipped built-in.
+/// Refuses to delete an unedited shipped built-in (no user copy on disk).
 pub fn delete_profile(data_dir: &Path, name: &str) -> Result<(), String> {
     let trimmed = name.trim();
     validate_profile_name(trimmed)?;
     let path = profile_path(data_dir, trimmed);
     match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            clear_accepted_profile_origin(data_dir, trimmed);
+            Ok(())
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Err(format!("unknown profile `{trimmed}`"))
+            if is_builtin_profile(trimmed) {
+                Err(format!(
+                    "built-in profile `{trimmed}` cannot be deleted (only user copies can be deleted)"
+                ))
+            } else {
+                Err(format!("unknown profile `{trimmed}`"))
+            }
         }
         Err(e) => Err(format!("delete profile `{trimmed}`: {e}")),
     }
@@ -1296,11 +1390,11 @@ mod tests {
         put_profile(&tmp, p_a).unwrap();
         put_profile(&tmp, p_b).unwrap();
 
-        // Listed profiles come from `<data_dir>/profiles/<name>.yaml`.
+        // Listed profiles include the 15 shipped built-ins plus user YAML files.
         let listed = list_profiles(&tmp).unwrap();
-        assert_eq!(listed.len(), 2);
-        assert_eq!(listed[0].name, "alpha");
-        assert_eq!(listed[1].name, "beta");
+        assert_eq!(listed.len(), BUILTIN_PROFILES.len() + 2);
+        assert!(listed.iter().any(|p| p.name == "alpha"));
+        assert!(listed.iter().any(|p| p.name == "beta"));
 
         let loadout = resolve_for_subject(
             &tmp,
@@ -1364,7 +1458,10 @@ mod tests {
         assert!(!loadout.is_native_tool_callable("add_mcp_server"));
 
         delete_profile(&tmp, "alpha").unwrap();
-        assert_eq!(list_profiles(&tmp).unwrap().len(), 1);
+        let after_del = list_profiles(&tmp).unwrap();
+        assert_eq!(after_del.len(), BUILTIN_PROFILES.len() + 1);
+        assert!(!after_del.iter().any(|p| p.name == "alpha"));
+        assert!(after_del.iter().any(|p| p.name == "beta"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -1514,5 +1611,94 @@ mod tests {
         assert!(eff_gh.is_mcp_tool_callable("github", "github__create_issue"));
         assert!(eff_gh.is_mcp_tool_callable("github", "list_issues"));
         assert!(!eff_gh.is_mcp_tool_callable("slack", "list_issues"));
+    }
+
+    #[test]
+    fn editing_and_duplicating_builtin_preserves_shipped_definition() {
+        let tmp =
+            std::env::temp_dir().join(format!("theuth-prof-builtin-edit-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let shipped_before = builtin_profile("coding").expect("coding built-in exists");
+        assert_eq!(
+            shipped_before.groups.get("browser"),
+            Some(&GroupState::OnRequest)
+        );
+        assert_eq!(load_profile(&tmp, "coding").unwrap(), shipped_before);
+
+        // Before any edits, `list_profile_entries` marks coding as Builtin.
+        let initial_entries = list_profile_entries(&tmp).unwrap();
+        let coding_entry = initial_entries
+            .iter()
+            .find(|e| e.profile.name == "coding")
+            .unwrap();
+        assert!(coding_entry.builtin);
+        assert_eq!(coding_entry.source, ProfileSource::Builtin);
+
+        // Deleting an unedited built-in is refused (no user copy exists).
+        assert!(delete_profile(&tmp, "coding").is_err());
+
+        // 1. Edit the built-in via `put_profile` on its id -> creates user copy on disk.
+        let mut edited = shipped_before.clone();
+        edited.description = Some("My custom coding copy".into());
+        edited.groups.insert("browser".into(), GroupState::Included);
+        edited.groups.insert("display".into(), GroupState::Included);
+        put_profile(&tmp, edited.clone()).unwrap();
+
+        // Effective profile reflects user copy, marked `builtin: true, source: User`.
+        let loaded_edited = load_profile(&tmp, "coding").unwrap();
+        assert_eq!(
+            loaded_edited.description.as_deref(),
+            Some("My custom coding copy")
+        );
+        assert_eq!(
+            loaded_edited.groups.get("browser"),
+            Some(&GroupState::Included)
+        );
+        let after_edit_entries = list_profile_entries(&tmp).unwrap();
+        let coding_after_edit = after_edit_entries
+            .iter()
+            .find(|e| e.profile.name == "coding")
+            .unwrap();
+        assert!(coding_after_edit.builtin);
+        assert_eq!(coding_after_edit.source, ProfileSource::User);
+
+        // Re-reading the shipped definition MUST be byte-for-byte identical to before.
+        assert_eq!(
+            builtin_profile("coding").unwrap(),
+            shipped_before,
+            "editing a built-in must never mutate the shipped definition"
+        );
+
+        // 2. Duplicate the built-in under a new name -> user profile, shipped untouched.
+        let mut dup = shipped_before.clone();
+        dup.name = "coding-custom".into();
+        dup.groups.insert("decks".into(), GroupState::Included);
+        put_profile(&tmp, dup).unwrap();
+        let after_dup_entries = list_profile_entries(&tmp).unwrap();
+        let dup_entry = after_dup_entries
+            .iter()
+            .find(|e| e.profile.name == "coding-custom")
+            .unwrap();
+        assert!(!dup_entry.builtin);
+        assert_eq!(dup_entry.source, ProfileSource::User);
+        assert_eq!(
+            builtin_profile("coding").unwrap(),
+            shipped_before,
+            "duplicating a built-in must never mutate the shipped definition"
+        );
+
+        // 3. Deleting the user copy restores visibility of the shipped built-in.
+        delete_profile(&tmp, "coding").unwrap();
+        assert_eq!(load_profile(&tmp, "coding").unwrap(), shipped_before);
+        let restored_entries = list_profile_entries(&tmp).unwrap();
+        let coding_restored = restored_entries
+            .iter()
+            .find(|e| e.profile.name == "coding")
+            .unwrap();
+        assert!(coding_restored.builtin);
+        assert_eq!(coding_restored.source, ProfileSource::Builtin);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
