@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { INITIAL } from '@/lib/link-status'
 import { LOCAL, useEngines } from '@/link/engines'
 import { useLinkFailure } from '@/components/link/LinkFailure'
-import { DEFAULT_WINDOW_MIN, WINDOW_SETTING, engineUpdating, useUpdateWindow, windowMs } from './update-window'
+import { DEFAULT_WINDOW_MIN, WINDOW_SETTING, engineUpdating, useEngineUpdating, useUpdateWindow, windowMs } from './update-window'
 
 const store = useUpdateWindow
 const NOW = 1_700_000_000_000
@@ -77,4 +77,32 @@ test('useLinkFailure names no failure for an engine inside its window, and does 
   expect(kind()).toBe('engine-gone')
   await act(async () => root.unmount())
   useEngines.setState({ engines: [], link: {}, active: LOCAL })
+})
+
+test('staggered windows each end on their own deadline: the timer re-arms for the next open one', async () => {
+  useEngines.setState({ engines: [], link: {}, active: LOCAL })
+  const seen: Record<string, boolean> = {}
+  const Probe = () => {
+    for (const id of ['a', 'b', 'c']) seen[id] = useEngineUpdating(id)
+    return null
+  }
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  await act(async () => root.render(h(Probe)))
+  await act(async () => {
+    store.getState().begin('peer-a', '1', '2', NOW + 61_500, { engine: 'a' })
+    store.getState().begin('peer-b', '1', '2', NOW + 121_500, { engine: 'b' })
+  })
+  expect([seen.a, seen.b, seen.c]).toEqual([true, true, false])
+  // A third window opened after the first timer was armed, its deadline between the other two.
+  await act(async () => store.getState().begin('peer-c', '1', '2', NOW + 91_500, { engine: 'c' }))
+  expect([seen.a, seen.b, seen.c]).toEqual([true, true, true])
+  await act(async () => void vi.advanceTimersByTime(62_000))
+  expect([seen.a, seen.b, seen.c]).toEqual([false, true, true])
+  await act(async () => void vi.advanceTimersByTime(30_000))
+  expect([seen.a, seen.b, seen.c]).toEqual([false, true, false])
+  // On the base the timer is never re-armed after the first expiry, so b stays true past its deadline.
+  await act(async () => void vi.advanceTimersByTime(30_000))
+  expect([seen.a, seen.b, seen.c]).toEqual([false, false, false])
+  await act(async () => root.unmount())
 })

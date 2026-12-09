@@ -134,7 +134,11 @@ function arm(): void {
   const next = Math.min(Number.POSITIVE_INFINITY, ...Object.values(useUpdateWindow.getState().windows).filter((w) => isOpen(w, now)).map((w) => w.deadline))
   if (!Number.isFinite(next) || next === armedFor) return
   armedFor = next
-  setTimeout(() => useUpdateWindow.setState((s) => ({ tick: s.tick + 1 })), Math.max(0, next - now) + 1)
+  setTimeout(() => {
+    armedFor = 0
+    useUpdateWindow.setState((s) => ({ tick: s.tick + 1 }))
+    arm()
+  }, Math.max(0, next - now) + 1)
 }
 useUpdateWindow.subscribe((s, prev) => {
   if (s.windows === prev.windows) return
