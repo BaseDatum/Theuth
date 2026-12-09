@@ -1110,7 +1110,6 @@ mod tests {
                 permit: None,
                 local: Vec::new(),
                 endless: None,
-                subagents: true,
             };
             let mut repl = Repl::open(&pool, id, dir, cx).await;
             let out = repl
@@ -1247,7 +1246,6 @@ gathered = await asyncio.gather(
                 permit: None,
                 local: Vec::new(),
                 endless: None,
-                subagents: true,
             };
             let mut repl = Repl::open(&pool, id, dir, cx).await;
             let out = repl
@@ -1590,7 +1588,6 @@ assert "BUDGET_BLOCKED_RAW_PAYLOAD" in err_budget, err_budget
                 permit: None,
                 local: Vec::new(),
                 endless: None,
-                subagents: true,
             };
             let mut repl = Repl::open(&pool, id, dir, cx).await;
             let out = repl
@@ -1624,55 +1621,6 @@ res
             assert!(
                 peak >= 2,
                 "expected at least 2 concurrent calls to prove gather overlapped: observed peak {peak}"
-            );
-            repl.close().await;
-        });
-    }
-
-    /// B1 regression: when `RunCx::subagents` is false (`effective_depth >= max_depth`),
-    /// `spawn_subagent` is hidden inside a Monty cell while `invoke` remains visible.
-    #[test]
-    fn b1_repl_hides_spawn_subagent_when_subagents_disabled() {
-        crate::with_test_registry(async {
-            let pool = crate::repl::test_pool(2)
-                .await
-                .expect("monty worker required");
-            let scratch = crate::test_dir("invoke-b1");
-            let dir = scratch.path();
-            let rt = Runtime::new(figment::Figment::new(), dir.to_path_buf());
-            let registry = tools::registry::start(&rt).await.unwrap();
-            let session = SessionId::new();
-            registry
-                .ask(RegisterTool(Arc::new(crate::peers::SpawnSubagentTool {
-                    data_dir: dir.to_path_buf(),
-                    nodes: Default::default(),
-                })))
-                .await
-                .unwrap();
-            registry
-                .ask(RegisterTool(Arc::new(InvokeTool::new())))
-                .await
-                .unwrap();
-            let cx = RunCx {
-                session,
-                turn: TurnId::new(),
-                rt,
-                registry,
-                spill_dir: dir.join("spill"),
-                cwd: dir.to_path_buf(),
-                permit: None,
-                local: Vec::new(),
-                endless: None,
-                subagents: false,
-            };
-            let mut repl = Repl::open(&pool, session, dir, cx).await;
-            let out = repl.run("b1", "tools()").await;
-            assert!(!out.is_error, "{}", out.content);
-            assert!(out.content.contains("invoke"), "invoke must remain visible: {}", out.content);
-            assert!(
-                !out.content.contains("spawn_subagent"),
-                "spawn_subagent must be hidden when subagents=false: {}",
-                out.content
             );
             repl.close().await;
         });

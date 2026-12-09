@@ -11984,11 +11984,6 @@ impl Turn {
                 } else {
                     None
                 };
-                let effective_depth = if self.shared.kind == SessionKind::Stream {
-                    self.shared.depth.saturating_sub(1)
-                } else {
-                    self.shared.depth
-                };
                 let cx = RunCx {
                     session: self.shared.id,
                     turn,
@@ -11999,7 +11994,6 @@ impl Turn {
                     permit: self.cell_permit(),
                     local,
                     endless: self.shared.endless.clone(),
-                    subagents: effective_depth < self.shared.cfg.subagents.max_depth,
                 };
                 let mut r = Repl::open(pool, self.shared.id, &self.shared.resources.root, cx).await;
                 r.log = self.shared.log.clone();

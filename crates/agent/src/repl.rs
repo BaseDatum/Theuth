@@ -194,8 +194,6 @@ pub struct RunCx {
     pub(crate) local: Vec<ToolSpec>,
     /// The endless service behind `zoom`/`recall`/`date` in `local`.
     pub(crate) endless: Option<Endless>,
-    /// B1 (245): whether `spawn_subagent` is offered to this session (`effective_depth < max_depth`).
-    pub(crate) subagents: bool,
 }
 
 #[cfg(feature = "test-support")]
@@ -216,7 +214,6 @@ impl RunCx {
             permit: None,
             local: Vec::new(),
             endless: None,
-            subagents: true,
         }
     }
 }
@@ -3092,8 +3089,7 @@ async fn hold(permit: Option<&CellPermit>) -> Result<Option<CellRunning<'_>>, Po
 }
 
 /// Every tool a cell may await: the turn's loop-local ones, then the
-/// registry's tools `cx.session` sees (a registry tool a local one shadows is out;
-/// B1: `spawn_subagent` is also hidden when `cx.subagents` is false at `effective_depth >= max_depth`).
+/// registry's tools `cx.session` sees (a registry tool a local one shadows is out).
 async fn specs(cx: &RunCx) -> Vec<ToolSpec> {
     let registry = cx
         .registry
@@ -3101,10 +3097,11 @@ async fn specs(cx: &RunCx) -> Vec<ToolSpec> {
         .await
         .unwrap_or_default();
     let mut specs = cx.local.clone();
-    specs.extend(registry.into_iter().filter(|s| {
-        !cx.local.iter().any(|l| l.name == s.name)
-            && (cx.subagents || s.name != <crate::peers::SpawnSubagentTool as tools::Tool>::NAME)
-    }));
+    specs.extend(
+        registry
+            .into_iter()
+            .filter(|s| !cx.local.iter().any(|l| l.name == s.name)),
+    );
     specs
 }
 
@@ -3811,7 +3808,6 @@ arr[0] = 2
             permit: None,
             local: Vec::new(),
             endless: None,
-            subagents: true,
         }
     }
 
