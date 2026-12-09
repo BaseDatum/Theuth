@@ -29,4 +29,6 @@ export const haptics = {
   cancel: () => fire([10, 40, 10], (p) => p.notificationFeedback('warning')),
   /** Released: the note goes. */
   send: () => fire(10, (p) => p.impactFeedback('light')),
+  /** A swipe opened or closed the sidebar. */
+  confirm: () => fire(10, (p) => p.impactFeedback('light')),
 }

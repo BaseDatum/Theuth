@@ -8,7 +8,7 @@ vi.mock('@tauri-apps/plugin-haptics', () => {
 afterEach(() => vi.unstubAllGlobals())
 
 const every = () => {
-  for (const fx of [haptics.tick, haptics.lock, haptics.cancel, haptics.send]) expect(fx).not.toThrow()
+  for (const fx of [haptics.tick, haptics.lock, haptics.cancel, haptics.send, haptics.confirm]) expect(fx).not.toThrow()
 }
 
 test('a browser without navigator.vibrate: every effect is a silent no-op', () => {

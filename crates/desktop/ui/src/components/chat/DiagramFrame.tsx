@@ -9,6 +9,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { rasterize, standalone } from '@/lib/diagram-export'
 import { diagramTokens } from '@/lib/diagram-theme'
 import { isLocal, saveBlob } from '@/lib/files'
+import { noSidebarSwipe } from '@/lib/sidebar-swipe'
 import { container } from '@/lib/platform'
 import { useApi } from '@/lib/rpc'
 import { useSnapshot } from '@/lib/snapshot-mode'
@@ -122,6 +123,7 @@ export function Surface({
       ref={ref}
       data-pinch-zoom="exempt"
       role="application"
+      {...noSidebarSwipe}
       aria-label="Diagram; drag to pan, scroll or pinch to zoom, double-click to reset"
       className={cn('relative cursor-grab overflow-hidden select-none active:cursor-grabbing', fill ? 'h-full' : 'min-h-28')}
       style={{ touchAction: 'none' }}
