@@ -86,3 +86,12 @@ test('attaching the PTY job row refers to it as <engine>:<id> with its command a
   expect(onAttach).toHaveBeenCalledTimes(1)
   expect(onAttach.mock.calls[0]![0]).toMatchObject([{ kind: 'terminal', id: 'mac-1:j1', title: 'npm run dev' }])
 })
+
+test('the footer carries Done and no keyboard-shortcut hint line', async () => {
+  mocks.terminalsList.mockResolvedValue([])
+  await mount()
+  const text = document.body.textContent ?? ''
+  expect([...document.body.querySelectorAll('button')].some((b) => b.textContent === 'Done')).toBe(true)
+  expect(document.body.querySelectorAll('kbd')).toHaveLength(0)
+  for (const hint of ['⏎ attach', '⌘⏎ add', '⇥ tabs', '→ preview']) expect(text).not.toContain(hint)
+})

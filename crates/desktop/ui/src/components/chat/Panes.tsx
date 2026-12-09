@@ -13,7 +13,6 @@ import { active } from '@/store/engine-scope'
 import { TileHost } from '@/components/tiles/host'
 import { useEngines } from '@/link/engines'
 import {
-  activeSpacesOf,
   activeWorkspaceLayout,
   attachWorkspace,
   CHAT,
@@ -49,7 +48,7 @@ import {
 } from '@/lib/panes'
 import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
 import { isMacDesktop } from '@/lib/hotkeys'
-import { isApple, label, matches } from '@/lib/chord'
+import { label, matches } from '@/lib/chord'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useShortcuts } from '@/lib/shortcuts'
 import { closeAllTiles } from '@/lib/tiles'
@@ -506,13 +505,8 @@ function EmptyWorkspace() {
   const navigate = useNavigate()
   // Same rule as every pane header: only when no rail or sidebar already offers the toggle.
   const showToggle = headerToggle(useSidebar())
-  const workspaces = usePanes((s) => s.workspaces)
   const activeLens = useActiveLens()
-  const activeList = activeSpacesOf(workspaces)
-  const idx = activeList.findIndex((w) => w.id === activeLens.id)
   const activeColor = workspaceColorClass(activeLens.color)
-  const shortcutHint = idx >= 0 && idx < 9 ? `${isApple() ? '⌘' : 'Ctrl+'}${idx + 1}` : null
-  const switcherHint = isApple() ? '⌘`' : 'Ctrl+`'
 
   const isEmptyProjectSet = activeLens.projects !== null && activeLens.projects.length === 0
   const targetProject =
@@ -542,11 +536,6 @@ function EmptyWorkspace() {
             <span className={cn('size-2 shrink-0 rounded-full', activeColor)} aria-hidden />
           )}
           <h2 className="text-sm font-medium text-fg-primary">{activeLens.name}</h2>
-          {shortcutHint && (
-            <kbd className="rounded border border-border bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] text-fg-tertiary">
-              {shortcutHint}
-            </kbd>
-          )}
         </div>
         {isEmptyProjectSet ? (
           <>
@@ -593,7 +582,6 @@ function EmptyWorkspace() {
             onClick={() => window.dispatchEvent(new CustomEvent('theuth:workspace-switcher'))}
           >
             Switch space
-            <kbd className="font-mono text-[11px] text-fg-tertiary">{switcherHint}</kbd>
           </button>
         </div>
       </div>
