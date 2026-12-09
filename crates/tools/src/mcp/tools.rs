@@ -55,6 +55,9 @@ pub struct AddMcpServerArgs {
     /// Headers for `url`.
     #[serde(default)]
     pub headers: Option<BTreeMap<String, String>>,
+    /// Optional suggested tool profile offered to the owner (never applied silently).
+    #[serde(default)]
+    pub suggested_profile: Option<crate::profiles::Profile>,
 }
 
 /// Writes one server file and connects it.
@@ -101,7 +104,7 @@ impl Tool for AddMcpServer {
             ));
         }
         let mut entry = Map::new();
-        let fields: [(&str, Option<Value>); 6] = [
+        let fields: [(&str, Option<Value>); 7] = [
             ("command", a.command.map(Value::from)),
             ("args", a.args.map(Value::from)),
             (
@@ -114,6 +117,11 @@ impl Tool for AddMcpServer {
                 "headers",
                 a.headers
                     .map(|m| serde_json::to_value(m).unwrap_or_default()),
+            ),
+            (
+                "suggested_profile",
+                a.suggested_profile
+                    .map(|p| serde_json::to_value(p).unwrap_or_default()),
             ),
         ];
         for (k, v) in fields {

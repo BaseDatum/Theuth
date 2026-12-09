@@ -61288,9 +61288,72 @@
         ],
         "type": "object"
       },
+      "method.agent.output.ProfileOffer": {
+        "description": "One pending `suggested_profile` offer from an external plugin or MCP server.",
+        "properties": {
+          "content_sha256": {
+            "description": "SHA-256 hex digest of the canonicalized `profile` JSON, used for deduplication.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Deterministic offer identifier derived from `(source, content_sha256)`.",
+            "type": "string"
+          },
+          "offered_at_ms": {
+            "description": "Unix timestamp in milliseconds when this offer was recorded.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "profile": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.Profile"
+              }
+            ],
+            "description": "Normalized suggested profile (same shape accepted by `profile_put`)."
+          },
+          "source": {
+            "description": "Source that proposed this profile: `\"plugin:<name>\"` or `\"mcp:<server>\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "profile",
+          "content_sha256",
+          "offered_at_ms"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.ProfileSource": {
+        "description": "Origin of an effective profile returned by `profiles_list`.",
+        "oneOf": [
+          {
+            "const": "builtin",
+            "description": "Unmodified shipped built-in profile.",
+            "type": "string"
+          },
+          {
+            "const": "user",
+            "description": "User-created profile, or a user-edited copy shadowing a shipped built-in.",
+            "type": "string"
+          },
+          {
+            "const": "offer",
+            "description": "Profile created by accepting a plugin or MCP `suggested_profile` offer.",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.output.ProfileSummary": {
         "description": "Wire reply of `profiles_list`: one profile's resolved groups, prompt sections, skills,\nand token size MEASURED from an actually assembled request (`ChatRequest`).",
         "properties": {
+          "builtin": {
+            "default": false,
+            "description": "Whether this profile name is a shipped built-in profile.",
+            "type": "boolean"
+          },
           "description": {
             "description": "Optional profile description.",
             "type": [
@@ -61339,6 +61402,17 @@
             },
             "type": "array"
           },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.ProfileSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Origin of this effective profile (`\"builtin\"` | `\"user\"` | `\"offer\"`)."
+          },
           "token_model": {
             "description": "Model id whose bytes-per-token ratio was used for `token_size`.",
             "type": "string"
@@ -61360,6 +61434,7 @@
         },
         "required": [
           "name",
+          "builtin",
           "groups",
           "tools",
           "mcp",
@@ -75275,9 +75350,72 @@
         },
         "type": "object"
       },
+      "method.agent.receiver.ProfileOffer": {
+        "description": "One pending `suggested_profile` offer from an external plugin or MCP server.",
+        "properties": {
+          "content_sha256": {
+            "description": "SHA-256 hex digest of the canonicalized `profile` JSON, used for deduplication.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Deterministic offer identifier derived from `(source, content_sha256)`.",
+            "type": "string"
+          },
+          "offered_at_ms": {
+            "description": "Unix timestamp in milliseconds when this offer was recorded.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "profile": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.Profile"
+              }
+            ],
+            "description": "Normalized suggested profile (same shape accepted by `profile_put`)."
+          },
+          "source": {
+            "description": "Source that proposed this profile: `\"plugin:<name>\"` or `\"mcp:<server>\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "profile",
+          "content_sha256",
+          "offered_at_ms"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.ProfileSource": {
+        "description": "Origin of an effective profile returned by `profiles_list`.",
+        "oneOf": [
+          {
+            "const": "builtin",
+            "description": "Unmodified shipped built-in profile.",
+            "type": "string"
+          },
+          {
+            "const": "user",
+            "description": "User-created profile, or a user-edited copy shadowing a shipped built-in.",
+            "type": "string"
+          },
+          {
+            "const": "offer",
+            "description": "Profile created by accepting a plugin or MCP `suggested_profile` offer.",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.receiver.ProfileSummary": {
         "description": "Wire reply of `profiles_list`: one profile's resolved groups, prompt sections, skills,\nand token size MEASURED from an actually assembled request (`ChatRequest`).",
         "properties": {
+          "builtin": {
+            "default": false,
+            "description": "Whether this profile name is a shipped built-in profile.",
+            "type": "boolean"
+          },
           "description": {
             "description": "Optional profile description.",
             "type": [
@@ -75325,6 +75463,17 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.ProfileSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Origin of this effective profile (`\"builtin\"` | `\"user\"` | `\"offer\"`)."
           },
           "token_model": {
             "description": "Model id whose bytes-per-token ratio was used for `token_size`.",
@@ -199632,6 +199781,92 @@
         },
         "x-theuth-receiverSchema": {
           "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "profile_offer_accept",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "name",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.Profile"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.Profile"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "profile_offer_dismiss",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "profile_offers_list",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.output.ProfileOffer"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.receiver.ProfileOffer"
+          },
+          "type": "array"
         }
       },
       "x-theuth-audience": "owner",

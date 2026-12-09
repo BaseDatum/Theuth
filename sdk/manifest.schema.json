@@ -158,6 +158,21 @@
         ]
       }
     },
+    "suggested_profile": {
+      "type": "object",
+      "description": "Optional suggested tool profile offered to the owner on install/load (never applied silently).",
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"},
+        "description": {"type": "string"},
+        "groups": {
+          "type": "object",
+          "additionalProperties": {"enum": ["off", "on_request", "included"]}
+        },
+        "skills": {"type": "array", "items": {"type": "string"}},
+        "mcp": {"type": "array", "items": {"type": "string"}},
+        "tools": {"type": "array", "items": {"type": "string"}}
+      }
+    },
     "mcp": {"description": "Reserved (§20); ignored with a warning in v1."},
     "isolation": {"not": {}, "description": "Reserved (§20): an error in v1 (containment was asked for and v1 cannot give it)."}
   }
