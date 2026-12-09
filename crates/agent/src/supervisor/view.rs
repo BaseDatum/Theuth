@@ -771,6 +771,7 @@ impl View {
     }
 
     /// [`Self::activity_for`] given the `JobCounts` reply.
+    #[cfg(test)]
     pub(super) async fn assemble_activity(
         &self,
         ids: &[SessionId],
