@@ -464,7 +464,7 @@ test('Inbox is the first row, Spaces sits directly below Inbox with Eye icon, an
   expect(wsItem.querySelectorAll('li').length).toBe(0)
   expect(wsItem.querySelector('button[aria-label="Switch space"]')).toBeNull()
 
-  // On expanded desktop, clicking Spaces opens the anchored Spaces popover (not the centered switcher dialog).
+  // On expanded desktop, a keyboard-style click (detail 0) toggles the anchored Spaces popover (not the centered switcher dialog).
   const switcherSpy = vi.fn()
   window.addEventListener('theuth:workspace-switcher', switcherSpy)
   try {
@@ -482,12 +482,12 @@ test('Inbox is the first row, Spaces sits directly below Inbox with Eye icon, an
     expect(document.body.querySelector('[data-spaces-popover]')).toBeNull()
     expect(navigate).toHaveBeenCalledTimes(1)
 
-    // Right-click on expanded desktop also opens the popover instead of the centered dialog.
+    // Right-click on expanded desktop opens the centered switcher dialog (same as the collapsed rail), not the popover.
     await act(async () => {
       spacesBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
     })
-    expect(switcherSpy).not.toHaveBeenCalled()
-    expect(document.body.querySelector('[data-slot="popover-content"] [data-spaces-popover]')).not.toBeNull()
+    expect(switcherSpy).toHaveBeenCalledTimes(1)
+    expect(document.body.querySelector('[data-slot="popover-content"] [data-spaces-popover]')).toBeNull()
   } finally {
     window.removeEventListener('theuth:workspace-switcher', switcherSpy)
   }
