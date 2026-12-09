@@ -3063,11 +3063,19 @@
             "type": "object"
           },
           {
-            "description": "109 §9: a drain could not finish the turn; a `suspended` step was written.",
+            "description": "109 §9: a drain, an iOS background suspension or a usage-limit park suspended the turn; a\n`suspended` step was written.",
             "properties": {
               "reason": {
-                "description": "`shutdown` | `update` | `parent_gone`.",
+                "description": "`shutdown` | `update` | `parent_gone` (engine drain), `ios_background` (mobile\nbackground suspension) | `usage_limit` (provider usage-limit park).",
                 "type": "string"
+              },
+              "resume_at": {
+                "description": "With `reason == \"usage_limit\"`: when the turn will resume automatically; `None` otherwise.",
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "session": {
                 "allOf": [
@@ -4187,6 +4195,11 @@
           {
             "const": "takeover",
             "description": "Taken from an unreachable owner, which may still be executing.",
+            "type": "string"
+          },
+          {
+            "const": "usage_limit",
+            "description": "`suspended{usage_limit}`: parked on a provider usage limit until reset.",
             "type": "string"
           }
         ]
@@ -6767,11 +6780,19 @@
             "type": "object"
           },
           {
-            "description": "109 §9: a drain could not finish the turn; a `suspended` step was written.",
+            "description": "109 §9: a drain, an iOS background suspension or a usage-limit park suspended the turn; a\n`suspended` step was written.",
             "properties": {
               "reason": {
-                "description": "`shutdown` | `update` | `parent_gone`.",
+                "description": "`shutdown` | `update` | `parent_gone` (engine drain), `ios_background` (mobile\nbackground suspension) | `usage_limit` (provider usage-limit park).",
                 "type": "string"
+              },
+              "resume_at": {
+                "description": "With `reason == \"usage_limit\"`: when the turn will resume automatically; `None` otherwise.",
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "session": {
                 "allOf": [
@@ -7884,6 +7905,11 @@
           {
             "const": "takeover",
             "description": "Taken from an unreachable owner, which may still be executing.",
+            "type": "string"
+          },
+          {
+            "const": "usage_limit",
+            "description": "`suspended{usage_limit}`: parked on a provider usage limit until reset.",
             "type": "string"
           }
         ]
@@ -62540,6 +62566,11 @@
             "const": "takeover",
             "description": "Taken from an unreachable owner, which may still be executing.",
             "type": "string"
+          },
+          {
+            "const": "usage_limit",
+            "description": "`suspended{usage_limit}`: parked on a provider usage limit until reset.",
+            "type": "string"
           }
         ]
       },
@@ -62683,6 +62714,14 @@
             ],
             "default": null,
             "description": "The counts the resumed step settled with (`resume_reports`), once it\ndid; `None` while the resume is still running or for old engines."
+          },
+          "resume_at": {
+            "description": "When a turn parked on a provider usage limit (`cause == usage_limit`)\nis scheduled to resume automatically. Absent otherwise.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "resumed": {
             "default": false,
@@ -76475,6 +76514,11 @@
             "const": "takeover",
             "description": "Taken from an unreachable owner, which may still be executing.",
             "type": "string"
+          },
+          {
+            "const": "usage_limit",
+            "description": "`suspended{usage_limit}`: parked on a provider usage limit until reset.",
+            "type": "string"
           }
         ]
       },
@@ -76618,6 +76662,14 @@
             ],
             "default": null,
             "description": "The counts the resumed step settled with (`resume_reports`), once it\ndid; `None` while the resume is still running or for old engines."
+          },
+          "resume_at": {
+            "description": "When a turn parked on a provider usage limit (`cause == usage_limit`)\nis scheduled to resume automatically. Absent otherwise.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "resumed": {
             "default": false,

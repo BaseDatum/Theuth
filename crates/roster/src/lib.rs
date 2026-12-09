@@ -5042,8 +5042,44 @@ impl Message<agent::AgentEvent> for Roster {
             }
             // 178 W4: a resumed desk turn is a turn all the same (no model field).
             E::TurnResumed { session, .. } => {
+                if let Some(name) = self
+                    .desk_name(session)
+                    .or_else(|| self.stream_owner(session))
+                    && let Some(t) = tasks::actor()
+                {
+                    let _ = t.tell(tasks::ClearDeskHold(name)).await;
+                }
                 self.desk_turn_began(session, None);
                 self.child_turn_event(session).await;
+            }
+            E::TurnSuspended {
+                session,
+                reason,
+                resume_at,
+                ..
+            } if reason == "usage_limit" => {
+                if let Some(at) = resume_at
+                    && let Some(name) = self
+                        .desk_name(session)
+                        .or_else(|| self.stream_owner(session))
+                {
+                    if let Some(d) = self.desks.get_mut(&name) {
+                        if d.session == session {
+                            d.working = false;
+                        } else if let Some(st) = d.streams.get_mut(&session) {
+                            st.working = false;
+                        }
+                    }
+                    if let Some(t) = tasks::actor() {
+                        let resume_at_ms = u64::try_from(at.timestamp_millis()).unwrap_or(0);
+                        let _ = t
+                            .tell(tasks::HoldDeskUntil {
+                                agent: name,
+                                resume_at_ms,
+                            })
+                            .await;
+                    }
+                }
             }
             E::TextDelta { session, text, .. } => {
                 if let Some(c) = self.closing.get_mut(&session) {
