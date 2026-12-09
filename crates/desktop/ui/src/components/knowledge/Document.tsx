@@ -11,6 +11,7 @@ import { type Components, Streamdown } from 'streamdown'
 import { prefillDraft } from '@/components/chat/Composer'
 import { Action, DocumentPage, Frame } from '@/components/editor/DocumentPage'
 import { useDocument } from '@/components/editor/useDocument'
+import { Approval } from '@/components/knowledge/Approval'
 import { Backlinks, Links } from '@/components/knowledge/Backlinks'
 import { Editor, type EditorHandle } from '@/components/knowledge/Editor'
 import { History } from '@/components/knowledge/History'
@@ -214,7 +215,12 @@ function Doc({
       }
       onAsk={ask}
       columnRef={column}
-      above={<SearchReturn className="mx-auto mt-2 w-full max-w-[768px] px-4" />}
+      above={
+        <>
+          <SearchReturn className="mx-auto mt-2 w-full max-w-[768px] px-4" />
+          <Approval meta={concept.meta} />
+        </>
+      }
       rail={
         railOpen ? (
           <>
