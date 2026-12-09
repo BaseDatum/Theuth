@@ -1064,7 +1064,9 @@ pub async fn ambiguous_named(
 /// insert per row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RankInserts {
+    /// `INSERT` statements that wrote `files.rank`.
     pub files: usize,
+    /// `INSERT` statements that wrote `symbols.rank`.
     pub symbols: usize,
 }
 

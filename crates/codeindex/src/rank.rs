@@ -756,11 +756,15 @@ fn is_snake_or_camel(s: &str) -> bool {
 /// `INSERT` statements inside the single rank transaction, not the row counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Persisted {
+    /// Graph nodes (files) whose rank was written.
     pub files: usize,
+    /// Power-iteration steps the rank run took.
     pub iterations: usize,
     /// Ranked definitions written (not every `symbols` row).
     pub symbol_rows: usize,
+    /// `INSERT` statements used for `files.rank`.
     pub file_inserts: usize,
+    /// `INSERT` statements used for `symbols.rank`.
     pub symbol_inserts: usize,
 }
 
