@@ -192,6 +192,9 @@ pub struct Double {
     turns: Turns,
     /// The last user message per session (the state's `goal:` line).
     goals: HashMap<SessionId, String>,
+    /// `double.correction` P(true) by scored state, so a turn hook and
+    /// `TurnStarted` share one oracle call.
+    correction_cache: HashMap<String, f32>,
     mcp: HashMap<String, bool>,
     requesters: HashMap<SessionId, Requester>,
     /// The version predictions name (W2): reloaded on `DoubleVersionActivated`.
@@ -242,6 +245,7 @@ pub async fn start(
             acted: Vec::new(),
             turns: Turns::default(),
             goals: HashMap::new(),
+            correction_cache: HashMap::new(),
             mcp: HashMap::new(),
             requesters: HashMap::new(),
             active,
@@ -249,6 +253,7 @@ pub async fn start(
         runtime::subscriber_mailbox(),
     );
     actor.register(DOUBLE_ACTOR)?;
+    agent::correction_pin::install_correction_oracle(Arc::new(DoubleCorrection(actor.clone())));
     rt.subscribe::<Double, ApprovalRequested>(&actor).await;
     rt.subscribe::<Double, ApprovalResolved>(&actor).await;
     rt.subscribe::<Double, AskRequested>(&actor).await;
@@ -318,7 +323,67 @@ fn observe_only(kind: CardKind, options: &[String], single: bool) -> bool {
     kind == CardKind::Ask && (options.is_empty() || !single)
 }
 
+/// Whether `text` corrects the previous action (`double.correction`, P >= 0.8).
+/// The turn hook asks this so it does not start a second model call.
+pub struct CorrectionCheck(pub String);
+
+impl Message<CorrectionCheck> for Double {
+    type Reply = bool;
+
+    async fn handle(
+        &mut self,
+        m: CorrectionCheck,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let p = self.correction_p(&m.0).await;
+        labels::correction_weight(p).is_some()
+    }
+}
+
+/// The turn hook's view of this actor. An ask error is `None` (cue fallback).
+struct DoubleCorrection(ActorRef<Double>);
+
+#[async_trait::async_trait]
+impl agent::correction_pin::CorrectionOracle for DoubleCorrection {
+    async fn is_correction(&self, text: &str) -> Option<bool> {
+        self.0.ask(CorrectionCheck(text.to_owned())).await.ok()
+    }
+}
+
 impl Double {
+    /// P(true) for `double.correction`, cached by [`agent::correction_pin::correction_state`]
+    /// so a turn's pin hook and this actor's `TurnStarted` hindsight share one model call.
+    async fn correction_p(&mut self, text: &str) -> f32 {
+        let key: String = agent::correction_pin::correction_state(text)
+            .chars()
+            .take(predict::GOAL_CHARS)
+            .collect();
+        if let Some(p) = self.correction_cache.get(&key) {
+            return *p;
+        }
+        if self.correction_cache.len() >= 64 {
+            self.correction_cache.clear();
+        }
+        let ask = decision::Ask::new(
+            "double.correction",
+            decision::Question::Bool {
+                statement: "This message is a correction of the assistant's previous action."
+                    .to_owned(),
+                state: key.clone(),
+            },
+        );
+        let p_true = match self.oracle.decide(ask).await {
+            Ok(d) => d
+                .probabilities
+                .iter()
+                .find(|(l, _)| l == "true")
+                .map_or(0.0, |(_, p)| *p),
+            Err(_) => 0.0,
+        };
+        self.correction_cache.insert(key, p_true);
+        p_true
+    }
+
     fn grace(&self) -> Duration {
         Duration::from_secs(u64::from(self.cfg.ladder.grace_secs))
     }
@@ -1350,23 +1415,7 @@ impl Message<AgentEvent> for Double {
                 if targets.is_empty() || self.paused {
                     return;
                 }
-                let ask = decision::Ask::new(
-                    "double.correction",
-                    decision::Question::Bool {
-                        statement:
-                            "This message is a correction of the assistant's previous action."
-                                .to_owned(),
-                        state: text.chars().take(predict::GOAL_CHARS).collect(),
-                    },
-                );
-                let p_true = match self.oracle.decide(ask).await {
-                    Ok(d) => d
-                        .probabilities
-                        .iter()
-                        .find(|(l, _)| l == "true")
-                        .map_or(0.0, |(_, p)| *p),
-                    Err(_) => 0.0,
-                };
+                let p_true = self.correction_p(&text).await;
                 if let Some(w) = labels::correction_weight(p_true) {
                     self.hindsight(&targets, LabelSource::HindsightCorrection, w)
                         .await;

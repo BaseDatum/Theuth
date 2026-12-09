@@ -6691,6 +6691,129 @@ impl Turn {
             .await
     }
 
+    /// Pin the owner's correction of the previous action as a Constraints row
+    /// (01a2589c-da59). Called at round 0. Fires only when the input is the
+    /// owner's own words (not a wake, reminder, peer message, or any other
+    /// harness row; a leading `<` counts as injected; `[voice note]`,
+    /// `[spoken]` and `[command]` markers are stripped first), a prior
+    /// assistant turn exists, and the session ledger is active (Log or
+    /// Endless, ledger on, not a meeting).
+    ///
+    /// The double oracle classifies when it is loaded, reusing the
+    /// `double.correction` ask (P >= 0.8) so the turn and the hindsight path
+    /// share one model call. Otherwise a conservative leading-cue list does
+    /// ([`crate::correction_pin::CORRECTION_CUES`]). The pinned text is the
+    /// owner's words verbatim, trimmed and capped like any ledger entry —
+    /// never paraphrased. The same text already pinned is not pinned again.
+    ///
+    /// A wrong pin is closed with the normal ledger `close` op; nothing new
+    /// is required to drop one.
+    async fn pin_owner_correction(&mut self) {
+        if self.shared.depth != 0 || !self.ledger_active_for_pin().await {
+            return;
+        }
+        let Some(words) = crate::correction_pin::owner_words(&self.input_text) else {
+            return;
+        };
+        if !self.prior_assistant().await {
+            return;
+        }
+        let yes = match crate::correction_pin::correction_oracle() {
+            Some(oracle) => oracle
+                .is_correction(&self.input_text)
+                .await
+                .unwrap_or_else(|| crate::correction_pin::explicit_correction(words)),
+            None => crate::correction_pin::explicit_correction(words),
+        };
+        if !yes {
+            return;
+        }
+        let capped = crate::endless::ledger::cap_entry(words);
+        if capped.is_empty() {
+            return;
+        }
+        let desk_id = self.shared.ledger_desk_id();
+        let already = self
+            .shared
+            .store
+            .ledger_load(desk_id)
+            .await
+            .ok()
+            .is_some_and(|ledger| {
+                ledger.entries.iter().any(|e| {
+                    e.is_pinned()
+                        && e.section == crate::endless::ledger::Section::Constraints
+                        && e.text == capped
+                })
+            });
+        if already {
+            return;
+        }
+        let stream = self.resolve_stream_label().await;
+        let generation = self.state.log_state.as_ref().map_or(1, |s| s.generation);
+        let entry = match self
+            .shared
+            .store
+            .ledger_add_pinned(
+                desk_id,
+                crate::endless::ledger::Section::Constraints,
+                &capped,
+                generation,
+                stream.as_deref(),
+                true,
+            )
+            .await
+        {
+            Ok(entry) => entry,
+            Err(e) => {
+                tracing::warn!(session = %self.shared.id, "correction pin: {e:#}");
+                return;
+            }
+        };
+        let line = format!(
+            "{} added to {} (pinned): {}",
+            entry.id,
+            entry.section.title(),
+            entry.text
+        );
+        self.shared.pending_ledger_notes.lock().push(line.clone());
+        let body = crate::endless_ext::quoted(&line);
+        self.note("ledger", &body).await;
+        // The note is in this turn already; do not deliver it again next turn.
+        let _ = self.take_log_ledger_notes().await;
+    }
+
+    /// Log or Endless, with the ledger on, and not a meeting filter.
+    async fn ledger_active_for_pin(&self) -> bool {
+        if self.shared.meeting_filter.load(Ordering::Relaxed) {
+            return false;
+        }
+        if !self.endless_cfg().clamped().ledger {
+            return false;
+        }
+        let mode = match self.view.as_ref().map(|v| v.mode) {
+            Some(mode) => Some(mode),
+            None => self.shared.store.session_memory(self.shared.id).await.ok(),
+        };
+        matches!(mode, Some(MemoryMode::Log | MemoryMode::Endless))
+    }
+
+    /// An assistant turn already in this session (the tail, else the store).
+    async fn prior_assistant(&self) -> bool {
+        let hit =
+            |rows: &[(i64, ChatMessage)]| rows.iter().any(|(_, m)| m.role == ChatRole::Assistant);
+        if hit(&self.state.history) {
+            return true;
+        }
+        match self.shared.store.frame(self.shared.id).await {
+            Ok((_, _, rows)) => hit(&rows),
+            Err(e) => {
+                tracing::debug!(session = %self.shared.id, "correction pin frame: {e:#}");
+                false
+            }
+        }
+    }
+
     /// 201 §9 (P6a): append the ledger changes made since the last turn's
     /// input as one `<ledger>` note (no unit: `endless_ext::ledger_note`).
     /// Only for a turn on the endless or log frame (a meeting never has one).
@@ -11046,6 +11169,11 @@ impl Turn {
             && let Some(text) = crate::task_graph::inject(self.shared.id)
         {
             self.persist(ChatMessage::user(text)).await;
+        }
+        // Owner correction pins a Constraints row before the hint query takes input_text.
+        // A wrong pin is closed with the normal ledger close op.
+        if chat && round == 0 {
+            self.pin_owner_correction().await;
         }
         // 10 §4.2: hints at turn start against the input, then every `hint_rounds`
         // rounds against what was appended since; each id once per epoch. 06 §1.5:
@@ -21740,5 +21868,154 @@ mod tests {
         );
         let stored_cm = store.load_context_marks(id).await.unwrap();
         assert_eq!(stored_cm.trimmed_ranges.len(), 1);
+    }
+
+    async fn correction_pin_turn(label: &str) -> (crate::TestDir, Store, Turn) {
+        let dir = crate::test_dir(label);
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let store = Store::open(&sessions_path, None).await.unwrap();
+        let id = SessionId::new();
+        store
+            .create_session(id, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        store.set_session_memory(id, MemoryMode::Log).await.unwrap();
+        let (mut session, _rx) =
+            gateway_session(dir.path(), store.clone(), id, "http://127.0.0.1:1".into()).await;
+        let turn = Turn::new(
+            session.shared.clone(),
+            Some(TurnId::new()),
+            CancellationToken::new(),
+            session.state.take().unwrap(),
+        );
+        (dir, store, turn)
+    }
+
+    fn pinned_constraints(store_ledger: &crate::endless::ledger::Ledger) -> Vec<&str> {
+        store_ledger
+            .entries
+            .iter()
+            .filter(|e| e.is_pinned() && e.section == crate::endless::ledger::Section::Constraints)
+            .map(|e| e.text.as_str())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn owner_correction_auto_pins_ledger_constraint() {
+        let (_dir, store, mut turn) = correction_pin_turn("corr-pin-owner").await;
+        turn.state
+            .history
+            .push((1, ChatMessage::assistant("shipped the change to prod")));
+        let words = "no, use the staging relay, not prod";
+        turn.input_text = words.into();
+        turn.pin_owner_correction().await;
+        let ledger = store
+            .ledger_load(turn.shared.ledger_desk_id())
+            .await
+            .unwrap();
+        assert_eq!(pinned_constraints(&ledger), vec![words]);
+        assert!(
+            turn.turn_tools.is_empty(),
+            "pin must not be a ledger tool call"
+        );
+        assert!(
+            turn.state
+                .history
+                .iter()
+                .all(|(_, m)| { m.content.tool_calls().iter().all(|c| c.fn_name != "ledger") }),
+            "history must not record a ledger tool call"
+        );
+        assert!(
+            turn.state
+                .history
+                .iter()
+                .any(|(_, m)| text_of(&m.content).contains("<ledger>")
+                    && text_of(&m.content).contains(words)),
+            "the desk must see the pin in this turn"
+        );
+        turn.pin_owner_correction().await;
+        let again = store
+            .ledger_load(turn.shared.ledger_desk_id())
+            .await
+            .unwrap();
+        assert_eq!(
+            pinned_constraints(&again).len(),
+            1,
+            "same text is not pinned twice"
+        );
+    }
+
+    #[tokio::test]
+    async fn harness_input_after_an_assistant_turn_never_pins() {
+        for (label, text) in [
+            ("corr-pin-wake", "Wake: task 01a2589c-da59 finish the pin"),
+            ("corr-pin-reminder", "<reminder>\nno, stop\n</reminder>"),
+            (
+                "corr-pin-peer",
+                "<message from=\"peer:ops\">no, use staging</message>",
+            ),
+        ] {
+            let (_dir, store, mut turn) = correction_pin_turn(label).await;
+            turn.state
+                .history
+                .push((1, ChatMessage::assistant("shipped to prod")));
+            turn.input_text = text.into();
+            turn.pin_owner_correction().await;
+            let ledger = store
+                .ledger_load(turn.shared.ledger_desk_id())
+                .await
+                .unwrap();
+            assert!(
+                pinned_constraints(&ledger).is_empty(),
+                "{label} pinned {:?}",
+                pinned_constraints(&ledger)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn plain_request_does_not_pin_without_oracle() {
+        assert!(crate::correction_pin::correction_oracle().is_none());
+        let (_dir, store, mut turn) = correction_pin_turn("corr-pin-plain").await;
+        turn.state
+            .history
+            .push((1, ChatMessage::assistant("shipped to prod")));
+        turn.input_text = "add a dark mode toggle".into();
+        turn.pin_owner_correction().await;
+        let ledger = store
+            .ledger_load(turn.shared.ledger_desk_id())
+            .await
+            .unwrap();
+        assert!(pinned_constraints(&ledger).is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_prior_assistant_means_no_pin() {
+        let (_dir, store, mut turn) = correction_pin_turn("corr-pin-first").await;
+        turn.input_text = "no, use the staging relay, not prod".into();
+        turn.pin_owner_correction().await;
+        let ledger = store
+            .ledger_load(turn.shared.ledger_desk_id())
+            .await
+            .unwrap();
+        assert!(pinned_constraints(&ledger).is_empty());
+    }
+
+    #[tokio::test]
+    async fn voice_marked_correction_pins_with_the_marker_stripped() {
+        let (_dir, store, mut turn) = correction_pin_turn("corr-pin-voice").await;
+        turn.state
+            .history
+            .push((1, ChatMessage::assistant("shipped to prod")));
+        turn.input_text = "[voice note, 3 s] no, use the staging relay, not prod".into();
+        turn.pin_owner_correction().await;
+        let ledger = store
+            .ledger_load(turn.shared.ledger_desk_id())
+            .await
+            .unwrap();
+        assert_eq!(
+            pinned_constraints(&ledger),
+            vec!["no, use the staging relay, not prod"]
+        );
     }
 }
