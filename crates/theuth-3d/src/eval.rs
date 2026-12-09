@@ -36,7 +36,9 @@ impl Bucket {
 
     fn take(&mut self, evals_per_min: u32, burst: u32) -> bool {
         let now = Instant::now();
-        let elapsed = now.saturating_duration_since(self.last_refill).as_secs_f64();
+        let elapsed = now
+            .saturating_duration_since(self.last_refill)
+            .as_secs_f64();
         let rate_per_sec = f64::from(evals_per_min) / 60.0;
         self.tokens = (self.tokens + elapsed * rate_per_sec).min(f64::from(burst));
         self.last_refill = now;
@@ -63,12 +65,7 @@ impl Drop for ZombieGuard {
     fn drop(&mut self) {
         if self
             .state
-            .compare_exchange(
-                TASK_RUNNING,
-                TASK_DONE,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
+            .compare_exchange(TASK_RUNNING, TASK_DONE, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
             // Timeout already incremented `zombies` and transitioned RUNNING -> ABANDONED.
@@ -211,6 +208,13 @@ impl ThreeD {
         let state_for_task = Arc::clone(&task_state);
         let zombies_for_task = Arc::clone(&self.zombies);
 
+        let eval_timeout = Duration::from_millis(self.limits.eval_ms);
+        let worker_deadline = Instant::now() + eval_timeout;
+        opts.deadline = Some(match opts.deadline {
+            Some(d) => d.min(worker_deadline),
+            None => worker_deadline,
+        });
+
         let handle = tokio::task::spawn_blocking(move || {
             let _guard = ZombieGuard {
                 state: state_for_task,
@@ -227,7 +231,7 @@ impl ThreeD {
             }
         });
 
-        match tokio::time::timeout(Duration::from_millis(self.limits.eval_ms), handle).await {
+        match tokio::time::timeout(eval_timeout, handle).await {
             Ok(Ok(result)) => result,
             Ok(Err(join_err)) => Err(KernelError::Panic(format!(
                 "forma worker task failed: {join_err}"
