@@ -32,13 +32,24 @@ export function setNodeStageReader(next: NodeStageReader | null): void {
   reader = next ?? unknownReader
 }
 
-/** One read; a reader that throws reads as `unknown`, never an error. */
-export async function readNodeStage(engine: string): Promise<NodeStage> {
+/** A failure that says nothing about the node: the relay could not be reached (`StageReadNetworkError`, `retryable: true`). */
+export const isRetryableStageError = (e: unknown): boolean => e instanceof Error && (e as { retryable?: unknown }).retryable === true
+
+/**
+ * One read for a poll that keeps what it knows: `null` when the relay could not be reached (a dropped poll, retried at
+ * the next tick, never an error and never a reason to forget the last stage). Any other throw reads as `unknown`.
+ */
+export async function readNodeStageOrKeep(engine: string): Promise<NodeStage | null> {
   try {
     return await reader(engine)
-  } catch {
-    return UNKNOWN_STAGE
+  } catch (e) {
+    return isRetryableStageError(e) ? null : UNKNOWN_STAGE
   }
+}
+
+/** One read; a reader that throws reads as `unknown`, never an error. */
+export async function readNodeStage(engine: string): Promise<NodeStage> {
+  return (await readNodeStageOrKeep(engine)) ?? UNKNOWN_STAGE
 }
 
 export const STAGE_LABEL: Record<StageId, string> = {

@@ -12,7 +12,7 @@ import { Chip, OsGlyph, Section } from '@/components/settings/shared'
 import { OWNER_ONLY, type RowAction, type RowInput, type RowModel, STEPS, STEP_LABEL, type Step, deriveRow, isIosNode } from '@/components/settings/node-update'
 import { Button } from '@/components/ui/button'
 import { forEngine, isEngineCallError } from '@/lib/engine-call'
-import { type NodeStage, UNKNOWN_STAGE, readNodeStage } from '@/lib/node-stage'
+import { type NodeStage, UNKNOWN_STAGE, readNodeStageOrKeep } from '@/lib/node-stage'
 import { isIos } from '@/lib/platform'
 import { useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
@@ -46,8 +46,8 @@ const isOwnerRefusal = (e: unknown): boolean => e instanceof RpcError && e.code 
 
 /**
  * What a window needs while it is open: the node's live status (polled every `POLL_MS`; a node that does not answer is
- * simply not updated, the engine itself reports unreachable peers as a state) and its stage record from the relay.
- * Both stop once the window settles.
+ * simply not updated, the engine itself reports unreachable peers as a state) and its stage record from the relay
+ * (a poll the relay does not answer keeps the last stage). Both stop once the window settles.
  */
 export function useUpdateProgress(win: UpdateWindow | undefined): { live: NodeUpdateStatus | undefined; stage: NodeStage } {
   const api = useApi()
@@ -66,7 +66,9 @@ export function useUpdateProgress(win: UpdateWindow | undefined): { live: NodeUp
   useEffect(() => {
     if (!open) return
     let gone = false
-    const read = () => void readNodeStage(engine).then((s) => !gone && setStage(s))
+    // Another window or node says nothing about this one; a dropped poll (`null`) keeps the last stage read for it.
+    setStage(UNKNOWN_STAGE)
+    const read = () => void readNodeStageOrKeep(engine).then((s) => !gone && s && setStage(s))
     read()
     const t = setInterval(read, POLL_MS)
     return () => {
