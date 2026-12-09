@@ -2,7 +2,7 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, ChevronRight, MoreHorizontal, Plus, X } from 'lucide-react'
 import { useNavigate } from '@tanstack/react-router'
-import { useVirtualizer } from '@tanstack/react-virtual'
+import { type VirtualItem, useVirtualizer } from '@tanstack/react-virtual'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { notify as toast } from '@/lib/notify'
@@ -32,6 +32,7 @@ import { isRootChat } from '@/lib/remote-roots'
 import { notAdvisor, notStudy, rootOf, subtrees } from '@/lib/session-tree'
 import { nextSelection, type SelectMode, type Ticks } from '@/lib/selection'
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
+import { toggleIn, useSidebarMemory } from '@/lib/sidebar-memory'
 import { useScope } from '@/store/engine-scope'
 import { setProtectedSessionsProvider, useSessions } from '@/store/sessions'
 import { useApprovals, useAsks, useSecretRequests } from '@/store/approvals'
@@ -436,6 +437,32 @@ export function useSidebarSessions() {
   return { sessions, subs, activeSet, recent, prompting, runningElsewhere }
 }
 
+/** The row heights the sidebar's list last measured (`takeSnapshot`), for its next mount. */
+let remembered: VirtualItem[] = []
+
+/** Which chat-list groups are folded and whether Archived is open: the sidebar's (remembered, `persist`) or a private copy. */
+function useFolds(persist: boolean) {
+  const stored = useSidebarMemory((s) => s.folded)
+  const storedArchived = useSidebarMemory((s) => s.archivedOpen)
+  const [local, setLocal] = useState<readonly string[]>([])
+  const [localArchived, setLocalArchived] = useState(false)
+  const folded = persist ? stored : local
+  const collapsed = useMemo((): ReadonlySet<string> => new Set(folded), [folded])
+  const toggleFold = useCallback(
+    (key: string) => (persist ? useSidebarMemory.getState().toggleFolded(key) : setLocal((prev) => toggleIn(prev, key))),
+    [persist],
+  )
+  const unfold = useCallback(
+    (key: string) => (persist ? useSidebarMemory.getState().unfold(key) : setLocal((prev) => prev.filter((k) => k !== key))),
+    [persist],
+  )
+  const toggleArchived = useCallback(
+    () => (persist ? useSidebarMemory.getState().toggleArchived() : setLocalArchived((prev) => !prev)),
+    [persist],
+  )
+  return { collapsed, archivedOpen: persist ? storedArchived : localArchived, toggleFold, unfold, toggleArchived }
+}
+
 /**
  * The chat list (`list_sessions`), virtualized on the sidebar's scroll container.
  * ⌘-click toggles a chat into a selection, ⇧-click extends it from the last one
@@ -465,8 +492,8 @@ export function SessionList({
   const api = useApi()
   const qc = useQueryClient()
   const navigate = useNavigate()
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
-  const [archivedOpen, setArchivedOpen] = useState(false)
+  // The sidebar remembers its folds across a close (a phone's Sheet unmounts); the broadcast picker's (`tick`) are its own.
+  const { collapsed, archivedOpen, toggleFold, unfold, toggleArchived } = useFolds(!tick)
   const isMobile = useSidebarIsMobile()
   const leaves = usePanes((s) => s.leaves)
   const open = useMemo(() => (!isMobile && leaves.length ? chatLeaves(leaves) : active ? [active] : []), [isMobile, leaves, active])
@@ -560,6 +587,7 @@ export function SessionList({
     [],
   )
   const v = useVirtualizer({
+    initialMeasurementsCache: remembered,
     count: rows.length,
     getScrollElement,
     scrollMargin: offset,
@@ -568,6 +596,14 @@ export function SessionList({
     overscan: 8,
     getItemKey,
   })
+  // Closing the sidebar (a phone's Sheet unmounts) keeps the row heights measured so far: a remount that starts from the
+  // estimates would lay the rows above the remembered scroll offset out differently, and the same offset shows other rows.
+  useEffect(
+    () => () => {
+      if (!tick) remembered = v.takeSnapshot()
+    },
+    [v, tick],
+  )
   // The rail's "Show all N →" expanded the sidebar for one section: open it if collapsed (the rows rebuild and this runs
   // again), then scroll its header to the top. `p:` without a header row (no projects) is the plain list's first day.
   const reveal = useSidebarReveal((s) => s.key)
@@ -576,7 +612,7 @@ export function SessionList({
     if (!scrollEl) return
     const project = reveal.slice(2)
     if (reveal.startsWith('p:') && collapsed.has(project)) {
-      setCollapsed((prev) => new Set([...prev].filter((k) => k !== project)))
+      unfold(project)
       return
     }
     const i = rows.findIndex((r) => r.key === reveal)
@@ -588,7 +624,7 @@ export function SessionList({
       takeReveal()
     })
     return () => cancelAnimationFrame(frame)
-  }, [reveal, scrollEl, rows, collapsed, v, tick])
+  }, [reveal, scrollEl, rows, collapsed, unfold, v, tick])
   return (
     <>
       {runningElsewhere.length > 0 && !tick && (
@@ -661,21 +697,14 @@ export function SessionList({
                 <ProjectHeader
                   project={row.project}
                   collapsed={row.collapsed}
-                  toggle={() =>
-                    setCollapsed((prev) => {
-                      const next = new Set(prev)
-                      const k = row.project ?? ''
-                      if (!next.delete(k)) next.add(k)
-                      return next
-                    })
-                  }
+                  toggle={() => toggleFold(row.project ?? '')}
                 />
               ) : 'archived' in row ? (
                 <button
                   type="button"
                   className="flex w-full items-center gap-1 px-2.5 pt-4 pb-1.5 text-xs font-semibold text-fg-tertiary"
                   aria-expanded={!row.collapsed}
-                  onClick={() => setArchivedOpen((prev) => !prev)}
+                  onClick={toggleArchived}
                 >
                   {row.collapsed ? <ChevronRight className="size-3" /> : <ChevronDown className="size-3" />}
                   <span className="truncate">Archived ({row.archived})</span>
