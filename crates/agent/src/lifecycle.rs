@@ -102,6 +102,19 @@ pub struct CreateSessionOptions {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub system: bool,
+    /// 245: Optional tool profile names to stack and freeze for this session at start.
+    /// Refused on owner chats and root `theuth` desks (Ruling 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub profiles: Option<Vec<String>>,
+    /// 245: Optional extra groups/tools added on top of `profiles`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub tools_extra: Vec<String>,
+    /// 245: Optional groups/tools unconditionally disabled (`never:` always wins except base floor).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub never: Vec<String>,
 }
 
 /// Reply to `create_session` / `resume_private`: the opened session, its

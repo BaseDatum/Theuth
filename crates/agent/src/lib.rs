@@ -32,6 +32,8 @@ pub mod auto_archive;
 /// 232: runtime hooks bridging `agent`/`schedule` to `environments`.
 pub mod env_hooks;
 pub mod pathac;
+/// 245: Profiles engine — `load_group` loop-local tool, real-request token measurement, and DTOs.
+pub mod profiles;
 /// Artifacts RPC methods and typed clients.
 pub mod rpc_artifacts;
 pub mod rpc_attachments;
@@ -56,6 +58,8 @@ pub mod rpc_machines;
 pub mod rpc_messaging;
 /// Notebooks RPC methods and typed clients.
 pub mod rpc_notebooks;
+/// Profiles engine RPC methods (`profiles_list`, `profile_put`, `profile_delete`, `session_loadout`, `session_restart_with_profiles`).
+pub mod rpc_profiles;
 /// System prompt section RPC methods (list, edit, and reset core and plugin sections).
 pub mod rpc_prompts;
 pub mod rpc_session_state;
@@ -97,6 +101,7 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
         rpc_engine::rpc_module(server.clone()),
         rpc_machines::rpc_module(server.clone()),
         rpc_skills::rpc_module(server.clone()),
+        rpc_profiles::rpc_module(server.clone()),
         rpc_prompts::rpc_module(server.clone()),
         rpc_suffixes::rpc_module(server.clone()),
         rpc_timezones::rpc_module(server.clone()),
@@ -388,6 +393,15 @@ pub use supervisor::{
     ThawFromBackground, suspend_engine, suspended, thaw_engine,
 };
 #[cfg(not(target_os = "ios"))]
+pub use profiles::{
+    LOAD_GROUP_NAME, LoadGroupArgs, ProfileSummary, RestartWithProfilesResult, SessionLoadoutEvent,
+    SessionLoadoutInfo,
+};
+pub use supervisor::{
+    GetProfileMeasureConfig, GetSessionLoadout, InstallSessionLoadout, ProfileMeasureConfig,
+    RecordSessionError,
+    RestartWithProfiles,
+};
 pub use supervisor::{RegisterNode, UnregisterNode};
 #[cfg(feature = "test-support")]
 pub use supervisor::{spawn_engine_agents, spawn_test_agents};
@@ -1904,6 +1918,18 @@ pub struct SetMemoryDefaults {
 /// meeting plugin refresh their copies.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct MemoryDefaultsChanged(pub MemoryDefaults);
+
+/// 245: Internal bus event published when [`RestartWithProfiles`] replaces a desk session so
+/// `Roster` repoints `desks[desk].session` and `Shared::desk` to `new_session`.
+#[derive(Clone, Debug)]
+pub struct DeskSessionRestarted {
+    /// Agent/desk name (`sessions.desk`).
+    pub desk: String,
+    /// Archived previous desk session.
+    pub old_session: SessionId,
+    /// Fresh desk session replacing `old_session`.
+    pub new_session: SessionId,
+}
 
 /// `ask` → `Result<EpochsSettings, String>`: the live epochs compaction settings
 /// (`agent.compact_at` and `agent.compaction.*`).

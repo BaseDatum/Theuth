@@ -4433,6 +4433,8 @@ struct Turn {
     /// 235 §6: `log_describe` / `log_search` / `log_read` / `log_query` (+ `ledger`)
     /// are in this turn's direct tool list.
     log_listed: bool,
+    /// 245: `load_group` loop-local tool is offered when the session's loadout has on-request groups.
+    load_group_on: bool,
     /// 235 §12: count and elapsed milliseconds of log tool calls this turn (for `log: turn`).
     log_calls: u32,
     log_ms: u64,
@@ -5540,6 +5542,51 @@ fn invalid_cells(
         .collect()
 }
 
+/// 245: fetch `(hidden_groups, frozen_loadout)` in one boxed non-inlined future so
+/// `Turn::rebase` adds zero extra `.await` states to its debug stack frame.
+#[inline(never)]
+fn fetch_visibility_boxed(
+    registry: &ActorRef<ToolRegistry>,
+    session: SessionId,
+) -> futures::future::BoxFuture<'_, (HashSet<String>, Option<Box<tools::SessionLoadout>>)> {
+    Box::pin(async move {
+        let hidden = registry
+            .ask(HiddenGroups(Some(session)))
+            .await
+            .unwrap_or_default();
+        let loadout = registry
+            .ask(tools::GetLoadout(session))
+            .await
+            .ok()
+            .flatten()
+            .map(Box::new);
+        (hidden, loadout)
+    })
+}
+
+/// 245: append the one-line-per-group `## On-request tool groups` menu when applicable,
+/// returning whether the loop-local `load_group` tool should be offered.
+#[inline(never)]
+fn apply_loadout_menu(
+    baseline: &mut String,
+    loadout: Option<&tools::SessionLoadout>,
+    advisor: bool,
+    contact: bool,
+) -> bool {
+    if advisor || contact {
+        return false;
+    }
+    let Some(l) = loadout else {
+        return false;
+    };
+    let menu = tools::on_request_menu(l);
+    if !menu.is_empty() {
+        baseline.push_str("\n\n");
+        baseline.push_str(&menu);
+    }
+    l.has_on_request_groups()
+}
+
 impl Turn {
     /// 171 §9.2 (W-i): the `<cell_error>` for this finished reply, at most
     /// `cells.correct_rounds` per turn and only where the `## User cells` block is taught
@@ -5610,7 +5657,7 @@ impl Turn {
 const APP_TOOL: &str = "app";
 
 /// One `ToolSpec` → provider tool definition; only `app` requests eager input streaming.
-fn direct_tool(s: ToolSpec) -> Tool {
+pub(crate) fn direct_tool(s: ToolSpec) -> Tool {
     let eager = s.name == APP_TOOL;
     let tool = Tool::new(s.name)
         .with_description(s.description)
@@ -5743,6 +5790,7 @@ impl Turn {
             refusal_trimmed: false,
             endless_listed: false,
             log_listed: false,
+            load_group_on: false,
             log_calls: 0,
             log_ms: 0,
             log_cache_read: 0,
@@ -8685,10 +8733,7 @@ impl Turn {
             self.shared.store.effective_notebook(prompt_subject).await,
             Ok(Some(_))
         );
-        let hidden_groups = registry
-            .ask(HiddenGroups(Some(self.shared.id)))
-            .await
-            .unwrap_or_default();
+        let (hidden_groups, loadout) = fetch_visibility_boxed(registry, self.shared.id).await;
         let context_marks_on = !hidden_groups.contains("context");
         let mut prompts = registry.ask(ListPrompts).await.unwrap_or_default();
         if !self.shared.cfg.knowledge_peek {
@@ -8813,7 +8858,7 @@ impl Turn {
             // (the input's `<time …/>` stamp does) and ends with VIEW_DOC / LOG_DOC,
             // so it is byte-identical across turns and days.
             let endless = self.view.is_some();
-            let mut b = frame::baseline_dated(
+            let mut b = frame::baseline_dated_with_skills(
                 &self.shared.rt.data_dir,
                 identity.as_deref(),
                 &peer_line,
@@ -8825,6 +8870,7 @@ impl Turn {
                 self.consult.is_some(),
                 !endless,
                 &self.cwd,
+                loadout.as_deref(),
             );
             // 212 §10: the status sentence only where `set_status` is offered; constant
             // per session, so the prompt stays cache-stable.
@@ -8878,6 +8924,9 @@ impl Turn {
                 self.runtime_names.insert(s.name.clone());
             }
         }
+        // 245: one-line-per-group menu for unloaded `on_request` groups in the session's loadout.
+        self.load_group_on = apply_loadout_menu(&mut baseline, loadout.as_deref(), advisor, contact);
+        drop(loadout);
         // Model-directed context trimming/pinning guidance under the context-mode section
         // (placed before LOG_DOC/VIEW_DOC so those continue to close the system prompt).
         if context_marks_on
@@ -8986,6 +9035,10 @@ impl Turn {
                     .into_iter()
                     .filter(|s| listed(&s.name)),
             );
+            specs.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        if self.load_group_on {
+            specs.push(crate::profiles::load_group_spec());
             specs.sort_by(|a, b| a.name.cmp(&b.name));
         }
         specs.retain(|s| local_ok(&s.name));
@@ -10101,7 +10154,8 @@ impl Turn {
                     let outcome = match first.take() {
                         Some(r) => r,
                         None => {
-                            let r = self.round(registry, turn, rounds).await;
+                            // Boxed like `rebase`: `round`'s state machine is large in debug builds.
+                            let r = Box::pin(self.round(registry, turn, rounds)).await;
                             // 178 W3: prelude + first round done → the resume slot goes.
                             self.resume_slot = None;
                             r
@@ -11517,10 +11571,12 @@ impl Turn {
         let consulting = self.consult.is_some();
         let endless = self.endless_listed;
         let log_mode = self.log_listed;
+        let load_group_on = self.load_group_on;
         let local = |name: &str| {
             name == todo::NAME
                 || name == status::NAME
                 || name == repl::NAME
+                || (load_group_on && name == crate::profiles::LOAD_GROUP_NAME)
                 || crate::context_marks::is_local(name)
                 || (advisor && name == advisor::advise::NAME)
                 || (consulting && name == advisor::consult::NAME)
@@ -11654,8 +11710,10 @@ impl Turn {
                     }
                     out = self.consult_advisor(&call.fn_arguments) => out,
                 }
-            } else if crate::context_marks::is_local(&call.fn_name) {
-                self.run_context_mark(&call.fn_name, &call.fn_arguments)
+            } else if (load_group_on && call.fn_name == crate::profiles::LOAD_GROUP_NAME)
+                || crate::context_marks::is_local(&call.fn_name)
+            {
+                self.run_load_group_or_context_mark(registry, &call.fn_name, &call.fn_arguments)
                     .await
             } else if log_mode && log_tools::is_local(&call.fn_name) {
                 let t0 = Instant::now();
@@ -11761,6 +11819,25 @@ impl Turn {
         }
         self.finish_batch(turn, calls, outputs, cancelled, plan, restart)
             .await
+    }
+
+    /// 245: dispatch `load_group` or `trim`/`pin` in a single boxed future so `Turn::execute`
+    /// adds zero extra `.await` states to its debug stack frame.
+    #[inline(never)]
+    fn run_load_group_or_context_mark<'a>(
+        &'a mut self,
+        registry: &'a ActorRef<ToolRegistry>,
+        name: &'a str,
+        args: &'a serde_json::Value,
+    ) -> futures::future::BoxFuture<'a, ToolOutput> {
+        Box::pin(async move {
+            if name == crate::profiles::LOAD_GROUP_NAME {
+                crate::profiles::execute_load_group(registry, &self.shared.store, self.shared.id, args)
+                    .await
+            } else {
+                self.run_context_mark(name, args).await
+            }
+        })
     }
 
     /// `tool_calls → started` for a loop-local call (109 §3.3 step 6).

@@ -247,6 +247,9 @@ fn file_of(
         streams: 1,
         suggestions,
         limits,
+        profiles: None,
+        tools_extra: Vec::new(),
+        never: Vec::new(),
         environments: crate::file::normalize_environments(a.environments.unwrap_or_default()),
         body: a.charter,
     })
@@ -290,6 +293,9 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         streams,
         suggestions: prev_suggestions,
         limits: prev_limits,
+        profiles,
+        tools_extra,
+        never,
         environments: prev_environments,
         body: _,
     } = prev.clone();
@@ -360,6 +366,9 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         streams,
         suggestions: suggestions.unwrap_or(prev_suggestions),
         limits,
+        profiles,
+        tools_extra,
+        never,
         environments: match environments {
             Some(list) => crate::file::normalize_environments(list),
             None => prev_environments,
