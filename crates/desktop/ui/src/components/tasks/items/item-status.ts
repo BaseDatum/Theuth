@@ -1,23 +1,27 @@
 // The shared look of an item: its status pill, the progress bar over its tasks and the one-line counts. Pure data, no
-// React, so the items board and the item graph draw the same colours and say the same words.
+// React, so the items board and the item graph draw the same colours and say the same words. Colours are theme tokens
+// (`var(--…)` strings, light and dark alike), never literals; `tasks/theme-tokens.guard.test.ts` keeps it so.
 
 import type { Item, ItemCounts, ItemStatus } from '@/rpc/bindings/method.tasks.output'
 
+/** A tinted wash of a token colour (a pill's fill, a border): `pct` percent of it over transparent. */
+export const tint = (colour: string, pct: number): string => `color-mix(in srgb, ${colour} ${pct}%, transparent)`
+
 /** The pill of an item's status. The engine computes the status; the UI never infers it from the tasks. */
 export const ITEM_STATUS: Record<ItemStatus, { label: 'Moving' | 'In review' | 'Waiting' | 'Ready' | 'Done'; colour: string }> = {
-  moving: { label: 'Moving', colour: '#16a34a' },
-  in_review: { label: 'In review', colour: '#2563eb' },
-  waiting: { label: 'Waiting', colour: '#d97706' },
-  ready: { label: 'Ready', colour: '#6b7280' },
-  done: { label: 'Done', colour: '#a8a29e' },
+  moving: { label: 'Moving', colour: 'var(--status-success-fg)' },
+  in_review: { label: 'In review', colour: 'var(--status-info-fg)' },
+  waiting: { label: 'Waiting', colour: 'var(--status-warning-fg)' },
+  ready: { label: 'Ready', colour: 'var(--muted-foreground)' },
+  done: { label: 'Done', colour: 'var(--fg-tertiary)' },
 }
 
 /** The task states the bar draws, in bar order. `todo` reads "ready" (it is the next thing to pick up). */
 export const SEGMENTS = [
-  { key: 'doing', label: 'doing', colour: '#16a34a' },
-  { key: 'review', label: 'review', colour: '#2563eb' },
-  { key: 'blocked', label: 'blocked', colour: '#d97706' },
-  { key: 'todo', label: 'ready', colour: '#9ca3af' },
+  { key: 'doing', label: 'doing', colour: 'var(--status-success-fg)' },
+  { key: 'review', label: 'review', colour: 'var(--status-info-fg)' },
+  { key: 'blocked', label: 'blocked', colour: 'var(--status-warning-fg)' },
+  { key: 'todo', label: 'ready', colour: 'var(--fg-tertiary)' },
 ] as const satisfies readonly { key: keyof ItemCounts; label: string; colour: string }[]
 
 export type SegmentKey = (typeof SEGMENTS)[number]['key']

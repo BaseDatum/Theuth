@@ -110,7 +110,7 @@ export function TaskPanel({ id, known, onSelect, onClose }: { id: string; known:
   return (
     <aside
       aria-label="Task editor"
-      className="absolute inset-y-0 right-0 z-10 flex max-w-full flex-col border-l border-border-subtle bg-background shadow-[-8px_0_24px_-12px_rgb(0_0_0/0.25)]"
+      className="absolute inset-y-0 right-0 z-10 flex max-w-full flex-col border-l border-border-subtle bg-background shadow-[-8px_0_24px_-12px_color-mix(in_srgb,var(--foreground)_25%,transparent)]"
       style={{ width: PANEL_W }}
     >
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border-subtle pr-1.5 pl-3">

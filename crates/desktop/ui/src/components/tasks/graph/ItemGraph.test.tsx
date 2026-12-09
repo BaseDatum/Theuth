@@ -49,6 +49,13 @@ test('one real button per item with its name, status word, task count, waiting-o
   expect(fill.style.width).toBe('37.5%')
 })
 
+test('the status shows in theme tokens on the pill and the progress fill; the card itself stays neutral', async () => {
+  const host = await mount([ALPHA])
+  const a = box(host, 'a')
+  expect(a.style.borderColor).toBe('')
+  expect(a.querySelector<HTMLElement>('[data-progress]')!.style.background).toBe('var(--status-success-fg)')
+})
+
 test('the status word is the engine\'s, never worked out from the counts', async () => {
   // every task done, but the engine says the item is Waiting (say, a decision is open): the box says Waiting
   const host = await mount([item('a', 'A', { status: 'waiting', counts: counts({ done: 4 }) })])
