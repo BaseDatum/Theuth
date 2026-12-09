@@ -140,6 +140,17 @@ test('a stored profile the engine does not know shows as missing with a warning 
   expect(saveButton(host).disabled).toBe(false)
 })
 
+test('a missing profile is left out of the numbers and the result says the next session will refuse to start until it is removed', async () => {
+  e.files.writer = agentFile('writer', { profiles: ['gone', 'research'] })
+  const host = await open()
+  const notice = q(host, '[aria-labelledby=ap-result] [role=alert]')
+  expect(notice.textContent).toContain('The next session will refuse to start')
+  expect(notice.textContent).toContain('gone')
+  expect(state(host, 'files')).toBe('included')
+  await click(profileBox(host, 'gone'))
+  expect(host.querySelector('[aria-labelledby=ap-result] [role=alert]')).toBeNull()
+})
+
 test("the engine's refusal reads inline and keeps the draft", async () => {
   e.refuse = new RpcError(-32602, 'unknown profile `ops`')
   const host = await open()
