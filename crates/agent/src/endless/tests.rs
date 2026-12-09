@@ -4594,3 +4594,426 @@ fn desk_log_long_tail_default_and_override_precedence() {
         (16_000, 48_000)
     );
 }
+
+async fn seed_settled_usd_spend(store: &Store, owner: SessionId, req: &str, nanos: u64) {
+    let call = store
+        .reserve_call(
+            owner,
+            req,
+            0,
+            None,
+            crate::cost::CallKind::Round,
+            Some("fake"),
+            Some("fake/session"),
+        )
+        .await
+        .unwrap();
+    store.mark_dispatched(&call).await.unwrap();
+    store
+        .settle_call(
+            &call,
+            crate::cost::CallStatus::Settled,
+            crate::cost::CostObservation {
+                returned: Some(crate::cost::Money {
+                    currency: "USD".into(),
+                    nanos,
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn endless_compactor_build_refused_and_paused_by_tree_budget() {
+    let (_dir, endless, store, echo, root) = harness_with(cfg_137f(None)).await;
+    let child = SessionId::new();
+    store
+        .create_session(child, "fake/session", Some(root), None, None)
+        .await
+        .unwrap();
+    // Root has a $0.50 tree budget and has already spent $0.55; child has $0 own spend.
+    store
+        .set_budget(
+            root,
+            Some(&crate::Budget {
+                nanos: 500_000_000,
+                currency: "USD".into(),
+                since: "2000-01-01T00:00:00+00:00".into(),
+            }),
+        )
+        .await
+        .unwrap();
+    seed_settled_usd_spend(&store, root, "root-spent-tree", 550_000_000).await;
+
+    store
+        .set_session_memory(child, MemoryMode::Endless)
+        .await
+        .unwrap();
+    seed_many(&store, child, 4, &[]).await;
+    endless.attach(child, attached()).await.unwrap();
+
+    eventually("paused by tree_budget", || async {
+        endless
+            .memory(child)
+            .await
+            .unwrap()
+            .backlog
+            .is_some_and(|b| b.paused && b.paused_by.as_deref() == Some("tree_budget"))
+    })
+    .await;
+
+    assert_eq!(
+        store
+            .endless_meta(child)
+            .await
+            .unwrap()
+            .paused_by
+            .as_deref(),
+        Some("tree_budget")
+    );
+    assert!(
+        endless_call_rows(&store, child).await.is_empty(),
+        "no model_calls row reserved when tree budget refuses compactor build"
+    );
+    assert_eq!(*echo.calls.lock(), 0, "compactor must not be called");
+
+    // No error loop or retry storm while paused.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        *echo.calls.lock(),
+        0,
+        "no retry storm while tree-budget paused"
+    );
+    assert!(endless_call_rows(&store, child).await.is_empty());
+}
+
+#[tokio::test]
+async fn endless_describe_call_refused_and_paused_by_tree_budget() {
+    let seer = Seer::new(true);
+    let (_dir, endless, store, root) = harness_for(cfg_p1(16), seer.clone()).await;
+    let child = SessionId::new();
+    store
+        .create_session(child, "fake/session", Some(root), None, None)
+        .await
+        .unwrap();
+    store
+        .set_budget(
+            root,
+            Some(&crate::Budget {
+                nanos: 500_000_000,
+                currency: "USD".into(),
+                since: "2000-01-01T00:00:00+00:00".into(),
+            }),
+        )
+        .await
+        .unwrap();
+    seed_settled_usd_spend(&store, root, "root-spent-describe", 550_000_000).await;
+
+    store
+        .set_session_memory(child, MemoryMode::Endless)
+        .await
+        .unwrap();
+    seed_images(&store, child).await;
+    endless.attach(child, attached()).await.unwrap();
+    endless
+        .start_generation(child, None, 1_000_000, false)
+        .await
+        .unwrap();
+    assert!(
+        store.endless_meta(child).await.unwrap().paused_by.is_none(),
+        "not paused before describe_left runs"
+    );
+
+    endless
+        .describe_left(child, 0, i64::MAX, None)
+        .expect("a description job")
+        .await
+        .unwrap();
+
+    assert_eq!(seer.described.load(Ordering::SeqCst), 0);
+    assert!(
+        endless_call_rows(&store, child).await.is_empty(),
+        "no model_calls row reserved when tree budget refuses describe_call"
+    );
+    assert_eq!(
+        store
+            .endless_meta(child)
+            .await
+            .unwrap()
+            .paused_by
+            .as_deref(),
+        Some("tree_budget")
+    );
+    assert_eq!(
+        endless
+            .memory(child)
+            .await
+            .unwrap()
+            .backlog
+            .and_then(|b| b.paused_by)
+            .as_deref(),
+        Some("tree_budget")
+    );
+    assert_eq!(l0(&store, child, 0).await.text, "user: [image: photo.png]");
+}
+
+#[tokio::test]
+async fn endless_compactor_build_refused_and_paused_by_session_budget() {
+    let (_dir, endless, store, echo, root) = harness_with(cfg_137f(None)).await;
+    let child = SessionId::new();
+    store
+        .create_session(child, "fake/session", Some(root), None, None)
+        .await
+        .unwrap();
+    // Generous root budget ($10.00), tight per-session budget ($0.50) already spent on child.
+    store
+        .set_budget(
+            root,
+            Some(&crate::Budget {
+                nanos: 10_000_000_000,
+                currency: "USD".into(),
+                since: "2000-01-01T00:00:00+00:00".into(),
+            }),
+        )
+        .await
+        .unwrap();
+    store
+        .set_budget(
+            child,
+            Some(&crate::Budget {
+                nanos: 500_000_000,
+                currency: "USD".into(),
+                since: "2000-01-01T00:00:00+00:00".into(),
+            }),
+        )
+        .await
+        .unwrap();
+    seed_settled_usd_spend(&store, child, "child-spent-session", 550_000_000).await;
+
+    store
+        .set_session_memory(child, MemoryMode::Endless)
+        .await
+        .unwrap();
+    seed_many(&store, child, 4, &[]).await;
+    endless.attach(child, attached()).await.unwrap();
+
+    eventually("paused by session_budget", || async {
+        endless
+            .memory(child)
+            .await
+            .unwrap()
+            .backlog
+            .is_some_and(|b| b.paused && b.paused_by.as_deref() == Some("session_budget"))
+    })
+    .await;
+
+    assert_eq!(
+        store
+            .endless_meta(child)
+            .await
+            .unwrap()
+            .paused_by
+            .as_deref(),
+        Some("session_budget")
+    );
+    assert!(
+        endless_call_rows(&store, child).await.is_empty(),
+        "no model_calls row reserved when per-session budget refuses compactor build"
+    );
+    assert_eq!(*echo.calls.lock(), 0, "compactor must not be called");
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        *echo.calls.lock(),
+        0,
+        "no retry storm while session-budget paused"
+    );
+    assert!(endless_call_rows(&store, child).await.is_empty());
+}
+
+#[tokio::test]
+async fn endless_describe_call_refused_and_paused_by_session_budget() {
+    let seer = Seer::new(true);
+    let (_dir, endless, store, root) = harness_for(cfg_p1(16), seer.clone()).await;
+    let child = SessionId::new();
+    store
+        .create_session(child, "fake/session", Some(root), None, None)
+        .await
+        .unwrap();
+    store
+        .set_budget(
+            root,
+            Some(&crate::Budget {
+                nanos: 10_000_000_000,
+                currency: "USD".into(),
+                since: "2000-01-01T00:00:00+00:00".into(),
+            }),
+        )
+        .await
+        .unwrap();
+    store
+        .set_budget(
+            child,
+            Some(&crate::Budget {
+                nanos: 500_000_000,
+                currency: "USD".into(),
+                since: "2000-01-01T00:00:00+00:00".into(),
+            }),
+        )
+        .await
+        .unwrap();
+    seed_settled_usd_spend(&store, child, "child-spent-describe", 550_000_000).await;
+
+    store
+        .set_session_memory(child, MemoryMode::Endless)
+        .await
+        .unwrap();
+    seed_images(&store, child).await;
+    endless.attach(child, attached()).await.unwrap();
+    endless
+        .start_generation(child, None, 1_000_000, false)
+        .await
+        .unwrap();
+    assert!(
+        store.endless_meta(child).await.unwrap().paused_by.is_none(),
+        "not paused before describe_left runs"
+    );
+
+    endless
+        .describe_left(child, 0, i64::MAX, None)
+        .expect("a description job")
+        .await
+        .unwrap();
+
+    assert_eq!(seer.described.load(Ordering::SeqCst), 0);
+    assert!(
+        endless_call_rows(&store, child).await.is_empty(),
+        "no model_calls row reserved when per-session budget refuses describe_call"
+    );
+    assert_eq!(
+        store
+            .endless_meta(child)
+            .await
+            .unwrap()
+            .paused_by
+            .as_deref(),
+        Some("session_budget")
+    );
+    assert_eq!(
+        endless
+            .memory(child)
+            .await
+            .unwrap()
+            .backlog
+            .and_then(|b| b.paused_by)
+            .as_deref(),
+        Some("session_budget")
+    );
+    assert_eq!(l0(&store, child, 0).await.text, "user: [image: photo.png]");
+}
+
+#[tokio::test]
+async fn endless_call_holds_tree_reservation_until_settle() {
+    struct Gated {
+        entered: Arc<tokio::sync::Notify>,
+        proceed: Arc<tokio::sync::Notify>,
+        model: models::Resolved,
+    }
+    impl Compactor for Gated {
+        fn compress<'a>(
+            &'a self,
+            _ctx: &'a str,
+            convo: &'a [ChatMessage],
+        ) -> BoxFuture<'a, Result<Reply, String>> {
+            let line = echo_line(convo);
+            Box::pin(async move {
+                self.entered.notify_one();
+                self.proceed.notified().await;
+                Ok(Reply {
+                    text: line,
+                    usage: None,
+                    latency: Duration::from_millis(1),
+                    ..Default::default()
+                })
+            })
+        }
+        fn model(&self) -> &models::Resolved {
+            &self.model
+        }
+    }
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let proceed = Arc::new(tokio::sync::Notify::new());
+    let gated = Arc::new(Gated {
+        entered: entered.clone(),
+        proceed: proceed.clone(),
+        model: super::pump::resolved_for_tests("fake/compactor"),
+    });
+    let (_dir, endless, store, root) = harness_for(cfg_137f(None), gated).await;
+    let child = SessionId::new();
+    store
+        .create_session(child, "fake/session", Some(root), None, None)
+        .await
+        .unwrap();
+    // Root budget $0.50; seed one settled call for `fake/compactor` at $0.20 so estimate = $0.20.
+    store
+        .set_budget(
+            root,
+            Some(&crate::Budget {
+                nanos: 500_000_000,
+                currency: "USD".into(),
+                since: "2000-01-01T00:00:00+00:00".into(),
+            }),
+        )
+        .await
+        .unwrap();
+    let seed = store
+        .reserve_call(
+            root,
+            "seed-compactor-est",
+            0,
+            None,
+            crate::cost::CallKind::Endless,
+            Some("fake"),
+            Some("fake/compactor"),
+        )
+        .await
+        .unwrap();
+    store.mark_dispatched(&seed).await.unwrap();
+    store
+        .settle_call(
+            &seed,
+            crate::cost::CallStatus::Settled,
+            crate::cost::CostObservation {
+                returned: Some(crate::cost::Money {
+                    currency: "USD".into(),
+                    nanos: 200_000_000,
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    store
+        .set_session_memory(child, MemoryMode::Endless)
+        .await
+        .unwrap();
+    seed_many(&store, child, 1, &[]).await;
+    endless.attach(child, attached()).await.unwrap();
+
+    entered.notified().await;
+    assert_eq!(
+        store.tree_reservations().snapshot(root, "USD"),
+        (200_000_000, 1),
+        "in-flight endless compactor call must hold its tree reservation guard"
+    );
+
+    proceed.notify_one();
+    eventually("reservation released after endless settle", || async {
+        store.tree_reservations().snapshot(root, "USD") == (0, 0)
+    })
+    .await;
+}

@@ -48,6 +48,10 @@ struct TreeReservedBucket {
     /// Subtracted from SQLite's in-flight count so in-process calls are never double-counted
     /// while untracked DB rows (e.g. direct `reserve_call` or replicated rows) still count.
     committed_rows: u64,
+    /// Number of live (unreleased) [`TreeReservationGuard`]s referencing this bucket.
+    /// The bucket is removed only when `live_guards == 0` so a zero-estimate release
+    /// cannot delete the bucket while another guard is between `reserve` and `mark_row_committed`.
+    live_guards: u64,
 }
 
 impl TreeBudgetReservations {
@@ -85,6 +89,7 @@ impl TreeBudgetReservations {
             let mut active = self.active.lock();
             let entry = active.entry((root, currency.clone())).or_default();
             entry.nanos = entry.nanos.saturating_add(nanos);
+            entry.live_guards = entry.live_guards.saturating_add(1);
         }
         TreeReservationGuard {
             tracker: Arc::clone(self),
@@ -112,9 +117,10 @@ impl TreeReservationGuard {
     pub(crate) fn mark_row_committed(&mut self) {
         if !self.committed_row && !self.released {
             let mut active = self.tracker.active.lock();
-            if let Some(entry) = active.get_mut(&(self.root, self.currency.clone())) {
-                entry.committed_rows = entry.committed_rows.saturating_add(1);
-            }
+            let entry = active
+                .entry((self.root, self.currency.clone()))
+                .or_default();
+            entry.committed_rows = entry.committed_rows.saturating_add(1);
             self.committed_row = true;
         }
     }
@@ -132,7 +138,8 @@ impl TreeReservationGuard {
             if self.committed_row {
                 entry.committed_rows = entry.committed_rows.saturating_sub(1);
             }
-            if entry.nanos == 0 && entry.committed_rows == 0 {
+            entry.live_guards = entry.live_guards.saturating_sub(1);
+            if entry.live_guards == 0 {
                 active.remove(&key);
             }
         }
@@ -900,6 +907,37 @@ impl Store {
         .fetch_optional(&self.read)
         .await?;
         root.as_deref().map(parse_id).transpose()
+    }
+
+    /// Resolve `owner`'s accounting root and that root's configured budget in one
+    /// indexed query on the hot path (`cost_owners` LEFT JOIN `sessions`), falling
+    /// back to [`Store::owner_root`] + [`Store::budget`] if `cost_owners` lacks a row.
+    pub(crate) async fn owner_root_budget(
+        &self,
+        owner: SessionId,
+    ) -> anyhow::Result<Option<(SessionId, Option<crate::Budget>)>> {
+        let sid = owner.to_string();
+        if let Some((root, budget_json)) = sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT c.root_id, s.budget \
+             FROM cost_owners c \
+             LEFT JOIN sessions s ON s.id = c.root_id \
+             WHERE c.id = ?1",
+        )
+        .bind(&sid)
+        .fetch_optional(&self.read)
+        .await?
+        {
+            let root_id = parse_id(&root)?;
+            let budget = budget_json
+                .map(|s| serde_json::from_str::<crate::Budget>(&s))
+                .transpose()?;
+            return Ok(Some((root_id, budget)));
+        }
+        let Some(root_id) = self.owner_root(owner).await? else {
+            return Ok(None);
+        };
+        let budget = self.budget(root_id).await?;
+        Ok(Some((root_id, budget)))
     }
 
     /// `(settled_nanos, in_flight_count, next_call_estimate)` over every owner
@@ -3213,6 +3251,46 @@ mod tests {
         assert!(
             !est_plan_text.contains("SCAN "),
             "estimate query must not full-scan any table: {est_plan_text}"
+        );
+    }
+
+    #[test]
+    fn tree_reservations_zero_estimate_release_does_not_drop_other_guards_bucket() {
+        let tracker = Arc::new(TreeBudgetReservations::default());
+        let root = SessionId::new();
+
+        // Two concurrent guards with estimate == 0 share the same (root, "USD") bucket.
+        let mut g1 = tracker.reserve(root, "USD".into(), 0);
+        let mut g2 = tracker.reserve(root, "USD".into(), 0);
+
+        // Interleaving: g1 releases BEFORE g2 commits its DB row.
+        // Without live-guard tracking, g1's release sees (nanos=0, committed_rows=0)
+        // and deletes the bucket, so g2.mark_row_committed() misses the bucket while
+        // still setting g2.committed_row = true and later decrements g3's committed_rows.
+        g1.release();
+        g2.mark_row_committed();
+        assert_eq!(
+            tracker.snapshot(root, "USD"),
+            (0, 1),
+            "g2's committed_row must still be tracked after zero-estimate g1 released"
+        );
+
+        let mut g3 = tracker.reserve(root, "USD".into(), 100);
+        g3.mark_row_committed();
+        assert_eq!(tracker.snapshot(root, "USD"), (100, 2));
+
+        g2.release();
+        assert_eq!(
+            tracker.snapshot(root, "USD"),
+            (100, 1),
+            "releasing g2 must not corrupt g3's committed_rows"
+        );
+
+        g3.release();
+        assert_eq!(tracker.snapshot(root, "USD"), (0, 0));
+        assert!(
+            tracker.active.lock().is_empty(),
+            "bucket removed once all live guards release"
         );
     }
 

@@ -1655,7 +1655,13 @@ pub(crate) fn describe_left(
                         continue;
                     };
                     let Some(r) = describe_call(&state, c, i, &b, &cancel).await else {
-                        tracing::info!(session = %state.session, unit = i, "endless: image description skipped; settling paused by spend");
+                        let by = state
+                            .live
+                            .lock()
+                            .paused_by
+                            .clone()
+                            .unwrap_or_else(|| "spend".to_owned());
+                        tracing::info!(session = %state.session, unit = i, paused_by = %by, "endless: image description skipped; settling paused");
                         continue;
                     };
                     match r {
@@ -1724,30 +1730,16 @@ async fn describe_call(
         }
         None => None,
     };
-    if state.live.lock().paused_by.as_deref() == Some("spend") || spend_capped(state, &cfg).await {
+    if is_budget_or_spend_paused(&state.live.lock()) || spend_capped(state, &cfg).await {
         return None;
     }
     let model = c.model();
     let request_id = format!("endless:describe:{i}:{}", uuid::Uuid::now_v7());
-    let reserved = match state
-        .store
-        .reserve_call(
-            state.session,
-            &request_id,
-            0,
-            None,
-            CallKind::Endless,
-            model.provider.as_deref(),
-            Some(&model.id),
-        )
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => return Some(Err(format!("reserve: {e}"))),
+    let reserved = match reserve_endless_call(state, &request_id, model).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return None,
+        Err(e) => return Some(Err(e)),
     };
-    if let Err(e) = state.store.mark_dispatched(&reserved).await {
-        tracing::warn!(error = %e, "endless: mark_dispatched");
-    }
     // R3-5: bounded like a compactor job's attempt (E6: after the permit).
     let attempt = Duration::from_secs(u64::from(if c.local().is_some() {
         cfg.local_attempt_secs.clamp(30, 7_200)
@@ -1765,9 +1757,7 @@ async fn describe_call(
         Err(_) => (CallStatus::Failed, None),
     };
     let obs = compactor::observation(usage.as_ref(), model);
-    if let Err(e) = state.store.settle_call(&reserved, status, obs).await {
-        tracing::warn!(error = %e, "endless: settle_call");
-    }
+    reserved.settle_obs(status, obs).await;
     Some(r)
 }
 
@@ -2754,6 +2744,98 @@ fn fit_ctx(ctx: &str, max: usize) -> std::borrow::Cow<'_, str> {
     format!("{OPEN}{}", &body[from..]).into()
 }
 
+/// Settling is already paused for spend or a session/tree money budget.
+fn is_budget_or_spend_paused(live: &Live) -> bool {
+    matches!(
+        live.paused_by.as_deref(),
+        Some("spend" | "session_budget" | "tree_budget")
+    )
+}
+
+/// Persist and publish a settling pause (shared by the G11 day spend cap and
+/// per-session / call-tree money budget refusals).
+async fn pause_by(state: &State, reason: &str) {
+    if let Err(e) = state
+        .store
+        .set_endless_paused(state.session, Some(reason), None)
+        .await
+    {
+        tracing::warn!(session = %state.session, reason, error = %e, "endless: persist settling pause");
+    }
+    {
+        let mut live = state.live.lock();
+        live.paused_by = Some(reason.to_owned());
+        live.dirty = true;
+    }
+    state.built_tx.send_modify(|v| *v += 1);
+    state.wake.notify_one();
+}
+
+/// Reserve one endless model call through [`crate::loop_::Reserved::open`],
+/// enforcing both the session's per-session money budget and its call tree's
+/// root budget (with in-flight reservations). When either budget refuses the
+/// call, settling pauses cleanly (`paused_by: "session_budget"` or
+/// `"tree_budget"`) and `Ok(None)` is returned.
+async fn reserve_endless_call(
+    state: &State,
+    request_id: &str,
+    model: &models::Resolved,
+) -> Result<Option<crate::loop_::Reserved>, String> {
+    let budget = state
+        .store
+        .budget(state.session)
+        .await
+        .map_err(|e| format!("budget: {e}"))?;
+    match crate::loop_::Reserved::open(
+        &state.store,
+        &state.rt,
+        state.session,
+        request_id,
+        0,
+        None,
+        CallKind::Endless,
+        model,
+        budget.as_ref(),
+    )
+    .await
+    {
+        Ok(reserved) => Ok(Some(reserved)),
+        Err(crate::loop_::Refused::Budget {
+            spent,
+            cap,
+            currency,
+        }) => {
+            pause_by(state, "session_budget").await;
+            tracing::warn!(
+                session = %state.session,
+                spent,
+                cap,
+                %currency,
+                "endless: session budget reached; settling paused"
+            );
+            Ok(None)
+        }
+        Err(crate::loop_::Refused::TreeBudget {
+            root,
+            spent,
+            cap,
+            currency,
+        }) => {
+            pause_by(state, "tree_budget").await;
+            tracing::warn!(
+                session = %state.session,
+                %root,
+                spent,
+                cap,
+                %currency,
+                "endless: tree budget reached; settling paused"
+            );
+            Ok(None)
+        }
+        Err(crate::loop_::Refused::Accounting(e)) => Err(format!("reserve: {e}")),
+    }
+}
+
 /// G11: the session reached `max_usd_per_session_day` without a user
 /// override for today — settling pauses (`paused_by: "spend"`).
 async fn spend_capped(state: &State, cfg: &super::EndlessConfig) -> bool {
@@ -2791,20 +2873,8 @@ async fn spend_capped(state: &State, cfg: &super::EndlessConfig) -> bool {
     if overridden {
         return false;
     }
-    if let Err(e) = state
-        .store
-        .set_endless_paused(state.session, Some("spend"), None)
-        .await
-    {
-        tracing::warn!(session = %state.session, error = %e, "endless: persist the spend pause");
-    }
-    {
-        let mut live = state.live.lock();
-        live.paused_by = Some("spend".to_owned());
-        live.dirty = true;
-    }
+    pause_by(state, "spend").await;
     tracing::warn!(session = %state.session, spent, cap, "endless: day spend cap reached; settling paused (resume overrides it for today)");
-    state.built_tx.send_modify(|v| *v += 1);
     true
 }
 
@@ -2886,22 +2956,9 @@ async fn call(
         )
     };
     let request_id = format!("endless:{l}:{i}:{}", uuid::Uuid::now_v7());
-    let reserved = state
-        .store
-        .reserve_call(
-            state.session,
-            &request_id,
-            0,
-            None,
-            CallKind::Endless,
-            model.provider.as_deref(),
-            Some(&model.id),
-        )
-        .await
-        .map_err(|e| format!("reserve: {e}"))?;
-    if let Err(e) = state.store.mark_dispatched(&reserved).await {
-        tracing::warn!(error = %e, "endless: mark_dispatched");
-    }
+    let Some(reserved) = reserve_endless_call(state, &request_id, model).await? else {
+        return Ok(None);
+    };
     // E10: the last-resort bound over the whole job (G4: every map chunk
     // and the reduce; G5: the one retry); a panic is a failure whose ledger
     // row still settles (R1-4).
@@ -2995,9 +3052,7 @@ async fn call(
         None => (CallStatus::Cancelled, None),
     };
     let obs = compactor::observation(usage.as_ref(), model);
-    if let Err(e) = state.store.settle_call(&reserved, status, obs).await {
-        tracing::warn!(error = %e, "endless: settle_call");
-    }
+    reserved.settle_obs(status, obs).await;
     let Some(built) = built else {
         return Ok(None);
     };
