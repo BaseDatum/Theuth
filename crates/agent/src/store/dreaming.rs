@@ -392,11 +392,27 @@ impl Store {
             if text.is_empty() {
                 continue;
             }
-            // A desk is also fed by the machine: only plain typed words stay.
-            if on_desk
-                && (crate::loop_::is_wake_or_harness_input(text) || text.starts_with(['<', '[']))
-            {
-                continue;
+            // A desk is also fed by the machine: only the owner's words stay,
+            // typed plain or arriving by voice / spoken / command (marker and
+            // `[screen …]` lines stripped).
+            let mut owner_marked = false;
+            let mut text = text;
+            if on_desk {
+                if crate::loop_::is_wake_or_harness_input(text) || text.starts_with('<') {
+                    continue;
+                }
+                if text.starts_with('[') {
+                    match crate::correction_pin::owner_words(text) {
+                        Some(words)
+                            if crate::correction_pin::strip_owner_marker(text).len()
+                                != text.len() =>
+                        {
+                            text = words;
+                            owner_marked = true;
+                        }
+                        _ => continue,
+                    }
+                }
             }
             if let Some(note) = text.strip_prefix("<knowledge>") {
                 for id in hinted_ids(note) {
@@ -412,9 +428,9 @@ impl Store {
                 at: at.clone(),
                 text: platform::text::cut_bytes(&redact(text), MAX_TEXT_BYTES).to_owned(),
             };
-            if text.starts_with("[app ") {
+            if !owner_marked && text.starts_with("[app ") {
                 ledger.app_presses.push(row(text));
-            } else if !text.starts_with(['<', '[']) {
+            } else if owner_marked || !text.starts_with(['<', '[']) {
                 if ledger.user_messages.len() >= MAX_USER_MESSAGES {
                     ledger.truncated = true;
                 } else {
@@ -751,6 +767,11 @@ mod tests {
             "<message from=\"peer\" id=\"m1\">\nplease look at CI\n</message>",
             "<stream>\nYou are parallel stream `s1`\n</stream>",
             "no, use the staging relay, not prod",
+            "[voice note, 4 s] no, use staging",
+            "[spoken, 3 s, interrupted] stop",
+            "[command] use the staging relay\n[screen 1/1 \"Terminal\" · accessibility: on]",
+            "[command, 2 s]\n[screen 1/1 · accessibility: off]\nnever touch prod",
+            "[attached file x \"y\"]",
         ] {
             store.append(desk, &ChatMessage::user(text)).await.unwrap();
         }
@@ -763,7 +784,16 @@ mod tests {
         };
         let (l, _) = store.ledger_since(&window(true), &redact).await.unwrap();
         let texts: Vec<&str> = l.user_messages.iter().map(|u| u.text.as_str()).collect();
-        assert_eq!(texts, ["no, use the staging relay, not prod"]);
+        assert_eq!(
+            texts,
+            [
+                "no, use the staging relay, not prod",
+                "no, use staging",
+                "stop",
+                "use the staging relay",
+                "never touch prod",
+            ]
+        );
         assert_eq!(l.user_messages[0].session, desk);
         assert!(l.sessions.is_empty() && l.app_presses.is_empty());
 
