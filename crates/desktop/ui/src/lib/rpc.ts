@@ -72,6 +72,10 @@ export const queryKeys = {
   awsProfiles: ['aws-profiles'] as const,
   acp: ['acp'] as const,
   acpRegistry: ['acp', 'registry'] as const,
+  /** `profiles_list()`: every saved profile with its measured token size; `profile_put` / `profile_delete` invalidate it. */
+  profiles: ['profiles'] as const,
+  /** `list_tools()`: the registered tool catalog (names feed the profile tool picker). */
+  listTools: ['list-tools'] as const,
   agents: (id: string) => ['agents', id] as const,
   /** `session_cost(id)` (51 §6.5); invalidated by `ModelUsageChanged`. */
   sessionCost: (id: string) => ['session-cost', id] as const,

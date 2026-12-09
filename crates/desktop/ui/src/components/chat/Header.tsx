@@ -8,7 +8,7 @@ import { searchRequirements } from '@/components/sidebar/requirements'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { AppWindow, Contact, Eye, MessageSquare, Network, Search, X } from 'lucide-react'
+import { AppWindow, Contact, Eye, MessageSquare, Network, Search, SlidersHorizontal, X } from 'lucide-react'
 import { Fragment, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { SearchTrigger } from '@/components/sidebar/SearchTrigger'
@@ -50,6 +50,9 @@ import { CostDialog } from './CostPill'
 import { HeaderMenu, MenuRow } from './HeaderMenu'
 import { DraftMemory, MemoryBadge, MemoryPanel } from './MemoryPanel'
 import { SessionMenu } from './SessionMenu'
+import { LoadoutChip, LoadoutHost, LoadoutRowDetail } from './loadout/LoadoutHost'
+import { lockedToEverything } from './loadout/queries'
+import { loadoutRequirements } from './loadout/requirements'
 import { MessagingSheet } from './MessagingSheet'
 import { ToolsSheet } from './ToolsSheet'
 import { TerminalViewer } from './TerminalViewer'
@@ -61,7 +64,7 @@ import { surfaceOf } from './slash'
 // A function: the `*Requirements` are imported consts, read at render, not at module init (release chunk order).
 const headerRequirements = (): Partial<Record<HeaderId, Requirements>> => ({
   search: searchRequirements, memory: memoryRequirements,
-  pending: approvalsRequirements, menu: sessionMenuRequirements,
+  pending: approvalsRequirements, menu: sessionMenuRequirements, loadout: loadoutRequirements,
 })
 
 /** A watch-only child's (141 §9.2d) header crumb: the `Watching` chip and `inside <parent> · <source>` (or the compact
@@ -220,6 +223,8 @@ export function Header({
   const [cost, setCost] = useState(false)
   const [terminal, setTerminal] = useState(false)
   const [memory, setMemory] = useState(false)
+  const [loadout, setLoadout] = useState(false)
+  const loadoutChip = useRef<HTMLButtonElement>(null)
   // Inside a pane on the tiling layout, surfaces open as tiles beside this one; otherwise their sheets and dialogs.
   const host = useTileHost()
   const memoryTile = useTileOpen('memory', host ?? '')
@@ -291,6 +296,12 @@ export function Header({
           <EngineChip owner={machine.engine} epoch={row.epoch} home={machine.home} prefix="on " state={chip} />
         )
       ) : null,
+    loadout: (mode) =>
+      !session ? null : mode === 'row' ? (
+        <MenuRow icon={SlidersHorizontal} label="Loadout" detail={<LoadoutRowDetail session={session} />} onSelect={() => setLoadout(true)} />
+      ) : (
+        <LoadoutChip session={session} open={loadout} onToggle={() => setLoadout((o) => !o)} buttonRef={loadoutChip} />
+      ),
     shared: (mode) =>
       !shared ? null : mode === 'row' ? (
         <MenuRow icon={Contact} label="Shared" detail={shared.replace(/^Shared with /, '')} />
@@ -373,6 +384,9 @@ export function Header({
       <Capability required={toolsRequirements} hide><ToolsSheet session={session ?? ''} /></Capability>
       {session && (
         <>
+          <Capability required={loadoutRequirements} hide>
+            <LoadoutHost session={session} header={ref} chipRef={loadoutChip} open={loadout} onOpenChange={setLoadout} locked={lockedToEverything(row)} running={running} />
+          </Capability>
           <Capability required={sessionCostRequirements} hide><CostDialog session={session} open={cost} onOpenChange={setCost} /></Capability>
           <Capability required={terminalRequirements} hide><TerminalViewer session={session} open={terminal} onOpenChange={setTerminal} /></Capability>
           <Capability required={browserRequirements} hide><BrowserLive session={session} open={!!live && host === null} onOpenChange={(o) => useSessions.getState().setBrowserLive(session, o)} /></Capability>

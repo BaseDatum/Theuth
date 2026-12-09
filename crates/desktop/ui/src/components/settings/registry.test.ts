@@ -92,7 +92,7 @@ test('216: Plugins is one tab, at `plugins`, needing the plugins methods and the
   expect(plugins.tabs[0].required?.topics).toEqual(['plugins.ui@1'])
 })
 
-test('Agent holds the six agent tabs without external-secrets (moved to Security)', () => {
+test('Agent holds the seven agent tabs without external-secrets (moved to Security)', () => {
   const agent = categories().find((category) => category.id === 'agent')!
   expect(agent.tabs.map((tab) => [tab.id, tab.label])).toEqual([
     ['loop', 'Loop'],
@@ -101,6 +101,7 @@ test('Agent holds the six agent tabs without external-secrets (moved to Security
     ['advisor', 'Advisor'],
     ['autoresearch', 'Autoresearch'],
     ['harnesses', 'Harnesses'],
+    ['profiles', 'Profiles'],
   ])
 })
 
@@ -198,7 +199,7 @@ test('the scope of every tab, as the settings recon placed it', () => {
   expect(by('everywhere')).toEqual(['prompts', 'mesh', 'devices', 'cloud-nodes', 'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'tools', 'browser'])
   expect(by('hub')).toEqual(['dreaming', 'double', 'signal', 'slack', 'telegram', 'whatsapp'])
   expect(by('machine', true)).toEqual(['models', 'helpers', 'providers', 'loop', 'memory', 'approvals', 'advisor', 'autoresearch', 'system', 'voice-dictionary', 'templates', 'briefs', 'categories', 'builtins', 'search', 'plugins'])
-  expect(by('machine', false)).toEqual(['app', 'harnesses', 'decision', 'voice', 'dictation', 'voice-key', 'voice-history', 'meetings', 'detection', 'live', 'speakers', 'calendar', 'upcoming', 'machine', 'messaging', 'vms', 'events', 'vault', 'external-secrets', 'environment-settings', 'mcp', 'computer'])
+  expect(by('machine', false)).toEqual(['app', 'harnesses', 'profiles', 'decision', 'voice', 'dictation', 'voice-key', 'voice-history', 'meetings', 'detection', 'live', 'speakers', 'calendar', 'upcoming', 'machine', 'messaging', 'vms', 'events', 'vault', 'external-secrets', 'environment-settings', 'mcp', 'computer'])
 })
 
 test('notApplicable: a headless engine dims the mic, display and user tabs only; the desktop daemon dims none', () => {

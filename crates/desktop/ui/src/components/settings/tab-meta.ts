@@ -5,7 +5,7 @@ import { nativeWebViews } from '@/lib/web-view-native'
 export const TAB_IDS = [
   'appearance', 'app', 'shortcuts', 'notifications',
   'models', 'helpers', 'providers',
-  'loop', 'memory', 'approvals', 'advisor', 'autoresearch', 'harnesses',
+  'loop', 'memory', 'approvals', 'advisor', 'autoresearch', 'harnesses', 'profiles',
   'prompts', 'system',
   'dreaming', 'double', 'decision',
   'voice', 'dictation', 'voice-dictionary', 'voice-key', 'voice-history',
@@ -47,7 +47,7 @@ const tab = (id: SettingsTabId, visible?: () => boolean): TabMeta => (visible ? 
 export const CATEGORY_TABS: readonly CategoryMeta[] = [
   { id: 'general', tabs: [tab('appearance'), tab('app'), tab('shortcuts'), tab('notifications', notificationsVisible)] },
   { id: 'models', tabs: [tab('models'), tab('helpers'), tab('providers')] },
-  { id: 'agent', tabs: [tab('loop'), tab('memory'), tab('approvals'), tab('advisor'), tab('autoresearch'), tab('harnesses')] },
+  { id: 'agent', tabs: [tab('loop'), tab('memory'), tab('approvals'), tab('advisor'), tab('autoresearch'), tab('harnesses'), tab('profiles')] },
   { id: 'prompt', tabs: [tab('prompts'), tab('system')] },
   { id: 'learning', tabs: [tab('dreaming'), tab('double'), tab('decision')] },
   { id: 'voice', tabs: [tab('voice'), tab('dictation'), tab('voice-dictionary'), tab('voice-key'), tab('voice-history')] },
