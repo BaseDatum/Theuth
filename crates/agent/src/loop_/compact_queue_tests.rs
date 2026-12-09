@@ -423,7 +423,10 @@ async fn subagent_compaction_scenarios() {
             root.state.take().unwrap(),
         );
         assert_eq!(root_turn.threshold(100_000), Some(80_000));
-        assert_eq!(root_turn.effective_compact_style(true), CompactStyle::Summary);
+        assert_eq!(
+            root_turn.effective_compact_style(true),
+            CompactStyle::Summary
+        );
 
         let mut sub = h
             .session_with("openai/eyes", CompactStyle::Summary, cfg.clone())
@@ -437,7 +440,10 @@ async fn subagent_compaction_scenarios() {
         );
         assert_eq!(sub_turn.threshold(100_000), Some(50_000));
         assert_eq!(sub_turn.effective_compact_style(true), CompactStyle::Snap);
-        assert_eq!(sub_turn.effective_compact_style(false), CompactStyle::Summary);
+        assert_eq!(
+            sub_turn.effective_compact_style(false),
+            CompactStyle::Summary
+        );
 
         // Per-session CompactionOverride wins over the 50% subagent default.
         *sub.shared.compaction.write() = CompactionOverride {
@@ -584,7 +590,10 @@ async fn subagent_compaction_scenarios() {
         assert_eq!(epoch, 1);
         let (_, head, _) = h.store.frame(h.id).await.unwrap();
         let head = head.expect("cut head stored");
-        assert!(head.content.binaries().is_empty(), "cut produces no snap frames");
+        assert!(
+            head.content.binaries().is_empty(),
+            "cut produces no snap frames"
+        );
         let head_text = head.content.joined_texts().unwrap_or_default();
         assert_eq!(compact::style_of_head(&head_text), CompactStyle::Cut);
     }

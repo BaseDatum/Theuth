@@ -58,8 +58,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tools::{
     HiddenEpoch, HiddenGroups, Invoke, ListPrompts, ListTools, REGISTRY_ACTOR, Risk,
-    SessionResources,
-    ToolOutput, ToolRegistry, ToolSpec,
+    SessionResources, ToolOutput, ToolRegistry, ToolSpec,
 };
 use uuid::Uuid;
 
@@ -1437,9 +1436,7 @@ impl<R> ReplySlot<R> {
     where
         Result<R, String>: kameo::reply::Reply,
     {
-        self.send(Err(format!(
-            "turn failed: internal error (panic): {msg}"
-        )));
+        self.send(Err(format!("turn failed: internal error (panic): {msg}")));
     }
 }
 
@@ -9170,7 +9167,8 @@ impl Turn {
             }
         }
         // 245: one-line-per-group menu for unloaded `on_request` groups in the session's loadout.
-        self.load_group_on = apply_loadout_menu(&mut baseline, loadout.as_deref(), advisor, contact);
+        self.load_group_on =
+            apply_loadout_menu(&mut baseline, loadout.as_deref(), advisor, contact);
         drop(loadout);
         // Model-directed context trimming/pinning guidance under the context-mode section
         // (placed before LOG_DOC/VIEW_DOC so those continue to close the system prompt).
@@ -12079,8 +12077,13 @@ impl Turn {
     ) -> futures::future::BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             if name == crate::profiles::LOAD_GROUP_NAME {
-                crate::profiles::execute_load_group(registry, &self.shared.store, self.shared.id, args)
-                    .await
+                crate::profiles::execute_load_group(
+                    registry,
+                    &self.shared.store,
+                    self.shared.id,
+                    args,
+                )
+                .await
             } else {
                 self.run_context_mark(name, args).await
             }
@@ -21980,7 +21983,10 @@ mod tests {
             }
         }
         assert!(saw_error, "panic error was not published");
-        assert!(panic_finished, "TurnFinished was not published for the panic");
+        assert!(
+            panic_finished,
+            "TurnFinished was not published for the panic"
+        );
         assert!(
             wait_not_running(&actor, Duration::from_secs(2)).await,
             "session stayed running after the turn panicked"
@@ -22063,10 +22069,7 @@ mod tests {
         let dir = scratch.path();
         let store = Store::open_memory().await.unwrap();
 
-        async fn boot(
-            dir: &Path,
-            store: &Store,
-        ) -> (SessionId, ActorRef<Session>) {
+        async fn boot(dir: &Path, store: &Store) -> (SessionId, ActorRef<Session>) {
             let id = SessionId::new();
             store
                 .create_session(id, "fake/m", None, None, None)
@@ -22114,10 +22117,7 @@ mod tests {
             .expect("CompactNow hung after a panic")
             .unwrap()
             .expect_err("compact panic must answer the ask");
-            assert!(
-                err.contains("injected turn panic at compact"),
-                "{err}"
-            );
+            assert!(err.contains("injected turn panic at compact"), "{err}");
             assert!(
                 wait_not_running(&actor, Duration::from_secs(2)).await,
                 "compact panic left the session running"
@@ -22151,14 +22151,11 @@ mod tests {
         {
             let (id, actor) = boot(dir, &store).await;
             arm_turn_panic(id, "harvest");
-            let err = tokio::time::timeout(
-                Duration::from_secs(3),
-                actor.ask(HarvestNow),
-            )
-            .await
-            .expect("HarvestNow hung after a panic")
-            .unwrap()
-            .expect_err("harvest panic must answer the ask");
+            let err = tokio::time::timeout(Duration::from_secs(3), actor.ask(HarvestNow))
+                .await
+                .expect("HarvestNow hung after a panic")
+                .unwrap()
+                .expect_err("harvest panic must answer the ask");
             assert!(err.contains("injected turn panic at harvest"), "{err}");
             assert!(
                 wait_not_running(&actor, Duration::from_secs(2)).await,
