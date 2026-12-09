@@ -1807,6 +1807,26 @@ function trackRow(
           child: name,
         }),
       };
+    // The engine's own display activity (`running` | `waiting` | `idle`) and what a waiting session waits on, replaced whole
+    // on every change (the receive layer reads an old engine's missing fields as idle / nothing pending). The strip reads only `waiting` from it.
+    case "SessionActivityChanged":
+      return {
+        patch: (row) => ({
+          ...row,
+          activity: {
+            ...(row.activity ??
+              receiveComponent("method.agent.output.SessionActivity", {
+                state: row.state,
+                jobs: 0,
+                ptys: 0,
+                children: 0,
+                live: true,
+              })),
+            activity: e.activity,
+            waiting_on: e.waiting_on,
+          },
+        }),
+      };
     // Subagents card: the model the harness reports (or a native switch) lands on every ancestor's row, no reload.
     case "HarnessModelChanged":
     case "ModelChanged":
@@ -2005,6 +2025,18 @@ export function route(
   let changed = next !== cur;
   const track = trackRow(e);
   const beats = BEATS[e.type] === true;
+  // A row known only from a `list_agents` snapshot (an app reload) has no slice that names its parent, so its engine activity
+  // would never land: find the rows by id instead. Only for this rare event; every other one keeps the parent walk.
+  if (e.type === "SessionActivityChanged" && !cur.parent && track?.patch) {
+    for (const s of Object.values(draft)) {
+      const row = s.children[e.session];
+      const patched = row && track.patch(row);
+      if (!row || !patched) continue;
+      draft[s.id] = { ...s, children: { ...s.children, [e.session]: patched } };
+      changed = true;
+    }
+    return changed;
+  }
   if (track || beats) {
     for (let id = cur.parent, direct = true; id; direct = false) {
       const s: SessionSlice | undefined = draft[id];

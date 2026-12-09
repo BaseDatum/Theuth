@@ -500,6 +500,24 @@ body.voice-hold {
   opacity: 1;
   height: 8px;
 }
+/* A subagent the engine reports `waiting` (no turn, but a reminder / job / terminal / child / reply keeps it active): the
+   same dash, dimmer, breathing slowly; hover and focus light it like any other. Under reduced motion it is just dimmer. */
+.subagent-dash-waiting {
+  opacity: 0.3;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .subagent-dash-waiting {
+    animation: subagent-wait 2.4s ease-in-out infinite;
+  }
+}
+:is(a, button):is(:hover, :focus-visible) > .subagent-dash-waiting {
+  animation: none;
+}
+@keyframes subagent-wait {
+  50% {
+    opacity: 0.55;
+  }
+}
 @keyframes subagent-in {
   from {
     opacity: 0;
@@ -2338,6 +2356,7 @@ html .tg-canvas .tg-edge {
   .subagent-dot-in,
   .subagent-blink,
   .subagent-dash-in,
+  .subagent-dash-waiting,
   .stop-square-in,
   .paper-enter,
   .paper-enter [data-tool-hint],
@@ -2382,6 +2401,7 @@ html .tg-canvas .tg-edge {
     .subagent-dot-in,
     .subagent-blink,
     .subagent-dash-in,
+    .subagent-dash-waiting,
     .stop-square-in
   ) {
     animation: none !important;
