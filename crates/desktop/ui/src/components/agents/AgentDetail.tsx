@@ -1,4 +1,5 @@
 import { useQuerySupport, useSupported } from '@/rpc/capabilities'
+import { useAgentProfilesSupported } from '@/components/profiles/agent-queries'
 import { useQuery } from '@tanstack/react-query'
 import { ModelCombobox } from '@/components/chat/ModelCombobox'
 import { SAME_AS_NEW } from '@/components/settings/ModelDefaults'
@@ -31,6 +32,7 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { byRank, isStream, rankSummary, rootOf, streamColor, streamTaskLabel } from '@/lib/session-tree'
 import { cn } from '@/lib/utils'
 import { AgentMemory } from './AgentMemory'
+import { AgentProfilesTab } from './AgentProfiles'
 import { LimitsForm } from './AgentLimits'
 import { CharterDoc } from './CharterDoc'
 import { CharterEditor } from './CharterEditor'
@@ -44,11 +46,11 @@ import { TABS, type Tab } from './tabs'
 import { budgetUsed, managerChoices } from './tree'
 
 export { TABS, type Tab }
-const TAB_LABEL: Record<Tab, string> = { overview: 'Overview', charter: 'Charter', runtime: 'Runtime & Access', memory: 'Memory', runs: 'Runs', tasks: 'Tasks' }
+const TAB_LABEL: Record<Tab, string> = { overview: 'Overview', charter: 'Charter', runtime: 'Runtime & Access', profiles: 'Profiles', memory: 'Memory', runs: 'Runs', tasks: 'Tasks' }
 
 /**
  * `/agents/$name/$tab` — paperclip's AgentDetail: header (avatar, title, Active/Paused switch, activity, actions),
- * then Overview · Charter · Runtime & Access · Runs · Tasks. `theuth` is the built-in root: no switch, no remove,
+ * then Overview · Charter · Runtime & Access · Profiles · Runs · Tasks. `theuth` is the built-in root: no switch, no remove,
  * charter read-only (it is `prompt.md`). Activity (a journal feed) has no RPC yet and is omitted.
  */
 export function AgentDetail({ name, tab }: { name: string; tab: Tab }) {
@@ -59,7 +61,9 @@ export function AgentDetail({ name, tab }: { name: string; tab: Tab }) {
   const { approve, reject, remove } = useAgentActions()
   const [confirmRemove, setConfirmRemove] = useState(false)
   const isolated = file.data && isIsolated(file.data)
-  const currentTab = tab === 'memory' && !isolated ? 'overview' : tab
+  // An engine without profiles has no Profiles tab; a link to it lands on Overview, as Memory does for a shared-memory agent.
+  const profilesOk = useAgentProfilesSupported()
+  const currentTab = (tab === 'memory' && !isolated) || (tab === 'profiles' && !profilesOk) ? 'overview' : tab
   const root = name === THEUTH
   const proposed = summary?.status === 'proposed' || !!file.data?.proposed_by
 
@@ -130,7 +134,7 @@ export function AgentDetail({ name, tab }: { name: string; tab: Tab }) {
           </div>
           <Tabs value={currentTab} onValueChange={(t) => void navigate({ to: '/agents/$name/$tab', params: { name, tab: t }, replace: true })} className="min-h-0 flex-1 gap-0">
             <TabsList variant="line" className="w-full justify-start overflow-x-auto border-b border-border-subtle px-2">
-              {TABS.filter((t) => t !== 'memory' || isolated).map((t) => (
+              {TABS.filter((t) => (t !== 'memory' || isolated) && (t !== 'profiles' || profilesOk)).map((t) => (
                 <TabsTrigger key={t} value={t}>
                   {TAB_LABEL[t]}
                 </TabsTrigger>
@@ -141,6 +145,7 @@ export function AgentDetail({ name, tab }: { name: string; tab: Tab }) {
               {currentTab === 'charter' && <Charter file={file.data} />}
               {/* The form remounts from the fetched file, except for `suggestions`: its switch saves alone and must not drop unsaved edits. */}
               {currentTab === 'runtime' && <Runtime key={JSON.stringify({ ...file.data, suggestions: undefined })} file={file.data} agents={agents.data} />}
+              {currentTab === 'profiles' && <AgentProfilesTab file={file.data} />}
               {currentTab === 'memory' && isolated && <AgentMemory key={name} name={name} />}
               {currentTab === 'runs' && <Runs name={name} desk={summary?.desk ?? null} />}
               {currentTab === 'tasks' && <TasksTab name={name} />}
