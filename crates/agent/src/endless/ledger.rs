@@ -235,8 +235,20 @@ pub struct Scan<'a> {
 
 impl Ledger {
     /// Parse the persisted JSON; an unreadable body is an empty ledger.
+    /// Suggestions that are not the owner's words (harness blocks mined by an
+    /// older build) are pruned on the way in.
     pub fn from_json(s: &str) -> Self {
-        serde_json::from_str(s).unwrap_or_default()
+        let mut l: Self = serde_json::from_str(s).unwrap_or_default();
+        l.prune_non_owner();
+        l
+    }
+
+    /// Drop stored suggestions whose text is a harness block, not the
+    /// owner's words (the junk backlog of the old `owners`); returns how many.
+    pub fn prune_non_owner(&mut self) -> usize {
+        let before = self.suggested.len();
+        self.suggested.retain(|s| owners(&s.text));
+        before - self.suggested.len()
     }
 
     /// The JSON persisted in `endless_ledger.body`.
@@ -480,6 +492,7 @@ impl Ledger {
         }
         self.suggested
             .retain(|s| gen_ < s.created.saturating_add(LAPSE_TRIMS));
+        self.prune_non_owner();
         self.notes.clear();
     }
 
@@ -744,10 +757,14 @@ pub(crate) fn cap_entry(s: &str) -> String {
 
 /// R3-3: a user unit's text is the owner's own input — not a peer,
 /// contact or subagent wrapper (`<message from=…`) nor a harness note.
+/// Any harness block (`<knowledge>`, `<reminder>`, `Wake:`, `<nudge>`,
+/// `<journal>`, `<stream>`, `<schedule>`, `<desk>`, `<todo>`, …) is out:
+/// its `never` / `do not` lines are the harness's, not the owner's.
 fn owners(text: &str) -> bool {
     let t = crate::clock::strip(text).trim_start();
     !(t.starts_with("<message from=")
         || t.starts_with(super::units::VISION_MARKER)
+        || crate::context::harness_block(text)
         || crate::endless_ext::memory_note(text).is_some()
         || crate::endless_ext::ledger_note(text).is_some()
         || crate::endless_ext::input_note(text).is_some())
@@ -1082,5 +1099,90 @@ mod tests {
             Some(("upload".into(), "https://host.io/a/b".into()))
         );
         assert_eq!(scrub("/srv/a?b.rs"), "/srv/a?b.rs", "a file path is kept");
+    }
+    fn user(i: u64, text: &str) -> Scan<'_> {
+        Scan {
+            i,
+            kind: Kind::User,
+            text,
+        }
+    }
+
+    /// Fix A: harness blocks (knowledge, reminder, nudge, Wake:, …) are not
+    /// the owner's words; a plain owner line still is.
+    #[test]
+    fn owners_excludes_knowledge_reminder_and_wake_blocks() {
+        let blocks = [
+            "<knowledge>\nConcepts that may be relevant:\n- `facts/git`: never force-push main\n</knowledge>",
+            "<reminder>do not forget the deploy</reminder>",
+            "<nudge>You should always call a tool.</nudge>",
+            "Wake: task 01a2589c-d476 is yours. Do not switch to another task.",
+            "<time at=\"2026-12-09T15:00:00Z\"/>\n<journal>\nnever trust the journal\n</journal>",
+            "<stream>s1 says you must not stop</stream>",
+            "<stream from=\"s1\">you must not stop</stream>",
+            "<schedule name=\"x\" at=\"now\">\nalways run\n</schedule>",
+            "<desk>do not touch</desk>",
+            "<todo>- [ ] never skip tests</todo>",
+            "<task_graph project=\"t\">\nyou must pick one\n</task_graph>",
+            "<session_context>always be brief</session_context>",
+            "<whiteboard>never delete cards</whiteboard>",
+        ];
+        for (i, b) in blocks.iter().enumerate() {
+            assert!(!owners(b), "{b}");
+            let mut l = Ledger::default();
+            l.trim(&[user(i as u64, b)], 1, true);
+            assert_eq!(l.suggested.len(), 0, "suggested from {b}");
+        }
+        let mut l = Ledger::default();
+        let mut scans: Vec<Scan<'_>> = blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| user(i as u64, b))
+            .collect();
+        scans.push(user(99, "never force-push main"));
+        l.trim(&scans, 1, true);
+        assert_eq!(l.suggested.len(), 1, "{:?}", l.suggested);
+        assert_eq!(l.suggested[0].id, "99+1");
+        assert_eq!(l.suggested[0].section, Section::Constraints);
+    }
+
+    /// Fix A: junk suggestions already stored (clipped, so the closing tag may
+    /// be gone) leave on the next trim and on load; the owner's stays.
+    #[test]
+    fn prune_removes_stored_non_owner_suggestions_on_trim_and_load() {
+        let sug = |i: u64, text: &str| Suggestion {
+            id: format!("{i}+1"),
+            unit: i,
+            section: Section::Constraints,
+            text: text.to_owned(),
+            created: 1,
+        };
+        let junk = vec![
+            sug(1, "<knowledge>\nConcepts… never force-push main…"),
+            sug(2, "<reminder>do not forget"),
+            sug(3, "Wake: task x. Do not switch to another task."),
+            sug(4, "<nudge>always call a tool"),
+            sug(5, "<stream>you must not stop"),
+            sug(6, "never force-push main"),
+        ];
+        let l = Ledger {
+            suggested: junk,
+            ..Ledger::default()
+        };
+        // load
+        let loaded = Ledger::from_json(&l.to_json());
+        assert_eq!(
+            loaded
+                .suggested
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            ["6+1"]
+        );
+        // trim (no new units; still inside the lapse window)
+        let mut t = l.clone();
+        t.trim(&[], 1, true);
+        assert_eq!(t.suggested.len(), 1);
+        assert_eq!(t.suggested[0].text, "never force-push main");
     }
 }

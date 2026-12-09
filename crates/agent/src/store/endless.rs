@@ -1191,14 +1191,17 @@ impl Store {
         let artefacts: Vec<Artefact> = serde_json::from_str(&artefacts_json).unwrap_or_default();
         let suggested: Vec<Suggestion> = serde_json::from_str(&suggested_json).unwrap_or_default();
 
-        Ok(Ledger {
+        let mut ledger = Ledger {
             next: u32::try_from(next_id).unwrap_or(0),
             entries,
             suggested,
             artefacts,
             notes: Vec::new(),
             scanned: u64::try_from(scanned).unwrap_or(0),
-        })
+        };
+        // Junk suggestions mined from harness blocks by an older build.
+        ledger.prune_non_owner();
+        Ok(ledger)
     }
 
     /// 238 D3: atomically add one item to `desk_id`'s ledger (lazily migrating legacy blob first).
