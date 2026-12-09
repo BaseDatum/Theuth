@@ -8,7 +8,8 @@ import { useIsMobile } from '@/hooks/use-mobile'
 import { touch } from '@/lib/hotkeys'
 import { clamp, PX_STEP } from '@/lib/resize-drag'
 import { SIDEBAR_SLIDE_EVENT } from '@/lib/sidebar-slide'
-import { SWIPE_ATTR } from '@/lib/use-row-swipe'
+import { haptics } from '@/lib/haptics'
+import { beginSwipe, finishSwipe, hasTextSelection, swipeOwnsTarget, trackSwipe, type SwipeGesture } from '@/lib/sidebar-swipe'
 import { ResizeHandle } from '@/components/ui/resize-handle'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -279,49 +280,52 @@ function Sidebar({
   const { isMobile, state, open, setOpen, openMobile, setOpenMobile, width, setWidth } = useSidebar()
   const [resizing, setResizing] = React.useState(false)
 
-  // Touch (phones and tablets): a rightward swipe from the screen's left edge opens the sidebar; a leftward swipe
-  // that starts inside it (its own element, whatever its width) closes it. Gestures elsewhere are left to the content
-  // (an Inbox card's swipe, scrolling), and so is a swipe that starts on a row with its own swipe (`SWIPE_ATTR`).
+  // Touch (phones and tablets): a rightward swipe from anywhere opens the sidebar and a leftward one from anywhere
+  // closes it (`lib/sidebar-swipe`: mostly horizontal, past 64 px or a fast flick), with a light haptic when the state
+  // changes. A gesture that starts on something with its own horizontal drag (a swipeable row, a sideways scroller, a
+  // slider, a canvas, an input, a text selection …: `swipeOwnsTarget`) is left to it. Touch events, not pointer events:
+  // the browser takes a horizontal drag on plain content for a pan and sends `pointercancel` at once (Chrome does even
+  // when nothing scrolls sideways), while `touchmove`/`touchend` keep coming. Passive listeners, never `preventDefault`:
+  // a vertical drag stays the browser's scroll; a second finger (a pinch) or `touchcancel` ends the gesture.
   React.useEffect(() => {
     if (!isMobile && !touch()) return
-    let start: { x: number; y: number; axis: 'x' | 'y' | null; inside: boolean } | null = null
-    const down = (e: globalThis.PointerEvent) => {
-      if (e.pointerType !== 'touch' || !e.isPrimary) return
-      if (!openMobile && !open && e.clientX > 24) return
-      const target = e.target instanceof Element ? e.target : null
-      const inside = !!target?.closest('[data-sidebar="sidebar"]') && !target?.closest(`[${SWIPE_ATTR}]`)
-      start = { x: e.clientX, y: e.clientY, axis: null, inside }
+    const shown = isMobile ? openMobile : open
+    let g: SwipeGesture | null = null
+    const down = (e: globalThis.TouchEvent) => {
+      g = null
+      const t = e.touches[0]
+      if (e.touches.length !== 1 || !t) return
+      if (swipeOwnsTarget(e.target instanceof Element ? e.target : null) || hasTextSelection()) return
+      g = beginSwipe(t.clientX, t.clientY, e.timeStamp)
     }
-    const move = (e: globalThis.PointerEvent) => {
-      if (!start) return
-      const dx = e.clientX - start.x
-      const dy = e.clientY - start.y
-      if (start.axis === null && (Math.abs(dx) > 12 || Math.abs(dy) > 12)) start.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
-      if (start.axis === 'y') start = null
+    const move = (e: globalThis.TouchEvent) => {
+      const t = e.touches[0]
+      if (!g || !t || e.touches.length !== 1 || trackSwipe(g, t.clientX, t.clientY) === 'y') g = null
     }
-    const up = (e: globalThis.PointerEvent) => {
-      if (!start) return
-      const s = start
-      start = null
-      if (s.axis !== 'x') return
-      const dx = e.clientX - s.x
-      if (dx > 64 && s.x <= 24) {
-        if (isMobile) setOpenMobile(true)
-        else setOpen(true)
-      } else if (dx < -64 && s.inside) {
-        if (isMobile) setOpenMobile(false)
-        else setOpen(false)
-      }
+    const up = (e: globalThis.TouchEvent) => {
+      const t = e.changedTouches[0]
+      const gesture = g
+      g = null
+      if (!gesture || !t || e.touches.length > 0) return
+      const intent = finishSwipe(gesture, t.clientX, t.clientY, e.timeStamp, shown)
+      if (!intent) return
+      const next = intent === 'open'
+      if (isMobile) setOpenMobile(next)
+      else setOpen(next)
+      haptics.confirm()
     }
-    document.addEventListener('pointerdown', down, { passive: true })
-    document.addEventListener('pointermove', move, { passive: true })
-    document.addEventListener('pointerup', up, { passive: true })
-    document.addEventListener('pointercancel', up, { passive: true })
+    const cancel = () => {
+      g = null
+    }
+    document.addEventListener('touchstart', down, { passive: true })
+    document.addEventListener('touchmove', move, { passive: true })
+    document.addEventListener('touchend', up, { passive: true })
+    document.addEventListener('touchcancel', cancel, { passive: true })
     return () => {
-      document.removeEventListener('pointerdown', down)
-      document.removeEventListener('pointermove', move)
-      document.removeEventListener('pointerup', up)
-      document.removeEventListener('pointercancel', up)
+      document.removeEventListener('touchstart', down)
+      document.removeEventListener('touchmove', move)
+      document.removeEventListener('touchend', up)
+      document.removeEventListener('touchcancel', cancel)
     }
   }, [isMobile, open, openMobile, setOpen, setOpenMobile])
   const start = React.useRef({ x: 0, width: 0 })

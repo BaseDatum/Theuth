@@ -13,6 +13,7 @@ import { useNoteTitle } from '@/components/notes/NotePage'
 import { useDocument } from '@/components/editor/useDocument'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { activeSpaceDefaultProject, resolveTargetProject } from '@/lib/cross-space'
+import { noSidebarSwipe } from '@/lib/sidebar-swipe'
 import { PLAIN_OPTIONS, useDrafts } from '@/lib/drafts'
 import { putAttachment } from '@/lib/files'
 import { usePointerCoarse } from '@/lib/mobile'
@@ -932,7 +933,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
       {/* The canvas: beside the side panel; under the phone's full outline it stays mounted (its handle feeds the
        * composer), opacity-0 as well: React Flow sets `visibility: visible` inline on measured nodes, so `invisible`
        * alone leaves cards over the outline. */}
-      <div className="absolute inset-y-0 right-0" style={{ left: outlineInset }} data-canvas-region="">
+      <div className="absolute inset-y-0 right-0" style={{ left: outlineInset }} data-canvas-region="" {...noSidebarSwipe}>
         <div className={fullOutline ? 'pointer-events-none invisible absolute inset-0 opacity-0' : 'absolute inset-0'} aria-hidden={fullOutline} onPointerDownCapture={pauseFollow}>
           <Suspense fallback={<div className="size-full bg-background" />}>
             <Canvas

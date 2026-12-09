@@ -39,6 +39,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { noSidebarSwipe } from '@/lib/sidebar-swipe'
 import { notify as toast } from '@/lib/notify'
 import { cn } from '@/lib/utils'
 import {
@@ -709,6 +710,7 @@ function AnnotationLayerInner({
             viewBox={`0 0 ${dims.width} ${dims.height}`}
             preserveAspectRatio="none"
             className="absolute inset-0 z-20 size-full cursor-crosshair touch-none"
+            {...noSidebarSwipe}
             onPointerDown={onFreehandDown}
             onPointerMove={onFreehandMove}
             onPointerUp={finishFreehand}

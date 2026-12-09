@@ -1,6 +1,7 @@
 // Touch swipe on an inbox list card (207 follow-up): swipe right dismisses, swipe left snoozes for an hour
 // (the smallest preset). Touch only — a mouse drag keeps selecting text, and vertical scrolling is untouched
 // (`touch-action: pan-y` on the card).
+import { SWIPE_ATTR } from '@/lib/use-row-swipe'
 import { type PointerEvent, useRef, useState } from 'react'
 import { snoozeUntil } from '@/components/hud/model'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
@@ -58,5 +59,5 @@ export function useCardSwipe(item: AttentionItem, enabled: boolean) {
     setDx(0)
   }
 
-  return { handlers: { onPointerDown: down, onPointerMove: move, onPointerUp: up, onPointerCancel: cancel }, dx }
+  return { handlers: { onPointerDown: down, onPointerMove: move, onPointerUp: up, onPointerCancel: cancel, ...(enabled ? { [SWIPE_ATTR]: '' } : {}) }, dx }
 }
