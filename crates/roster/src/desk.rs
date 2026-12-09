@@ -41,6 +41,25 @@ with `visibility: team` or `shared` for the items your team or everyone should k
 must already have its disposition. Answer with the journal text only: it is written to your journal file as is and \
 is what your next episode starts from.";
 
+/// The sources a mid-episode journal refresh names on top of the closing prompt: the desk is not
+/// closing, so its own memory of the last journal is the weakest evidence it has.
+pub const REFRESH_SOURCES: &str = "This is a daily refresh, not a close: your session stays open and you keep your desk afterwards. \
+Rebuild the journal from what is on record rather than from the previous journal: your desk ledger \
+(`log_search(scope=\"desk\")`) for what happened since it was last written, and your board rows (`task_list()` and \
+`task_inbox()`: every task on your line, its state and its last note) for what is Done, Open and Next.";
+
+/// How long a desk must have been quiet before its journal is refreshed (30 minutes).
+pub const REFRESH_QUIET_MS: u64 = 30 * 60 * 1000;
+
+/// The journal-refresh prompt: the closing turn's, extended to name the ledger and the board rows
+/// as sources (the reply is written to the journal file as is, like a closing turn's).
+pub fn refresh_prompt(isolated: bool) -> String {
+    format!(
+        "{} {REFRESH_SOURCES}",
+        if isolated { ISOLATED_CLOSING } else { CLOSING }
+    )
+}
+
 /// A harness input to a desk as a `<kind>` notice (the shape `agent::loop_::note`
 /// uses): the desktop renders it as the nudge card, hidden unless "Show theuth
 /// nudges" is on, never as the user's words. `kind` is `nudge` or `journal`.
@@ -574,6 +593,16 @@ pub fn write_journal(
     Ok(path)
 }
 
+/// When the agent's journal file was last written (ms since the epoch); `None` when there is none.
+pub fn journal_modified_ms(data_dir: &Path, name: &str) -> Option<u64> {
+    let t = std::fs::metadata(journal_path(data_dir, name))
+        .ok()?
+        .modified()
+        .ok()?;
+    let d = t.duration_since(std::time::UNIX_EPOCH).ok()?;
+    u64::try_from(d.as_millis()).ok()
+}
+
 fn journal_path(data_dir: &Path, name: &str) -> PathBuf {
     data_dir.join(JOURNAL_DIR).join(format!("{name}.md"))
 }
@@ -995,6 +1024,37 @@ impl Desk {
             && self.streams.is_empty()
             && !live_work
             && now_ms.saturating_sub(self.last_active_ms) > idle_secs * 1000
+    }
+
+    /// Is this desk's journal due a mid-episode refresh? A primed `Log`/`Endless` desk (the modes
+    /// whose context trigger is off, so only the 6 h idle close ever writes the journal) that is
+    /// idle — no turn, no live stream, no wake in service, no child or job at work (`live_work`),
+    /// quiet for [`REFRESH_QUIET_MS`] — whose journal (`journal_ms`, `None` = none yet) is older
+    /// than `refresh_secs` (`0` = off) and which has been active since the journal was written
+    /// and since the last attempt (`attempted_ms`, so a failed refresh is not retried every tick).
+    pub fn journal_refresh_due(
+        &self,
+        now_ms: u64,
+        journal_ms: Option<u64>,
+        attempted_ms: u64,
+        refresh_secs: u64,
+        live_work: bool,
+    ) -> bool {
+        refresh_secs > 0
+            && matches!(
+                self.memory,
+                agent::MemoryMode::Log | agent::MemoryMode::Endless
+            )
+            && self.primed
+            && !self.working
+            && self.streams.is_empty()
+            && self.serving.is_none()
+            && !live_work
+            && now_ms.saturating_sub(self.last_active_ms) > REFRESH_QUIET_MS
+            && journal_ms.is_none_or(|j| {
+                now_ms.saturating_sub(j) > refresh_secs * 1000 && self.last_active_ms > j
+            })
+            && self.last_active_ms > attempted_ms
     }
 }
 
