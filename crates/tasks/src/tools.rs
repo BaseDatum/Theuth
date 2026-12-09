@@ -117,7 +117,10 @@ the proposed tasks and wait for the user's approval, which arrives as their next
 naming a draft id and a choice). Then `task_create()` with `state: backlog` for \"add to backlog\", `state: todo` \
 for \"start now\" (the owner is woken and the work placed), nothing for \"discard\". When tasks depend on \
 each other (a plan), create them in dependency order and pass each one's `blockers` (the ids of the tasks it \
-waits on) in the same `task_create()` call; the board's task graph shows those edges. Every task carries \
+waits on) in the same `task_create()` call; the board's task graph shows those edges. When filing a plan of \
+three or more related tasks, first create an item (a one-sentence outcome and an owner) with `item_create()` \
+and file the tasks into it; tasks filed without an `item` inherit their parent's item or default to the \
+project's Upkeep. Every task carries \
 `done_when`, its acceptance criteria: take them from the user when stated, otherwise draft one to three \
 checkable lines from the brief. A task created in `backlog` \
 runs nothing until it is started. When the user asks to start, pull back, drop, approve or send back a task, \
@@ -418,7 +421,9 @@ pub struct TaskCreateArgs {
     #[serde(default)]
     pub why: Option<String>,
     /// Item id (or `"Upkeep"` to auto-create/use the project's built-in Upkeep item; `""` / `"none"`
-    /// explicitly detaches even when `parent` belongs to an item). Omitted: inherits `parent`'s item.
+    /// explicitly detaches even when `parent` belongs to an item). Omitted: inherits `parent`'s item
+    /// if `parent` has one, else defaults to the project's built-in Upkeep item (auto-created when
+    /// missing; tasks with no project stay unfiled).
     #[serde(default)]
     pub item: Option<String>,
 }
@@ -2768,6 +2773,16 @@ impl Tool for ItemGetTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tasks_prompt_includes_item_filing_rule() {
+        assert!(
+            PROMPT.contains("three or more related tasks")
+                && PROMPT.contains("item_create()")
+                && PROMPT.contains("Upkeep"),
+            "tasks PROMPT must include item filing guidance: {PROMPT}"
+        );
+    }
 
     #[test]
     fn task_create_defaults_to_backlog_and_refuses_other_states() {
