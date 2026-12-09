@@ -49,6 +49,7 @@ rustls = { workspace = true }
 [dev-dependencies]
 tokio-tungstenite = { workspace = true }
 futures = { workspace = true }
+toml = { workspace = true }
 
 [[example]]
 name = "relay_bench"
