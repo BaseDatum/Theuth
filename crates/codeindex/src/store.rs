@@ -1059,20 +1059,40 @@ pub async fn ambiguous_named(
 
 // --- rank (60 §7) ---------------------------------------------------------
 
+/// How many `INSERT` statements [`update_ranks`] executed. One statement
+/// covers up to [`ROWS_PER_INSERT`] rows; a per-row write would report one
+/// insert per row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RankInserts {
+    pub files: usize,
+    pub symbols: usize,
+}
+
+/// Rows per `INSERT` in [`update_ranks`]. The repo test asserts the write
+/// used this batch size rather than one statement (and one fsync) per row.
+pub fn rank_rows_per_insert() -> usize {
+    ROWS_PER_INSERT
+}
+
 /// Store the unpersonalised ranks: `files.rank` for every graph node,
 /// `symbols.rank` reset to 0 then set for the ranked definitions. Two
-/// temp-table `UPDATE … FROM`s in one transaction.
+/// temp-table `UPDATE … FROM`s in one transaction (one commit, not one
+/// per row).
 pub async fn update_ranks(
     pool: &SqlitePool,
     files: &[(i64, f64)],
     symbols: &[(i64, f64)],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<RankInserts> {
     let mut tx = pool.begin().await?;
     sqlx::query(
         "CREATE TEMP TABLE IF NOT EXISTS rank_res (id INTEGER PRIMARY KEY, rank REAL NOT NULL)",
     )
     .execute(&mut *tx)
     .await?;
+    let mut wrote = RankInserts {
+        files: 0,
+        symbols: 0,
+    };
     for (table, rows) in [("files", files), ("symbols", symbols)] {
         sqlx::query("DELETE FROM rank_res")
             .execute(&mut *tx)
@@ -1083,6 +1103,11 @@ pub async fn update_ranks(
                 b.push_bind(id).push_bind(rank);
             });
             q.build().execute(&mut *tx).await?;
+            if table == "symbols" {
+                wrote.symbols += 1;
+            } else {
+                wrote.files += 1;
+            }
         }
         if table == "symbols" {
             sqlx::query("UPDATE symbols SET rank = 0.0 WHERE rank <> 0.0")
@@ -1101,7 +1126,7 @@ pub async fn update_ranks(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(())
+    Ok(wrote)
 }
 
 /// The stored map: every ranked definition, best first (`code_map` without
