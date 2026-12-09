@@ -192,10 +192,12 @@ pub async fn connect(running: &Running) -> anyhow::Result<WsClient> {
         "Authorization",
         HeaderValue::from_str(&format!("Bearer {token}"))?,
     );
+    // Match the local socket server's 160 MiB ceiling on both requests (base64 attachments
+    // sent in one JSON-RPC call) and responses (`artifact_bytes` up to ~133.3 MiB base64).
     let client = WsClientBuilder::default()
         .set_headers(headers)
-        .max_request_size(64 << 20)
-        .max_response_size(160 << 20)
+        .max_request_size(crate::MAX_BODY_SIZE)
+        .max_response_size(crate::MAX_BODY_SIZE)
         .build(format!("ws://{listen}"))
         .await?;
     // Take the cache out while awaiting the peer: unrelated endpoints never
@@ -257,5 +259,58 @@ mod discovery_tests {
         cache.negotiate(&composed(&["rpc"], "build"), "engine", DiscoveryView::Owner).await.unwrap().unwrap();
         assert!(cache.negotiate(&Local::new(rt.clone(), module), "engine", DiscoveryView::Owner).await.is_err());
         assert!(cache.negotiate(&Local::new(rt, legacy), "engine", DiscoveryView::Owner).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn connect_sends_request_above_64_mib_ceiling() {
+        let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
+        let mut described = crate::rpc_module(rpc_core::Server::new(rt.clone()));
+        let discovery = Discovery {
+            descriptors: described.descriptors,
+            plugins: vec!["rpc".into()],
+            ..Default::default()
+        };
+        rpc_core::freeze_discovery(&rt, &discovery, "test").unwrap();
+        described
+            .module
+            .register_method("put_attachment", |params, _, _| {
+                let (encoded, _ext): (String, String) = params.parse()?;
+                Ok::<usize, jsonrpsee::types::ErrorObjectOwned>(encoded.len())
+            })
+            .unwrap();
+
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(crate::accept(
+            listener,
+            described.module.into(),
+            "tok".into(),
+            async move {
+                let _ = stop_rx.await;
+            },
+        ));
+
+        let running = Running {
+            record: crate::engine::Record {
+                pid: std::process::id(),
+                listen: Some(addr.to_string()),
+                started: chrono::Utc::now(),
+                host: crate::engine::Host::Headless,
+                version: "test".into(),
+                id: uuid::Uuid::new_v4(),
+            },
+            url: Some(format!("ws://{addr}/?token=tok")),
+        };
+        let client = connect(&running).await.unwrap();
+        let payload_len = 65 << 20;
+        let payload = "A".repeat(payload_len);
+        let received: usize = client
+            .request("put_attachment", jsonrpsee::rpc_params![payload, "bin"])
+            .await
+            .expect("65 MiB request should succeed under 160 MiB client ceiling");
+        assert_eq!(received, payload_len);
+
+        let _ = stop_tx.send(());
     }
 }

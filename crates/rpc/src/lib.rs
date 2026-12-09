@@ -64,6 +64,12 @@ pub fn configured_listen(rt: &Runtime) -> Option<String> {
 
 
 
+/// Maximum JSON-RPC request and response body size on the local owner socket (160 MiB):
+/// `artifact_bytes` (design 236) returns base64-encoded 3D models up to `MAX_MODEL_BYTES`
+/// (100 MiB raw -> ~133.3 MiB base64), and `put_attachment` sends whole files base64-encoded
+/// in one JSON-RPC request.
+pub const MAX_BODY_SIZE: u32 = 160 << 20;
+
 /// Accept loop (jsonrpsee's low-level tower API). Each TCP connection is
 /// one [`rpc_core::RpcPeer`]: [`Auth`] puts it in every admitted request's
 /// extensions, and jsonrpsee copies the upgrade request's extensions into
@@ -85,11 +91,13 @@ pub async fn accept(
     let (stop_handle, server) = stop_channel();
     // One WebSocket per ACP child's MCP shim plus every UI and `t` CLI call:
     // jsonrpsee's default 100 refuses the ~95th child with 429, silently.
-    // Raise response body ceiling to 160 MiB so `artifact_bytes` (design 236) can
-    // return base64-encoded 3D models up to MAX_MODEL_BYTES (100 MiB raw -> ~133.3 MiB base64).
+    // Raise both request and response body ceilings to `MAX_BODY_SIZE` (160 MiB) so
+    // `put_attachment` (whole base64-encoded files in one request) and `artifact_bytes`
+    // (base64-encoded 3D models up to 100 MiB raw -> ~133.3 MiB base64) both fit.
     let config = ServerConfig::builder()
         .max_connections(4096)
-        .max_response_body_size(160 << 20)
+        .max_request_body_size(MAX_BODY_SIZE)
+        .max_response_body_size(MAX_BODY_SIZE)
         .enable_ws_ping(PingConfig::new().ping_interval(std::time::Duration::from_secs(20)))
         .build();
     let services = ServerBuilder::new().set_config(config).to_service_builder();
@@ -414,5 +422,114 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    fn b64_encode(input: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = Vec::with_capacity(input.len().div_ceil(3) * 4);
+        for chunk in input.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+            let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+            let triple = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((triple >> 18) & 0x3f) as usize]);
+            out.push(TABLE[((triple >> 12) & 0x3f) as usize]);
+            out.push(if chunk.len() > 1 {
+                TABLE[((triple >> 6) & 0x3f) as usize]
+            } else {
+                b'='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[(triple & 0x3f) as usize]
+            } else {
+                b'='
+            });
+        }
+        String::from_utf8(out).expect("ASCII base64")
+    }
+
+    fn b64_decode(input: &str) -> Result<Vec<u8>, String> {
+        let mut table = [0xffu8; 256];
+        for (i, &b) in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+            .iter()
+            .enumerate()
+        {
+            table[b as usize] = i as u8;
+        }
+        let bytes = input.as_bytes();
+        if !bytes.len().is_multiple_of(4) {
+            return Err("invalid base64 length".into());
+        }
+        let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+        for chunk in bytes.as_chunks::<4>().0 {
+            let a = table[chunk[0] as usize];
+            let b = table[chunk[1] as usize];
+            if a == 0xff || b == 0xff {
+                return Err("invalid base64 char".into());
+            }
+            out.push((a << 2) | (b >> 4));
+            if chunk[2] != b'=' {
+                let c = table[chunk[2] as usize];
+                if c == 0xff {
+                    return Err("invalid base64 char".into());
+                }
+                out.push((b << 4) | (c >> 2));
+                if chunk[3] != b'=' {
+                    let d = table[chunk[3] as usize];
+                    if d == 0xff {
+                        return Err("invalid base64 char".into());
+                    }
+                    out.push((c << 6) | d);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    #[tokio::test]
+    async fn put_attachment_20_mib_over_local_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_dir = dir.path().to_path_buf();
+        let mut module = jsonrpsee::RpcModule::new(store_dir);
+        module
+            .register_method("put_attachment", |params, dir, _| {
+                let (encoded, ext): (String, String) = params.parse()?;
+                let raw = b64_decode(&encoded).map_err(rpc_core::failed)?;
+                let path = dir.join(format!("attachment.{ext}"));
+                std::fs::write(&path, &raw).map_err(|e| rpc_core::failed(e.to_string()))?;
+                Ok::<std::path::PathBuf, jsonrpsee::types::ErrorObjectOwned>(path)
+            })
+            .unwrap();
+
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(accept(listener, module.into(), "t".into(), async move {
+            let _ = stop_rx.await;
+        }));
+
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", HeaderValue::from_static("Bearer t"));
+        let client = WsClientBuilder::default()
+            .set_headers(headers)
+            .max_request_size(MAX_BODY_SIZE)
+            .max_response_size(MAX_BODY_SIZE)
+            .build(format!("ws://{addr}"))
+            .await
+            .unwrap();
+
+        let raw: Vec<u8> = (0..(20 * 1024 * 1024))
+            .map(|i| ((i * 31) ^ (i >> 8)) as u8)
+            .collect();
+        let encoded = b64_encode(&raw);
+        let stored_path: std::path::PathBuf = client
+            .request("put_attachment", rpc_params![encoded, "bin"])
+            .await
+            .expect("20 MiB base64 put_attachment should fit under MAX_BODY_SIZE");
+        let stored = std::fs::read(&stored_path).unwrap();
+        assert_eq!(stored, raw);
+
+        let _ = stop_tx.send(());
     }
 }
