@@ -2,6 +2,9 @@ import { expect, test } from 'vitest'
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import type { Usage } from "@/rpc/bindings/event.agent_2eevents.output"
 import { runningSubagents } from '@/components/sidebar/SessionItem'
+import { isWaiting, stripRows } from '@/lib/session-tree'
+import type { UiEvent } from '@/store/ui-events'
+import { receiveTopic } from '@/rpc/bindings/receive'
 import { createSessions } from './sessions'
 
 const usage: Usage = { prompt: 1, completion: 1, cached: 0 }
@@ -70,4 +73,43 @@ test('142 F4: a whole-store markStale drops every running mark; one session leav
   // Already finished: left as the event wrote it.
   expect(s.desk!.children.b).toMatchObject({ state: { state: 'idle' } })
   expect(runningSubagents(kids, s)).toBe(0)
+})
+
+const reminder = { kind: 'reminder' as const, id: 'r1', label: 'check the build', due_ms: 1_800_000_000_000 }
+
+test('SessionActivityChanged lands the engine activity and waiting_on on the child row of every ancestor; a later idle clears it', () => {
+  const store = liveStore()
+  store.getState().applyEvents([
+    { type: 'SubagentSpawned', parent: 'a', child: 'a1', name: 'a1', cap: null, agent: null, model: null },
+    { type: 'TurnFinished', session: 'a', turn: 't1', stop_reason: 'stop', usage, context: 1 },
+    { type: 'SessionActivityChanged', session: 'a', activity: 'waiting', waiting_on: [reminder] },
+  ])
+  let s = store.getState().sessions
+  expect(s.desk!.children.a).toMatchObject({ state: { state: 'idle' }, activity: { activity: 'waiting', waiting_on: [reminder] } })
+  expect(s.desk!.children.b!.activity?.activity).not.toBe('waiting')
+  // A grandchild's event reaches the desk's flat map and its parent's.
+  store.getState().applyEvents([{ type: 'SessionActivityChanged', session: 'a1', activity: 'waiting', waiting_on: [{ kind: 'terminal', id: 't1', label: '' }] }])
+  s = store.getState().sessions
+  expect(s.desk!.children.a1!.activity).toMatchObject({ activity: 'waiting', waiting_on: [{ kind: 'terminal' }] })
+  expect(s.a!.children.a1!.activity).toMatchObject({ activity: 'waiting' })
+  store.getState().applyEvents([{ type: 'SessionActivityChanged', session: 'a', activity: 'idle', waiting_on: [] }])
+  s = store.getState().sessions
+  expect(s.desk!.children.a!.activity).toMatchObject({ activity: 'idle', waiting_on: [] })
+  expect(stripRows(s.desk!.children).shown.map((r) => r.id).sort()).toEqual(['a1', 'b'])
+})
+
+test('an event from an engine without the fields reads as idle with nothing pending: a waiting row is cleared, a running one is untouched', () => {
+  const store = liveStore()
+  store.getState().applyEvents([
+    { type: 'TurnFinished', session: 'a', turn: 't1', stop_reason: 'stop', usage, context: 1 },
+    { type: 'SessionActivityChanged', session: 'a', activity: 'waiting', waiting_on: [reminder] },
+  ])
+  expect(stripRows(store.getState().sessions.desk!.children).shown.map((r) => r.id).sort()).toEqual(['a', 'b'])
+  // An old engine's event carries neither field; the receive layer fills them.
+  store.getState().applyEvents([receiveTopic('agent.events@1', { type: 'SessionActivityChanged', session: 'a' }) as UiEvent])
+  const s = store.getState().sessions
+  expect(s.desk!.children.a!.activity).toMatchObject({ activity: 'idle', waiting_on: [] })
+  expect(isWaiting(s.desk!.children.a!)).toBe(false)
+  expect(s.desk!.children.b).toMatchObject({ state: { state: 'running' } })
+  expect(stripRows(s.desk!.children).shown.map((r) => r.id)).toEqual(['b'])
 })

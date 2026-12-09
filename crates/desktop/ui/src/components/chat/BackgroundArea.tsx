@@ -17,6 +17,7 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { PendingReminderView } from '@/rpc/bindings/method.agent.output'
 import { useScope } from '@/store/engine-scope'
+import { isWaiting } from '@/lib/session-tree'
 import { useSessionField } from '@/store/sessions'
 import { KernelStrip, useSessionKernels } from '@/components/cells/KernelStrip'
 import { BackgroundCard } from './BackgroundCard'
@@ -227,7 +228,7 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
                         <SubagentLink row={row} className="flex min-h-8 items-center gap-2 rounded py-1 outline-none hover:bg-layer-2 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11">
                           <CategoryMark color={backgroundColors[row.state.state === 'approval' ? 'approval' : 'subagents'].bg} />
                           <span className="min-w-0 flex-1"><span className="block truncate font-medium">{row.name}</span><span className="block truncate text-fg-tertiary">{modelLabel(row)}</span></span>
-                          <span className="text-fg-secondary">{row.state.state === 'approval' ? 'waiting on approval' : row.state.state === 'awaiting' ? 'waiting on peer' : 'running'}</span>
+                          <span className="text-fg-secondary">{row.state.state === 'approval' ? 'waiting on approval' : row.state.state === 'awaiting' ? 'waiting on peer' : isWaiting(row) ? 'waiting' : 'running'}</span>
                           <span className="shrink-0 text-fg-tertiary tabular-nums">{row.started_at ? fmtThought(Math.max(0, now - Date.parse(row.started_at))) ?? '0s' : '—'}</span>
                         </SubagentLink>
                       </li>

@@ -7,7 +7,7 @@ import { buildRows } from '@/components/sidebar/SessionList'
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import type { SessionActivity } from "@/rpc/bindings/method.agent.output"
 import type { AgentInfo } from '@/store/ui-events'
-import { STRIP_CAP, TREE_CAP, cappedTree, childrenOf, detailOf, harnessName, live, observedState, rankSummary, sourceTag, stripRows, withAncestors, rootOf, subtrees } from './session-tree'
+import { STRIP_CAP, TREE_CAP, cappedTree, childrenOf, detailOf, harnessName, isWaiting, live, observedState, rankSummary, sourceTag, stripRows, withAncestors, rootOf, subtrees } from './session-tree'
 
 const s = (id: string, parent: string | null = null, desk?: string): SessionSummary => (receiveComponent("method.agent.output.SessionSummary", {
   id,
@@ -156,6 +156,40 @@ test('93 stripRows: live rows only, in spawn order (started_at, unknown last, th
   expect([shown.length, more]).toEqual([STRIP_CAP, 6])
   expect(shown[0]?.id).toBe('r0')
   expect(stripRows(many, 3)).toMatchObject({ more: 27 })
+})
+
+const waits = (state: AgentInfo['state']['state'], activity: 'running' | 'waiting' | 'idle', id: string = state, parent = 'root', extra: Partial<AgentInfo> = {}): AgentInfo =>
+  row(id, state, parent, {
+    activity: receiveComponent("method.agent.output.SessionActivity", { state: { state } as AgentInfo['state'], activity, waiting_on: activity === 'waiting' ? [{ kind: 'reminder', id: 'r1', label: 'x', due_ms: 1 }] : [], last_active: null, turn_started_at: null, jobs: 0, ptys: 0, children: 0, asks: null, live: true }),
+    ...extra,
+  })
+
+test('stripRows: a row the engine reports waiting stays, idle and stopped rows go, running is as before; engine without the field reads idle', () => {
+  const rows = [
+    waits('idle', 'waiting', 'timer'),
+    waits('idle', 'idle', 'done'),
+    waits('cancelled', 'idle', 'stopped'),
+    waits('running', 'running', 'busy'),
+    row('old-engine', 'idle'),
+    waits('idle', 'waiting', 'later', 'root', { started_at: day(5) }),
+  ]
+  expect(stripRows(Object.fromEntries(rows.map((r) => [r.id, r]))).shown.map((r) => r.id).sort()).toEqual(['busy', 'later', 'timer'])
+  expect(rows.map(isWaiting)).toEqual([true, false, false, false, false, true])
+  // The stopped child: the engine reports idle at once, so stale `waiting_on` is never read without `activity: waiting`.
+  const stopped = waits('cancelled', 'idle', 'stopped2')
+  stopped.activity.waiting_on = [{ kind: 'job', id: 'j1', label: '' }]
+  expect(stripRows({ stopped })).toEqual({ shown: [], more: 0 })
+  // A turn that runs shows as running whatever the last activity mark says.
+  expect(isWaiting(waits('running', 'waiting'))).toBe(false)
+  expect(stripRows({ x: waits('running', 'waiting') }).shown).toHaveLength(1)
+})
+
+test('stripRows: a nested waiting child (the flat subtree map holds every depth) keeps its dash, with or without a waiting parent', () => {
+  const mid = waits('idle', 'waiting', 'mid')
+  const leaf = waits('idle', 'waiting', 'leaf', 'mid', { started_at: day(2) })
+  expect(stripRows({ mid, leaf }).shown.map((r) => r.id)).toEqual(['leaf', 'mid'])
+  const idleMid = waits('idle', 'idle', 'mid')
+  expect(stripRows({ mid: idleMid, leaf }).shown.map((r) => r.id)).toEqual(['leaf'])
 })
 
 test('125 §8.5: an advisor child is never a strip dot, a tree row, a subtree member or a broadcast target', () => {

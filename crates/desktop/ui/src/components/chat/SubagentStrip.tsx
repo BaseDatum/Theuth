@@ -13,7 +13,7 @@ import { artifactCounts } from './artifactGroups'
 import { targetAction } from './BrowserTargets'
 import type { Tray } from './TrayItems'
 import { browserDrag, jobsDrag, type TrayDrag, terminalDrag, vmDrag } from './tray-drag'
-import { STRIP_CAP, stripRows } from '@/lib/session-tree'
+import { isWaiting, STRIP_CAP, stripRows } from '@/lib/session-tree'
 import { nonStreamChildren } from '@/lib/streams'
 import { cn } from '@/lib/utils'
 import type { AgentInfo } from '@/store/ui-events'
@@ -25,18 +25,45 @@ import { kernelName, phaseText, useSessionKernels } from '@/components/cells/Ker
 /** 24 px tall to tap, 16 px of layout (`-my-1`): wrapped rows stack 12 px apart, the hit areas overlapping a little. */
 export const DASH_HIT = 'group/dash relative -my-1 flex h-6 shrink-0 touch-manipulation items-center rounded px-px outline-none focus-visible:ring-2 focus-visible:ring-ring after:absolute after:-inset-y-2.5 after:-inset-x-1'
 
-/** The subagent dashes, right-aligned against the grabber's left end; the "+N" sits at the outer (left) end. */
+/** How often a waiting dash's "in 8 min" is re-read; the tooltip is minutes-grained. */
+const WAIT_TICK_MS = 15_000
+
+/** The wall clock, ticking while `enabled`; the dash tooltips' relative times follow it. */
+function useWallClock(enabled: boolean): number {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (!enabled) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), WAIT_TICK_MS)
+    return () => clearInterval(timer)
+  }, [enabled])
+  return now
+}
+
+/**
+ * The subagent dashes, right-aligned against the grabber's left end; the "+N" sits at the outer (left) end. A running child
+ * is the solid dash (blinking on its output); one the engine reports `waiting` (a reminder, job, terminal, child or reply
+ * keeps it active) keeps its dash, dimmer and slowly pulsing, its tooltip naming what it waits on. Nested children are rows
+ * of the same flat map, so a waiting grandchild has its own dash.
+ */
 export function SubagentDashes({ session }: { session: string }) {
   const children = useSessionField(session, 'children')
   const { shown, more } = useMemo(() => stripRows(nonStreamChildren(children)), [children])
+  const now = useWallClock(shown.some(isWaiting))
   if (!shown.length) return null
   return (
     // `wrap-reverse`: the dashes that fit stay on the bottom row (nearest the composer), the rest stack above in order.
-    <div className="flex min-w-0 flex-wrap-reverse items-center justify-end gap-px" aria-label={`${shown.length + more} subagents running`}>
+    <div className="flex min-w-0 flex-wrap-reverse items-center justify-end gap-px" aria-label={`${shown.length + more} subagents active`}>
       {more > 0 && <span className="mr-1 shrink-0 tabular-nums">+{more}</span>}
-      {shown.map((row) => <SubagentLink key={row.id} row={row} className={cn(DASH_HIT, 'subagent-dash-in origin-right')}><ActivityDash color={backgroundColors[row.state.state === 'approval' ? 'approval' : 'subagents'].bg} beat={row.beat} /></SubagentLink>)}
+      {shown.map((row) => <SubagentLink key={row.id} row={row} now={now} className={cn(DASH_HIT, 'subagent-dash-in origin-right')}><SubagentDash row={row} /></SubagentLink>)}
     </div>
   )
+}
+
+/** One subagent's dash: the same malachite as ever (amber on approval); waiting only dims it (`subagent-dash-waiting`) and drops the output blink. */
+export function SubagentDash({ row }: { row: AgentInfo }) {
+  const waiting = isWaiting(row)
+  return <ActivityDash color={backgroundColors[row.state.state === 'approval' ? 'approval' : 'subagents'].bg} beat={waiting ? undefined : row.beat} className={waiting ? 'subagent-dash-waiting' : undefined} />
 }
 
 /** `drag`: the pane its press-drag opens (`usePayloadDrag`); none where the dash only reveals a card (kernels, reminders). */
@@ -128,9 +155,9 @@ export function ActivityDot({ color, beat }: { color: string; beat?: number }) {
 }
 
 /** Identical drag target for a subagent's dot and detail row. */
-export function SubagentLink({ row, children, className }: { row: AgentInfo; children: ReactNode; className: string }) {
+export function SubagentLink({ row, children, className, now }: { row: AgentInfo; children: ReactNode; className: string; now?: number }) {
   const drag = useSessionDrag(row.id, row.name)
-  const label = dotLabel(row)
+  const label = dotLabel(row, now)
   return <Link to="/c/$session" params={{ session: row.id }} {...drag} title={label} aria-label={label} className={className}>{children}</Link>
 }
 
