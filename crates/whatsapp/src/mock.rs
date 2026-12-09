@@ -200,6 +200,13 @@ impl MockTransport {
         lock(&self.inner.pn_to_lid).insert(pn_bare, lid_bare);
     }
 
+    /// Seeds only the phone-number → LID mapping so [`WhatsAppTransport::resolve_phone`]
+    /// returns `None` and the channel's reverse candidate scan is exercised.
+    #[cfg(test)]
+    pub(crate) fn seed_pn_to_lid(&self, phone: &Jid, lid: &Jid) {
+        lock(&self.inner.pn_to_lid).insert(phone.to_bare(), lid.to_bare());
+    }
+
     /// Forces `send_text` / `send_media` to fail with `err` when `Some`.
     pub fn set_send_error(&self, err: Option<String>) {
         *lock(&self.inner.send_error) = err;

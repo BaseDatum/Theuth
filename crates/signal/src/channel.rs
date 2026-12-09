@@ -1381,7 +1381,7 @@ impl Channel {
         }
     }
 
-    fn is_allowed(&self, number: &str) -> bool {
+    pub(crate) fn is_allowed(&self, number: &str) -> bool {
         if self.is_owner(number) {
             return true;
         }
@@ -1392,7 +1392,7 @@ impl Channel {
     /// Rewrites a sealed-sender (ACI only) sender to its configured number
     /// via the [`AciDirectory`] (09 §5.2). Allowed senders come back
     /// normalised.
-    async fn resolve_sender(&self, mut sender: Recipient) -> Recipient {
+    pub(crate) async fn resolve_sender(&self, mut sender: Recipient) -> Recipient {
         if self.is_allowed(&sender.number) {
             sender.number = normalize_number(&sender.number);
             if let Some(aci) = sender.uuid {

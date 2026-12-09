@@ -1253,6 +1253,146 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn whatsapp_owner_set_on_linked_account_with_unset_owner() {
+        use rpc_messaging::WhatsAppMessagingApiServer as _;
+
+        let _guard = OWNER_RPC_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.yaml");
+        let initial_allowed_line = r#"  allowed: ["+15557770000"]"#;
+        std::fs::write(
+            &config_path,
+            format!("whatsapp:\n  owner: \"\"\n{initial_allowed_line}\n"),
+        )
+        .unwrap();
+
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let server = rpc_core::Server::new(rt.clone());
+        let bot_jid = Jid::parse("14092230336@s.whatsapp.net").unwrap();
+        let owner_number = "+15557770000";
+        let owner_pn = Jid::parse("15557770000@s.whatsapp.net").unwrap();
+        let owner_lid = Jid::parse("999999@lid").unwrap();
+        let transport = mock::MockTransport::new().with_saved_session(bot_jid.clone());
+        transport.seed_pn_to_lid(&owner_pn, &owner_lid);
+        let cfg = WhatsAppConfig {
+            owner: String::new(),
+            allowed: vec![owner_number.into()],
+            ..WhatsAppConfig::default()
+        };
+        let handle = channel::spawn(Arc::new(transport.clone()), cfg.clone(), rt.clone());
+        let chan = Arc::clone(&handle.chan);
+        let actor = WhatsApp::spawn(WhatsApp {
+            handle: Some(handle),
+            cfg,
+            data_dir: dir.path().to_path_buf(),
+            config_path: config_path.clone(),
+        });
+        actor.register(WHATSAPP_ACTOR).unwrap();
+
+        // Wait until the spawned channel connects with its saved session.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let st = server.whatsapp_status().await.unwrap();
+                if st.is_live_linked() && st.state == Some(WhatsAppEvent::Connected) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("channel should connect as linked");
+
+        // Before the call: status shows no owner and is_owner(anyone) is false.
+        let status_before = server.whatsapp_status().await.unwrap();
+        assert!(status_before.registered);
+        assert!(status_before.is_live_linked());
+        assert_eq!(status_before.state, Some(WhatsAppEvent::Connected));
+        assert!(
+            status_before.owner.is_empty(),
+            "status must report no owner before set, got {:?}",
+            status_before.owner
+        );
+        assert_eq!(status_before.allowed, vec![owner_number]);
+        assert!(!chan.is_owner(owner_number));
+        assert!(!chan.is_owner("+15550001111"));
+        assert!(!chan.is_owner(""));
+        assert!(chan.is_allowed(owner_number));
+
+        let ops_before = transport.ops().len();
+        let res = server
+            .whatsapp_owner_set(owner_number.into())
+            .await
+            .unwrap();
+        assert_eq!(
+            res,
+            WhatsAppOwner {
+                owner: owner_number.into(),
+            }
+        );
+
+        // Status reports the new owner and stays registered and live-linked.
+        let status = server.whatsapp_status().await.unwrap();
+        assert_eq!(status.owner, owner_number);
+        assert!(status.registered, "linked account must remain registered");
+        assert!(
+            status.is_live_linked(),
+            "linked account must remain live linked"
+        );
+        assert_eq!(status.state, Some(WhatsAppEvent::Connected));
+        assert!(
+            status.allowed.is_empty(),
+            "live allowed list should exclude the owner"
+        );
+        assert_eq!(
+            transport.link_state(),
+            LinkState::Linked { jid: bot_jid },
+            "transport link state must stay Linked"
+        );
+
+        // No new transport ops (connect, pair, disconnect/logout, or unlink).
+        let new_ops = &transport.ops()[ops_before..];
+        assert!(
+            new_ops.is_empty(),
+            "owner_set must not connect, pair, disconnect, or unlink; unexpected transport ops: {new_ops:?}"
+        );
+
+        // Live is_owner reflects the new owner immediately.
+        assert!(chan.is_owner(owner_number));
+        assert!(!chan.is_owner("+15550001111"));
+
+        // config.yaml sets whatsapp.owner and leaves whatsapp.allowed untouched.
+        let yaml = std::fs::read_to_string(&config_path).unwrap();
+        assert!(
+            yaml.lines().any(|l| l == initial_allowed_line),
+            "whatsapp.allowed line must not be rewritten or emptied:\n{yaml}"
+        );
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(parsed["whatsapp"]["owner"].as_str(), Some(owner_number));
+        assert_eq!(
+            parsed["whatsapp"]["allowed"],
+            serde_yaml::Value::Sequence(vec![serde_yaml::Value::String(owner_number.into())])
+        );
+
+        // Being owner implies allowed even though set_owner removed the number
+        // from the live allowed list: both is_allowed and resolve_sender work.
+        assert!(
+            chan.is_allowed(owner_number),
+            "owner must still be allowed to message"
+        );
+        let resolved_pn = chan.resolve_sender(&owner_pn, None).await;
+        assert_eq!(resolved_pn.number, owner_number);
+        assert!(chan.is_allowed(&resolved_pn.number));
+        let resolved_lid = chan.resolve_sender(&owner_lid, None).await;
+        assert_eq!(resolved_lid.number, owner_number);
+        assert_eq!(resolved_lid.lid, Some(owner_lid));
+        assert!(chan.is_allowed(&resolved_lid.number));
+
+        rt.shutdown.cancel();
+        actor.kill();
+        actor.wait_for_shutdown().await;
+    }
+
+    #[tokio::test]
     async fn whatsapp_owner_set_writes_config_when_actor_not_running() {
         use rpc_messaging::WhatsAppMessagingApiServer as _;
 

@@ -1662,7 +1662,7 @@ impl Channel {
         }
     }
 
-    fn is_allowed(&self, number: &str) -> bool {
+    pub(crate) fn is_allowed(&self, number: &str) -> bool {
         let norm = normalize_number(number);
         if norm.is_empty() {
             return false;
@@ -1684,7 +1684,7 @@ impl Channel {
     /// and learned LID). Guarantees that phone-number JIDs and anonymous LIDs
     /// for the same person always collapse into one allowlist entry and one
     /// thread.
-    async fn resolve_sender(&self, sender: &Jid, sender_alt: Option<&Jid>) -> Recipient {
+    pub(crate) async fn resolve_sender(&self, sender: &Jid, sender_alt: Option<&Jid>) -> Recipient {
         let sender_bare = sender.to_bare();
         let alt_bare = sender_alt.map(Jid::to_bare);
 
