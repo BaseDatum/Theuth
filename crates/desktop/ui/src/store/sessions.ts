@@ -214,6 +214,8 @@ export type ResumeBanner = {
   here: boolean;
   /** 139 §6.3: why the turn was / will be resumed. */
   cause?: ResumeCause;
+  /** 1068: `cause: 'usage_limit'` — when the parked turn resumes by itself (ms since epoch); absent: the reset time is unknown. */
+  resumeAt?: number;
   /** 139 §6.3: the previous owner for `transfer` / `takeover` (live events only; a reload loses the name). */
   from?: string;
 };

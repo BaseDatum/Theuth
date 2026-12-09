@@ -680,12 +680,15 @@ export function resumeFromLoaded(
   const report = loaded.report ? reportCounts(loaded.report) : undefined;
   const here = loaded.here ?? true;
   const owner = loaded.owner ?? undefined;
+  const parkedAt = loaded.cause === "usage_limit" && loaded.resume_at ? Date.parse(loaded.resume_at) : NaN;
+  const resumeAt = Number.isNaN(parkedAt) ? undefined : parkedAt;
   if (cur?.turn === loaded.turn) {
     const next = cur.resumed || !loaded.resumed ? cur : { ...cur, resumed: true };
     const owned = next.here === here && next.owner === owner ? next : { ...next, here, owner };
     // 183 R1 (H3): the moved-from engine survives a reload (a live `TurnResumed.from` already set it).
     const sourced = owned.from || !loaded.from ? owned : { ...owned, from: loaded.from };
-    return cur.report || !report ? sourced : { ...sourced, report };
+    const timed = sourced.resumeAt !== undefined || !resumeAt ? sourced : { ...sourced, resumeAt };
+    return cur.report || !report ? timed : { ...timed, report };
   }
   const at = Date.parse(loaded.interrupted_at);
   return {
@@ -698,6 +701,7 @@ export function resumeFromLoaded(
     here,
     cause: loaded.cause ?? undefined,
     ...(loaded.from ? { from: loaded.from } : {}),
+    ...(resumeAt === undefined ? {} : { resumeAt }),
   };
 }
 
@@ -1087,11 +1091,15 @@ export function apply(
       return { ...slice, resume: { ...base, report: reportCounts(e) } };
     }
     // 139 §6.1: `reason: "release"` is the owner side of a transfer (the taker resumes it — §9.3 "Moving to…").
-    case "TurnSuspended":
+    // 1068: `usage_limit` parks the turn until `resume_at` (null: the provider named no reset).
+    case "TurnSuspended": {
+      const cause: ResumeBanner["cause"] = e.reason === "release" ? "transfer" : e.reason === "usage_limit" ? "usage_limit" : undefined;
+      const resumeAt = cause === "usage_limit" && e.resume_at ? Date.parse(e.resume_at) : NaN;
       return {
         ...slice,
-        resume: { turn: e.turn, kind: "suspended", at: Date.now(), resumed: false, ...whose(slice.resume), cause: e.reason === "release" ? "transfer" : undefined },
+        resume: { turn: e.turn, kind: "suspended", at: Date.now(), resumed: false, ...whose(slice.resume), cause, ...(Number.isNaN(resumeAt) ? {} : { resumeAt }) },
       };
+    }
     // 139 §6.3 (D5): a system takeover left the turn open here; the banner says so and offers Resume (§9.3).
     case "ResumePending":
       return {
@@ -1610,6 +1618,8 @@ function turn(
         activity: "idle",
         turnBy: undefined,
         statusText: undefined,
+        // 1068: Stop cancels a parked turn (`TurnFinished{cancelled}`): its "Paused · resumes …" line ends with it.
+        resume: s.resume?.cause === "usage_limit" && !s.resume.resumed ? undefined : s.resume,
       };
     }
     case "Error":
