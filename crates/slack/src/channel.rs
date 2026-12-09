@@ -3028,7 +3028,9 @@ impl Worker {
             | AgentEvent::ContactFileChanged { .. }
             // 238 P4: desk stream lifecycle & passive notes are desktop/graph views.
             | AgentEvent::StreamForked { .. }
-            | AgentEvent::StreamNote { .. } => {}
+            | AgentEvent::StreamNote { .. }
+            // Session waiting-activity state is a desktop/graph view; threads post nothing.
+            | AgentEvent::SessionActivityChanged { .. } => {}
             // 125 §9: a concern or blocker is one quiet line; nits post nothing.
             AgentEvent::AdvisoryAdded { advisory, .. } => {
                 if let Some(line) = advisory.channel_line() {
