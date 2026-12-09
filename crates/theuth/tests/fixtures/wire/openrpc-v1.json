@@ -60195,6 +60195,19 @@
           }
         ]
       },
+      "method.agent.output.OpenLinksInTileResponse": {
+        "description": "Wire response for `open_links_in_tile_get` and `open_links_in_tile_set`.",
+        "properties": {
+          "open_links_in_tile": {
+            "description": "Clicked http(s) links open in theuth's web tile instead of the system browser\n(default `false`).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "open_links_in_tile"
+        ],
+        "type": "object"
+      },
       "method.agent.output.OscMarkKind": {
         "description": "OSC 133 mark kind mirrored on `TerminalEvent::Mark`.",
         "oneOf": [
@@ -74291,6 +74304,19 @@
             "type": "string"
           }
         ]
+      },
+      "method.agent.receiver.OpenLinksInTileResponse": {
+        "description": "Wire response for `open_links_in_tile_get` and `open_links_in_tile_set`.",
+        "properties": {
+          "open_links_in_tile": {
+            "description": "Clicked http(s) links open in theuth's web tile instead of the system browser\n(default `false`).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "open_links_in_tile"
+        ],
+        "type": "object"
       },
       "method.agent.receiver.OscMarkKind": {
         "description": "OSC 133 mark kind mirrored on `TerminalEvent::Mark`.",
@@ -198553,6 +198579,49 @@
         },
         "x-theuth-receiverSchema": {
           "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "open_links_in_tile_get",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.OpenLinksInTileResponse"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.OpenLinksInTileResponse"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "open_links_in_tile_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "on",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.OpenLinksInTileResponse"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.OpenLinksInTileResponse"
         }
       },
       "x-theuth-audience": "owner",

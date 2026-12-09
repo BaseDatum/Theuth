@@ -52,6 +52,8 @@ pub mod rpc_graph;
 pub mod rpc_hub;
 /// Background jobs and terminal RPC methods.
 pub mod rpc_jobs;
+/// Owner-wide "open links in theuth's browser" setting RPC (`open_links_in_tile_get` / `_set`).
+pub mod rpc_link_settings;
 /// 227: Settings by machine: `engine_call`, `engine_call_all`, `engine_caps`, `settings_values`.
 pub mod rpc_machines;
 /// Messaging RPC methods and typed clients.
@@ -105,6 +107,7 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
         rpc_prompts::rpc_module(server.clone()),
         rpc_suffixes::rpc_module(server.clone()),
         rpc_timezones::rpc_module(server.clone()),
+        rpc_link_settings::rpc_module(server.clone()),
         rpc_whiteboards::rpc_module(server.clone()),
         projects::rpc_module(server.clone()),
         workspaces::rpc_module(server.clone()),
