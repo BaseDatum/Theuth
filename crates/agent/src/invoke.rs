@@ -1515,11 +1515,11 @@ assert "BUDGET_BLOCKED_RAW_PAYLOAD" in err_budget, err_budget
         let tag_overhead = "<var name=\"doc\"></var>".len();
         assert_eq!(tag_overhead, 22);
 
-        // Build a non-ASCII UTF-8 string ("🚀" = 4 bytes each) landing right at MAX_VARS_BYTES.
+        // Build a non-ASCII UTF-8 string ("\u{1F680}" = 4 bytes each) landing right at MAX_VARS_BYTES.
         let remaining = MAX_VARS_BYTES - tag_overhead;
         let rockets = remaining / 4;
         let pad = remaining % 4;
-        let exact_body = format!("{}{}", "🚀".repeat(rockets), "a".repeat(pad));
+        let exact_body = format!("{}{}", "\u{1F680}".repeat(rockets), "a".repeat(pad));
         assert_eq!(exact_body.len() + tag_overhead, MAX_VARS_BYTES);
 
         let mut at_cap = Map::new();
@@ -1558,7 +1558,7 @@ assert "BUDGET_BLOCKED_RAW_PAYLOAD" in err_budget, err_budget
         }
 
         // Verify `instruction_head` truncates multi-byte UTF-8 without panicking.
-        let non_ascii_instr = "日本語テスト🚀".repeat(40);
+        let non_ascii_instr = "日本語テスト\u{1F680}".repeat(40);
         let head = instruction_head(&non_ascii_instr);
         assert!(head.ends_with('…'));
         assert_eq!(head.chars().count(), INSTRUCTION_HEAD_CHARS + 1);
