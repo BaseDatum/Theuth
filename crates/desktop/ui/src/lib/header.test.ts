@@ -166,3 +166,13 @@ test('238 P4: streams item renders inline right after memory at tier 0 and colla
     expect(ids(l.menu)).toContain('streams')
   }
 })
+
+test('the loadout chip is inline in the full bar and a row behind the chevron once the pane is compact', () => {
+  const order = headerOrder(true)
+  expect(ids(layout(order, 0).bar)).toContain('loadout')
+  for (const tier of [1, 2]) {
+    const l = layout(order, tier)
+    expect(ids(l.bar)).not.toContain('loadout')
+    expect(ids(l.menu)).toContain('loadout')
+  }
+})
