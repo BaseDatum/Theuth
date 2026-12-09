@@ -1278,6 +1278,7 @@ impl Agents {
                         text: e.text.clone(),
                         channel: e.channel.clone(),
                         files: e.files.clone(),
+                        held: false,
                     })
                     .collect()
             })

@@ -410,6 +410,7 @@ async fn run(cmd: Cmd, cx: &CommandCx<'_>) -> anyhow::Result<Outcome> {
                     keep: None,
                     scope: agent::CancelScope::Root,
                     reason: agent::CancelReason::Stop,
+                    hold_queue: false,
                 })
                 .await
                 .map_err(err)?;

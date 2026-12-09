@@ -611,6 +611,8 @@
   "put_schedule",
   "put_session_attachment",
   "put_suffix",
+  "queue_discard_held",
+  "queue_release_held",
   "redo",
   "refresh_all_models",
   "refresh_provider_models",

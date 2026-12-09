@@ -136,6 +136,7 @@ async fn scenarios() {
     auto_compaction_mid_turn_commits_and_the_queue_follows().await;
     failed_compaction_rolls_back_and_keeps_the_queue().await;
     interrupted_compaction_rolls_back_and_keeps_the_queue().await;
+    hold_queue_stop_during_compaction_holds_the_queue().await;
     session_head_forces_a_text_summary_without_a_model_call().await;
 }
 
@@ -262,6 +263,7 @@ async fn interrupted_compaction_rolls_back_and_keeps_the_queue() {
         .tell(CancelTurn {
             keep: None,
             drain_queue: false,
+            hold_queue: false,
         })
         .await
         .unwrap();
@@ -285,6 +287,60 @@ async fn interrupted_compaction_rolls_back_and_keeps_the_queue() {
     let (epoch, head, _) = h.store.frame(h.id).await.unwrap();
     assert_eq!(epoch, 0);
     assert!(head.is_none());
+}
+
+/// A Stop with the opt-in `hold_queue` during a compaction is honoured: the cancel hits the
+/// compaction exactly as above (rolled back, epoch and history untouched), and the identified
+/// inputs that queued meanwhile stay queued, listed `held`, with no turn started — until
+/// released, when they open their turn as if the compaction never ran. Safe because the held
+/// inputs leave the steer queue at the Stop: the compaction's handback (`TurnDone`) drains
+/// only what is still there. Without the flag (every test above) the queue drains as ever.
+async fn hold_queue_stop_during_compaction_holds_the_queue() {
+    let (mut h, actor) = seeded(Fake::compact_held(HOLD)).await;
+    let task = compacting(&mut h, &actor).await;
+    let ids = [InputId::new(), InputId::new()];
+    for (id, text) in ids.iter().zip(["First held.", "Second held."]) {
+        actor.tell(user_input(Some(*id), text)).await.unwrap();
+    }
+    actor
+        .tell(CancelTurn {
+            keep: None,
+            drain_queue: false,
+            hold_queue: true,
+        })
+        .await
+        .unwrap();
+
+    let events = h
+        .drain_until(
+            |e| matches!(e, AgentEvent::ContextChanged { reason, .. } if reason == "settled"),
+        )
+        .await;
+    let err = task.await.unwrap().unwrap_err();
+    assert!(err.contains("cancelled"), "{err}");
+    assert_eq!(
+        count(&events, |e| matches!(e, AgentEvent::Compacted { .. })),
+        0
+    );
+    assert!(
+        turn_texts(&events).is_empty(),
+        "held inputs open no turn: {events:#?}"
+    );
+    let listed = actor.ask(QueuedInputs).await.unwrap();
+    assert_eq!(
+        listed.iter().map(|q| (q.id, q.held)).collect::<Vec<_>>(),
+        [(ids[0], true), (ids[1], true)]
+    );
+    let (epoch, head, _) = h.store.frame(h.id).await.unwrap();
+    assert_eq!(epoch, 0);
+    assert!(head.is_none());
+
+    assert_eq!(actor.ask(ReleaseHeld).await.unwrap(), ids);
+    let events = h
+        .drain_until(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+        .await;
+    assert_eq!(turn_texts(&events), ["First held.\nSecond held."]);
+    assert!(actor.ask(QueuedInputs).await.unwrap().is_empty());
 }
 
 /// `meetings/02-live.md` §0.2 (b): a session head (`SetCompaction{head}`)
@@ -376,11 +432,14 @@ fn listed_queue_carries_attached_files() {
     };
     let (a, b) = (InputId::new(), InputId::new());
     let shot = PathBuf::from("/Users/sky/Desktop/preview diff.png");
-    let listed = queued_inputs(&[
-        (Some(a), input(HUMAN, vec![shot.clone()])),
-        (None, input(JOB, Vec::new())),
-        (Some(b), input("plain", Vec::new())),
-    ]);
+    let listed = queued_inputs(
+        &[],
+        &[
+            (Some(a), input(HUMAN, vec![shot.clone()])),
+            (None, input(JOB, Vec::new())),
+            (Some(b), input("plain", Vec::new())),
+        ],
+    );
     assert_eq!(
         listed
             .iter()

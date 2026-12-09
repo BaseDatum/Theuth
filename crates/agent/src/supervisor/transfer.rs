@@ -211,6 +211,7 @@ where
         .tell(CancelTurn {
             keep: None,
             drain_queue: false,
+            hold_queue: false,
         })
         .await;
     let _ = actor.stop_gracefully().await;
