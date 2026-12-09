@@ -13,8 +13,12 @@
 
 use std::f64::consts::PI;
 use std::path::PathBuf;
+#[cfg(all(feature = "manifold", not(target_os = "ios")))]
+use std::time::Duration;
 use std::time::Instant;
 
+#[cfg(all(feature = "manifold", not(target_os = "ios")))]
+use theuth_3d::backend::KernelError;
 use theuth_3d::backend::{Dialect, EvalOpts, FormaKernel, Kernel};
 use theuth_3d::scene::Model;
 
@@ -703,4 +707,165 @@ fn manifold_fallback_works_in_compact_dialect() {
     );
     let vol = model_signed_volume(&out.model);
     assert!((vol - 16.0).abs() <= 1e-3, "expected vol 16.0, got {vol}");
+}
+
+#[test]
+#[cfg(all(feature = "manifold", not(target_os = "ios")))]
+fn manifold_fallback_utf8_pipe_dialect() {
+    let kernel = FormaKernel::new();
+    let strict_opts = EvalOpts {
+        strict_manifold: true,
+        ..EvalOpts::default()
+    };
+    // Pipe dialect identifiers are ASCII-only in forma-lang, so exercise non-ASCII in both
+    // comments and a material string literal carried through a local-alias rewrite into output.
+    let script = "\
+// 2×2 — größe
+_base = box(2, 2, 2)
+res = _base | add(box(2, 2, 2, at=(2, 2, 2))) | material(\"größe — 2×2\")
+";
+    let out = kernel
+        .eval_observed(script, Dialect::Pipe, &strict_opts)
+        .expect("pipe touching-vertex union with UTF-8 comment & material must succeed");
+    let obs = out.observation.as_deref().unwrap_or("");
+    assert!(
+        obs.contains("WT=ok") && obs.contains("NM=0") && obs.contains("B=0"),
+        "{obs}"
+    );
+    assert!(
+        out.warnings.iter().any(|w| w.contains(FALLBACK_NOTE)),
+        "expected `{FALLBACK_NOTE}` warning, got {:?}",
+        out.warnings
+    );
+    let vol = model_signed_volume(&out.model);
+    assert!((vol - 16.0).abs() <= 1e-3, "expected vol 16.0, got {vol}");
+    let part = out
+        .model
+        .parts
+        .iter()
+        .find(|p| p.name == "res")
+        .expect("expected part `res`");
+    assert_eq!(
+        part.material.name, "größe — 2×2",
+        "non-ASCII material name must survive fallback intact"
+    );
+}
+
+#[test]
+#[cfg(all(feature = "manifold", not(target_os = "ios")))]
+fn manifold_fallback_utf8_compact_dialect() {
+    let kernel = FormaKernel::new();
+    let strict_opts = EvalOpts {
+        strict_manifold: true,
+        ..EvalOpts::default()
+    };
+    // Compact dialect allows non-ASCII part names directly as well as non-ASCII `#` comments
+    // (including inline `#` comments on part-to-part boolean lines).
+    let script = "\
+# 2×2 — größe
+new größe box 2 2 2
+new klötz box 2 2 2 @ 2 2 2
+add größe klötz # 2×2 — größe
+";
+    let out = kernel
+        .eval_observed(script, Dialect::Compact, &strict_opts)
+        .expect("compact touching-vertex union with UTF-8 comment & part name must succeed");
+    let obs = out.observation.as_deref().unwrap_or("");
+    assert!(
+        obs.contains("WT=ok") && obs.contains("NM=0") && obs.contains("B=0"),
+        "{obs}"
+    );
+    assert!(
+        obs.contains("größe"),
+        "expected non-ASCII part name `größe` in observation, got: {obs}"
+    );
+    assert!(
+        out.warnings.iter().any(|w| w.contains(FALLBACK_NOTE)),
+        "expected `{FALLBACK_NOTE}` warning, got {:?}",
+        out.warnings
+    );
+    let vol = model_signed_volume(&out.model);
+    assert!((vol - 16.0).abs() <= 1e-3, "expected vol 16.0, got {vol}");
+    assert!(
+        out.model.parts.iter().any(|p| p.name == "größe"),
+        "expected non-ASCII part name `größe` in model parts, got: {:?}",
+        out.model.parts.iter().map(|p| &p.name).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+#[cfg(all(feature = "manifold", not(target_os = "ios")))]
+fn manifold_fallback_compact_target_prefix_of_command() {
+    let kernel = FormaKernel::new();
+    let strict_opts = EvalOpts {
+        strict_manifold: true,
+        ..EvalOpts::default()
+    };
+    // Target `a` is a substring of the `add` command keyword; splitting must search after `add`.
+    let script = "new a box 2 2 2\nadd a box 2 2 2 @ 2 2 2\n";
+    let out = kernel
+        .eval_observed(script, Dialect::Compact, &strict_opts)
+        .expect("compact boolean with target `a` inside `add` must succeed via manifold fallback");
+    let obs = out.observation.as_deref().unwrap_or("");
+    assert!(
+        obs.contains("WT=ok") && obs.contains("NM=0") && obs.contains("B=0"),
+        "{obs}"
+    );
+    assert!(
+        out.warnings.iter().any(|w| w.contains(FALLBACK_NOTE)),
+        "expected `{FALLBACK_NOTE}` warning, got {:?}",
+        out.warnings
+    );
+    let vol = model_signed_volume(&out.model);
+    assert!((vol - 16.0).abs() <= 1e-3, "expected vol 16.0, got {vol}");
+    assert!(
+        out.model.parts.iter().any(|p| p.name == "a"),
+        "expected part named `a`"
+    );
+}
+
+#[test]
+#[cfg(all(feature = "manifold", not(target_os = "ios")))]
+fn manifold_fallback_refuses_combined_tool_face_cap() {
+    let kernel = FormaKernel::new();
+    let opts = EvalOpts {
+        strict_manifold: true,
+        max_faces_per_part: 80,
+        ..EvalOpts::default()
+    };
+    // Each box is 12 tris (<= 80), and all 10 instances sit at the touching-vertex offset
+    // `(2, 2, 2)` so forma fails on the first touching-vertex union while the collapsed Manifold
+    // output would only have 24 tris (<= 80). The precheck must still refuse the 120 combined
+    // tool faces before batch_boolean runs.
+    let script = "res = box(2, 2, 2) | add(box(2, 2, 2), at=[\
+        (2, 2, 2), (2, 2, 2), (2, 2, 2), (2, 2, 2), (2, 2, 2),\
+        (2, 2, 2), (2, 2, 2), (2, 2, 2), (2, 2, 2), (2, 2, 2)])";
+    let err = kernel
+        .eval_observed(script, Dialect::Pipe, &opts)
+        .expect_err("combined tool faces (120 > 80) must be refused before batch_boolean");
+    match err {
+        KernelError::Refused(msg) => {
+            assert!(
+                msg.contains("max_faces_per_part") && msg.contains("80"),
+                "expected max_faces_per_part refusal message, got: {msg}"
+            );
+        }
+        other => panic!("expected KernelError::Refused, got: {other:?}"),
+    }
+}
+
+#[test]
+#[cfg(all(feature = "manifold", not(target_os = "ios")))]
+fn manifold_fallback_honors_eval_deadline() {
+    let kernel = FormaKernel::new();
+    let opts = EvalOpts {
+        strict_manifold: true,
+        deadline: Some(Instant::now() - Duration::from_millis(1)),
+        ..EvalOpts::default()
+    };
+    let script = "res = box(2, 2, 2) | add(box(2, 2, 2, at=(2, 2, 2)))";
+    let err = kernel
+        .eval_observed(script, Dialect::Pipe, &opts)
+        .expect_err("expired deadline must abort fallback replay");
+    assert_eq!(err, KernelError::Abandoned);
 }

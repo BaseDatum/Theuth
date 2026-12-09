@@ -214,6 +214,7 @@ impl Tool for ModelEvalTool {
             strict_manifold: strict,
             base_glb,
             base_step,
+            deadline: None,
         };
 
         let eval_out = match self

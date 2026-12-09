@@ -11,6 +11,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+#[cfg(all(feature = "manifold", not(target_os = "ios")))]
+use std::time::{Duration, Instant};
 
 use forma_core::Scene;
 use forma_core::analytic::{
@@ -24,6 +26,8 @@ use forma_lang::Dialect as FormaDialect;
 use crate::backend::{
     CpuRenderOpts, CpuView, Dialect, EvalOpts, EvalOutput, Format, Kernel, KernelError,
 };
+#[cfg(all(feature = "manifold", not(target_os = "ios")))]
+use crate::limits::DEFAULT_EVAL_MS;
 use crate::limits::{HARD_MAX_PREVIEW_SIZE, MIN_PREVIEW_SIZE};
 use crate::scene::{
     AnalyticSurface, BBox, BrepFace, Material, Model, Part, PartBrep, SurfaceRef, Unit,
@@ -55,6 +59,10 @@ impl Kernel for FormaKernel {
         dialect: Dialect,
         opts: &EvalOpts,
     ) -> Result<EvalOutput, KernelError> {
+        #[cfg(all(feature = "manifold", not(target_os = "ios")))]
+        let eval_deadline = opts
+            .deadline
+            .unwrap_or_else(|| Instant::now() + Duration::from_millis(DEFAULT_EVAL_MS));
         let (mut scene, step_summary) = init_eval_scene(opts)?;
 
         let (observation, warnings) = if let Some((schema, unit)) = step_summary.as_ref()
@@ -71,16 +79,19 @@ impl Kernel for FormaKernel {
                     #[cfg(all(feature = "manifold", not(target_os = "ios")))]
                     {
                         if !obs.ok && super::manifold_fallback::script_has_boolean(src, dialect) {
-                            if let Ok((fb_scene, _)) = init_eval_scene(opts)
-                                && let Ok(Some(fb)) =
-                                    super::manifold_fallback::eval_with_manifold_fallback(
-                                        src, dialect, opts, fb_scene,
-                                    )
-                            {
-                                scene = fb.scene;
-                                (Some(fb.observation), fb.warnings)
-                            } else {
-                                (Some(obs.text), obs.warnings)
+                            let (fb_scene, _) = init_eval_scene(opts)?;
+                            match super::manifold_fallback::eval_with_manifold_fallback(
+                                src,
+                                dialect,
+                                opts,
+                                fb_scene,
+                                eval_deadline,
+                            )? {
+                                Some(fb) => {
+                                    scene = fb.scene;
+                                    (Some(fb.observation), fb.warnings)
+                                }
+                                None => (Some(obs.text), obs.warnings),
                             }
                         } else {
                             (Some(obs.text), obs.warnings)
@@ -100,7 +111,11 @@ impl Kernel for FormaKernel {
                         {
                             let (fb_scene, _) = init_eval_scene(opts)?;
                             match super::manifold_fallback::eval_with_manifold_fallback(
-                                src, dialect, opts, fb_scene,
+                                src,
+                                dialect,
+                                opts,
+                                fb_scene,
+                                eval_deadline,
                             )? {
                                 Some(fb) => {
                                     scene = fb.scene;
@@ -339,6 +354,7 @@ fn classify_eval_error(err: &str, opts: &EvalOpts) -> KernelError {
         ));
     }
     if lower.contains("exceeding safety budget")
+        || lower.contains("exceeded face limit")
         || lower.contains("max_faces")
         || lower.contains("face budget")
         || (lower.contains("array") && lower.contains("exceed"))
