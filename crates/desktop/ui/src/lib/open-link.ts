@@ -1,0 +1,91 @@
+// The one router for a clicked link. Every place that opens an address for the user calls `openLink`; the scanner test
+// (`open-link.guard.test.ts`) fails on a raw `openUrl`, `shell.open` or `window.open` anywhere else.
+//
+//   - `theuth://`, `file://`, `mailto:` and every other non-http(s) address: the system opener, as before, untouched
+//     (in-app `theuth://` routing is the caller's: `useOpenChatLink`, `parseTheuthHref`).
+//   - http(s) with "Open links in theuth's browser" on (Settings › General › Appearance › Links) and no modifier: a web
+//     tile, where the shell has native web views (desktop, iPad, iPhone) and a chat surface is on screen to hold it.
+//   - Anything else: the system browser, exactly as `openExternal` did.
+//   - `forceSystem`, ⌘/Ctrl-click and middle-click always take the system browser.
+//
+// Which chat owns the tile: the chat the user is in. `usePanes.focused` is the chat of the route (`/c/$id`: the route
+// keeps the URL on it) and stays the last active chat when the user moves to another page. On a desktop or iPad that
+// chat must be laid out here (a page without panes, Settings, has none: the link then opens in the system browser,
+// since a tile placed behind that page would never show); on a phone a `PhoneWebView` must be mounted.
+//
+// The tile half (`open-link-tile.ts`) pulls in the panes and the web view stores, so it is registered by `App`
+// (`installLinks`) instead of imported here: a settings page or a wizard that only calls `openLink` stays light, and a
+// window without it (a pop-out, a test) opens the system browser.
+//
+// The tile is what `show_web` makes (`web-arrival.ts`): same id (`sha256(session ‖ "\n" ‖ origin)`, 205 D4), so a second
+// link to an origin navigates the tile that is open (a popped-out window included) and a later `show_web` of that origin
+// reuses it; `webViewOpened` places it beside the chat, or full screen on a phone (`PhoneWebView`, whose chrome comes
+// from `ui/safe-chrome`). The native view is created by the tile's own frame when it mounts (`WebFrame`, `PhoneWebView`
+// attach), so no engine call is needed to open it; the frame then reports its address to the engine with the existing
+// `web_view_state` (a tile the engine never listed: it is left out of `open_tiles`, as every client-only tile is).
+
+import { useLinkSettings } from '@/lib/link-settings'
+import { openSystem, openSystemStrict } from '@/lib/platform'
+
+/** The tile half: open `href` in a web tile when the shell and the screen allow it; whether it did. */
+export type TileOpener = (href: string) => boolean
+
+let tiler: TileOpener | null = null
+
+/** The parts of a click that pick the system browser. */
+export type LinkClick = { metaKey?: boolean; ctrlKey?: boolean; button?: number }
+
+export type LinkOpts = {
+  /** The system browser, whatever the setting says: sign-in flows, OS settings panes, the tile's own Open in browser. */
+  forceSystem?: boolean
+  /** The click behind the link: ⌘/Ctrl or the middle button means the system browser. */
+  event?: LinkClick
+  /** A refusal of the OS opener rejects the returned promise (a privacy-pane deep link) instead of falling back to a tab. */
+  strict?: boolean
+}
+
+/** ⌘/Ctrl-click or middle-click: the user asked for the system browser. */
+export const wantsSystem = (e: LinkClick | undefined): boolean => e !== undefined && (e.metaKey === true || e.ctrlKey === true || e.button === 1)
+
+/** The tile, when the setting is on, `tiler` is installed and it takes the address. */
+const openTile = (href: string): boolean => useLinkSettings.getState().inTile && tiler !== null && tiler(href)
+
+/**
+ * Plain `<a target="_blank">` anchors (a LinkList card, a scraped source, a read-only note, a deck's markdown) have no
+ * handler of their own; with the setting on, a left click on one opens the tile instead. Everything else is left to the
+ * anchor, as today (the shell sends a `_blank` to the system browser): setting off, a modifier, an anchor some component
+ * already handled (`defaultPrevented`), a link inside editable text, a download, an in-app address, or no chat surface
+ * to hold a tile. Installed once, by `App`, with the tile half.
+ */
+export function installLinks(tile: TileOpener): () => void {
+  tiler = tile
+  const onClick = (e: MouseEvent) => {
+    if (e.defaultPrevented || e.button !== 0 || !(e.target instanceof Element)) return
+    const a = e.target.closest('a[href]')
+    if (!(a instanceof HTMLAnchorElement) || a.target !== '_blank' || a.hasAttribute('download')) return
+    if (a.closest('[contenteditable="true"]') || a.origin === location.origin) return
+    if (!wantsSystem(e) && openTile(a.href)) e.preventDefault()
+  }
+  document.addEventListener('click', onClick)
+  return () => {
+    if (tiler === tile) tiler = null
+    document.removeEventListener('click', onClick)
+  }
+}
+
+/** Open a link the user clicked. Resolves when handed to the opener; rejects only for `strict` and a refused system open. */
+export function openLink(href: string, opts: LinkOpts = {}): Promise<void> {
+  if (!opts.forceSystem && !wantsSystem(opts.event) && openTile(href)) return Promise.resolve()
+  if (opts.strict) return openSystemStrict(href)
+  openSystem(href)
+  return Promise.resolve()
+}
+
+/** An OpenUI `@OpenUrl` (an `open_url` action) from an app, a chat fence or a plugin surface: an http(s) address opens
+ * through `openLink` (the owner's click on the card is the user gesture); `false` for anything else, which the caller
+ * reports. */
+export function openUrlAction(url: unknown): boolean {
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false
+  void openLink(url)
+  return true
+}

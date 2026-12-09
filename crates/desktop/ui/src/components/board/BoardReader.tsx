@@ -6,7 +6,6 @@
 // collapse + TOC (`Sections.tsx`, `Toc.tsx`, M9); new blocks rise in and the badge says who is drawing (`Reveal.tsx`,
 // M7). Diagram units and the tour come from `Tour.tsx` / `units.ts` (M14, M6). Select-to-ask (M10/M13) is `Ask.tsx`:
 // a place on the board becomes a `[board …]` question in the bound session's composer (`lib/board-ask`).
-import { openUrl } from '@tauri-apps/plugin-opener'
 import { MessageSquareQuote, RefreshCw } from 'lucide-react'
 import { type CSSProperties, Fragment, type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from 'zustand'
@@ -17,6 +16,7 @@ import { Excerpt, type ExcerptProps } from '@/components/chat/surface/Excerpt'
 import { FenceFallback, LazyJsonRenderFence as JsonRenderFence } from '@/components/chat/surface/FenceContext'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
+import { openLink } from '@/lib/open-link'
 import type { AttachRef } from '@/lib/attach'
 import { composeAsk } from '@/lib/board-ask'
 import { useBoards } from '@/lib/boards'
@@ -429,7 +429,7 @@ function InlineContent({ content, blockId, claim }: { content: DocBlock['content
             className="underline decoration-dotted underline-offset-2 hover:text-fg-accent"
             onClick={(e) => {
               e.preventDefault()
-              openUrl(c.href).catch(() => window.open(c.href, '_blank', 'noopener'))
+              void openLink(c.href, { event: e })
             }}
           >
             {inner}

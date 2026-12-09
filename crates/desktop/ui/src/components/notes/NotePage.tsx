@@ -22,6 +22,7 @@ import {
 } from 'lucide-react'
 import { type ComponentProps, type KeyboardEvent, type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { type Components, Streamdown } from 'streamdown'
+import { openLink } from '@/lib/open-link'
 import { notify as toast } from '@/lib/notify'
 import { BoardReader } from '@/components/board/BoardReader'
 import { NoteKernelPill } from '@/components/cells/NoteKernelPill'
@@ -76,7 +77,6 @@ import type { DocStatus, EngineProvider, SaveState } from '@/lib/doc/provider'
 import { fmtBytes, pin, resolveFile, unpin } from '@/lib/files'
 import { usePointerCoarse } from '@/lib/mobile'
 import { EMPTY, useNoteChat } from '@/lib/note-chat'
-import { openExternal } from '@/lib/platform'
 import { canPopout, closePopout, isSoloPopout, openPopout } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { fullAt } from '@/lib/time'
@@ -744,12 +744,15 @@ const snapshotMarkdownComponents = (): Components =>
   }))
 
 /** Read-only markdown renderer for version-history snapshot previews (matches chat/artifact markdown). */
-function SnapshotMarkdownPreview({ text }: { text: string }) {
+export function SnapshotMarkdownPreview({ text }: { text: string }) {
   const onClick = (e: MouseEvent<HTMLDivElement>) => {
     const href = e.target instanceof Element ? e.target.closest('a')?.getAttribute('href') : null
     if (!href || href.startsWith('#') || href.startsWith('theuth://')) return
     e.preventDefault()
-    if (/^https?:/.test(href)) openExternal(href)
+    if (!/^https?:/.test(href)) return
+    // Once: the chat's link component under this wrapper would open it again.
+    e.stopPropagation()
+    void openLink(href, { event: e })
   }
   return (
     <div onClickCapture={onClick} className="text-sm text-foreground">

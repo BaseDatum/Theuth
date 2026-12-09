@@ -7,8 +7,9 @@ import { useQuerySupport } from '@/rpc/capabilities'
 // the switch shows.
 
 import { useQuery } from '@tanstack/react-query'
-import { openPath, openUrl } from '@tauri-apps/plugin-opener'
+import { openPath } from '@tauri-apps/plugin-opener'
 import { type ReactNode, useState } from 'react'
+import { openLink } from '@/lib/open-link'
 import { notify as toast } from '@/lib/notify'
 import { ConfigFlagRow } from '@/components/settings/ConfigFlagRow'
 import { useFlagRuns } from '@/components/settings/flag-runs'
@@ -113,7 +114,7 @@ function Blurb({ children }: { children: ReactNode }) {
   return (
     <p className="mb-2 text-[13px] text-fg-secondary">
       {children}{' '}
-      <button type="button" className="underline underline-offset-2 hover:text-fg" onClick={() => void openUrl(DESIGN_NOTES)}>
+      <button type="button" className="underline underline-offset-2 hover:text-fg" onClick={(e) => void openLink(DESIGN_NOTES, { event: e })}>
         design notes
       </button>
     </p>
@@ -219,7 +220,7 @@ function TrainingRows({ prefix, title }: { prefix: Prefix; title: string }) {
         description={
           <>
             {SHARE_CONSENT}{' '}
-            <button type="button" className="underline underline-offset-2 hover:text-fg" onClick={() => void openUrl(`${DESIGN_NOTES}#11-training-data-capture-opt-in-per-family-off-by-default`)}>
+            <button type="button" className="underline underline-offset-2 hover:text-fg" onClick={(e) => void openLink(`${DESIGN_NOTES}#11-training-data-capture-opt-in-per-family-off-by-default`, { event: e })}>
               privacy note
             </button>
             <span className="block text-fg-tertiary">{SHARE_UNAVAILABLE}{shareSwitch.disabled && t && ' Turn on Capture first.'}</span>

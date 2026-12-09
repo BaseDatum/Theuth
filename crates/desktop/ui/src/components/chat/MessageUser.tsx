@@ -1,5 +1,5 @@
 import { AudioLines, ExternalLink, Forward, GitFork, Link2, Mic, Paperclip, Pencil, RefreshCw, X } from 'lucide-react'
-import { memo, type ReactNode } from 'react'
+import { type MouseEvent, memo, type ReactNode } from 'react'
 import { ChannelIcon } from '@/components/icons/channels'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -11,7 +11,7 @@ import { sessionCaps } from '@/lib/sessionCaps'
 import { type CellResultInput, parseSpoken } from '@/lib/injected'
 import { useApi } from '@/lib/rpc'
 import { parseScreenLines } from '@/lib/screen-context'
-import { openExternal } from '@/lib/platform'
+import { openLink } from '@/lib/open-link'
 import { parseNote } from '@/lib/voice-note'
 import { disclosureKey } from '@/lib/tool-runs'
 import type { ChannelOrigin } from "@/rpc/bindings/method.agent.output"
@@ -19,6 +19,7 @@ import type { ContextEntry } from "@/rpc/bindings/method.agent.output"
 import { useConnection } from '@/store/connection'
 import { useSessionField } from '@/store/sessions'
 import { AttachChip } from './AttachChip'
+import { LinkMenu } from './LinkMenu'
 import { BoardQuoteCard } from './BoardQuoteCard'
 import { Attachments } from './Attachments'
 import { LongText } from './LongText'
@@ -65,20 +66,19 @@ function OriginChip({ origin }: { origin: ChannelOrigin }) {
   )
 }
 
-/** A link out of the app (`openExternal`); the click never reaches the bubble's stamp toggle. */
+/** A link out of the app (`openLink`); the click never reaches the bubble's stamp toggle. */
 function OutLink({ href, className, children }: { href: string; className: string; children: ReactNode }) {
+  const open = (e: MouseEvent<HTMLAnchorElement>) => {
+    e.preventDefault()
+    e.stopPropagation()
+    void openLink(href, { event: e })
+  }
   return (
-    <a
-      href={href}
-      onClick={(e) => {
-        e.preventDefault()
-        e.stopPropagation()
-        openExternal(href)
-      }}
-      className={className}
-    >
-      {children}
-    </a>
+    <LinkMenu href={href}>
+      <a href={href} onClick={open} onAuxClick={(e) => e.button === 1 && open(e)} className={className}>
+        {children}
+      </a>
+    </LinkMenu>
   )
 }
 

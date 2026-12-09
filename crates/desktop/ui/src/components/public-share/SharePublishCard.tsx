@@ -4,12 +4,12 @@
 
 import { Copy, ExternalLink, Globe } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
+import { openLink } from '@/lib/open-link'
 import { notify as toast } from '@/lib/notify'
 import { PasswordOnce, useSharePassword } from '@/components/public-share/PasswordOnce'
 import { stopShare } from '@/components/public-share/actions'
 import { type Share, shareApi } from '@/components/public-share/wire'
 import { Button } from '@/components/ui/button'
-import { openExternal } from '@/lib/platform'
 import type { Entry } from '@/store/sessions'
 import { type TermsAsk, edgePendingLabel, machineLabel, parseTermsError, sourceLabel, stateLabel, timeLeft, usePublicShares } from '@/store/public-shares'
 import { toolCardFill } from '@/components/chat/tool-card'
@@ -51,13 +51,13 @@ export function SharePublishCard({ tool, session }: { tool: Tool; session: strin
   return (
     <Frame title={active ? 'Public on the internet' : 'Public share ended'} live={active}>
       <div className="mt-1 flex min-w-0 items-center gap-1">
-        <button type="button" onClick={() => openExternal(url)} className="min-w-0 truncate font-mono text-xs text-fg-accent hover:underline" title="Open">
+        <button type="button" onClick={(e) => void openLink(url, { event: e })} className="min-w-0 truncate font-mono text-xs text-fg-accent hover:underline" title="Open">
           {url}
         </button>
         <Button variant="ghost" size="icon" className="size-6" aria-label="Copy link" onClick={() => void navigator.clipboard.writeText(url).then(() => toast.success('Link copied'))}>
           <Copy className="size-3.5" />
         </Button>
-        <Button variant="ghost" size="icon" className="size-6" aria-label="Open" onClick={() => openExternal(url)}>
+        <Button variant="ghost" size="icon" className="size-6" aria-label="Open" onClick={(e) => void openLink(url, { event: e })}>
           <ExternalLink className="size-3.5" />
         </Button>
       </div>
@@ -134,7 +134,7 @@ function TermsCard({ terms }: { terms: TermsAsk }) {
     <Frame title="Accept the edge's terms to publish">
       <p className="mt-1 text-xs text-fg-secondary">
         The sharing edge needs its terms accepted once before anything goes public.{' '}
-        <button type="button" className="text-fg-accent hover:underline" onClick={() => openExternal(terms.url)}>
+        <button type="button" className="text-fg-accent hover:underline" onClick={(e) => void openLink(terms.url, { event: e })}>
           Read the terms (revision {terms.rev})
         </button>
       </p>

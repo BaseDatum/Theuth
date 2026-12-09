@@ -33,9 +33,10 @@ import {
 } from 'lucide-react'
 import { type ComponentType, type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useState } from 'react'
 import { type LinkPopoverTrigger, formatEditorShortcut } from '@/components/editor/editorShortcuts'
+import { openLink } from '@/lib/open-link'
 import { extFor, isLocal, peekBlob, readBytes, saveBlob, saveOrOfferShare, sharesFiles, triggerDownload } from '@/lib/files'
 import { notify } from '@/lib/notify'
-import { container, isMobile, openExternal } from '@/lib/platform'
+import { container, isMobile } from '@/lib/platform'
 import { useEngines } from '@/link/engines'
 import type { Api } from '@/rpc/bindings/client'
 import { useConnection } from '@/store/connection'
@@ -366,7 +367,7 @@ function splitNameAndExt(name: string, fallbackExt: string): { stem: string; ext
 /**
  * Tauri-safe file/image download for note blocks (replaces BlockNote's `window.open(blobUrl)` which breaks in WKWebView):
  * - Desktop shell on local daemon: saves via `saveBlob` (attachment store + `revealItemInDir` + toast).
- * - Web, mobile, or remote engine: triggers `<a download>` on a blob URL (falling back to `openExternal` for CORS-blocked remote URLs).
+ * - Web, mobile, or remote engine: triggers `<a download>` on a blob URL (falling back to `openLink` for CORS-blocked remote URLs).
  */
 export async function downloadNoteBlockFile({
   url,
@@ -396,7 +397,7 @@ export async function downloadNoteBlockFile({
       return
     } catch (err) {
       if (!isAttachmentPath(url) && /^https?:/i.test(url)) {
-        openExternal(url)
+        void openLink(url, { forceSystem: true })
         return
       }
       throw err
@@ -409,7 +410,7 @@ export async function downloadNoteBlockFile({
       await saveOrOfferShare(displayName, peekBlob(url), () => fetchBlockBlob({ url, resolveFileUrl, api }))
     } catch (err) {
       if (!isAttachmentPath(url) && /^https?:/i.test(url)) {
-        openExternal(url)
+        void openLink(url, { forceSystem: true })
         return
       }
       throw err
@@ -443,7 +444,7 @@ export async function downloadNoteBlockFile({
         setTimeout(() => URL.revokeObjectURL(href), 1000)
       }
     } catch {
-      openExternal(resolved)
+      void openLink(resolved, { forceSystem: true })
     }
     return
   }

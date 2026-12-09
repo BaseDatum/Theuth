@@ -12,7 +12,8 @@ const K = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ])
 
-function sha256(input: Uint8Array): ArrayBuffer {
+/** SHA-256 of `input`, synchronously (the router derives a web tile's id with it, `lib/open-link.ts`). */
+export function sha256(input: Uint8Array): ArrayBuffer {
   const bitLen = input.length * 8
   const paddedLen = Math.ceil((input.length + 9) / 64) * 64
   const buf = new Uint8Array(paddedLen)

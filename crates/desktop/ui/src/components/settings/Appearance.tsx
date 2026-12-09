@@ -6,6 +6,7 @@ import { TimeZones } from '@/components/settings/TimeZones'
 import { Switch } from '@/components/ui/switch'
 import { useAnimations } from '@/lib/animations'
 import { useBoards } from '@/lib/boards'
+import { useLinkSettings } from '@/lib/link-settings'
 import { useNudges } from '@/lib/nudges'
 import { LINGER_MAX_HOURS, useLinger } from '@/lib/sidebar-linger'
 import { type Theme, currentTheme, setTheme } from '@/lib/theme'
@@ -24,6 +25,7 @@ export function Appearance() {
   const serif = useBoards((s) => s.serif)
   const collapse = useToolRuns((s) => s.collapse)
   const showNudges = useNudges((s) => s.show)
+  const linksInTile = useLinkSettings((s) => s.inTile)
   return (
     <>
       <Section title="Interface">
@@ -66,6 +68,14 @@ export function Appearance() {
           description="Show theuth's mid-turn notes to the model (continue, tool rounds, context pressure) in the chat. Display only."
         >
           <Switch checked={showNudges} onCheckedChange={useNudges.getState().setShow} />
+        </Row>
+      </Section>
+      <Section title="Links">
+        <Row
+          label="Open links in theuth's browser"
+          description="Opens clicked links beside the chat (full screen on a phone). Hold ⌘/Ctrl or long-press for the system browser."
+        >
+          <Switch aria-label="Open links in theuth's browser" checked={linksInTile} onCheckedChange={useLinkSettings.getState().setInTile} />
         </Row>
       </Section>
       <Section title="Time zones">
