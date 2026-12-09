@@ -14,6 +14,16 @@ export const TREE_CAP = 5
 /** A subagent that still wants eyes: running, waiting on a peer, or blocked on an approval. Finished rows (idle, cancelled, error) are not. */
 export const live = (state: AgentState['state']): boolean => state === 'running' || state === 'awaiting' || state === 'approval'
 
+/**
+ * The engine reports this child `waiting` (`activity.activity`): no turn running, but a reminder, schedule, job, terminal,
+ * child or reply keeps it active. Running is `state`'s (a turn's own events keep it current); only `waiting` is read from
+ * the engine's field, so a stale `running` mark can never pin a finished child. An old engine sends none: never waiting.
+ */
+export const isWaiting = (r: Pick<AgentInfo, 'state' | 'activity'>): boolean => !live(r.state.state) && r.activity?.activity === 'waiting'
+
+/** A subagent row the strip keeps: it runs (`live`) or the engine says it waits. Idle (and stopped) rows are not. */
+export const stripLive = (r: Pick<AgentInfo, 'state' | 'activity'>): boolean => live(r.state.state) || isWaiting(r)
+
 /** 125 §8.5: the hidden advisor child is never a tree row, a strip dot or a live session — the engine hides it; this is the belt. */
 export const notAdvisor = (r: { kind?: SessionKind }): boolean => r.kind !== 'advisor' && r.kind !== 'system'
 
@@ -189,10 +199,10 @@ const spawn = (r: AgentInfo): number => (r.started_at ? Date.parse(r.started_at)
 /** Spawn order: `started_at` ascending, rows without one last, name breaks ties. */
 const bySpawn = (a: AgentInfo, b: AgentInfo): number => spawn(a) - spawn(b) || a.name.localeCompare(b.name)
 
-/** The subagent strip's rows (93): the live rows of a subtree in spawn order, the first `limit` shown, the rest counted. */
+/** The subagent strip's rows (93): the live and waiting rows of a subtree (every depth, flat) in spawn order, the first `limit` shown, the rest counted. */
 export function stripRows(children: Readonly<Record<string, AgentInfo>>, limit = STRIP_CAP): { shown: AgentInfo[]; more: number } {
   const rows = Object.values(children)
-    .filter((r) => notAdvisor(r) && live(r.state.state))
+    .filter((r) => notAdvisor(r) && stripLive(r))
     .sort(bySpawn)
   return { shown: rows.slice(0, limit), more: Math.max(0, rows.length - limit) }
 }

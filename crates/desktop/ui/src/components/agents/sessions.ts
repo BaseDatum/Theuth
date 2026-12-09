@@ -1,4 +1,5 @@
-import { observedLabel, stripRows } from '@/lib/session-tree'
+import { isWaiting, observedLabel, stripRows } from '@/lib/session-tree'
+import { waitingLabel } from '@/lib/waiting-label'
 import type { AgentInfo } from '@/store/ui-events'
 import type { AgentState } from "@/rpc/bindings/method.agent.output"
 
@@ -20,9 +21,15 @@ export const modelLabel = (row: Pick<AgentInfo, 'agent' | 'model'>): string => {
   return row.agent ? `${row.agent} · ${model}` : model
 }
 
-/** A strip dot's title (composer strip, org-chart card): `name · state · model`; a watch-only child (141 §9.2c) reads `watching · <harness state>`. */
-export const dotLabel = (row: AgentInfo): string =>
-  `${row.name} · ${row.observed ? `watching · ${observedLabel[row.observed.state]}` : stateText(row.state)} · ${modelLabel(row)}`
+/**
+ * A strip dot's title (composer strip, org-chart card): `name · state · model`; a watch-only child (141 §9.2c) reads
+ * `watching · <harness state>`; a child the engine reports waiting reads `name — waiting: reminder in 8 min · model`
+ * (`now`: ms since epoch, read at call time, not import).
+ */
+export const dotLabel = (row: AgentInfo, now: number = Date.now()): string =>
+  !row.observed && isWaiting(row)
+    ? `${row.name} — ${waitingLabel(row.activity?.waiting_on, now)} · ${modelLabel(row)}`
+    : `${row.name} · ${row.observed ? `watching · ${observedLabel[row.observed.state]}` : stateText(row.state)} · ${modelLabel(row)}`
 
 /** What a list shows: `ids` in first-seen order; `leaving` maps the ids no longer live to the clock when they left. */
 export type Lingering = { ids: string[]; leaving: Record<string, number> }

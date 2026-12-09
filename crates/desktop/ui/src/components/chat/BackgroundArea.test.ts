@@ -265,7 +265,7 @@ test('dashes flank the grabber in palette order, cap each category, blink on out
   useSessions.setState((s) => ({ sessions: { ...s.sessions, s1: { ...s.sessions.s1!, jobs: new Set(Array.from({ length: 27 }, (_, i) => `j${i}`)), terminals: new Set(), ptys: new Set(Array.from({ length: 25 }, (_, i) => `pty${i}`)), reminders: new Set(Array.from({ length: 28 }, (_, i) => `r${i}`)) } } }))
   await mount(createElement(BackgroundArea, { session: 's1', trailing: createElement('span', null, 'Advisor idle') }))
   const groups = [...document.querySelectorAll('div[aria-label]')]
-  expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['26 subagents running', '27 jobs', '25 terminals', '28 reminders'])
+  expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['26 subagents active', '27 jobs', '25 terminals', '28 reminders'])
   expect(groups.map((g) => g.querySelectorAll('a,button').length)).toEqual([24, 24, 24, 24])
   // "+N" at each side's outer end: left of the subagents, right of each right-side category.
   expect(groups[0]?.firstElementChild?.textContent).toBe('+2')
@@ -378,7 +378,7 @@ test('many dashes wrap upward (wrap-reverse) inside the pane instead of running 
   expect(cls(row)).toContain('items-end')
   expect(cls(row)).toContain('grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]')
   const groups = [...row.querySelectorAll('div[aria-label]')]
-  expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['24 subagents running', '24 jobs', '1 terminals', '24 reminders'])
+  expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['24 subagents active', '24 jobs', '1 terminals', '24 reminders'])
   // Every dash run and the right side's run of groups wrap upward and may shrink; nothing clips or scrolls sideways.
   const right = groups[1]!.parentElement!
   for (const el of [...groups, right]) {
@@ -563,7 +563,7 @@ test('categories are disjoint: a PTY is only a terminal — never a job dash, jo
   populate()
   await mount()
   const groups = [...document.querySelectorAll('[data-dash-row] div[aria-label]')]
-  expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['2 subagents running', '1 jobs', '1 terminals', '1 reminders'])
+  expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['2 subagents active', '1 jobs', '1 terminals', '1 reminders'])
   expect(groups[1]!.querySelector('[aria-label^="Job j2"]')).toBeNull()
   expect(groups[2]!.querySelector('[aria-label^="Terminal j2"]')).not.toBeNull()
   await click('Show background activity')
@@ -803,7 +803,7 @@ test('subagent with its own child subagents and jobs/terminals renders both Open
   const col0 = row.children[0]!
   const parentLink = col0.querySelector<HTMLAnchorElement>('a[aria-label="Open parent: Parent chat"]')!
   const leftSide = col0.querySelector('.tray-dash-left')!
-  const subagentGroup = leftSide.querySelector('div[aria-label="2 subagents running"]')!
+  const subagentGroup = leftSide.querySelector('div[aria-label="2 subagents active"]')!
   expect(parentLink).not.toBeNull()
   expect(parentLink.getAttribute('href')).toBe('/c/p1')
   expect(subagentGroup).not.toBeNull()
@@ -935,7 +935,7 @@ test('238 P4: desk with live stream and 0 ordinary subagents hides Subagents car
     last: '',
   })
   await run(() => st.setChildren('s1', [streamChild, nestedSubagent]))
-  expect(document.querySelector('div[aria-label="1 subagents running"]')).not.toBeNull()
+  expect(document.querySelector('div[aria-label="1 subagents active"]')).not.toBeNull()
   await click('Show background activity')
   expect(body()).toContain('Subagents')
   expect(body()).toContain('1 live')
@@ -945,3 +945,105 @@ test('238 P4: desk with live stream and 0 ordinary subagents hides Subagents car
   expect(document.querySelector('a[href="/c/stream-1"]')).toBeNull()
 })
 
+
+// The engine's `waiting` (a reminder / job / terminal / child / reply keeps an idle subagent active): the dash stays, dimmer.
+const WAIT = Date.UTC(2026, 11, 9, 12, 0, 0)
+const waitingChild = (id: string, waiting_on: { kind: 'reminder' | 'job' | 'terminal' | 'child' | 'reply'; id: string; label: string; due_ms?: number }[], over: { parent?: string; depth?: number; activity?: 'running' | 'waiting' | 'idle'; state?: 'idle' | 'running' | 'cancelled'; beat?: number } = {}) => ({
+  ...receiveComponent('method.agent.output.AgentInfo', {
+    id, parent: over.parent ?? 's1', depth: over.depth ?? 1, name: id, agent: null, model: 'test-model', state: { state: over.state ?? 'idle' }, started_at: null, finished_at: null, last: '',
+    activity: { state: { state: over.state ?? 'idle' }, activity: over.activity ?? 'waiting', waiting_on, last_active: null, turn_started_at: null, jobs: 0, ptys: 0, children: 0, asks: null, live: true },
+  }),
+  ...(over.beat === undefined ? {} : { beat: over.beat }),
+})
+const dash = (id: string) => document.querySelector<HTMLAnchorElement>(`a[href="/c/${id}"]`)
+const dashClasses = (id: string) => dash(id)?.querySelector('.activity-dash')?.className.split(/\s+/) ?? []
+
+test('a plain chat whose running child goes waiting keeps its dash: dimmer, no output blink, the tooltip naming the reminder', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  vi.setSystemTime(WAIT)
+  const st = useSessions.getState()
+  st.ensure('s1')
+  st.applyEvents([{ type: 'SubagentSpawned', parent: 's1', child: 'worker', name: 'worker', cap: null, agent: null, model: 'test-model' }])
+  await mount()
+  expect(dashClasses('worker')).not.toContain('subagent-dash-waiting')
+  // The child's turn ends; with nothing else it would vanish. The engine says it waits on a timer.
+  await run(() => st.applyEvents([
+    { type: 'TurnFinished', session: 'worker', turn: 't', stop_reason: 'stop', usage: { prompt: 1, completion: 1, cached: 0 }, context: 1 },
+  ]))
+  expect(dash('worker')).toBeNull()
+  await run(() => st.applyEvents([{ type: 'SessionActivityChanged', session: 'worker', activity: 'waiting', waiting_on: [{ kind: 'reminder', id: 'r1', label: 'check', due_ms: WAIT + 8 * 60_000 }] }]))
+  expect(dashClasses('worker')).toEqual(expect.arrayContaining(['bg-project-malachite', 'h-[5px]', 'w-4', 'subagent-dash-waiting']))
+  expect(dash('worker')?.getAttribute('title')).toBe('worker — waiting: reminder in 8 min · test-model')
+  expect(dash('worker')?.getAttribute('aria-label')).toBe('worker — waiting: reminder in 8 min · test-model')
+  expect(dash('worker')?.className).toContain('h-6')
+  // The bar itself is up, so are the group's name and count.
+  expect(document.querySelector('div[aria-label="1 subagents active"]')).not.toBeNull()
+  expect(button('Show background activity')).toBeDefined()
+  // The relative time follows the clock; past due reads "due now".
+  await act(async () => { await vi.advanceTimersByTimeAsync(9 * 60_000); await tick() })
+  expect(dash('worker')?.getAttribute('title')).toBe('worker — waiting: reminder due now · test-model')
+  // Idle clears it at once.
+  await run(() => st.applyEvents([{ type: 'SessionActivityChanged', session: 'worker', activity: 'idle', waiting_on: [] }]))
+  expect(dash('worker')).toBeNull()
+  expect(document.querySelector('[data-dash-row]')).toBeNull()
+})
+
+test('a waiting child alone raises the bar; the tooltips name a job and several items; the Subagents card says waiting', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  vi.setSystemTime(WAIT)
+  useSessions.getState().setChildren('s1', [
+    waitingChild('jobber', [{ kind: 'job', id: 'j123', label: '' }]),
+    waitingChild('many', [{ kind: 'terminal', id: 't', label: '' }, { kind: 'reply', id: 'm', label: '' }, { kind: 'child', id: 'c', label: 'scout' }]),
+  ])
+  await mount()
+  expect(dash('jobber')?.getAttribute('title')).toBe('jobber — waiting: job j123 running · test-model')
+  expect(dash('many')?.getAttribute('title')).toBe('many — waiting: terminal open, reply +1 more · test-model')
+  await click('Show background activity')
+  await click('Subagents')
+  expect(body()).toContain('2 live')
+  expect(body()).toContain('waiting')
+  expect(body()).not.toContain('running')
+})
+
+test('idle removes the dash; a stopped child (idle activity, stale waiting_on) is gone at once; an old-engine row reads idle', async () => {
+  const st = useSessions.getState()
+  const stopped = waitingChild('stopped', [{ kind: 'job', id: 'j1', label: '' }], { activity: 'idle', state: 'cancelled' })
+  st.setChildren('s1', [waitingChild('waiter', [{ kind: 'terminal', id: 't', label: '' }]), stopped, waitingChild('idler', [], { activity: 'idle' }), receiveComponent('method.agent.output.AgentInfo', { id: 'old', parent: 's1', depth: 1, name: 'old', agent: null, model: 'm', state: { state: 'idle' }, started_at: null, finished_at: null, last: '' })])
+  await mount()
+  expect([...document.querySelectorAll('.subagent-dash-in')].map((a) => a.getAttribute('href'))).toEqual(['/c/waiter'])
+  // The engine reports the waiter stopped: idle at once.
+  await run(() => st.applyEvents([{ type: 'SessionActivityChanged', session: 'waiter', activity: 'idle', waiting_on: [] }]))
+  expect(document.querySelector('.subagent-dash-in')).toBeNull()
+  expect(document.querySelector('[data-dash-row]')).toBeNull()
+})
+
+test('running is unchanged: same malachite, width, height and output blink, none of the waiting style', async () => {
+  const st = useSessions.getState()
+  st.setChildren('s1', [{ ...child('runner'), beat: 7 }, waitingChild('sleeper', [{ kind: 'reply', id: 'm', label: '' }], { beat: 7 })])
+  await mount()
+  const runner = dashClasses('runner')
+  expect(runner).toEqual(expect.arrayContaining(['activity-dash', 'subagent-dot', 'h-[5px]', 'w-4', 'bg-project-malachite', 'subagent-blink']))
+  expect(runner).not.toContain('subagent-dash-waiting')
+  expect(dash('runner')?.getAttribute('title')).toBe('runner · running · test-model')
+  const sleeper = dashClasses('sleeper')
+  expect(sleeper).toEqual(expect.arrayContaining(['activity-dash', 'h-[5px]', 'w-4', 'bg-project-malachite', 'subagent-dash-waiting']))
+  expect(sleeper).not.toContain('subagent-blink')
+  expect(dash('runner')?.className).toBe(dash('sleeper')?.className)
+})
+
+test('a nested waiting child counts: its own dash, with or without a waiting parent; an idle parent alone shows nothing', async () => {
+  const st = useSessions.getState()
+  st.setChildren('s1', [
+    waitingChild('mid', [{ kind: 'child', id: 'leaf', label: 'leaf' }]),
+    waitingChild('leaf', [{ kind: 'reminder', id: 'r', label: '', due_ms: Date.now() + 120_000 }], { parent: 'mid', depth: 2 }),
+  ])
+  await mount()
+  expect(dash('mid')).not.toBeNull()
+  expect(dash('leaf')).not.toBeNull()
+  expect(document.querySelector('div[aria-label="2 subagents active"]')).not.toBeNull()
+  // The parent is idle with nothing pending (the engine reports a `child` item while a descendant waits, but be robust to the order of updates): the grandchild's dash stays.
+  await run(() => st.applyEvents([{ type: 'SessionActivityChanged', session: 'mid', activity: 'idle', waiting_on: [] }]))
+  expect(dash('mid')).toBeNull()
+  expect(dash('leaf')).not.toBeNull()
+  expect(dash('leaf')?.getAttribute('title')).toMatch(/^leaf — waiting: reminder in \d+ (s|min) · test-model$/)
+})
