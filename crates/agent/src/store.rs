@@ -7474,6 +7474,7 @@ endless_calls: call_id,session_id,l,i,try,bytes,guard,usage_json,usd_estimate,la
                     op: "add".into(),
                     text: Some("ship fix".into()),
                     id: None,
+                    pinned: None,
                 },
                 2,
             )

@@ -1161,9 +1161,10 @@ impl Store {
             Option<i64>,
             i64,
             Option<String>,
+            i64,
         );
         let rows: Vec<ItemRow> = sqlx::query_as(
-            "SELECT item_id, section, text, state, unit, created, closed, todo, stream \
+            "SELECT item_id, section, text, state, unit, created, closed, todo, stream, pinned \
              FROM desk_ledger_items WHERE desk_id = ?1 \
              ORDER BY CAST(SUBSTR(item_id, 2) AS INTEGER) ASC, item_id ASC",
         )
@@ -1174,7 +1175,7 @@ impl Store {
         let entries = rows
             .into_iter()
             .map(
-                |(id, section, text, state, unit, created, closed, todo, stream)| Entry {
+                |(id, section, text, state, unit, created, closed, todo, stream, pinned)| Entry {
                     id,
                     section: Section::from_db_str(&section),
                     text,
@@ -1184,6 +1185,7 @@ impl Store {
                     closed: closed.and_then(|c| u32::try_from(c).ok()),
                     todo: todo != 0,
                     stream,
+                    pinned: pinned != 0,
                 },
             )
             .collect();
@@ -1191,14 +1193,17 @@ impl Store {
         let artefacts: Vec<Artefact> = serde_json::from_str(&artefacts_json).unwrap_or_default();
         let suggested: Vec<Suggestion> = serde_json::from_str(&suggested_json).unwrap_or_default();
 
-        Ok(Ledger {
+        let mut ledger = Ledger {
             next: u32::try_from(next_id).unwrap_or(0),
             entries,
             suggested,
             artefacts,
             notes: Vec::new(),
             scanned: u64::try_from(scanned).unwrap_or(0),
-        })
+        };
+        // Junk suggestions mined from harness blocks by an older build.
+        ledger.prune_non_owner();
+        Ok(ledger)
     }
 
     /// 238 D3: atomically add one item to `desk_id`'s ledger (lazily migrating legacy blob first).
@@ -1213,9 +1218,30 @@ impl Store {
     ) -> anyhow::Result<crate::endless::ledger::Entry> {
         let desk = desk_id.to_string();
         let mut tx = self.begin_write().await?;
-        let entry =
-            ledger_add_in(&mut tx, &desk, section, text, None, generation, false, stream, closed)
-                .await?;
+        let entry = ledger_add_in(
+            &mut tx, &desk, section, text, None, generation, false, stream, closed, false,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(entry)
+    }
+
+    /// Fix B: [`Store::ledger_add`] of an open entry that may be recorded pinned.
+    pub async fn ledger_add_pinned(
+        &self,
+        desk_id: SessionId,
+        section: crate::endless::ledger::Section,
+        text: &str,
+        generation: u32,
+        stream: Option<&str>,
+        pinned: bool,
+    ) -> anyhow::Result<crate::endless::ledger::Entry> {
+        let desk = desk_id.to_string();
+        let mut tx = self.begin_write().await?;
+        let entry = ledger_add_in(
+            &mut tx, &desk, section, text, None, generation, false, stream, false, pinned,
+        )
+        .await?;
         tx.commit().await?;
         Ok(entry)
     }
@@ -1275,6 +1301,33 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         tx.commit().await
+    }
+
+    /// Log mode keeps suggestions off: drop whatever a legacy blob carried into
+    /// `desk_ledger_meta.suggested_json` (entries are untouched). Returns how many
+    /// suggestions were cleared; a ledger already without any writes nothing.
+    pub async fn ledger_clear_suggestions(&self, desk_id: SessionId) -> anyhow::Result<usize> {
+        let desk = desk_id.to_string();
+        let mut tx = self.begin_write().await?;
+        ensure_ledger_migrated_in(&mut tx, &desk).await?;
+        let raw: String =
+            sqlx::query_scalar("SELECT suggested_json FROM desk_ledger_meta WHERE desk_id = ?1")
+                .bind(&desk)
+                .fetch_one(&mut *tx)
+                .await?;
+        let n = serde_json::from_str::<Vec<crate::endless::ledger::Suggestion>>(&raw)
+            .map_or(0, |v| v.len());
+        if raw.trim() != "[]" {
+            sqlx::query(
+                "UPDATE desk_ledger_meta SET suggested_json = '[]', updated_at = ?1 WHERE desk_id = ?2",
+            )
+            .bind(chrono::Utc::now().to_rfc3339())
+            .bind(&desk)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(n)
     }
 
     /// 238 D3: replace only `todo = 1` items scoped to `(desk_id, stream)`.
@@ -1341,6 +1394,7 @@ impl Store {
                 true,
                 resolved_stream.as_deref(),
                 false,
+                false,
             )
             .await?;
             still_open.push(text.clone());
@@ -1391,11 +1445,18 @@ impl Store {
                     return Err(WRITTEN_ONLY.replace("{op}", "add"));
                 }
                 let text = text.as_deref().ok_or("ledger add: `text` is required")?;
+                let pinned = op.pinned == Some(true);
                 let entry = self
-                    .ledger_add(desk_id, section, text, generation, stream, false)
+                    .ledger_add_pinned(desk_id, section, text, generation, stream, pinned)
                     .await
                     .map_err(|e| format!("ledger: {e:#}"))?;
-                let note = format!("{} added to {}: {}", entry.id, section.title(), entry.text);
+                let tag = if pinned { " (pinned)" } else { "" };
+                let note = format!(
+                    "{} added to {}{tag}: {}",
+                    entry.id,
+                    section.title(),
+                    entry.text
+                );
                 Ok(LedgerOpResult {
                     tool_output: note,
                     section: Some(section),
@@ -1425,6 +1486,23 @@ impl Store {
                         generation,
                         stream,
                     )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(LedgerOpResult {
+                    tool_output: outcome.note,
+                    section: Some(outcome.entry.section),
+                    summary: Some(outcome.entry.text),
+                })
+            }
+            "pin" | "unpin" => {
+                let id = need_id()?;
+                let update = if verb == "pin" {
+                    LedgerItemUpdate::Pin
+                } else {
+                    LedgerItemUpdate::Unpin
+                };
+                let outcome = self
+                    .ledger_update(desk_id, id, update, generation, stream)
                     .await
                     .map_err(|e| e.to_string())?;
                 Ok(LedgerOpResult {
@@ -1480,6 +1558,7 @@ impl Store {
                     false,
                     stream,
                     false,
+                    op.pinned == Some(true),
                 )
                 .await
                 .map_err(|e| format!("ledger: {e:#}"))?;
@@ -1515,6 +1594,24 @@ impl Store {
                 .map_err(|e| format!("ledger: {e:#}"))?;
                 let mut suggested: Vec<Suggestion> =
                     serde_json::from_str(&raw).unwrap_or_default();
+                if id == "all" {
+                    let n = suggested.len();
+                    let now = chrono::Utc::now().to_rfc3339();
+                    sqlx::query(
+                        "UPDATE desk_ledger_meta SET suggested_json = '[]', updated_at = ?1 WHERE desk_id = ?2",
+                    )
+                    .bind(&now)
+                    .bind(&desk)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| format!("ledger: {e:#}"))?;
+                    tx.commit().await.map_err(|e| format!("ledger: {e:#}"))?;
+                    return Ok(LedgerOpResult {
+                        tool_output: format!("{n} suggestions dropped"),
+                        section: None,
+                        summary: None,
+                    });
+                }
                 let pos = suggested
                     .iter()
                     .position(|s| s.id == id || s.unit.to_string() == id)
@@ -1542,7 +1639,7 @@ impl Store {
                 })
             }
             other => Err(format!(
-                "ledger: unknown op {other:?} (add, close, replace, accept, drop, list)"
+                "ledger: unknown op {other:?} (add, close, replace, accept, drop, pin, unpin, list)"
             )),
         }
     }
@@ -1558,6 +1655,10 @@ pub enum LedgerItemUpdate {
         /// Replacement text (capped to `ENTRY_CHARS`).
         text: String,
     },
+    /// Fix B: pin an open entry (the snapshot lists it first, never evicts it).
+    Pin,
+    /// Fix B: release a pinned entry.
+    Unpin,
 }
 
 /// 238 D3: outcome of [`Store::ledger_update`].
@@ -1614,8 +1715,8 @@ async fn ensure_ledger_migrated_in(
             }
             sqlx::query(
                 "INSERT OR REPLACE INTO desk_ledger_items \
-                 (desk_id, item_id, section, text, state, unit, created, closed, todo, stream, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                 (desk_id, item_id, section, text, state, unit, created, closed, todo, stream, updated_at, pinned) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )
             .bind(desk_id)
             .bind(&e.id)
@@ -1628,6 +1729,7 @@ async fn ensure_ledger_migrated_in(
             .bind(if e.todo { 1i64 } else { 0i64 })
             .bind(e.stream.as_deref())
             .bind(&now)
+            .bind(i64::from(e.pinned))
             .execute(&mut *tx)
             .await?;
         }
@@ -1699,6 +1801,7 @@ async fn ledger_add_in(
     todo: bool,
     stream: Option<&str>,
     closed: bool,
+    pinned: bool,
 ) -> anyhow::Result<crate::endless::ledger::Entry> {
     use crate::endless::ledger::{Entry, State, cap_entry};
 
@@ -1725,8 +1828,8 @@ async fn ledger_add_in(
 
     sqlx::query(
         "INSERT INTO desk_ledger_items \
-         (desk_id, item_id, section, text, state, unit, created, closed, todo, stream, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+         (desk_id, item_id, section, text, state, unit, created, closed, todo, stream, updated_at, pinned) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
     )
     .bind(desk_id)
     .bind(&item_id)
@@ -1739,6 +1842,7 @@ async fn ledger_add_in(
     .bind(if todo { 1i64 } else { 0i64 })
     .bind(stream_owned.as_deref())
     .bind(&now)
+    .bind(i64::from(pinned))
     .execute(&mut *tx)
     .await?;
 
@@ -1752,6 +1856,7 @@ async fn ledger_add_in(
         closed: closed_gen,
         todo,
         stream: stream_owned,
+        pinned,
     })
 }
 
@@ -1774,9 +1879,10 @@ async fn ledger_update_in(
         i64,
         i64,
         Option<String>,
+        i64,
     );
     let row: Option<Row> = sqlx::query_as(
-        "SELECT item_id, section, text, unit, created, todo, stream \
+        "SELECT item_id, section, text, unit, created, todo, stream, pinned \
          FROM desk_ledger_items \
          WHERE desk_id = ?1 AND LOWER(item_id) = LOWER(?2) AND state = 'open'",
     )
@@ -1788,8 +1894,11 @@ async fn ledger_update_in(
     let op_name = match &update {
         LedgerItemUpdate::Close => "close",
         LedgerItemUpdate::Replace { .. } => "replace",
+        LedgerItemUpdate::Pin => "pin",
+        LedgerItemUpdate::Unpin => "unpin",
     };
-    let Some((real_id, section_raw, text, unit, created, todo, orig_stream)) = row else {
+    let Some((real_id, section_raw, text, unit, created, todo, orig_stream, was_pinned)) = row
+    else {
         anyhow::bail!("ledger {op_name}: no open entry {}", item_id.trim());
     };
     let section = Section::from_db_str(&section_raw);
@@ -1820,6 +1929,37 @@ async fn ledger_update_in(
                     closed: Some(generation),
                     todo: todo != 0,
                     stream: orig_stream,
+                    pinned: was_pinned != 0,
+                },
+            })
+        }
+        LedgerItemUpdate::Pin | LedgerItemUpdate::Unpin => {
+            let pin = matches!(update, LedgerItemUpdate::Pin);
+            sqlx::query(
+                "UPDATE desk_ledger_items SET pinned = ?1, updated_at = ?2 \
+                 WHERE desk_id = ?3 AND item_id = ?4",
+            )
+            .bind(i64::from(pin))
+            .bind(&now)
+            .bind(desk_id)
+            .bind(&real_id)
+            .execute(&mut *tx)
+            .await?;
+            let verb = if pin { "pinned" } else { "unpinned" };
+            let note = format!("{real_id} {verb} in {}: {text}", section.title());
+            Ok(LedgerUpdateOutcome {
+                note,
+                entry: Entry {
+                    id: real_id,
+                    section,
+                    text,
+                    state: State::Open,
+                    unit: unit.and_then(|u| u64::try_from(u).ok()),
+                    created: u32::try_from(created).unwrap_or(0),
+                    closed: None,
+                    todo: todo != 0,
+                    stream: orig_stream,
+                    pinned: pin,
                 },
             })
         }
@@ -1847,6 +1987,7 @@ async fn ledger_update_in(
                 false,
                 stream,
                 false,
+                was_pinned != 0,
             )
             .await?;
             let note = format!(
@@ -2221,6 +2362,7 @@ mod tests {
                     op: "add".into(),
                     text: Some("Ship 238 cleanly".into()),
                     id: None,
+                    pinned: None,
                 },
                 1,
             )
@@ -2232,6 +2374,7 @@ mod tests {
                     op: "add".into(),
                     text: Some("Use item-level desk ledger".into()),
                     id: None,
+                    pinned: None,
                 },
                 1,
             )
@@ -2423,6 +2566,7 @@ mod tests {
                     op: "add".into(),
                     text: Some("No locks".into()),
                     id: None,
+                    pinned: None,
                 },
                 1,
                 None,
@@ -2456,5 +2600,234 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(plain.stream, None);
+    }
+
+    /// Fix B: a row written before the `pinned` column existed reads as
+    /// unpinned once the additive migration has run (and rows can then be pinned).
+    #[tokio::test]
+    async fn migration_reads_existing_rows_as_unpinned() {
+        use crate::endless::ledger::Section;
+
+        let (store, _dir) = fresh().await;
+        let desk = SessionId::new();
+        store
+            .create_session(desk, "m", None, None, None)
+            .await
+            .unwrap();
+        // The fixture predates the column: drop it, write rows the old way, replay the migration.
+        sqlx::query("ALTER TABLE desk_ledger_items DROP COLUMN pinned")
+            .execute(&store.read)
+            .await
+            .unwrap();
+        let d = desk.to_string();
+        sqlx::query(
+            "INSERT INTO desk_ledger_meta (desk_id, next_id, artefacts_json, suggested_json, scanned, updated_at) \
+             VALUES (?1, 2, '[]', '[]', 0, 'now')",
+        )
+        .bind(&d)
+        .execute(&store.read)
+        .await
+        .unwrap();
+        for (id, text) in [("L1", "never force-push main"), ("L2", "use sqlite")] {
+            sqlx::query(
+                "INSERT INTO desk_ledger_items (desk_id, item_id, section, text, state, unit, created, closed, todo, stream, updated_at) \
+                 VALUES (?1, ?2, 'constraints', ?3, 'open', NULL, 1, NULL, 0, 's0', 'now')",
+            )
+            .bind(&d)
+            .bind(id)
+            .bind(text)
+            .execute(&store.read)
+            .await
+            .unwrap();
+        }
+        sqlx::raw_sql(include_str!("../../migrations/0102_ledger_pinned.sql"))
+            .execute(&store.read)
+            .await
+            .unwrap();
+        let ledger = store.ledger_load(desk).await.unwrap();
+        assert_eq!(ledger.entries.len(), 2);
+        assert!(
+            ledger.entries.iter().all(|e| !e.pinned),
+            "{:?}",
+            ledger.entries
+        );
+        assert!(!ledger.render(4_000).contains("Pinned"));
+        // New writes carry the column.
+        let e = store
+            .ledger_add_pinned(desk, Section::Constraints, "no prod writes", 2, None, true)
+            .await
+            .unwrap();
+        assert!(e.pinned);
+        let ledger = store.ledger_load(desk).await.unwrap();
+        assert_eq!(ledger.entries.iter().filter(|e| e.pinned).count(), 1);
+        assert!(ledger.render(4_000).contains("Pinned\n- [L3]"));
+    }
+
+    /// Fix B: the `ledger` tool's add(pinned) / pin / unpin ops in Log mode's
+    /// item-level store; replace keeps the pin; a closed entry cannot be pinned.
+    #[tokio::test]
+    async fn ledger_tool_pin_op_pins_and_unpins_in_the_store() {
+        use crate::endless::ledger::Op;
+
+        let (store, _dir) = fresh().await;
+        let desk = SessionId::new();
+        store
+            .create_session(desk, "m", None, None, None)
+            .await
+            .unwrap();
+        let op = |section: &str, op: &str, text: Option<&str>, id: Option<&str>, pinned| Op {
+            section: section.into(),
+            op: op.into(),
+            text: text.map(Into::into),
+            id: id.map(Into::into),
+            pinned,
+        };
+        let r = store
+            .ledger_apply_op(
+                desk,
+                &op(
+                    "constraints",
+                    "add",
+                    Some("no prod writes"),
+                    None,
+                    Some(true),
+                ),
+                1,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            r.tool_output
+                .starts_with("L1 added to Constraints (pinned)"),
+            "{}",
+            r.tool_output
+        );
+        store
+            .ledger_apply_op(desk, &op("goals", "add", Some("ship"), None, None), 1, None)
+            .await
+            .unwrap();
+        assert!(store.ledger_load(desk).await.unwrap().entries[0].pinned);
+        let r = store
+            .ledger_apply_op(desk, &op("", "unpin", None, Some("L1"), None), 1, None)
+            .await
+            .unwrap();
+        assert!(
+            r.tool_output.starts_with("L1 unpinned in Constraints"),
+            "{}",
+            r.tool_output
+        );
+        assert!(!store.ledger_load(desk).await.unwrap().entries[0].pinned);
+        let r = store
+            .ledger_apply_op(desk, &op("", "pin", None, Some("l2"), None), 1, None)
+            .await
+            .unwrap();
+        assert!(
+            r.tool_output.starts_with("L2 pinned in Goals: ship"),
+            "{}",
+            r.tool_output
+        );
+        store
+            .ledger_apply_op(
+                desk,
+                &op("goals", "replace", Some("ship it"), Some("L2"), None),
+                2,
+                None,
+            )
+            .await
+            .unwrap();
+        let ledger = store.ledger_load(desk).await.unwrap();
+        let new = ledger.entries.iter().find(|e| e.text == "ship it").unwrap();
+        assert!(new.pinned, "replace keeps the pin");
+        assert!(
+            !ledger
+                .entries
+                .iter()
+                .find(|e| e.id == "L2")
+                .unwrap()
+                .is_pinned()
+        );
+        let list = store
+            .ledger_apply_op(desk, &op("", "list", None, None, None), 2, None)
+            .await
+            .unwrap()
+            .tool_output;
+        assert!(list.starts_with("- [L3] Goals (pinned): ship it"), "{list}");
+        store
+            .ledger_apply_op(desk, &op("", "close", None, Some("L3"), None), 2, None)
+            .await
+            .unwrap();
+        for bad in [Some("L3"), Some("L99"), None] {
+            assert!(
+                store
+                    .ledger_apply_op(desk, &op("", "pin", None, bad, None), 2, None)
+                    .await
+                    .is_err(),
+                "{bad:?}"
+            );
+        }
+    }
+    /// Fix C: `ledger(op="drop", id="all")` in the item-level store clears
+    /// every suggestion (even legacy-migrated ones) and no entry.
+    #[tokio::test]
+    async fn drop_all_removes_every_suggestion_and_no_entry_in_the_store() {
+        use crate::endless::ledger::{Ledger, Op, Section, Suggestion};
+
+        let (store, _dir) = fresh().await;
+        let desk = SessionId::new();
+        store
+            .create_session(desk, "m", None, None, None)
+            .await
+            .unwrap();
+        let mut legacy = Ledger::default();
+        legacy
+            .apply(
+                &Op {
+                    section: "constraints".into(),
+                    op: "add".into(),
+                    text: Some("never force-push main".into()),
+                    ..Op::default()
+                },
+                1,
+            )
+            .unwrap();
+        legacy.suggested = (0..20)
+            .map(|i| Suggestion {
+                id: format!("{i}+1"),
+                unit: i,
+                section: Section::Constraints,
+                text: format!("never touch thing {i}"),
+                created: 1,
+            })
+            .collect();
+        store
+            .endless_ledger_put(desk, &legacy.to_json())
+            .await
+            .unwrap();
+        let drop_all = Op {
+            op: "drop".into(),
+            id: Some("all".into()),
+            ..Op::default()
+        };
+        let r = store
+            .ledger_apply_op(desk, &drop_all, 2, None)
+            .await
+            .unwrap();
+        assert_eq!(r.tool_output, "20 suggestions dropped");
+        let l = store.ledger_load(desk).await.unwrap();
+        assert!(l.suggested.is_empty(), "{:?}", l.suggested);
+        assert_eq!(l.entries.len(), 1);
+        // Idempotent, and a single id that no longer exists still errors.
+        assert!(
+            store
+                .ledger_apply_op(desk, &drop_all, 2, None)
+                .await
+                .is_ok()
+        );
+        let one = Op {
+            id: Some("3+1".into()),
+            ..drop_all
+        };
+        assert!(store.ledger_apply_op(desk, &one, 2, None).await.is_err());
     }
 }
