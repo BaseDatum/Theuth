@@ -1,10 +1,12 @@
 import { type QueryKey, type UseMutationResult, useMutation, useQueryClient } from '@tanstack/react-query'
+import { Command, Monitor, Terminal } from 'lucide-react'
 import { isValidElement, type ReactNode, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { chordOf } from '@/lib/chord'
+import { cn } from '@/lib/utils'
 import { CopyControls } from '@/components/settings/copy/CopyControls'
 import type { CopyField } from '@/components/settings/copy/set-on-all'
 import type { Api } from '@/rpc/bindings/client'
@@ -268,4 +270,30 @@ export function useAction<V, R>(
 export async function refreshInfo(api: Api): Promise<void> {
   const info = await api.info()
   ;(connectionOfApi.get(api) ?? useConnection).getState().setInfo(info)
+}
+
+/** A machine's tile: ⌘ for macOS, a prompt for Linux, a screen otherwise; from `EngineStats.os` or a display OS name. */
+export function OsGlyph({ os, dashed }: { os: string | undefined; dashed?: boolean }) {
+  const Icon = /^mac/i.test(os ?? '') ? Command : /linux|ubuntu|arch|debian|fedora/i.test(os ?? '') ? Terminal : Monitor
+  return (
+    <span className={cn('flex size-8 shrink-0 items-center justify-center rounded-lg bg-layer-3 text-fg-secondary', dashed && 'border border-dashed border-border bg-transparent')}>
+      <Icon className="size-4" aria-hidden="true" />
+    </span>
+  )
+}
+
+/** A small status pill. `info` is a neutral heads-up (an update is available), `warn` is not an error (a node is offline). */
+export function Chip({ tone, title, children }: { tone: 'ok' | 'bad' | 'warn' | 'info' | 'plain'; title?: string; children: ReactNode }) {
+  const color = {
+    ok: 'border-success-border/40 text-success',
+    bad: 'border-danger-border/40 text-danger',
+    warn: 'border-warning/40 text-warning',
+    info: 'border-info-border/40 text-info',
+    plain: 'border-border text-fg-secondary',
+  }[tone]
+  return (
+    <span title={title} className={cn('inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs', color)}>
+      {children}
+    </span>
+  )
 }

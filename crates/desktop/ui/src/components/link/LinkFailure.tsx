@@ -4,10 +4,14 @@ import { Button } from '@/components/ui/button'
 import { INITIAL, type LinkFailure, failure } from '@/lib/link-status'
 import { cn } from '@/lib/utils'
 import { LOCAL, useEngines } from '@/link/engines'
+import { NodeUpdateBanner } from '@/components/link/NodeUpdateBanner'
 import { useConnection } from '@/store/connection'
+import { useEngineUpdating } from '@/store/update-window'
 
 /** The named failure of one link engine's socket, re-evaluated every second while it is not connected (parked/backoff counters). */
 export function useLinkFailure(id: string): LinkFailure | null {
+  // The node is restarting for an update this device asked for: it is expected to be gone, so no failure is named.
+  const updating = useEngineUpdating(id)
   const state = useEngines((s) => s.link[id]) ?? INITIAL
   const engine = useEngines((s) => s.engines.find((h) => h.id === id))
   const [now, setNow] = useState(() => Date.now())
@@ -18,7 +22,7 @@ export function useLinkFailure(id: string): LinkFailure | null {
     const t = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(t)
   }, [idle])
-  if (!engine || idle) return null
+  if (!engine || idle || updating) return null
   return failure(state, now, { name: (engine.kind === 'mesh' && engine.meshName) || engine.name, relayHost: engine.relayHost })
 }
 
@@ -49,12 +53,22 @@ export function FailureText({ failure: f, onRepair, compact, className }: { fail
  * The local engine's drop shows a quiet "Reconnecting…" here while its router stays mounted (176 U3).
  */
 export function LinkBanner() {
+  return (
+    <>
+      <NodeUpdateBanner />
+      <LinkFailureBanner />
+    </>
+  )
+}
+
+function LinkFailureBanner() {
   const active = useEngines((s) => s.active)
   const navigate = useNavigate()
   const f = useLinkFailure(active)
   const down = useConnection((s) => s.state !== 'open')
+  const updating = useEngineUpdating(active)
   if (active === LOCAL)
-    return down ? (
+    return down && !updating ? (
       <div role="status" className="mx-auto w-full shrink-0 px-4 py-1 text-xs text-fg-tertiary md:max-w-[768px]">
         Reconnecting…
       </div>

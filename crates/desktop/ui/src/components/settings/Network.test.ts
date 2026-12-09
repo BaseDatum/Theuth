@@ -954,51 +954,27 @@ test('Link / Devices row labels relay failures as "relay disconnected" or "not c
   }
 })
 
-test('MeshTab queries update_status only for reachable peers without blocking, shows Update button calling update_apply, and displays RPC error in row', async () => {
-  let resolveXeus!: (v: unknown) => void
-  api.engine_call.mockImplementation((peerId: string, method: string, _params: unknown) => {
-    if (method === 'update_status') {
-      if (peerId === 'xeus') return new Promise((r) => { resolveXeus = r })
-      if (peerId === 'cloud') return Promise.resolve(null)
-      return Promise.reject(new Error(`should not query offline peer ${peerId}`))
-    }
-    if (method === 'update_apply') {
-      return Promise.reject(new Error('update_apply: checksum mismatch'))
-    }
-    return Promise.resolve(null)
-  })
-  useConnection.setState({ state: 'open' })
-  await mount(createElement(MeshTab))
-  await settle()
-
-  // List renders immediately without blocking on pending update_status.
-  expect(document.body.textContent).toContain('xeus')
-  expect(document.body.textContent).toContain('cloud-1')
-  expect(document.body.textContent).toContain('studio')
-  // Only online peers (xeus, cloud) were queried; offline peer (studio) was never queried.
-  expect(api.engine_call).toHaveBeenCalledWith('xeus', 'update_status', {})
-  expect(api.engine_call).toHaveBeenCalledWith('cloud', 'update_status', {})
-  expect(api.engine_call).not.toHaveBeenCalledWith('studio', 'update_status', expect.anything())
-  expect(document.querySelector('[data-update-peer="xeus"]')).toBeNull()
-  expect(document.querySelector('[data-update-peer="cloud"]')).toBeNull()
-
-  // Resolve xeus with an available newer release -> visible Update button appears only on xeus.
-  await run(async () => resolveXeus({ version: '2.35.0', applied: false }))
-  await vi.waitFor(() => {
-    const btn = document.querySelector<HTMLButtonElement>('[data-update-peer="xeus"]')
-    expect(btn?.textContent).toContain('Update 2.35.0')
-  })
-  expect(document.querySelector('[data-update-peer="cloud"]')).toBeNull()
-  expect(document.querySelector('[data-update-peer="studio"]')).toBeNull()
-
-  // Clicking calls engine_call('xeus', 'update_apply', {}) and displays the RPC error in the row on failure.
-  await run(async () => document.querySelector<HTMLButtonElement>('[data-update-peer="xeus"]')!.click())
-  await vi.waitFor(() => expect(api.engine_call).toHaveBeenCalledWith('xeus', 'update_apply', {}))
-  await vi.waitFor(() => {
-    const err = document.querySelector('[data-update-error="xeus"]')
-    expect(err?.getAttribute('role')).toBe('alert')
-    expect(err?.textContent).toContain('update_apply: checksum mismatch')
-  })
+test('MeshTab lists every node under Updates (node_update_status_all) and keeps the update controls out of the per-node table', async () => {
+  const rows = [
+    { peer: 'mac7f3a9c21aaaa', name: "Sky's MacBook", state: 'up_to_date', current_version: '2.34.0', applied: false, can_update: true },
+    { peer: 'xeus', name: 'xeus', state: 'available', current_version: '2.34.0', latest_version: '2.35.0', applied: false, can_update: true },
+    { peer: 'studio', name: 'studio', state: 'unreachable', applied: false, can_update: false, reason: 'unreachable: peer is offline' },
+  ]
+  Object.assign(api, { node_update_status_all: vi.fn(async () => rows) })
+  try {
+    useConnection.setState({ state: 'open' })
+    await mount(createElement(MeshTab))
+    await vi.waitFor(() => expect(document.querySelector('[data-node-updates]')).not.toBeNull())
+    const list = document.querySelector('[data-node-updates]')!
+    expect([...list.querySelectorAll('[data-node-update]')].map((r) => (r as HTMLElement).dataset.kind)).toEqual(['up_to_date', 'offline', 'available'])
+    expect(list.textContent).toContain('v2.35.0 available')
+    expect(document.querySelectorAll('button[aria-label="Update xeus"]')).toHaveLength(1)
+    expect(document.querySelector('[data-update-peer]')).toBeNull()
+    // The per-node table no longer asks every peer for update_status.
+    expect(api.engine_call).not.toHaveBeenCalledWith(expect.anything(), 'update_status', expect.anything())
+  } finally {
+    delete (api as Record<string, unknown>).node_update_status_all
+  }
 })
 
 async function openPeerMenu(name: string) {
