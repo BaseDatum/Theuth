@@ -495,6 +495,7 @@ theuth-3d-spec = { path = "crates/theuth-3d-spec" }
 forma-core = { git = "https://github.com/BaseDatum/forma", rev = "3e52b67fb604d74bd4ea6c296be1233a2a15940d" }
 forma-lang = { git = "https://github.com/BaseDatum/forma", rev = "3e52b67fb604d74bd4ea6c296be1233a2a15940d" }
 forma-cad = { git = "https://github.com/BaseDatum/forma", rev = "3e52b67fb604d74bd4ea6c296be1233a2a15940d" }
+manifold-csg = { version = "0.4.2", default-features = false }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "wgsl"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 gltf = { version = "1.4", default-features = false }

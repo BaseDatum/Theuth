@@ -5,6 +5,8 @@
 
 pub(crate) mod export;
 pub mod forma;
+#[cfg(all(feature = "manifold", not(target_os = "ios")))]
+pub(crate) mod manifold_fallback;
 
 use std::fmt;
 

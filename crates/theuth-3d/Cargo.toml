@@ -32,12 +32,17 @@ tracing = { workspace = true }
 ts-rs = { workspace = true, optional = true }
 wgpu = { workspace = true }
 
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+manifold-csg = { workspace = true, optional = true }
+
 [dev-dependencies]
 figment = { workspace = true }
 tempfile = "3"
 tokio-util = { workspace = true }
 
 [features]
+default = ["manifold"]
+manifold = ["dep:manifold-csg"]
 ts = ["dep:ts-rs", "theuth-3d-spec/ts"]
 
 [lints]

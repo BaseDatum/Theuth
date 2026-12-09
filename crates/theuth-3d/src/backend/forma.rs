@@ -55,39 +55,69 @@ impl Kernel for FormaKernel {
         dialect: Dialect,
         opts: &EvalOpts,
     ) -> Result<EvalOutput, KernelError> {
-        let (mut scene, step_summary) = if let Some(step_bytes) = &opts.base_step {
-            let imported = import_step_guarded(step_bytes)?;
-            (imported.scene, Some(imported.summary))
-        } else {
-            (Scene::new(), None)
-        };
-        // Security boundary (design §3.3, §9.2): forma defaults `allow_fs_import = true`.
-        scene.allow_fs_import = false;
-        scene.max_statements = opts.max_statements;
-        scene.max_faces_per_part = opts.max_faces_per_part;
-        scene.strict_manifold = opts.strict_manifold;
-        if step_summary.is_none() || opts.unit_explicit {
-            scene.unit = to_forma_unit(opts.unit);
-        }
+        let (mut scene, step_summary) = init_eval_scene(opts)?;
 
-        if let Some(base) = &opts.base_glb {
-            scene.insert_asset("base.glb", base.clone());
-        }
-
-        let (observation, warnings) = if let Some(summary) = step_summary.as_ref()
+        let (observation, warnings) = if let Some((schema, unit)) = step_summary.as_ref()
             && src.trim().is_empty()
         {
             let obs_text = format!(
-                "OK STEP import · schema={} · unit={} · parts={}",
-                summary.schema,
-                summary.unit,
+                "OK STEP import · schema={schema} · unit={unit} · parts={}",
                 scene.part_names().len()
             );
             (Some(obs_text), Vec::new())
         } else {
-            let obs = forma_lang::eval_script(&mut scene, to_forma_dialect(dialect), src)
-                .map_err(|err| classify_eval_error(&err, opts))?;
-            (Some(obs.text), obs.warnings)
+            match forma_lang::eval_script(&mut scene, to_forma_dialect(dialect), src) {
+                Ok(obs) => {
+                    #[cfg(all(feature = "manifold", not(target_os = "ios")))]
+                    {
+                        if !obs.ok && super::manifold_fallback::script_has_boolean(src, dialect) {
+                            if let Ok((fb_scene, _)) = init_eval_scene(opts)
+                                && let Ok(Some(fb)) =
+                                    super::manifold_fallback::eval_with_manifold_fallback(
+                                        src, dialect, opts, fb_scene,
+                                    )
+                            {
+                                scene = fb.scene;
+                                (Some(fb.observation), fb.warnings)
+                            } else {
+                                (Some(obs.text), obs.warnings)
+                            }
+                        } else {
+                            (Some(obs.text), obs.warnings)
+                        }
+                    }
+                    #[cfg(not(all(feature = "manifold", not(target_os = "ios"))))]
+                    {
+                        (Some(obs.text), obs.warnings)
+                    }
+                }
+                Err(err) => {
+                    let classified = classify_eval_error(&err, opts);
+                    #[cfg(all(feature = "manifold", not(target_os = "ios")))]
+                    {
+                        if !matches!(classified, KernelError::Refused(_))
+                            && super::manifold_fallback::script_has_boolean(src, dialect)
+                        {
+                            let (fb_scene, _) = init_eval_scene(opts)?;
+                            match super::manifold_fallback::eval_with_manifold_fallback(
+                                src, dialect, opts, fb_scene,
+                            )? {
+                                Some(fb) => {
+                                    scene = fb.scene;
+                                    (Some(fb.observation), fb.warnings)
+                                }
+                                None => return Err(classified),
+                            }
+                        } else {
+                            return Err(classified);
+                        }
+                    }
+                    #[cfg(not(all(feature = "manifold", not(target_os = "ios"))))]
+                    {
+                        return Err(classified);
+                    }
+                }
+            }
         };
 
         let names = scene.part_names();
@@ -275,6 +305,30 @@ impl Kernel for FormaKernel {
             source: None,
         })
     }
+}
+
+fn init_eval_scene(opts: &EvalOpts) -> Result<(Scene, Option<(String, String)>), KernelError> {
+    let (mut scene, step_summary) = if let Some(step_bytes) = &opts.base_step {
+        let imported = import_step_guarded(step_bytes)?;
+        (
+            imported.scene,
+            Some((imported.summary.schema, imported.summary.unit.to_string())),
+        )
+    } else {
+        (Scene::new(), None)
+    };
+    // Security boundary (design §3.3, §9.2): forma defaults `allow_fs_import = true`.
+    scene.allow_fs_import = false;
+    scene.max_statements = opts.max_statements;
+    scene.max_faces_per_part = opts.max_faces_per_part;
+    scene.strict_manifold = opts.strict_manifold;
+    if step_summary.is_none() || opts.unit_explicit {
+        scene.unit = to_forma_unit(opts.unit);
+    }
+    if let Some(base) = &opts.base_glb {
+        scene.insert_asset("base.glb", base.clone());
+    }
+    Ok((scene, step_summary))
 }
 
 fn classify_eval_error(err: &str, opts: &EvalOpts) -> KernelError {
