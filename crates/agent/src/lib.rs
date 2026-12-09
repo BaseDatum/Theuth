@@ -258,6 +258,15 @@ pub(crate) const TEST_SECRET: &str = "sk-live-deadbeef42";
 #[cfg(test)]
 pub(crate) const TEST_SECRET_PLACEHOLDER: &str = "{{secret:TOKEN}}";
 
+/// Shared plaintext secret for `invoke` placeholder-preservation tests (see [`install_test_vault`]).
+#[cfg(test)]
+pub(crate) const TEST_INVOKE_SECRET_VALUE: &str = "resolved-invoke-secret-9f3a7c";
+
+/// Shared placeholder for [`TEST_INVOKE_SECRET_VALUE`], built by concatenation so
+/// tooling never expands the literal in test sources.
+#[cfg(test)]
+pub(crate) const TEST_INVOKE_SECRET_PLACEHOLDER: &str = concat!("{{secret:", "TEST_NAME", "}}");
+
 /// Install the shared in-process test vault (`TEST_SECRET` ↔ `TEST_SECRET_PLACEHOLDER`).
 ///
 /// `tools::secrets::install` writes to a process-global `OnceLock` (first install
@@ -268,8 +277,25 @@ pub(crate) fn install_test_vault() {
     struct TestVault;
 
     impl tools::secrets::Secrets for TestVault {
-        fn expand(&self, _: &mut serde_json::Value) -> Result<usize, String> {
-            Ok(0)
+        fn expand(&self, v: &mut serde_json::Value) -> Result<usize, String> {
+            fn walk(v: &mut serde_json::Value) -> usize {
+                match v {
+                    serde_json::Value::String(s) => {
+                        let count = s.matches(TEST_INVOKE_SECRET_PLACEHOLDER).count();
+                        if count > 0 {
+                            *s = s.replace(
+                                TEST_INVOKE_SECRET_PLACEHOLDER,
+                                TEST_INVOKE_SECRET_VALUE,
+                            );
+                        }
+                        count
+                    }
+                    serde_json::Value::Array(a) => a.iter_mut().map(walk).sum(),
+                    serde_json::Value::Object(o) => o.values_mut().map(walk).sum(),
+                    _ => 0,
+                }
+            }
+            Ok(walk(v))
         }
         fn redact<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
             if text.contains(TEST_SECRET) {
