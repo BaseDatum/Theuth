@@ -2585,6 +2585,96 @@ impl Store {
         }
     }
 
+    /// Cached ACP `configOptions` and pending `(config_id, value)` changes for
+    /// `id` (node-local table `harness_options`). Empty when never connected.
+    pub async fn harness_options_state(
+        &self,
+        id: SessionId,
+    ) -> anyhow::Result<(Vec<acp::ConfigOption>, Vec<(String, String)>)> {
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT options_json, pending_json FROM harness_options WHERE session_id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.read)
+        .await?;
+        match row {
+            Some((opts_json, pending_json)) => Ok((
+                serde_json::from_str(&opts_json)?,
+                serde_json::from_str(&pending_json)?,
+            )),
+            None => Ok((Vec::new(), Vec::new())),
+        }
+    }
+
+    /// Persist the last-known ACP `configOptions` for `id`, preserving any
+    /// pending option changes recorded while parked.
+    pub async fn set_harness_options(
+        &self,
+        id: SessionId,
+        options: &[acp::ConfigOption],
+    ) -> anyhow::Result<()> {
+        let opts_json = serde_json::to_string(options)?;
+        let mut tx = self.begin_write().await?;
+        sqlx::query(
+            "INSERT INTO harness_options (session_id, options_json) VALUES (?, ?) \
+             ON CONFLICT(session_id) DO UPDATE SET options_json = excluded.options_json",
+        )
+        .bind(id.to_string())
+        .bind(opts_json)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Persist the pending `(config_id, value)` option changes for `id`,
+    /// preserving the cached option list.
+    pub async fn set_harness_pending_options(
+        &self,
+        id: SessionId,
+        pending: &[(String, String)],
+    ) -> anyhow::Result<()> {
+        let pending_json = serde_json::to_string(pending)?;
+        let mut tx = self.begin_write().await?;
+        sqlx::query(
+            "INSERT INTO harness_options (session_id, pending_json) VALUES (?, ?) \
+             ON CONFLICT(session_id) DO UPDATE SET pending_json = excluded.pending_json",
+        )
+        .bind(id.to_string())
+        .bind(pending_json)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Atomically persist both cached ACP `configOptions` and pending option
+    /// changes for `id`.
+    pub async fn save_harness_options_state(
+        &self,
+        id: SessionId,
+        options: &[acp::ConfigOption],
+        pending: &[(String, String)],
+    ) -> anyhow::Result<()> {
+        let opts_json = serde_json::to_string(options)?;
+        let pending_json = serde_json::to_string(pending)?;
+        let mut tx = self.begin_write().await?;
+        sqlx::query(
+            "INSERT INTO harness_options (session_id, options_json, pending_json) \
+             VALUES (?, ?, ?) \
+             ON CONFLICT(session_id) DO UPDATE SET \
+                 options_json = excluded.options_json, \
+                 pending_json = excluded.pending_json",
+        )
+        .bind(id.to_string())
+        .bind(opts_json)
+        .bind(pending_json)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Record the context window size an external harness reported (design doc 75 §5).
     pub async fn set_context_size(&self, id: SessionId, size: u32) -> anyhow::Result<()> {
         let mut tx = self.begin_write().await?;
@@ -4602,6 +4692,11 @@ impl Store {
                 .await?;
             // 212 §11: the session's title guards.
             sqlx::query("DELETE FROM session_title_guard WHERE session = ?")
+                .bind(&sid)
+                .execute(&mut *tx)
+                .await?;
+            // Cached ACP configOptions / pending option picks for parked harnesses.
+            sqlx::query("DELETE FROM harness_options WHERE session_id = ?")
                 .bind(&sid)
                 .execute(&mut *tx)
                 .await?;
