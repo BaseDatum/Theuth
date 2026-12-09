@@ -269,11 +269,28 @@ mod tests {
         let s = specs();
         let ledger = &s[3];
         assert_eq!(ledger.name, LEDGER);
-        assert!(ledger.description.contains("pinned=true"), "{}", ledger.description);
-        assert!(ledger.description.contains("never evicted"), "{}", ledger.description);
-        assert!(ledger.schema["properties"]["pinned"].is_object(), "{}", ledger.schema);
-        let op_doc = ledger.schema["properties"]["op"]["description"].as_str().unwrap_or("");
-        assert!(op_doc.contains("pin | unpin") && op_doc.contains("id \"all\""), "{op_doc}");
+        assert!(
+            ledger.description.contains("pinned=true"),
+            "{}",
+            ledger.description
+        );
+        assert!(
+            ledger.description.contains("never evicted"),
+            "{}",
+            ledger.description
+        );
+        assert!(
+            ledger.schema["properties"]["pinned"].is_object(),
+            "{}",
+            ledger.schema
+        );
+        let op_doc = ledger.schema["properties"]["op"]["description"]
+            .as_str()
+            .unwrap_or("");
+        assert!(
+            op_doc.contains("pin | unpin") && op_doc.contains("id \"all\""),
+            "{op_doc}"
+        );
         assert!(!ledger.schema["required"].to_string().contains("pinned"));
     }
 

@@ -1451,8 +1451,12 @@ impl Store {
                     .await
                     .map_err(|e| format!("ledger: {e:#}"))?;
                 let tag = if pinned { " (pinned)" } else { "" };
-                let note =
-                    format!("{} added to {}{tag}: {}", entry.id, section.title(), entry.text);
+                let note = format!(
+                    "{} added to {}{tag}: {}",
+                    entry.id,
+                    section.title(),
+                    entry.text
+                );
                 Ok(LedgerOpResult {
                     tool_output: note,
                     section: Some(section),
@@ -1492,8 +1496,11 @@ impl Store {
             }
             "pin" | "unpin" => {
                 let id = need_id()?;
-                let update =
-                    if verb == "pin" { LedgerItemUpdate::Pin } else { LedgerItemUpdate::Unpin };
+                let update = if verb == "pin" {
+                    LedgerItemUpdate::Pin
+                } else {
+                    LedgerItemUpdate::Unpin
+                };
                 let outcome = self
                     .ledger_update(desk_id, id, update, generation, stream)
                     .await
@@ -2603,7 +2610,10 @@ mod tests {
 
         let (store, _dir) = fresh().await;
         let desk = SessionId::new();
-        store.create_session(desk, "m", None, None, None).await.unwrap();
+        store
+            .create_session(desk, "m", None, None, None)
+            .await
+            .unwrap();
         // The fixture predates the column: drop it, write rows the old way, replay the migration.
         sqlx::query("ALTER TABLE desk_ledger_items DROP COLUMN pinned")
             .execute(&store.read)
@@ -2636,7 +2646,11 @@ mod tests {
             .unwrap();
         let ledger = store.ledger_load(desk).await.unwrap();
         assert_eq!(ledger.entries.len(), 2);
-        assert!(ledger.entries.iter().all(|e| !e.pinned), "{:?}", ledger.entries);
+        assert!(
+            ledger.entries.iter().all(|e| !e.pinned),
+            "{:?}",
+            ledger.entries
+        );
         assert!(!ledger.render(4_000).contains("Pinned"));
         // New writes carry the column.
         let e = store
@@ -2657,7 +2671,10 @@ mod tests {
 
         let (store, _dir) = fresh().await;
         let desk = SessionId::new();
-        store.create_session(desk, "m", None, None, None).await.unwrap();
+        store
+            .create_session(desk, "m", None, None, None)
+            .await
+            .unwrap();
         let op = |section: &str, op: &str, text: Option<&str>, id: Option<&str>, pinned| Op {
             section: section.into(),
             op: op.into(),
@@ -2666,10 +2683,26 @@ mod tests {
             pinned,
         };
         let r = store
-            .ledger_apply_op(desk, &op("constraints", "add", Some("no prod writes"), None, Some(true)), 1, None)
+            .ledger_apply_op(
+                desk,
+                &op(
+                    "constraints",
+                    "add",
+                    Some("no prod writes"),
+                    None,
+                    Some(true),
+                ),
+                1,
+                None,
+            )
             .await
             .unwrap();
-        assert!(r.tool_output.starts_with("L1 added to Constraints (pinned)"), "{}", r.tool_output);
+        assert!(
+            r.tool_output
+                .starts_with("L1 added to Constraints (pinned)"),
+            "{}",
+            r.tool_output
+        );
         store
             .ledger_apply_op(desk, &op("goals", "add", Some("ship"), None, None), 1, None)
             .await
@@ -2679,21 +2712,41 @@ mod tests {
             .ledger_apply_op(desk, &op("", "unpin", None, Some("L1"), None), 1, None)
             .await
             .unwrap();
-        assert!(r.tool_output.starts_with("L1 unpinned in Constraints"), "{}", r.tool_output);
+        assert!(
+            r.tool_output.starts_with("L1 unpinned in Constraints"),
+            "{}",
+            r.tool_output
+        );
         assert!(!store.ledger_load(desk).await.unwrap().entries[0].pinned);
         let r = store
             .ledger_apply_op(desk, &op("", "pin", None, Some("l2"), None), 1, None)
             .await
             .unwrap();
-        assert!(r.tool_output.starts_with("L2 pinned in Goals: ship"), "{}", r.tool_output);
+        assert!(
+            r.tool_output.starts_with("L2 pinned in Goals: ship"),
+            "{}",
+            r.tool_output
+        );
         store
-            .ledger_apply_op(desk, &op("goals", "replace", Some("ship it"), Some("L2"), None), 2, None)
+            .ledger_apply_op(
+                desk,
+                &op("goals", "replace", Some("ship it"), Some("L2"), None),
+                2,
+                None,
+            )
             .await
             .unwrap();
         let ledger = store.ledger_load(desk).await.unwrap();
         let new = ledger.entries.iter().find(|e| e.text == "ship it").unwrap();
         assert!(new.pinned, "replace keeps the pin");
-        assert!(!ledger.entries.iter().find(|e| e.id == "L2").unwrap().is_pinned());
+        assert!(
+            !ledger
+                .entries
+                .iter()
+                .find(|e| e.id == "L2")
+                .unwrap()
+                .is_pinned()
+        );
         let list = store
             .ledger_apply_op(desk, &op("", "list", None, None, None), 2, None)
             .await
@@ -2722,7 +2775,10 @@ mod tests {
 
         let (store, _dir) = fresh().await;
         let desk = SessionId::new();
-        store.create_session(desk, "m", None, None, None).await.unwrap();
+        store
+            .create_session(desk, "m", None, None, None)
+            .await
+            .unwrap();
         let mut legacy = Ledger::default();
         legacy
             .apply(
@@ -2744,21 +2800,34 @@ mod tests {
                 created: 1,
             })
             .collect();
-        store.endless_ledger_put(desk, &legacy.to_json()).await.unwrap();
+        store
+            .endless_ledger_put(desk, &legacy.to_json())
+            .await
+            .unwrap();
         let drop_all = Op {
             op: "drop".into(),
             id: Some("all".into()),
             ..Op::default()
         };
-        let r = store.ledger_apply_op(desk, &drop_all, 2, None).await.unwrap();
+        let r = store
+            .ledger_apply_op(desk, &drop_all, 2, None)
+            .await
+            .unwrap();
         assert_eq!(r.tool_output, "20 suggestions dropped");
         let l = store.ledger_load(desk).await.unwrap();
         assert!(l.suggested.is_empty(), "{:?}", l.suggested);
         assert_eq!(l.entries.len(), 1);
         // Idempotent, and a single id that no longer exists still errors.
-        assert!(store.ledger_apply_op(desk, &drop_all, 2, None).await.is_ok());
-        let one = Op { id: Some("3+1".into()), ..drop_all };
+        assert!(
+            store
+                .ledger_apply_op(desk, &drop_all, 2, None)
+                .await
+                .is_ok()
+        );
+        let one = Op {
+            id: Some("3+1".into()),
+            ..drop_all
+        };
         assert!(store.ledger_apply_op(desk, &one, 2, None).await.is_err());
     }
 }
-

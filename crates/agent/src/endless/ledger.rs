@@ -402,7 +402,9 @@ impl Ledger {
                     .unwrap_or(s.section);
                 let text = text.map_or(s.text.clone(), str::to_owned);
                 let new = self.add(section, text.clone(), Some(s.unit), gen_, false);
-                if op.pinned == Some(true) && let Some(e) = self.entry_mut(&new) {
+                if op.pinned == Some(true)
+                    && let Some(e) = self.entry_mut(&new)
+                {
                     e.pinned = true;
                 }
                 format!(
@@ -455,7 +457,11 @@ impl Ledger {
         }
         let mut rows: Vec<&Entry> = self.entries.iter().collect();
         rows.sort_by_key(|e| {
-            (e.state != State::Open, !e.is_pinned(), std::cmp::Reverse(e.created))
+            (
+                e.state != State::Open,
+                !e.is_pinned(),
+                std::cmp::Reverse(e.created),
+            )
         });
         rows.iter()
             .map(|e| {
@@ -1290,8 +1296,18 @@ mod tests {
         let n = l.apply(&pin, 1).unwrap();
         assert!(n.starts_with("L1 added to Constraints (pinned)"), "{n}");
         for i in 0..30 {
-            l.apply(&op("decisions", "add", Some(&format!("decision number {i:02} stays in the snapshot, padded")), None), 2)
-                .unwrap();
+            l.apply(
+                &op(
+                    "decisions",
+                    "add",
+                    Some(&format!(
+                        "decision number {i:02} stays in the snapshot, padded"
+                    )),
+                    None,
+                ),
+                2,
+            )
+            .unwrap();
         }
         let s = l.render(1_500);
         assert!(s.len() <= 1_500, "{} B\n{s}", s.len());
@@ -1299,10 +1315,16 @@ mod tests {
         let lines: Vec<&str> = s.lines().collect();
         assert_eq!(lines[2], "Pinned", "{s}");
         assert_eq!(lines[3], "- [L1] Constraints: never force-push main", "{s}");
-        assert!(!s.contains("[L2]"), "the oldest unpinned entry went first\n{s}");
+        assert!(
+            !s.contains("[L2]"),
+            "the oldest unpinned entry went first\n{s}"
+        );
         // Even a budget that no entry fits keeps the pinned one.
         let tiny = l.render(10);
-        assert!(tiny.contains("- [L1] Constraints: never force-push main"), "{tiny}");
+        assert!(
+            tiny.contains("- [L1] Constraints: never force-push main"),
+            "{tiny}"
+        );
         // The unpinned control: without the pin the same entry is evicted.
         let mut u = l.clone();
         u.apply(&op("", "unpin", None, Some("L1")), 3).unwrap();
@@ -1314,15 +1336,33 @@ mod tests {
     #[test]
     fn pin_and_unpin_ops_replace_keeps_the_pin() {
         let mut l = Ledger::default();
-        l.apply(&op("constraints", "add", Some("no prod writes"), None), 1).unwrap();
+        l.apply(&op("constraints", "add", Some("no prod writes"), None), 1)
+            .unwrap();
         l.apply(&op("goals", "add", Some("ship"), None), 1).unwrap();
         let n = l.apply(&op("", "pin", None, Some("l1")), 1).unwrap();
         assert!(n.starts_with("L1 pinned in Constraints"), "{n}");
         assert!(l.entries[0].pinned && !l.entries[1].pinned);
-        assert!(l.list().starts_with("- [L1] Constraints (pinned): no prod writes"), "{}", l.list());
-        l.apply(&op("constraints", "replace", Some("no prod writes, ever"), Some("L1")), 2)
+        assert!(
+            l.list()
+                .starts_with("- [L1] Constraints (pinned): no prod writes"),
+            "{}",
+            l.list()
+        );
+        l.apply(
+            &op(
+                "constraints",
+                "replace",
+                Some("no prod writes, ever"),
+                Some("L1"),
+            ),
+            2,
+        )
+        .unwrap();
+        let new = l
+            .entries
+            .iter()
+            .find(|e| e.text == "no prod writes, ever")
             .unwrap();
-        let new = l.entries.iter().find(|e| e.text == "no prod writes, ever").unwrap();
         assert!(new.pinned, "replace keeps the pin");
         assert!(l.apply(&op("", "pin", None, Some("L2")), 2).is_ok());
         l.apply(&op("", "close", None, Some("L2")), 2).unwrap();
@@ -1349,22 +1389,39 @@ mod tests {
         let long = format!("{} never push", jp.repeat(30));
         l.trim(&[user(1, &long)], 1, true);
         assert_eq!(l.suggested.len(), 1);
-        assert!(l.suggested[0].text.ends_with('…'), "{}", l.suggested[0].text);
-        l.apply(&op("constraints", "add", Some(&long), None), 1).unwrap();
+        assert!(
+            l.suggested[0].text.ends_with('…'),
+            "{}",
+            l.suggested[0].text
+        );
+        l.apply(&op("constraints", "add", Some(&long), None), 1)
+            .unwrap();
         assert!(l.entries[0].text.ends_with('…'));
         for i in 0..40 {
             let text = format!("{jp}{i} {}", "日本語—é".repeat(i % 7));
-            l.apply(&op("decisions", "add", Some(&text), None), 1).unwrap();
+            l.apply(&op("decisions", "add", Some(&text), None), 1)
+                .unwrap();
         }
-        let mut pin = op("constraints", "add", Some("ne jamais forcer — 日本語"), None);
+        let mut pin = op(
+            "constraints",
+            "add",
+            Some("ne jamais forcer — 日本語"),
+            None,
+        );
         pin.pinned = Some(true);
         l.apply(&pin, 1).unwrap();
         for budget in 0..2_500 {
             let s = l.render(budget);
             assert!(s.starts_with("<ledger_snapshot>") && s.ends_with("</ledger_snapshot>"));
-            assert!(s.contains("- [L42] Constraints: ne jamais forcer — 日本語"), "{budget}");
+            assert!(
+                s.contains("- [L42] Constraints: ne jamais forcer — 日本語"),
+                "{budget}"
+            );
         }
-        assert!(l.render(1_500).len() <= 1_500 + "- [L42] Constraints: ne jamais forcer — 日本語\n".len());
+        assert!(
+            l.render(1_500).len()
+                <= 1_500 + "- [L42] Constraints: ne jamais forcer — 日本語\n".len()
+        );
         assert!(cue(&format!("{jp}never")).is_some());
     }
 
@@ -1383,10 +1440,21 @@ mod tests {
     #[test]
     fn render_evicts_suggestions_before_open_entries() {
         let mut l = Ledger::default();
-        l.add(Section::Constraints, "never force-push main".into(), None, 1, false);
+        l.add(
+            Section::Constraints,
+            "never force-push main".into(),
+            None,
+            1,
+            false,
+        );
         l.add(Section::Goals, "ship the ledger".into(), None, 1, false);
         l.suggested = (0..50)
-            .map(|i| sugg(i, &format!("never touch thing number {i} in the repository")))
+            .map(|i| {
+                sugg(
+                    i,
+                    &format!("never touch thing number {i} in the repository"),
+                )
+            })
             .collect();
         let s = l.render(1_500);
         assert!(s.len() <= 1_500, "{} B\n{s}", s.len());
@@ -1396,15 +1464,20 @@ mod tests {
         assert!(s.contains("suggestions not shown"), "{s}");
         // A budget that fits no suggestion still keeps both entries.
         let t = l.render(330);
-        assert!(t.contains("never force-push main") && t.contains("ship the ledger"), "{t}");
+        assert!(
+            t.contains("never force-push main") && t.contains("ship the ledger"),
+            "{t}"
+        );
         assert!(!t.contains("[49+1]"), "{t}");
     }
 
     /// Fix D: at most eight suggestions print, the newest, with a count line.
     #[test]
     fn render_caps_suggestions_at_eight() {
-        let mut l = Ledger::default();
-        l.suggested = (0..50).map(|i| sugg(i, &format!("never do {i}"))).collect();
+        let mut l = Ledger {
+            suggested: (0..50).map(|i| sugg(i, &format!("never do {i}"))).collect(),
+            ..Ledger::default()
+        };
         let s = l.render(100_000);
         assert_eq!(s.matches("? \"never do").count(), 8, "{s}");
         assert!(s.contains("[49+1]") && s.contains("[42+1]"), "{s}");
@@ -1419,7 +1492,13 @@ mod tests {
     #[test]
     fn drop_all_removes_every_suggestion_and_no_entry() {
         let mut l = Ledger::default();
-        l.add(Section::Constraints, "never force-push main".into(), None, 1, false);
+        l.add(
+            Section::Constraints,
+            "never force-push main".into(),
+            None,
+            1,
+            false,
+        );
         l.suggested = (0..20).map(|i| sugg(i, &format!("never do {i}"))).collect();
         let n = l.apply(&op("", "drop", None, Some("all")), 2).unwrap();
         assert_eq!(n, "20 suggestions dropped");
@@ -1430,5 +1509,4 @@ mod tests {
         assert!(l.apply(&op("", "drop", None, Some("all")), 2).is_ok());
         assert!(l.apply(&op("", "drop", None, Some("7+1")), 2).is_err());
     }
-
 }

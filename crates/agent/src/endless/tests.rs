@@ -3830,10 +3830,16 @@ async fn ledger_tool_pin_op_pins_an_entry_and_the_next_snapshot_lists_it_first()
     use super::ledger::Op;
     let p = Probe::new("fake/a", Act::Fail);
     let (_dir, endless, store, id) = harness_for(cfg_p1(16), p.clone()).await;
-    store.set_session_memory(id, MemoryMode::Endless).await.unwrap();
+    store
+        .set_session_memory(id, MemoryMode::Endless)
+        .await
+        .unwrap();
     seed_ledger(&store, id).await;
     endless.attach(id, attached()).await.unwrap();
-    endless.start_generation(id, None, 1_000_000, false).await.unwrap();
+    endless
+        .start_generation(id, None, 1_000_000, false)
+        .await
+        .unwrap();
     let op = |section: &str, op: &str, text: Option<&str>, id: Option<&str>| Op {
         section: section.into(),
         op: op.into(),
@@ -3846,27 +3852,66 @@ async fn ledger_tool_pin_op_pins_an_entry_and_the_next_snapshot_lists_it_first()
         .await
         .unwrap();
     endless
-        .ledger_op(id, &op("constraints", "add", Some("never force-push main"), None))
+        .ledger_op(
+            id,
+            &op("constraints", "add", Some("never force-push main"), None),
+        )
         .await
         .unwrap();
-    let n = endless.ledger_op(id, &op("", "pin", None, Some("L2"))).await.unwrap();
+    let n = endless
+        .ledger_op(id, &op("", "pin", None, Some("L2")))
+        .await
+        .unwrap();
     assert!(n.starts_with("L2 pinned in Constraints"), "{n}");
-    assert!(endless.ledger_op(id, &op("", "pin", None, Some("L9"))).await.is_err());
-    assert!(endless.ledger_op(id, &op("", "pin", None, None)).await.is_err());
-    let g = endless.start_generation(id, None, 1_000_000, false).await.unwrap();
+    assert!(
+        endless
+            .ledger_op(id, &op("", "pin", None, Some("L9")))
+            .await
+            .is_err()
+    );
+    assert!(
+        endless
+            .ledger_op(id, &op("", "pin", None, None))
+            .await
+            .is_err()
+    );
+    let g = endless
+        .start_generation(id, None, 1_000_000, false)
+        .await
+        .unwrap();
     let s = g.ledger.expect("ledger on");
     assert!(
-        s.contains("\nPinned\n- [L2] Constraints: never force-push main\nGoals\n- [L1] ship the ledger"),
+        s.contains(
+            "\nPinned\n- [L2] Constraints: never force-push main\nGoals\n- [L1] ship the ledger"
+        ),
         "{s}"
     );
-    let n = endless.ledger_op(id, &op("", "unpin", None, Some("L2"))).await.unwrap();
+    let n = endless
+        .ledger_op(id, &op("", "unpin", None, Some("L2")))
+        .await
+        .unwrap();
     assert!(n.starts_with("L2 unpinned in Constraints"), "{n}");
-    endless.ledger_op(id, &op("", "close", None, Some("L1"))).await.unwrap();
-    assert!(endless.ledger_op(id, &op("", "pin", None, Some("L1"))).await.is_err(), "closed");
-    let g = endless.start_generation(id, None, 1_000_000, false).await.unwrap();
+    endless
+        .ledger_op(id, &op("", "close", None, Some("L1")))
+        .await
+        .unwrap();
+    assert!(
+        endless
+            .ledger_op(id, &op("", "pin", None, Some("L1")))
+            .await
+            .is_err(),
+        "closed"
+    );
+    let g = endless
+        .start_generation(id, None, 1_000_000, false)
+        .await
+        .unwrap();
     let s = g.ledger.expect("ledger on");
     assert!(!s.contains("Pinned"), "{s}");
-    assert!(s.contains("Constraints\n- [L2] never force-push main"), "{s}");
+    assert!(
+        s.contains("Constraints\n- [L2] never force-push main"),
+        "{s}"
+    );
 }
 
 /// R3-7: with no `endless_ledger` row (a session taken over from another
