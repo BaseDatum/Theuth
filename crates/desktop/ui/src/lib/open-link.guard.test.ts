@@ -22,14 +22,12 @@ const SYSTEM_CALL = /\b(?:openSystem|openSystemStrict|openExternal)\s*\(/
 export const RAW_ALLOWLIST: Record<string, string> = {
   'lib/platform.ts': 'the one home of the raw opener: `openSystem` / `openSystemStrict`, what the router and the Open in browser buttons end at',
   'lib/popout.ts': 'opens this app\'s own pop-out windows (`popoutUrl`), not an address the user clicked',
-  'components/chat/AttachChip.tsx': 'opens an attachment (a PDF or image the engine resolved) in its own window: a file, not a link',
 }
 
 /** Files allowed to call the system opener directly. */
 export const SYSTEM_ALLOWLIST: Record<string, string> = {
   'lib/platform.ts': 'defines them',
   'lib/open-link.ts': 'the router: the system branch of `openLink`',
-  'main.tsx': 'the `window.open` polyfill of the Tauri webview: the last-resort opener for code that calls `window.open` itself, not a click',
   'lib/web-views.ts': "`openInBrowser`, the tile's own Open in browser button: sending it back through the router would reopen the tile",
 }
 
