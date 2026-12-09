@@ -38,11 +38,12 @@ COPY site/ ./
 RUN bun run build
 
 # ── relay ─────────────────────────────────────────────────────────────────────
-# Copy relay and its only in-repo dependency (`platform`: SIGTERM stop).
-# The workspace [patch.crates-io] block pulls git forks (btls-sys → boringssl
-# submodule, anydoc, brush, …) that -p relay never uses; resolving them under
-# buildx is what broke the amd64 build. `platform` is path-only (tokio, anyhow,
-# dirs, libc) and has no further path deps, so it does not reintroduce those forks.
+# Copy relay and its in-repo dependencies (`platform`: SIGTERM stop; `pqsig`:
+# ML-DSA-65 signature verification). The workspace [patch.crates-io] block pulls
+# git forks (btls-sys → boringssl submodule, anydoc, brush, …) that -p relay
+# never uses; resolving them under buildx is what broke the amd64 build. Both
+# `platform` and `pqsig` use only crates.io deps and have no further path deps,
+# so neither reintroduces those forks.
 FROM rust:1-alpine AS build
 ARG TARGETPLATFORM
 # build-base/cmake/perl/linux-headers: aws-lc-sys (rustls' provider) compiles C.
@@ -51,7 +52,8 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/relay ./crates/relay
 COPY crates/platform ./crates/platform
-RUN sed -i 's|members = \["crates/\*"\]|members = ["crates/relay", "crates/platform"]|' Cargo.toml \
+COPY crates/pqsig ./crates/pqsig
+RUN sed -i 's|members = \["crates/\*"\]|members = ["crates/relay", "crates/platform", "crates/pqsig"]|' Cargo.toml \
  && sed -i '/^\[patch\.crates-io\]/,$d' Cargo.toml
 ENV RUSTFLAGS="-C target-feature=+crt-static"
 # Cache ids are per-platform: buildx runs amd64+arm64 in parallel and a shared
