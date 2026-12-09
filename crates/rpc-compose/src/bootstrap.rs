@@ -1,12 +1,12 @@
+use crate::{acp, api};
+use agent::rpc_forward as forward;
+use rpc::{RpcConfig, accept, configured_listen, engine};
+use rpc_core::ModuleFactory;
+use runtime::Runtime;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
-use runtime::Runtime;
-use rpc_core::ModuleFactory;
 use tokio::net::TcpListener;
-use agent::rpc_forward as forward;
-use rpc::{RpcConfig, configured_listen, accept, engine};
-use crate::{api, acp};
 
 /// Install immutable forwarding hooks that keep reading the current registries.
 pub(crate) fn install_forward_hooks() {
@@ -46,9 +46,14 @@ impl secrets::seal::PeerCall for VaultPeers {
     ) -> futures::future::BoxFuture<'a, Result<Option<serde_json::Value>, String>> {
         Box::pin(async move {
             let ext = jsonrpsee::Extensions::new();
-            forward::to_peer::<serde_json::Value>(&ext, &replica::PeerId(peer.to_owned()), method, params)
-                .await
-                .map_err(|e| e.message().to_owned())
+            forward::to_peer::<serde_json::Value>(
+                &ext,
+                &replica::PeerId(peer.to_owned()),
+                method,
+                params,
+            )
+            .await
+            .map_err(|e| e.message().to_owned())
         })
     }
 }
@@ -112,6 +117,8 @@ impl runtime::Plugin for RpcPlugin {
         engine::set_listen(addr.to_string());
         // 222: the desktop's wait ends on this port; startup.json says so too.
         platform::startup::ready();
+        // Stage reporter: RPC is now bound and serving; post `ready` best-effort.
+        update::stage::report_lifecycle(rt, update::stage::Stage::Ready);
         // The link plugin dispatches decrypted device requests into our
         // methods and serves ACP over mode-1 conns (32 §4.3); it registers
         // in its own start, so hand it the dispatch once it is there.
@@ -181,11 +188,7 @@ struct PushFeedInit;
 impl kameo::message::Message<PushFeedInit> for PushFeed {
     type Reply = ();
 
-    async fn handle(
-        &mut self,
-        _: PushFeedInit,
-        _: &mut kameo::message::Context<Self, ()>,
-    ) {
+    async fn handle(&mut self, _: PushFeedInit, _: &mut kameo::message::Context<Self, ()>) {
         self.sync().await;
     }
 }
@@ -227,7 +230,8 @@ async fn push_feed(rt: Runtime) {
 /// Assemble RPC methods over the single owner-declared wire feed.
 pub async fn methods(rt: Runtime, module: ModuleFactory) -> jsonrpsee::Methods {
     use wire::RuntimeWire as _;
-    rt.register_wire_event::<api::StreamControl>().await
+    rt.register_wire_event::<api::StreamControl>()
+        .await
         .expect("rpc.stream contract");
     let methods: jsonrpsee::Methods = module(new_server(rt.clone())).into();
     // 227: `engine_call` for this engine dispatches into this same API.
@@ -237,7 +241,11 @@ pub async fn methods(rt: Runtime, module: ModuleFactory) -> jsonrpsee::Methods {
 
 /// Start the server; returns the bound address. The server
 /// stops when `rt.shutdown` is cancelled.
-pub async fn serve(rt: &Runtime, cfg: RpcConfig, module: ModuleFactory) -> anyhow::Result<SocketAddr> {
+pub async fn serve(
+    rt: &Runtime,
+    cfg: RpcConfig,
+    module: ModuleFactory,
+) -> anyhow::Result<SocketAddr> {
     let methods = methods(rt.clone(), module).await;
     serve_with_methods(rt, cfg, methods).await
 }
@@ -284,7 +292,11 @@ mod push_feed_tests {
     use roster::alert::{Alert, AlertClass};
     use roster::attention::{AttentionItem, AttentionKind, AttentionStop, StopOutcome};
 
-    fn item_with(kind: AttentionKind, class: AlertClass, outcome: Option<StopOutcome>) -> AttentionItem {
+    fn item_with(
+        kind: AttentionKind,
+        class: AlertClass,
+        outcome: Option<StopOutcome>,
+    ) -> AttentionItem {
         let mut it = AttentionItem::new("id:1".into(), kind, "title".into(), None, 100);
         it.alert = Some(Alert {
             id: "id:1@100".into(),
@@ -302,7 +314,13 @@ mod push_feed_tests {
 
     #[test]
     fn maps_roster_alerts_to_push_events() {
-        let no_alert = AttentionItem::new("approval:1".into(), AttentionKind::Approval, "t".into(), None, 1);
+        let no_alert = AttentionItem::new(
+            "approval:1".into(),
+            AttentionKind::Approval,
+            "t".into(),
+            None,
+            1,
+        );
         assert_eq!(alert_note_of(&no_alert), None);
 
         let needs = item_with(AttentionKind::Approval, AlertClass::NeedsYou, None);
@@ -314,19 +332,51 @@ mod push_feed_tests {
             })
         );
 
-        let finished_ok = item_with(AttentionKind::Finished, AlertClass::Finished, Some(StopOutcome::Finished));
-        assert_eq!(alert_note_of(&finished_ok).unwrap().event, link::push::EVENT_RESPONSE_READY);
+        let finished_ok = item_with(
+            AttentionKind::Finished,
+            AlertClass::Finished,
+            Some(StopOutcome::Finished),
+        );
+        assert_eq!(
+            alert_note_of(&finished_ok).unwrap().event,
+            link::push::EVENT_RESPONSE_READY
+        );
 
         let finished_none = item_with(AttentionKind::Finished, AlertClass::Finished, None);
-        assert_eq!(alert_note_of(&finished_none).unwrap().event, link::push::EVENT_RESPONSE_READY);
+        assert_eq!(
+            alert_note_of(&finished_none).unwrap().event,
+            link::push::EVENT_RESPONSE_READY
+        );
 
-        let failed = item_with(AttentionKind::Finished, AlertClass::Finished, Some(StopOutcome::Failed));
-        assert_eq!(alert_note_of(&failed).unwrap().event, link::push::EVENT_TURN_FAILED);
+        let failed = item_with(
+            AttentionKind::Finished,
+            AlertClass::Finished,
+            Some(StopOutcome::Failed),
+        );
+        assert_eq!(
+            alert_note_of(&failed).unwrap().event,
+            link::push::EVENT_TURN_FAILED
+        );
 
-        let timed_out = item_with(AttentionKind::Finished, AlertClass::Finished, Some(StopOutcome::TimedOut));
-        assert_eq!(alert_note_of(&timed_out).unwrap().event, link::push::EVENT_TURN_FAILED);
+        let timed_out = item_with(
+            AttentionKind::Finished,
+            AlertClass::Finished,
+            Some(StopOutcome::TimedOut),
+        );
+        assert_eq!(
+            alert_note_of(&timed_out).unwrap().event,
+            link::push::EVENT_TURN_FAILED
+        );
 
-        let cancelled = item_with(AttentionKind::Finished, AlertClass::Finished, Some(StopOutcome::Cancelled));
-        assert_eq!(alert_note_of(&cancelled), None, "cancelled turns never push");
+        let cancelled = item_with(
+            AttentionKind::Finished,
+            AlertClass::Finished,
+            Some(StopOutcome::Cancelled),
+        );
+        assert_eq!(
+            alert_note_of(&cancelled),
+            None,
+            "cancelled turns never push"
+        );
     }
 }

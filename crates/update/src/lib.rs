@@ -6,14 +6,26 @@
 //! - events: [`UpdateReady`]
 //! - [`run_once`] for `t --update`
 
+/// Pure install-kind detection and updateability evaluation.
+pub mod detect;
+/// Pluggable per-kind installers and detached restarters.
+pub mod installer;
+/// Per-node update status (`node_update_status` / `node_update_status_all`).
+pub mod node_status;
 /// Settings RPC methods and typed clients.
 pub mod rpc_settings;
+/// Engine-side relay stage reporter (STAGE CONTRACT v2).
+pub mod stage;
+
+pub use detect::{
+    InstallKind, InstallProbe, MockInstallProbe, SystemInstallProbe, Updateability,
+    detect_install_kind, evaluate_updateability, platform_key_for,
+};
+pub use node_status::{NodeUpdateState, NodeUpdateStatus};
 
 /// Assemble this plugin's RPC methods.
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::merge_described([
-        rpc_settings::rpc_module(server),
-    ]).expect("update RPC composition")
+    rpc_core::merge_described([rpc_settings::rpc_module(server)]).expect("update RPC composition")
 }
 
 use std::collections::{HashMap, HashSet};
@@ -229,16 +241,60 @@ impl wire::WireEvent for UpdateReady {
     const VERSION: u32 = 1;
 }
 
+/// Phase of an in-flight remote or local self-update (`update.progress`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatePhase {
+    /// Checking release manifests.
+    Checking,
+    /// Downloading the release payload.
+    Downloading,
+    /// Verifying cryptographic signatures and integrity.
+    Verifying,
+    /// Staging and atomically swapping the binary or bundle.
+    Installing,
+    /// Scheduling a detached engine restart into the installed release.
+    Restarting,
+    /// Completed with no restart needed (e.g. already up to date).
+    Done,
+    /// Update failed; the previous binary remains intact.
+    Failed,
+}
+
+/// Additive wire event emitted during `update_apply` so remote callers over the
+/// mesh can track progress phases (`update.progress`).
+#[derive(
+    Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[schemars(transform = wire::serde_type_tag::<Self>)]
+#[serde(tag = "type")]
+pub struct UpdateProgress {
+    /// Current update lifecycle phase.
+    pub phase: UpdatePhase,
+    /// Target (or current) release version when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub version: Option<String>,
+    /// Human-readable status or error detail.
+    pub message: String,
+}
+
+impl wire::WireEvent for UpdateProgress {
+    const TOPIC: &'static str = "update.progress";
+    const VERSION: u32 = 1;
+}
+
 /// Declare wire contracts before starting producers, including disabled services.
 pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
     use wire::RuntimeWire as _;
-    rt.register_wire_event::<UpdateReady>().await
+    rt.register_wire_event::<UpdateReady>().await?;
+    rt.register_wire_event::<UpdateProgress>().await
 }
 
 /// Outcome status for `update_apply`.
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateApplyStatus {
@@ -316,7 +372,30 @@ struct ApplyContext {
     already_applied: Option<String>,
     apply_lock: Arc<tokio::sync::Mutex<()>>,
     restarting: bool,
+    probe: Arc<dyn InstallProbe>,
+    kind: InstallKind,
+    installer: Arc<dyn installer::Installer>,
+    restarter: Arc<dyn installer::Restarter>,
+    current_override: Option<Version>,
+    pubkey_b64: String,
+    pubkey_pq: String,
 }
+
+/// `ask` (internal) → [`LocalStatusSnapshot`]: immediate in-memory snapshot for
+/// `node_update_status` without blocking the actor mailbox on network I/O.
+pub(crate) struct LocalStatusSnapshotReq;
+
+#[derive(Clone, kameo::Reply)]
+pub(crate) struct LocalStatusSnapshot {
+    pub status: NodeUpdateStatus,
+    pub check_ctx: Option<(Arc<dyn installer::Installer>, installer::InstallContext)>,
+}
+
+/// `ask` (internal) → `()`: cache a freshly discovered `latest_version` on the actor.
+pub(crate) struct RecordLatest(pub Option<String>);
+
+/// `ask` (internal) → [`NodeUpdateStatus`]: cached local status without triggering a network check.
+pub struct LocalNodeStatus;
 
 /// `ask` (internal, from `update_apply`) → `bool`: records any newly observed [`UpdateReady`]
 /// and claims the single restart trigger (`true` iff the caller should spawn drain + exit 75).
@@ -340,16 +419,43 @@ struct GetCheckNotify;
 #[derive(kameo::Reply)]
 struct NotifyHandle(Arc<tokio::sync::Notify>);
 
+/// Injectable options for spawning an isolated [`UpdateActor`] in tests.
+pub struct UpdateActorOptions {
+    /// Update configuration (`enabled`, `channel`, `url`, `interval_secs`).
+    pub cfg: UpdateConfig,
+    /// Whether to behave as a debug build (refuses `update_apply`).
+    pub debug_build: bool,
+    /// Injectable environment probe for install-kind and writability checks.
+    pub probe: Arc<dyn InstallProbe>,
+    /// Optional installer override; `None` selects the production installer for the detected kind.
+    pub installer: Option<Arc<dyn installer::Installer>>,
+    /// Detached process restarter invoked after an update is staged and committed.
+    pub restarter: Arc<dyn installer::Restarter>,
+    /// Optional current-version override for isolated tests; `None` uses `platform::version::get()`.
+    pub current_override: Option<Version>,
+    /// Optional minisign public key override; `None` uses [`PUBKEY`].
+    pub pubkey_b64: Option<String>,
+    /// Optional ML-DSA-65 release public key override; `None` uses [`PUBKEY_PQ`].
+    pub pubkey_pq: Option<String>,
+    /// Optional callback reporting external stream attachment count.
+    pub attached: Option<Arc<dyn Fn() -> usize + Send + Sync>>,
+}
+
 /// The [`UPDATE_ACTOR`] actor.
 #[derive(kameo::Actor)]
 pub struct UpdateActor {
     rt: Runtime,
     cfg: UpdateConfig,
     ready: Option<UpdateReady>,
+    latest_known: Option<String>,
     attached: Option<Arc<dyn Fn() -> usize + Send + Sync>>,
-    managed: Arc<dyn Fn() -> bool + Send + Sync>,
+    probe: Arc<dyn InstallProbe>,
+    installer: Option<Arc<dyn installer::Installer>>,
+    restarter: Arc<dyn installer::Restarter>,
+    current_override: Option<Version>,
+    pubkey_b64: String,
+    pubkey_pq: String,
     debug_build: bool,
-    bundled_sidecar: Arc<dyn Fn() -> bool + Send + Sync>,
     restarting: bool,
     apply_lock: Arc<tokio::sync::Mutex<()>>,
     check_now: Arc<tokio::sync::Notify>,
@@ -363,24 +469,82 @@ pub struct UpdateActor {
 }
 
 impl UpdateActor {
-    fn apply_disabled_reason(&self) -> Option<&'static str> {
-        if !self.cfg.enabled {
-            return Some("update_apply is disabled by config");
+    /// Spawn a customized [`UpdateActor`] (used by tests to inject mock probes,
+    /// fake installers, and fake restarters).
+    pub fn spawn_custom(rt: Runtime, opts: UpdateActorOptions) -> ActorRef<Self> {
+        Self::spawn_with_mailbox(
+            Self {
+                rt,
+                cfg: opts.cfg,
+                ready: None,
+                latest_known: None,
+                attached: opts.attached,
+                probe: opts.probe,
+                installer: opts.installer,
+                restarter: opts.restarter,
+                current_override: opts.current_override,
+                pubkey_b64: opts.pubkey_b64.unwrap_or_else(|| PUBKEY.to_owned()),
+                pubkey_pq: opts.pubkey_pq.unwrap_or_else(|| PUBKEY_PQ.to_owned()),
+                debug_build: opts.debug_build,
+                restarting: false,
+                apply_lock: Arc::new(tokio::sync::Mutex::new(())),
+                check_now: Arc::new(tokio::sync::Notify::new()),
+                last_turn: Instant::now(),
+                active_turns: HashSet::new(),
+                waiting_logged: None,
+            },
+            runtime::subscriber_mailbox(),
+        )
+    }
+
+    fn updateability(&self) -> Updateability {
+        evaluate_updateability(self.probe.as_ref(), &self.cfg, self.debug_build)
+    }
+
+    fn effective_current_version(&self) -> Option<Version> {
+        self.current_override
+            .clone()
+            .or_else(|| current_version().ok())
+    }
+
+    fn effective_installer(&self, kind: InstallKind) -> Arc<dyn installer::Installer> {
+        self.installer
+            .clone()
+            .unwrap_or_else(|| installer::installer_for_kind(kind))
+    }
+
+    fn build_local_status(&self) -> NodeUpdateStatus {
+        let u = self.updateability();
+        let current = self.effective_current_version().map(|v| v.to_string());
+        let applied = self.ready.as_ref().is_some_and(|r| r.applied);
+        let latest = self
+            .ready
+            .as_ref()
+            .map(|r| r.version.clone())
+            .or_else(|| self.latest_known.clone());
+        let state = if self.restarting {
+            NodeUpdateState::Updating
+        } else if applied {
+            NodeUpdateState::Applied
+        } else if latest
+            .as_deref()
+            .is_some_and(|l| current.as_deref() != Some(l))
+        {
+            NodeUpdateState::Available
+        } else {
+            NodeUpdateState::UpToDate
+        };
+        NodeUpdateStatus {
+            peer: String::new(),
+            name: None,
+            state,
+            current_version: current,
+            latest_version: latest,
+            applied,
+            install_kind: Some(u.kind),
+            can_update: u.can_update,
+            reason: u.reason,
         }
-        if self.debug_build {
-            return Some("update_apply is disabled in debug builds");
-        }
-        if (self.bundled_sidecar)() {
-            return Some(
-                "update_apply is disabled in the desktop app bundle (Tauri owns updates)",
-            );
-        }
-        if !(self.managed)() {
-            return Some(
-                "update_apply is disabled because this daemon is not running under a service manager (launchd/systemd)",
-            );
-        }
-        None
     }
 
     fn evaluate_restart(&mut self) -> RestartDecision {
@@ -393,7 +557,7 @@ impl UpdateActor {
             self.waiting_logged = None;
             return RestartDecision::None;
         };
-        if !(self.managed)() {
+        if !self.probe.service_managed() {
             self.waiting_logged = None;
             return RestartDecision::None;
         }
@@ -441,6 +605,66 @@ impl Message<Status> for UpdateActor {
     }
 }
 
+impl Message<LocalNodeStatus> for UpdateActor {
+    type Reply = NodeUpdateStatus;
+    async fn handle(
+        &mut self,
+        _: LocalNodeStatus,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.build_local_status()
+    }
+}
+
+impl Message<LocalStatusSnapshotReq> for UpdateActor {
+    type Reply = LocalStatusSnapshot;
+    async fn handle(
+        &mut self,
+        _: LocalStatusSnapshotReq,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let status = self.build_local_status();
+        let should_check = self.ready.is_none()
+            && self.latest_known.is_none()
+            && (self.installer.is_some() || (self.cfg.enabled && !self.debug_build));
+        let check_ctx = if should_check
+            && let Some(current) = self.effective_current_version()
+            && let Some(kind) = status.install_kind
+        {
+            let platform_key = platform_key_for(kind, self.probe.os(), self.probe.arch());
+            let exe = self
+                .probe
+                .current_exe()
+                .unwrap_or_else(|| PathBuf::from("t"));
+            Some((
+                self.effective_installer(kind),
+                installer::InstallContext {
+                    data_dir: self.rt.data_dir.clone(),
+                    exe,
+                    kind,
+                    current,
+                    already_applied: None,
+                    cfg: self.cfg.clone(),
+                    platform_key,
+                    pubkey_b64: self.pubkey_b64.clone(),
+                    pubkey_pq: self.pubkey_pq.clone(),
+                    on_phase: None,
+                },
+            ))
+        } else {
+            None
+        };
+        LocalStatusSnapshot { status, check_ctx }
+    }
+}
+
+impl Message<RecordLatest> for UpdateActor {
+    type Reply = ();
+    async fn handle(&mut self, m: RecordLatest, _: &mut Context<Self, Self::Reply>) {
+        self.latest_known = m.0;
+    }
+}
+
 impl Message<PreflightApply> for UpdateActor {
     type Reply = Result<ApplyContext, String>;
     async fn handle(
@@ -448,8 +672,11 @@ impl Message<PreflightApply> for UpdateActor {
         _: PreflightApply,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        if let Some(reason) = self.apply_disabled_reason() {
-            return Err(reason.to_owned());
+        let u = self.updateability();
+        if !u.can_update {
+            return Err(u
+                .reason
+                .unwrap_or_else(|| "update_apply is disabled".to_owned()));
         }
         Ok(ApplyContext {
             rt: self.rt.clone(),
@@ -461,17 +688,20 @@ impl Message<PreflightApply> for UpdateActor {
                 .map(|r| r.version.clone()),
             apply_lock: Arc::clone(&self.apply_lock),
             restarting: self.restarting,
+            probe: Arc::clone(&self.probe),
+            kind: u.kind,
+            installer: self.effective_installer(u.kind),
+            restarter: Arc::clone(&self.restarter),
+            current_override: self.current_override.clone(),
+            pubkey_b64: self.pubkey_b64.clone(),
+            pubkey_pq: self.pubkey_pq.clone(),
         })
     }
 }
 
 impl Message<CommitApply> for UpdateActor {
     type Reply = bool;
-    async fn handle(
-        &mut self,
-        m: CommitApply,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, m: CommitApply, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         if let Some(ready) = m.0
             && self.ready.as_ref() != Some(&ready)
         {
@@ -533,7 +763,11 @@ impl Message<Landed> for UpdateActor {
 
 impl Message<ShouldRestart> for UpdateActor {
     type Reply = RestartDecision;
-    async fn handle(&mut self, _: ShouldRestart, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        _: ShouldRestart,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         self.evaluate_restart()
     }
 }
@@ -1047,13 +1281,7 @@ async fn check_and_apply_with(
     pubkey_b64: &str,
 ) -> anyhow::Result<Outcome> {
     check_and_apply_with_pq(
-        endpoints,
-        data_dir,
-        exe,
-        current,
-        applied,
-        pubkey_b64,
-        PUBKEY_PQ,
+        endpoints, data_dir, exe, current, applied, pubkey_b64, PUBKEY_PQ,
     )
     .await
 }
@@ -1775,21 +2003,24 @@ impl runtime::Plugin for UpdatePlugin {
             tracing::debug!("no [update] config section, using defaults: {e}");
             UpdateConfig::default()
         });
-        if !cfg.enabled {
-            tracing::info!("update disabled by config");
-            return Ok(());
-        }
         use wire::RuntimeWire as _;
         let feed_rt = rt.clone();
+        let probe: Arc<dyn InstallProbe> = Arc::new(SystemInstallProbe);
+        let u = evaluate_updateability(probe.as_ref(), &cfg, cfg!(debug_assertions));
         let actor = UpdateActor::spawn_with_mailbox(
             UpdateActor {
                 rt: rt.clone(),
                 cfg: cfg.clone(),
                 ready: None,
+                latest_known: None,
                 attached: Some(Arc::new(move || feed_rt.wire_external_stream_count())),
-                managed: Arc::new(platform::service::managed),
+                probe,
+                installer: None,
+                restarter: Arc::new(installer::SystemRestarter),
+                current_override: None,
+                pubkey_b64: PUBKEY.to_owned(),
+                pubkey_pq: PUBKEY_PQ.to_owned(),
                 debug_build: cfg!(debug_assertions),
-                bundled_sidecar: Arc::new(running_as_bundled_sidecar),
                 restarting: false,
                 apply_lock: Arc::new(tokio::sync::Mutex::new(())),
                 check_now: Arc::new(tokio::sync::Notify::new()),
@@ -1800,14 +2031,23 @@ impl runtime::Plugin for UpdatePlugin {
             runtime::subscriber_mailbox(),
         );
         actor.register(UPDATE_ACTOR)?;
-        // The actor exists so `update_status` answers `null` even when no
-        // loop runs.
+        // The actor always registers so `update_status` and `node_update_status`
+        // can report install kind and updateability even when background checks
+        // do not run.
+        if !cfg.enabled {
+            tracing::info!("update disabled by config");
+            return Ok(());
+        }
         if cfg!(debug_assertions) {
             tracing::debug!("update: debug build, not checking");
             return Ok(());
         }
         if running_as_bundled_sidecar() {
             tracing::debug!("update: bundled sidecar, the app owns it");
+            return Ok(());
+        }
+        if u.kind == InstallKind::Container {
+            tracing::debug!("update: running inside container, not checking");
             return Ok(());
         }
         let current = match current_version() {
@@ -1994,29 +2234,227 @@ async fn settings_set_with(
 }
 
 /// On-demand check-and-apply for the `update_apply` RPC: validates that updates
-/// and managed-daemon restart are enabled, runs the check-and-apply path
-/// immediately (without waiting for the 30-minute interval), and if a release
-/// was applied (or was already applied on disk and not yet running), spawns the
-/// same drain + exit `75` restart as the tick loop.
+/// are supported for this node's install kind, runs the per-kind [`installer::Installer`]
+/// (emitting `update.progress` wire events and reporting relay stages), and if a
+/// release was applied (or was already applied on disk and not yet running),
+/// schedules a detached restart via [`installer::Restarter`] so the RPC
+/// acknowledgement is returned before the engine drains/restarts and a dropped
+/// caller connection cannot interrupt it.
 pub async fn apply_now(actor: &ActorRef<UpdateActor>) -> Result<UpdateApplyResult, String> {
-    let current = current_version().map_err(|e| format!("update unavailable: {e:#}"))?;
-    apply_with(
-        actor,
-        current,
-        |cfg, data_dir, current, applied| async move {
-            check_and_apply(&cfg, &data_dir, &current, applied.as_deref()).await
-        },
-        |rt| {
-            tokio::spawn(async move {
-                // Give the JSON-RPC response a brief window to flush before draining.
-                tokio::time::sleep(Duration::from_millis(150)).await;
-                drain_and_exit(&rt).await;
+    let preflight = actor.ask(PreflightApply).await.map_err(|e| match e {
+        kameo::error::SendError::HandlerError(msg) => msg,
+        other => format!("update actor unavailable: {other}"),
+    })?;
+    let _guard = preflight.apply_lock.lock().await;
+
+    // Re-read state under the lock in case a concurrent call or tick already applied/restarted.
+    let ctx = actor.ask(PreflightApply).await.map_err(|e| match e {
+        kameo::error::SendError::HandlerError(msg) => msg,
+        other => format!("update actor unavailable: {other}"),
+    })?;
+
+    let current = match ctx.current_override.clone() {
+        Some(v) => v,
+        None => current_version().map_err(|e| format!("update unavailable: {e:#}"))?,
+    };
+    let from = current.to_string();
+
+    if ctx.restarting
+        && let Some(to) = ctx.already_applied
+    {
+        return Ok(UpdateApplyResult {
+            status: UpdateApplyStatus::Applied,
+            from,
+            to: Some(to),
+            restarting: true,
+        });
+    }
+
+    let already_applied = ctx.already_applied.clone();
+    let rt = ctx.rt.clone();
+    let reporter = stage::stage_reporter(&rt);
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<UpdateProgress>();
+    let rt_pub = rt.clone();
+    let pub_task = tokio::spawn(async move {
+        while let Some(ev) = ev_rx.recv().await {
+            rt_pub.publish(ev).await;
+        }
+    });
+
+    let reporter_cb = reporter.clone();
+    let from_cb = from.clone();
+    let ev_tx_cb = ev_tx.clone();
+    let on_phase: installer::PhaseCallback = Arc::new(move |phase, version, message| {
+        let _ = ev_tx_cb.send(UpdateProgress {
+            phase,
+            version: version.clone(),
+            message,
+        });
+        match phase {
+            UpdatePhase::Downloading => {
+                reporter_cb.report(stage::Stage::Downloading, &from_cb, version, None);
+            }
+            UpdatePhase::Installing => {
+                reporter_cb.report(stage::Stage::Installing, &from_cb, version, None);
+            }
+            _ => {}
+        }
+    });
+
+    let exe = ctx
+        .probe
+        .current_exe()
+        .unwrap_or_else(|| PathBuf::from("t"));
+    let platform_key = platform_key_for(ctx.kind, ctx.probe.os(), ctx.probe.arch());
+    let install_ctx = installer::InstallContext {
+        data_dir: rt.data_dir.clone(),
+        exe: exe.clone(),
+        kind: ctx.kind,
+        current: current.clone(),
+        already_applied: already_applied.clone(),
+        cfg: ctx.cfg.clone(),
+        platform_key,
+        pubkey_b64: ctx.pubkey_b64.clone(),
+        pubkey_pq: ctx.pubkey_pq.clone(),
+        on_phase: Some(on_phase),
+    };
+
+    let outcome = ctx.installer.install_release(&install_ctx).await;
+    drop(install_ctx);
+
+    let kind = ctx.kind;
+    let restarter = Arc::clone(&ctx.restarter);
+    let result = match outcome {
+        Ok(Outcome::Applied { from, to }) => {
+            let _ = ev_tx.send(UpdateProgress {
+                phase: UpdatePhase::Restarting,
+                version: Some(to.clone()),
+                message: format!("Restarting into {to}"),
             });
-        },
-    )
-    .await
+            reporter.report(stage::Stage::Restarting, &from, Some(to.clone()), None);
+            let spawn = actor
+                .ask(CommitApply(Some(UpdateReady {
+                    version: to.clone(),
+                    applied: true,
+                })))
+                .await
+                .map_err(|e| format!("update actor unavailable: {e}"))?;
+            if spawn {
+                tracing::info!("update_apply: {to} in place, scheduling detached restart");
+                restarter.schedule_restart(rt.clone(), kind, Some(exe));
+            }
+            Ok(UpdateApplyResult {
+                status: UpdateApplyStatus::Applied,
+                from,
+                to: Some(to),
+                restarting: true,
+            })
+        }
+        Ok(Outcome::UpToDate) => {
+            if let Some(to) = already_applied {
+                let _ = ev_tx.send(UpdateProgress {
+                    phase: UpdatePhase::Restarting,
+                    version: Some(to.clone()),
+                    message: format!("Restarting into already-applied {to}"),
+                });
+                reporter.report(stage::Stage::Restarting, &from, Some(to.clone()), None);
+                let spawn = actor
+                    .ask(CommitApply(None))
+                    .await
+                    .map_err(|e| format!("update actor unavailable: {e}"))?;
+                if spawn {
+                    tracing::info!(
+                        "update_apply: already-applied {to} on disk, scheduling detached restart"
+                    );
+                    restarter.schedule_restart(rt.clone(), kind, Some(exe));
+                }
+                Ok(UpdateApplyResult {
+                    status: UpdateApplyStatus::Applied,
+                    from,
+                    to: Some(to),
+                    restarting: true,
+                })
+            } else {
+                let _ = ev_tx.send(UpdateProgress {
+                    phase: UpdatePhase::Done,
+                    version: Some(from.clone()),
+                    message: format!("Already up to date ({from})"),
+                });
+                Ok(UpdateApplyResult {
+                    status: UpdateApplyStatus::UpToDate,
+                    from,
+                    to: None,
+                    restarting: false,
+                })
+            }
+        }
+        Ok(Outcome::Available { version, path }) => {
+            let _ = actor
+                .ask(CommitApply(Some(UpdateReady {
+                    version: version.clone(),
+                    applied: false,
+                })))
+                .await;
+            let err = format!(
+                "update {version} is available but {} is not writable; run `sudo t --update` on the host",
+                path.display()
+            );
+            let _ = ev_tx.send(UpdateProgress {
+                phase: UpdatePhase::Failed,
+                version: Some(version.clone()),
+                message: err.clone(),
+            });
+            reporter.report(
+                stage::Stage::Failed,
+                &from,
+                Some(version),
+                Some(err.clone()),
+            );
+            Err(err)
+        }
+        Err(e) => {
+            if let Some(to) = already_applied {
+                tracing::warn!(
+                    "update_apply: manifest check failed ({e:#}); restarting into already-applied {to}"
+                );
+                let _ = ev_tx.send(UpdateProgress {
+                    phase: UpdatePhase::Restarting,
+                    version: Some(to.clone()),
+                    message: format!("Restarting into already-applied {to}"),
+                });
+                reporter.report(stage::Stage::Restarting, &from, Some(to.clone()), None);
+                let spawn = actor
+                    .ask(CommitApply(None))
+                    .await
+                    .map_err(|err| format!("update actor unavailable: {err}"))?;
+                if spawn {
+                    restarter.schedule_restart(rt.clone(), kind, Some(exe));
+                }
+                Ok(UpdateApplyResult {
+                    status: UpdateApplyStatus::Applied,
+                    from,
+                    to: Some(to),
+                    restarting: true,
+                })
+            } else {
+                let msg = format!("{e:#}");
+                let _ = ev_tx.send(UpdateProgress {
+                    phase: UpdatePhase::Failed,
+                    version: None,
+                    message: msg.clone(),
+                });
+                reporter.report(stage::Stage::Failed, &from, None, Some(msg.clone()));
+                Err(msg)
+            }
+        }
+    };
+
+    drop(ev_tx);
+    let _ = pub_task.await;
+    result
 }
 
+#[cfg(test)]
 async fn apply_with<F, Fut, R>(
     actor: &ActorRef<UpdateActor>,
     current: Version,
@@ -2028,23 +2466,17 @@ where
     Fut: std::future::Future<Output = anyhow::Result<Outcome>>,
     R: FnMut(Runtime),
 {
-    let preflight = actor
-        .ask(PreflightApply)
-        .await
-        .map_err(|e| match e {
-            kameo::error::SendError::HandlerError(msg) => msg,
-            other => format!("update actor unavailable: {other}"),
-        })?;
+    let preflight = actor.ask(PreflightApply).await.map_err(|e| match e {
+        kameo::error::SendError::HandlerError(msg) => msg,
+        other => format!("update actor unavailable: {other}"),
+    })?;
     let _guard = preflight.apply_lock.lock().await;
 
     // Re-read state under the lock in case a concurrent call or tick already applied/restarted.
-    let ctx = actor
-        .ask(PreflightApply)
-        .await
-        .map_err(|e| match e {
-            kameo::error::SendError::HandlerError(msg) => msg,
-            other => format!("update actor unavailable: {other}"),
-        })?;
+    let ctx = actor.ask(PreflightApply).await.map_err(|e| match e {
+        kameo::error::SendError::HandlerError(msg) => msg,
+        other => format!("update actor unavailable: {other}"),
+    })?;
     let from = current.to_string();
     if ctx.restarting
         && let Some(to) = ctx.already_applied
@@ -2148,6 +2580,8 @@ where
     }
 }
 
+#[cfg(test)]
+mod remote_update_tests;
 pub mod rpc_support;
 #[cfg(test)]
 mod tests {
@@ -2335,8 +2769,14 @@ mod tests {
         let tb = tarball(dir.path(), &[file("t", &not_a_program)]);
         install(&tb, &exe).await.unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), not_a_program);
-        assert_eq!(std::fs::read(dir.path().join(&helper)).unwrap(), b"#!/bin/sh\necho helper\n");
-        assert_eq!(std::fs::read(dir.path().join(&old_helper)).unwrap(), b"old helper");
+        assert_eq!(
+            std::fs::read(dir.path().join(&helper)).unwrap(),
+            b"#!/bin/sh\necho helper\n"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join(&old_helper)).unwrap(),
+            b"old helper"
+        );
     }
 
     #[tokio::test]
@@ -2554,8 +2994,8 @@ mod tests {
 
     /// Ephemeral test-only minisign keypair (secret key discarded) signing a
     /// 115-byte `.tar.gz` containing one regular file `t` = `b"new-theuth-binary"`.
-    const TEST_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgQURCQTVEOTQyQ0QwNzZFNApSV1RrZHRBc2xGMjZyZnliM1d3bmZJYUlsU1AzcTZzWDFRNzRCVmY2eWU0SFE3bEl2eDNsdnZzYQo=";
-    const TEST_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1pbmlzaWduIHNlY3JldCBrZXkKUlVUa2R0QXNsRjI2cmE3MXg1bERJVXgzRDB2MXFHTGpSQk8za1VEME9OMnlHSm50ek40NTVXRlJhR2pLK2JWdW9EK0NUMUNLSGVnZFlrM1dsK3Z0Z05hVUMrRmFBTy8zRGd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1NjkzNjEwCWZpbGU6cGF5bG9hZC50YXIuZ3oJaGFzaGVkCkgwdk1DQkQwNEhYZEtXS1MySnBkdTZTeFRxTm95TThZQm90NURyZDJGZG9HdXY5enREMFNKQ1IyQ1MxWUlSK0w4blQ1YUF2TzlRbE1ycWVuZnBNQUJ3PT0K";
+    pub(super) const TEST_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgQURCQTVEOTQyQ0QwNzZFNApSV1RrZHRBc2xGMjZyZnliM1d3bmZJYUlsU1AzcTZzWDFRNzRCVmY2eWU0SFE3bEl2eDNsdnZzYQo=";
+    pub(super) const TEST_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIG1pbmlzaWduIHNlY3JldCBrZXkKUlVUa2R0QXNsRjI2cmE3MXg1bERJVXgzRDB2MXFHTGpSQk8za1VEME9OMnlHSm50ek40NTVXRlJhR2pLK2JWdW9EK0NUMUNLSGVnZFlrM1dsK3Z0Z05hVUMrRmFBTy8zRGd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1NjkzNjEwCWZpbGU6cGF5bG9hZC50YXIuZ3oJaGFzaGVkCkgwdk1DQkQwNEhYZEtXS1MySnBkdTZTeFRxTm95TThZQm90NURyZDJGZG9HdXY5enREMFNKQ1IyQ1MxWUlSK0w4blQ1YUF2TzlRbE1ycWVuZnBNQUJ3PT0K";
     const TEST_TGZ_B64: &str = "H4sIAAAAAAAA/+3OMQqDQBAF0D3KXkAYA+p5FATTWJiV4O0Vm0CqNDEp3mv+8Jv5JX1fHLqmOfPwnhG3+nWffRttl3JcsC2tj9IvOV/x6h/N47Mq07iWqRruc79svx4EAAAAAAAAAADAR3Z4WsXXACgAAA==";
     const TEST_BINARY: &[u8] = b"new-theuth-binary";
 
@@ -3107,25 +3547,33 @@ mod tests {
     ) -> (Runtime, ActorRef<UpdateActor>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
-        let actor = UpdateActor::spawn_with_mailbox(
-            UpdateActor {
-                rt: rt.clone(),
+        let probe: Arc<dyn InstallProbe> = if bundled_sidecar {
+            Arc::new(
+                MockInstallProbe::linux_headless("/tmp/t", true, managed)
+                    .with_env("THEUTH_PARENT_PID", "1"),
+            )
+        } else {
+            Arc::new(MockInstallProbe::linux_headless(
+                "/usr/local/bin/t",
+                true,
+                managed,
+            ))
+        };
+        let actor = UpdateActor::spawn_custom(
+            rt.clone(),
+            UpdateActorOptions {
                 cfg,
-                ready: None,
+                debug_build,
+                probe,
+                installer: None,
+                restarter: Arc::new(installer::SystemRestarter),
+                current_override: None,
+                pubkey_b64: None,
+                pubkey_pq: None,
                 attached: Some(Arc::new(move || {
                     attached.load(std::sync::atomic::Ordering::SeqCst)
                 })),
-                managed: Arc::new(move || managed),
-                debug_build,
-                bundled_sidecar: Arc::new(move || bundled_sidecar),
-                restarting: false,
-                apply_lock: Arc::new(tokio::sync::Mutex::new(())),
-                check_now: Arc::new(tokio::sync::Notify::new()),
-                last_turn: Instant::now(),
-                active_turns: HashSet::new(),
-                waiting_logged: None,
             },
-            runtime::subscriber_mailbox(),
         );
         rt.subscribe::<UpdateActor, agent::AgentEvent>(&actor).await;
         (rt, actor, dir)
@@ -3203,11 +3651,15 @@ mod tests {
 
         // Advance one IDLE_POLL at a time up to just before IDLE_BEFORE_EXIT (9m30s total):
         // still waiting, and no extra manifest fetch occurs.
-        let polls_before_ready = (IDLE_BEFORE_EXIT - FIRST_CHECK).as_secs() / IDLE_POLL.as_secs() - 1;
+        let polls_before_ready =
+            (IDLE_BEFORE_EXIT - FIRST_CHECK).as_secs() / IDLE_POLL.as_secs() - 1;
         for _ in 0..polls_before_ready {
             tokio::time::advance(IDLE_POLL).await;
             settle().await;
-            assert!(!task.is_finished(), "must not restart before IDLE_BEFORE_EXIT");
+            assert!(
+                !task.is_finished(),
+                "must not restart before IDLE_BEFORE_EXIT"
+            );
         }
         assert_eq!(
             checks.load(Ordering::SeqCst),
@@ -3218,7 +3670,10 @@ mod tests {
         // One more IDLE_POLL crosses IDLE_BEFORE_EXIT (10 min << EVERY 30 min): restarts now.
         tokio::time::advance(IDLE_POLL).await;
         settle().await;
-        assert!(task.is_finished(), "must restart once IDLE_BEFORE_EXIT elapses");
+        assert!(
+            task.is_finished(),
+            "must restart once IDLE_BEFORE_EXIT elapses"
+        );
         assert!(task.await.unwrap());
         assert_eq!(checks.load(Ordering::SeqCst), 1);
     }
@@ -3295,7 +3750,10 @@ mod tests {
         rt.publish(turn_finished_event(s3, t3, "error")).await;
         tokio::time::advance(IDLE_POLL).await;
         settle().await;
-        assert!(!task.is_finished(), "remaining active turn must still block");
+        assert!(
+            !task.is_finished(),
+            "remaining active turn must still block"
+        );
 
         // End the final turn (suspended): active_turns becomes empty and idle clock resets.
         rt.publish(agent::AgentEvent::TurnSuspended {
@@ -3404,7 +3862,10 @@ mod tests {
         tokio::time::advance(IDLE_BEFORE_EXIT + Duration::from_secs(60)).await;
         settle().await;
         assert_eq!(checks.load(Ordering::SeqCst), 1);
-        assert!(!task.is_finished(), "unmanaged daemon must never self-restart");
+        assert!(
+            !task.is_finished(),
+            "unmanaged daemon must never self-restart"
+        );
         assert_eq!(
             actor.ask(Status).await.unwrap(),
             Some(UpdateReady {
@@ -3483,7 +3944,10 @@ mod tests {
         assert!(!is_helper_name("theuth-app-parser.exe", ".exe"));
         assert!(!is_helper_name("theuth-app-parser-.exe", ".exe"));
         assert!(!is_helper_name("theuth-app-parser-abc123.exe", ".exe"));
-        assert!(!is_helper_name(&format!("{HELPER_PREFIX}{}a.exe", HASH), ".exe"));
+        assert!(!is_helper_name(
+            &format!("{HELPER_PREFIX}{}a.exe", HASH),
+            ".exe"
+        ));
         assert!(!is_helper_name(&upper_win, ".exe"));
         assert!(is_doc_helper_name("theuth-documents-59.5.exe", ".exe"));
         assert!(!is_doc_helper_name("theuth-documents-59.5", ".exe"));
@@ -3504,8 +3968,14 @@ mod tests {
             payload_temp_ext("https://example.com/theuth_2.32.0_macos-aarch64.tar.gz"),
             "tar.gz"
         );
-        assert_eq!(payload_temp_ext("https://example.com/theuth.tgz#frag"), "tar.gz");
-        assert_eq!(payload_temp_ext("https://example.com/latest/payload"), "pkg");
+        assert_eq!(
+            payload_temp_ext("https://example.com/theuth.tgz#frag"),
+            "tar.gz"
+        );
+        assert_eq!(
+            payload_temp_ext("https://example.com/latest/payload"),
+            "pkg"
+        );
     }
 
     #[test]
@@ -3530,11 +4000,7 @@ mod tests {
         assert!(is_bundled_sidecar(&win_exe, None, false));
 
         // Windows desktop-spawned sidecar via `THEUTH_PARENT_PID`.
-        assert!(is_bundled_sidecar(
-            Path::new(r"C:\tools\t.exe"),
-            None,
-            true,
-        ));
+        assert!(is_bundled_sidecar(Path::new(r"C:\tools\t.exe"), None, true,));
 
         // Linux package bundle (.deb/.rpm/AppImage): sibling `theuth-desktop` beside `t`.
         let linux_bundle = tempfile::tempdir().unwrap();
@@ -3632,10 +4098,7 @@ mod tests {
             .iter()
             .find(|(_, dest)| *dest == doc_dest)
             .expect("doc helper staged with .exe dest");
-        assert_eq!(
-            std::fs::read(&doc_stage.0).unwrap(),
-            b"new-win-docs-binary"
-        );
+        assert_eq!(std::fs::read(&doc_stage.0).unwrap(), b"new-win-docs-binary");
 
         for (new, _) in &staged {
             let _ = std::fs::remove_file(new);
@@ -3710,7 +4173,10 @@ mod tests {
         let cases: Vec<(&str, Vec<ZipEntry<'_>>)> = vec![
             (
                 "traversal forward slash",
-                vec![ZipEntry::File("../evil.exe", b"new"), ZipEntry::File(&helper, b"h")],
+                vec![
+                    ZipEntry::File("../evil.exe", b"new"),
+                    ZipEntry::File(&helper, b"h"),
+                ],
             ),
             (
                 "traversal backslash",
@@ -3721,7 +4187,10 @@ mod tests {
             ),
             (
                 "absolute unix path",
-                vec![ZipEntry::File("/t.exe", b"new"), ZipEntry::File(&helper, b"h")],
+                vec![
+                    ZipEntry::File("/t.exe", b"new"),
+                    ZipEntry::File(&helper, b"h"),
+                ],
             ),
             (
                 "drive-qualified windows path",
@@ -3863,9 +4332,30 @@ mod tests {
                 false,
                 "config",
             ),
-            ("debug build", UpdateConfig::default(), true, true, false, "debug"),
-            ("desktop bundle", UpdateConfig::default(), true, false, true, "Tauri"),
-            ("unmanaged", UpdateConfig::default(), false, false, false, "service manager"),
+            (
+                "debug build",
+                UpdateConfig::default(),
+                true,
+                true,
+                false,
+                "debug",
+            ),
+            (
+                "desktop bundle",
+                UpdateConfig::default(),
+                true,
+                false,
+                true,
+                "Tauri",
+            ),
+            (
+                "unmanaged",
+                UpdateConfig::default(),
+                false,
+                false,
+                false,
+                "service manager",
+            ),
         ];
 
         for (label, cfg, managed, debug_build, bundled_sidecar, needle) in cases {
@@ -3896,7 +4386,11 @@ mod tests {
                 "{label}: expected error mentioning {needle:?}, got: {err:?}"
             );
             assert_eq!(checks.load(Ordering::SeqCst), 0, "{label}: must not check");
-            assert_eq!(restarts.load(Ordering::SeqCst), 0, "{label}: must not restart");
+            assert_eq!(
+                restarts.load(Ordering::SeqCst),
+                0,
+                "{label}: must not restart"
+            );
         }
     }
 
@@ -4137,7 +4631,10 @@ mod tests {
             serde_json::to_string(&UpdateChannel::Dev).unwrap(),
             "\"dev\""
         );
-        assert_eq!("stable".parse::<UpdateChannel>().unwrap(), UpdateChannel::Stable);
+        assert_eq!(
+            "stable".parse::<UpdateChannel>().unwrap(),
+            UpdateChannel::Stable
+        );
         assert_eq!("dev".parse::<UpdateChannel>().unwrap(), UpdateChannel::Dev);
         assert!("nightly".parse::<UpdateChannel>().is_err());
 
@@ -4160,10 +4657,9 @@ mod tests {
         assert_eq!(stable_yaml.endpoints(), DEFAULT_URLS);
 
         // Explicit `url` overrides endpoints even when `channel: dev`.
-        let custom_dev: UpdateConfig = serde_yaml::from_str(
-            "channel: dev\nurl: https://scratch.example/latest.json\n",
-        )
-        .unwrap();
+        let custom_dev: UpdateConfig =
+            serde_yaml::from_str("channel: dev\nurl: https://scratch.example/latest.json\n")
+                .unwrap();
         assert_eq!(custom_dev.channel, UpdateChannel::Dev);
         assert_eq!(
             custom_dev.endpoints(),
@@ -4171,10 +4667,11 @@ mod tests {
         );
 
         // Figment `THEUTH_UPDATE__CHANNEL=dev` override.
-        let fig = figment::Figment::new()
-            .merge(figment::providers::Serialized::defaults(serde_json::json!({
+        let fig = figment::Figment::new().merge(figment::providers::Serialized::defaults(
+            serde_json::json!({
                 "update": { "channel": "dev" }
-            })));
+            }),
+        ));
         let extracted: UpdateConfig = fig.extract_inner("update").unwrap();
         assert_eq!(extracted.channel, UpdateChannel::Dev);
     }
@@ -4370,7 +4867,11 @@ mod tests {
             }
         );
         assert_eq!(std::fs::read(&exe).unwrap(), TEST_BINARY);
-        assert_eq!(dev_server.hits(), 1, "dev manifest checked, payload skipped");
+        assert_eq!(
+            dev_server.hits(),
+            1,
+            "dev manifest checked, payload skipped"
+        );
         assert_eq!(stable_server.hits(), 2, "stable manifest + stable payload");
         drop(dir);
     }
@@ -4399,7 +4900,12 @@ mod tests {
         let stable_same = spawn_mock_server(move |_| {
             (
                 200,
-                manifest_json("2.33.4", &stable_same_key, "http://127.0.0.1:1/unused", TEST_SIG),
+                manifest_json(
+                    "2.33.4",
+                    &stable_same_key,
+                    "http://127.0.0.1:1/unused",
+                    TEST_SIG,
+                ),
             )
         })
         .await;

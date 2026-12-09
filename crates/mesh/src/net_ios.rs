@@ -307,6 +307,7 @@ impl Net {
             hub_pref: p.hub_pref,
             path: crate::PeerPath::Offline,
             rtt_ms: None,
+            version: None,
         }
     }
 

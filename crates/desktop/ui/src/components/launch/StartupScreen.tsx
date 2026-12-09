@@ -12,6 +12,7 @@ import { type StartupProgress, connection, launchLog, onLaunchLog, onStartupProg
 import { disclosureKey, useDisclosure } from '@/lib/tool-runs'
 import { LOCAL, hasLocal, useEngines } from '@/link/engines'
 import { useConnection } from '@/store/connection'
+import { useEngineUpdating } from '@/store/update-window'
 import { LaunchCard, StepList, StepRow } from './LaunchCard'
 import { type StartupView, cleanLog, startupView } from './startup-progress'
 
@@ -90,6 +91,7 @@ function LinkStartup({ id }: { id: string }) {
   const infoName = useConnection((s) => s.info?.name)
   const name = (mesh && row.meshName) || infoName || row?.name || id
   const failure = useLinkFailure(id)
+  const updating = useEngineUpdating(id)
   // ponytail: one button to the local daemon, else another paired engine (online first); a picker if people pair many.
   const others = engines.filter((h) => h.id !== id)
   const next = hasLocal() ? LOCAL : (others.find((h) => all[h.id] === 'online') ?? others[0])?.id
@@ -102,7 +104,9 @@ function LinkStartup({ id }: { id: string }) {
       .writeText(diagnostics(useEngines.getState().link[id] ?? INITIAL, Date.now(), row))
       .then(() => toast.message('Copied'), () => toast.error('Copy failed'))
   // `presence === 'refused'` is `failure.kind === 'revoked'` now; the plain text below covers a first connect and short blips.
-  const detail = mesh
+  const detail = updating
+    ? 'This node is updating and restarts by itself. This screen closes when it answers.'
+    : mesh
     ? 'The hub is offline or the relay is unreachable. Another node of the mesh takes over within about half a minute; this screen closes when it answers.'
     : 'The node is offline or the relay is unreachable. This screen closes when it is back.'
   return (

@@ -1,17 +1,17 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Command, Copy, Cpu, Crown, Loader2, Monitor, MoreHorizontal, Terminal } from 'lucide-react'
+import { AlertTriangle, Copy, Cpu, Crown, Loader2, MoreHorizontal, Terminal } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CLASS } from '@/components/chat/NewChatPane'
 import { Terminal as ShellView } from '@/components/chat/TerminalViewer'
 import { dispatchTerminalOpen } from '@/components/cloud/CloudNodesSettings'
-import { isNewerUpdate, usePeerUpdateApply, usePeerUpdates } from '@/components/cloud/nodeUpdate'
 import type { TerminalOpen } from '@/components/cloud/types'
 import { ConfigFlagRow } from '@/components/settings/ConfigFlagRow'
 import { Editable } from '@/components/settings/Link'
 import { MeshTopology, TOPOLOGY_REFETCH_MS } from '@/components/settings/MeshTopology'
 import { VaultWarning, usePairFlow } from '@/components/settings/PairDialog'
-import { Dot, Empty, RenameInput, Row, Section, errorText, useAction } from '@/components/settings/shared'
+import { Chip, Dot, Empty, OsGlyph, RenameInput, Row, Section, errorText, useAction } from '@/components/settings/shared'
+import { NodeUpdates } from '@/components/settings/NodeUpdates'
 import { RotationBanner, UnpairDialog, nameOfIn } from '@/components/settings/UnpairDialog'
 import { ago } from '@/components/sidebar/AgentTree'
 import { age } from '@/components/tasks/helpers'
@@ -132,36 +132,13 @@ export function MeshTab() {
       <MeshOverview s={s} />
       <MeshTopology status={s} selectedId={selectedId} onSelectNode={selectNode} />
       <Machines s={s} selectedId={selectedId} registerRow={registerRow} onUnpair={setUnpair} />
+      <NodeUpdates status={s} />
       <NearbyList on={s.nearby} onPair={pairing.start} />
       <PairString />
       <OverSsh />
       {pairing.dialog}
       {unpair && <UnpairDialog id={unpair.id} name={unpair.name} nameOf={nameOfIn(s)} onClose={() => setUnpair(null)} />}
     </>
-  )
-}
-
-/** A machine's tile: ⌘ for macOS, a prompt for Linux, a screen otherwise; from `EngineStats.os` or a display OS name. */
-function OsGlyph({ os, dashed }: { os: string | undefined; dashed?: boolean }) {
-  const Icon = /^mac/i.test(os ?? '') ? Command : /linux|ubuntu|arch|debian|fedora/i.test(os ?? '') ? Terminal : Monitor
-  return (
-    <span className={cn('flex size-8 shrink-0 items-center justify-center rounded-lg bg-layer-3 text-fg-secondary', dashed && 'border border-dashed border-border bg-transparent')}>
-      <Icon className="size-4" aria-hidden="true" />
-    </span>
-  )
-}
-
-function Chip({ tone, title, children }: { tone: 'ok' | 'bad' | 'warn' | 'plain'; title?: string; children: ReactNode }) {
-  const color = {
-    ok: 'border-success-border/40 text-success',
-    bad: 'border-danger-border/40 text-danger',
-    warn: 'border-warning/40 text-warning',
-    plain: 'border-border text-fg-secondary',
-  }[tone]
-  return (
-    <span title={title} className={cn('inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs', color)}>
-      {children}
-    </span>
   )
 }
 
@@ -524,9 +501,6 @@ function Machines({
   const [terminalPending, setTerminalPending] = useState<ReadonlySet<string>>(() => new Set())
   const [terminalErrors, setTerminalErrors] = useState<Record<string, string>>({})
   const [terminalSheet, setTerminalSheet] = useState<(TerminalOpen & { name: string }) | null>(null)
-  const onlinePeerIds = useMemo(() => s.peers.filter((p) => p.reachable).map((p) => p.id), [s.peers])
-  const peerUpdates = usePeerUpdates(onlinePeerIds)
-  const peerUpdateApply = usePeerUpdateApply()
 
   const statsById = useMemo(() => new Map(s.stats.map((st) => [st.id, st])), [s.stats])
   const selfStats = statsById.get(s.self_id)
@@ -724,10 +698,6 @@ function Machines({
         const classDisabled = !p.reachable || !canForwardClass || p.id in pendingClass
         const hubTip = !p.reachable ? OFFLINE_TIP : !canForwardHub ? UPGRADE_TIP : 'Hub eligibility'
         const classTip = !p.reachable ? OFFLINE_TIP : !canForwardClass ? UPGRADE_TIP : 'Machine class'
-        const rawUpdate = p.reachable ? peerUpdates.get(p.id) : null
-        const available = isNewerUpdate(rawUpdate) ? rawUpdate : null
-        const updating = peerUpdateApply.isPending(p.id)
-        const updateError = peerUpdateApply.errorOf(p.id)
         const terminalOpening = terminalPending.has(p.id)
         const terminalError = terminalErrors[p.id] ?? null
         return (
@@ -830,19 +800,6 @@ function Machines({
                     Make hub now
                   </Button>
                 )}
-                {available && (
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    data-update-peer={p.id}
-                    aria-label={`Update ${p.name}`}
-                    disabled={updating}
-                    onClick={() => peerUpdateApply.apply(p.id, p.name)}
-                  >
-                    {updating && <Loader2 className="animate-spin" />}
-                    {updating ? 'Updating…' : `Update ${available.version}`}
-                  </Button>
-                )}
                 <span className="ml-1 text-[13px] text-fg-secondary" title={`Applies locally on ${s.self_name}`}>
                   Agents can message <span className="text-xs text-fg-tertiary">(on {s.self_name})</span>
                 </span>
@@ -872,15 +829,6 @@ function Machines({
               </div>
             </div>
             <PeerSnapshot peer={p} sync={byPeer.get(p.id)} />
-            {updateError && (
-              <p
-                data-update-error={p.id}
-                role="alert"
-                className="w-full min-w-0 font-mono text-xs whitespace-pre-wrap break-words text-danger"
-              >
-                {updateError}
-              </p>
-            )}
             {terminalError && (
               <p
                 data-terminal-error={p.id}

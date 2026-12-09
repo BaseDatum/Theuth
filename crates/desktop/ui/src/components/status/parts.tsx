@@ -11,6 +11,7 @@ import { useConnection } from '@/store/connection'
 import { rate, useEventRate } from '@/store/event-rate'
 import { type Notice, useNotices } from '@/store/notices'
 import { useRelaunch } from '@/store/relaunch'
+import { useEngineUpdating } from '@/store/update-window'
 import { DOT_BG, type Dot, KIND_TAG, dotOf, liveState } from './model'
 
 /** §5: approvals, asks and secret requests waiting on the active engine. */
@@ -72,6 +73,8 @@ export type EngineStatus = {
   dot: Dot
   /** Only the local engine (never a link engine or a pop-out), and only once it has been down `RELAUNCH_AFTER_MS`. */
   relaunch: RelaunchOffer | null
+  /** The engine is inside an update window (the owner pressed Update on it): its socket is down on purpose, so it reads as connecting, never as lost. */
+  updating: boolean
 }
 
 /**
@@ -92,13 +95,15 @@ export function useEngineStatus(): EngineStatus {
   const needsYou = useNeedsYou()
   const r = rate(buckets)
   const name = info ?? listed ?? (active === LOCAL ? LOCAL_NAME : 'Node')
-  const state = liveState(raw, client?.lastRx ?? Number.NEGATIVE_INFINITY, Date.now())
+  const updating = useEngineUpdating(active)
+  const live = liveState(raw, client?.lastRx ?? Number.NEGATIVE_INFINITY, Date.now())
+  const state = updating && live !== 'open' ? 'connecting' : live
   const run = useRelaunch((s) => s.run)
-  const local = active === LOCAL && POPOUT === null && run !== null
+  const local = active === LOCAL && POPOUT === null && run !== null && !updating
   const stale = useDownFor(local && state !== 'open', RELAUNCH_AFTER_MS)
   const ios = isIos()
   const relaunch: RelaunchOffer | null = local && stale && state !== 'open' ? { label: ios ? 'Reconnect' : 'Relaunch', run: () => run(ios ? 'join' : 'relaunch') } : null
-  return { name, state, retryAt, attempt, retryNow, buckets, rate: r, needsYou, dot: dotOf(state, needsYou, r), relaunch }
+  return { name, state, retryAt, attempt, retryNow, buckets, rate: r, needsYou, dot: dotOf(state, needsYou, r), relaunch, updating }
 }
 
 /**

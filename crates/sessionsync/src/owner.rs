@@ -1028,6 +1028,7 @@ mod tests {
             hub_pref: mesh::HubPref::Eligible,
             path: mesh::PeerPath::Offline,
             rtt_ms: None,
+            version: None,
         }
     }
 

@@ -60,7 +60,7 @@ function EngineLine({ defaultOpen }: { defaultOpen: boolean }) {
   const now = Date.now()
   const rate = `${s.state === 'open' ? formatRate(s.rate) : '–'} ev/s`
   const offline = isDown(s.state)
-  const idle = offline ? (s.retryAt !== null && s.retryAt > now ? `offline · retry ${secondsUntil(s.retryAt, now)}s` : 'offline · retrying') : rate
+  const idle = s.updating && s.state !== 'open' ? 'updating · reconnects by itself' : offline ? (s.retryAt !== null && s.retryAt > now ? `offline · retry ${secondsUntil(s.retryAt, now)}s` : 'offline · retrying') : rate
   return (
     <Line
       defaultOpen={defaultOpen}
