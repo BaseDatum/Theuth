@@ -45,8 +45,8 @@ pub(crate) fn script_has_boolean(src: &str, dialect: Dialect) -> bool {
             false
         }
         Dialect::Compact => src.lines().any(|line| {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+            let trimmed = line.split('#').next().unwrap_or("").trim();
+            if trimmed.is_empty() || trimmed.starts_with("//") {
                 return false;
             }
             matches!(
@@ -59,10 +59,11 @@ pub(crate) fn script_has_boolean(src: &str, dialect: Dialect) -> bool {
 
 fn contains_call_keyword(src: &str, kw: &str) -> bool {
     let bytes = src.as_bytes();
-    let klen = kw.len();
+    let kbytes = kw.as_bytes();
+    let klen = kbytes.len();
     let mut i = 0;
     while i + klen <= bytes.len() {
-        if &src[i..i + klen] == kw {
+        if bytes[i..].starts_with(kbytes) {
             let before_ok = i == 0 || !is_ident_char(bytes[i - 1]);
             if before_ok {
                 let mut j = i + klen;
@@ -95,10 +96,10 @@ pub(crate) fn is_valid_solid(mesh: &PolyMesh) -> bool {
     if !inv.is_valid_solid() {
         return false;
     }
-    if inv.components > 1 && check_overlapping_components(mesh) == OverlapCheck::Overlap {
+    if inv.components > 1 && check_overlapping_components(mesh) != OverlapCheck::Clear {
         return false;
     }
-    check_self_intersections_with_witness(mesh, SELF_INTERSECTION_BUDGET).0 != OverlapCheck::Overlap
+    check_self_intersections_with_witness(mesh, SELF_INTERSECTION_BUDGET).0 == OverlapCheck::Clear
 }
 
 /// Convert a `forma_core::PolyMesh` into a `manifold_csg::Manifold` using full f64 precision.
@@ -277,11 +278,13 @@ pub(crate) fn eval_with_manifold_fallback(
     dialect: Dialect,
     opts: &EvalOpts,
     scene: Scene,
+    deadline: Instant,
 ) -> Result<Option<FallbackOutcome>, KernelError> {
     let t0 = Instant::now();
     let mut ctx = ReplayCtx {
         scene,
         opts,
+        deadline,
         defs: Vec::new(),
         local_aliases: HashMap::new(),
         temp_parts: HashSet::new(),
@@ -318,6 +321,7 @@ pub(crate) fn eval_with_manifold_fallback(
         }
         Ok(()) => Ok(None),
         Err(KernelError::Refused(msg)) => Err(KernelError::Refused(msg)),
+        Err(KernelError::Abandoned) => Err(KernelError::Abandoned),
         Err(_) => Ok(None),
     }
 }
@@ -325,6 +329,7 @@ pub(crate) fn eval_with_manifold_fallback(
 struct ReplayCtx<'a> {
     scene: Scene,
     opts: &'a EvalOpts,
+    deadline: Instant,
     defs: Vec<String>,
     local_aliases: HashMap<String, String>,
     temp_parts: HashSet<String>,
@@ -332,7 +337,99 @@ struct ReplayCtx<'a> {
     used_fallback: bool,
 }
 
+fn mesh_face_count(mesh: &PolyMesh) -> usize {
+    let tri_count: usize = mesh
+        .faces
+        .iter()
+        .map(|f| f.verts.len().saturating_sub(2))
+        .sum();
+    mesh.faces.len().max(tri_count)
+}
+
+fn rewrite_local_refs_with(src: &str, local_aliases: &HashMap<String, String>) -> String {
+    if local_aliases.is_empty() {
+        return src.to_owned();
+    }
+    let mut out = String::with_capacity(src.len());
+    let mut chars = src.char_indices().peekable();
+    let mut in_str: Option<char> = None;
+    while let Some((idx, ch)) = chars.next() {
+        if let Some(q) = in_str {
+            out.push(ch);
+            if ch == '\\' {
+                if let Some((_, escaped)) = chars.next() {
+                    out.push(escaped);
+                }
+            } else if ch == q {
+                in_str = None;
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            in_str = Some(ch);
+            out.push(ch);
+            continue;
+        }
+        if ch == '_' || ch.is_ascii_alphabetic() {
+            let start = idx;
+            let mut end = idx + ch.len_utf8();
+            while let Some(&(next_idx, next_ch)) = chars.peek() {
+                if next_ch.is_ascii_alphanumeric() || next_ch == '_' {
+                    end = next_idx + next_ch.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let ident = &src[start..end];
+            if let Some(alias) = local_aliases.get(ident) {
+                out.push_str(alias);
+            } else {
+                out.push_str(ident);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 impl<'a> ReplayCtx<'a> {
+    fn check_deadline(&self) -> Result<(), KernelError> {
+        if Instant::now() >= self.deadline {
+            Err(KernelError::Abandoned)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn check_face_budget(&self, faces: usize, ctx: &str) -> Result<(), KernelError> {
+        let cap = self.opts.max_faces_per_part;
+        if cap > 0 && faces > cap {
+            return Err(KernelError::Refused(format!(
+                "refused by max_faces_per_part ({cap}): {ctx} has {faces} faces, exceeding safety budget ({cap}) — simplify the part or raise agent.three_d.max_faces_per_part"
+            )));
+        }
+        Ok(())
+    }
+
+    fn run_manifold_boolean(
+        &self,
+        a: &PolyMesh,
+        tools: &[PolyMesh],
+        op: BoolOp,
+    ) -> Result<PolyMesh, KernelError> {
+        self.check_deadline()?;
+        let combined_faces = tools
+            .iter()
+            .map(mesh_face_count)
+            .fold(mesh_face_count(a), usize::saturating_add);
+        self.check_face_budget(combined_faces, "boolean operands")?;
+        let res = manifold_boolean(a, tools, op).map_err(KernelError::Failed)?;
+        self.check_face_budget(mesh_face_count(&res), "boolean result")?;
+        Ok(res)
+    }
+
     fn fresh_temp(&mut self, prefix: &str) -> String {
         let id = self.next_temp_id;
         self.next_temp_id += 1;
@@ -354,49 +451,7 @@ impl<'a> ReplayCtx<'a> {
     }
 
     fn rewrite_local_refs(&self, src: &str) -> String {
-        if self.local_aliases.is_empty() {
-            return src.to_owned();
-        }
-        let mut out = String::with_capacity(src.len());
-        let bytes = src.as_bytes();
-        let mut i = 0;
-        let mut in_str: Option<u8> = None;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if let Some(q) = in_str {
-                out.push(b as char);
-                if b == b'\\' && i + 1 < bytes.len() {
-                    i += 1;
-                    out.push(bytes[i] as char);
-                } else if b == q {
-                    in_str = None;
-                }
-                i += 1;
-                continue;
-            }
-            if b == b'"' || b == b'\'' {
-                in_str = Some(b);
-                out.push(b as char);
-                i += 1;
-                continue;
-            }
-            if b == b'_' || b.is_ascii_alphabetic() {
-                let start = i;
-                while i < bytes.len() && is_ident_char(bytes[i]) {
-                    i += 1;
-                }
-                let ident = &src[start..i];
-                if let Some(alias) = self.local_aliases.get(ident) {
-                    out.push_str(alias);
-                } else {
-                    out.push_str(ident);
-                }
-            } else {
-                out.push(b as char);
-                i += 1;
-            }
-        }
-        out
+        rewrite_local_refs_with(src, &self.local_aliases)
     }
 
     fn try_forma_stmt(&mut self, dialect: FormaDialect, code: &str) -> Result<bool, String> {
@@ -423,6 +478,7 @@ impl<'a> ReplayCtx<'a> {
         }
 
         for raw_stmt in stmts {
+            self.check_deadline()?;
             let trimmed = raw_stmt.trim();
             if trimmed.is_empty() {
                 continue;
@@ -506,6 +562,7 @@ impl<'a> ReplayCtx<'a> {
         }
 
         let acc_name = self.fresh_temp("acc");
+        self.check_deadline()?;
 
         // Evaluate stage 0 into `acc_name`.
         if let Some(fb) = stage0_func {
@@ -516,8 +573,7 @@ impl<'a> ReplayCtx<'a> {
                 Ok(false) | Err(_) => {
                     let a_mesh = self.eval_expr_to_mesh(&fb.lhs_expr)?;
                     let tools = self.eval_tool_instances(&fb.tool_expr, fb.at_expr.as_deref())?;
-                    let res =
-                        manifold_boolean(&a_mesh, &tools, fb.op).map_err(KernelError::Failed)?;
+                    let res = self.run_manifold_boolean(&a_mesh, &tools, fb.op)?;
                     if !is_valid_solid(&res) {
                         let _ = self.scene.remove_part(&acc_name);
                         return Ok(false);
@@ -549,6 +605,7 @@ impl<'a> ReplayCtx<'a> {
 
         // Apply each subsequent pipe stage.
         for stage in &stages[1..] {
+            self.check_deadline()?;
             let step_code = self.with_defs(&format!("{acc_name} = {acc_name} | {stage}"));
             match self.try_forma_stmt(FormaDialect::Pipe, &step_code) {
                 Ok(true) => continue,
@@ -570,8 +627,7 @@ impl<'a> ReplayCtx<'a> {
                         &bool_stage.tool_expr,
                         bool_stage.at_expr.as_deref(),
                     )?;
-                    let res = manifold_boolean(&a_mesh, &tools, bool_stage.op)
-                        .map_err(KernelError::Failed)?;
+                    let res = self.run_manifold_boolean(&a_mesh, &tools, bool_stage.op)?;
                     if !is_valid_solid(&res) {
                         let _ = self.scene.remove_part(&acc_name);
                         return Ok(false);
@@ -637,13 +693,17 @@ impl<'a> ReplayCtx<'a> {
         tool_expr: &str,
         at_expr: Option<&str>,
     ) -> Result<Vec<PolyMesh>, KernelError> {
+        self.check_deadline()?;
         let base_tool = self.eval_expr_to_mesh(tool_expr)?;
         let Some(at_raw) = at_expr else {
             return Ok(vec![base_tool]);
         };
         let offsets = self.eval_at_offsets(at_raw)?;
+        let est_tool_faces = mesh_face_count(&base_tool).saturating_mul(offsets.len());
+        self.check_face_budget(est_tool_faces, "boolean tool instances")?;
         let mut out = Vec::with_capacity(offsets.len());
         for off in offsets {
+            self.check_deadline()?;
             let mut inst = base_tool.clone();
             if off.len_sq() > 1e-24 {
                 inst.translate(off);
@@ -662,6 +722,7 @@ impl<'a> ReplayCtx<'a> {
             if !items.is_empty() && !inner.contains(" for ") {
                 let mut offsets = Vec::with_capacity(items.len());
                 for item in items {
+                    self.check_deadline()?;
                     if !item.is_empty() {
                         offsets.push(self.eval_single_point(&item)?);
                     }
@@ -671,6 +732,7 @@ impl<'a> ReplayCtx<'a> {
                 }
             }
         }
+        self.check_deadline()?;
         Ok(vec![self.eval_single_point(trimmed)?])
     }
 
@@ -694,8 +756,9 @@ impl<'a> ReplayCtx<'a> {
 
     fn replay_compact(&mut self, src: &str) -> Result<(), KernelError> {
         for raw_line in src.lines() {
-            let line = raw_line.trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
+            self.check_deadline()?;
+            let line = raw_line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() || line.starts_with("//") {
                 continue;
             }
             match self.try_forma_stmt(FormaDialect::Compact, line) {
@@ -715,8 +778,7 @@ impl<'a> ReplayCtx<'a> {
     }
 
     fn eval_compact_bool_fallback(&mut self, line: &str) -> Result<bool, KernelError> {
-        let mut parts = line.split_whitespace();
-        let Some(cmd) = parts.next() else {
+        let Some((cmd, target, rest)) = split_compact_bool_line(line) else {
             return Ok(false);
         };
         let op = match cmd {
@@ -725,17 +787,6 @@ impl<'a> ReplayCtx<'a> {
             "int" => BoolOp::Intersect,
             _ => return Ok(false),
         };
-        let Some(target) = parts.next() else {
-            return Ok(false);
-        };
-        let rest_start = line
-            .find(target)
-            .map(|p| p + target.len())
-            .unwrap_or(line.len());
-        let rest = line[rest_start..].trim();
-        if rest.is_empty() {
-            return Ok(false);
-        }
 
         let a_mesh = (**self
             .scene
@@ -771,7 +822,7 @@ impl<'a> ReplayCtx<'a> {
                 (vec![b_mesh], None)
             };
 
-        let res = manifold_boolean(&a_mesh, &tools, op).map_err(KernelError::Failed)?;
+        let res = self.run_manifold_boolean(&a_mesh, &tools, op)?;
         if !is_valid_solid(&res) {
             return Ok(false);
         }
@@ -784,11 +835,26 @@ impl<'a> ReplayCtx<'a> {
     }
 }
 
+fn split_compact_bool_line(line: &str) -> Option<(&str, &str, &str)> {
+    let trimmed = line.split('#').next().unwrap_or("").trim();
+    let cmd_end = trimmed.find(char::is_whitespace)?;
+    let cmd = &trimmed[..cmd_end];
+    let after_cmd = trimmed[cmd_end..].trim_start();
+    let target_end = after_cmd.find(char::is_whitespace)?;
+    let target = &after_cmd[..target_end];
+    let rest = after_cmd[target_end..].trim();
+    if rest.is_empty() {
+        return None;
+    }
+    Some((cmd, target, rest))
+}
+
 fn is_refused_error(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     lower.contains("filesystem import disabled")
         || lower.contains("sandboxed mode")
         || lower.contains("exceeding safety budget")
+        || lower.contains("exceeded face limit")
         || lower.contains("max_faces")
         || lower.contains("face budget")
         || lower.contains("maximum statement limit")
@@ -829,29 +895,28 @@ fn split_call(stage: &str) -> Option<(&str, &str)> {
         return None;
     }
     // Verify the opening `(` matches the final `)` (not e.g. `add(a) + b`).
-    let bytes = s.as_bytes();
     let mut depth = 0usize;
-    let mut in_str: Option<u8> = None;
-    for (idx, &b) in bytes.iter().enumerate().skip(open) {
+    let mut in_str: Option<char> = None;
+    let mut chars = s[open..].char_indices();
+    while let Some((rel_idx, ch)) = chars.next() {
         if let Some(q) = in_str {
-            if b == b'\\' {
-                continue;
-            }
-            if b == q {
+            if ch == '\\' {
+                let _ = chars.next();
+            } else if ch == q {
                 in_str = None;
             }
             continue;
         }
-        if b == b'"' || b == b'\'' {
-            in_str = Some(b);
+        if ch == '"' || ch == '\'' {
+            in_str = Some(ch);
             continue;
         }
-        if b == b'(' {
+        if ch == '(' {
             depth += 1;
-        } else if b == b')' {
+        } else if ch == ')' {
             depth -= 1;
             if depth == 0 {
-                if idx + 1 != bytes.len() {
+                if open + rel_idx + ch.len_utf8() != s.len() {
                     return None;
                 }
                 break;
@@ -926,19 +991,22 @@ fn parse_functional_boolean(stage: &str) -> Option<FunctionalBool> {
 fn split_kwarg(arg: &str) -> Option<(&str, &str)> {
     let bytes = arg.as_bytes();
     let mut depth = 0usize;
-    let mut in_str: Option<u8> = None;
-    for (i, &b) in bytes.iter().enumerate() {
+    let mut in_str: Option<char> = None;
+    let mut chars = arg.char_indices();
+    while let Some((i, ch)) = chars.next() {
         if let Some(q) = in_str {
-            if b == q && (i == 0 || bytes[i - 1] != b'\\') {
+            if ch == '\\' {
+                let _ = chars.next();
+            } else if ch == q {
                 in_str = None;
             }
             continue;
         }
-        match b {
-            b'"' | b'\'' => in_str = Some(b),
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-            b'=' if depth == 0 => {
+        match ch {
+            '"' | '\'' => in_str = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '=' if depth == 0 => {
                 let next = bytes.get(i + 1).copied();
                 let prev = if i > 0 { Some(bytes[i - 1]) } else { None };
                 if matches!(next, Some(b'=')) || matches!(prev, Some(b'=' | b'!' | b'<' | b'>')) {
@@ -991,23 +1059,25 @@ fn strip_outer_parens(s: &str) -> &str {
     if !(t.starts_with('(') && t.ends_with(')')) {
         return t;
     }
-    let bytes = t.as_bytes();
     let mut depth = 0usize;
-    let mut in_str: Option<u8> = None;
-    for (i, &b) in bytes.iter().enumerate() {
+    let mut in_str: Option<char> = None;
+    let mut chars = t.char_indices();
+    while let Some((i, ch)) = chars.next() {
         if let Some(q) = in_str {
-            if b == q && (i == 0 || bytes[i - 1] != b'\\') {
+            if ch == '\\' {
+                let _ = chars.next();
+            } else if ch == q {
                 in_str = None;
             }
             continue;
         }
-        match b {
-            b'"' | b'\'' => in_str = Some(b),
-            b'(' => depth += 1,
-            b')' => {
+        match ch {
+            '"' | '\'' => in_str = Some(ch),
+            '(' => depth += 1,
+            ')' => {
                 depth -= 1;
                 if depth == 0 {
-                    return if i + 1 == bytes.len() {
+                    return if i + ch.len_utf8() == t.len() {
                         t[1..t.len() - 1].trim()
                     } else {
                         t
@@ -1023,65 +1093,62 @@ fn strip_outer_parens(s: &str) -> &str {
 fn split_pipe_statements(src: &str) -> Vec<String> {
     let mut raw_stmts: Vec<String> = Vec::new();
     let mut cur = String::new();
-    let bytes = src.as_bytes();
-    let mut i = 0;
+    let mut chars = src.chars().peekable();
     let mut paren = 0usize;
     let mut bracket = 0usize;
-    let mut in_str: Option<u8> = None;
+    let mut in_str: Option<char> = None;
 
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(ch) = chars.next() {
         if let Some(q) = in_str {
-            cur.push(b as char);
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 1;
-                cur.push(bytes[i] as char);
-            } else if b == q {
+            cur.push(ch);
+            if ch == '\\' {
+                if let Some(escaped) = chars.next() {
+                    cur.push(escaped);
+                }
+            } else if ch == q {
                 in_str = None;
             }
-            i += 1;
             continue;
         }
 
         // Skip `# ...` and `// ...` comments to end of line.
-        if b == b'#' || (b == b'/' && bytes.get(i + 1) == Some(&b'/')) {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
+        if ch == '#' || (ch == '/' && chars.peek() == Some(&'/')) {
+            while chars.peek().is_some_and(|&c| c != '\n') {
+                chars.next();
             }
             continue;
         }
 
-        match b {
-            b'"' | b'\'' => {
-                in_str = Some(b);
-                cur.push(b as char);
+        match ch {
+            '"' | '\'' => {
+                in_str = Some(ch);
+                cur.push(ch);
             }
-            b'(' => {
+            '(' => {
                 paren += 1;
                 cur.push('(');
             }
-            b')' => {
+            ')' => {
                 paren = paren.saturating_sub(1);
                 cur.push(')');
             }
-            b'[' => {
+            '[' => {
                 bracket += 1;
                 cur.push('[');
             }
-            b']' => {
+            ']' => {
                 bracket = bracket.saturating_sub(1);
                 cur.push(']');
             }
-            b';' | b'\n' if paren == 0 && bracket == 0 => {
+            ';' | '\n' if paren == 0 && bracket == 0 => {
                 let t = cur.trim();
                 if !t.is_empty() {
                     raw_stmts.push(t.to_owned());
                 }
                 cur.clear();
             }
-            _ => cur.push(b as char),
+            _ => cur.push(ch),
         }
-        i += 1;
     }
     let tail = cur.trim();
     if !tail.is_empty() {
@@ -1106,47 +1173,44 @@ fn split_pipe_statements(src: &str) -> Vec<String> {
 fn split_pipe_stages(rhs: &str) -> Vec<String> {
     let mut stages = Vec::new();
     let mut cur = String::new();
-    let bytes = rhs.as_bytes();
-    let mut i = 0;
+    let mut chars = rhs.chars();
     let mut depth = 0usize;
-    let mut in_str: Option<u8> = None;
+    let mut in_str: Option<char> = None;
 
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(ch) = chars.next() {
         if let Some(q) = in_str {
-            cur.push(b as char);
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 1;
-                cur.push(bytes[i] as char);
-            } else if b == q {
+            cur.push(ch);
+            if ch == '\\' {
+                if let Some(escaped) = chars.next() {
+                    cur.push(escaped);
+                }
+            } else if ch == q {
                 in_str = None;
             }
-            i += 1;
             continue;
         }
-        match b {
-            b'"' | b'\'' => {
-                in_str = Some(b);
-                cur.push(b as char);
+        match ch {
+            '"' | '\'' => {
+                in_str = Some(ch);
+                cur.push(ch);
             }
-            b'(' | b'[' | b'{' => {
+            '(' | '[' | '{' => {
                 depth += 1;
-                cur.push(b as char);
+                cur.push(ch);
             }
-            b')' | b']' | b'}' => {
+            ')' | ']' | '}' => {
                 depth = depth.saturating_sub(1);
-                cur.push(b as char);
+                cur.push(ch);
             }
-            b'|' if depth == 0 => {
+            '|' if depth == 0 => {
                 let t = cur.trim();
                 if !t.is_empty() {
                     stages.push(t.to_owned());
                 }
                 cur.clear();
             }
-            _ => cur.push(b as char),
+            _ => cur.push(ch),
         }
-        i += 1;
     }
     let tail = cur.trim();
     if !tail.is_empty() {
@@ -1158,51 +1222,127 @@ fn split_pipe_stages(rhs: &str) -> Vec<String> {
 fn split_top_level_commas(s: &str) -> Vec<String> {
     let mut items = Vec::new();
     let mut cur = String::new();
-    let bytes = s.as_bytes();
-    let mut i = 0;
+    let mut chars = s.chars();
     let mut depth = 0usize;
-    let mut in_str: Option<u8> = None;
+    let mut in_str: Option<char> = None;
 
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(ch) = chars.next() {
         if let Some(q) = in_str {
-            cur.push(b as char);
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 1;
-                cur.push(bytes[i] as char);
-            } else if b == q {
+            cur.push(ch);
+            if ch == '\\' {
+                if let Some(escaped) = chars.next() {
+                    cur.push(escaped);
+                }
+            } else if ch == q {
                 in_str = None;
             }
-            i += 1;
             continue;
         }
-        match b {
-            b'"' | b'\'' => {
-                in_str = Some(b);
-                cur.push(b as char);
+        match ch {
+            '"' | '\'' => {
+                in_str = Some(ch);
+                cur.push(ch);
             }
-            b'(' | b'[' | b'{' => {
+            '(' | '[' | '{' => {
                 depth += 1;
-                cur.push(b as char);
+                cur.push(ch);
             }
-            b')' | b']' | b'}' => {
+            ')' | ']' | '}' => {
                 depth = depth.saturating_sub(1);
-                cur.push(b as char);
+                cur.push(ch);
             }
-            b',' if depth == 0 => {
+            ',' if depth == 0 => {
                 let t = cur.trim();
                 if !t.is_empty() {
                     items.push(t.to_owned());
                 }
                 cur.clear();
             }
-            _ => cur.push(b as char),
+            _ => cur.push(ch),
         }
-        i += 1;
     }
     let tail = cur.trim();
     if !tail.is_empty() {
         items.push(tail.to_owned());
     }
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf8_contains_call_keyword_does_not_panic() {
+        let src = "// 2×2 — größe — 日本語\nres = box(2, 2, 2) | add(box(2, 2, 2, at=(2, 2, 2)))";
+        assert!(contains_call_keyword(src, "add"));
+        assert!(!contains_call_keyword(src, "cut"));
+        assert!(script_has_boolean(src, Dialect::Pipe));
+    }
+
+    #[test]
+    fn utf8_split_and_rewrite_helpers_round_trip() {
+        let src = "// 2×2 — größe\n_a = box(2, 2, 2) | material(\"grün — 2×2\")\nres = _a | add(box(2, 2, 2, at=(2, 2, 2))) | material(\"größe\")\n";
+        let stmts = split_pipe_statements(src);
+        assert_eq!(
+            stmts,
+            vec![
+                "_a = box(2, 2, 2) | material(\"grün — 2×2\")",
+                "res = _a | add(box(2, 2, 2, at=(2, 2, 2))) | material(\"größe\")",
+            ]
+        );
+
+        let stages =
+            split_pipe_stages("_a | add(box(2, 2, 2, at=(2, 2, 2))) | material(\"größe — 2×2\")");
+        assert_eq!(
+            stages,
+            vec![
+                "_a",
+                "add(box(2, 2, 2, at=(2, 2, 2)))",
+                "material(\"größe — 2×2\")",
+            ]
+        );
+
+        let args =
+            split_top_level_commas("name=\"größe — 2×2\", color=(0.2, 0.5, 0.8), tag=\"日本語\"");
+        assert_eq!(
+            args,
+            vec![
+                "name=\"größe — 2×2\"",
+                "color=(0.2, 0.5, 0.8)",
+                "tag=\"日本語\"",
+            ]
+        );
+
+        let mut aliases = HashMap::new();
+        aliases.insert("_a".to_owned(), "theuth_mf_local_0".to_owned());
+        let rewritten = rewrite_local_refs_with(
+            "_a | material(\"größe — 2×2 — _a\") | add(box(2, 2, 2))",
+            &aliases,
+        );
+        assert_eq!(
+            rewritten,
+            "theuth_mf_local_0 | material(\"größe — 2×2 — _a\") | add(box(2, 2, 2))"
+        );
+    }
+
+    #[test]
+    fn compact_split_does_not_match_target_inside_command() {
+        assert_eq!(
+            split_compact_bool_line("add a box 2 2 2 @ 2 2 2"),
+            Some(("add", "a", "box 2 2 2 @ 2 2 2"))
+        );
+        assert_eq!(
+            split_compact_bool_line("add d b # 2×2 — größe"),
+            Some(("add", "d", "b"))
+        );
+        assert_eq!(
+            split_compact_bool_line("sub u box 1 1 1"),
+            Some(("sub", "u", "box 1 1 1"))
+        );
+        assert_eq!(
+            split_compact_bool_line("add größe box 2 2 2 @ 2 2 2"),
+            Some(("add", "größe", "box 2 2 2 @ 2 2 2"))
+        );
+    }
 }

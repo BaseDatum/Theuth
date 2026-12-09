@@ -9,6 +9,7 @@ pub mod forma;
 pub(crate) mod manifold_fallback;
 
 use std::fmt;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -59,6 +60,10 @@ pub struct EvalOpts {
     pub base_glb: Option<Vec<u8>>,
     /// Optional base STEP (`.step`/`.stp`) bytes imported via `forma-cad` into the initial scene.
     pub base_step: Option<Vec<u8>>,
+    /// Optional wall-clock deadline for cooperative cancellation between evaluation stages.
+    ///
+    /// When `None`, [`FormaKernel`] derives a deadline from [`crate::limits::DEFAULT_EVAL_MS`].
+    pub deadline: Option<Instant>,
 }
 
 impl Default for EvalOpts {
@@ -71,6 +76,7 @@ impl Default for EvalOpts {
             strict_manifold: false,
             base_glb: None,
             base_step: None,
+            deadline: None,
         }
     }
 }
