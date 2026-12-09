@@ -11796,6 +11796,32 @@ impl Agents {
         }
     }
 
+    /// The refusal for `peer:<alias>` when a2a is off and `alias` is no contact: a
+    /// local desk of that name is addressed `agent:<alias>` / `session:<id>`
+    /// (the id when the desk's session is known), anything else is an unknown
+    /// remote peer.
+    async fn peer_prefix_hint(&self, alias: &str) -> String {
+        let desk = self.store.desk_session(alias).await.ok().flatten();
+        let Some(desk) = desk else {
+            return format!(
+                "peer:{alias}: unknown remote peer (a2a is also off; discover_peers() lists local sessions)"
+            );
+        };
+        let live = self
+            .store
+            .session(desk)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|r| !r.archived);
+        let by_id = if live {
+            format!(" or session:{desk}")
+        } else {
+            String::new()
+        };
+        format!("peer:{alias} is for external A2A peers; use agent:{alias}{by_id}")
+    }
+
     /// [`Self::deliver`] up to the network leg, which it returns undone (183 §6.3).
     async fn deliver_step(&mut self, m: Deliver, id: Option<Uuid>) -> Result<Step, String> {
         let revoked = || {
@@ -11816,9 +11842,15 @@ impl Agents {
             Target::Uplink => return self.uplink(&m, body).await.map(Step::Done),
             Target::Remote(alias) => {
                 let contact = self.network.is_contact(&alias);
-                let generation = self
-                    .remote_generation(m.from, contact)
-                    .map_err(|e| e.to_string())?;
+                let generation = match self.remote_generation(m.from, contact) {
+                    Ok(g) => g,
+                    // a2a off and not a contact: say what `peer:<x>` is not, before
+                    // the bare "network communication is off" (gap 5b).
+                    Err(PolicyError::NetworkDisabled) => {
+                        return Err(self.peer_prefix_hint(&alias).await);
+                    }
+                    Err(e) => return Err(e.to_string()),
+                };
                 if m.admitted.is_cancelled() {
                     return Err(revoked());
                 }
@@ -30703,6 +30735,61 @@ pub(crate) mod tests {
             request_id: None,
             admitted: CancellationToken::new(),
         }
+    }
+
+    /// Gap 5b: a2a off, `peer:<desk>` for a local desk names the local address
+    /// (`agent:<desk>`, and its session id) instead of "a2a.enabled is off".
+    #[tokio::test]
+    async fn peer_prefix_for_local_desk_explains_local_address_when_a2a_off() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let (desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        a.store.set_desk(desk, Some("eng-lead")).await.unwrap();
+        let (agents, p) = rooted(a).await;
+        let err = agents
+            .ask(Deliver {
+                from: p,
+                to: "peer:eng-lead".into(),
+                text: "hello".into(),
+                await_reply: false,
+                reply_to: None,
+                request_id: None,
+                admitted: CancellationToken::new(),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            format!(
+                "peer:eng-lead is for external A2A peers; use agent:eng-lead or session:{desk}"
+            )
+        );
+        agents.kill();
+    }
+
+    /// Gap 5b: a2a off and `peer:<x>` is neither a contact nor a local desk.
+    #[tokio::test]
+    async fn peer_prefix_for_unknown_alias_says_unknown_remote_peer_when_a2a_off() {
+        let (_scratch, a) = agents_with(true).await;
+        let (agents, p) = rooted(a).await;
+        let err = agents
+            .ask(Deliver {
+                from: p,
+                to: "peer:ghost".into(),
+                text: "hello".into(),
+                await_reply: false,
+                reply_to: None,
+                request_id: None,
+                admitted: CancellationToken::new(),
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "peer:ghost: unknown remote peer (a2a is also off; discover_peers() lists local sessions)"
+        );
+        agents.kill();
     }
 
     /// A `Deliver` to a row owned elsewhere is forwarded to the owner, whose
