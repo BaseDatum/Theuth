@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use tools::builtins::CATEGORIES;
 use tools::profiles::{
-    GroupState, Profile, list_profiles, profile_path, put_profile, resolve_profiles,
+    GroupState, Profile, profile_path, profiles_dir, put_profile, resolve_profiles,
 };
 use tools::{
     Invoke, ListPrompts, ListToolCatalog, ListTools, RegisterTool, Risk, SetLoadout, Tool,
@@ -161,6 +161,23 @@ async fn setup_harness(tag: &str) -> Harness {
     }
 }
 
+/// Built-ins are always listed; a draft must not write a user YAML under `profiles/`.
+fn assert_no_user_profile_files(data: &std::path::Path) {
+    let dir = profiles_dir(data);
+    let files: Vec<String> = std::fs::read_dir(&dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.ends_with(".yaml") || n.ends_with(".yml"))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        files.is_empty(),
+        "profile_draft must not write a user profile file: {files:?}"
+    );
+}
+
 fn tool_cx(h: &Harness) -> ToolCx {
     ToolCx {
         session: SessionId::new(),
@@ -169,6 +186,21 @@ fn tool_cx(h: &Harness) -> ToolCx {
         resources: ::tools::SessionResources::durable_arc(&h.data),
         cancel: h.rt.shutdown.child_token(),
         promote_after: None,
+    }
+}
+
+fn edited_named(name: &str) -> Profile {
+    Profile {
+        name: name.into(),
+        description: Some("Parametric 3D modeling and export".into()),
+        groups: BTreeMap::from([
+            ("3d".into(), GroupState::Included),
+            ("files".into(), GroupState::Included),
+            ("shell".into(), GroupState::OnRequest),
+        ]),
+        skills: vec!["forma".into()],
+        mcp: vec![],
+        tools: vec![],
     }
 }
 
@@ -222,7 +254,7 @@ fn profile_draft_writes_no_profile_file_and_no_agent_change() {
             !profile_path(&h.data, "3d-printing").exists(),
             "profile_draft must not write a profile YAML file"
         );
-        assert!(list_profiles(&h.data).unwrap().is_empty());
+        assert_no_user_profile_files(&h.data);
         let ops = h.roster.ask(GetAgent("ops".into())).await.unwrap();
         assert_eq!(
             ops.profiles, None,
@@ -401,6 +433,125 @@ fn profile_draft_decide_save_and_assign_keeps_existing_profiles() {
     });
 }
 
+/// Save and save_and_assign refuse a built-in or existing user name, write nothing,
+/// leave the draft pending, and still save once `edited` renames it.
+#[test]
+fn profile_draft_decide_refuses_builtin_and_user_name_clash() {
+    with_engine_lock(async {
+        let h = setup_harness("pd-name-clash").await;
+
+        put_profile(
+            &h.data,
+            Profile {
+                name: "kept-user".into(),
+                description: Some("do not overwrite".into()),
+                groups: BTreeMap::from([("files".into(), GroupState::Included)]),
+                skills: vec![],
+                mcp: vec![],
+                tools: vec![],
+            },
+        )
+        .unwrap();
+        let user_path = profile_path(&h.data, "kept-user");
+        let original = std::fs::read(&user_path).unwrap();
+
+        h.roster
+            .ask(SetAgentProfiles {
+                name: "ops".into(),
+                profiles: Some(vec!["kept-user".into()]),
+                tools_extra: vec!["model_eval".into()],
+                never: vec!["browser".into()],
+            })
+            .await
+            .unwrap();
+        let before = h.roster.ask(GetAgent("ops".into())).await.unwrap();
+
+        let out = h
+            .tool
+            .call(sample_3d_args(Some("ops")), tool_cx(&h))
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let card: ProfileDraftCard =
+            serde_json::from_value(out.structured.expect("card payload")).unwrap();
+
+        let builtin_err = h
+            .server
+            .profile_draft_decide(
+                &h.owner_ext,
+                card.draft_id.clone(),
+                ProfileDraftChoice::Save,
+                None,
+                Some(edited_named("coding")),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            builtin_err.message().contains("built-in") && builtin_err.message().contains("coding"),
+            "{builtin_err}"
+        );
+        assert!(!profile_path(&h.data, "coding").exists());
+        assert!(ProfileDraftStore::for_runtime(&h.rt).contains(&card.draft_id));
+
+        let user_err = h
+            .server
+            .profile_draft_decide(
+                &h.owner_ext,
+                card.draft_id.clone(),
+                ProfileDraftChoice::Save,
+                None,
+                Some(edited_named("kept-user")),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            user_err.message().contains("already exists")
+                && user_err.message().contains("kept-user"),
+            "{user_err}"
+        );
+        assert_eq!(std::fs::read(&user_path).unwrap(), original);
+
+        let assign_err = h
+            .server
+            .profile_draft_decide(
+                &h.owner_ext,
+                card.draft_id.clone(),
+                ProfileDraftChoice::SaveAndAssign,
+                Some("ops".into()),
+                Some(edited_named("coding")),
+            )
+            .await
+            .unwrap_err();
+        assert!(assign_err.message().contains("built-in"), "{assign_err}");
+        let ops = h.roster.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(
+            ops.profiles, before.profiles,
+            "agent profiles must be unchanged"
+        );
+        assert_eq!(ops.tools_extra, before.tools_extra);
+        assert_eq!(ops.never, before.never);
+        assert!(!profile_path(&h.data, "coding").exists());
+        assert_eq!(std::fs::read(&user_path).unwrap(), original);
+        assert!(ProfileDraftStore::for_runtime(&h.rt).contains(&card.draft_id));
+
+        let res = h
+            .server
+            .profile_draft_decide(
+                &h.owner_ext,
+                card.draft_id.clone(),
+                ProfileDraftChoice::Save,
+                None,
+                Some(edited_named("3d-fresh")),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.saved_profile.as_deref(), Some("3d-fresh"));
+        assert!(profile_path(&h.data, "3d-fresh").exists());
+        assert!(!ProfileDraftStore::for_runtime(&h.rt).contains(&card.draft_id));
+        assert_eq!(std::fs::read(&user_path).unwrap(), original);
+    });
+}
+
 /// Test 4: `profile_draft_decide` with `discard` changes nothing and drops the draft.
 #[test]
 fn profile_draft_decide_discard_changes_nothing_and_drops_draft() {
@@ -432,7 +583,7 @@ fn profile_draft_decide_discard_changes_nothing_and_drops_draft() {
 
         // Nothing written, agent untouched, draft gone.
         assert!(!profile_path(&h.data, "3d-printing").exists());
-        assert!(list_profiles(&h.data).unwrap().is_empty());
+        assert_no_user_profile_files(&h.data);
         let ops = h.roster.ask(GetAgent("ops".into())).await.unwrap();
         assert_eq!(ops.profiles, None);
         assert!(!ProfileDraftStore::for_runtime(&h.rt).contains(&card.draft_id));
@@ -481,7 +632,7 @@ fn profile_draft_invalid_group_refused_listing_valid_ids() {
                 out.content
             );
         }
-        assert!(list_profiles(&h.data).unwrap().is_empty());
+        assert_no_user_profile_files(&h.data);
 
         // Also check unknown tool, unknown skill, and unknown MCP server list valid ids.
         let bad_tool = ProfileDraftArgs {

@@ -52,10 +52,10 @@ export const useNextPick = create<Picks>()((set, get) => ({
 
 /**
  * "Next:" (the transcript's last item, after the final reply): the title model's next steps as plain text rows in
- * the message column. Hover or keyboard focus tints a row and shows `↵ send` (never on touch). One line each,
+ * the message column. Hover or keyboard focus tints a row. One line each,
  * truncated, the full text as the tooltip. A pick goes to `onPick`.
  */
-export function NextSteps({ items, onPick, hint = !touch(), roomy = touch() }: { items: readonly string[]; onPick: (text: string) => void; hint?: boolean; roomy?: boolean }) {
+export function NextSteps({ items, onPick, roomy = touch() }: { items: readonly string[]; onPick: (text: string) => void; roomy?: boolean }) {
   return (
     <div data-next-steps="" className={cn('flex flex-col', roomy && 'gap-1')}>
       <span className="mb-0.5 text-[11.5px] text-fg-tertiary">Next:</span>
@@ -67,18 +67,13 @@ export function NextSteps({ items, onPick, hint = !touch(), roomy = touch() }: {
           data-next-step={item}
           onClick={() => onPick(item)}
           className={cn(
-            'group -mx-2 flex min-w-0 items-center justify-between gap-3 rounded-[7px] px-2 text-left text-fg-secondary outline-none transition-colors',
+            '-mx-2 flex min-w-0 items-center justify-between gap-3 rounded-[7px] px-2 text-left text-fg-secondary outline-none transition-colors',
             // Touch: a 40 px row, 14 px text and 4 px between rows, so a thumb does not land on the neighbour.
             roomy ? 'min-h-10 py-2 text-[14px]' : 'py-[5px] text-[13px]',
             'hover:bg-foreground/6 hover:text-foreground focus-visible:bg-foreground/6 focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50',
           )}
         >
           <span className="min-w-0 truncate">{item}</span>
-          {hint && (
-            <kbd className="shrink-0 font-mono text-[11px] text-fg-tertiary opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
-              ↵ send
-            </kbd>
-          )}
         </button>
       ))}
     </div>

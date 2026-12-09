@@ -7,9 +7,9 @@ import { useQuerySupport, useSupported } from '@/rpc/capabilities'
 
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { openUrl } from '@tauri-apps/plugin-opener'
 import { Check, LoaderCircle, RefreshCw, X } from 'lucide-react'
 import { useState } from 'react'
+import { openLink } from '@/lib/open-link'
 import { notify as toast } from '@/lib/notify'
 import { ModePicker } from '@/components/chat/ModePicker'
 import { ModelCombobox } from '@/components/chat/ModelCombobox'
@@ -218,7 +218,7 @@ function Permission({ label, state, pane }: { label: string; state: PermissionSt
       }
     >
       {isMacDesktop() && state === 'Denied' && (
-        <Button variant="outline" size="sm" onClick={() => openUrl(`${PRIVACY}?${pane}`).catch((e) => toast.error(errorText(e)))}>
+        <Button variant="outline" size="sm" onClick={() => openLink(`${PRIVACY}?${pane}`, { forceSystem: true, strict: true }).catch((e) => toast.error(errorText(e)))}>
           Open System Settings
         </Button>
       )}

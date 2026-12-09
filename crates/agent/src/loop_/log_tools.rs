@@ -272,10 +272,11 @@ pub async fn run(
             if let Err(pct) = log.session_ready(session) {
                 return building_refusal(pct);
             }
-            let pre_scope = match resolve_scope(parsed.scope.as_deref(), session, allowed.as_deref()) {
-                Ok(s) => s,
-                Err(e) => return ToolOutput::err(format!("log_search: {e}")),
-            };
+            let pre_scope =
+                match resolve_scope(parsed.scope.as_deref(), session, allowed.as_deref()) {
+                    Ok(s) => s,
+                    Err(e) => return ToolOutput::err(format!("log_search: {e}")),
+                };
             let since_ms = match parsed.since.as_deref() {
                 Some(s) => match parse_time_ms(s, false) {
                     Ok(ms) => Some(ms),
@@ -310,7 +311,7 @@ pub async fn run(
                     None => desk_family_scope(&log, session, allowed.as_deref())?,
                 };
                 let conn = log.reader()?;
-                let hits = search::search(&conn, &q, &scope, &filter, limit)?;
+                let hits = search::search_with_cfg(&conn, &q, &scope, &filter, limit, &cfg)?;
                 Ok(search::render_hits(&hits, max_bytes))
             })
             .await
@@ -810,7 +811,9 @@ mod tests {
         let log_path = dir.path().join("log.sqlite");
         let scratch = tempfile::tempdir().unwrap();
 
-        let store = crate::store::Store::open(&sessions_path, None).await.unwrap();
+        let store = crate::store::Store::open(&sessions_path, None)
+            .await
+            .unwrap();
         let desk = SessionId::new();
         let other = SessionId::new();
         store
@@ -941,7 +944,15 @@ mod tests {
         )
         .await;
         assert!(!solo.is_error, "{}", solo.content);
-        assert!(solo.content.contains(&other.to_string()), "{}", solo.content);
-        assert!(!solo.content.contains(&desk.to_string()), "{}", solo.content);
+        assert!(
+            solo.content.contains(&other.to_string()),
+            "{}",
+            solo.content
+        );
+        assert!(
+            !solo.content.contains(&desk.to_string()),
+            "{}",
+            solo.content
+        );
     }
 }

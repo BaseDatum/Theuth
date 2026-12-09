@@ -3,6 +3,7 @@ import { library } from '@theuth/apps'
 import type { AppRendererProps } from '@theuth/apps/renderer'
 import { createElement } from 'react'
 import { copyToClipboard } from '@/components/apps/openui-actions'
+import { openLink } from '@/lib/open-link'
 import { notify as toast } from '@/lib/notify'
 import {
   DeckMarkdown,
@@ -239,20 +240,20 @@ export const deckOpenUILibrary: Library = restrictForDecks(library)
 
 /**
  * Restricted OpenUI action handler for Decks:
- * - `open_url`: allows ONLY `http://` or `https://` URLs with `noopener,noreferrer`
+ * - `open_url`: allows ONLY `http://` or `https://` URLs, opened through `openLink` (the system browser or theuth's tile)
  * - `CopyToClipboard`: copies string text locally
  * - `continue_conversation` (`@ToAssistant`): strictly inert in Decks (no chat draft, no navigation, no RPC)
  */
 export function handleDeckOpenUIAction(
   ev: Parameters<NonNullable<AppRendererProps['onAction']>>[0],
-  openUrl: (url: string) => void = (u) => {
-    window.open(u, '_blank', 'noopener,noreferrer')
+  open: (url: string) => void = (u) => {
+    void openLink(u)
   },
 ): boolean {
   if (ev.type === 'open_url') {
     const url = ev.params?.url
     if (isSafeDeckExternalUrl(url)) {
-      openUrl(url.trim())
+      open(url.trim())
       return true
     }
     toast.error('Only http(s) links can open from a Deck')

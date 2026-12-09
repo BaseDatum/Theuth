@@ -3,7 +3,7 @@
 // layout is `item-layout.ts`, the status word and colour are the engine's (`items/item-status.ts`), never worked out here.
 import { useEffect, useId, useRef, useState } from 'react'
 import type { Item } from '@/rpc/bindings/method.tasks.output'
-import { ITEM_STATUS } from '../items/item-status'
+import { ITEM_STATUS, tint } from '../items/item-status'
 import { ITEM_H, ITEM_W, layoutItems, PILL_H, pillWidth, progress } from './item-layout'
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
@@ -99,17 +99,17 @@ export function ItemGraph({ items, onOpen }: { items: readonly Item[]; onOpen(id
                 data-item={it.id}
                 aria-label={name}
                 onClick={() => onOpen(it.id)}
-                className="absolute flex flex-col justify-between rounded-[10px] border-2 bg-card p-3 text-left text-card-foreground outline-none hover:bg-layer-2 focus-visible:ring-2 focus-visible:ring-ring"
-                style={{ left: at.get(it.id)!.x, top: at.get(it.id)!.y, width: ITEM_W, height: ITEM_H, borderColor: st.colour }}
+                className="absolute flex flex-col justify-between rounded-[10px] border border-border-subtle bg-card p-3 text-left text-card-foreground outline-none hover:bg-layer-2 focus-visible:ring-2 focus-visible:ring-ring"
+                style={{ left: at.get(it.id)!.x, top: at.get(it.id)!.y, width: ITEM_W, height: ITEM_H }}
               >
                 <span className="line-clamp-2 text-[13.5px] font-semibold leading-snug">{it.name}</span>
                 <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-secondary">
-                  <span className="inline-flex items-center gap-1 rounded-full border px-1.5 py-px font-medium text-foreground" style={{ borderColor: st.colour }}>
+                  <span className="inline-flex items-center gap-1 rounded-full border px-1.5 py-px font-medium text-foreground" style={{ borderColor: tint(st.colour, 45), background: tint(st.colour, 12) }}>
                     <span aria-hidden className="size-2 rounded-full" style={{ background: st.colour }} />
                     {st.label}
                   </span>
                   <span>{plural(p.total, 'task')}</span>
-                  {you > 0 && <span className="rounded-full bg-[#c2410c] px-1.5 py-px text-[11px] font-semibold text-white">{you} waiting on you</span>}
+                  {you > 0 && <span className="rounded-full border border-warning-border bg-warning-bg px-1.5 py-px text-[11px] font-semibold text-warning">{you} waiting on you</span>}
                 </span>
                 <span className="flex items-center gap-2 text-[11px] text-fg-secondary">
                   <span aria-hidden className="h-2 flex-1 overflow-hidden rounded bg-border-default">

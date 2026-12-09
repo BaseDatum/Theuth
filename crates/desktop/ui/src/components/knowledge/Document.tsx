@@ -2,15 +2,16 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { code } from '@streamdown/code'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
-import { openUrl } from '@tauri-apps/plugin-opener'
 import { Copy, FileCode, History as HistoryIcon, MessageSquarePlus, PanelRight, Trash2, Undo2 } from 'lucide-react'
 import { ThetaGlyph } from '@/components/Mark'
 import { type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { openLink } from '@/lib/open-link'
 import { notify as toast } from '@/lib/notify'
 import { type Components, Streamdown } from 'streamdown'
 import { prefillDraft } from '@/components/chat/Composer'
 import { Action, DocumentPage, Frame } from '@/components/editor/DocumentPage'
 import { useDocument } from '@/components/editor/useDocument'
+import { Approval } from '@/components/knowledge/Approval'
 import { Backlinks, Links } from '@/components/knowledge/Backlinks'
 import { Editor, type EditorHandle } from '@/components/knowledge/Editor'
 import { History } from '@/components/knowledge/History'
@@ -214,7 +215,12 @@ function Doc({
       }
       onAsk={ask}
       columnRef={column}
-      above={<SearchReturn className="mx-auto mt-2 w-full max-w-[768px] px-4" />}
+      above={
+        <>
+          <SearchReturn className="mx-auto mt-2 w-full max-w-[768px] px-4" />
+          <Approval meta={concept.meta} />
+        </>
+      }
       rail={
         railOpen ? (
           <>
@@ -321,7 +327,7 @@ export function ReadOnlyDocument({ concept, reason, onMissing, onSelect }: { con
     if (kind === 'anchor') return
     e.preventDefault()
     if (kind === 'external') {
-      openUrl(href).catch((err: unknown) => toast.error(String(err)))
+      openLink(href, { event: e, strict: true }).catch((err: unknown) => toast.error(String(err)))
       return
     }
     const target = resolveLink(id, href)

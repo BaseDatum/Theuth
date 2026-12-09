@@ -428,6 +428,12 @@ struct ServerGate {
     risk: Option<Gate>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     tools: BTreeMap<String, Gate>,
+    /// Optional suggested tool profile offered to the owner on load (never applied silently).
+    /// Stored as raw YAML value so one malformed `suggested_profile` cannot fail parsing of
+    /// `mcp/config.yaml` and wipe risk gates for every other server; validated per server in
+    /// [`sync_mcp_suggested_profiles`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suggested_profile: Option<serde_yaml::Value>,
 }
 
 impl Gates {
@@ -465,7 +471,7 @@ impl Gates {
                 g.tools.remove(t);
             }
         }
-        if g.risk.is_none() && g.tools.is_empty() {
+        if g.risk.is_none() && g.tools.is_empty() && g.suggested_profile.is_none() {
             self.servers.remove(server);
         }
     }
@@ -1271,10 +1277,9 @@ async fn materialize_output(
                             "resource link (downloadable URL, {mime}): {}",
                             link.uri
                         )),
-                        None => lines.push(format!(
-                            "resource link (downloadable URL): {}",
-                            link.uri
-                        )),
+                        None => {
+                            lines.push(format!("resource link (downloadable URL): {}", link.uri))
+                        }
                     }
                 } else if let Some(svc) = service {
                     let req = rmcp::model::ReadResourceRequestParams::new(link.uri.clone());
@@ -1528,11 +1533,7 @@ pub struct CloseSessionEnvMcp {
 impl Message<CloseSessionEnvMcp> for Mcp {
     type Reply = usize;
 
-    async fn handle(
-        &mut self,
-        m: CloseSessionEnvMcp,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> usize {
+    async fn handle(&mut self, m: CloseSessionEnvMcp, _: &mut Context<Self, Self::Reply>) -> usize {
         let closed = self.state.env_pool.close_session(m.session).await;
         // M6: bump the registry hidden-tools epoch in lockstep with closing per-env MCP
         // instances so any cached session tool list immediately reflects the new env set.
@@ -2297,6 +2298,7 @@ impl Message<AddServer> for Mcp {
             }
             write_json(&path, &m.entry)?;
         }
+        record_mcp_suggested_profile(&self.rt.data_dir, &m.name, &m.entry);
         // Keep a healthy connection until its replacement is ready, then drop
         // the old entry so `register` prunes any tools the new server no longer offers.
         self.state.running.remove(&m.name);
@@ -2507,6 +2509,7 @@ impl Mcp {
         }
         let want = wanted(&self.dir);
         let gates = load_gates(&self.dir.join("config.yaml"));
+        sync_mcp_suggested_profiles(&self.rt.data_dir, &self.dir, &gates);
         let mut changed = gates != self.state.gates;
         self.state.gates = gates;
         // An unreadable `homes.yaml` keeps the last good homes and writes nothing.
@@ -2594,7 +2597,14 @@ impl Mcp {
             });
         }
         if changed {
-            register(&mut self.state, &self.dir, &self.auth_dir, &self.registry, me).await;
+            register(
+                &mut self.state,
+                &self.dir,
+                &self.auth_dir,
+                &self.registry,
+                me,
+            )
+            .await;
             self.rt.publish(progress(&self.state)).await;
         }
         self.wake();
@@ -3492,7 +3502,10 @@ async fn connect_with_overlay(
                 manager.initialize_from_store().await?;
                 handler
                     .serve_with_lifecycle(
-                        StreamableHttpClientTransport::with_client(AuthClient::new(http, manager), cfg),
+                        StreamableHttpClientTransport::with_client(
+                            AuthClient::new(http, manager),
+                            cfg,
+                        ),
                         http_lifecycle(),
                     )
                     .await?
@@ -3592,6 +3605,169 @@ fn desired(dir: &Path) -> BTreeMap<String, ServerSpec> {
         .into_iter()
         .map(|(name, (_, spec))| (name, spec))
         .collect()
+}
+
+/// Parse an optional `suggested_profile` object from a single MCP JSON server entry.
+fn extract_suggested_profile(server: &str, v: &Value) -> Option<crate::profiles::Profile> {
+    let raw = v.get("suggested_profile")?;
+    if raw.is_null() {
+        return None;
+    }
+    let parsed: crate::profiles::Profile = match serde_json::from_value(raw.clone()) {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!(
+                server = %server,
+                error = %e,
+                "mcp entry: invalid suggested_profile; ignoring"
+            );
+            return None;
+        }
+    };
+    let source = format!("mcp:{server}");
+    match crate::profiles::normalize_suggested_profile(&source, parsed) {
+        Ok(norm) => Some(norm),
+        Err(e) => {
+            tracing::warn!(
+                server = %server,
+                error = %e,
+                "mcp entry: invalid suggested_profile; ignoring"
+            );
+            None
+        }
+    }
+}
+
+/// Record a single MCP JSON entry's `suggested_profile` (if present) as a pending offer.
+fn record_mcp_suggested_profile(data_dir: &Path, server: &str, entry_json: &Value) {
+    let Some(suggested) = extract_suggested_profile(server, entry_json) else {
+        return;
+    };
+    let source = format!("mcp:{server}");
+    match crate::profiles::record_profile_offer(data_dir, &source, suggested) {
+        Ok(crate::profiles::OfferRecordOutcome::Created(offer)) => {
+            tracing::info!(
+                server = %server,
+                offer_id = %offer.id,
+                profile = %offer.profile.name,
+                "recorded pending profile offer from MCP server"
+            );
+        }
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!(
+                server = %server,
+                error = %e,
+                "failed to record suggested_profile offer from MCP server"
+            );
+        }
+    }
+}
+
+/// Scan `<data_dir>/mcp/*.json` and `<data_dir>/mcp/config.yaml` for `suggested_profile`
+/// entries and record each as a pending offer (deduped by source+content; never applied
+/// silently). `mcp/config.yaml` overrides `mcp/*.json` if both name the same server.
+fn sync_mcp_suggested_profiles(data_dir: &Path, mcp_dir: &Path, gates: &Gates) {
+    let mut by_server: BTreeMap<String, crate::profiles::Profile> = BTreeMap::new();
+    for path in json_files(mcp_dir) {
+        let Some(json) = read_json(&path) else {
+            continue;
+        };
+        let file_stem = stem(&path);
+        if is_entry(&json) {
+            if !file_stem.starts_with(PLUGIN_SERVER_PREFIX)
+                && let Some(p) = extract_suggested_profile(file_stem, &json)
+            {
+                by_server.entry(file_stem.to_owned()).or_insert(p);
+            }
+            continue;
+        }
+        let Some(root) = json.as_object() else {
+            continue;
+        };
+        for (k, v) in root {
+            if is_entry(v) {
+                if !k.starts_with(PLUGIN_SERVER_PREFIX)
+                    && let Some(p) = extract_suggested_profile(k, v)
+                {
+                    by_server.entry(k.clone()).or_insert(p);
+                }
+            } else if let Some(wrapper) = v.as_object() {
+                for (k2, v2) in wrapper {
+                    if is_entry(v2)
+                        && !k2.starts_with(PLUGIN_SERVER_PREFIX)
+                        && let Some(p) = extract_suggested_profile(k2, v2)
+                    {
+                        by_server.entry(k2.clone()).or_insert(p);
+                    }
+                }
+            }
+        }
+    }
+    for (server, gate) in &gates.servers {
+        if server.starts_with(PLUGIN_SERVER_PREFIX) {
+            continue;
+        }
+        if let Some(raw_suggested) = &gate.suggested_profile {
+            if raw_suggested.is_null() {
+                continue;
+            }
+            let parsed: crate::profiles::Profile =
+                match serde_yaml::from_value(raw_suggested.clone()) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        tracing::warn!(
+                            server = %server,
+                            error = %e,
+                            "mcp/config.yaml: invalid suggested_profile; ignoring"
+                        );
+                        continue;
+                    }
+                };
+            let source = format!("mcp:{server}");
+            match crate::profiles::normalize_suggested_profile(&source, parsed) {
+                Ok(norm) => {
+                    by_server.insert(server.clone(), norm);
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        server = %server,
+                        error = %e,
+                        "mcp/config.yaml: invalid suggested_profile; ignoring"
+                    );
+                }
+            }
+        }
+    }
+    for (server, suggested) in by_server {
+        let source = format!("mcp:{server}");
+        match crate::profiles::record_profile_offer(data_dir, &source, suggested) {
+            Ok(crate::profiles::OfferRecordOutcome::Created(offer)) => {
+                tracing::info!(
+                    server = %server,
+                    offer_id = %offer.id,
+                    profile = %offer.profile.name,
+                    "recorded pending profile offer from MCP config"
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(
+                    server = %server,
+                    error = %e,
+                    "failed to record suggested_profile offer from MCP config"
+                );
+            }
+        }
+    }
+}
+
+/// Public helper to scan `<data_dir>/mcp/` (`*.json` + `config.yaml`) and record any
+/// `suggested_profile` entries as pending offers.
+pub fn scan_mcp_suggested_profiles(data_dir: &Path) {
+    let mcp_dir = data_dir.join("mcp");
+    let gates = load_gates(&mcp_dir.join("config.yaml"));
+    sync_mcp_suggested_profiles(data_dir, &mcp_dir, &gates);
 }
 
 /// [`desired`] with the name of the file each server comes from.
@@ -4178,8 +4354,16 @@ mod tests {
                 &img_dir,
                 &media_dir,
             );
-            assert!(!out.is_error, "bad/oversized image must not fail call: {}", out.content);
-            assert!(out.content.starts_with("ok\nimage saved to "), "{}", out.content);
+            assert!(
+                !out.is_error,
+                "bad/oversized image must not fail call: {}",
+                out.content
+            );
+            assert!(
+                out.content.starts_with("ok\nimage saved to "),
+                "{}",
+                out.content
+            );
             assert!(out.content.contains(needle), "{}", out.content);
             assert!(
                 !out.content.contains(&data[..8]),
@@ -4260,8 +4444,7 @@ mod tests {
                 if request.uri == "mcp://renders/clip-1" {
                     let mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00moov";
                     return Ok(ReadResourceResult::new(vec![
-                        ResourceContents::blob(b64(mp4), request.uri)
-                            .with_mime_type("video/mp4"),
+                        ResourceContents::blob(b64(mp4), request.uri).with_mime_type("video/mp4"),
                     ])
                     .into());
                 }
@@ -4332,7 +4515,11 @@ mod tests {
 
         // Provenance sidecar written beside the materialized resource_link blob.
         let sidecar = provenance::sidecar_path(&out.files[0]);
-        assert!(sidecar.is_file(), "expected provenance sidecar at {:?}", sidecar);
+        assert!(
+            sidecar.is_file(),
+            "expected provenance sidecar at {:?}",
+            sidecar
+        );
         let prov: provenance::Provenance =
             serde_json::from_str(&std::fs::read_to_string(&sidecar).unwrap()).unwrap();
         assert_eq!(prov.server.as_deref(), Some("res-srv"));
@@ -4349,10 +4536,7 @@ mod tests {
         assert_eq!(urls.len(), 1);
         assert_eq!(urls[0]["url"], "https://cdn.example/out/video.mp4");
         assert_eq!(urls[0]["mime_type"], "video/mp4");
-        assert_eq!(
-            structured["media"][0]["uri"],
-            "mcp://renders/clip-1"
-        );
+        assert_eq!(structured["media"][0]["uri"], "mcp://renders/clip-1");
         server_task.abort();
     }
 
@@ -4402,7 +4586,8 @@ mod tests {
             args: &call_args,
         };
 
-        let out = materialize_output(result, &img_dir, &media_dir, None, Some(&prov_ctx), &cx).await;
+        let out =
+            materialize_output(result, &img_dir, &media_dir, None, Some(&prov_ctx), &cx).await;
         assert!(!out.is_error, "{}", out.content);
         assert_eq!(out.files.len(), 2);
 
@@ -4417,14 +4602,23 @@ mod tests {
         assert_eq!(audio_prov.prompt.as_deref(), Some("thunderclap"));
         assert_eq!(audio_prov.request_id.as_deref(), Some("req-99"));
         assert_eq!(audio_prov.cost, Some(serde_json::json!({ "usd": 0.12 })));
-        assert_eq!(audio_prov.params, Some(serde_json::json!({ "duration": 4 })));
+        assert_eq!(
+            audio_prov.params,
+            Some(serde_json::json!({ "duration": 4 }))
+        );
 
         // Check embedded blob provenance sidecar: query string must be stripped.
         let blob_sidecar = provenance::sidecar_path(&out.files[1]);
         let raw_blob = std::fs::read_to_string(&blob_sidecar).unwrap();
-        assert!(!raw_blob.contains("top-secret"), "query string leaked: {raw_blob}");
+        assert!(
+            !raw_blob.contains("top-secret"),
+            "query string leaked: {raw_blob}"
+        );
         let blob_prov: provenance::Provenance = serde_json::from_str(&raw_blob).unwrap();
-        assert_eq!(blob_prov.source_host.as_deref(), Some("cdn.provider.example"));
+        assert_eq!(
+            blob_prov.source_host.as_deref(),
+            Some("cdn.provider.example")
+        );
         assert_eq!(blob_prov.request_id.as_deref(), Some("req-99"));
     }
 
@@ -6565,7 +6759,8 @@ mod tests {
             McpTestSecrets::new().vault("api_tok", secret_val),
         ));
 
-        let seen_auth: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
+        let seen_auth: Arc<std::sync::Mutex<Option<String>>> =
+            Arc::new(std::sync::Mutex::new(None));
         let seen_auth_mw = seen_auth.clone();
         let svc = rmcp::transport::StreamableHttpService::new(
             || {
@@ -6677,8 +6872,7 @@ mod tests {
             std::env::set_var("THEUTH_MCP_SEC_ENV", "outer_val");
             std::env::set_var("THEUTH_MCP_SEC_INJECT", "{{secret:tricky}}");
         }
-        let tricky_secret =
-            "p$THEUTH_MCP_SEC_ENV-${THEUTH_MCP_SEC_ENV:-fb}-$(echo PWNED)-`echo PWNED2`-\\$raw\n__theuth_mcp__\necho PWNED3";
+        let tricky_secret = "p$THEUTH_MCP_SEC_ENV-${THEUTH_MCP_SEC_ENV:-fb}-$(echo PWNED)-`echo PWNED2`-\\$raw\n__theuth_mcp__\necho PWNED3";
         let _guard = crate::secrets::test_override(Arc::new(
             McpTestSecrets::new().vault("tricky", tricky_secret),
         ));
@@ -6905,5 +7099,188 @@ mod tests {
         assert_eq!(pool.generation_of(session).await, 0);
         assert_eq!(pool.close_session(session).await, 0);
         assert_eq!(pool.generation_of(session).await, 1);
+    }
+
+    #[tokio::test]
+    async fn mcp_suggested_profile_creates_offer_until_accept_or_dismiss() {
+        let root = crate::test_dir("mcp-suggested-profile-offer");
+        let mcp_dir = root.path().join("mcp");
+        std::fs::create_dir_all(&mcp_dir).unwrap();
+
+        // 1. An `mcp/*.json` server entry carrying `suggested_profile`.
+        std::fs::write(
+            mcp_dir.join("k8s-ops.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "url": "http://127.0.0.1:1/mcp",
+                "suggested_profile": {
+                    "name": "k8s-operator",
+                    "description": "Cluster operations with Kubernetes MCP",
+                    "groups": {
+                        "shell": "included",
+                        "files": "on_request"
+                    },
+                    "mcp": ["mcp:k8s-ops"]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // 2. An `mcp/config.yaml` entry carrying `suggested_profile` for another server.
+        std::fs::write(
+            mcp_dir.join("config.yaml"),
+            "servers:\n\
+             \x20 k8s-ops:\n\
+             \x20   risk: off\n\
+             \x20 argocd:\n\
+             \x20   risk: off\n\
+             \x20   suggested_profile:\n\
+             \x20     name: argocd-deploy\n\
+             \x20     description: ArgoCD deployment profile\n\
+             \x20     groups:\n\
+             \x20       files: included\n\
+             \x20     mcp:\n\
+             \x20       - mcp:argocd\n",
+        )
+        .unwrap();
+
+        // Reconcile via the real `Mcp` actor on startup/load.
+        let (registry, mcp) = actor_with_registry(root.path());
+        // Install an existing session loadout to verify it is untouched by offer creation.
+        let session = runtime::SessionId::new();
+        let initial_loadout = crate::profiles::resolve_for_subject(
+            root.path(),
+            crate::SessionSubject::Scoped,
+            Some(&["minimal".into()]),
+            &[],
+            &[],
+            1_000,
+        )
+        .unwrap();
+        registry
+            .ask(crate::SetLoadout {
+                session,
+                loadout: Some(initial_loadout.clone()),
+            })
+            .await
+            .unwrap();
+
+        mcp.tell(Reconcile).await.unwrap();
+        // Wait for Reconcile to finish by making a synchronous ask to the same actor.
+        let _ = mcp.ask(ListServers { session: None }).await.unwrap();
+
+        // Both MCP sources created pending offers, NEVER applied silently.
+        let offers = crate::profiles::list_profile_offers(root.path()).unwrap();
+        assert_eq!(offers.len(), 2, "expected 2 MCP offers, got {offers:?}");
+        let k8s_offer = offers
+            .iter()
+            .find(|o| o.source == "mcp:k8s-ops")
+            .expect("mcp:k8s-ops offer");
+        let argo_offer = offers
+            .iter()
+            .find(|o| o.source == "mcp:argocd")
+            .expect("mcp:argocd offer");
+        assert_eq!(k8s_offer.profile.name, "k8s-operator");
+        assert_eq!(argo_offer.profile.name, "argocd-deploy");
+
+        // Profiles and session loadouts are completely unchanged until accept.
+        assert!(crate::profiles::load_profile(root.path(), "k8s-operator").is_err());
+        assert!(crate::profiles::load_profile(root.path(), "argocd-deploy").is_err());
+        assert_eq!(
+            registry.ask(crate::GetLoadout(session)).await.unwrap(),
+            Some(initial_loadout.clone())
+        );
+
+        // Accepting creates the profile via the `profile_put` path and removes the offer.
+        let accepted =
+            crate::profiles::accept_profile_offer(root.path(), &k8s_offer.id, None).unwrap();
+        assert_eq!(accepted.name, "k8s-operator");
+        assert_eq!(
+            crate::profiles::load_profile(root.path(), "k8s-operator").unwrap(),
+            accepted
+        );
+        let entries = crate::profiles::list_profile_entries(root.path()).unwrap();
+        let k8s_entry = entries
+            .iter()
+            .find(|e| e.profile.name == "k8s-operator")
+            .unwrap();
+        assert!(!k8s_entry.builtin);
+        assert_eq!(k8s_entry.source, crate::ProfileSource::Offer);
+
+        // Dismissing removes the offer, leaves no profile, and prevents re-offering on reload.
+        crate::profiles::dismiss_profile_offer(root.path(), &argo_offer.id).unwrap();
+        assert!(crate::profiles::load_profile(root.path(), "argocd-deploy").is_err());
+        assert!(
+            crate::profiles::list_profile_offers(root.path())
+                .unwrap()
+                .is_empty()
+        );
+
+        // Reconciling again must NOT re-offer either the accepted or dismissed offer.
+        mcp.tell(Reconcile).await.unwrap();
+        let _ = mcp.ask(ListServers { session: None }).await.unwrap();
+        assert!(
+            crate::profiles::list_profile_offers(root.path())
+                .unwrap()
+                .is_empty(),
+            "accepted/dismissed MCP offers must not be re-offered for the same source+content"
+        );
+        // Existing session loadout is still untouched.
+        assert_eq!(
+            registry.ask(crate::GetLoadout(session)).await.unwrap(),
+            Some(initial_loadout)
+        );
+    }
+
+    #[test]
+    fn malformed_suggested_profile_does_not_reset_other_servers_risk_gates() {
+        let root = crate::test_dir("mcp-malformed-suggested-profile-gates");
+        let mcp_dir = root.path().join("mcp");
+        std::fs::create_dir_all(&mcp_dir).unwrap();
+
+        std::fs::write(
+            mcp_dir.join("config.yaml"),
+            "servers:\n\
+             \x20 broken:\n\
+             \x20   risk: read_only\n\
+             \x20   suggested_profile:\n\
+             \x20     name: bad-profile\n\
+             \x20     groups:\n\
+             \x20       files: not_a_valid_group_state\n\
+             \x20 critical:\n\
+             \x20   risk: destructive\n\
+             \x20   tools:\n\
+             \x20     drop_table: off\n\
+             \x20 healthy:\n\
+             \x20   risk: mutating\n\
+             \x20   suggested_profile:\n\
+             \x20     name: healthy-ops\n\
+             \x20     groups:\n\
+             \x20       files: included\n",
+        )
+        .unwrap();
+
+        // Another server's risk gates (and the broken server's own risk gate) must still be honoured.
+        assert_eq!(
+            gate_for(&mcp_dir, "critical", "list_tables"),
+            Some(Gate::Destructive)
+        );
+        assert_eq!(
+            gate_for(&mcp_dir, "critical", "drop_table"),
+            Some(Gate::Off)
+        );
+        assert_eq!(gate_for(&mcp_dir, "broken", "ping"), Some(Gate::ReadOnly));
+        assert_eq!(gate_for(&mcp_dir, "healthy", "run"), Some(Gate::Mutating));
+
+        // Per-server offer scan ignores only the malformed `suggested_profile` and still records valid ones.
+        scan_mcp_suggested_profiles(root.path());
+        let offers = crate::profiles::list_profile_offers(root.path()).unwrap();
+        assert_eq!(
+            offers.len(),
+            1,
+            "expected only healthy offer, got {offers:?}"
+        );
+        assert_eq!(offers[0].source, "mcp:healthy");
+        assert_eq!(offers[0].profile.name, "healthy-ops");
     }
 }

@@ -41,12 +41,12 @@ function build(metas: Meta[]): Dir {
   return root
 }
 
-/** The concept tree (25 §8); `dreaming` keeps only entries dreaming touched (136 §8). ponytail: not virtualized; virtualize past ~2000 ids (today the bundle holds dozens). */
-export function Tree({ active, dreaming = false }: { active: string | undefined; dreaming?: boolean }) {
+/** The concept tree (25 §8); `dreaming` keeps only entries dreaming touched (136 §8), `proposed` only those awaiting approval. ponytail: not virtualized; virtualize past ~2000 ids (today the bundle holds dozens). */
+export function Tree({ active, dreaming = false, proposed = false }: { active: string | undefined; dreaming?: boolean; proposed?: boolean }) {
   const list = useKnowledgeList()
   const root = useMemo(
-    () => build((dreaming ? (list.data ?? []).filter(changedByDreaming) : [...(list.data ?? [])]).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))),
-    [list.data, dreaming],
+    () => build((dreaming ? (list.data ?? []).filter(changedByDreaming) : proposed ? (list.data ?? []).filter((m) => m.status === 'proposed') : [...(list.data ?? [])]).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))),
+    [list.data, dreaming, proposed],
   )
 
   if (list.isPending) {
@@ -59,7 +59,7 @@ export function Tree({ active, dreaming = false }: { active: string | undefined;
     )
   }
   if (list.isError) return <p className="p-3 text-sm text-danger">{list.error.message}</p>
-  if (root.count === 0) return <p className="p-3 text-sm text-fg-tertiary">{dreaming ? 'Nothing changed by dreaming' : 'No documents yet'}</p>
+  if (root.count === 0) return <p className="p-3 text-sm text-fg-tertiary">{dreaming ? 'Nothing changed by dreaming' : proposed ? 'Nothing awaiting approval' : 'No documents yet'}</p>
   return (
     <nav className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1" aria-label="Documents">
       <DirBody dir={root} depth={0} active={active} />
@@ -118,7 +118,7 @@ const DocRow = memo(function DocRow({ meta, depth, active }: { meta: Meta; depth
   )
 })
 
-/** `fresh` · `archived` · `superseded` · `stale` · `verified <date>` beside the type (136 §8); nothing for a plain tidy entry. */
+/** `fresh` · `archived` · `superseded` · `stale` · `proposed` · `verified <date>` beside the type (136 §8); nothing for a plain tidy entry. */
 export function StatusBadge({ meta }: { meta: Pick<Meta, 'status' | 'superseded_by' | 'verified'> }) {
   const s = statusBadge(meta)
   return s === null ? null : (

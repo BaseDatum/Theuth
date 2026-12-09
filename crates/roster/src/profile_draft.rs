@@ -20,8 +20,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tools::builtins::{BUILTIN_CATEGORY_PREFIX, CATEGORIES};
 use tools::profiles::{
-    BASE_TOOLS, GroupState, Profile, SINGLE_TOOL_PREFIX, normalize_profile, profile_path,
-    put_profile, validate_profile_name,
+    BASE_TOOLS, GroupState, Profile, ProfileNameClash, SINGLE_TOOL_PREFIX, normalize_profile,
+    profile_name_clash, profile_path, put_profile, validate_profile_name,
 };
 use tools::{
     ListPrompts, ListServers, ListToolCatalog, MCP_ACTOR, Mcp, REGISTRY_ACTOR, Risk, Tool, ToolCx,
@@ -523,8 +523,10 @@ impl Tool for ProfileDraftTool {
             Some(a) => format!(" · assign_to `{a}`"),
             None => String::new(),
         };
-        let replace_note = if card.exists {
-            " (exists: Save will replace)"
+        let replace_note = if tools::is_builtin_profile(&profile.name) {
+            " (built-in name: Save will refuse; rename via Edit)"
+        } else if card.exists {
+            " (exists: Save will refuse this name; rename via Edit)"
         } else {
             ""
         };
@@ -586,6 +588,21 @@ pub async fn decide(
             return Err(e);
         }
     };
+
+    // Same refusal as `accept_profile_offer`: never overwrite a user profile or shadow a
+    // built-in. The draft stays pending so the owner can rename via `edited`.
+    if let Some(clash) = profile_name_clash(&rt.data_dir, &normalized.name) {
+        let name = normalized.name.clone();
+        store.insert(draft_id.clone(), stored);
+        return Err(match clash {
+            ProfileNameClash::Builtin => format!(
+                "cannot save profile draft `{draft_id}`: `{name}` collides with a built-in profile; pass `edited` with a different name"
+            ),
+            ProfileNameClash::User => format!(
+                "cannot save profile draft `{draft_id}`: user profile `{name}` already exists; pass `edited` with a different name"
+            ),
+        });
+    }
 
     match choice {
         ProfileDraftChoice::Discard => unreachable!(),

@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 import type { Item, ItemCounts, Task } from '@/rpc/bindings/method.tasks.output'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { type BoardSearch } from '../boardMemory'
-import { ITEM_STATUS, SEGMENTS, countLine, segments, splitItems } from './item-status'
+import { ITEM_STATUS, SEGMENTS, countLine, segments, splitItems, tint } from './item-status'
 import { type ItemRow, itemRows, openTasks } from './item-view'
 import { useItems, useLiveItems, useMoveTaskToItem } from './useItems'
 
@@ -95,7 +95,7 @@ function ItemBlock({
             <span className="block font-semibold wrap-anywhere">
               <span data-slot="name">{item.name}</span>
               {waiting > 0 && (
-                <span data-slot="waiting-on-you" className="ml-2 inline-block rounded-full px-[7px] py-px align-middle text-[11px] font-semibold text-white" style={{ background: '#c2410c' }}>
+                <span data-slot="waiting-on-you" className="ml-2 inline-block rounded-full border border-warning-border bg-warning-bg px-[7px] py-px align-middle text-[11px] font-semibold text-warning">
                   {waiting} waiting on you
                 </span>
               )}
@@ -116,7 +116,7 @@ function ItemBlock({
         <span
           data-slot="status"
           className="order-2 justify-self-end rounded-full border px-[9px] py-[3px] text-xs whitespace-nowrap md:order-3"
-          style={{ color: status.colour, borderColor: status.colour }}
+          style={{ color: status.colour, borderColor: tint(status.colour, 45), background: tint(status.colour, 12) }}
         >
           {status.label}
         </span>

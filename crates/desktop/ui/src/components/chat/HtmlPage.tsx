@@ -16,6 +16,7 @@ import {
   result,
   themeFragment,
 } from '@/lib/page-bootstrap'
+import { openLink } from '@/lib/open-link'
 import { type PageTheme, useHtmlPageTheme } from '@/lib/page-theme'
 import { pageDrop, pagePut } from '@/lib/pages'
 import { MeasuredContext, recall, remember } from '@/lib/measured'
@@ -192,7 +193,7 @@ export function HtmlPage({
           setReport(h)
         },
         onConsole: (l) => setErrors((e) => errorsAfter(e, l)),
-        open: (url) => window.open(url, '_blank', 'noopener,noreferrer'),
+        open: (url) => void openLink(url),
         reply: (msg) => frame.current?.contentWindow?.postMessage(msg, '*'),
       })
     window.addEventListener('message', onMessage)

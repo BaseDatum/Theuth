@@ -528,8 +528,10 @@ pub fn split(text: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
     })
 }
 
-/// Maximum reassembled message size for an authenticated session (32 MiB).
-pub const MAX_AUTH_MSG: usize = 32 * 1024 * 1024;
+/// Maximum reassembled message size for an authenticated session (160 MiB), matching the
+/// local RPC ceiling so single-request base64 attachments (and large responses up to
+/// ~133.3 MiB base64) succeed over remote links.
+pub const MAX_AUTH_MSG: usize = 160 * 1024 * 1024;
 /// Maximum reassembled message size for a guest session (1 MiB).
 pub const MAX_GUEST_MSG: usize = 1024 * 1024;
 /// Maximum concurrent in-flight JSON-RPC dispatches per authenticated connection.
@@ -2625,6 +2627,38 @@ mod tests {
         // After overflow, buffer is cleared and small messages work again.
         let ok = guest_asm.push(&[1, b'o', b'k']).unwrap();
         assert_eq!(ok.as_deref(), Some(&b"ok"[..]));
+    }
+
+    #[test]
+    fn reassembler_accepts_40_mib_auth_and_refuses_oversized_guest() {
+        let payload_len = 40 * 1024 * 1024;
+        let payload: Vec<u8> = (0..payload_len).map(|i| (i % 251) as u8).collect();
+        let mut auth_asm = Reassembler::with_limit(MAX_AUTH_MSG);
+        let mut out = None;
+        for rec in split(&payload) {
+            out = auth_asm
+                .push(&rec)
+                .expect("40 MiB authenticated message must fit under MAX_AUTH_MSG");
+        }
+        assert_eq!(out.as_deref(), Some(payload.as_slice()));
+
+        // Guests remain capped at MAX_GUEST_MSG (1 MiB).
+        let mut guest_asm = Reassembler::with_limit(MAX_GUEST_MSG);
+        let oversized_guest = vec![b'g'; MAX_GUEST_MSG + 1];
+        let mut guest_err = None;
+        for rec in split(&oversized_guest) {
+            if let Err(err) = guest_asm.push(&rec) {
+                guest_err = Some(err);
+                break;
+            }
+        }
+        assert_eq!(
+            guest_err,
+            Some(ReassembleError {
+                limit: MAX_GUEST_MSG
+            }),
+            "guest message over 1 MiB must still be refused"
+        );
     }
 
     /// `null` when the call carries no peer.

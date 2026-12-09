@@ -1,9 +1,10 @@
 import { createBlockSpec, defaultBlockSpecs, filenameFromURL } from '@blocknote/core'
 import { fileConfig, fileToExternalHTML, parseFileBlock } from '@theuth/documents/schema'
 import { isAttachmentPath } from '@/components/editor/noteImages'
+import { openLink } from '@/lib/open-link'
 import { blobOfUrl, extOf, fileSize, fmtBytes, peekBlob, pin, saveBlob, saveOrOfferShare, sharesFiles, triggerDownload, unpin } from '@/lib/files'
 import { notify as toast } from '@/lib/notify'
-import { isDesktop, openExternal } from '@/lib/platform'
+import { isDesktop } from '@/lib/platform'
 import { useConnection } from '@/store/connection'
 
 // Read at call time, not module init: `defaultBlockSpecs` comes from the BlockNote vendor chunk (release chunk order).
@@ -192,7 +193,7 @@ export const fileBlock = createBlockSpec(fileConfig, {
           if (resolved) void downloadResolvedUrl(resolved, displayName)
         })
       } else if (isExternal) {
-        openExternal(url)
+        void openLink(url, { forceSystem: true })
       } else if (url.startsWith('blob:')) {
         void downloadResolvedUrl(url, displayName)
       }
