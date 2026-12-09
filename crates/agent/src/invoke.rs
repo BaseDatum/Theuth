@@ -440,6 +440,7 @@ impl InvokeTool {
     }
 
     /// Construct with a custom [`InvokeBackend`] (used by unit/integration tests).
+    #[cfg(test)]
     pub(crate) fn with_backend(backend: Arc<dyn InvokeBackend>) -> Self {
         Self { backend }
     }
@@ -607,7 +608,7 @@ impl InvokeTool {
         // Schema mode: validate attempt 1.
         let first_err = match parse_and_validate(&reply1.text, &validator) {
             Ok(val) => {
-                let text = serde_json::to_string(&val).unwrap_or_else(|_| reply1.text);
+                let text = serde_json::to_string(&val).unwrap_or(reply1.text);
                 store_record(
                     cx.session,
                     &cx.call_id,
@@ -709,7 +710,7 @@ impl InvokeTool {
 
         match parse_and_validate(&reply2.text, &validator) {
             Ok(val) => {
-                let text = serde_json::to_string(&val).unwrap_or_else(|_| reply2.text);
+                let text = serde_json::to_string(&val).unwrap_or(reply2.text);
                 store_record(
                     cx.session,
                     &cx.call_id,
@@ -1141,13 +1142,15 @@ gathered = await asyncio.gather(
             );
 
             // Verify dict/list kwargs were rendered as compact JSON in `<var name="meta">`.
-            let bodies = fake.bodies.lock();
-            assert!(
-                bodies
-                    .iter()
-                    .any(|b| b.contains(r#"<var name=\"meta\">{\"k\":[1,2]}</var>"#)),
-                "expected JSON-rendered dict var in prompt bodies: {bodies:#?}"
-            );
+            {
+                let bodies = fake.bodies.lock();
+                assert!(
+                    bodies
+                        .iter()
+                        .any(|b| b.contains(r#"<var name=\"meta\">{\"k\":[1,2]}</var>"#)),
+                    "expected JSON-rendered dict var in prompt bodies: {bodies:#?}"
+                );
+            }
 
             // Verify UI InvokeCallRecord attached to each inner `ToolCallFinished` event (`cell1.<n>`).
             let mut records = Vec::new();
@@ -1299,12 +1302,14 @@ assert "BUDGET_BLOCKED_RAW_PAYLOAD" in err_budget, err_budget
             // Total provider hits: 1 (valid) + 2 (retry) + 2 (double fail) + 1 (budget blocked) = 6.
             assert_eq!(fake.hits.load(Ordering::SeqCst), 6);
             // Verify retry prompt (request index 2) carried the validation error from attempt 1.
-            let bodies = fake.bodies.lock();
-            assert!(
-                bodies[2].contains("score") && bodies[2].contains("not-an-int"),
-                "retry prompt must include validation error and previous reply: {}",
-                bodies[2]
-            );
+            {
+                let bodies = fake.bodies.lock();
+                assert!(
+                    bodies[2].contains("score") && bodies[2].contains("not-an-int"),
+                    "retry prompt must include validation error and previous reply: {}",
+                    bodies[2]
+                );
+            }
             repl.close().await;
         });
     }
