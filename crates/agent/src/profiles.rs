@@ -88,6 +88,48 @@ pub struct ProfileSummary {
     pub token_model: String,
 }
 
+/// Wire reply of `profile_measure`: measured token size of an unsaved [`Profile`]
+/// versus `Everything`, computed from actually assembled `ChatRequest`s.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, kameo::Reply)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ProfileMeasureResult {
+    /// Measured token count of the profile from its assembled `ChatRequest`
+    /// (identical to `profiles_list`'s `token_size`).
+    pub token_size: u64,
+    /// Measured token count of the unrestricted `Everything` loadout on the same catalog/config.
+    pub everything_size: u64,
+    /// Exact serialized bytes of the profile's assembled `ChatRequest`.
+    pub measured_bytes: usize,
+    /// Exact serialized bytes of the `Everything` assembled `ChatRequest`.
+    pub everything_measured_bytes: usize,
+    /// Model id whose bytes-per-token ratio was used for both measurements.
+    pub token_model: String,
+}
+
+/// Output of [`measure_profile_vs_everything`], shared by `profile_measure` and `profile_draft`.
+pub struct MeasuredProfile {
+    /// Full resolved summary and measured token size for the target profile.
+    pub summary: ProfileSummary,
+    /// Measured token count of the unrestricted `Everything` loadout on the same catalog/config.
+    pub everything_size: u64,
+    /// Exact serialized bytes of the `Everything` assembled `ChatRequest`.
+    pub everything_measured_bytes: usize,
+}
+
+impl MeasuredProfile {
+    /// Convert to the compact wire reply for `profile_measure`.
+    #[must_use]
+    pub fn into_measure_result(self) -> ProfileMeasureResult {
+        ProfileMeasureResult {
+            token_size: self.summary.token_size,
+            everything_size: self.everything_size,
+            measured_bytes: self.summary.measured_bytes,
+            everything_measured_bytes: self.everything_measured_bytes,
+            token_model: self.summary.token_model,
+        }
+    }
+}
+
 /// Wire reply of `session_loadout`: the session's effective frozen loadout plus its logged
 /// on-request group loads with timestamps.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, kameo::Reply)]
@@ -406,6 +448,47 @@ pub fn summarize_profile(
         measured_bytes: assembled.measured_bytes,
         token_size: assembled.token_size,
         token_model: model.to_owned(),
+    })
+}
+
+/// Shared measurement path for `profile_measure` and `profile_draft`: resolves `profile`
+/// and `SessionLoadout::everything(0)` against the same catalog, prompts, and engine config,
+/// measuring both from actually assembled `ChatRequest`s via `tokens::estimate`.
+#[allow(clippy::too_many_arguments)]
+pub fn measure_profile_vs_everything(
+    data_dir: &Path,
+    profile: &Profile,
+    catalog: &[(ToolSpec, ToolSource)],
+    plugin_prompts: Vec<(&'static str, String)>,
+    runtime_only: bool,
+    status_tool: bool,
+    has_pool: bool,
+    model: &str,
+) -> Result<MeasuredProfile, String> {
+    let summary = summarize_profile(
+        data_dir,
+        profile,
+        catalog,
+        plugin_prompts.clone(),
+        runtime_only,
+        status_tool,
+        has_pool,
+        model,
+    )?;
+    let everything = assemble_profile_request(
+        data_dir,
+        &SessionLoadout::everything(0),
+        catalog,
+        plugin_prompts,
+        runtime_only,
+        status_tool,
+        has_pool,
+        model,
+    );
+    Ok(MeasuredProfile {
+        summary,
+        everything_size: everything.token_size,
+        everything_measured_bytes: everything.measured_bytes,
     })
 }
 

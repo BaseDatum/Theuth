@@ -9,7 +9,8 @@ use runtime::SessionId;
 use tools::{ListPrompts, ListToolCatalog, Profile, REGISTRY_ACTOR, ToolRegistry};
 
 use crate::profiles::{
-    self, ProfileSummary, RestartWithProfilesResult, SessionLoadoutInfo, summarize_profile,
+    self, ProfileMeasureResult, ProfileSummary, RestartWithProfilesResult, SessionLoadoutInfo,
+    measure_profile_vs_everything, summarize_profile,
 };
 use crate::supervisor::{Agents, GetProfileMeasureConfig, GetSessionLoadout, RestartWithProfiles};
 
@@ -21,6 +22,10 @@ pub trait ProfilesApi {
     /// narrowed skills, and token size MEASURED from an actually assembled request.
     #[method(name = "profiles_list", with_extensions)]
     async fn profiles_list(&self) -> RpcResult<Vec<ProfileSummary>>;
+    /// Measure an unsaved tool profile against `Everything` using the same assembled-request
+    /// path as `profiles_list` and `profile_draft` (writes nothing to disk).
+    #[method(name = "profile_measure", with_extensions)]
+    async fn profile_measure(&self, profile: Profile) -> RpcResult<ProfileMeasureResult>;
     /// Create or update `<data_dir>/profiles/<name>.yaml` and return the normalized profile.
     #[method(name = "profile_put", with_extensions)]
     async fn profile_put(&self, profile: Profile) -> RpcResult<Profile>;
@@ -67,6 +72,29 @@ impl ProfilesApiServer for Server {
             out.push(summary);
         }
         Ok(out)
+    }
+
+    async fn profile_measure(
+        &self,
+        ext: &Extensions,
+        profile: Profile,
+    ) -> RpcResult<ProfileMeasureResult> {
+        rpc_core::owner(ext)?;
+        let catalog = ask::<ToolRegistry, _>(REGISTRY_ACTOR, ListToolCatalog).await?;
+        let plugin_prompts = ask::<ToolRegistry, _>(REGISTRY_ACTOR, ListPrompts).await?;
+        let cfg = ask::<Agents, _>(crate::AGENT_ACTOR, GetProfileMeasureConfig).await?;
+        measure_profile_vs_everything(
+            &self.rt.data_dir,
+            &profile,
+            &catalog,
+            plugin_prompts,
+            cfg.runtime_only,
+            cfg.status_tool,
+            cfg.has_pool,
+            &cfg.model,
+        )
+        .map(crate::profiles::MeasuredProfile::into_measure_result)
+        .map_err(failed)
     }
 
     async fn profile_put(&self, ext: &Extensions, profile: Profile) -> RpcResult<Profile> {

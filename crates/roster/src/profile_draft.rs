@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
-use agent::profiles::{assemble_profile_request, summarize_profile};
+use agent::profiles::measure_profile_vs_everything;
 use agent::{AGENT_ACTOR, Agents, GetProfileMeasureConfig};
 use kameo::actor::ActorRef;
 use runtime::Runtime;
@@ -20,8 +20,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tools::builtins::{BUILTIN_CATEGORY_PREFIX, CATEGORIES};
 use tools::profiles::{
-    BASE_TOOLS, GroupState, Profile, SINGLE_TOOL_PREFIX, SessionLoadout, normalize_profile,
-    profile_path, put_profile, validate_profile_name,
+    BASE_TOOLS, GroupState, Profile, SINGLE_TOOL_PREFIX, normalize_profile, profile_path,
+    put_profile, validate_profile_name,
 };
 use tools::{
     ListPrompts, ListServers, ListToolCatalog, MCP_ACTOR, Mcp, REGISTRY_ACTOR, Risk, Tool, ToolCx,
@@ -466,34 +466,25 @@ impl Tool for ProfileDraftTool {
             }
         };
 
-        // Measure the draft through the exact same assembled-request path as `profiles_list`.
-        let summary = match summarize_profile(
+        // Measure the draft vs Everything through the shared assembled-request path
+        // (`measure_profile_vs_everything`, also behind `profile_measure` and `profiles_list`).
+        let measured = match measure_profile_vs_everything(
             &self.rt.data_dir,
             &profile,
-            &catalog,
-            plugin_prompts.clone(),
-            cfg.runtime_only,
-            cfg.status_tool,
-            cfg.has_pool,
-            &cfg.model,
-        ) {
-            Ok(s) => s,
-            Err(e) => {
-                return Ok(ToolOutput::err(format!(
-                    "profile_draft: measure draft: {e}"
-                )));
-            }
-        };
-        let everything = assemble_profile_request(
-            &self.rt.data_dir,
-            &SessionLoadout::everything(0),
             &catalog,
             plugin_prompts,
             cfg.runtime_only,
             cfg.status_tool,
             cfg.has_pool,
             &cfg.model,
-        );
+        ) {
+            Ok(m) => m,
+            Err(e) => {
+                return Ok(ToolOutput::err(format!(
+                    "profile_draft: measure draft: {e}"
+                )));
+            }
+        };
 
         let exists = profile_path(&self.rt.data_dir, &profile.name).exists();
         let draft_id = format!("pd-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
@@ -501,17 +492,17 @@ impl Tool for ProfileDraftTool {
             draft_id: draft_id.clone(),
             name: profile.name.clone(),
             description: profile.description.clone(),
-            groups: summary.groups,
+            groups: measured.summary.groups,
             skills: profile.skills.clone(),
             mcp: profile.mcp.clone(),
             tools: profile.tools.clone(),
             assign_to: assign_to.clone(),
             exists,
-            token_size: summary.token_size,
-            measured_bytes: summary.measured_bytes,
-            everything_token_size: everything.token_size,
-            everything_measured_bytes: everything.measured_bytes,
-            token_model: summary.token_model,
+            token_size: measured.summary.token_size,
+            measured_bytes: measured.summary.measured_bytes,
+            everything_token_size: measured.everything_size,
+            everything_measured_bytes: measured.everything_measured_bytes,
+            token_model: measured.summary.token_model,
         };
 
         ProfileDraftStore::for_runtime(&self.rt).insert(

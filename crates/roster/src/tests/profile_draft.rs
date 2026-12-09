@@ -686,3 +686,106 @@ fn agent_with_roster_group_off_cannot_see_or_call_profile_draft() {
         );
     });
 }
+
+/// Scope addition test: `profile_measure(P)` on an unsaved profile matches `profiles_list`'s
+/// measured `token_size` after `profile_put(P)`, and `everything_size` equals Everything's
+/// measured size from the assembled request.
+#[test]
+fn profile_measure_matches_profiles_list_and_everything_size() {
+    with_engine_lock(async {
+        let h = setup_harness("pd-measure-rpc").await;
+
+        let unsaved = Profile {
+            name: "3d-printing".into(),
+            description: Some("Parametric 3D modeling and export".into()),
+            groups: BTreeMap::from([
+                ("3d".into(), GroupState::Included),
+                ("files".into(), GroupState::Included),
+                ("shell".into(), GroupState::OnRequest),
+            ]),
+            skills: vec!["forma".into()],
+            mcp: vec![],
+            tools: vec![],
+        };
+
+        // Guest connection is refused (same owner audience as `profiles_list`).
+        let (guest_peer, _guest_guard) = rpc_core::RpcPeer::open_guest([1u8; 32], [2u8; 32]);
+        let mut guest_ext = Extensions::new();
+        guest_ext.insert(guest_peer);
+        let guest_err = h
+            .server
+            .profile_measure(&guest_ext, unsaved.clone())
+            .await
+            .unwrap_err();
+        assert!(
+            guest_err.message().contains("owner only"),
+            "guest must be refused by profile_measure: {guest_err}"
+        );
+
+        // Measure BEFORE saving: writes nothing to disk.
+        let measured = h
+            .server
+            .profile_measure(&h.owner_ext, unsaved.clone())
+            .await
+            .unwrap();
+        assert!(
+            !profile_path(&h.data, "3d-printing").exists(),
+            "profile_measure must not write any profile file"
+        );
+        assert!(measured.token_size > 0);
+        assert!(
+            measured.token_size < measured.everything_size,
+            "narrow profile ({}) must measure smaller than Everything ({})",
+            measured.token_size,
+            measured.everything_size
+        );
+
+        // Independent Everything measurement from assembled request must match `everything_size`.
+        let catalog = h.reg.ask(ListToolCatalog).await.unwrap();
+        let prompts = h.reg.ask(ListPrompts).await.unwrap();
+        let cfg = h.agents.ask(agent::GetProfileMeasureConfig).await.unwrap();
+        let everything = assemble_profile_request(
+            &h.data,
+            &tools::profiles::SessionLoadout::everything(0),
+            &catalog,
+            prompts,
+            cfg.runtime_only,
+            cfg.status_tool,
+            cfg.has_pool,
+            &cfg.model,
+        );
+        assert_eq!(
+            measured.everything_size, everything.token_size,
+            "profile_measure everything_size must equal Everything's measured assembled token size"
+        );
+        assert_eq!(
+            measured.everything_measured_bytes,
+            everything.measured_bytes
+        );
+
+        // Also matches `profile_draft`'s card measurement (shared path).
+        let draft_out = h
+            .tool
+            .call(sample_3d_args(None), tool_cx(&h))
+            .await
+            .unwrap();
+        let card: ProfileDraftCard =
+            serde_json::from_value(draft_out.structured.expect("card payload")).unwrap();
+        assert_eq!(measured.token_size, card.token_size);
+        assert_eq!(measured.everything_size, card.everything_token_size);
+
+        // Save via `profile_put` and compare against `profiles_list`.
+        h.server.profile_put(&h.owner_ext, unsaved).await.unwrap();
+        let listed = h.server.profiles_list(&h.owner_ext).await.unwrap();
+        let saved = listed
+            .iter()
+            .find(|p| p.name == "3d-printing")
+            .expect("saved profile in profiles_list");
+        assert_eq!(
+            measured.token_size, saved.token_size,
+            "profile_measure(P).token_size must equal profiles_list's token_size after profile_put(P)"
+        );
+        assert_eq!(measured.measured_bytes, saved.measured_bytes);
+        assert_eq!(measured.token_model, saved.token_model);
+    });
+}

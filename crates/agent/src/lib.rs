@@ -394,8 +394,9 @@ pub use supervisor::{
 };
 #[cfg(not(target_os = "ios"))]
 pub use profiles::{
-    LOAD_GROUP_NAME, LoadGroupArgs, ProfileSummary, RestartWithProfilesResult, SessionLoadoutEvent,
-    SessionLoadoutInfo,
+    LOAD_GROUP_NAME, LoadGroupArgs, MeasuredProfile, ProfileMeasureResult, ProfileSummary,
+    RestartWithProfilesResult, SessionLoadoutEvent, SessionLoadoutInfo,
+    measure_profile_vs_everything,
 };
 pub use supervisor::{
     GetProfileMeasureConfig, GetSessionLoadout, InstallSessionLoadout, ProfileMeasureConfig,

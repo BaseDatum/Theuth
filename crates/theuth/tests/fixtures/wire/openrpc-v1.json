@@ -61262,6 +61262,47 @@
         ],
         "type": "object"
       },
+      "method.agent.output.ProfileMeasureResult": {
+        "description": "Wire reply of `profile_measure`: measured token size of an unsaved [`Profile`]\nversus `Everything`, computed from actually assembled `ChatRequest`s.",
+        "properties": {
+          "everything_measured_bytes": {
+            "description": "Exact serialized bytes of the `Everything` assembled `ChatRequest`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "everything_size": {
+            "description": "Measured token count of the unrestricted `Everything` loadout on the same catalog/config.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "measured_bytes": {
+            "description": "Exact serialized bytes of the profile's assembled `ChatRequest`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "token_model": {
+            "description": "Model id whose bytes-per-token ratio was used for both measurements.",
+            "type": "string"
+          },
+          "token_size": {
+            "description": "Measured token count of the profile from its assembled `ChatRequest`\n(identical to `profiles_list`'s `token_size`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "token_size",
+          "everything_size",
+          "measured_bytes",
+          "everything_measured_bytes",
+          "token_model"
+        ],
+        "type": "object"
+      },
       "method.agent.output.ProfileSummary": {
         "description": "Wire reply of `profiles_list`: one profile's resolved groups, prompt sections, skills,\nand token size MEASURED from an actually assembled request (`ChatRequest`).",
         "properties": {
@@ -75234,6 +75275,47 @@
             "type": "array"
           }
         },
+        "type": "object"
+      },
+      "method.agent.receiver.ProfileMeasureResult": {
+        "description": "Wire reply of `profile_measure`: measured token size of an unsaved [`Profile`]\nversus `Everything`, computed from actually assembled `ChatRequest`s.",
+        "properties": {
+          "everything_measured_bytes": {
+            "description": "Exact serialized bytes of the `Everything` assembled `ChatRequest`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "everything_size": {
+            "description": "Measured token count of the unrestricted `Everything` loadout on the same catalog/config.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "measured_bytes": {
+            "description": "Exact serialized bytes of the profile's assembled `ChatRequest`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "token_model": {
+            "description": "Model id whose bytes-per-token ratio was used for both measurements.",
+            "type": "string"
+          },
+          "token_size": {
+            "description": "Measured token count of the profile from its assembled `ChatRequest`\n(identical to `profiles_list`'s `token_size`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "token_size",
+          "everything_size",
+          "measured_bytes",
+          "everything_measured_bytes",
+          "token_model"
+        ],
         "type": "object"
       },
       "method.agent.receiver.ProfileSummary": {
@@ -200266,6 +200348,32 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "roster"
+    },
+    {
+      "name": "profile_measure",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "profile",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.Profile"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.ProfileMeasureResult"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.ProfileMeasureResult"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
     },
     {
       "name": "profile_put",
