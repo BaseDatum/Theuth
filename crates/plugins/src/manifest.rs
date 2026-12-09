@@ -199,6 +199,8 @@ pub(crate) struct Manifest {
     pub tools: Vec<ToolDecl>,
     /// Host-brokered powers.
     pub capabilities: Capabilities,
+    /// Optional suggested tool profile offered to the owner (never applied silently).
+    pub suggested_profile: Option<tools::Profile>,
     /// The parsed manifest as JSON (env unexpanded) → `PluginDetail.manifest`.
     pub json: Value,
 }
@@ -428,6 +430,8 @@ pub(crate) fn parse(text: &str) -> Result<Parsed, Issues> {
     let capabilities = present(top, "capabilities")
         .map(|c| capability_list(&mut v, c))
         .unwrap_or_default();
+    let suggested_profile =
+        present(top, "suggested_profile").and_then(|s| suggested_profile_decl(&mut v, s, &name));
 
     if !v.errors.is_empty() {
         return Err((v.errors, v.warnings));
@@ -449,6 +453,7 @@ pub(crate) fn parse(text: &str) -> Result<Parsed, Issues> {
             placements,
             tools,
             capabilities,
+            suggested_profile,
             json,
         },
         warnings: v.warnings,
@@ -780,6 +785,7 @@ const TOP_KEYS: &[&str] = &[
     "placements",
     "tools",
     "capabilities",
+    "suggested_profile",
 ];
 const RESERVED_KINDS: &[&str] = &["header", "composer", "card", "tray", "settings", "view"];
 /// `agent.events` types that carry text people send theuth from channels.
@@ -919,6 +925,28 @@ fn env_map(v: &mut V, val: &Value) -> BTreeMap<String, String> {
     m.iter()
         .filter_map(|(k, x)| v.scalar(&ptr("/env", k), x).map(|s| (k.clone(), s)))
         .collect()
+}
+
+fn suggested_profile_decl(v: &mut V, val: &Value, plugin_name: &str) -> Option<tools::Profile> {
+    let _ = v.map("/suggested_profile", val)?;
+    let parsed: tools::Profile = match serde_json::from_value(val.clone()) {
+        Ok(p) => p,
+        Err(e) => {
+            v.err(
+                "/suggested_profile",
+                format!("invalid suggested_profile: {e}"),
+            );
+            return None;
+        }
+    };
+    let source = format!("plugin:{plugin_name}");
+    match tools::profiles::normalize_suggested_profile(&source, parsed) {
+        Ok(norm) => Some(norm),
+        Err(e) => {
+            v.err("/suggested_profile", e);
+            None
+        }
+    }
 }
 
 fn watch_globs(v: &mut V, val: &Value) -> Vec<String> {
