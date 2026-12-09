@@ -1,27 +1,27 @@
 import { expect, test } from 'vitest'
 import type { Item, ItemCounts, ItemStatus } from '@/rpc/bindings/method.tasks.output'
-import { ITEM_STATUS, SEGMENTS, countLine, segments, splitItems } from './item-status'
+import { ITEM_STATUS, SEGMENTS, countLine, segments, splitItems, tint } from './item-status'
 
 const counts = (c: Partial<ItemCounts> = {}): ItemCounts => ({ backlog: 0, todo: 0, doing: 0, review: 0, blocked: 0, done: 0, cancelled: 0, ...c })
 const item = (name: string, status: ItemStatus, o: Partial<Item> = {}): Item =>
   ({ id: name, name, outcome: '', owner: { type: 'user' }, project: null, is_upkeep: false, created_ms: 0, closed_ms: null, status, counts: counts(), waiting_on_you: [], cross_item_edges: [], tasks: [], events: [], ...o }) as Item
 
-test('the status table: the five engine statuses, the mock labels and colours', () => {
+test('the status table: the five engine statuses, the labels and theme-token colours', () => {
   expect(Object.keys(ITEM_STATUS).sort()).toEqual(['done', 'in_review', 'moving', 'ready', 'waiting'])
-  expect(ITEM_STATUS.moving).toMatchObject({ label: 'Moving', colour: '#16a34a' })
-  expect(ITEM_STATUS.in_review).toMatchObject({ label: 'In review', colour: '#2563eb' })
-  expect(ITEM_STATUS.waiting).toMatchObject({ label: 'Waiting', colour: '#d97706' })
-  expect(ITEM_STATUS.ready).toMatchObject({ label: 'Ready', colour: '#6b7280' })
+  expect(ITEM_STATUS.moving).toMatchObject({ label: 'Moving', colour: 'var(--status-success-fg)' })
+  expect(ITEM_STATUS.in_review).toMatchObject({ label: 'In review', colour: 'var(--status-info-fg)' })
+  expect(ITEM_STATUS.waiting).toMatchObject({ label: 'Waiting', colour: 'var(--status-warning-fg)' })
+  expect(ITEM_STATUS.ready).toMatchObject({ label: 'Ready', colour: 'var(--muted-foreground)' })
   expect(ITEM_STATUS.done.label).toBe('Done')
-  expect(ITEM_STATUS.done.colour).toMatch(/^#[0-9a-f]{6}$/i)
+  expect(ITEM_STATUS.done.colour).toBe('var(--fg-tertiary)')
 })
 
-test('the bar draws doing, review, blocked, ready in that order with the mock colours', () => {
+test('the bar draws doing, review, blocked, ready in that order with theme-token colours', () => {
   expect(SEGMENTS.map((s) => [s.key, s.colour])).toEqual([
-    ['doing', '#16a34a'],
-    ['review', '#2563eb'],
-    ['blocked', '#d97706'],
-    ['todo', '#9ca3af'],
+    ['doing', 'var(--status-success-fg)'],
+    ['review', 'var(--status-info-fg)'],
+    ['blocked', 'var(--status-warning-fg)'],
+    ['todo', 'var(--fg-tertiary)'],
   ])
 })
 
@@ -74,4 +74,8 @@ test('splitItems: Upkeep is never in the done fold, whatever status it carries',
 
 test('splitItems: nothing in, nothing out', () => {
   expect(splitItems([])).toEqual({ open: [], done: [] })
+})
+
+test('tint is a token mixed into transparent, never a literal', () => {
+  expect(tint(ITEM_STATUS.waiting.colour, 12)).toBe('color-mix(in srgb, var(--status-warning-fg) 12%, transparent)')
 })

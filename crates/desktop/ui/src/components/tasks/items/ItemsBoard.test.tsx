@@ -85,7 +85,7 @@ test('a row shows the item name, outcome and the engine status as a pill', async
   expect(slot(row(host, 'i-upkeep'), 'status')?.textContent).toBe('Ready')
   expect(slot(row(host, 'i-quiet'), 'status')?.textContent).toBe('In review')
   // The pill carries the status colour, not a status inferred from the tasks (the quiet item has none).
-  expect((slot(tools, 'status') as HTMLElement).style.color).toBe('rgb(22, 163, 74)')
+  expect((slot(tools, 'status') as HTMLElement).style.color).toBe('var(--status-success-fg)')
 })
 
 test('the done status reads Done', async () => {
