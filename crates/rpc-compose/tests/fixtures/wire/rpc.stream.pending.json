@@ -16,7 +16,8 @@
               "command": "rm sample"
             },
             "risk": "destructive",
-            "human_only": false
+            "human_only": false,
+            "deadline_ms": "<deadline-ms>"
           }
         ],
         "asks": [

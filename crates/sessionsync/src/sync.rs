@@ -34,33 +34,52 @@ use std::time::{Duration, Instant};
 use agent::AgentEvent;
 use agent::store::Store;
 use anyhow::Context as _;
-use bytes::Bytes;
-use futures::stream::{SplitSink, SplitStream};
+use bytes::{Buf as _, BytesMut};
 use futures::{SinkExt as _, StreamExt as _};
 use kameo::actor::ActorRef;
 use parking_lot::Mutex;
 use replica::{ByteStream, PeerId};
 use runtime::{Runtime, SessionId};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::{Notify, broadcast, mpsc};
-use tokio_util::codec::{Framed, FramedParts, LengthDelimitedCodec};
+use sha2::{Digest as _, Sha256};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf, ReadHalf, WriteHalf};
+use tokio::sync::{Notify, Semaphore, broadcast, mpsc};
+use tokio_util::codec::{Framed, FramedRead, FramedWrite, LengthDelimitedCodec};
+use tracing::instrument::WithSubscriber as _;
 
 use crate::apply::{Applied, apply_log_row_offloaded};
 use crate::snapshot;
 use crate::types::{
-    CAP_CHUNKED_SNAPSHOT, LogRow, MAX_FRAME, Msg, PeerSync, SnapshotCursor, SnapshotProgress,
-    SnapshotState, schema_behind, schema_label,
+    CAP_CHUNKED_SNAPSHOT, CAP_ROW_CHUNKS, FRAME_CAP, LogRow, MAX_FRAME, Msg, PeerSync,
+    SnapshotCursor, SnapshotProgress, SnapshotState, schema_behind, schema_label,
 };
 
 /// Rows per [`Msg::Log`] frame during catch-up (and per log page read);
 /// also how many rows of a relayed origin may wait behind a gap.
 pub const BATCH_ROWS: usize = 5000;
-/// Changeset bytes per [`Msg::Log`] frame during catch-up: small frames
-/// keep a slow link moving (a single bigger row still goes alone).
+/// Changeset bytes per [`Msg::Log`] frame during catch-up for legacy peers
+/// without [`CAP_ROW_CHUNKS`]: small frames keep a slow link moving (a single
+/// bigger row still goes alone).
 pub const BATCH_BYTES: usize = 4 * 1024 * 1024;
-/// Largest changeset one log row may carry in a [`Msg::Log`] frame; a
-/// bigger row (a fork of a long session) is shipped as a snapshot instead.
+/// Largest changeset one log row may carry (in a legacy [`Msg::Log`] frame or
+/// reassembled from [`Msg::LogChunk`] frames); a bigger row (a fork of a long
+/// session) is shipped as a snapshot instead.
 pub const ROW_MAX: usize = MAX_FRAME - 1024 * 1024;
+/// Length-delimited codec prefix bytes (`u32` big-endian) reserved when sizing
+/// capped frames so both the frame body and wire record stay `<= FRAME_CAP`.
+const FRAME_PREFIX_LEN: usize = 4;
+/// Conservative upper bound on per-`LogRow` postcard framing bytes (seq +
+/// epoch + three length varints = 30 B max).
+const ROW_WIRE_OVERHEAD: usize = 64;
+/// Headroom reserved for postcard cursor/table metadata in `Msg::SnapshotChunk`
+/// when talking to a [`CAP_ROW_CHUNKS`] peer so snapshot chunks also stay
+/// within [`FRAME_CAP`].
+const SNAPSHOT_CHUNK_HEADROOM: usize = 16 * 1024;
+/// Maximum queued inbound payload bytes waiting between the stream reader task
+/// and the SQLite applier task so the reader keeps draining the transport
+/// while SQLite applies the current batch without unbounded memory growth.
+const INBOUND_APPLY_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum queued inbound items waiting between reader and applier.
+const INBOUND_APPLY_ITEMS: usize = 64;
 /// Relay feed depth before a slow stream re-checks the relayed origins.
 const RELAY_CAPACITY: usize = 1024;
 /// How long a gap before out-of-order rows may stay open before the stream resyncs.
@@ -282,6 +301,18 @@ pub struct Node {
     /// Tests: optional hook invoked after each `Msg::SnapshotAck` on sender.
     #[cfg(test)]
     on_snapshot_chunk_ack: Mutex<Option<ChunkAckHook>>,
+    /// Tests: `(tag, encoded_len)` of every frame written through `Out::put`.
+    #[cfg(test)]
+    frames_sent: Mutex<Vec<(u8, usize)>>,
+    /// Tests: number of sync streams entered on this node.
+    #[cfg(test)]
+    stream_starts: AtomicU64,
+    /// Tests: override [`SEND_STALL`] when `Some`.
+    #[cfg(test)]
+    send_stall_override: Mutex<Option<Duration>>,
+    /// Tests: artificial delay inside `receive_log` to simulate a slow SQLite apply.
+    #[cfg(test)]
+    apply_delay: Mutex<Option<Duration>>,
 }
 
 /// Tests: per-chunk extraction stats observed on the sender.
@@ -421,7 +452,7 @@ impl Node {
             reports: Mutex::default(),
             harness_ttl,
             schema: AtomicU32::new(agent::store::SESSIONS_WIRE_SCHEMA),
-            caps: AtomicU32::new(CAP_CHUNKED_SNAPSHOT),
+            caps: AtomicU32::new(CAP_CHUNKED_SNAPSHOT | CAP_ROW_CHUNKS),
             db_path: Mutex::new(db_path),
             peer_confirmed: Mutex::default(),
             peer_snapshot_resumes: Mutex::default(),
@@ -462,6 +493,14 @@ impl Node {
             snapshot_resumed_from: Mutex::default(),
             #[cfg(test)]
             on_snapshot_chunk_ack: Mutex::default(),
+            #[cfg(test)]
+            frames_sent: Mutex::default(),
+            #[cfg(test)]
+            stream_starts: AtomicU64::new(0),
+            #[cfg(test)]
+            send_stall_override: Mutex::default(),
+            #[cfg(test)]
+            apply_delay: Mutex::default(),
         })
     }
 
@@ -473,10 +512,57 @@ impl Node {
         self.caps.load(Ordering::Relaxed)
     }
 
+    fn send_stall(&self) -> Duration {
+        #[cfg(test)]
+        {
+            self.send_stall_override.lock().unwrap_or(SEND_STALL)
+        }
+        #[cfg(not(test))]
+        {
+            SEND_STALL
+        }
+    }
+
     /// Tests: pretend to be a binary on agent schema `v` from the next stream on.
     #[cfg(test)]
     pub(crate) fn set_schema(&self, v: u32) {
         self.schema.store(v, Ordering::Relaxed);
+    }
+
+    /// Tests: override the capability bitmask advertised in `Hello`.
+    #[cfg(test)]
+    pub(crate) fn set_caps(&self, caps: u32) {
+        self.caps.store(caps, Ordering::Relaxed);
+    }
+
+    /// Tests: `(tag, encoded_len)` of every frame written through `Out::put`.
+    #[cfg(test)]
+    pub(crate) fn frames_sent(&self) -> Vec<(u8, usize)> {
+        self.frames_sent.lock().clone()
+    }
+
+    /// Tests: clear recorded outbound frame sizes.
+    #[cfg(test)]
+    pub(crate) fn clear_frames_sent(&self) {
+        self.frames_sent.lock().clear();
+    }
+
+    /// Tests: count of sync streams started on this node.
+    #[cfg(test)]
+    pub(crate) fn stream_starts(&self) -> u64 {
+        self.stream_starts.load(Ordering::Relaxed)
+    }
+
+    /// Tests: override [`SEND_STALL`] on this node.
+    #[cfg(test)]
+    pub(crate) fn set_send_stall(&self, stall: Duration) {
+        *self.send_stall_override.lock() = Some(stall);
+    }
+
+    /// Tests: inject an artificial delay per `receive_log` call.
+    #[cfg(test)]
+    pub(crate) fn set_apply_delay(&self, delay: Duration) {
+        *self.apply_delay.lock() = Some(delay);
     }
 
     /// Tests: override the snapshot circuit-breaker `(min, max)` backoff bounds.
@@ -1206,27 +1292,129 @@ impl AsyncWrite for Counted {
     }
 }
 
-/// `framed` over a [`Counted`] stream (buffers kept), and its byte counter.
-fn counted(framed: Stream) -> (Stream, Arc<AtomicU64>) {
+/// Serves any bytes already buffered in `Framed::read_buf` during the `Hello`
+/// exchange before delegating to `inner`, so `FramedRead` always wakes and
+/// decodes pipelined frames immediately instead of waiting for new I/O.
+struct PrependRead<R> {
+    prefix: BytesMut,
+    inner: R,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for PrependRead<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if !self.prefix.is_empty() {
+            let n = self.prefix.len().min(buf.remaining());
+            buf.put_slice(&self.prefix[..n]);
+            self.prefix.advance(n);
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+type InboundStream = FramedRead<PrependRead<ReadHalf<Counted>>, LengthDelimitedCodec>;
+type OutboundSink = FramedWrite<WriteHalf<Counted>, LengthDelimitedCodec>;
+
+/// Split `framed` over a [`Counted`] stream into independent read/write codec
+/// halves (preserving any already-buffered bytes), plus its outbound byte counter.
+fn split_counted(framed: Stream) -> (OutboundSink, InboundStream, Arc<AtomicU64>) {
     let written = Arc::new(AtomicU64::new(0));
     let parts = framed.into_parts();
-    let io: Box<dyn ByteStream> = Box::new(Counted {
+    let (read_half, write_half) = tokio::io::split(Counted {
         inner: parts.io,
         written: written.clone(),
     });
-    let mut next = FramedParts::new::<Bytes>(io, parts.codec);
-    next.read_buf = parts.read_buf;
-    next.write_buf = parts.write_buf;
-    (Framed::from_parts(next), written)
+    let inbound = FramedRead::new(
+        PrependRead {
+            prefix: parts.read_buf,
+            inner: read_half,
+        },
+        LengthDelimitedCodec::builder()
+            .max_frame_length(MAX_FRAME)
+            .new_codec(),
+    );
+    let mut sink = FramedWrite::new(
+        write_half,
+        LengthDelimitedCodec::builder()
+            .max_frame_length(MAX_FRAME)
+            .new_codec(),
+    );
+    sink.write_buffer_mut().extend_from_slice(&parts.write_buf);
+    (sink, inbound, written)
 }
 
-/// The writing half of a stream, and the replies (acks) the reading half
-/// queued for it; replies go out ahead of every frame the writer sends.
+/// Non-blocking coalescing queue of cumulative [`Msg::Ack`] replies per origin
+/// so the applier/reader never blocks on outbound backpressure when sending acks.
+#[derive(Default)]
+struct AckQueue {
+    pending: Mutex<HashMap<PeerId, u64>>,
+    notify: Notify,
+}
+
+impl AckQueue {
+    fn push(&self, origin: PeerId, seq: u64) {
+        let mut map = self.pending.lock();
+        let slot = map.entry(origin).or_insert(0);
+        *slot = (*slot).max(seq);
+        drop(map);
+        self.notify.notify_one();
+    }
+
+    fn take_all(&self) -> Vec<(PeerId, u64)> {
+        let mut map = self.pending.lock();
+        if map.is_empty() {
+            return Vec::new();
+        }
+        map.drain().collect()
+    }
+}
+
+/// Coalesced persistence slot for `session_cursors(me, remote)` advanced by
+/// incoming `Msg::Ack` / final `Msg::SnapshotAck`, so the stream reader never
+/// blocks on the SQLite write connection.
+#[derive(Default)]
+struct PendingCursor {
+    seq: Mutex<Option<u64>>,
+    notify: Notify,
+}
+
+impl PendingCursor {
+    fn set(&self, seq: u64) {
+        let mut slot = self.seq.lock();
+        *slot = Some(slot.map_or(seq, |cur| cur.max(seq)));
+        drop(slot);
+        self.notify.notify_one();
+    }
+
+    fn take(&self) -> Option<u64> {
+        self.seq.lock().take()
+    }
+}
+
+/// Aborts a spawned child task if the owning future is dropped before
+/// explicitly completing it.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The writing half of a stream, and the replies (acks) the applier queued for
+/// it; replies go out ahead of every frame the writer sends.
 struct Out {
     node: Arc<Node>,
     remote: PeerId,
-    sink: SplitSink<Stream, Bytes>,
-    replies: mpsc::Receiver<Msg>,
+    sink: OutboundSink,
+    /// Control replies (`SnapshotAck`, `HarnessAck`) queued without blocking.
+    control_replies: mpsc::UnboundedReceiver<Msg>,
+    /// Coalesced cumulative `Msg::Ack` replies queued without blocking.
+    ack_queue: Arc<AckQueue>,
     /// Chunked-snapshot acks forwarded from the reading half.
     snap_acks: mpsc::Receiver<(PeerId, SnapshotCursor, bool)>,
     /// Peer's advertised capability bitmask from its `Hello`.
@@ -1244,28 +1432,46 @@ impl Out {
             && (self.node.caps() & CAP_CHUNKED_SNAPSHOT) != 0
     }
 
-    /// Send the queued replies, then `msg`.
-    async fn send(&mut self, msg: Msg) -> anyhow::Result<()> {
-        while let Ok(reply) = self.replies.try_recv() {
+    fn peer_supports_row_chunks(&self) -> bool {
+        (self.peer_caps & CAP_ROW_CHUNKS) != 0 && (self.node.caps() & CAP_ROW_CHUNKS) != 0
+    }
+
+    /// Flush all queued control replies and coalesced log acks.
+    async fn drain_replies(&mut self) -> anyhow::Result<()> {
+        while let Ok(reply) = self.control_replies.try_recv() {
             self.put(&reply).await?;
         }
+        for (origin, seq) in self.ack_queue.take_all() {
+            self.put(&Msg::Ack { origin, seq }).await?;
+        }
+        Ok(())
+    }
+
+    /// Send the queued replies, then `msg`.
+    async fn send(&mut self, msg: Msg) -> anyhow::Result<()> {
+        self.drain_replies().await?;
         self.put(&msg).await
     }
 
     /// Wait for the peer's [`Msg::SnapshotAck`] matching `(origin, expected, expected_done)`
-    /// while continuing to drain outbound `replies` so bidirectional sync never deadlocks.
+    /// while continuing to drain outbound replies so bidirectional sync never deadlocks.
     async fn wait_snapshot_ack(
         &mut self,
         origin: &PeerId,
         expected: &SnapshotCursor,
         expected_done: bool,
     ) -> anyhow::Result<()> {
-        let deadline = tokio::time::Instant::now() + SEND_STALL;
+        let stall = self.node.send_stall();
+        let deadline = tokio::time::Instant::now() + stall;
         loop {
+            self.drain_replies().await?;
             tokio::select! {
                 biased;
-                Some(reply) = self.replies.recv() => {
+                Some(reply) = self.control_replies.recv() => {
                     self.put(&reply).await?;
+                }
+                () = self.ack_queue.notify.notified() => {
+                    self.drain_replies().await?;
                 }
                 ack = self.snap_acks.recv() => {
                     let Some((ack_origin, ack_cursor, ack_done)) = ack else {
@@ -1281,7 +1487,7 @@ impl Out {
                 () = tokio::time::sleep_until(deadline) => {
                     return Err(Broken(format!(
                         "the peer did not acknowledge a snapshot chunk for {} s",
-                        SEND_STALL.as_secs()
+                        stall.as_secs()
                     ))
                     .into());
                 }
@@ -1289,12 +1495,13 @@ impl Out {
         }
     }
 
-    /// One frame. Over [`MAX_FRAME`] is refused before it reaches the codec
-    /// (an error of what was being shipped, not of the stream). The timer
-    /// is for no progress, not for the frame: while the transport takes
-    /// bytes a frame may take as long as the link needs. No byte for
-    /// [`SEND_WARN`] is reported; for [`SEND_STALL`], or a failed send, the
-    /// stream is [`Broken`].
+    /// One frame. Over [`MAX_FRAME`] (or over [`FRAME_CAP`] for log/chunk
+    /// frames when [`CAP_ROW_CHUNKS`] is negotiated) is refused before it
+    /// reaches the codec (an error of what was being shipped, not of the
+    /// stream). The timer is for no progress, not for the frame: while the
+    /// transport takes bytes a frame may take as long as the link needs. No
+    /// byte for [`SEND_WARN`] is reported; for [`SEND_STALL`], or a failed
+    /// send, the stream is [`Broken`].
     async fn put(&mut self, msg: &Msg) -> anyhow::Result<()> {
         let frame = msg.encode()?;
         let len = frame.len();
@@ -1303,13 +1510,24 @@ impl Out {
             "a frame of {len} bytes (tag {}) is over the {MAX_FRAME}-byte limit",
             msg.tag()
         );
+        if self.peer_supports_row_chunks() && matches!(msg, Msg::Log { .. } | Msg::LogChunk { .. })
+        {
+            anyhow::ensure!(
+                len <= FRAME_CAP,
+                "a frame of {len} bytes (tag {}) exceeds FRAME_CAP ({FRAME_CAP})",
+                msg.tag()
+            );
+        }
+        #[cfg(test)]
+        self.node.frames_sent.lock().push((msg.tag(), len));
         let phase = match msg {
-            Msg::Log { .. } => Phase::Ship,
+            Msg::Log { .. } | Msg::LogChunk { .. } => Phase::Ship,
             Msg::Snapshot { .. } | Msg::SnapshotChunk { .. } => Phase::Snapshot,
             Msg::Harness { .. } => Phase::Harness,
             Msg::Ack { .. } | Msg::HarnessAck { .. } | Msg::SnapshotAck { .. } => Phase::Receive,
             _ => Phase::Stream,
         };
+        let stall = self.node.send_stall();
         let mut seen = (self.written.load(Ordering::Relaxed), Instant::now());
         let mut warned = false;
         let send = self.sink.send(frame);
@@ -1326,12 +1544,10 @@ impl Out {
                 continue;
             }
             let idle = seen.1.elapsed();
-            if idle >= SEND_STALL {
-                return Err(Broken(format!(
-                    "the peer took no byte for {} s",
-                    SEND_STALL.as_secs()
-                ))
-                .into());
+            if idle >= stall {
+                return Err(
+                    Broken(format!("the peer took no byte for {} s", stall.as_secs())).into(),
+                );
             }
             if idle >= SEND_WARN && !warned {
                 warned = true;
@@ -1346,7 +1562,7 @@ impl Out {
                     ),
                     &format!(
                         "still waiting; the stream ends after {} s without progress",
-                        SEND_STALL.as_secs()
+                        stall.as_secs()
                     ),
                 );
             }
@@ -1533,6 +1749,8 @@ async fn stream(
     first: Option<Msg>,
     progressed: &Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
+    #[cfg(test)]
+    node.stream_starts.fetch_add(1, Ordering::Relaxed);
     // Subscribe before reading the cursors so nothing falls between.
     let mut relay = node.relay.subscribe();
     let mut log = node.store.log_watch();
@@ -1642,130 +1860,279 @@ async fn stream(
     });
     let _up = Up::new(node, remote);
 
-    let (framed, written) = counted(framed);
-    let (sink, inbound) = framed.split();
-    let (replies, queued) = mpsc::channel(512);
+    let (sink, inbound, written) = split_counted(framed);
+    let ack_queue = Arc::new(AckQueue::default());
+    let (control_tx, control_rx) = mpsc::unbounded_channel();
     let (snap_acks_tx, snap_acks_rx) = mpsc::channel(64);
+    let (work_tx, work_rx) = mpsc::channel(INBOUND_APPLY_ITEMS);
+    let apply_budget = Arc::new(Semaphore::new(INBOUND_APPLY_BYTES));
+    let peer_cursor = Arc::new(PendingCursor::default());
     let mut out = Out {
         node: node.clone(),
         remote: remote.clone(),
         sink,
-        replies: queued,
+        control_replies: control_rx,
+        ack_queue: ack_queue.clone(),
         snap_acks: snap_acks_rx,
         peer_caps,
         warned_no_chunked: false,
         written,
     };
-    let reader = read(node, remote, inbound, replies, snap_acks_tx, progressed);
-    let writer = async {
-        // Origins whose shipping failed on this stream: retried on `retry`,
-        // their live relay skipped meanwhile.
-        let mut failed: HashSet<PeerId> = HashSet::new();
-        // Catch-up: every origin we hold above what they hold (none while holding).
-        for (origin, seq) in ours.iter().filter(|_| !hold) {
-            let after = theirs.iter().find(|(o, _)| o == origin).map(|(_, s)| *s);
-            if after.is_some_and(|a| a >= *seq) {
-                continue;
-            }
-            if !survive_bool(
-                node,
-                remote,
-                Phase::CatchUp,
-                catch_up(node, remote, &mut out, origin, after).await,
-            )? {
-                failed.insert(origin.clone());
+
+    // Run reader, applier, and writer as three independent concurrent tasks:
+    // - `reader` continuously drains the transport and reassembles `LogChunk`s
+    //   without touching SQLite or blocking on outbound backpressure;
+    // - `applier` runs SQLite applies (`block_in_place` safe) without freezing
+    //   `reader` or `writer`, and posts coalesced non-blocking `Msg::Ack`s;
+    // - `writer` ships catch-up/live frames (capped at `FRAME_CAP` for capable
+    //   peers) and prioritizes replies between every frame/chunk.
+    let mut reader_task = AbortOnDrop(tokio::spawn(
+        {
+            let node = node.clone();
+            let remote = remote.clone();
+            let progressed = progressed.clone();
+            let peer_cursor = peer_cursor.clone();
+            async move {
+                read_loop(
+                    &node,
+                    &remote,
+                    inbound,
+                    work_tx,
+                    apply_budget,
+                    snap_acks_tx,
+                    peer_cursor,
+                    &progressed,
+                )
+                .await
             }
         }
-        // 139 R2 D3: whatever waited for this peer while the link was down.
-        survive(
-            node,
-            remote,
-            Phase::Harness,
-            flush_harness(node, remote, &mut out).await,
-        )?;
-        loop {
-            tokio::select! {
-                Some(reply) = out.replies.recv() => out.put(&reply).await.map_err(|e| phased(e, Phase::Receive))?,
-                changed = log.changed() => {
-                    changed?;
-                    if !hold && !survive_bool(node, remote, Phase::Ship, ship_own(node, remote, &mut out).await)? {
-                        failed.insert(node.me.clone());
-                    }
+        .with_current_subscriber(),
+    ));
+    let mut applier_task = AbortOnDrop(tokio::spawn(
+        {
+            let node = node.clone();
+            let remote = remote.clone();
+            let progressed = progressed.clone();
+            async move {
+                apply_loop(
+                    &node,
+                    &remote,
+                    work_rx,
+                    ack_queue,
+                    control_tx,
+                    peer_cursor,
+                    &progressed,
+                )
+                .await
+            }
+        }
+        .with_current_subscriber(),
+    ));
+    let mut writer_task = AbortOnDrop(tokio::spawn(
+        {
+            let node = node.clone();
+            let remote = remote.clone();
+            async move {
+            // Origins whose shipping failed on this stream: retried on `retry`,
+            // their live relay skipped meanwhile.
+            let mut failed: HashSet<PeerId> = HashSet::new();
+            // Catch-up: every origin we hold above what they hold (none while holding).
+            for (origin, seq) in ours.iter().filter(|_| !hold) {
+                let after = theirs.iter().find(|(o, _)| o == origin).map(|(_, s)| *s);
+                if after.is_some_and(|a| a >= *seq) {
+                    continue;
                 }
-                () = node.kick.notified() => {
-                    if !hold && !survive_bool(node, remote, Phase::Ship, ship_own(node, remote, &mut out).await)? {
-                        failed.insert(node.me.clone());
-                    }
+                if !survive_bool(
+                    &node,
+                    &remote,
+                    Phase::CatchUp,
+                    catch_up(&node, &remote, &mut out, origin, after).await,
+                )? {
+                    failed.insert(origin.clone());
                 }
-                changed = harness.changed() => {
-                    changed?;
-                    survive(node, remote, Phase::Harness, flush_harness(node, remote, &mut out).await)?;
-                }
-                _ = retry.tick() => {
-                    survive(node, remote, Phase::Harness, flush_harness(node, remote, &mut out).await)?;
-                    for origin in failed.clone().iter().filter(|_| !hold) {
-                        let after = (*origin == node.me).then(|| node.holds(remote, origin));
-                        if survive_bool(node, remote, Phase::CatchUp, catch_up(node, remote, &mut out, origin, after).await)? {
-                            failed.remove(origin);
+            }
+            // 139 R2 D3: whatever waited for this peer while the link was down.
+            survive(
+                &node,
+                &remote,
+                Phase::Harness,
+                flush_harness(&node, &remote, &mut out).await,
+            )?;
+            loop {
+                out.drain_replies()
+                    .await
+                    .map_err(|e| phased(e, Phase::Receive))?;
+                tokio::select! {
+                    biased;
+                    Some(reply) = out.control_replies.recv() => out.put(&reply).await.map_err(|e| phased(e, Phase::Receive))?,
+                    () = out.ack_queue.notify.notified() => out.drain_replies().await.map_err(|e| phased(e, Phase::Receive))?,
+                    changed = log.changed() => {
+                        changed?;
+                        if !hold && !survive_bool(&node, &remote, Phase::Ship, ship_own(&node, &remote, &mut out).await)? {
+                            failed.insert(node.me.clone());
                         }
                     }
-                }
-                relayed = relay.recv() => match relayed {
-                    Ok((origin, row)) => {
-                        if hold || origin == *remote || failed.contains(&origin) {
-                            continue;
+                    () = node.kick.notified() => {
+                        if !hold && !survive_bool(&node, &remote, Phase::Ship, ship_own(&node, &remote, &mut out).await)? {
+                            failed.insert(node.me.clone());
                         }
-                        let (phase, r) = match node.holds(remote, &origin) {
-                            // They have nothing of this origin yet: bootstrap them.
-                            0 => (Phase::Snapshot, send_snapshot(node, remote, &origin, &mut out).await),
-                            held if held < row.seq => {
-                                let seq = row.seq;
-                                let sent = out.send(Msg::Log { origin: origin.clone(), rows: vec![row] }).await;
-                                if sent.is_ok() {
-                                    node.mark(remote, &origin, seq);
+                    }
+                    changed = harness.changed() => {
+                        changed?;
+                        survive(&node, &remote, Phase::Harness, flush_harness(&node, &remote, &mut out).await)?;
+                    }
+                    _ = retry.tick() => {
+                        survive(&node, &remote, Phase::Harness, flush_harness(&node, &remote, &mut out).await)?;
+                        for origin in failed.clone().iter().filter(|_| !hold) {
+                            let after = (*origin == node.me).then(|| node.holds(&remote, origin));
+                            if survive_bool(&node, &remote, Phase::CatchUp, catch_up(&node, &remote, &mut out, origin, after).await)? {
+                                failed.remove(origin);
+                            }
+                        }
+                    }
+                    relayed = relay.recv() => match relayed {
+                        Ok((origin, row)) => {
+                            if hold || origin == remote || failed.contains(&origin) {
+                                continue;
+                            }
+                            let (phase, r) = match node.holds(&remote, &origin) {
+                                // They have nothing of this origin yet: bootstrap them.
+                                0 => (Phase::Snapshot, send_snapshot(&node, &remote, &origin, &mut out).await),
+                                held if held < row.seq => {
+                                    let sent = send_relayed_row(&node, &remote, &mut out, &origin, row).await;
+                                    (Phase::Ship, sent.map(|()| true))
                                 }
-                                (Phase::Ship, sent.map(|()| true))
-                            }
-                            _ => (Phase::Ship, Ok(true)),
-                        };
-                        if !survive_bool(node, remote, phase, r)? {
-                            failed.insert(origin);
-                        }
-                    }
-                    // Relayed rows were missed: every relayed origin they hold
-                    // less of than we do gets a snapshot (none on a pair).
-                    Err(broadcast::error::RecvError::Lagged(_)) if !hold => {
-                        let held = node.held_here(&HashSet::new()).await.context(Phase::Ship)?;
-                        for (origin, seq) in held.iter().filter(|(o, _)| *o != node.me && o != remote) {
-                            if node.holds(remote, origin) < *seq
-                                && !survive_bool(node, remote, Phase::Snapshot, send_snapshot(node, remote, origin, &mut out).await)?
-                            {
-                                failed.insert(origin.clone());
+                                _ => (Phase::Ship, Ok(true)),
+                            };
+                            if !survive_bool(&node, &remote, phase, r)? {
+                                failed.insert(origin);
                             }
                         }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
-                },
+                        // Relayed rows were missed: every relayed origin they hold
+                        // less of than we do gets a snapshot (none on a pair).
+                        Err(broadcast::error::RecvError::Lagged(_)) if !hold => {
+                            let held = node.held_here(&HashSet::new()).await.context(Phase::Ship)?;
+                            for (origin, seq) in held.iter().filter(|(o, _)| *o != node.me && *o != remote) {
+                                if node.holds(&remote, origin) < *seq
+                                    && !survive_bool(&node, &remote, Phase::Snapshot, send_snapshot(&node, &remote, origin, &mut out).await)?
+                                {
+                                    failed.insert(origin.clone());
+                                }
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                    },
+                }
             }
         }
-    };
+        }
+        .with_current_subscriber(),
+    ));
+
     tokio::select! {
-        r = reader => r,
-        r = writer => r,
+        r = &mut reader_task.0 => {
+            let res = r.context("reader task panicked")?;
+            match res {
+                Ok(()) => {
+                    // Clean EOF: drain any already-received work in `applier`
+                    // before ending the stream.
+                    (&mut applier_task.0)
+                        .await
+                        .context("applier task panicked")?
+                }
+                Err(e) => Err(e),
+            }
+        }
+        r = &mut applier_task.0 => {
+            let res = r.context("applier task panicked")?;
+            match res {
+                // `apply_loop` only exits `Ok(())` when `work_tx` was dropped
+                // by `read_loop`; await `reader_task` so a `read_loop` error is
+                // never masked by `apply_loop` racing to exit cleanly.
+                Ok(()) => (&mut reader_task.0)
+                    .await
+                    .context("reader task panicked")?,
+                Err(e) => Err(e),
+            }
+        }
+        r = &mut writer_task.0 => r.context("writer task panicked")?,
     }
 }
 
-/// The reading half: apply what arrives, queue the acks for the writer.
-async fn read(
+/// Bounded in-memory reassembly state for one in-flight [`Msg::LogChunk`] row
+/// on a single stream; dropped automatically when the stream ends or breaks.
+struct InflightChunk {
+    origin: PeerId,
+    seq: u64,
+    prev_seq: Option<u64>,
+    session_id: String,
+    epoch: u32,
+    hlc: String,
+    total_len: usize,
+    buf: Vec<u8>,
+}
+
+/// Decoded inbound work handed from `read_loop` to `apply_loop`.
+enum InboundWork {
+    Log {
+        origin: PeerId,
+        rows: Vec<LogRow>,
+        prev_seq: Option<u64>,
+        direct: bool,
+        _permit: tokio::sync::OwnedSemaphorePermit,
+    },
+    SnapshotChunk {
+        origin: PeerId,
+        next_cursor: SnapshotCursor,
+        tables: Vec<(String, Vec<u8>)>,
+        done: bool,
+        _permit: tokio::sync::OwnedSemaphorePermit,
+    },
+    Harness {
+        session: String,
+        kind: String,
+        id: String,
+        text: String,
+        wrapped: String,
+        _permit: tokio::sync::OwnedSemaphorePermit,
+    },
+    HarnessAck {
+        id: String,
+        error: Option<String>,
+    },
+}
+
+/// Acquire a byte-budget permit from `budget` (clamped to `1..=INBOUND_APPLY_BYTES`
+/// so a single reassembled row up to `ROW_MAX` never deadlocks).
+async fn acquire_apply_permit(
+    budget: &Arc<Semaphore>,
+    bytes: usize,
+) -> anyhow::Result<tokio::sync::OwnedSemaphorePermit> {
+    let permits = u32::try_from(bytes.clamp(1, INBOUND_APPLY_BYTES)).unwrap_or(u32::MAX);
+    budget
+        .clone()
+        .acquire_many_owned(permits)
+        .await
+        .map_err(|_| anyhow::anyhow!("inbound apply budget closed"))
+}
+
+/// The reading half: continuously drains `inbound`, handles fast-path control
+/// acks in memory, reassembles [`Msg::LogChunk`] rows (at most one in flight,
+/// verified by SHA-256), and forwards SQLite work to [`apply_loop`].
+#[allow(clippy::too_many_arguments)]
+async fn read_loop(
     node: &Arc<Node>,
     remote: &PeerId,
-    mut inbound: SplitStream<Stream>,
-    replies: mpsc::Sender<Msg>,
+    mut inbound: InboundStream,
+    work_tx: mpsc::Sender<InboundWork>,
+    apply_budget: Arc<Semaphore>,
     snap_acks: mpsc::Sender<(PeerId, SnapshotCursor, bool)>,
+    peer_cursor: Arc<PendingCursor>,
     progressed: &Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
     let mut warned_legacy_rx = false;
+    let mut inflight: Option<InflightChunk> = None;
     while let Some(bytes) = inbound.next().await {
         let msg = Msg::decode(&bytes.context(Phase::Receive)?).context(Phase::Receive)?;
         match msg {
@@ -1783,15 +2150,165 @@ async fn read(
                         s.peer_head = Some(s.peer_head.unwrap_or(0).max(last))
                     });
                 }
-                let moved = receive_log(node, &origin, &rows, origin == *remote)
+                let payload_bytes: usize = rows.iter().map(|r| r.changeset.len()).sum();
+                let permit = acquire_apply_permit(&apply_budget, payload_bytes)
                     .await
-                    .map_err(|e| phased(e, Phase::Apply))?;
-                if let Some(seq) = moved {
-                    progressed.store(true, Ordering::Relaxed);
-                    if origin == *remote {
-                        node.track(remote, |s| s.applied = Some(seq));
+                    .context(Phase::Receive)?;
+                if work_tx
+                    .send(InboundWork::Log {
+                        direct: origin == *remote,
+                        origin,
+                        rows,
+                        prev_seq: None,
+                        _permit: permit,
+                    })
+                    .await
+                    .is_err()
+                {
+                    return Ok(());
+                }
+            }
+            Msg::LogChunk {
+                origin,
+                seq,
+                prev_seq,
+                session_id,
+                epoch,
+                hlc,
+                offset,
+                total_len,
+                sha256,
+                bytes,
+            } => {
+                if total_len > u64::try_from(ROW_MAX).unwrap_or(u64::MAX) {
+                    return Err(anyhow::anyhow!(
+                        "LogChunk of {origin} seq {seq} declares total_len {total_len} > ROW_MAX ({ROW_MAX})"
+                    )
+                    .context(Phase::Receive));
+                }
+                let total_len = usize::try_from(total_len).context(Phase::Receive)?;
+                let offset = usize::try_from(offset).context(Phase::Receive)?;
+                let end = offset
+                    .checked_add(bytes.len())
+                    .filter(|&e| e <= total_len)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "LogChunk of {origin} seq {seq} out of bounds (offset {offset}, len {}, total {total_len})",
+                            bytes.len()
+                        )
+                    })
+                    .context(Phase::Receive)?;
+                if total_len > 0 && bytes.is_empty() {
+                    return Err(anyhow::anyhow!(
+                        "empty LogChunk for non-empty row {origin} seq {seq}"
+                    )
+                    .context(Phase::Receive));
+                }
+                if offset == 0 {
+                    if inflight.is_some() {
+                        return Err(anyhow::anyhow!(
+                            "interleaved LogChunk of {origin} seq {seq} while another row is in flight"
+                        )
+                        .context(Phase::Receive));
                     }
-                    let _ = replies.send(Msg::Ack { origin, seq }).await;
+                    let mut buf = Vec::with_capacity(total_len.min(FRAME_CAP));
+                    buf.extend_from_slice(&bytes);
+                    inflight = Some(InflightChunk {
+                        origin,
+                        seq,
+                        prev_seq,
+                        session_id,
+                        epoch,
+                        hlc,
+                        total_len,
+                        buf,
+                    });
+                } else {
+                    let cur = inflight
+                        .as_mut()
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "unexpected continuation LogChunk of {origin} seq {seq} at offset {offset}"
+                            )
+                        })
+                        .context(Phase::Receive)?;
+                    if cur.origin != origin
+                        || cur.seq != seq
+                        || cur.epoch != epoch
+                        || cur.total_len != total_len
+                        || cur.buf.len() != offset
+                    {
+                        return Err(anyhow::anyhow!(
+                            "mismatched continuation LogChunk of {origin} seq {seq} at offset {offset} \
+                             (expected {} seq {} offset {})",
+                            cur.origin,
+                            cur.seq,
+                            cur.buf.len()
+                        )
+                        .context(Phase::Receive));
+                    }
+                    cur.buf.extend_from_slice(&bytes);
+                }
+                if end < total_len {
+                    if sha256.is_some() {
+                        return Err(anyhow::anyhow!(
+                            "non-final LogChunk carried sha256 (offset {offset}, end {end}, total {total_len})"
+                        )
+                        .context(Phase::Receive));
+                    }
+                    continue;
+                }
+                let cur = inflight.take().expect("inflight chunk present");
+                let expected_sha = sha256
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "final LogChunk of {} seq {} missing sha256",
+                            cur.origin,
+                            cur.seq
+                        )
+                    })
+                    .context(Phase::Receive)?;
+                let actual_sha: [u8; 32] = Sha256::digest(&cur.buf).into();
+                if actual_sha != expected_sha {
+                    return Err(anyhow::anyhow!(
+                        "LogChunk sha256 mismatch for {} seq {} ({} bytes)",
+                        cur.origin,
+                        cur.seq,
+                        cur.total_len
+                    )
+                    .context(Phase::Receive));
+                }
+                if cur.origin == node.me {
+                    continue;
+                }
+                node.mark(remote, &cur.origin, cur.seq);
+                if cur.origin == *remote {
+                    node.track(remote, |s| {
+                        s.peer_head = Some(s.peer_head.unwrap_or(0).max(cur.seq))
+                    });
+                }
+                let row = LogRow {
+                    seq: cur.seq,
+                    session_id: cur.session_id,
+                    epoch: cur.epoch,
+                    changeset: cur.buf,
+                    hlc: cur.hlc,
+                };
+                let permit = acquire_apply_permit(&apply_budget, row.changeset.len())
+                    .await
+                    .context(Phase::Receive)?;
+                if work_tx
+                    .send(InboundWork::Log {
+                        direct: cur.origin == *remote,
+                        origin: cur.origin,
+                        rows: vec![row],
+                        prev_seq: cur.prev_seq,
+                        _permit: permit,
+                    })
+                    .await
+                    .is_err()
+                {
+                    return Ok(());
                 }
             }
             Msg::Snapshot { origin, .. } => {
@@ -1815,11 +2332,22 @@ async fn read(
                 tables,
                 done,
             } => {
-                if receive_snapshot_chunk(node, remote, origin, next_cursor, tables, done, &replies)
+                let payload_bytes: usize = tables.iter().map(|(_, b)| b.len()).sum();
+                let permit = acquire_apply_permit(&apply_budget, payload_bytes)
                     .await
-                    .map_err(|e| phased(e, Phase::Apply))?
+                    .context(Phase::Receive)?;
+                if work_tx
+                    .send(InboundWork::SnapshotChunk {
+                        origin,
+                        next_cursor,
+                        tables,
+                        done,
+                        _permit: permit,
+                    })
+                    .await
+                    .is_err()
                 {
-                    progressed.store(true, Ordering::Relaxed);
+                    return Ok(());
                 }
             }
             Msg::SnapshotAck {
@@ -1836,10 +2364,7 @@ async fn read(
                         node.track(remote, |s| {
                             s.acked = Some(s.acked.unwrap_or(0).max(cursor.start_seq))
                         });
-                        node.store
-                            .set_cursor(&node.me.0, &remote.0, i64::try_from(cursor.start_seq)?)
-                            .await
-                            .context(Phase::Receive)?;
+                        peer_cursor.set(cursor.start_seq);
                     }
                 }
                 let _ = snap_acks.send((origin, cursor, done)).await;
@@ -1851,10 +2376,7 @@ async fn read(
                 }
                 if origin == node.me {
                     node.track(remote, |s| s.acked = Some(s.acked.unwrap_or(0).max(seq)));
-                    node.store
-                        .set_cursor(&node.me.0, &remote.0, i64::try_from(seq)?)
-                        .await
-                        .context(Phase::Receive)?;
+                    peer_cursor.set(seq);
                 }
             }
             Msg::Harness {
@@ -1864,6 +2386,126 @@ async fn read(
                 text,
                 wrapped,
                 ..
+            } => {
+                let payload_bytes = text.len() + wrapped.len();
+                let permit = acquire_apply_permit(&apply_budget, payload_bytes)
+                    .await
+                    .context(Phase::Receive)?;
+                if work_tx
+                    .send(InboundWork::Harness {
+                        session,
+                        kind,
+                        id,
+                        text,
+                        wrapped,
+                        _permit: permit,
+                    })
+                    .await
+                    .is_err()
+                {
+                    return Ok(());
+                }
+            }
+            Msg::HarnessAck { id, error } => {
+                if work_tx
+                    .send(InboundWork::HarnessAck { id, error })
+                    .await
+                    .is_err()
+                {
+                    return Ok(());
+                }
+            }
+            other => tracing::debug!(
+                "sessions: frame {} from {remote} has no handler on this stream",
+                other.tag()
+            ),
+        }
+    }
+    Ok(())
+}
+
+/// The SQLite applying task: drains decoded work from [`read_loop`] and
+/// persists coalesced peer ack cursors without blocking the stream reader or
+/// writer tasks.
+async fn apply_loop(
+    node: &Arc<Node>,
+    remote: &PeerId,
+    mut work_rx: mpsc::Receiver<InboundWork>,
+    ack_queue: Arc<AckQueue>,
+    control_replies: mpsc::UnboundedSender<Msg>,
+    peer_cursor: Arc<PendingCursor>,
+    progressed: &Arc<AtomicBool>,
+) -> anyhow::Result<()> {
+    let flush_cursor = |node: Arc<Node>, remote: PeerId, peer_cursor: Arc<PendingCursor>| async move {
+        if let Some(seq) = peer_cursor.take() {
+            node.store
+                .set_cursor(&node.me.0, &remote.0, i64::try_from(seq)?)
+                .await
+                .context(Phase::Receive)?;
+        }
+        anyhow::Ok(())
+    };
+    loop {
+        flush_cursor(node.clone(), remote.clone(), peer_cursor.clone()).await?;
+        let item = tokio::select! {
+            biased;
+            () = peer_cursor.notify.notified() => {
+                flush_cursor(node.clone(), remote.clone(), peer_cursor.clone()).await?;
+                continue;
+            }
+            work = work_rx.recv() => match work {
+                Some(w) => w,
+                None => break,
+            },
+        };
+        match item {
+            InboundWork::Log {
+                origin,
+                rows,
+                prev_seq,
+                direct,
+                _permit,
+            } => {
+                let moved = receive_log(node, &origin, &rows, direct, prev_seq)
+                    .await
+                    .map_err(|e| phased(e, Phase::Apply))?;
+                if let Some(seq) = moved {
+                    progressed.store(true, Ordering::Relaxed);
+                    if origin == *remote {
+                        node.track(remote, |s| s.applied = Some(seq));
+                    }
+                    ack_queue.push(origin, seq);
+                }
+            }
+            InboundWork::SnapshotChunk {
+                origin,
+                next_cursor,
+                tables,
+                done,
+                _permit,
+            } => {
+                if receive_snapshot_chunk(
+                    node,
+                    remote,
+                    origin,
+                    next_cursor,
+                    tables,
+                    done,
+                    &control_replies,
+                )
+                .await
+                .map_err(|e| phased(e, Phase::Apply))?
+                {
+                    progressed.store(true, Ordering::Relaxed);
+                }
+            }
+            InboundWork::Harness {
+                session,
+                kind,
+                id,
+                text,
+                wrapped,
+                _permit,
             } => {
                 let error = match session.parse::<SessionId>() {
                     Ok(session) => {
@@ -1878,9 +2520,9 @@ async fn read(
                     }
                     Err(_) => Some("malformed session id".to_owned()),
                 };
-                let _ = replies.send(Msg::HarnessAck { id, error }).await;
+                let _ = control_replies.send(Msg::HarnessAck { id, error });
             }
-            Msg::HarnessAck { id, error } => match error {
+            InboundWork::HarnessAck { id, error } => match error {
                 None => node
                     .store
                     .harness_delete(&id)
@@ -1894,12 +2536,9 @@ async fn read(
                         .context(Phase::Harness)?;
                 }
             },
-            other => tracing::debug!(
-                "sessions: frame {} from {remote} has no handler on this stream",
-                other.tag()
-            ),
         }
     }
+    flush_cursor(node.clone(), remote.clone(), peer_cursor).await?;
     Ok(())
 }
 
@@ -2052,15 +2691,260 @@ async fn ship_own(node: &Arc<Node>, remote: &PeerId, out: &mut Out) -> anyhow::R
     catch_up(node, remote, out, &node.me, Some(after)).await
 }
 
+/// Conservative upper bound on the encoded postcard length of one [`LogRow`].
+fn row_wire_bound(row: &LogRow) -> usize {
+    row.changeset
+        .len()
+        .saturating_add(row.session_id.len())
+        .saturating_add(row.hlc.len())
+        .saturating_add(ROW_WIRE_OVERHEAD)
+}
+
+/// Conservative upper bound on the outer `Msg::Log` framing bytes (tag +
+/// variant + origin + Vec length varint).
+fn log_frame_overhead(origin: &PeerId) -> usize {
+    origin.0.len().saturating_add(32)
+}
+
+/// Stream a single [`LogRow`] as ordered [`Msg::LogChunk`] frames, each
+/// strictly `<= FRAME_CAP - FRAME_PREFIX_LEN`, with a SHA-256 digest of the
+/// complete `changeset` on the final chunk.
+async fn send_row_chunked(
+    node: &Arc<Node>,
+    remote: &PeerId,
+    out: &mut Out,
+    origin: &PeerId,
+    row: &LogRow,
+    prev_seq: Option<u64>,
+) -> anyhow::Result<()> {
+    let total_len = row.changeset.len();
+    let digest: [u8; 32] = Sha256::digest(&row.changeset).into();
+    let mut offset = 0usize;
+    loop {
+        let first = offset == 0;
+        let session_id = if first {
+            row.session_id.clone()
+        } else {
+            String::new()
+        };
+        let hlc = if first {
+            row.hlc.clone()
+        } else {
+            String::new()
+        };
+        let envelope_overhead = Msg::LogChunk {
+            origin: origin.clone(),
+            seq: row.seq,
+            prev_seq: if first { prev_seq } else { None },
+            session_id: session_id.clone(),
+            epoch: row.epoch,
+            hlc: hlc.clone(),
+            offset: u64::try_from(offset)?,
+            total_len: u64::try_from(total_len)?,
+            sha256: Some(digest),
+            bytes: Vec::new(),
+        }
+        .encode()?
+        .len()
+            + 16; // margin for the `bytes` Vec length varint + 4-byte frame prefix
+        let max_chunk = FRAME_CAP
+            .checked_sub(envelope_overhead)
+            .filter(|&n| n > 0)
+            .ok_or_else(|| anyhow::anyhow!("LogChunk header exceeds FRAME_CAP"))?;
+        let end = (offset + max_chunk).min(total_len);
+        let is_last = end == total_len;
+        let msg = Msg::LogChunk {
+            origin: origin.clone(),
+            seq: row.seq,
+            prev_seq: if first { prev_seq } else { None },
+            session_id,
+            epoch: row.epoch,
+            hlc,
+            offset: u64::try_from(offset)?,
+            total_len: u64::try_from(total_len)?,
+            sha256: is_last.then_some(digest),
+            bytes: row.changeset[offset..end].to_vec(),
+        };
+        out.send(msg).await?;
+        offset = end;
+        if is_last {
+            break;
+        }
+    }
+    node.mark(remote, origin, row.seq);
+    Ok(())
+}
+
+/// Forward one relayed row of `origin` to `remote`, chunking via
+/// [`Msg::LogChunk`] when `remote` advertises [`CAP_ROW_CHUNKS`] and the row
+/// would exceed [`FRAME_CAP`].
+async fn send_relayed_row(
+    node: &Arc<Node>,
+    remote: &PeerId,
+    out: &mut Out,
+    origin: &PeerId,
+    row: LogRow,
+) -> anyhow::Result<()> {
+    let cap_budget = FRAME_CAP - FRAME_PREFIX_LEN;
+    if out.peer_supports_row_chunks()
+        && log_frame_overhead(origin) + row_wire_bound(&row) > cap_budget
+    {
+        return send_row_chunked(node, remote, out, origin, &row, None).await;
+    }
+    let seq = row.seq;
+    out.send(Msg::Log {
+        origin: origin.clone(),
+        rows: vec![row],
+    })
+    .await?;
+    node.mark(remote, origin, seq);
+    Ok(())
+}
+
 /// Send our log rows with `seq > after` in frame-sized batches, reading
 /// the log a page at a time. `false` when the log does not reach back to
 /// `after` (pruned past it, or neither row `after + 1` nor row `after` is
 /// there) or a row is over [`ROW_MAX`]: the caller sends a snapshot
-/// instead. A batch never ends right before a hole in the log (a burned or
-/// orphaned seq), and a frame that must start past one starts with the row
-/// before it ([`anchor`]), so the receiver sees every hole inside one frame
-/// and steps over it.
+/// instead.
+///
+/// When both peers advertise [`CAP_ROW_CHUNKS`], every [`Msg::Log`] batch is
+/// capped at [`FRAME_CAP`] and rows that exceed it (or follow a hole without
+/// fitting alongside an anchor in [`FRAME_CAP`]) stream as ordered
+/// [`Msg::LogChunk`] frames. Legacy peers without [`CAP_ROW_CHUNKS`] receive
+/// the pre-existing `BATCH_BYTES` / `ROW_MAX` `Msg::Log` framing unchanged.
 async fn ship_log(
+    node: &Arc<Node>,
+    remote: &PeerId,
+    out: &mut Out,
+    after: u64,
+) -> anyhow::Result<bool> {
+    if out.peer_supports_row_chunks() {
+        return ship_log_capped(node, remote, out, after).await;
+    }
+    ship_log_legacy(node, remote, out, after).await
+}
+
+/// [`ship_log`] for peers advertising [`CAP_ROW_CHUNKS`]: guarantees every
+/// wire frame stays `<= FRAME_CAP`.
+async fn ship_log_capped(
+    node: &Arc<Node>,
+    remote: &PeerId,
+    out: &mut Out,
+    after: u64,
+) -> anyhow::Result<bool> {
+    let head = u64::try_from(node.store.log_head()).unwrap_or(0);
+    let page = i64::try_from(BATCH_ROWS)?;
+    let cap_budget = FRAME_CAP - FRAME_PREFIX_LEN;
+    let header = log_frame_overhead(&node.me);
+    let mut from = after;
+    let mut batch: Vec<LogRow> = Vec::new();
+    let mut batch_size = 0usize;
+    let mut pending_prev: Option<u64> = None;
+    loop {
+        let rows = node.store.log_page(i64::try_from(from)?, page).await?;
+        if from == after {
+            match rows.first() {
+                None => return Ok(head <= after),
+                Some(r) if u64::try_from(r.seq).unwrap_or(0) == after + 1 => {}
+                Some(first) => match anchor(node, after).await? {
+                    Some(a) if a.changeset.len() + first.changeset.len() <= ROW_MAX => {
+                        let first_bound = first
+                            .changeset
+                            .len()
+                            .saturating_add(first.session_id.len())
+                            .saturating_add(first.hlc.len())
+                            .saturating_add(ROW_WIRE_OVERHEAD);
+                        if header + row_wire_bound(&a) + first_bound <= cap_budget {
+                            batch_size = row_wire_bound(&a);
+                            batch.push(a);
+                        } else {
+                            pending_prev = Some(after);
+                        }
+                    }
+                    _ => return Ok(false),
+                },
+            }
+        }
+        let full = rows.len() == BATCH_ROWS;
+        for row in rows {
+            let row = LogRow::from(row);
+            let seq = row.seq;
+            let len = row.changeset.len();
+            if len > ROW_MAX {
+                tracing::warn!(
+                    "sessions: log row {seq} of session {} is {len} bytes, over one {MAX_FRAME}-byte frame: \
+                     {remote} gets a snapshot of {} instead of the log after seq {after}",
+                    row.session_id,
+                    node.me
+                );
+                return Ok(false);
+            }
+            let rbound = row_wire_bound(&row);
+            let hole_prev = pending_prev
+                .take()
+                .or_else(|| (seq > from + 1).then_some(from));
+            if let Some(prev) = hole_prev {
+                // Preserve the legacy fallback when an anchor + post-hole row
+                // together exceed ROW_MAX.
+                if let Some(last) = batch.last()
+                    && last.changeset.len() + len > ROW_MAX
+                {
+                    send_batch(node, remote, out, std::mem::take(&mut batch)).await?;
+                    return Ok(false);
+                }
+                if !batch.is_empty()
+                    && batch.len() < BATCH_ROWS
+                    && header + batch_size + rbound <= cap_budget
+                {
+                    batch_size += rbound;
+                    batch.push(row);
+                } else {
+                    let anchor_row = batch.last().cloned();
+                    if !batch.is_empty() {
+                        send_batch(node, remote, out, std::mem::take(&mut batch)).await?;
+                        batch_size = 0;
+                    }
+                    if let Some(a) = anchor_row
+                        && header + row_wire_bound(&a) + rbound <= cap_budget
+                    {
+                        batch_size = row_wire_bound(&a) + rbound;
+                        batch.push(a);
+                        batch.push(row);
+                    } else {
+                        send_row_chunked(node, remote, out, &node.me, &row, Some(prev)).await?;
+                    }
+                }
+            } else if header + rbound > cap_budget {
+                if !batch.is_empty() {
+                    send_batch(node, remote, out, std::mem::take(&mut batch)).await?;
+                    batch_size = 0;
+                }
+                send_row_chunked(node, remote, out, &node.me, &row, None).await?;
+            } else {
+                if !batch.is_empty()
+                    && (batch.len() >= BATCH_ROWS || header + batch_size + rbound > cap_budget)
+                {
+                    send_batch(node, remote, out, std::mem::take(&mut batch)).await?;
+                    batch_size = 0;
+                }
+                batch_size += rbound;
+                batch.push(row);
+            }
+            from = seq;
+        }
+        if !full {
+            break;
+        }
+    }
+    if !batch.is_empty() {
+        send_batch(node, remote, out, batch).await?;
+    }
+    Ok(true)
+}
+
+/// Legacy [`ship_log`] path for peers without [`CAP_ROW_CHUNKS`] (2.43.0 and
+/// earlier): unchanged `BATCH_BYTES` / `ROW_MAX` framing with `Msg::Log` only.
+async fn ship_log_legacy(
     node: &Arc<Node>,
     remote: &PeerId,
     out: &mut Out,
@@ -2252,8 +3136,10 @@ async fn send_snapshot_chunked(
     };
     let mut attempt = SnapshotAttemptGuard::new(node, remote, origin, expected_seq);
 
-    #[cfg_attr(not(test), allow(unused_mut))]
     let mut limits = snapshot::ChunkLimits::default();
+    if out.peer_supports_row_chunks() {
+        limits.chunk_bytes = FRAME_CAP - SNAPSHOT_CHUNK_HEADROOM;
+    }
     #[cfg(test)]
     {
         let v = node.snapshot_part_bytes.load(Ordering::Relaxed);
@@ -2593,17 +3479,28 @@ async fn receive_log(
     origin: &PeerId,
     rows: &[LogRow],
     direct: bool,
+    prev_seq: Option<u64>,
 ) -> anyhow::Result<Option<u64>> {
+    #[cfg(test)]
+    {
+        let delay = *node.apply_delay.lock();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
+    }
     let lock = node.origin_lock(origin);
     let _guard = lock.lock().await;
     let start = node.cursor(origin).await?.unwrap_or(0);
     let mut cursor = start;
     // Seq → the seq before it in this frame (direct stream only).
-    let follows: HashMap<u64, u64> = if direct {
+    let mut follows: HashMap<u64, u64> = if direct {
         rows.windows(2).map(|w| (w[1].seq, w[0].seq)).collect()
     } else {
         HashMap::new()
     };
+    if direct && let (Some(prev), Some(first)) = (prev_seq, rows.first()) {
+        follows.insert(first.seq, prev);
+    }
     // Session → its `(owner, epoch)` before the first row applied to it.
     let mut touched: HashMap<SessionId, Option<(String, u32)>> = HashMap::new();
     let mut queue: VecDeque<LogRow> = rows.iter().cloned().collect();
@@ -2713,7 +3610,7 @@ async fn receive_snapshot_chunk(
     next_cursor: SnapshotCursor,
     tables: Vec<(String, Vec<u8>)>,
     done: bool,
-    replies: &mpsc::Sender<Msg>,
+    replies: &mpsc::UnboundedSender<Msg>,
 ) -> anyhow::Result<bool> {
     if origin == node.me {
         return Ok(false);
@@ -2745,13 +3642,11 @@ async fn receive_snapshot_chunk(
             next_cursor.start_seq
         );
     }
-    let _ = replies
-        .send(Msg::SnapshotAck {
-            origin: origin.clone(),
-            cursor: next_cursor,
-            done,
-        })
-        .await;
+    let _ = replies.send(Msg::SnapshotAck {
+        origin: origin.clone(),
+        cursor: next_cursor,
+        done,
+    });
     for (id, owner, epoch, before) in sessions {
         if let Ok(session) = id.parse() {
             crate::owner::on_applied(&node.store, &origin, session, before, epoch).await;
@@ -7137,5 +8032,735 @@ mod tests {
         assert!(node_a.is_issued_snapshot(&other_remote, &a_id, other_remote_sid));
         assert!(node_a.is_issued_snapshot(&z_id, &other_origin, other_origin_sid));
         store_a.close().await;
+    }
+
+    // --- Large-frame chunking, stall-prevention & throughput tests -----------
+
+    /// A `ByteStream` wrapper over a bounded `DuplexStream` that throttles
+    /// read/write chunk sizes and bandwidth to emulate a slow/constrained link.
+    struct ThrottledStream {
+        inner: tokio::io::DuplexStream,
+        max_chunk: usize,
+        bytes_per_sec: usize,
+        read_sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+        write_sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    }
+
+    impl ThrottledStream {
+        fn pair(buf_size: usize, max_chunk: usize, bytes_per_sec: usize) -> (Self, Self) {
+            let (a, b) = tokio::io::duplex(buf_size);
+            (
+                Self {
+                    inner: a,
+                    max_chunk,
+                    bytes_per_sec,
+                    read_sleep: None,
+                    write_sleep: None,
+                },
+                Self {
+                    inner: b,
+                    max_chunk,
+                    bytes_per_sec,
+                    read_sleep: None,
+                    write_sleep: None,
+                },
+            )
+        }
+
+        fn pace(&self, n: usize) -> Duration {
+            if self.bytes_per_sec == 0 || n == 0 {
+                return Duration::ZERO;
+            }
+            Duration::from_secs_f64((n as f64) / (self.bytes_per_sec as f64))
+        }
+    }
+
+    impl tokio::io::AsyncRead for ThrottledStream {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            if let Some(sleep) = self.read_sleep.as_mut() {
+                if sleep.as_mut().poll(cx).is_pending() {
+                    return std::task::Poll::Pending;
+                }
+                self.read_sleep = None;
+            }
+            let cap = buf.remaining().min(self.max_chunk);
+            let slice = buf.initialize_unfilled_to(cap);
+            let mut sub = tokio::io::ReadBuf::new(slice);
+            let res = std::pin::Pin::new(&mut self.inner).poll_read(cx, &mut sub);
+            let got = sub.filled().len();
+            buf.advance(got);
+            if matches!(res, std::task::Poll::Ready(Ok(()))) && got > 0 {
+                let delay = self.pace(got);
+                if !delay.is_zero() {
+                    self.read_sleep = Some(Box::pin(tokio::time::sleep(delay)));
+                }
+            }
+            res
+        }
+    }
+
+    impl tokio::io::AsyncWrite for ThrottledStream {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            if let Some(sleep) = self.write_sleep.as_mut() {
+                if sleep.as_mut().poll(cx).is_pending() {
+                    return std::task::Poll::Pending;
+                }
+                self.write_sleep = None;
+            }
+            let n = buf.len().min(self.max_chunk);
+            let res = std::pin::Pin::new(&mut self.inner).poll_write(cx, &buf[..n]);
+            if let std::task::Poll::Ready(Ok(wrote)) = &res
+                && *wrote > 0
+            {
+                let delay = self.pace(*wrote);
+                if !delay.is_zero() {
+                    self.write_sleep = Some(Box::pin(tokio::time::sleep(delay)));
+                }
+            }
+            res
+        }
+
+        fn poll_flush(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+        }
+
+        fn poll_shutdown(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+        }
+    }
+
+    /// Loopback transport whose streams use [`ThrottledStream`] with explicit
+    /// buffer size, per-poll chunk size, and bandwidth ceiling.
+    struct LimitedLoop {
+        me: PeerId,
+        switch: Arc<Switch>,
+        inbox: tokio::sync::Mutex<mpsc::UnboundedReceiver<Inbound>>,
+        events: broadcast::Sender<PeerEvent>,
+        buf_size: usize,
+        max_chunk: usize,
+        bytes_per_sec: usize,
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for LimitedLoop {
+        fn peers(&self) -> Vec<PeerId> {
+            let inboxes = self.switch.inboxes.lock();
+            inboxes
+                .keys()
+                .filter(|p| **p != self.me && self.switch.linked(&self.me, p))
+                .cloned()
+                .collect()
+        }
+
+        async fn open(&self, peer: &PeerId, _alpn: &str) -> anyhow::Result<Box<dyn ByteStream>> {
+            anyhow::ensure!(self.switch.linked(&self.me, peer), "{peer} is unreachable");
+            let (mine, theirs) =
+                ThrottledStream::pair(self.buf_size, self.max_chunk, self.bytes_per_sec);
+            let inboxes = self.switch.inboxes.lock();
+            let to = inboxes
+                .get(peer)
+                .ok_or_else(|| anyhow::anyhow!("no such peer"))?;
+            to.send((self.me.clone(), Box::new(theirs)))
+                .map_err(|_| anyhow::anyhow!("peer gone"))?;
+            Ok(Box::new(mine))
+        }
+
+        async fn accept(&self, _alpn: &str) -> anyhow::Result<Inbound> {
+            self.inbox
+                .lock()
+                .await
+                .recv()
+                .await
+                .ok_or_else(|| anyhow::anyhow!("switch closed"))
+        }
+
+        fn subscribe(&self) -> broadcast::Receiver<PeerEvent> {
+            self.events.subscribe()
+        }
+    }
+
+    struct LimitedNode {
+        store: Store,
+        shipper: Arc<Shipper>,
+        transport: Arc<LimitedLoop>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl LimitedNode {
+        fn me(&self) -> PeerId {
+            self.transport.me.clone()
+        }
+    }
+
+    async fn limited_node(
+        name: &str,
+        switch: &Arc<Switch>,
+        buf_size: usize,
+        max_chunk: usize,
+        bytes_per_sec: usize,
+    ) -> LimitedNode {
+        let dir = tempfile::tempdir().unwrap();
+        let me = PeerId(name.to_owned());
+        let store = Store::open(&dir.path().join("sessions.sqlite"), Some(me.clone().into()))
+            .await
+            .unwrap();
+        let shipper = Shipper::new(store.clone(), None, &SessionsConfig::default());
+        let (tx, rx) = mpsc::unbounded_channel();
+        switch.inboxes.lock().insert(me.clone(), tx);
+        let transport = Arc::new(LimitedLoop {
+            me,
+            switch: switch.clone(),
+            inbox: tokio::sync::Mutex::new(rx),
+            events: broadcast::channel(64).0,
+            buf_size,
+            max_chunk,
+            bytes_per_sec,
+        });
+        let (accept, s) = (transport.clone(), shipper.clone());
+        tokio::spawn(async move {
+            while let Ok((peer, stream)) = accept.accept(ALPN_SESSIONS).await {
+                let s = s.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = s.serve(peer.clone(), stream).await {
+                        eprintln!("limited stream from {peer} ended: {e:#}");
+                    }
+                });
+            }
+        });
+        let (t, s) = (transport.clone(), shipper.clone());
+        let mut events = t.subscribe();
+        tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(PeerEvent::Connected(p)) => s.dial(t.clone(), p),
+                    Ok(PeerEvent::Disconnected(p)) => s.hangup(&p),
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        });
+        LimitedNode {
+            store,
+            shipper,
+            transport,
+            _dir: dir,
+        }
+    }
+
+    fn link_limited(switch: &Switch, a: &LimitedNode, b: &LimitedNode, up: bool) {
+        let (pa, pb) = (a.me(), b.me());
+        let mut links = switch.links.lock();
+        links.retain(|(x, y)| !((*x == pa && *y == pb) || (*x == pb && *y == pa)));
+        if up {
+            links.push((pa.clone(), pb.clone()));
+        }
+        drop(links);
+        let ev = |p: PeerId| {
+            if up {
+                PeerEvent::Connected(p)
+            } else {
+                PeerEvent::Disconnected(p)
+            }
+        };
+        let _ = a.transport.events.send(ev(pb));
+        let _ = b.transport.events.send(ev(pa));
+    }
+
+    /// Batches and single large rows sent to a peer advertising `CAP_ROW_CHUNKS`
+    /// never produce a wire frame exceeding `FRAME_CAP`.
+    #[tokio::test]
+    async fn no_frame_exceeds_cap_with_capable_peer() {
+        let switch = Arc::new(Switch::default());
+        let a = node("A", &switch).await;
+        let b = node("B", &switch).await;
+        let id = SessionId::new();
+        a.store
+            .create_session(id, "m", None, None, None)
+            .await
+            .unwrap();
+        a.store.append(id, &user("seed")).await.unwrap();
+        link(&switch, &a, &b, true);
+        let seed_head = a.store.log_head();
+        until("B catches seed", || async {
+            acked(&b.store, "A", "").await == Some(seed_head)
+        })
+        .await;
+
+        // Disconnect so catch-up exercises both multi-row batching and
+        // single-row chunking in one pass.
+        link(&switch, &a, &b, false);
+        until("stream down", || async {
+            !sync_of(&a, "B").up && !sync_of(&b, "A").up
+        })
+        .await;
+
+        // ~3.2 MiB of small rows (would batch into one >3 MiB frame on base)
+        // plus a 3.5 MiB single row (would ship as one 3.5 MiB frame on base).
+        for n in 0..32 {
+            a.store
+                .append(id, &user(&big(100 * 1024, n)))
+                .await
+                .unwrap();
+        }
+        a.store
+            .append(id, &user(&big(3_500 * 1024, 99)))
+            .await
+            .unwrap();
+        let head = a.store.log_head();
+
+        a.shipper.node().clear_frames_sent();
+        link(&switch, &a, &b, true);
+        until("B converges to A", || async {
+            acked(&b.store, "A", "").await == Some(head)
+                && same_session(&a.store, &b.store, id).await
+        })
+        .await;
+
+        let frames = a.shipper.node().frames_sent();
+        assert!(!frames.is_empty(), "expected outbound frames");
+        let max_frame = frames.iter().map(|(_, len)| *len).max().unwrap_or(0);
+        assert!(
+            max_frame <= crate::types::FRAME_CAP,
+            "outbound frame of {max_frame} bytes exceeded FRAME_CAP ({})",
+            crate::types::FRAME_CAP
+        );
+        assert!(
+            frames.iter().any(|(tag, _)| *tag == 1),
+            "expected at least one Msg::Log (tag 1) frame, got {frames:?}"
+        );
+        assert!(
+            frames.iter().any(|(tag, _)| *tag == 16),
+            "expected at least one Msg::LogChunk (tag 16) frame, got {frames:?}"
+        );
+    }
+
+    /// A single 12 MiB log row replicates byte-identically (SHA-256 verified)
+    /// across chunked frames, with no frame exceeding `FRAME_CAP`.
+    #[tokio::test]
+    async fn row_over_10mb_replicates_intact() {
+        use sha2::{Digest as _, Sha256};
+
+        let switch = Arc::new(Switch::default());
+        let a = node("A", &switch).await;
+        let b = node("B", &switch).await;
+        let id = SessionId::new();
+        a.store
+            .create_session(id, "m", None, None, None)
+            .await
+            .unwrap();
+        a.store.append(id, &user("init")).await.unwrap();
+        link(&switch, &a, &b, true);
+        let init_head = a.store.log_head();
+        until("B catches init", || async {
+            acked(&b.store, "A", "").await == Some(init_head)
+        })
+        .await;
+
+        let payload = big(12 << 20, 7);
+        let expected_sha: [u8; 32] = Sha256::digest(payload.as_bytes()).into();
+        a.shipper.node().clear_frames_sent();
+        a.store.append(id, &user(&payload)).await.unwrap();
+        let head = a.store.log_head();
+
+        until("B receives 12 MiB row", || async {
+            acked(&b.store, "A", "").await == Some(head)
+        })
+        .await;
+
+        let b_msgs = texts(&b.store, id).await;
+        assert_eq!(b_msgs.len(), 2);
+        let actual_sha: [u8; 32] = Sha256::digest(b_msgs[1].2.as_bytes()).into();
+        assert_eq!(
+            actual_sha, expected_sha,
+            "replicated 12 MiB row SHA-256 must match source byte-for-byte"
+        );
+        let frames = a.shipper.node().frames_sent();
+        let chunk_count = frames.iter().filter(|(tag, _)| *tag == 16).count();
+        assert!(
+            chunk_count >= 12,
+            "12 MiB row should stream in >= 12 LogChunk frames, got {chunk_count}"
+        );
+        let max_frame = frames.iter().map(|(_, len)| *len).max().unwrap_or(0);
+        assert!(
+            max_frame <= crate::types::FRAME_CAP,
+            "outbound frame of {max_frame} bytes exceeded FRAME_CAP ({})",
+            crate::types::FRAME_CAP
+        );
+    }
+
+    /// A deliberately slow reader (tiny 16 KiB duplex buffer, throttled link,
+    /// and slow SQLite apply) catches up across several multi-MB rows with
+    /// zero stream breaks or reconnects.
+    #[tokio::test]
+    async fn slow_reader_catches_up_without_reconnect() {
+        let switch = Arc::new(Switch::default());
+        // 16 KiB transport buffer, 16 KiB max chunk, 8 MiB/s throttled link.
+        let a = limited_node("A", &switch, 16 * 1024, 16 * 1024, 8 << 20).await;
+        let b = limited_node("B", &switch, 16 * 1024, 16 * 1024, 8 << 20).await;
+
+        // Tight 2 s stall timeout on sender (trips after ~3 s idle given 1 s
+        // SEND_TICK), while receiver's apply takes 4 s per batch — guaranteed
+        // to stall a synchronous read-then-apply loop, while a decoupled reader
+        // keeps draining the link smoothly.
+        a.shipper.node().set_send_stall(Duration::from_secs(2));
+        b.shipper.node().set_send_stall(Duration::from_secs(2));
+
+        let id = SessionId::new();
+        a.store
+            .create_session(id, "m", None, None, None)
+            .await
+            .unwrap();
+        a.store.append(id, &user("seed")).await.unwrap();
+        link_limited(&switch, &a, &b, true);
+        let seed_head = a.store.log_head();
+        until("B catches seed", || async {
+            acked(&b.store, "A", "").await == Some(seed_head)
+        })
+        .await;
+        assert_eq!(a.shipper.node().stream_starts(), 1);
+        assert_eq!(b.shipper.node().stream_starts(), 1);
+
+        // Engage slow apply on B AFTER the initial seed so we stay on the one stream.
+        b.shipper
+            .node()
+            .set_apply_delay(Duration::from_millis(4_000));
+
+        // Ship several multi-MB rows (3 × 2.5 MiB + small rows) on the live stream.
+        for n in 0..3 {
+            a.store
+                .append(id, &user(&big(2_500 * 1024, n)))
+                .await
+                .unwrap();
+            a.store
+                .append(id, &asst(&format!("ack-{n}")))
+                .await
+                .unwrap();
+        }
+        let head = a.store.log_head();
+
+        until("slow B catches up to A head", || async {
+            acked(&b.store, "A", "").await == Some(head)
+        })
+        .await;
+        until("A records B's final ack", || async {
+            acked(&a.store, "A", "B").await == Some(head)
+        })
+        .await;
+
+        assert_eq!(
+            a.shipper.node().stream_starts(),
+            1,
+            "sender must catch up without stream breaks/reconnects; last_error={:?}",
+            a.shipper
+                .node()
+                .sync_status(&[])
+                .into_iter()
+                .find(|s| s.peer == "B")
+                .and_then(|s| s.last_error)
+        );
+        assert_eq!(
+            b.shipper.node().stream_starts(),
+            1,
+            "receiver must stay on the original stream without reconnects"
+        );
+        assert!(same_session(&a.store, &b.store, id).await);
+    }
+
+    /// A legacy peer without `CAP_ROW_CHUNKS` (v2.43.0) still syncs both ways
+    /// using unchanged `Msg::Log` frames and never receives `Msg::LogChunk`.
+    #[tokio::test]
+    async fn legacy_peer_without_cap_still_syncs() {
+        let switch = Arc::new(Switch::default());
+        let a = node("A", &switch).await;
+        let b = node("B", &switch).await;
+        // Simulate v2.43.0 on B: advertises CAP_CHUNKED_SNAPSHOT only.
+        b.shipper
+            .node()
+            .set_caps(crate::types::CAP_CHUNKED_SNAPSHOT);
+
+        let sa = SessionId::new();
+        a.store
+            .create_session(sa, "m", None, None, None)
+            .await
+            .unwrap();
+        a.store.append(sa, &user("seed-a")).await.unwrap();
+        let sb = SessionId::new();
+        b.store
+            .create_session(sb, "m", None, None, None)
+            .await
+            .unwrap();
+        b.store.append(sb, &user("seed-b")).await.unwrap();
+
+        link(&switch, &a, &b, true);
+        let seed_a = a.store.log_head();
+        let seed_b = b.store.log_head();
+        until("initial bidirectional sync", || async {
+            acked(&b.store, "A", "").await == Some(seed_a)
+                && acked(&a.store, "B", "").await == Some(seed_b)
+        })
+        .await;
+
+        a.shipper.node().clear_frames_sent();
+        // Write a 2.5 MiB row (> FRAME_CAP) on A and a normal row on B.
+        a.store
+            .append(sa, &user(&big(2_500 * 1024, 3)))
+            .await
+            .unwrap();
+        b.store.append(sb, &asst("reply-b")).await.unwrap();
+        let head_a = a.store.log_head();
+        let head_b = b.store.log_head();
+
+        until("legacy peer converges both ways", || async {
+            acked(&b.store, "A", "").await == Some(head_a)
+                && acked(&a.store, "B", "").await == Some(head_b)
+        })
+        .await;
+        assert!(same_session(&a.store, &b.store, sa).await);
+        assert!(same_session(&a.store, &b.store, sb).await);
+
+        let frames = a.shipper.node().frames_sent();
+        assert!(
+            frames.iter().all(|(tag, _)| *tag != 16),
+            "legacy peer without CAP_ROW_CHUNKS must never receive Msg::LogChunk, got {frames:?}"
+        );
+        assert!(
+            frames
+                .iter()
+                .any(|(tag, len)| *tag == 1 && *len > crate::types::FRAME_CAP),
+            "legacy peer should receive unchanged >FRAME_CAP Msg::Log frame, got {frames:?}"
+        );
+    }
+
+    /// Reproduces the step-1 root cause: bidirectional large sends over a tiny
+    /// buffer while one peer has slow SQLite applies must neither stall the
+    /// transport nor deadlock outbound `Msg::Ack` replies.
+    #[tokio::test]
+    async fn bidirectional_large_send_with_slow_apply_does_not_stall_or_deadlock() {
+        let switch = Arc::new(Switch::default());
+        let a = limited_node("A", &switch, 16 * 1024, 16 * 1024, 16 << 20).await;
+        let b = limited_node("B", &switch, 16 * 1024, 16 * 1024, 16 << 20).await;
+        a.shipper.node().set_send_stall(Duration::from_secs(2));
+        b.shipper.node().set_send_stall(Duration::from_secs(2));
+
+        let sa = SessionId::new();
+        a.store
+            .create_session(sa, "m", None, None, None)
+            .await
+            .unwrap();
+        a.store.append(sa, &user("a0")).await.unwrap();
+        let sb = SessionId::new();
+        b.store
+            .create_session(sb, "m", None, None, None)
+            .await
+            .unwrap();
+        b.store.append(sb, &user("b0")).await.unwrap();
+
+        link_limited(&switch, &a, &b, true);
+        let init_a = a.store.log_head();
+        let init_b = b.store.log_head();
+        until("seed sync both ways", || async {
+            acked(&b.store, "A", "").await == Some(init_a)
+                && acked(&a.store, "B", "").await == Some(init_b)
+        })
+        .await;
+
+        // Both sides incur slow apply (4 s > ~3 s effective send_stall) while
+        // shipping multiple multi-MB rows simultaneously across a tiny 16 KiB
+        // buffer (two 2.5 MiB rows each way exceed legacy BATCH_BYTES = 4 MiB).
+        a.shipper
+            .node()
+            .set_apply_delay(Duration::from_millis(4_000));
+        b.shipper
+            .node()
+            .set_apply_delay(Duration::from_millis(4_000));
+
+        a.store
+            .append(sa, &user(&big(2_500 * 1024, 10)))
+            .await
+            .unwrap();
+        a.store
+            .append(sa, &user(&big(2_500 * 1024, 11)))
+            .await
+            .unwrap();
+        a.store.append(sa, &asst("a-tail")).await.unwrap();
+        b.store
+            .append(sb, &user(&big(2_500 * 1024, 20)))
+            .await
+            .unwrap();
+        b.store
+            .append(sb, &user(&big(2_500 * 1024, 21)))
+            .await
+            .unwrap();
+        b.store.append(sb, &asst("b-tail")).await.unwrap();
+        let head_a = a.store.log_head();
+        let head_b = b.store.log_head();
+
+        until("both sides converge without stall", || async {
+            acked(&b.store, "A", "").await == Some(head_a)
+                && acked(&a.store, "B", "").await == Some(head_b)
+                && acked(&a.store, "A", "B").await == Some(head_a)
+                && acked(&b.store, "B", "A").await == Some(head_b)
+        })
+        .await;
+
+        assert_eq!(a.shipper.node().stream_starts(), 1);
+        assert_eq!(b.shipper.node().stream_starts(), 1);
+        assert!(same_session(&a.store, &b.store, sa).await);
+        assert!(same_session(&a.store, &b.store, sb).await);
+    }
+
+    /// Corrupt `LogChunk` SHA-256 is rejected without applying, and partial
+    /// reassembly state is dropped cleanly on stream break.
+    #[tokio::test]
+    async fn log_chunk_verifies_sha256_and_drops_partial_on_break() {
+        use futures::SinkExt as _;
+
+        let (store, _dir, _id) = engine_a().await;
+        let a_head = u64::try_from(store.log_head()).unwrap_or(0);
+        let node = super::Node::new(store.clone(), None, Duration::from_secs(60));
+        let ours = Some(agent::store::SESSIONS_WIRE_SCHEMA);
+        let peer_a = PeerId("A".into());
+        let peer_z = PeerId("Z".into());
+
+        // 1. Send a partial chunk (offset 0 of 100 bytes), then break stream.
+        let (mut z, run, _, _) = raw_on_caps(
+            node.clone(),
+            ours,
+            crate::types::CAP_CHUNKED_SNAPSHOT | crate::types::CAP_ROW_CHUNKS,
+            vec![(peer_a.clone(), a_head), (peer_z.clone(), 1)],
+        )
+        .await;
+        z.send(
+            crate::types::Msg::LogChunk {
+                origin: peer_z.clone(),
+                seq: 1,
+                prev_seq: None,
+                session_id: SessionId::new().to_string(),
+                epoch: 1,
+                hlc: "1-0-Z".into(),
+                offset: 0,
+                total_len: 100,
+                sha256: None,
+                bytes: vec![0xaa; 50],
+            }
+            .encode()
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        drop(z);
+        assert!(run.await.unwrap().is_ok());
+
+        // 2. Fresh stream: a final chunk with wrong sha256 fails with Phase::Receive.
+        let (mut z, run, _, _) = raw_on_caps(
+            node.clone(),
+            ours,
+            crate::types::CAP_CHUNKED_SNAPSHOT | crate::types::CAP_ROW_CHUNKS,
+            vec![(peer_a, a_head), (peer_z.clone(), 1)],
+        )
+        .await;
+        z.send(
+            crate::types::Msg::LogChunk {
+                origin: peer_z.clone(),
+                seq: 1,
+                prev_seq: None,
+                session_id: SessionId::new().to_string(),
+                epoch: 1,
+                hlc: "1-0-Z".into(),
+                offset: 0,
+                total_len: 4,
+                sha256: Some([0xff; 32]),
+                bytes: vec![1, 2, 3, 4],
+            }
+            .encode()
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let err = run.await.unwrap().expect_err("bad sha256 must fail stream");
+        assert_eq!(
+            err.downcast_ref::<super::Phase>(),
+            Some(&super::Phase::Receive)
+        );
+        assert!(format!("{err:#}").contains("sha256 mismatch"), "{err:#}");
+    }
+
+    /// In-process throughput measurement over a bandwidth/buffer-limited test
+    /// transport for a small (64 KiB) and a large (10 MiB) row.
+    #[tokio::test]
+    async fn throughput_small_and_large_frames_over_limited_transport() {
+        use sha2::{Digest as _, Sha256};
+
+        let switch = Arc::new(Switch::default());
+        // 64 KiB buffer, 16 KiB max chunk, 16 MiB/s transport cap.
+        let a = limited_node("A", &switch, 64 * 1024, 16 * 1024, 16 << 20).await;
+        let b = limited_node("B", &switch, 64 * 1024, 16 * 1024, 16 << 20).await;
+
+        let id = SessionId::new();
+        a.store
+            .create_session(id, "m", None, None, None)
+            .await
+            .unwrap();
+        a.store.append(id, &user("warm")).await.unwrap();
+        link_limited(&switch, &a, &b, true);
+        let warm = a.store.log_head();
+        until("warm stream", || async {
+            acked(&b.store, "A", "").await == Some(warm)
+        })
+        .await;
+
+        // Small (64 KiB)
+        let small = big(64 * 1024, 1);
+        let t0 = std::time::Instant::now();
+        a.store.append(id, &user(&small)).await.unwrap();
+        let h1 = a.store.log_head();
+        until("small synced", || async {
+            acked(&b.store, "A", "").await == Some(h1)
+        })
+        .await;
+        let small_elapsed = t0.elapsed();
+        let small_mbps = (small.len() as f64 / (1024.0 * 1024.0)) / small_elapsed.as_secs_f64();
+
+        // Large (10 MiB)
+        let large = big(10 << 20, 2);
+        let expected_sha: [u8; 32] = Sha256::digest(large.as_bytes()).into();
+        let t1 = std::time::Instant::now();
+        a.store.append(id, &user(&large)).await.unwrap();
+        let h2 = a.store.log_head();
+        until("large synced", || async {
+            acked(&b.store, "A", "").await == Some(h2)
+        })
+        .await;
+        let large_elapsed = t1.elapsed();
+        let large_mbps = (large.len() as f64 / (1024.0 * 1024.0)) / large_elapsed.as_secs_f64();
+
+        let b_msgs = texts(&b.store, id).await;
+        let actual_sha: [u8; 32] = Sha256::digest(b_msgs[2].2.as_bytes()).into();
+        assert_eq!(actual_sha, expected_sha);
+        assert_eq!(a.shipper.node().stream_starts(), 1);
+        assert_eq!(b.shipper.node().stream_starts(), 1);
+        eprintln!(
+            "THROUGHPUT (64 KiB buf, 16 MiB/s cap): small(64 KiB)={:.2} MiB/s ({:.1} ms), \
+             large(10 MiB)={:.2} MiB/s ({:.1} ms), streams={}",
+            small_mbps,
+            small_elapsed.as_secs_f64() * 1000.0,
+            large_mbps,
+            large_elapsed.as_secs_f64() * 1000.0,
+            a.shipper.node().stream_starts(),
+        );
     }
 }

@@ -13,6 +13,7 @@ import { Sheet, SheetClose, SheetContent, SheetTitle } from '@/components/ui/she
 import { useIsMobile } from '@/hooks/use-mobile'
 import type { PressDragProps } from '@/hooks/use-press-drag'
 import { decode, utf8ToB64 } from '@/lib/base64'
+import { noSidebarSwipe } from '@/lib/sidebar-swipe'
 import { isApple } from '@/lib/chord'
 import { runsElsewhere } from '@/lib/front-door'
 import { useNeedsTerminalKeys } from '@/lib/mobile'
@@ -754,6 +755,7 @@ export function Terminal({ session, job, engine, label, popped = false, source, 
       >
         <div
           ref={host}
+          {...noSidebarSwipe}
           className={src.kind === 'cell' ? 'w-full min-w-0 shrink-0 overflow-hidden' : 'absolute inset-1 overflow-hidden'}
           // The rows in use of the 30-row grid; ~15 px a 12 px row until xterm has measured one.
           style={src.kind === 'cell' ? { height: rows * (rowH || 15) } : undefined}

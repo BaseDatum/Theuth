@@ -132,7 +132,8 @@
             "platform": "sample",
             "paired_at_ms": 1,
             "last_seen_ms": 1,
-            "online": false
+            "online": false,
+            "push": false
           }
         }
       }
@@ -163,7 +164,8 @@
             "platform": "sample",
             "paired_at_ms": 1,
             "last_seen_ms": 1,
-            "online": true
+            "online": true,
+            "push": false
           }
         }
       }

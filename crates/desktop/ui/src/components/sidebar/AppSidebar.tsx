@@ -47,6 +47,7 @@ import { useUpdate } from '@/lib/update'
 import { takeReveal, useSidebarReveal } from '@/lib/sidebar-reveal'
 import { cn } from '@/lib/utils'
 import { Desks } from './Desks'
+import { useRememberedScroll } from './useRememberedScroll'
 import { LibraryRail, LibraryRow } from './LibraryPopover'
 import { PinnedDecksRail, PinnedDecksRows } from './PinnedDecks'
 import { CLOSE_DELAY, ICON_COUNT, RAIL_ITEM, RailSections, useSettledRail } from './Rail'
@@ -199,6 +200,8 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   // State, not a ref: `SessionList`'s virtualizer reads the scroll element in its layout effect,
   // which runs before this parent's ref would attach; the state change re-renders it with the element.
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null)
+  // A phone's Sheet remounts the list on every open: it reopens at the offset it was closed at.
+  useRememberedScroll(scrollEl, usePanes((s) => s.activeWorkspaceId))
   // The rail's Desks "Show all →": the expanded sidebar scrolls the Desks group into view (the list's sections are `SessionList`'s).
   const reveal = useSidebarReveal((s) => s.key)
   useEffect(() => {

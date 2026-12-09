@@ -79,6 +79,9 @@ export type Injected =
   | { kind: 'sibling_note'; stream: string; text: string }
   /** 238 P4: `<stream sN done> …` stream completion summary delivered to s0; compact left-aligned row with Inspect. */
   | { kind: 'stream_done'; stream: string; text: string; summary: string; turns?: number; cost?: string }
+  /** A desk stream's first input opens with the roster's `<stream>` notice (`desk::stream_notice`). `siblings` are the
+   * live streams' labels; `text` is the raw block, always kept; `message` is human text that followed the block. */
+  | { kind: 'stream_start'; label: string; agent: string; siblings: string[]; text: string; message?: string }
 
 /** 199 "What the model sees": one `<message_file …/>` element as the card reads it. `holder` + `id` (the tag's `file`)
  * name the file on its holder; `bytes` is declared in a placeholder, actual in a `received` notice. */
@@ -516,6 +519,20 @@ export function parseStreamNote(
   return null
 }
 
+const STREAM_HEAD = /^You are parallel stream `([^`\n]+)` of agent `([^`\n]+)`'s desk/
+
+/** The `<stream>…</stream>` notice a desk stream's first input opens with. `null` when its header is not the roster's
+ * sentence, so a lookalike stays a bubble and a card is never half empty. */
+function parseStreamStart(block: string): Extract<Injected, { kind: 'stream_start' }> | null {
+  const inner = block.slice('<stream>\n'.length, block.length - '\n</stream>'.length)
+  const head = STREAM_HEAD.exec(inner)
+  if (head === null) return null
+  const from = inner.indexOf('Live sibling streams: ')
+  const list = from < 0 ? '' : inner.slice(from + 'Live sibling streams: '.length).split('. You share', 1)[0] as string
+  const siblings = [...list.matchAll(/(?:^|, )(s\d+) \(session:/g)].map((m) => m[1] as string)
+  return { kind: 'stream_start', label: head[1] as string, agent: head[2] as string, siblings, text: block }
+}
+
 /**
  * Classify one user input (mirrors `agent::skills::injected` and
  * `tui::model::injected`). A skill injection (`<skill name="…">…</skill>`
@@ -544,6 +561,21 @@ export function classify(text: string): Injected[] | null {
   }
   const out: Injected[] = []
   while (rest) {
+    // A desk stream's opening notice, then (usually) the desk wake the loop cards next.
+    if (rest.startsWith('<stream>\n')) {
+      const close = rest.indexOf('\n</stream>')
+      if (close < 0) return null
+      const end = close + '\n</stream>'.length
+      const card = parseStreamStart(rest.slice(0, end))
+      if (card === null) return null
+      out.push(card)
+      rest = rest.slice(end).trimStart()
+      // Human words after the notice stay on the card unless the rest is itself wrappers.
+      const tail = rest ? classify(rest) : []
+      if (tail === null) card.message = rest.trimEnd()
+      else out.push(...tail)
+      break
+    }
     // 238 P4: `<sibling sN> …` and `<stream sN done> …` passive stream notes (single-line or multi-line batches).
     if (rest.startsWith('<sibling ') || rest.startsWith('<stream ')) {
       const nl = rest.indexOf('\n')

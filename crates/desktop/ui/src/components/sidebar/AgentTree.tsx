@@ -22,6 +22,7 @@ import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import type { AgentInfo } from '@/store/ui-events'
 import type { AgentState } from "@/rpc/bindings/method.agent.output"
 import { useSessionField, useSessions } from '@/store/sessions'
+import { useSidebarMemory } from '@/lib/sidebar-memory'
 import { SidebarPopoutButton } from './SidebarPopoutButton'
 import type { Ticks } from '@/lib/selection'
 import { HarnessGlyph, harnessKey, shortModel } from './harnessGlyph'
@@ -254,7 +255,7 @@ export const SubagentRow = memo(function SubagentRow({
 
 /**
  * One parent's children under the one subagent-list rule (`cappedTree`): ranked live-first / most-recent, `TREE_CAP`
- * at a time behind a `Show more (N)` row (`Show less` once open — component state, never persisted), the `keep` rows
+ * at a time behind a `Show more (N)` row (`Show less` once open — component state, remembered per parent only for `remember`, the sidebar's), the `keep` rows
  * (the open chat and its ancestors) always shown. Each row renders through `render(row, sub)` where `sub` is the
  * row's own `Branch`; the fold button takes `moreClass` and indents like a row of that depth (`unit` px per level).
  */
@@ -266,6 +267,7 @@ export function Branch({
   unit,
   moreClass,
   render,
+  remember,
 }: {
   parent: string
   byParent: ReadonlyMap<string, readonly AgentInfo[]>
@@ -274,8 +276,13 @@ export function Branch({
   unit: number
   moreClass: string
   render(row: AgentInfo, sub: ReactNode): ReactNode
+  /** The sidebar's trees: "Show more" is remembered per parent, so it survives the sidebar closing (a phone's Sheet unmounts). */
+  remember?: boolean
 }) {
-  const [expanded, setExpanded] = useState(false)
+  const [localExpanded, setLocalExpanded] = useState(false)
+  const storedExpanded = useSidebarMemory((s) => s.branches.includes(parent))
+  const expanded = remember ? storedExpanded : localExpanded
+  const toggle = () => (remember ? useSidebarMemory.getState().toggleBranch(parent) : setLocalExpanded((v) => !v))
   const rows = byParent.get(parent)
   if (!rows?.length) return null
   const { shown, hidden } = cappedTree(rows, sessions, expanded, keep)
@@ -283,11 +290,11 @@ export function Branch({
     <>
       {shown.map((r) => (
         <Fragment key={r.id}>
-          {render(r, <Branch parent={r.id} byParent={byParent} sessions={sessions} keep={keep} unit={unit} moreClass={moreClass} render={render} />)}
+          {render(r, <Branch parent={r.id} byParent={byParent} sessions={sessions} keep={keep} unit={unit} moreClass={moreClass} render={render} remember={remember} />)}
         </Fragment>
       ))}
       {(hidden > 0 || expanded) && (
-        <button type="button" className={moreClass} style={{ paddingLeft: 8 + (rows[0]?.depth ?? 1) * unit }} onClick={() => setExpanded((v) => !v)}>
+        <button type="button" className={moreClass} style={{ paddingLeft: 8 + (rows[0]?.depth ?? 1) * unit }} onClick={toggle}>
           {expanded ? 'Show less' : `Show more (${hidden})`}
         </button>
       )}
@@ -401,6 +408,7 @@ export function AgentTree({ session, active, liveOnly = false, tick }: { session
         sessions={sessions}
         keep={keep}
         unit={12}
+        remember={!tick}
         moreClass="flex h-7 items-center gap-1.5 rounded-md pr-2 text-xs text-fg-tertiary hover:bg-sidebar-accent"
         render={(r, sub) => {
           const opens = mirrors.opens.get(r.id) ?? r.id

@@ -4785,6 +4785,41 @@ enum Abort {
         cap: u64,
         currency: String,
     },
+    /// Root session's budget exceeded by the call tree's total spend; nothing was sent.
+    TreeBudget {
+        root: SessionId,
+        spent: u64,
+        cap: u64,
+        currency: String,
+    },
+}
+
+fn format_money_units(nanos: u64, currency: &str) -> String {
+    let units = nanos as f64 / crate::cost::NANOS_PER_UNIT as f64;
+    let formatted = if nanos.is_multiple_of(10_000_000) {
+        format!("{units:.2}")
+    } else {
+        let s = format!("{units:.6}");
+        let trimmed = s.trim_end_matches('0');
+        if trimmed.ends_with('.') {
+            format!("{units:.2}")
+        } else {
+            trimmed.to_owned()
+        }
+    };
+    if currency == "USD" {
+        format!("${formatted}")
+    } else {
+        format!("{formatted} {currency}")
+    }
+}
+
+fn format_tree_budget_error(root: SessionId, spent: u64, cap: u64, currency: &str) -> String {
+    format!(
+        "tree budget exceeded: root {root} budget {}, tree spent {}",
+        format_money_units(cap, currency),
+        format_money_units(spent, currency),
+    )
 }
 
 /// The `<budget spent="…" cap="…" currency="…">` note (136 §2.2): attributes
@@ -4802,12 +4837,30 @@ fn budget_note(spent: u64, cap: u64, currency: &str) -> String {
     )
 }
 
+fn tree_budget_note(root: SessionId, spent: u64, cap: u64, currency: &str) -> String {
+    let msg = format_tree_budget_error(root, spent, cap, currency);
+    format!(
+        "<budget root=\"{root}\" spent=\"{spent}\" cap=\"{cap}\" currency=\"{currency}\">\n\
+         {msg}. The last model call was refused and the turn ended; further calls are refused until \
+         the root budget is raised. Finish with what is already written.\n\
+         </budget>"
+    )
+}
+
 /// Why [`Reserved::open`] refused; nothing was sent either way.
-enum Refused {
+#[derive(Debug)]
+pub(crate) enum Refused {
     /// The store would not reserve or mark the row (51 §6.1): final, content-free.
     Accounting(String),
     /// 136 §2.2: `spent + estimate > cap`.
     Budget {
+        spent: u64,
+        cap: u64,
+        currency: String,
+    },
+    /// Root session's budget exceeded by the call tree's total spend.
+    TreeBudget {
+        root: SessionId,
         spent: u64,
         cap: u64,
         currency: String,
@@ -4826,6 +4879,12 @@ impl std::fmt::Display for Refused {
                 f,
                 "budget exhausted: spent {spent} + estimate > cap {cap} ({currency} nanos)"
             ),
+            Self::TreeBudget {
+                root,
+                spent,
+                cap,
+                currency,
+            } => f.write_str(&format_tree_budget_error(*root, *spent, *cap, currency)),
         }
     }
 }
@@ -4859,52 +4918,34 @@ fn provider_of(model: &Resolved) -> Option<&str> {
 
 /// One reserved attempt (51 §6.1): `reserve_call` then `mark_dispatched`,
 /// both committed before transport runs. Settled exactly once — by
-/// [`Reserved::settle`] with the observed outcome or, when the future holding
-/// it is dropped mid-flight (a summariser timeout, an aborted title task), as
-/// `cancelled` with unknown coverage from `Drop`, so no attempt stays
-/// `dispatched` until the next startup's `unresolve_open_calls`.
-struct Reserved {
+/// [`Reserved::settle`] / [`Reserved::settle_obs`] with the observed outcome
+/// or, when the future holding it is dropped mid-flight (a summariser timeout,
+/// an aborted title task), as `cancelled` with unknown coverage from `Drop`,
+/// so no attempt stays `dispatched` until the next startup's `unresolve_open_calls`.
+pub(crate) struct Reserved {
     call: Option<CallId>,
+    tree_reservation: Option<crate::store::accounting::TreeReservationGuard>,
     store: Store,
     rt: Runtime,
 }
 
+#[cfg(test)]
+#[derive(Default)]
+struct OpenTestHooks {
+    after_reserve: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    after_commit: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+}
+
 impl Reserved {
-    /// `Err` is conclusively local: nothing was sent, the row (if any) is
-    /// `not_dispatched`, and the caller must not retry — the store that
-    /// refused once refuses the same request again. A `Round` call of a turn
-    /// also journals `turn_steps(model_call)` in the reservation's
-    /// transaction (109 §3.3 step 2).
-    ///
-    /// 136 §2.2: with `budget`, the call is refused before any row is written
-    /// when the owner's spend in that currency plus this call's estimate
-    /// ([`Store::budget_spent`]) would pass the cap. A ledger the store cannot
-    /// read is an accounting refusal, never a free pass.
-    #[expect(clippy::too_many_arguments, reason = "one row, one call")]
-    async fn open(
+    async fn reserve_attempt(
         store: &Store,
-        rt: &Runtime,
         owner: SessionId,
         request_id: &str,
         attempt: u32,
         turn: Option<TurnId>,
         kind: CallKind,
         model: &Resolved,
-        budget: Option<&crate::Budget>,
-    ) -> Result<Self, Refused> {
-        if let Some(b) = budget {
-            let (spent, estimate) = store
-                .budget_spent(owner, &b.currency, &model.id, &b.since)
-                .await
-                .map_err(|e| Refused::Accounting(format!("accounting: {e:#}")))?;
-            if spent.saturating_add(estimate) > b.nanos {
-                return Err(Refused::Budget {
-                    spent,
-                    cap: b.nanos,
-                    currency: b.currency.clone(),
-                });
-            }
-        }
+    ) -> Result<CallId, Refused> {
         let reserved = match turn.filter(|_| kind == CallKind::Round) {
             Some(turn) => {
                 store
@@ -4933,9 +4974,151 @@ impl Reserved {
                     .await
             }
         };
-        let call = reserved.map_err(|e| Refused::Accounting(format!("accounting: {e:#}")))?;
+        reserved.map_err(|e| Refused::Accounting(format!("accounting: {e:#}")))
+    }
+
+    /// `Err` is conclusively local: nothing was sent, the row (if any) is
+    /// `not_dispatched`, and the caller must not retry — the store that
+    /// refused once refuses the same request again. A `Round` call of a turn
+    /// also journals `turn_steps(model_call)` in the reservation's
+    /// transaction (109 §3.3 step 2).
+    ///
+    /// 136 §2.2: with `budget`, the call is refused before any row is written
+    /// when the owner's spend in that currency plus this call's estimate
+    /// ([`Store::budget_spent`]) would pass the cap. Then the call tree's root
+    /// budget (if configured on the root) is checked against the whole
+    /// subtree's spend plus in-process in-flight reservations, covering both
+    /// descendants and the root itself. A ledger the store cannot read is an
+    /// accounting refusal, never a free pass.
+    #[expect(clippy::too_many_arguments, reason = "one row, one call")]
+    pub(crate) async fn open(
+        store: &Store,
+        rt: &Runtime,
+        owner: SessionId,
+        request_id: &str,
+        attempt: u32,
+        turn: Option<TurnId>,
+        kind: CallKind,
+        model: &Resolved,
+        budget: Option<&crate::Budget>,
+    ) -> Result<Self, Refused> {
+        Self::open_inner(
+            store,
+            rt,
+            owner,
+            request_id,
+            attempt,
+            turn,
+            kind,
+            model,
+            budget,
+            #[cfg(test)]
+            OpenTestHooks::default(),
+        )
+        .await
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "one row, one call")]
+    async fn open_inner(
+        store: &Store,
+        rt: &Runtime,
+        owner: SessionId,
+        request_id: &str,
+        attempt: u32,
+        turn: Option<TurnId>,
+        kind: CallKind,
+        model: &Resolved,
+        budget: Option<&crate::Budget>,
+        #[cfg(test)] hooks: OpenTestHooks,
+    ) -> Result<Self, Refused> {
+        // 1. Existing per-session budget check (unchanged, plus exact-cap check when estimate == 0).
+        if let Some(b) = budget {
+            let (spent, estimate) = store
+                .budget_spent(owner, &b.currency, &model.id, &b.since)
+                .await
+                .map_err(|e| Refused::Accounting(format!("accounting: {e:#}")))?;
+            if spent.saturating_add(estimate) > b.nanos || (b.nanos > 0 && spent >= b.nanos) {
+                return Err(Refused::Budget {
+                    spent,
+                    cap: b.nanos,
+                    currency: b.currency.clone(),
+                });
+            }
+        }
+
+        // 2. Call-tree budget check against the root's budget (both for descendants
+        //    and for the root itself so a parent stops once its children spent its cap).
+        let root_budget = match store
+            .owner_root_budget(owner)
+            .await
+            .map_err(|e| Refused::Accounting(format!("accounting: {e:#}")))?
+        {
+            Some((r, _)) if r == owner && budget.is_some() => budget.cloned().map(|b| (r, b)),
+            Some((r, Some(b))) => Some((r, b)),
+            _ => None,
+        };
+
+        let (tree_reservation, call) = if let Some((root_id, rb)) = root_budget {
+            // Serialize check + in-memory reservation + DB row insert per root so
+            // concurrent calls (parallel children / asyncio.gather) in this process
+            // cannot all pass before any row commits. Never held across transport I/O.
+            let gate = store.tree_reservations().gate(root_id);
+            let _gate_guard = gate.lock().await;
+            let (settled, db_in_flight, estimate) = store
+                .tree_budget_parts(root_id, &rb.currency, Some(&model.id), &rb.since)
+                .await
+                .map_err(|e| Refused::Accounting(format!("accounting: {e:#}")))?;
+            let (reserved_nanos, committed_rows) =
+                store.tree_reservations().snapshot(root_id, &rb.currency);
+            let untracked_in_flight = db_in_flight.saturating_sub(committed_rows);
+            let effective_spent = settled
+                .saturating_add(reserved_nanos)
+                .saturating_add(untracked_in_flight.saturating_mul(estimate));
+            if effective_spent.saturating_add(estimate) > rb.nanos
+                || (rb.nanos > 0 && effective_spent >= rb.nanos)
+            {
+                return Err(Refused::TreeBudget {
+                    root: root_id,
+                    spent: effective_spent,
+                    cap: rb.nanos,
+                    currency: rb.currency,
+                });
+            }
+            let mut guard = store
+                .tree_reservations()
+                .reserve(root_id, rb.currency, estimate);
+            #[cfg(test)]
+            if let Some((entered, proceed)) = hooks.after_reserve {
+                entered.notify_one();
+                proceed.notified().await;
+            }
+            let call =
+                Self::reserve_attempt(store, owner, request_id, attempt, turn, kind, model).await?;
+            guard.mark_row_committed();
+            (Some(guard), call)
+        } else {
+            let call =
+                Self::reserve_attempt(store, owner, request_id, attempt, turn, kind, model).await?;
+            (None, call)
+        };
         crash_point(crash::MODEL_AFTER_RESERVE);
-        if let Err(e) = store.mark_dispatched(&call).await {
+        // Construct `Reserved` before `mark_dispatched` so cancelling `open`
+        // mid-flight after the DB row commits still runs `Reserved::drop` to
+        // cancel the pending row and release `tree_reservation`.
+        let mut reserved = Self {
+            call: Some(call),
+            tree_reservation,
+            store: store.clone(),
+            rt: rt.clone(),
+        };
+        #[cfg(test)]
+        if let Some((entered, proceed)) = hooks.after_commit {
+            entered.notify_one();
+            proceed.notified().await;
+        }
+        let call_id = reserved.call.as_ref().expect("just constructed");
+        if let Err(e) = store.mark_dispatched(call_id).await {
+            let call = reserved.call.take().expect("just constructed");
             if let Err(e2) = store
                 .mark_not_dispatched(&call, "dispatch marker failed")
                 .await
@@ -4945,11 +5128,7 @@ impl Reserved {
             return Err(Refused::Accounting(format!("accounting: {e:#}")));
         }
         crash_point(crash::MODEL_AFTER_DISPATCH);
-        Ok(Self {
-            call: Some(call),
-            store: store.clone(),
-            rt: rt.clone(),
-        })
+        Ok(reserved)
     }
 
     /// The attempt's accounting id (the `assistant_partial` key, 109 §8.1).
@@ -4961,7 +5140,7 @@ impl Reserved {
     /// failed or cancelled attempt) and tell every affected owner its usage
     /// revision moved. Returns the priced money (returned, else estimated).
     async fn settle(
-        mut self,
+        self,
         status: CallStatus,
         usage: Option<&genai::chat::Usage>,
         model: &Resolved,
@@ -4971,17 +5150,32 @@ impl Reserved {
             obs.unknown_reason = Some(status.to_string());
         }
         let priced = obs.returned.as_ref().or(obs.estimated.as_ref()).cloned();
+        self.settle_obs(status, obs).await;
+        priced
+    }
+
+    /// Settle with a pre-built [`CostObservation`] (used by callers such as
+    /// endless memory that produce their own observation) and release the tree
+    /// budget reservation.
+    pub(crate) async fn settle_obs(mut self, status: CallStatus, obs: CostObservation) {
         if let Some(call) = self.call.take() {
             settle(&self.store, &self.rt, &call, status, obs).await;
         }
-        priced
+        if let Some(mut guard) = self.tree_reservation.take() {
+            guard.release();
+        }
     }
 }
 
 impl Drop for Reserved {
     fn drop(&mut self) {
-        let Some(call) = self.call.take() else { return };
+        let reservation = self.tree_reservation.take();
+        let Some(call) = self.call.take() else {
+            drop(reservation);
+            return;
+        };
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            drop(reservation);
             return tracing::warn!(%call, "dropped outside a runtime; left dispatched");
         };
         let (store, rt) = (self.store.clone(), self.rt.clone());
@@ -4991,6 +5185,7 @@ impl Drop for Reserved {
                 ..Default::default()
             };
             settle(&store, &rt, &call, CallStatus::Cancelled, obs).await;
+            drop(reservation);
         });
     }
 }
@@ -5451,7 +5646,7 @@ pub(crate) fn direct_specs(
         .filter(|s| {
             listed(&s.name)
                 && (!floor || s.direct)
-                && (s.name != <SpawnSubagentTool as tools::Tool>::NAME || subagents)
+                && (subagents || !repl::is_subagent_tool(&s.name))
         })
         .collect();
     if listed(todo::NAME) {
@@ -8460,16 +8655,21 @@ impl Turn {
                 Vec::new()
             }
         };
+        // 238: a desk stream shares its desk's effective depth (0) and attended/notebook
+        // flags so the system prompt and tool list stay byte-identical for prompt caching.
+        let effective_depth =
+            crate::supervisor::effective_depth(self.shared.depth, self.shared.kind);
+        let can_spawn = crate::supervisor::can_spawn(
+            self.shared.depth,
+            self.shared.kind,
+            self.shared.cfg.subagents.max_depth,
+        );
+        if !can_spawn {
+            repl::filter_subagent_specs(&mut specs);
+        }
         // 109 §3.3 step 5: `tool_calls.risk` comes from the registry's spec.
         self.risks = specs.iter().map(|s| (s.name.clone(), s.risk)).collect();
         let toolset = self.shared.toolset.read().clone();
-        // 238: a desk stream shares its desk's effective depth (0) and attended/notebook
-        // flags so the system prompt and tool list stay byte-identical for prompt caching.
-        let effective_depth = if self.shared.kind == SessionKind::Stream {
-            self.shared.depth.saturating_sub(1)
-        } else {
-            self.shared.depth
-        };
         let prompt_subject = self.shared.stream_of.unwrap_or(self.shared.id);
         // Nobody reads a subagent (depth > 0) or a scheduler-opened root directly.
         let attended = effective_depth == 0
@@ -8728,7 +8928,7 @@ impl Turn {
             // Without `python` (a contact session) the admitted tools are direct.
             self.shared.pool.is_some() && local_ok(repl::NAME),
             self.shared.cfg.runtime_only,
-            effective_depth < self.shared.cfg.subagents.max_depth,
+            can_spawn,
             toolset.as_ref(),
             self.shared.cfg.status_tool,
             context_marks_on,
@@ -8897,6 +9097,17 @@ impl Turn {
                     cap,
                     currency,
                 } => Abort::Budget {
+                    spent,
+                    cap,
+                    currency,
+                },
+                Refused::TreeBudget {
+                    root,
+                    spent,
+                    cap,
+                    currency,
+                } => Abort::TreeBudget {
+                    root,
                     spent,
                     cap,
                     currency,
@@ -10987,6 +11198,16 @@ impl Turn {
                 self.state.budget_note = Some(budget_note(spent, cap, &currency));
                 return Round::Stop("end_turn".into());
             }
+            Err(Abort::TreeBudget {
+                root,
+                spent,
+                cap,
+                currency,
+            }) => {
+                tracing::info!(session = %self.shared.id, %root, spent, cap, currency, "tree budget exceeded; turn ends");
+                self.state.budget_note = Some(tree_budget_note(root, spent, cap, &currency));
+                return Round::Stop("end_turn".into());
+            }
         };
 
         // Gateways (LiteLLM, ...) may strip `usage`: fall back to chars/4 over the
@@ -11994,6 +12215,11 @@ impl Turn {
                     permit: self.cell_permit(),
                     local,
                     endless: self.shared.endless.clone(),
+                    spawn_limit: repl::spawn_limit(
+                        self.shared.depth,
+                        self.shared.kind,
+                        self.shared.cfg.subagents.max_depth,
+                    ),
                 };
                 let mut r = Repl::open(pool, self.shared.id, &self.shared.resources.root, cx).await;
                 r.log = self.shared.log.clone();
@@ -13151,6 +13377,12 @@ impl Turn {
                     cap,
                     currency,
                 })) => return Err(format!("budget: spent {spent} of {cap} {currency} nanos")),
+                Ok(Err(Abort::TreeBudget {
+                    root,
+                    spent,
+                    cap,
+                    currency,
+                })) => return Err(format_tree_budget_error(root, spent, cap, &currency)),
             }
         }
     }
@@ -13737,6 +13969,12 @@ impl Turn {
                 cap,
                 currency,
             })) => return Err(format!("budget: spent {spent} of {cap} {currency} nanos")),
+            Ok(Err(Abort::TreeBudget {
+                root,
+                spent,
+                cap,
+                currency,
+            })) => return Err(format_tree_budget_error(root, spent, cap, &currency)),
             Ok(Ok(end)) => end,
         };
         self.account(&end);
@@ -14991,21 +15229,28 @@ mod tests {
             )),
             ["ask_user", "todo"]
         );
-        // The depth gate still applies to a listed `spawn_subagent`.
-        let spawn = Toolset {
-            tools: vec![<SpawnSubagentTool as tools::Tool>::NAME.into()],
+        // The depth gate applies to the entire `"subagents"` builtin group.
+        let subagents_group = Toolset {
+            tools: vec![
+                <SpawnSubagentTool as tools::Tool>::NAME.into(),
+                "stop_subagent".into(),
+                "list_models".into(),
+            ],
             prompts: vec![],
             runtime: false,
             hint_limit: None,
             status_every: None,
         };
+        let mut reg_with_subagents = registry();
+        reg_with_subagents.push(spec("stop_subagent", false));
+        reg_with_subagents.push(spec("list_models", false));
         assert!(
             names(direct_specs(
-                registry(),
+                reg_with_subagents,
                 true,
                 true,
                 false,
-                Some(&spawn),
+                Some(&subagents_group),
                 true,
                 true
             ))
@@ -18337,6 +18582,807 @@ mod tests {
         );
         assert!(note.contains("0.25 USD of a 0.01 USD cap"));
         assert!(note.ends_with("\n</budget>"));
+    }
+
+    #[tokio::test]
+    async fn tree_budget_refuses_descendant_once_tree_spend_crosses_root_budget() {
+        let scratch = crate::test_dir("tree-budget-desc");
+        let dir = scratch.path().to_path_buf();
+        let store = Store::open_memory().await.unwrap();
+        let root = SessionId::new();
+        let child = SessionId::new();
+        let grandchild = SessionId::new();
+        store
+            .create_session(root, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .create_session(child, "fake/m", Some(root), None, None)
+            .await
+            .unwrap();
+        store
+            .create_session(grandchild, "fake/m", Some(child), None, None)
+            .await
+            .unwrap();
+        // Root budget = $0.50.
+        let root_budget = crate::Budget {
+            nanos: 500_000_000,
+            currency: "USD".into(),
+            since: "2000-01-01T00:00:00+00:00".into(),
+        };
+        store.set_budget(root, Some(&root_budget)).await.unwrap();
+
+        // Child already spent $0.20 on fake/m (so tree spent = $0.20, estimate = $0.20).
+        let c0 = store
+            .reserve_call(
+                child,
+                "c0",
+                0,
+                None,
+                CallKind::Round,
+                Some("openai"),
+                Some("fake/m"),
+            )
+            .await
+            .unwrap();
+        store.mark_dispatched(&c0).await.unwrap();
+        store
+            .settle_call(
+                &c0,
+                CallStatus::Settled,
+                CostObservation {
+                    returned: Some(Money {
+                        currency: "USD".into(),
+                        nanos: 200_000_000,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        // Grandchild call 1 settles at $0.35 -> $0.20 + $0.20 (est) <= $0.50, so ALLOWED;
+        // after settlement, tree spend = $0.55 > $0.50.
+        let priced_35 =
+            || sse(r#"{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"cost":0.35}"#);
+        let (base_url, hits, _) = fake_openai(vec![priced_35(), priced_35()]).await;
+        let (gc_turn, current, transport, _events) =
+            gateway_turn(&dir, store.clone(), grandchild, base_url.clone()).await;
+        let history = [ChatMessage::user("hi")];
+        let frame = || Frame {
+            tools: &[],
+            system: "s",
+            head: None,
+            history: &history,
+            trailer: None,
+            vision: false,
+            strip_reasoning: false,
+            max_tokens: None,
+        };
+
+        let first = gc_turn
+            .call(
+                &current,
+                frame(),
+                transport,
+                gc_turn.turn,
+                grandchild,
+                CallKind::Round,
+                &mut None,
+            )
+            .await;
+        assert!(
+            first.is_ok(),
+            "below root budget ($0.20 + $0.20 <= $0.50): grandchild call must succeed"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Tree total is now $0.55 > $0.50: next grandchild round call must be refused!
+        match gc_turn
+            .call(
+                &current,
+                frame(),
+                transport,
+                gc_turn.turn,
+                grandchild,
+                CallKind::Round,
+                &mut None,
+            )
+            .await
+        {
+            Err(Abort::TreeBudget {
+                root: err_root,
+                spent,
+                cap,
+                currency,
+            }) => {
+                assert_eq!(err_root, root);
+                assert_eq!(spent, 550_000_000);
+                assert_eq!(cap, 500_000_000);
+                assert_eq!(currency, "USD");
+                let msg = format_tree_budget_error(err_root, spent, cap, &currency);
+                assert_eq!(
+                    msg,
+                    format!("tree budget exceeded: root {root} budget $0.50, tree spent $0.55")
+                );
+            }
+            Ok(_) => panic!("descendant call after tree spend crossed root budget must be refused"),
+            Err(_) => panic!("expected Abort::TreeBudget"),
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "nothing sent on refusal");
+        assert_eq!(
+            calls(&store, grandchild).await.len(),
+            1,
+            "no row written for refused grandchild call"
+        );
+
+        // Side call from grandchild is refused with the same clear error text.
+        let side_err = gc_turn
+            .shared
+            .side(gc_turn.turn)
+            .call(
+                current.model.clone(),
+                "s",
+                "u".into(),
+                Duration::from_secs(5),
+                CallKind::Consult,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            side_err,
+            format!("tree budget exceeded: root {root} budget $0.50, tree spent $0.55")
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Root itself is also stopped when its children spent its budget (own spend is $0).
+        let (root_turn, root_current, root_transport, _root_events) =
+            gateway_turn(&dir, store.clone(), root, base_url).await;
+        *root_turn.shared.budget.write() = Some(root_budget);
+        match root_turn
+            .call(
+                &root_current,
+                frame(),
+                root_transport,
+                root_turn.turn,
+                root,
+                CallKind::Round,
+                &mut None,
+            )
+            .await
+        {
+            Err(Abort::TreeBudget {
+                root: err_root,
+                spent,
+                cap,
+                ..
+            }) => {
+                assert_eq!(err_root, root);
+                assert_eq!(spent, 550_000_000);
+                assert_eq!(cap, 500_000_000);
+            }
+            Ok(_) => panic!("root must also stop once children spent its budget"),
+            Err(_) => panic!("expected Abort::TreeBudget for root"),
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn root_without_budget_is_unaffected_by_tree_spend() {
+        let scratch = crate::test_dir("tree-budget-none");
+        let dir = scratch.path().to_path_buf();
+        let store = Store::open_memory().await.unwrap();
+        let root = SessionId::new();
+        let child = SessionId::new();
+        let grandchild = SessionId::new();
+        store
+            .create_session(root, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .create_session(child, "fake/m", Some(root), None, None)
+            .await
+            .unwrap();
+        store
+            .create_session(grandchild, "fake/m", Some(child), None, None)
+            .await
+            .unwrap();
+
+        // Heavy spend in child ($50.00), but root has NO budget.
+        let c0 = store
+            .reserve_call(
+                child,
+                "c0",
+                0,
+                None,
+                CallKind::Round,
+                Some("openai"),
+                Some("fake/m"),
+            )
+            .await
+            .unwrap();
+        store.mark_dispatched(&c0).await.unwrap();
+        store
+            .settle_call(
+                &c0,
+                CallStatus::Settled,
+                CostObservation {
+                    returned: Some(Money {
+                        currency: "USD".into(),
+                        nanos: 50_000_000_000,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let priced =
+            || sse(r#"{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"cost":1.0}"#);
+        let (base_url, hits, _) = fake_openai(vec![priced(), priced()]).await;
+        let (gc_turn, current, transport, _events) =
+            gateway_turn(&dir, store.clone(), grandchild, base_url).await;
+        let history = [ChatMessage::user("hi")];
+        let frame = Frame {
+            tools: &[],
+            system: "s",
+            head: None,
+            history: &history,
+            trailer: None,
+            vision: false,
+            strip_reasoning: false,
+            max_tokens: None,
+        };
+        let res = gc_turn
+            .call(
+                &current,
+                frame,
+                transport,
+                gc_turn.turn,
+                grandchild,
+                CallKind::Round,
+                &mut None,
+            )
+            .await;
+        assert!(
+            res.is_ok(),
+            "root without budget must not block descendant calls"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn per_session_cap_unchanged() {
+        let scratch = crate::test_dir("tree-budget-persess");
+        let dir = scratch.path().to_path_buf();
+        let store = Store::open_memory().await.unwrap();
+        let root = SessionId::new();
+        let child = SessionId::new();
+        store
+            .create_session(root, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .create_session(child, "fake/m", Some(root), None, None)
+            .await
+            .unwrap();
+        // Root has a generous $10.00 budget; child has a tight $0.05 per-session cap.
+        store
+            .set_budget(
+                root,
+                Some(&crate::Budget {
+                    nanos: 10_000_000_000,
+                    currency: "USD".into(),
+                    since: "2000-01-01T00:00:00+00:00".into(),
+                }),
+            )
+            .await
+            .unwrap();
+        let priced =
+            || sse(r#"{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"cost":0.10}"#);
+        let (base_url, hits, _) = fake_openai(vec![priced(), priced()]).await;
+        let (child_turn, current, transport, _events) =
+            gateway_turn(&dir, store.clone(), child, base_url).await;
+        *child_turn.shared.budget.write() = Some(crate::Budget {
+            nanos: 50_000_000,
+            currency: "USD".into(),
+            since: "2000-01-01T00:00:00+00:00".into(),
+        });
+        let history = [ChatMessage::user("hi")];
+        let frame = || Frame {
+            tools: &[],
+            system: "s",
+            head: None,
+            history: &history,
+            trailer: None,
+            vision: false,
+            strip_reasoning: false,
+            max_tokens: None,
+        };
+        assert!(
+            child_turn
+                .call(
+                    &current,
+                    frame(),
+                    transport,
+                    child_turn.turn,
+                    child,
+                    CallKind::Round,
+                    &mut None,
+                )
+                .await
+                .is_ok()
+        );
+        // Second call hits child's own per-session cap (Abort::Budget, NOT TreeBudget).
+        match child_turn
+            .call(
+                &current,
+                frame(),
+                transport,
+                child_turn.turn,
+                child,
+                CallKind::Round,
+                &mut None,
+            )
+            .await
+        {
+            Err(Abort::Budget {
+                spent,
+                cap,
+                currency,
+            }) => {
+                assert_eq!(
+                    (spent, cap, currency.as_str()),
+                    (100_000_000, 50_000_000, "USD")
+                );
+            }
+            Ok(_) => panic!("child's own per-session cap must refuse second call"),
+            Err(_) => panic!("expected per-session Abort::Budget"),
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_reservations_prevent_overshoot() {
+        let scratch = crate::test_dir("tree-budget-conc");
+        let dir = scratch.path().to_path_buf();
+        let store = Store::open_memory().await.unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir);
+        let root = SessionId::new();
+        let child1 = SessionId::new();
+        let child2 = SessionId::new();
+        store
+            .create_session(root, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .create_session(child1, "fake/m", Some(root), None, None)
+            .await
+            .unwrap();
+        store
+            .create_session(child2, "fake/m", Some(root), None, None)
+            .await
+            .unwrap();
+        // Root budget = $0.50. Seed one settled call at $0.20 so tree spent = $0.20
+        // and next-call estimate = $0.20. Remaining headroom is $0.30: ONE call ($0.20)
+        // fits ($0.40 <= $0.50), TWO concurrent calls ($0.60 > $0.50) overshoot.
+        store
+            .set_budget(
+                root,
+                Some(&crate::Budget {
+                    nanos: 500_000_000,
+                    currency: "USD".into(),
+                    since: "2000-01-01T00:00:00+00:00".into(),
+                }),
+            )
+            .await
+            .unwrap();
+        let seed = store
+            .reserve_call(
+                root,
+                "seed",
+                0,
+                None,
+                CallKind::Round,
+                Some("openai"),
+                Some("fake/m"),
+            )
+            .await
+            .unwrap();
+        store.mark_dispatched(&seed).await.unwrap();
+        store
+            .settle_call(
+                &seed,
+                CallStatus::Settled,
+                CostObservation {
+                    returned: Some(Money {
+                        currency: "USD".into(),
+                        nanos: 200_000_000,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let model = Resolved {
+            id: "fake/m".into(),
+            genai: "openai::fake/m".into(),
+            provider: Some("openai".into()),
+            model: None,
+        };
+
+        // Launch two concurrent opens across two children simultaneously.
+        let (r1, r2) = tokio::join!(
+            Reserved::open(
+                &store,
+                &rt,
+                child1,
+                "conc-1",
+                0,
+                None,
+                CallKind::Round,
+                &model,
+                None,
+            ),
+            Reserved::open(
+                &store,
+                &rt,
+                child2,
+                "conc-2",
+                0,
+                None,
+                CallKind::Round,
+                &model,
+                None,
+            ),
+        );
+        // Exactly one must succeed and the other must be refused with TreeBudget
+        // while the winner is still in flight.
+        let (winner, refused) = match (r1, r2) {
+            (Ok(w), Err(e)) | (Err(e), Ok(w)) => (w, e),
+            (Ok(_), Ok(_)) => panic!("both concurrent calls passed: budget overshoot!"),
+            (Err(e1), Err(e2)) => panic!("both failed unexpectedly: {e1} / {e2}"),
+        };
+        match refused {
+            Refused::TreeBudget {
+                root: err_root,
+                spent,
+                cap,
+                currency,
+            } => {
+                assert_eq!(err_root, root);
+                assert_eq!(
+                    spent, 400_000_000,
+                    "$0.20 settled + $0.20 reserved in flight"
+                );
+                assert_eq!(cap, 500_000_000);
+                assert_eq!(currency, "USD");
+            }
+            other => panic!("expected Refused::TreeBudget, got {other}"),
+        }
+
+        // Raising the cap to $0.70 while winner is STILL in flight lets a second call
+        // through without double-counting the winner ($0.20 settled + $0.20 reserved + $0.20 est = $0.60 <= $0.70).
+        store
+            .set_budget(
+                root,
+                Some(&crate::Budget {
+                    nanos: 700_000_000,
+                    currency: "USD".into(),
+                    since: "2000-01-01T00:00:00+00:00".into(),
+                }),
+            )
+            .await
+            .unwrap();
+        let second = Reserved::open(
+            &store,
+            &rt,
+            child2,
+            "conc-3",
+            0,
+            None,
+            CallKind::Round,
+            &model,
+            None,
+        )
+        .await
+        .expect("no double-counting: $0.20 + $0.20 in-flight + $0.20 est <= $0.70");
+
+        // Settle both as failed ($0 cost) and verify reservations are released back to 0.
+        winner.settle(CallStatus::Failed, None, &model).await;
+        second.settle(CallStatus::Failed, None, &model).await;
+        assert_eq!(
+            store.tree_reservations().snapshot(root, "USD"),
+            (0, 0),
+            "in-memory reservations released after settlement"
+        );
+    }
+
+    #[tokio::test]
+    async fn reserved_drop_without_settle_releases_tree_reservation() {
+        let scratch = crate::test_dir("tree-budget-drop");
+        let dir = scratch.path().to_path_buf();
+        let store = Store::open_memory().await.unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir);
+        let root = SessionId::new();
+        let child = SessionId::new();
+        store
+            .create_session(root, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .create_session(child, "fake/m", Some(root), None, None)
+            .await
+            .unwrap();
+        // Root budget = $0.50; seed $0.20 settled call so estimate = $0.20 (room for one call).
+        store
+            .set_budget(
+                root,
+                Some(&crate::Budget {
+                    nanos: 500_000_000,
+                    currency: "USD".into(),
+                    since: "2000-01-01T00:00:00+00:00".into(),
+                }),
+            )
+            .await
+            .unwrap();
+        let seed = store
+            .reserve_call(
+                root,
+                "seed-drop",
+                0,
+                None,
+                CallKind::Round,
+                Some("openai"),
+                Some("fake/m"),
+            )
+            .await
+            .unwrap();
+        store.mark_dispatched(&seed).await.unwrap();
+        store
+            .settle_call(
+                &seed,
+                CallStatus::Settled,
+                CostObservation {
+                    returned: Some(Money {
+                        currency: "USD".into(),
+                        nanos: 200_000_000,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let model = Resolved {
+            id: "fake/m".into(),
+            genai: "openai::fake/m".into(),
+            provider: Some("openai".into()),
+            model: None,
+        };
+        let reserved = Reserved::open(
+            &store,
+            &rt,
+            child,
+            "drop-no-settle",
+            0,
+            None,
+            CallKind::Round,
+            &model,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            store.tree_reservations().snapshot(root, "USD"),
+            (200_000_000, 1)
+        );
+
+        // Drop without settling: background Drop task cancels the DB row and releases the guard.
+        drop(reserved);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while store.tree_reservations().snapshot(root, "USD") != (0, 0) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "reservation leaked after drop: {:?}",
+                store.tree_reservations().snapshot(root, "USD")
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let (_, db_in_flight, _) = store
+            .tree_budget_parts(root, "USD", Some("fake/m"), "2000-01-01T00:00:00+00:00")
+            .await
+            .unwrap();
+        assert_eq!(db_in_flight, 0, "dropped call settled as cancelled in DB");
+
+        // Headroom is restored: a subsequent open succeeds cleanly.
+        let next = Reserved::open(
+            &store,
+            &rt,
+            child,
+            "after-drop",
+            0,
+            None,
+            CallKind::Round,
+            &model,
+            None,
+        )
+        .await
+        .expect("headroom restored after drop");
+        next.settle(CallStatus::Failed, None, &model).await;
+        assert_eq!(store.tree_reservations().snapshot(root, "USD"), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn reserved_open_cancelled_mid_flight_releases_tree_reservation() {
+        let scratch = crate::test_dir("tree-budget-cancel");
+        let dir = scratch.path().to_path_buf();
+        let store = Store::open_memory().await.unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir);
+        let root = SessionId::new();
+        let child = SessionId::new();
+        store
+            .create_session(root, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        store
+            .create_session(child, "fake/m", Some(root), None, None)
+            .await
+            .unwrap();
+        // Root budget = $0.50; seed $0.20 settled call so estimate = $0.20 (room for one call).
+        store
+            .set_budget(
+                root,
+                Some(&crate::Budget {
+                    nanos: 500_000_000,
+                    currency: "USD".into(),
+                    since: "2000-01-01T00:00:00+00:00".into(),
+                }),
+            )
+            .await
+            .unwrap();
+        let seed = store
+            .reserve_call(
+                root,
+                "seed-cancel",
+                0,
+                None,
+                CallKind::Round,
+                Some("openai"),
+                Some("fake/m"),
+            )
+            .await
+            .unwrap();
+        store.mark_dispatched(&seed).await.unwrap();
+        store
+            .settle_call(
+                &seed,
+                CallStatus::Settled,
+                CostObservation {
+                    returned: Some(Money {
+                        currency: "USD".into(),
+                        nanos: 200_000_000,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let model = Resolved {
+            id: "fake/m".into(),
+            genai: "openai::fake/m".into(),
+            provider: Some("openai".into()),
+            model: None,
+        };
+
+        // 1. Cancel after tree_reservations().reserve() and before reserve_attempt commits.
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let proceed = Arc::new(tokio::sync::Notify::new());
+        let hooks = OpenTestHooks {
+            after_reserve: Some((entered.clone(), proceed)),
+            after_commit: None,
+        };
+        let (s1, rt1, m1) = (store.clone(), rt.clone(), model.clone());
+        let handle = tokio::spawn(async move {
+            let _ = Reserved::open_inner(
+                &s1,
+                &rt1,
+                child,
+                "cancel-after-reserve",
+                0,
+                None,
+                CallKind::Round,
+                &m1,
+                None,
+                hooks,
+            )
+            .await;
+        });
+        entered.notified().await;
+        assert_eq!(
+            store.tree_reservations().snapshot(root, "USD"),
+            (200_000_000, 0),
+            "reservation active while open is suspended after reserve"
+        );
+        handle.abort();
+        let _ = handle.await;
+        assert_eq!(
+            store.tree_reservations().snapshot(root, "USD"),
+            (0, 0),
+            "mid-flight cancel after reserve immediately returns snapshot to (0, 0)"
+        );
+        assert!(
+            calls(&store, child).await.is_empty(),
+            "no DB row written when cancelled before reserve_attempt"
+        );
+
+        // 2. Cancel after reserve_attempt + mark_row_committed, before mark_dispatched.
+        let entered2 = Arc::new(tokio::sync::Notify::new());
+        let proceed2 = Arc::new(tokio::sync::Notify::new());
+        let hooks2 = OpenTestHooks {
+            after_reserve: None,
+            after_commit: Some((entered2.clone(), proceed2)),
+        };
+        let (s2, rt2, m2) = (store.clone(), rt.clone(), model.clone());
+        let handle2 = tokio::spawn(async move {
+            let _ = Reserved::open_inner(
+                &s2,
+                &rt2,
+                child,
+                "cancel-after-commit",
+                0,
+                None,
+                CallKind::Round,
+                &m2,
+                None,
+                hooks2,
+            )
+            .await;
+        });
+        entered2.notified().await;
+        assert_eq!(
+            store.tree_reservations().snapshot(root, "USD"),
+            (200_000_000, 1),
+            "reservation and committed row active while suspended before mark_dispatched"
+        );
+        handle2.abort();
+        let _ = handle2.await;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let snap = store.tree_reservations().snapshot(root, "USD");
+            let (_, db_in_flight, _) = store
+                .tree_budget_parts(root, "USD", Some("fake/m"), "2000-01-01T00:00:00+00:00")
+                .await
+                .unwrap();
+            if snap == (0, 0) && db_in_flight == 0 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "mid-flight cancel after commit leaked state: snap={snap:?}, db_in_flight={db_in_flight}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // Headroom is completely restored: a subsequent open fits ($0.20 + $0.20 <= $0.50).
+        let next = Reserved::open(
+            &store,
+            &rt,
+            child,
+            "after-mid-flight-cancel",
+            0,
+            None,
+            CallKind::Round,
+            &model,
+            None,
+        )
+        .await
+        .expect("headroom restored after mid-flight cancel");
+        next.settle(CallStatus::Failed, None, &model).await;
+        assert_eq!(store.tree_reservations().snapshot(root, "USD"), (0, 0));
     }
 
     #[tokio::test]

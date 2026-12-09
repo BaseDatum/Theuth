@@ -8,6 +8,7 @@ import { WatchDot } from '@/components/chat/ObservedBar'
 import { THEUTH } from '@/components/tasks/helpers'
 import { useTasks } from '@/components/tasks/queries'
 import { isStream, streamColor, streamTaskLabel } from '@/lib/session-tree'
+import { noSidebarSwipe } from '@/lib/sidebar-swipe'
 import { cn } from '@/lib/utils'
 import type { AgentInfo } from '@/store/ui-events'
 import { HealthDot, HealthHover } from './HealthPopover'
@@ -52,6 +53,7 @@ export function OrgChart({ root, info, health }: { root: Node; info: (n: Node) =
     <div
       ref={box}
       data-pinch-zoom="exempt"
+      {...noSidebarSwipe}
       className={cn('relative min-h-0 flex-1 overflow-hidden bg-layer-1/40 select-none', drag.current ? 'cursor-grabbing' : 'cursor-grab')}
       onWheel={(e) => {
         const r = e.currentTarget.getBoundingClientRect()

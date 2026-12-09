@@ -13,7 +13,7 @@ import { AdvisorNoteCard } from './AdvisorNoteCard'
 import { ApprovalCard } from './ApprovalCard'
 import { AskCard } from './AskCard'
 import { ElementFormPanel } from './ElementFormCard'
-import { AutoresearchCard, BroadcastCard, ChildLostCard, ChildStateCard, ContactInboxCard, ContactMessageCard, DeskCard, EngineRestartCard, MovedCard, ParentViewCard, ResumeCard, WakeCard, childLine } from './HarnessCards'
+import { AutoresearchCard, BroadcastCard, ChildLostCard, ChildStateCard, ContactInboxCard, ContactMessageCard, DeskCard, EngineRestartCard, MovedCard, ParentViewCard, ResumeCard, StreamStartCard, WakeCard, childLine } from './HarnessCards'
 import { FileNoticeCard } from './ContactFiles'
 import { MessageAssistant, RemoveButton } from './MessageAssistant'
 import { MessageCompacted } from './MessageCompacted'
@@ -95,6 +95,8 @@ function body(entry: Entry, session: string, readOnly?: boolean) {
       return <DeskCard {...entry} />
     case 'wake':
       return <WakeCard {...entry} />
+    case 'stream_start':
+      return <StreamStartCard {...entry} />
     case 'resume':
       return <ResumeCard {...entry} />
     case 'lost':
@@ -221,6 +223,8 @@ function describe(entry: Entry): string {
       return `desk ${entry.agent}`
     case 'wake':
       return `wake · ${entry.reason}`
+    case 'stream_start':
+      return `parallel stream · ${entry.label}`
     case 'resume':
       return entry.restored ? 'resumed after restart' : 'restarted fresh'
     case 'lost':

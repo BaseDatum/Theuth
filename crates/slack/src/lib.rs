@@ -295,6 +295,13 @@ fn yaml_list(items: &[String]) -> String {
     format!("[{}]", quoted.join(", "))
 }
 
+/// Starts the channel: [`channel::spawn`] in production, a stub in tests.
+type Starter = Arc<
+    dyn Fn(SlackConfig, (String, String), runtime::Runtime) -> anyhow::Result<channel::Handle>
+        + Send
+        + Sync,
+>;
+
 /// The `"slack"` actor: control surface for the channel (daemon) or the
 /// terminal-mode stand-in that only answers `Status` and edits config.
 #[derive(kameo::Actor)]
@@ -302,8 +309,11 @@ pub struct Slack {
     handle: Option<channel::Handle>,
     cfg: SlackConfig,
     rt: runtime::Runtime,
-    configured: bool,
+    /// `None` while waiting on a sealed vault; `Some(false)` when tokens are missing
+    /// or the vault is unavailable; `Some(true)` once tokens were found.
+    configured: Option<bool>,
     run_channel: bool,
+    start: Starter,
 }
 
 /// Internal `tell`: the sealed vault unsealed after boot with Slack bot + app tokens.
@@ -314,13 +324,14 @@ impl Message<VaultTokens> for Slack {
 
     async fn handle(&mut self, m: VaultTokens, _: &mut Context<Self, ()>) {
         let Some(tokens) = m.0 else {
+            self.configured.get_or_insert(false);
             return;
         };
-        self.configured = true;
+        self.configured = Some(true);
         if !self.run_channel || self.handle.is_some() {
             return;
         }
-        match channel::spawn(self.cfg.clone(), tokens, self.rt.clone()) {
+        match (self.start)(self.cfg.clone(), tokens, self.rt.clone()) {
             Ok(h) => {
                 let sink = h.clone();
                 self.handle = Some(h);
@@ -351,9 +362,9 @@ impl Slack {
             .map_err(|e| format!("write {}: {e}", path.display()))
     }
 
-    fn offline_status(&self, state: SlackEvent) -> SlackStatus {
+    fn offline_status(&self, state: Option<SlackEvent>) -> SlackStatus {
         SlackStatus {
-            state: Some(state),
+            state,
             bot_user: None,
             team: None,
             owner: self.cfg.owner.clone(),
@@ -373,10 +384,11 @@ impl Message<Status> for Slack {
     type Reply = SlackStatus;
 
     async fn handle(&mut self, _: Status, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        match &self.handle {
-            Some(h) => h.status(),
-            None if !self.configured => self.offline_status(SlackEvent::Unconfigured),
-            None => self.offline_status(SlackEvent::DaemonOnly),
+        match (&self.handle, self.configured) {
+            (Some(h), _) => h.status(),
+            (None, None) => self.offline_status(None),
+            (None, Some(false)) => self.offline_status(Some(SlackEvent::Unconfigured)),
+            (None, Some(true)) => self.offline_status(Some(SlackEvent::DaemonOnly)),
         }
     }
 }
@@ -469,54 +481,18 @@ impl runtime::Plugin for SlackPlugin {
         let rt = rt.clone();
         tokio::spawn(async move {
             // Tokens live in the vault (37 §3.6); wait for it, then connect.
-            let mut vault_rx = secrets::watch(&rt).await;
-            let (vault, waiting_unseal) = match vault_rx.borrow_and_update().clone() {
-                secrets::VaultState::Unsealed(v) => (Some(v), false),
-                secrets::VaultState::Sealed => {
-                    tracing::info!("slack: vault sealed; waiting for unseal");
-                    (None, true)
-                }
-                secrets::VaultState::Unavailable => {
-                    tracing::warn!("slack: secrets vault unavailable; starting without API keys");
-                    (None, false)
-                }
-            };
-            let read_tokens = |v: Option<&secrets::Vault>| -> Option<(String, String)> {
-                let get = |k| v.and_then(|v| v.get(k, 0));
-                match (get("slack_bot"), get("slack_app")) {
-                    (Some(bot), Some(app)) => {
-                        Some((bot.as_str().to_owned(), app.as_str().to_owned()))
-                    }
-                    _ => None,
-                }
-            };
-            let tokens = read_tokens(vault.as_deref());
-            if tokens.is_none() && !waiting_unseal {
-                tracing::warn!(
-                    "slack: secrets `slack_bot` (xoxb-…) and `slack_app` (xapp-…) must both be set (t --slack-setup); slack not started"
-                );
-            }
-            let configured = tokens.is_some();
-            let handle = match tokens {
-                Some(tokens) if run_channel => {
-                    match channel::spawn(cfg.clone(), tokens, rt.clone()) {
-                        Ok(h) => Some(h),
-                        Err(e) => {
-                            tracing::error!("slack: channel failed to start: {e:#}");
-                            return;
-                        }
-                    }
-                }
-                _ => None,
-            };
-            let sink = handle.clone();
-            let actor = Slack::spawn(Slack {
-                handle,
+            let vault_rx = secrets::watch(&rt).await;
+            let Some((actor, sink, _watcher)) = boot_from_vault(
+                vault_rx,
                 cfg,
-                rt: rt.clone(),
-                configured,
+                rt.clone(),
                 run_channel,
-            });
+                Arc::new(channel::spawn),
+            )
+            .await
+            else {
+                return;
+            };
             if let Err(e) = actor.register(SLACK_ACTOR) {
                 tracing::error!("slack: registering {SLACK_ACTOR}: {e}");
                 return;
@@ -525,30 +501,6 @@ impl runtime::Plugin for SlackPlugin {
             rt.release_on_scope_stop(actor.clone());
             if sink.is_some() {
                 agent::unregister_sink_on_scope_stop(&rt, "slack");
-            }
-            if !configured {
-                rt.publish(SlackEvent::Unconfigured).await;
-            }
-            if waiting_unseal {
-                let actor_wait = actor.clone();
-                let shutdown = rt.shutdown.clone();
-                tokio::spawn(async move {
-                    let vault = tokio::select! {
-                        () = shutdown.cancelled() => return,
-                        v = secrets::wait_unsealed(&mut vault_rx) => match v {
-                            Some(v) => v,
-                            None => return,
-                        },
-                    };
-                    let tokens = read_tokens(Some(&vault));
-                    if tokens.is_none() {
-                        tracing::warn!(
-                            "slack: secrets `slack_bot` (xoxb-…) and `slack_app` (xapp-…) must both be set (t --slack-setup); slack not started"
-                        );
-                    }
-                    let _ = actor_wait.tell(VaultTokens(tokens)).await;
-                    tracing::info!("slack: vault unsealed; credentials loaded");
-                });
             }
 
             // First use of the registry (00 §4, 12 §2); then the user sink (24 §5).
@@ -580,6 +532,116 @@ impl runtime::Plugin for SlackPlugin {
         });
         Ok(())
     }
+}
+
+fn read_tokens(v: Option<&secrets::Vault>) -> Option<(String, String)> {
+    let get = |k| v.and_then(|v| v.get(k, 0));
+    match (get("slack_bot"), get("slack_app")) {
+        (Some(bot), Some(app)) => Some((bot.as_str().to_owned(), app.as_str().to_owned())),
+        _ => None,
+    }
+}
+
+/// Spawn the `Slack` actor from the current vault watch state. While the vault
+/// is sealed, leaves `configured = None` (status `state: None`) and does not
+/// publish [`SlackEvent::Unconfigured`], spawning [`watch_vault_unseal`] to
+/// complete startup once the vault opens (or becomes unavailable).
+async fn boot_from_vault(
+    mut vault_rx: tokio::sync::watch::Receiver<secrets::VaultState>,
+    cfg: SlackConfig,
+    rt: runtime::Runtime,
+    run_channel: bool,
+    start: Starter,
+) -> Option<(
+    ActorRef<Slack>,
+    Option<channel::Handle>,
+    Option<tokio::task::JoinHandle<()>>,
+)> {
+    let (vault, waiting_unseal) = match vault_rx.borrow_and_update().clone() {
+        secrets::VaultState::Unsealed(v) => (Some(v), false),
+        secrets::VaultState::Sealed => {
+            tracing::info!("slack: vault sealed; waiting for unseal");
+            (None, true)
+        }
+        secrets::VaultState::Unavailable => {
+            tracing::warn!("slack: secrets vault unavailable; starting without API keys");
+            (None, false)
+        }
+    };
+    let tokens = read_tokens(vault.as_deref());
+    if tokens.is_none() && !waiting_unseal {
+        tracing::warn!(
+            "slack: secrets `slack_bot` (xoxb-…) and `slack_app` (xapp-…) must both be set (t --slack-setup); slack not started"
+        );
+    }
+    let configured = if waiting_unseal {
+        None
+    } else {
+        Some(tokens.is_some())
+    };
+    let handle = match tokens {
+        Some(tokens) if run_channel => match start(cfg.clone(), tokens, rt.clone()) {
+            Ok(h) => Some(h),
+            Err(e) => {
+                tracing::error!("slack: channel failed to start: {e:#}");
+                return None;
+            }
+        },
+        _ => None,
+    };
+    let sink = handle.clone();
+    let actor = Slack::spawn(Slack {
+        handle,
+        cfg,
+        rt: rt.clone(),
+        configured,
+        run_channel,
+        start,
+    });
+    if !waiting_unseal && configured != Some(true) {
+        rt.publish(SlackEvent::Unconfigured).await;
+    }
+    let watcher = if waiting_unseal {
+        Some(tokio::spawn(watch_vault_unseal(
+            vault_rx,
+            actor.clone(),
+            rt,
+        )))
+    } else {
+        None
+    };
+    Some((actor, sink, watcher))
+}
+
+/// Park on `vault_rx` until the sealed vault opens (or `shutdown` fires), then
+/// read `slack_bot` + `slack_app` and deliver [`VaultTokens`] to `actor`.
+/// Publishes [`SlackEvent::Unconfigured`] only if the vault unseals without
+/// tokens or becomes unavailable.
+async fn watch_vault_unseal(
+    mut vault_rx: tokio::sync::watch::Receiver<secrets::VaultState>,
+    actor: ActorRef<Slack>,
+    rt: runtime::Runtime,
+) {
+    let vault = tokio::select! {
+        () = rt.shutdown.cancelled() => return,
+        v = secrets::wait_unsealed(&mut vault_rx) => match v {
+            Some(v) => v,
+            None => {
+                rt.publish(SlackEvent::Unconfigured).await;
+                let _ = actor.tell(VaultTokens(None)).await;
+                return;
+            }
+        },
+    };
+    let tokens = read_tokens(Some(&vault));
+    if tokens.is_none() {
+        tracing::warn!(
+            "slack: secrets `slack_bot` (xoxb-…) and `slack_app` (xapp-…) must both be set (t --slack-setup); slack not started"
+        );
+        rt.publish(SlackEvent::Unconfigured).await;
+    }
+    let _ = actor.tell(VaultTokens(tokens)).await;
+    tracing::info!("slack: vault unsealed; credentials loaded");
 }
 
 /// Arguments for [`SlackStatusTool`]: none.
@@ -721,5 +783,236 @@ mod tests {
         .unwrap();
         assert!(!c.plan && !c.blocks && !c.pictures && c.canvases);
         assert!(serde_yaml::from_str::<SlackConfig>("deliveries: collapsed").is_err());
+    }
+
+    struct NoKeychain;
+
+    impl secrets::envelope::Keychain for NoKeychain {
+        fn read(&self, _: &std::path::Path) -> anyhow::Result<Option<[u8; 32]>> {
+            Ok(None)
+        }
+        fn write(&self, _: &std::path::Path, _: &[u8; 32]) -> anyhow::Result<()> {
+            anyhow::bail!("no keychain in tests")
+        }
+    }
+
+    #[derive(kameo::Actor)]
+    struct EventSink(Arc<std::sync::Mutex<Vec<SlackEvent>>>);
+
+    impl Message<SlackEvent> for EventSink {
+        type Reply = ();
+
+        async fn handle(&mut self, ev: SlackEvent, _: &mut Context<Self, ()>) {
+            self.0.lock().unwrap().push(ev);
+        }
+    }
+
+    async fn wait_events(
+        events: &Arc<std::sync::Mutex<Vec<SlackEvent>>>,
+        pred: impl Fn(&[SlackEvent]) -> bool,
+    ) -> Vec<SlackEvent> {
+        for _ in 0..50 {
+            let snap = events.lock().unwrap().clone();
+            if pred(&snap) {
+                return snap;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        events.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn slack_waiting_on_unseal_is_not_unconfigured() {
+        const PW: &str = "correct-horse-battery-staple";
+
+        // 1) Sealed vault with NO tokens: while sealed, no Unconfigured is published and Status
+        //    is None (not Unconfigured); after unseal, Unconfigured is published and Status
+        //    becomes Unconfigured.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            {
+                let gate = secrets::seal::Gate::boot_with(
+                    dir.path(),
+                    secrets::KeyStore::File,
+                    &NoKeychain,
+                )
+                .await
+                .unwrap();
+                gate.add_password(secrets::Zeroizing::new(PW.into()))
+                    .await
+                    .unwrap();
+            }
+            let gate =
+                secrets::seal::Gate::boot_with(dir.path(), secrets::KeyStore::Auto, &NoKeychain)
+                    .await
+                    .unwrap();
+            assert!(gate.is_sealed());
+
+            let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = EventSink::spawn_with_mailbox(
+                EventSink(Arc::clone(&events)),
+                runtime::subscriber_mailbox(),
+            );
+            rt.subscribe::<EventSink, SlackEvent>(&sink).await;
+
+            let starter: Starter =
+                Arc::new(|cfg, _tokens, rt| Ok(channel::tests::fake_handle(cfg, rt)));
+            let (actor, handle, watcher) = boot_from_vault(
+                gate.subscribe(),
+                SlackConfig::default(),
+                rt.clone(),
+                true,
+                starter,
+            )
+            .await
+            .expect("boot_from_vault succeeded");
+            assert!(handle.is_none());
+            let watcher = watcher.expect("sealed boot spawns unseal watcher");
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+            assert!(
+                !events.lock().unwrap().contains(&SlackEvent::Unconfigured),
+                "must not publish Unconfigured while waiting on sealed vault: {:?}",
+                events.lock().unwrap()
+            );
+            assert_eq!(
+                actor.ask(Status).await.unwrap().state,
+                None,
+                "status must not be Unconfigured while waiting on sealed vault"
+            );
+
+            // Unseal with no tokens → Unconfigured is now published and reported by Status.
+            gate.unseal_password(secrets::Zeroizing::new(PW.into()))
+                .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), watcher)
+                .await
+                .expect("watcher finished after unseal")
+                .unwrap();
+            let got = wait_events(&events, |ev| ev.contains(&SlackEvent::Unconfigured)).await;
+            assert!(
+                got.contains(&SlackEvent::Unconfigured),
+                "expected Unconfigured after unseal without tokens, got {got:?}"
+            );
+            assert_eq!(
+                actor.ask(Status).await.unwrap().state,
+                Some(SlackEvent::Unconfigured),
+            );
+            rt.shutdown.cancel();
+        }
+
+        // 2) Sealed vault WITH `slack_bot` + `slack_app`: while sealed, no Unconfigured; after
+        //    unseal, no Unconfigured and channel starts with the vault tokens.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            {
+                let gate = secrets::seal::Gate::boot_with(
+                    dir.path(),
+                    secrets::KeyStore::File,
+                    &NoKeychain,
+                )
+                .await
+                .unwrap();
+                let v = gate.require().unwrap();
+                v.set("slack_bot", "xoxb-delayed-bot", None, "test")
+                    .await
+                    .unwrap();
+                v.set("slack_app", "xapp-delayed-app", None, "test")
+                    .await
+                    .unwrap();
+                gate.add_password(secrets::Zeroizing::new(PW.into()))
+                    .await
+                    .unwrap();
+            }
+            let gate =
+                secrets::seal::Gate::boot_with(dir.path(), secrets::KeyStore::Auto, &NoKeychain)
+                    .await
+                    .unwrap();
+            assert!(gate.is_sealed());
+
+            let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = EventSink::spawn_with_mailbox(
+                EventSink(Arc::clone(&events)),
+                runtime::subscriber_mailbox(),
+            );
+            rt.subscribe::<EventSink, SlackEvent>(&sink).await;
+
+            let started_tokens = Arc::new(std::sync::Mutex::new(None::<(String, String)>));
+            let cap = Arc::clone(&started_tokens);
+            let starter: Starter = Arc::new(move |cfg, tokens, rt| {
+                *cap.lock().unwrap() = Some(tokens);
+                Ok(channel::tests::fake_handle(cfg, rt))
+            });
+            let (actor, handle, watcher) = boot_from_vault(
+                gate.subscribe(),
+                SlackConfig::default(),
+                rt.clone(),
+                true,
+                starter,
+            )
+            .await
+            .expect("boot_from_vault succeeded");
+            assert!(handle.is_none());
+            let watcher = watcher.expect("sealed boot spawns unseal watcher");
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            assert!(
+                !events.lock().unwrap().contains(&SlackEvent::Unconfigured),
+                "must not publish Unconfigured while waiting on sealed vault"
+            );
+            assert_eq!(actor.ask(Status).await.unwrap().state, None);
+
+            gate.unseal_password(secrets::Zeroizing::new(PW.into()))
+                .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), watcher)
+                .await
+                .expect("watcher finished after unseal")
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            assert!(
+                !events.lock().unwrap().contains(&SlackEvent::Unconfigured),
+                "must not publish Unconfigured after unseal with tokens"
+            );
+            assert_eq!(
+                *started_tokens.lock().unwrap(),
+                Some(("xoxb-delayed-bot".to_owned(), "xapp-delayed-app".to_owned())),
+                "channel started with delayed-unseal vault tokens"
+            );
+            let status = actor.ask(Status).await.unwrap();
+            assert_ne!(status.state, Some(SlackEvent::Unconfigured));
+            assert_eq!(status.bot_user.as_deref(), Some("UBOT"));
+            rt.shutdown.cancel();
+        }
+
+        // 3) Vault Unavailable: Unconfigured as before.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink = EventSink::spawn_with_mailbox(
+                EventSink(Arc::clone(&events)),
+                runtime::subscriber_mailbox(),
+            );
+            rt.subscribe::<EventSink, SlackEvent>(&sink).await;
+
+            let (_tx, rx) = tokio::sync::watch::channel(secrets::VaultState::Unavailable);
+            let starter: Starter =
+                Arc::new(|cfg, _tokens, rt| Ok(channel::tests::fake_handle(cfg, rt)));
+            let (actor, handle, watcher) =
+                boot_from_vault(rx, SlackConfig::default(), rt.clone(), true, starter)
+                    .await
+                    .expect("boot_from_vault succeeded");
+            assert!(handle.is_none());
+            assert!(watcher.is_none());
+            let got = wait_events(&events, |ev| ev.contains(&SlackEvent::Unconfigured)).await;
+            assert!(got.contains(&SlackEvent::Unconfigured));
+            assert_eq!(
+                actor.ask(Status).await.unwrap().state,
+                Some(SlackEvent::Unconfigured),
+            );
+            rt.shutdown.cancel();
+        }
     }
 }

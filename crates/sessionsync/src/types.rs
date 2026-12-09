@@ -10,10 +10,20 @@ use serde::{Deserialize, Serialize};
 /// Largest frame either side accepts (a snapshot table or one epoch head).
 pub const MAX_FRAME: usize = 64 * 1024 * 1024;
 
+/// Maximum wire frame size when both peers advertise [`CAP_ROW_CHUNKS`]:
+/// every [`Msg::Log`] batch and every [`Msg::LogChunk`] frame stays at or
+/// below this bound (1 MiB) so no large changeset ever stalls a slow link or
+/// starves interleaved acks.
+pub const FRAME_CAP: usize = 1024 * 1024;
+
 /// Capability bit in [`Msg::Hello::caps`]: peer understands chunked,
 /// resumable snapshots ([`Msg::SnapshotChunk`] / [`Msg::SnapshotAck`]) and
 /// persists resume cursors across stream drops.
 pub const CAP_CHUNKED_SNAPSHOT: u32 = 1 << 0;
+
+/// Capability bit in [`Msg::Hello::caps`]: peer caps [`Msg::Log`] batches at
+/// [`FRAME_CAP`] and understands chunked log rows ([`Msg::LogChunk`]).
+pub const CAP_ROW_CHUNKS: u32 = 1 << 1;
 
 /// Durable resume position for a chunked snapshot of one `origin`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,6 +261,39 @@ pub enum Msg {
         /// Echoes `done` from the acknowledged chunk.
         done: bool,
     },
+    /// Ordered chunk of a single [`LogRow`] streamed when both peers advertise
+    /// [`CAP_ROW_CHUNKS`] so every frame stays at or below [`FRAME_CAP`].
+    ///
+    /// Metadata (`session_id`, `hlc`, `prev_seq`) is carried on the first chunk
+    /// (`offset == 0`); continuation chunks leave `session_id`/`hlc` empty and
+    /// `prev_seq` `None`. The final chunk (`offset + bytes.len() == total_len`)
+    /// carries `sha256` of the complete `changeset`. The receiver reassembles
+    /// at most one row in flight per stream (`total_len <= ROW_MAX`), verifies
+    /// `sha256`, and applies the row like [`Msg::Log`].
+    LogChunk {
+        /// Whose log.
+        origin: PeerId,
+        /// Origin's log position (`LogRow::seq`).
+        seq: u64,
+        /// Preceding live seq in `origin`'s log when stepping over a hole on
+        /// the direct stream (`origin == remote`); `None` on continuation
+        /// chunks or when consecutive.
+        prev_seq: Option<u64>,
+        /// Session every row of `changeset` belongs to (first chunk only).
+        session_id: String,
+        /// Session epoch when written.
+        epoch: u32,
+        /// Origin's HLC (first chunk only).
+        hlc: String,
+        /// Byte offset of `bytes` within the full `changeset`.
+        offset: u64,
+        /// Total byte length of the full `changeset` (`<= ROW_MAX`).
+        total_len: u64,
+        /// SHA-256 of the complete `changeset` on the final chunk; `None` earlier.
+        sha256: Option<[u8; 32]>,
+        /// Slice `changeset[offset..offset + bytes.len()]`.
+        bytes: Vec<u8>,
+    },
 }
 
 impl Msg {
@@ -273,6 +316,7 @@ impl Msg {
             Self::Refused { .. } => 13,
             Self::SnapshotChunk { .. } => 14,
             Self::SnapshotAck { .. } => 15,
+            Self::LogChunk { .. } => 16,
         }
     }
 
@@ -539,6 +583,40 @@ mod tests {
         let f = ack.encode().unwrap();
         assert_eq!(f[0], 15);
         assert_eq!(Msg::decode(&f).unwrap(), ack);
+
+        let log_chunk = Msg::LogChunk {
+            origin: PeerId("a".into()),
+            seq: 42,
+            prev_seq: Some(40),
+            session_id: "s".into(),
+            epoch: 2,
+            hlc: "x".into(),
+            offset: 0,
+            total_len: 3,
+            sha256: Some([0xab; 32]),
+            bytes: vec![1, 2, 3],
+        };
+        let f = log_chunk.encode().unwrap();
+        assert_eq!(f[0], 16);
+        assert_eq!(Msg::decode(&f).unwrap(), log_chunk);
+
+        // A Hello advertising CAP_CHUNKED_SNAPSHOT | CAP_ROW_CHUNKS still
+        // decodes on 2.43.0 peers (CAP_CHUNKED_SNAPSHOT bit stays set, upper
+        // capability bits are ignored by bitwise checks).
+        let cap_hello = Msg::Hello {
+            cursors: vec![(PeerId("a".into()), 99)],
+            schema: Some(96),
+            caps: CAP_CHUNKED_SNAPSHOT | CAP_ROW_CHUNKS,
+            snapshot_resumes: Vec::new(),
+        };
+        let encoded = cap_hello.encode().unwrap();
+        let decoded = Msg::decode(&encoded).unwrap();
+        assert_eq!(decoded, cap_hello);
+        let Msg::Hello { caps, .. } = decoded else {
+            unreachable!();
+        };
+        assert_ne!(caps & CAP_CHUNKED_SNAPSHOT, 0);
+        assert_ne!(caps & CAP_ROW_CHUNKS, 0);
     }
 
     #[test]

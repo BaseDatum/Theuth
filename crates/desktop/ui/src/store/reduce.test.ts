@@ -459,6 +459,37 @@ test('InputInjected moves the steer into the transcript and suppresses its echo'
   expect(s.lastInjected).toBeUndefined()
 })
 
+test('store: markSent followed by InputQueued + InputInjected + TurnStarted renders one user bubble and drains sent', () => {
+  const id = 'acp-first-msg-dedup'
+  const st = useSessions.getState()
+  st.loadHistory(id, receiveComponent('method.agent.output.Loaded', { ...loaded(), agent: 'agy', history: [], first_seq: null, more: false }), 'replace')
+  st.markSent(id, 'hello first turn')
+  st.applyEvents([
+    { type: 'InputQueued', session: id, id: 'c1', text: 'hello first turn', defer: false },
+    { type: 'InputInjected', session: id, id: 'c1', turn: 'T1' },
+    { type: 'TurnStarted', session: id, turn: 'T1', text: 'hello first turn', model: 'agy', turn_seq: 0 },
+    { type: 'TextDelta', session: id, turn: 'T1', text: 'OK' },
+    { type: 'TurnFinished', session: id, turn: 'T1', stop_reason: 'end_turn', usage, context: 10 },
+  ])
+  const s = useSessions.getState().sessions[id]!
+  expect(s.queued).toEqual([])
+  const users = s.entries.filter((e) => e.kind === 'user')
+  expect(users).toHaveLength(1)
+  expect(users[0]).toMatchObject({ kind: 'user', text: 'hello first turn', turn: 0 })
+  expect(s.entries.filter((e) => e.kind === 'assistant')).toHaveLength(1)
+  expect(useSessions.getState().sent.has('hello first turn')).toBe(false)
+
+  // A later mid-turn steer with the same text (not from markSent) still appends normally.
+  st.applyEvents([
+    { type: 'InputQueued', session: id, id: 'c2', text: 'hello first turn', defer: false },
+    { type: 'InputInjected', session: id, id: 'c2', turn: 'T2' },
+    { type: 'TurnStarted', session: id, turn: 'T2', text: 'hello first turn', model: 'agy', turn_seq: 2 },
+  ])
+  const after = useSessions.getState().sessions[id]!
+  expect(after.entries.filter((e) => e.kind === 'user')).toHaveLength(2)
+  expect(after.entries.filter((e) => e.kind === 'user')[1]).toMatchObject({ kind: 'user', text: 'hello first turn', injected: true, turn: 2 })
+})
+
 // 172 D3: the delivering channel rides on the `you` row from history, the live echo and an injected steer; desktop rows have none.
 test('a user row keeps its channel origin from history, TurnStarted and a queued steer that is injected', () => {
   const slack = { via: 'slack', chat: 'group', title: 'ops', from: 'Jane' } as const

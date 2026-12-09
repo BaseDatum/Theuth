@@ -1014,10 +1014,6 @@ impl Channel {
             ReconnectLinked {
                 delay: Duration,
             },
-            ToIdle {
-                publish: Option<WhatsAppEvent>,
-                fail_waiters: Option<String>,
-            },
             UnlinkToIdle {
                 reply: Option<oneshot::Sender<Result<(), String>>>,
             },
@@ -1089,17 +1085,8 @@ impl Channel {
                     next_delay,
                 } => {
                     if !watch_deadline.is_some_and(|d| d > Instant::now()) {
-                        watch_deadline = None;
-                        self.lock().active_qr = None;
-                        for w in link_waiters.drain(..) {
-                            let _ = w.send(Err("pairing lease expired".into()));
-                        }
-                        self.publish(if saw_qr {
-                            WhatsAppEvent::LinkExpired
-                        } else {
-                            WhatsAppEvent::NotLinked
-                        })
-                        .await;
+                        self.go_idle_from_pairing(saw_qr, &mut watch_deadline, &mut link_waiters)
+                            .await;
                         mode = Mode::Idle;
                         continue;
                     }
@@ -1115,16 +1102,11 @@ impl Channel {
                         {
                             PauseOutcome::Ready => {}
                             PauseOutcome::LeaseEnded => {
-                                watch_deadline = None;
-                                self.lock().active_qr = None;
-                                for w in link_waiters.drain(..) {
-                                    let _ = w.send(Err("pairing lease expired".into()));
-                                }
-                                self.publish(if saw_qr {
-                                    WhatsAppEvent::LinkExpired
-                                } else {
-                                    WhatsAppEvent::NotLinked
-                                })
+                                self.go_idle_from_pairing(
+                                    saw_qr,
+                                    &mut watch_deadline,
+                                    &mut link_waiters,
+                                )
                                 .await;
                                 mode = Mode::Idle;
                                 continue;
@@ -1173,13 +1155,8 @@ impl Channel {
                         next_delay: delay,
                     };
                 } else {
-                    watch_deadline = None;
-                    self.publish(if saw_qr {
-                        WhatsAppEvent::LinkExpired
-                    } else {
-                        WhatsAppEvent::NotLinked
-                    })
-                    .await;
+                    self.go_idle_from_pairing(saw_qr, &mut watch_deadline, &mut link_waiters)
+                        .await;
                     mode = Mode::Idle;
                 }
                 continue;
@@ -1349,7 +1326,7 @@ impl Channel {
                                         "whatsapp QR cycle ended without watcher lease"
                                     );
                                     watch_deadline = None;
-                                    break InnerExit::ToIdle {
+                                    break InnerExit::DisconnectToIdle {
                                         publish: Some(if saw_qr {
                                             WhatsAppEvent::LinkExpired
                                         } else {
@@ -1404,7 +1381,7 @@ impl Channel {
                                 };
                             } else {
                                 watch_deadline = None;
-                                break InnerExit::ToIdle {
+                                break InnerExit::DisconnectToIdle {
                                     publish: Some(if saw_qr {
                                         WhatsAppEvent::LinkExpired
                                     } else {
@@ -1496,20 +1473,6 @@ impl Channel {
                     }
                     mode = Mode::Idle;
                 }
-                InnerExit::ToIdle {
-                    publish,
-                    fail_waiters,
-                } => {
-                    if let Some(msg) = fail_waiters {
-                        for w in link_waiters.drain(..) {
-                            let _ = w.send(Err(msg.clone()));
-                        }
-                    }
-                    if let Some(ev) = publish {
-                        self.publish(ev).await;
-                    }
-                    mode = Mode::Idle;
-                }
                 InnerExit::DisconnectAndRepair => {
                     let _ = self.transport.disconnect().await;
                     mode = Mode::Pairing {
@@ -1544,6 +1507,26 @@ impl Channel {
                 }
             }
         }
+    }
+
+    async fn go_idle_from_pairing(
+        &self,
+        saw_qr: bool,
+        watch_deadline: &mut Option<Instant>,
+        link_waiters: &mut Vec<oneshot::Sender<Result<String, String>>>,
+    ) {
+        *watch_deadline = None;
+        self.lock().active_qr = None;
+        let _ = self.transport.disconnect().await;
+        for w in link_waiters.drain(..) {
+            let _ = w.send(Err("pairing lease expired".into()));
+        }
+        self.publish(if saw_qr {
+            WhatsAppEvent::LinkExpired
+        } else {
+            WhatsAppEvent::NotLinked
+        })
+        .await;
     }
 
     async fn sleep_pairing_pause(
@@ -4085,6 +4068,170 @@ mod tests {
         let qr = f.handle.link().await.unwrap();
         assert_eq!(qr, "2@qr-after-refusal");
         assert_eq!(transport.connect_count(), 2);
+
+        f.chan.rt.shutdown.cancel();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lease_lapse_racing_a_disconnect_still_tears_down_the_session() {
+        let transport = MockTransport::new();
+        let f = fixture_started(transport.clone()).await;
+
+        f.until(|f| f.events().contains(&WhatsAppEvent::NotLinked))
+            .await;
+
+        // Repeat across cycles so `tokio::select!` random tie-breaking
+        // reliably hits the `stream.next()` arm on the same tick that
+        // `watch_deadline` expires, for both `LinkState::Disconnected` and
+        // event-stream EOF (`None`).
+        for cycle in 0..32usize {
+            let qr = format!("2@qr-race-{cycle}");
+            transport.script_qr(&qr, 120);
+            let prev_disconnects = transport.disconnect_count();
+            let prev_expired = f
+                .events()
+                .iter()
+                .filter(|e| matches!(e, WhatsAppEvent::LinkExpired))
+                .count();
+
+            // Register the race timer at `now + LINK_WATCH_TTL` *before*
+            // `link()` registers `lease_sleep` at the same instant, so at
+            // `watch_deadline` the transport delivers `Disconnected` / stream
+            // EOF before the supervisor polls `select!`, making both arms
+            // ready in the same tick.
+            let t = transport.clone();
+            let end_stream = cycle % 2 == 1;
+            let race = tokio::spawn(async move {
+                tokio::time::sleep(LINK_WATCH_TTL).await;
+                if t.disconnect_count() == prev_disconnects {
+                    if end_stream {
+                        drop(t.events());
+                    } else {
+                        t.set_link_state(LinkState::Disconnected {
+                            reason: Some("QR pairing codes exhausted".into()),
+                        });
+                    }
+                }
+            });
+            tokio::task::yield_now().await;
+
+            assert_eq!(f.handle.link().await.unwrap(), qr);
+            race.await.unwrap();
+            f.until(|f| {
+                f.events()
+                    .iter()
+                    .filter(|e| matches!(e, WhatsAppEvent::LinkExpired))
+                    .count()
+                    > prev_expired
+            })
+            .await;
+
+            assert_eq!(
+                transport.disconnect_count(),
+                prev_disconnects + 1,
+                "cycle {cycle} (end_stream={end_stream}): lease lapse racing disconnect/EOF must still call transport.disconnect()"
+            );
+            let st = f.handle.status().await;
+            assert!(!st.registered);
+            assert_eq!(st.state, Some(WhatsAppEvent::LinkExpired));
+            assert!(
+                f.chan.lock().active_qr.is_none(),
+                "active_qr must be cleared after teardown"
+            );
+        }
+
+        f.chan.rt.shutdown.cancel();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pairing_lease_ending_after_reconnect_pause_disconnects_the_transport() {
+        let transport = MockTransport::new();
+        transport.script_qr("2@qr-pause-disconnect", 120);
+        let f = fixture_started(transport.clone()).await;
+
+        f.until(|f| f.events().contains(&WhatsAppEvent::NotLinked))
+            .await;
+        assert_eq!(f.handle.link().await.unwrap(), "2@qr-pause-disconnect");
+        assert_eq!(transport.connect_count(), 1);
+        assert_eq!(transport.disconnect_count(), 0);
+
+        // Advance to 1s before the watcher lease expires (< LINK_CHAIN_PAUSE = 3s)
+        // and emit Disconnected while still unlinked so the supervisor takes the
+        // `InnerExit::ReconnectPairing` path and enters `sleep_pairing_pause`.
+        tokio::time::sleep(LINK_WATCH_TTL - Duration::from_secs(1)).await;
+        transport.set_link_state(LinkState::Disconnected {
+            reason: Some("QR pairing codes exhausted".into()),
+        });
+        f.until(|f| f.chan.lock().active_qr.is_none()).await;
+        assert_eq!(transport.connect_count(), 1);
+        assert_eq!(transport.disconnect_count(), 0);
+
+        // Let the watcher lease lapse during the reconnect pause.
+        f.until(|f| f.events().contains(&WhatsAppEvent::LinkExpired))
+            .await;
+        assert_eq!(
+            transport.connect_count(),
+            1,
+            "lease ending during reconnect pause must not open a second connection"
+        );
+        assert_eq!(
+            transport.disconnect_count(),
+            1,
+            "lease ending during reconnect pause must call transport.disconnect()"
+        );
+        let st = f.handle.status().await;
+        assert!(!st.registered);
+        assert_eq!(st.state, Some(WhatsAppEvent::LinkExpired));
+        assert!(f.chan.lock().active_qr.is_none());
+
+        // Confirm the channel stays idle with no background reconnects.
+        tokio::time::sleep(Duration::from_secs(400)).await;
+        assert_eq!(transport.connect_count(), 1);
+
+        f.chan.rt.shutdown.cancel();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pairing_stream_eof_lease_ending_during_reconnect_pause_disconnects_the_transport() {
+        let transport = MockTransport::new();
+        transport.script_qr("2@qr-pause-eof", 120);
+        let f = fixture_started(transport.clone()).await;
+
+        f.until(|f| f.events().contains(&WhatsAppEvent::NotLinked))
+            .await;
+        assert_eq!(f.handle.link().await.unwrap(), "2@qr-pause-eof");
+        assert_eq!(transport.connect_count(), 1);
+        assert_eq!(transport.disconnect_count(), 0);
+
+        // End the transport event stream (EOF / None) while the lease is live so
+        // the supervisor takes `InnerExit::ReconnectPairing` into `sleep_pairing_pause`.
+        drop(transport.events());
+        f.until(|f| f.chan.lock().active_qr.is_none()).await;
+        assert_eq!(transport.connect_count(), 1);
+        assert_eq!(transport.disconnect_count(), 0);
+
+        // Release the watcher lease explicitly during the reconnect pause.
+        f.handle.link_watch(false).await.unwrap();
+        f.until(|f| f.events().contains(&WhatsAppEvent::LinkExpired))
+            .await;
+        assert_eq!(
+            transport.connect_count(),
+            1,
+            "releasing lease during reconnect pause must not open a second connection"
+        );
+        assert_eq!(
+            transport.disconnect_count(),
+            1,
+            "stream EOF + lease ending during reconnect pause must call transport.disconnect()"
+        );
+        let st = f.handle.status().await;
+        assert!(!st.registered);
+        assert_eq!(st.state, Some(WhatsAppEvent::LinkExpired));
+        assert!(f.chan.lock().active_qr.is_none());
+
+        // Confirm the channel stays idle with no background reconnects.
+        tokio::time::sleep(Duration::from_secs(400)).await;
+        assert_eq!(transport.connect_count(), 1);
 
         f.chan.rt.shutdown.cancel();
     }

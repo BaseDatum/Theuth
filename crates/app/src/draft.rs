@@ -58,6 +58,11 @@ pub struct Draft {
     /// Optional short reason for setting `priority` (carried to `task_create` and recorded in the thread).
     #[serde(default)]
     pub why: Option<String>,
+    /// Item id (or `"Upkeep"` for the project's built-in Upkeep item; `""` / `"none"` to leave
+    /// unfiled). When omitted, `task_create` inherits the parent's item if any, else defaults to
+    /// the project's Upkeep item.
+    #[serde(default)]
+    pub item: Option<String>,
 }
 
 /// Arguments of `task_draft`.
@@ -84,7 +89,7 @@ impl Tool for TaskDraftTool {
     fn description(&self) -> String {
         "Propose tasks for the user's approval before anything is created. When the user describes work \
          (\"we need to…\", \"can someone…\", a plan with several pieces), split it into tasks and call this \
-         with 1..n drafts {title, brief, done_when, owner?, project?, where?, blocks?, blocked_by?, attachments?, priority?, why?} — \
+         with 1..n drafts {title, brief, done_when, owner?, project?, item?, where?, blocks?, blocked_by?, attachments?, priority?, why?} — \
          `done_when` is the acceptance criteria, drafted from the brief when the user did not state them; \
          `attachments` are references the owner will read (the user's `[attached …]` lines are added by default); \
          `priority` (`urgent` | `high` | `medium` | `low`, with optional `why`) may be set by the owner, root \
@@ -93,8 +98,9 @@ impl Tool for TaskDraftTool {
          Each renders as a card with three buttons: Add to backlog, Start now, Discard. Then STOP and wait: the \
          press arrives as the user's next message (it begins `[app task-drafts …]`) naming the draft id and the \
          choice — `add to backlog` → `task_create` with `state: backlog`; `start now` → `task_create` with \
-         `state: todo`; `discard` → nothing. Create only what was approved, with the draft's fields (attachments, \
-         priority and why included); create blockers first and pass a draft's `blocked_by` as `task_create`'s `blockers` (the \
+         `state: todo`; `discard` → nothing. Create only what was approved, with the draft's fields (item, \
+         attachments, priority and why included; omitting `item` defaults to the parent's item or the project's \
+         Upkeep); create blockers first and pass a draft's `blocked_by` as `task_create`'s `blockers` (the \
          created task ids) in the same call. Drafts are not tasks: nothing exists until approval."
             .into()
     }
@@ -160,6 +166,9 @@ impl Tool for TaskDraftTool {
             .zip(&args.tasks)
             .map(|(id, d)| {
                 let mut l = format!("{id} · {}", d.title.trim());
+                if let Some(it) = d.item.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    l.push_str(&format!(" · item {it}"));
+                }
                 if let Some(p) = d.priority {
                     l.push_str(&format!(" · priority {}", p.as_str()));
                     if let Some(w) = d.why.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
@@ -182,7 +191,8 @@ impl Tool for TaskDraftTool {
         let content = format!(
             "drafted {} task card{} (record_call_id {}):\n{}\nWait for the user. Their press arrives as a message \
              beginning `[app {APP_NAME} …]` with `draft <id>: add to backlog | start now | discard`. Then call \
-             `task_create` with `state: backlog` or `state: todo` using that draft's fields — `attachments` \
+             `task_create` with `state: backlog` or `state: todo` using that draft's fields — `item` if set \
+             (omitted defaults to the parent's item or the project's Upkeep), `attachments` \
              included, as `{{kind, id, title}}`, `priority` and `why` if set, and `blockers` as the ids of the tasks it waits on, created \
              first — (nothing for discard).",
             ids.len(),
@@ -196,6 +206,7 @@ impl Tool for TaskDraftTool {
                 "drafts": ids.iter().zip(&args.tasks).map(|(id, d)| serde_json::json!({
                     "id": id,
                     "title": d.title,
+                    "item": d.item,
                     "attachments": d.attachments,
                     "priority": d.priority,
                     "why": d.why,
@@ -327,6 +338,9 @@ pub fn source(tasks: &[Draft], suffix: &str) -> (String, Vec<String>) {
                 d.where_.as_deref().unwrap_or("theuth decides")
             ),
         ];
+        if let Some(it) = d.item.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            meta.push(format!("item `{it}`"));
+        }
         if let Some(p) = d.priority {
             let mut item = format!("priority `{}`", p.as_str());
             if let Some(w) = d.why.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
@@ -830,5 +844,173 @@ mod tests {
                 "explicit owner should not hit the unparseable-actor owner error: {explicit_err}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn task_draft_accept_follows_item_defaulting_and_explicit_item() {
+        use runtime::Plugin as _;
+
+        let _lock = GLOBAL_TASKS_LOCK.lock().await;
+        let (dir, tasks_actor, _tasks_guard) = start_tasks_actor().await;
+
+        let cfg = figment::Figment::new()
+            .merge(("tools.approvals", false))
+            .merge(("tools.login_path", false));
+        let rt = runtime::Runtime::new(cfg, dir.path().to_path_buf());
+        let reg = tools::registry::start(&rt).await.unwrap();
+        tasks::tools::register(&reg).await;
+        Box::new(artifact::ArtifactPlugin).start(&rt).await.unwrap();
+        let _actors_guard = DraftActorsGuard {
+            shutdown: rt.shutdown.clone(),
+            registry: Some(reg.clone()),
+        };
+
+        let session = runtime::SessionId::new();
+
+        // Create an explicit item in project "theuth".
+        let plan_item = tasks_actor
+            .ask(tasks::CreateItem {
+                input: tasks::ItemCreate {
+                    name: "Launch plan".into(),
+                    outcome: "Ship the launch plan cleanly".into(),
+                    project: Some("theuth".into()),
+                    owner: tasks::Owner::User,
+                },
+                actor: "user".into(),
+            })
+            .await
+            .unwrap();
+
+        let helper = Arc::new(crate::helper::Helper::new(rt.shutdown.clone()));
+        let tool = TaskDraftTool {
+            core: Arc::new(Core::new(rt, helper)),
+        };
+        let cx = ToolCx {
+            session,
+            call_id: "call_draft_items".into(),
+            quiet: false,
+            resources: tools::SessionResources::durable_arc(dir.path()),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            promote_after: None,
+        };
+        let d_upkeep = Draft {
+            title: "Triage flaky CI".into(),
+            brief: "Investigate intermittent timeout.".into(),
+            owner: Some("user".into()),
+            project: Some("theuth".into()),
+            done_when: Some("CI passes cleanly".into()),
+            ..Default::default()
+        };
+        let d_explicit = Draft {
+            title: "Write launch blog".into(),
+            brief: "Draft and publish launch post.".into(),
+            owner: Some("user".into()),
+            project: Some("theuth".into()),
+            done_when: Some("Post published".into()),
+            item: Some(plan_item.id.0.clone()),
+            ..Default::default()
+        };
+
+        // Card source surfaces explicit item when provided.
+        let (card_src, _) = source(&[d_upkeep.clone(), d_explicit.clone()], "i123");
+        assert!(
+            card_src.contains(&format!("item `{}`", plan_item.id.0)),
+            "draft card should show explicit item: {card_src}"
+        );
+
+        let draft_out = tool
+            .call(
+                TaskDraftArgs {
+                    tasks: vec![d_upkeep.clone(), d_explicit.clone()],
+                },
+                cx,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !draft_out.is_error,
+            "task_draft failed: {}",
+            draft_out.content
+        );
+        let drafts_json = draft_out.structured.unwrap();
+        assert!(drafts_json["drafts"][0]["item"].is_null());
+        assert_eq!(
+            drafts_json["drafts"][1]["item"].as_str(),
+            Some(plan_item.id.0.as_str())
+        );
+
+        // Accept draft 0 (no item -> state: backlog via task_create) -> lands in project Upkeep.
+        let mut accept_upkeep_args = serde_json::json!({
+            "title": d_upkeep.title,
+            "brief": d_upkeep.brief,
+            "state": "backlog",
+            "owner": d_upkeep.owner,
+            "project": d_upkeep.project,
+            "done_when": d_upkeep.done_when,
+        });
+        if let Some(it) = drafts_json["drafts"][0]["item"].as_str() {
+            accept_upkeep_args["item"] = serde_json::Value::String(it.to_owned());
+        }
+        let tc0 = reg
+            .ask(tools::Invoke(tools::ToolCall {
+                id: "tc_draft_0".into(),
+                name: "task_create".into(),
+                args: accept_upkeep_args,
+                session,
+                quiet: true,
+            }))
+            .await
+            .unwrap();
+        assert!(!tc0.is_error, "accept draft 0 failed: {}", tc0.content);
+
+        // Accept draft 1 (explicit item -> state: todo via task_create) -> lands in plan_item.
+        let mut accept_explicit_args = serde_json::json!({
+            "title": d_explicit.title,
+            "brief": d_explicit.brief,
+            "state": "todo",
+            "owner": d_explicit.owner,
+            "project": d_explicit.project,
+            "done_when": d_explicit.done_when,
+        });
+        if let Some(it) = drafts_json["drafts"][1]["item"].as_str() {
+            accept_explicit_args["item"] = serde_json::Value::String(it.to_owned());
+        }
+        let tc1 = reg
+            .ask(tools::Invoke(tools::ToolCall {
+                id: "tc_draft_1".into(),
+                name: "task_create".into(),
+                args: accept_explicit_args,
+                session,
+                quiet: true,
+            }))
+            .await
+            .unwrap();
+        assert!(!tc1.is_error, "accept draft 1 failed: {}", tc1.content);
+
+        let all_tasks = tasks_actor
+            .ask(tasks::ListTasks(tasks::TaskFilter {
+                project: Some("theuth".into()),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        let t_upkeep = all_tasks
+            .iter()
+            .find(|t| t.title == "Triage flaky CI")
+            .expect("accepted draft 0 task exists");
+        let upkeep_id = t_upkeep
+            .item
+            .clone()
+            .expect("accepted draft with no item must default to project Upkeep");
+        let upkeep_item = tasks_actor.ask(tasks::GetItem(upkeep_id)).await.unwrap();
+        assert!(upkeep_item.is_upkeep);
+        assert_eq!(upkeep_item.name, "Upkeep");
+        assert_eq!(upkeep_item.project.as_deref(), Some("theuth"));
+
+        let t_explicit = all_tasks
+            .iter()
+            .find(|t| t.title == "Write launch blog")
+            .expect("accepted draft 1 task exists");
+        assert_eq!(t_explicit.item.as_ref(), Some(&plan_item.id));
     }
 }

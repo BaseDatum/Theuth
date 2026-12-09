@@ -23,7 +23,7 @@ export function PauseAllSection() {
         label="Pause everything"
         description={
           <>
-            Stops every running agent, subagent and agent job on all your machines, and holds agent wakes, reminders and routines, until you resume. Your own terminals keep running, and so do chats you start or message yourself.
+            Stops agent automation on all your machines until you resume: desks, task pickups, reminders, schedules and their jobs. Sessions you drive keep running, subagents included, and so do your terminals.
             {p.unknown && (
               <span className="mt-1 block text-fg-secondary">
                 State unknown. The engine did not answer.{' '}

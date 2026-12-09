@@ -72,8 +72,8 @@ use crate::web_rules::{
 /// the opener script (dead, as before).
 ///
 /// It also makes `window.close()` work in a pop-up: wry's `WKUIDelegate` has no `webViewDidClose`, so the
-/// native call does nothing. A page that has an opener sets its title to [`CLOSE_TITLE`] plus a counter
-/// (every call is a change), which the pop-up's title handler turns into the window's destruction; any other
+/// native call does nothing. A page that has an opener sets its title to [`CLOSE_TITLE`] plus `Date.now()`
+/// (so every call is a change), which the pop-up's title handler turns into the window's destruction; any other
 /// page (a tile has no opener) keeps the native `close`. A pop-up built on its opener's configuration shares
 /// the opener's user content controller, so this one script serves both (wry `wkwebview/mod.rs:113-123`).
 const LINKS_SCRIPT: &str = r#"window.addEventListener("click",function(e){if(e.defaultPrevented||e.button!==0||e.metaKey||e.altKey)return;var a=e.composedPath().find(function(n){return n instanceof Node&&n.nodeName.toUpperCase()==="A"});if(!a||!a.href||(a.target!=="_blank"&&!e.ctrlKey&&!e.shiftKey))return;var p;try{p=new URL(a.href).protocol}catch(_){return}if(p!=="http:"&&p!=="https:")return;e.stopImmediatePropagation();e.preventDefault();window.open(a.href)},true);var nativeClose=window.close;window.close=function(){if(window.opener){document.title="\u0001theuth-close"+Date.now();return}return nativeClose.apply(window,arguments)};"#;

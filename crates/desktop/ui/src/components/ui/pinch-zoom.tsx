@@ -1,5 +1,6 @@
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { isIosDevice } from '@/lib/ios-zoom-guard'
+import { noSidebarSwipe } from '@/lib/sidebar-swipe'
 import { cn } from '@/lib/utils'
 
 export const MIN_SCALE = 1
@@ -420,6 +421,7 @@ function PinchZoomActive({
     <div
       ref={ref}
       data-pinch-zoom=""
+      {...(zoomed ? noSidebarSwipe : {})}
       data-zoomed={zoomed ? '' : undefined}
       data-scale={zoom.scale.toFixed(2)}
       className={cn(

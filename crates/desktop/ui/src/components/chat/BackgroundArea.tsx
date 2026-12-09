@@ -5,6 +5,7 @@ import { memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMe
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useSessionDrag } from '@/components/chat/Panes'
 import { motionAllowed } from '@/lib/animations'
+import { noSidebarSwipe } from '@/lib/sidebar-swipe'
 import { chatName } from '@/lib/attach'
 import { cn } from '@/lib/utils'
 import { notify as toast } from '@/lib/notify'
@@ -273,7 +274,7 @@ export const BackgroundArea = memo(function BackgroundArea({ session, trailing }
           )}
         </div>
         {hasActivity ? (
-          <button type="button" aria-expanded={shown} aria-controls={blockId} aria-label={label} title={label}
+          <button type="button" aria-expanded={shown} aria-controls={blockId} aria-label={label} title={label} {...noSidebarSwipe}
           onPointerDown={(e) => {
             swiped.current = false
             swipeFrom.current = shown ? { x: e.clientX, y: e.clientY } : null

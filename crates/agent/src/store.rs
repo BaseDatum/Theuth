@@ -123,6 +123,8 @@ pub struct Store {
     /// Woken after every `Store::terminal_finalize` commit so the background
     /// retention GC loop can run a debounced sweep (design doc 234 §2.7).
     terminal_gc_notify: Arc<tokio::sync::Notify>,
+    /// Per-root in-memory budget reservations for in-flight calls in this process.
+    tree_reservations: Arc<accounting::TreeBudgetReservations>,
     /// Exactly one connection; every mutating statement runs on it.
     write: SqlitePool,
     /// Readers (four connections; the write pool itself on a private store).
@@ -1018,6 +1020,7 @@ impl Store {
             harness_tx: Arc::new(tokio::sync::watch::Sender::new(0)),
             cost_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             terminal_gc_notify: Arc::new(tokio::sync::Notify::new()),
+            tree_reservations: Arc::default(),
             write,
             read,
             #[cfg(any(test, feature = "test-support"))]
@@ -1097,6 +1100,7 @@ impl Store {
             harness_tx: Arc::new(tokio::sync::watch::Sender::new(0)),
             cost_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             terminal_gc_notify: Arc::new(tokio::sync::Notify::new()),
+            tree_reservations: Arc::default(),
             #[cfg(not(target_os = "ios"))]
             clock: Arc::new(replica::Clock::new(hlc_origin(""), (0, 0))),
             write: pool.clone(),
@@ -1136,6 +1140,12 @@ impl Store {
     /// write so [`crate::costs::CostService`] knows a refresh is due.
     pub(crate) fn bump_cost_gen(&self) {
         self.cost_gen.fetch_add(1, Ordering::Release);
+    }
+
+    /// Process-local in-flight tree budget reservation tracker shared across
+    /// all clones of this `Store`.
+    pub(crate) fn tree_reservations(&self) -> &Arc<accounting::TreeBudgetReservations> {
+        &self.tree_reservations
     }
 
     /// Whether this is a private `:memory:` store (one pool, nothing captured).

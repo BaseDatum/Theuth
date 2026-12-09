@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { FrameSource, VisualFrame } from '@/lib/audio/types'
 import { label } from '@/lib/chord'
+import { noSidebarSwipe } from '@/lib/sidebar-swipe'
 import { haptics } from '@/lib/haptics'
 import { type Act, CANCEL_PX, HOLD_MS, type Hold, IDLE, step, type Verb } from '@/lib/hold'
 import { useShortcuts } from '@/lib/shortcuts'
@@ -203,6 +204,7 @@ export function MicButton({
                 !held && reason !== null && 'opacity-50',
               )}
               aria-label={held ? 'Recording — release to send' : 'Microphone'}
+              {...noSidebarSwipe}
               aria-disabled={!held && reason !== null}
               disabled={disabled}
               onPointerDown={down}

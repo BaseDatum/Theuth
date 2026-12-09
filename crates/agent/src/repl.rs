@@ -171,6 +171,34 @@ pub const DIRECT_ONLY: [&str; 5] = [
     crate::context_marks::PIN,
 ];
 
+/// Builtin tool group gated by `agent.subagents.max_depth` (`tools::builtins::CATEGORIES`).
+pub(crate) const SUBAGENTS_GROUP: &str = "subagents";
+
+/// Whether `name` belongs to the `"subagents"` builtin tool group
+/// (`spawn_subagent`, `stop_subagent`, `list_models`).
+pub(crate) fn is_subagent_tool(name: &str) -> bool {
+    tools::builtins::category_of(name) == SUBAGENTS_GROUP
+}
+
+/// Remove every tool in the `"subagents"` builtin group from `specs`.
+pub(crate) fn filter_subagent_specs(specs: &mut Vec<ToolSpec>) {
+    specs.retain(|s| !is_subagent_tool(&s.name));
+}
+
+/// Depth-limit marker for [`RunCx::spawn_limit`], derived from [`crate::supervisor::can_spawn`]:
+/// `None` when the session may spawn, `Some(max_depth)` when it is at/above the limit.
+pub(crate) fn spawn_limit(depth: u8, kind: crate::SessionKind, max_depth: u8) -> Option<u8> {
+    (!crate::supervisor::can_spawn(depth, kind, max_depth)).then_some(max_depth)
+}
+
+/// Clear refusal shown when a session at `agent.subagents.max_depth` calls a
+/// filtered subagent-group tool inside Python.
+pub(crate) fn subagent_unavailable(name: &str, max_depth: u8) -> String {
+    format!(
+        "{name} is unavailable: this session is at the subagent depth limit (agent.subagents.max_depth = {max_depth})"
+    )
+}
+
 /// Everything a cell needs from the turn.
 #[derive(Clone)]
 pub struct RunCx {
@@ -194,6 +222,10 @@ pub struct RunCx {
     pub(crate) local: Vec<ToolSpec>,
     /// The endless service behind `zoom`/`recall`/`date` in `local`.
     pub(crate) endless: Option<Endless>,
+    /// `Some(max_depth)` when this session cannot spawn (`!supervisor::can_spawn`);
+    /// omits the `"subagents"` builtin group from stubs and `tools()`, and refuses
+    /// calls to them with a clear depth-limit message.
+    pub(crate) spawn_limit: Option<u8>,
 }
 
 #[cfg(feature = "test-support")]
@@ -214,6 +246,7 @@ impl RunCx {
             permit: None,
             local: Vec::new(),
             endless: None,
+            spawn_limit: None,
         }
     }
 }
@@ -1435,6 +1468,9 @@ fn redeclare_targets(
 static UNRESOLVED_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Name `(\w+)` used when not defined").expect("unresolved re"));
 
+static NAME_ERROR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"name '(\w+)' is not defined").expect("name error re"));
+
 /// Every diagnostic is an `unresolved-reference` to a name the heap holds:
 /// a module the prelude could not reconstruct, an `outN`, a name bound by
 /// an unchecked feed. The checker is wrong, the cell can run.
@@ -1448,8 +1484,9 @@ fn all_unresolved_held(errors: &[(&str, &str, usize)], names: &BTreeMap<String, 
         })
 }
 
-/// A [`DIRECT_ONLY`] tool's "used when not defined" says what it is instead.
-fn name_direct_only(diag: &str) -> String {
+/// A [`DIRECT_ONLY`] tool's or depth-filtered subagent tool's "used when not
+/// defined" diagnostic says why it is unavailable instead.
+fn name_unavailable(diag: &str, spawn_limit: Option<u8>) -> String {
     UNRESOLVED_RE
         .replace_all(diag, |c: &regex::Captures<'_>| {
             if DIRECT_ONLY.contains(&&c[1]) {
@@ -1457,6 +1494,10 @@ fn name_direct_only(diag: &str) -> String {
                     "`{}` is a direct tool; call it directly, not from python",
                     &c[1]
                 )
+            } else if let Some(max_depth) = spawn_limit
+                && is_subagent_tool(&c[1])
+            {
+                subagent_unavailable(&c[1], max_depth)
             } else {
                 c[0].to_owned()
             }
@@ -2309,6 +2350,13 @@ impl Repl {
             Ok(v) => (render_value(&stdout, &v), false),
             Err(PoolError::Runtime(exc)) if exc.exc_type() != ExcType::MemoryError => {
                 let mut text = exc.to_string();
+                if exc.exc_type() == ExcType::NameError
+                    && let Some(max_depth) = self.cx.spawn_limit
+                    && let Some(cap) = NAME_ERROR_RE.captures(&text)
+                    && is_subagent_tool(&cap[1])
+                {
+                    text = subagent_unavailable(&cap[1], max_depth);
+                }
                 if text.contains("gather() does not yet support keyword arguments") {
                     text.push_str(&format!(
                         "\nhint: monty's asyncio.gather takes positional awaitables only (no return_exceptions=); \
@@ -2323,7 +2371,7 @@ impl Repl {
                 return self.finish_output(
                     format!(
                         "type check failed (nothing ran; your variables are intact — resend the cell with the fix):\n{}",
-                        name_direct_only(&rebase_lines(&diag, offset))
+                        name_unavailable(&rebase_lines(&diag, offset), self.cx.spawn_limit)
                     ),
                     true,
                     files,
@@ -2792,10 +2840,18 @@ impl Repl {
                                     Some(spec) => {
                                         ResumeValue::Return(MontyObject::string(help(&spec)))
                                     }
-                                    None => ResumeValue::Error(MontyException::new(
-                                        ExcType::ValueError,
-                                        Some(format!("help: unknown tool {name:?}")),
-                                    )),
+                                    None => {
+                                        let msg = match cx.spawn_limit {
+                                            Some(max_depth) if is_subagent_tool(name) => {
+                                                subagent_unavailable(name, max_depth)
+                                            }
+                                            _ => format!("help: unknown tool {name:?}"),
+                                        };
+                                        ResumeValue::Error(MontyException::new(
+                                            ExcType::ValueError,
+                                            Some(msg),
+                                        ))
+                                    }
                                 },
                                 _ => ResumeValue::Error(MontyException::new(
                                     ExcType::TypeError,
@@ -2838,7 +2894,15 @@ impl Repl {
                                     );
                                     ResumeValue::Future
                                 }
-                                None => ResumeValue::NotFound,
+                                None => match cx.spawn_limit {
+                                    Some(max_depth) if is_subagent_tool(&function_name) => {
+                                        ResumeValue::Error(MontyException::new(
+                                            ExcType::RuntimeError,
+                                            Some(subagent_unavailable(&function_name, max_depth)),
+                                        ))
+                                    }
+                                    _ => ResumeValue::NotFound,
+                                },
                             },
                         };
                         checkout.resume(answer, &mut *on_print).await?
@@ -3090,6 +3154,7 @@ async fn hold(permit: Option<&CellPermit>) -> Result<Option<CellRunning<'_>>, Po
 
 /// Every tool a cell may await: the turn's loop-local ones, then the
 /// registry's tools `cx.session` sees (a registry tool a local one shadows is out).
+/// When `cx.spawn_limit` is `Some(_)`, the `"subagents"` builtin group is omitted.
 async fn specs(cx: &RunCx) -> Vec<ToolSpec> {
     let registry = cx
         .registry
@@ -3102,6 +3167,9 @@ async fn specs(cx: &RunCx) -> Vec<ToolSpec> {
             .into_iter()
             .filter(|s| !cx.local.iter().any(|l| l.name == s.name)),
     );
+    if cx.spawn_limit.is_some() {
+        filter_subagent_specs(&mut specs);
+    }
     specs
 }
 
@@ -3808,6 +3876,7 @@ arr[0] = 2
             permit: None,
             local: Vec::new(),
             endless: None,
+            spawn_limit: None,
         }
     }
 
@@ -5650,5 +5719,271 @@ arr[0] = 2
             "legacy fallback must add async def stubs: {legacy_stubs}"
         );
         pool.close().await;
+    }
+
+    struct AllowCommunication;
+    impl tools::CommunicationAccess for AllowCommunication {
+        fn enabled(&self, _: SessionId) -> bool {
+            true
+        }
+        fn generation(&self, _: SessionId) -> Option<tokio_util::sync::CancellationToken> {
+            Some(tokio_util::sync::CancellationToken::new())
+        }
+    }
+
+    async fn run_cx_with_subagent_tools(dir: &Path, spawn_limit: Option<u8>) -> RunCx {
+        let mut cx = run_cx(dir).await;
+        cx.spawn_limit = spawn_limit;
+        let _ = cx
+            .registry
+            .ask(tools::InstallCommunicationAccess(Arc::new(
+                AllowCommunication,
+            )))
+            .await;
+        let nodes = crate::peers::Nodes::default();
+        let _ = cx
+            .registry
+            .ask(tools::RegisterTool(Arc::new(
+                crate::peers::SpawnSubagentTool {
+                    data_dir: dir.to_path_buf(),
+                    nodes,
+                },
+            )))
+            .await;
+        let _ = cx
+            .registry
+            .ask(tools::RegisterTool(Arc::new(
+                crate::peers::StopSubagentTool,
+            )))
+            .await;
+        let _ = cx
+            .registry
+            .ask(tools::RegisterTool(Arc::new(crate::peers::ListModelsTool)))
+            .await;
+        let _ = cx
+            .registry
+            .ask(tools::RegisterTool(Arc::new(crate::peers::WaitPeerTool)))
+            .await;
+        cx
+    }
+
+    #[test]
+    fn depth_limit_omits_spawn_stubs_and_refuses_call() {
+        crate::with_test_registry(async {
+            let pool = test_pool(2).await.expect("compatible monty worker");
+            let dir = tempdir();
+            let limit = spawn_limit(1, crate::SessionKind::Chat, 1);
+            assert_eq!(limit, Some(1));
+            let cx = run_cx_with_subagent_tools(dir.path(), limit).await;
+
+            // Sanity: communication is enabled so the unfiltered registry includes `spawn_subagent`.
+            let raw_specs = cx
+                .registry
+                .ask(ListTools(Some(cx.session)))
+                .await
+                .unwrap_or_default();
+            assert!(
+                raw_specs.iter().any(|s| s.name == "spawn_subagent"),
+                "registry must expose spawn_subagent before depth filtering"
+            );
+
+            // Prompt's Runtime functions index and Monty `.pyi` stubs omit the `"subagents"` group.
+            let live_specs = specs(&cx).await;
+            let pyi = stubs(&live_specs);
+            let index = prompt_block(&live_specs, true);
+            for name in ["spawn_subagent", "stop_subagent", "list_models"] {
+                assert!(
+                    !pyi.contains(&format!("async def {name}(")),
+                    "stub for {name} must be omitted at max_depth:\n{pyi}"
+                );
+                assert!(
+                    !index.contains(&format!("async def {name}(")),
+                    "runtime index must omit {name} at max_depth:\n{index}"
+                );
+            }
+            // `wait_peer` is in `"peers"` (supports `replied:<id>` on any local peer) and stays.
+            assert!(
+                pyi.contains("async def wait_peer("),
+                "wait_peer stays in stubs:\n{pyi}"
+            );
+
+            let mut repl = Repl::open(&pool, cx.session, dir.path(), cx.clone()).await;
+
+            // `tools("spawn")` and the rest of the `"subagents"` group return nothing;
+            // non-ASCII UTF-8 query returns nothing without panicking; `wait_peer` stays.
+            let out = repl.run("t1", "tools('spawn')").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(out.content, "→ []", "{}", out.content);
+
+            let out = repl.run("t2", "tools('stop_subagent') + tools('list_models')").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(out.content, "→ []", "{}", out.content);
+
+            let out = repl.run("t3", "tools('spawn—é')").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(out.content, "→ []", "{}", out.content);
+
+            let out = repl.run("t4", "tools('wait_peer')").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert!(
+                out.content.contains("async def wait_peer("),
+                "{}",
+                out.content
+            );
+
+            // Calling a filtered name yields a clear depth-limit refusal, not a bare NameError.
+            let out = repl.run("t5", "await spawn_subagent(task='work')").await;
+            assert!(
+                out.is_error
+                    && out.content.contains(
+                        "spawn_subagent is unavailable: this session is at the subagent depth limit (agent.subagents.max_depth = 1)"
+                    )
+                    && !out.content.contains("Name `spawn_subagent` used when not defined")
+                    && !out.content.contains("NameError"),
+                "{}",
+                out.content
+            );
+
+            let out = repl.run("t6", "await stop_subagent(to='child')").await;
+            assert!(
+                out.is_error
+                    && out.content.contains(
+                        "stop_subagent is unavailable: this session is at the subagent depth limit (agent.subagents.max_depth = 1)"
+                    ),
+                "{}",
+                out.content
+            );
+
+            let out = repl.run("t7", "await list_models()").await;
+            assert!(
+                out.is_error
+                    && out.content.contains(
+                        "list_models is unavailable: this session is at the subagent depth limit (agent.subagents.max_depth = 1)"
+                    ),
+                "{}",
+                out.content
+            );
+
+            let out = repl.run("t8", "help('spawn_subagent')").await;
+            assert!(
+                out.is_error
+                    && out.content.contains(
+                        "spawn_subagent is unavailable: this session is at the subagent depth limit (agent.subagents.max_depth = 1)"
+                    ),
+                "{}",
+                out.content
+            );
+
+            repl.close().await;
+        });
+    }
+
+    #[test]
+    fn below_max_depth_lists_spawn_in_tools_and_stubs() {
+        crate::with_test_registry(async {
+            let pool = test_pool(2).await.expect("compatible monty worker");
+            let dir = tempdir();
+            let base = run_cx_with_subagent_tools(dir.path(), None).await;
+
+            // Root (depth 0, max_depth 1) and depth 1 with max_depth 2 both allow spawning.
+            for (depth, max_depth) in [(0u8, 1u8), (1u8, 2u8)] {
+                let limit = spawn_limit(depth, crate::SessionKind::Chat, max_depth);
+                assert_eq!(limit, None);
+                let cx = RunCx {
+                    session: SessionId::new(),
+                    turn: TurnId::new(),
+                    spawn_limit: limit,
+                    ..base.clone()
+                };
+                let live_specs = specs(&cx).await;
+                let pyi = stubs(&live_specs);
+                assert!(
+                    pyi.contains("async def spawn_subagent(")
+                        && pyi.contains("async def stop_subagent(")
+                        && pyi.contains("async def list_models("),
+                    "depth {depth} < max_depth {max_depth} must include subagent stubs:\n{pyi}"
+                );
+                let mut repl = Repl::open(&pool, cx.session, dir.path(), cx.clone()).await;
+                let out = repl.run("b1", "tools('spawn')").await;
+                assert!(!out.is_error, "{}", out.content);
+                assert!(
+                    out.content.contains("async def spawn_subagent("),
+                    "depth {depth} < max_depth {max_depth} must list spawn_subagent: {}",
+                    out.content
+                );
+                repl.close().await;
+            }
+
+            // Boundary contrast: depth 2 with max_depth 2 omits `spawn_subagent`.
+            let at_limit = spawn_limit(2, crate::SessionKind::Chat, 2);
+            assert_eq!(at_limit, Some(2));
+            let cx = RunCx {
+                session: SessionId::new(),
+                turn: TurnId::new(),
+                spawn_limit: at_limit,
+                ..base.clone()
+            };
+            let mut repl = Repl::open(&pool, cx.session, dir.path(), cx.clone()).await;
+            let out = repl.run("b2", "tools('spawn')").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(out.content, "→ []", "{}", out.content);
+            repl.close().await;
+        });
+    }
+
+    #[test]
+    fn stream_exemption_lists_spawn_at_raw_depth_one() {
+        crate::with_test_registry(async {
+            let pool = test_pool(2).await.expect("compatible monty worker");
+            let dir = tempdir();
+            let base = run_cx_with_subagent_tools(dir.path(), None).await;
+
+            // Raw depth 1, max_depth 1: Stream is exempt (effective depth 0), Chat is not.
+            assert!(crate::supervisor::can_spawn(
+                1,
+                crate::SessionKind::Stream,
+                1
+            ));
+            assert!(!crate::supervisor::can_spawn(
+                1,
+                crate::SessionKind::Chat,
+                1
+            ));
+            let stream_limit = spawn_limit(1, crate::SessionKind::Stream, 1);
+            assert_eq!(stream_limit, None);
+
+            let cx_stream = RunCx {
+                session: SessionId::new(),
+                turn: TurnId::new(),
+                spawn_limit: stream_limit,
+                ..base.clone()
+            };
+            let mut repl_stream =
+                Repl::open(&pool, cx_stream.session, dir.path(), cx_stream.clone()).await;
+            let out = repl_stream.run("s1", "tools('spawn')").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert!(
+                out.content.contains("async def spawn_subagent("),
+                "stream at raw depth 1 must list spawn_subagent when max_depth == 1: {}",
+                out.content
+            );
+            repl_stream.close().await;
+
+            // Ordinary Chat session at the exact same raw depth 1, max_depth 1 omits it.
+            let chat_limit = spawn_limit(1, crate::SessionKind::Chat, 1);
+            assert_eq!(chat_limit, Some(1));
+            let cx_chat = RunCx {
+                session: SessionId::new(),
+                turn: TurnId::new(),
+                spawn_limit: chat_limit,
+                ..base.clone()
+            };
+            let mut repl_chat =
+                Repl::open(&pool, cx_chat.session, dir.path(), cx_chat.clone()).await;
+            let out = repl_chat.run("s2", "tools('spawn')").await;
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(out.content, "→ []", "{}", out.content);
+            repl_chat.close().await;
+        });
     }
 }

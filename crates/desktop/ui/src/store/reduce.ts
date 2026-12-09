@@ -383,6 +383,7 @@ function userEntries(
       case "engine_restart":
       case "contact_inbox":
       case "contact_message":
+      case "stream_start":
         return { id: nextId(), ...c, context };
       // 171F B4: `turn` when this row opened the turn, so `foldCells` can hand it to the user's words that follow.
       case "cell_result":
@@ -1375,6 +1376,20 @@ function turn(
       const q = s.queued[at];
       if (!q) return s;
       const { view, text } = userText(q.text);
+      const { rest: bare } = splitLeading(text);
+      const cls = classify(bare);
+      const wrapped = cls !== null && cls[0]?.kind !== "skill" && cls[0]?.kind !== "resume";
+      // Own `markSent` send that landed queued on the engine (e.g. a racing
+      // turn or an older peer engine emitting `InputQueued` while connecting):
+      // drop the queue chip without appending a duplicate bubble; `lastInjected`
+      // still lets the following `TurnStarted` stamp the existing row.
+      if (!wrapped && ctx.sent.delete(bare)) {
+        return {
+          ...s,
+          queued: s.queued.toSpliced(at, 1),
+          lastInjected: e.turn,
+        };
+      }
       const rows = userEntries(text, classify(text), true, undefined, undefined, q.channel);
       // 171F4 N7: the steer's attachments ride on its `you` row, as on a send's (`markSent`).
       const you = q.files ? rows.findIndex((x) => x.kind === "user") : -1;

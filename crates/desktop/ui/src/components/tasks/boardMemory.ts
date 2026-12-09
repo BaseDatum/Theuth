@@ -7,7 +7,7 @@ import { PRIORITIES, STATES, needsYou, ownerText } from './helpers'
 import { onMachine } from './home'
 
 /** Board filters live in the URL so a board survives reload and can be linked. `project: ''` = all projects. */
-export type BoardView = 'board' | 'list'
+export type BoardView = 'items' | 'board' | 'list'
 export type BoardSearch = {
   project?: string
   engine?: string
@@ -69,7 +69,7 @@ export function parseBoardSearch(s: Record<string, unknown>): BoardSearch {
     ...(typeof s.engine === 'string' && s.engine !== '' && { engine: s.engine }),
     ...(typeof s.machine === 'string' && s.machine !== '' && { machine: s.machine }),
     ...(s.cancelled === true && { cancelled: true }),
-    ...((s.view === 'board' || s.view === 'list') && { view: s.view }),
+    ...((s.view === 'items' || s.view === 'board' || s.view === 'list') && { view: s.view }),
     ...(shownStates(s) && { states: shownStates(s) }),
     ...(names(s.owners, s.agent) && { owners: names(s.owners, s.agent) }),
     ...(names(s.projects, undefined) && { projects: names(s.projects, undefined) }),
@@ -157,12 +157,11 @@ export function applyFilters(tasks: readonly Task[], s: BoardSearch, byId: Reado
 }
 
 /**
- * Board or list: the URL's choice, else the remembered one, else the list on a phone (the board's 64 rem of columns is
- * no use there) and the board everywhere else. Only an explicit toggle is remembered, so a phone first visit stays
- * "unsaved" and a later desktop visit with no choice still opens the board.
+ * Items, board or list: the URL's choice, else the remembered one, else items on every device (the owner's ruling: the
+ * page opens on items on a phone and a desktop alike). Only an explicit toggle is remembered, and a device that already
+ * remembers `board` or `list` keeps it.
  */
-export const resolveView = (search: BoardSearch, recalled: BoardSearch, isPhone: boolean): BoardView =>
-  search.view ?? recalled.view ?? (isPhone ? 'list' : 'board')
+export const resolveView = (search: BoardSearch, recalled: BoardSearch): BoardView => search.view ?? recalled.view ?? 'items'
 
 export const BOARD_KEY = 'theuth_tasks_board'
 

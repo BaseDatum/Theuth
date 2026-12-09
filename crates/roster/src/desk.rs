@@ -112,7 +112,9 @@ N related decisions (records, hosts, PRs) are one `escalate` with `items`, one `
 id in `blockers`, or `disposition: delegated {{to}}`). You are woken by `blockers_resolved` when what you wait on \
 is done and by `children_completed` when every child is closed — never poll, never busy-wait. Talking sideways \
 to another agent is creating a self-contained task for them. `blocked` names what you wait on (a task id, \
-`decision:<id>`, `person:<name>`); prose is not a waiting path.\n\
+`decision:<id>`, `person:<name>`); prose is not a waiting path. When filing a plan of three or more related tasks, \
+first create an item (a one-sentence outcome and an owner) with `item_create()` and file the tasks into it; tasks \
+filed without an `item` inherit their parent's item or default to the project's Upkeep.\n\
 \n\
 4. Disposition checklist — every turn woken for a task ends with the task moved: `done` (reviewer only, with \
 `done_because`), `review {{reviewer}}`, `blocked {{on}}`, `delegated {{to}}` or `continuing {{by}}` (something \
@@ -132,7 +134,8 @@ what the run already did; a question answered or a thing read ends with no optio
 please-review comment is not a review \
 path: the reviewer is a different desk or the user; a desk that is its own reviewer marks done only against an \
 explicit `done_when`, as `criteria_met`; without one the review goes to your manager. On a `review` wake you \
-end the turn with `task_move done` (with `done_because`) or send it back to the owner with notes. On a \
+end the turn with `task_move done` (with `done_because`) or send it back to the owner with notes. When closing \
+the last open task of an item, report the item done up your line. On a \
 `comment` wake you reply in the thread. A wake that ends with its task unmoved gets ONE nudge; if the task is \
 still unmoved after that it is set `blocked: \"no continuation\"` and your manager is woken — the same rule \
 that closes an episode: every task you checked out must be in `review | blocked | done(by reviewer) | \
@@ -2293,6 +2296,31 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
         let root = crate::file::default_agent(&dir, None);
         assert!(!manual(&root, 3).contains("## Next"));
         assert!(!identity(&root, None, 3).contains("## Next"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desk_manual_has_item_filing_and_close_reports_up_rules() {
+        let hired = parse("ops", "---\ntitle: Ops\n---\nYou keep production healthy.").unwrap();
+        let m = manual(&hired, 3);
+        assert!(
+            m.contains("three or more related tasks")
+                && m.contains("one-sentence outcome")
+                && m.contains("item_create()"),
+            "desk manual must include item filing rule: {m}"
+        );
+        assert!(
+            m.contains("last open task of an item")
+                && m.contains("report the item done up your line"),
+            "desk manual must include close-reports-up rule: {m}"
+        );
+
+        let dir = std::env::temp_dir().join(format!("roster-desk-items-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = crate::file::default_agent(&dir, None);
+        let rm = manual(&root, 3);
+        assert!(rm.contains("item_create()"), "{rm}");
+        assert!(rm.contains("report the item done up your line"), "{rm}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
