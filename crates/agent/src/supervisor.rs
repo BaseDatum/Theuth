@@ -29546,6 +29546,7 @@ pub(crate) mod tests {
                         errors: 0,
                         error_tools: Vec::new(),
                         users: vec!["m0".into()],
+                        ..Default::default()
                     },
                     crate::log_index::markers::Marker {
                         from_seq: 2,
@@ -29558,6 +29559,7 @@ pub(crate) mod tests {
                         errors: 0,
                         error_tools: Vec::new(),
                         users: vec!["m2".into()],
+                        ..Default::default()
                     },
                 ],
             )
@@ -29648,6 +29650,7 @@ pub(crate) mod tests {
             errors: 0,
             error_tools: Vec::new(),
             users: vec!["u1".into()],
+            ..Default::default()
         };
         let m2 = crate::log_index::markers::Marker {
             from_seq: 2,
@@ -29660,6 +29663,7 @@ pub(crate) mod tests {
             errors: 0,
             error_tools: Vec::new(),
             users: vec!["u2".into()],
+            ..Default::default()
         };
         log_index
             .append_markers(open.session, vec![m1.clone(), m2.clone()])

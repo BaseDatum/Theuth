@@ -1,5 +1,6 @@
 //! `log_search`, `log_describe`, prefetch (235 §6). Lane B.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -75,8 +76,19 @@ pub struct Hit {
 }
 
 enum QueryRoute<'a> {
-    Fts(&'a str),
+    Fts(Cow<'a, str>),
     Substring(&'a str),
+}
+
+/// A single token made only of alphanumerics plus `-` / `_` (at least one alphanumeric), e.g.
+/// `eng-lead`, `log_search`, `2026-11-08`. `unicode61` indexes `-` and `_` as separators, so the
+/// quoted FTS5 phrase `"eng-lead"` matches the adjacent tokens `eng lead` exactly as indexed.
+fn is_separator_word(token: &str) -> bool {
+    token.chars().any(char::is_alphanumeric)
+        && token.chars().any(|c| c == '-' || c == '_')
+        && token
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
 }
 
 fn route_query(q: &str) -> QueryRoute<'_> {
@@ -86,20 +98,25 @@ fn route_query(q: &str) -> QueryRoute<'_> {
     }
     if !trimmed.contains(char::is_whitespace) {
         if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-            return QueryRoute::Fts(trimmed);
+            return QueryRoute::Fts(Cow::Borrowed(trimmed));
         }
         // Single-word FTS5 prefix wildcard such as `pump*`.
         if let Some(stem) = trimmed.strip_suffix('*')
             && !stem.is_empty()
             && stem.chars().all(char::is_alphanumeric)
         {
-            return QueryRoute::Fts(trimmed);
+            return QueryRoute::Fts(Cow::Borrowed(trimmed));
+        }
+        // Hyphenated / snake_case / date tokens: phrase over the separator-split tokens.
+        // Chars are only alphanumeric, `-`, `_`, so no `"` escaping is needed.
+        if is_separator_word(trimmed) {
+            return QueryRoute::Fts(Cow::Owned(format!("\"{trimmed}\"")));
         }
         if trimmed.chars().any(|c| !c.is_alphanumeric()) {
             return QueryRoute::Substring(trimmed);
         }
     }
-    QueryRoute::Fts(trimmed)
+    QueryRoute::Fts(Cow::Borrowed(trimmed))
 }
 
 fn role_name(role: i64) -> &'static str {
@@ -646,7 +663,7 @@ fn scan_session_substring(
     Ok(out)
 }
 
-/// Word/phrase → events_fts (bm25); a single punctuated token or a `backticked` query → events_tri (substring);
+/// Word/phrase (incl. single `-`/`_` tokens as a quoted phrase) → events_fts (bm25); a single code/path-punctuated token or a `backticked` query → events_tri (substring);
 /// trigram off → LIKE scan bounded by the progress handler.
 pub fn search(
     conn: &Connection,
@@ -709,15 +726,15 @@ fn search_impl(
             search_substring_traced(conn, needle, scope, f, limit, timeout_ms, trace)
         }
         QueryRoute::Fts(expr) => {
-            match search_fts_with_timeout(conn, expr, scope, f, limit, timeout_ms) {
+            match search_fts_with_timeout(conn, &expr, scope, f, limit, timeout_ms) {
                 Ok(hits) => Ok(hits),
                 Err(FtsError::TimedOut) => {
                     anyhow::bail!("FTS5 search timed out after {timeout_ms} ms");
                 }
                 Err(FtsError::Sql(first_err)) => {
                     // Fall back to literal quoted tokens when raw FTS5 syntax fails.
-                    if let Some(quoted) = quote_fts_fallback(expr)
-                        && quoted != expr
+                    if let Some(quoted) = quote_fts_fallback(&expr)
+                        && quoted != *expr
                     {
                         match search_fts_with_timeout(conn, &quoted, scope, f, limit, timeout_ms) {
                             Ok(hits) => return Ok(hits),
@@ -1655,6 +1672,106 @@ mod tests {
             rendered.contains(&format!("seq=5.0 session={plain} role=assistant kind=text")),
             "plain session omits stream= label: {rendered}"
         );
+    }
+
+    fn route_of(q: &str) -> (&'static str, String) {
+        match route_query(q) {
+            QueryRoute::Fts(e) => ("fts", e.to_string()),
+            QueryRoute::Substring(n) => ("substring", n.to_string()),
+        }
+    }
+
+    #[test]
+    fn route_query_sends_hyphenated_and_snake_case_to_fts_phrase_and_backticks_to_substring() {
+        let fts = |s: &str| ("fts", s.to_string());
+        let sub = |s: &str| ("substring", s.to_string());
+
+        // `-` / `_` tokens → quoted FTS5 phrase.
+        assert_eq!(route_of("eng-lead"), fts("\"eng-lead\""));
+        assert_eq!(route_of("log_search"), fts("\"log_search\""));
+        assert_eq!(route_of("backend-c"), fts("\"backend-c\""));
+        assert_eq!(route_of("2026-11-08"), fts("\"2026-11-08\""));
+        assert_eq!(route_of("  eng-lead  "), fts("\"eng-lead\""));
+        // Edge cases: separators around/between alphanumerics still phrase; no alphanumeric → scan.
+        assert_eq!(route_of("-x"), fts("\"-x\""));
+        assert_eq!(route_of("a--b"), fts("\"a--b\""));
+        assert_eq!(route_of("_"), sub("_"));
+        assert_eq!(route_of("--"), sub("--"));
+
+        // Backticks, paths and code punctuation stay on the substring path.
+        assert_eq!(route_of("`eng-lead`"), sub("eng-lead"));
+        assert_eq!(
+            route_of("crates/agent/src/loop_.rs"),
+            sub("crates/agent/src/loop_.rs")
+        );
+        assert_eq!(route_of("pump.rs"), sub("pump.rs"));
+        assert_eq!(route_of("a::b"), sub("a::b"));
+        assert_eq!(route_of("x[0]"), sub("x[0]"));
+        assert_eq!(route_of("k=v"), sub("k=v"));
+        assert_eq!(route_of("eng-lead.rs"), sub("eng-lead.rs"));
+
+        // Unchanged: plain word, prefix wildcard, quoted phrase, multi-word.
+        assert_eq!(route_of("pump"), fts("pump"));
+        assert_eq!(route_of("pump*"), fts("pump*"));
+        assert_eq!(route_of("\"eng lead\""), fts("\"eng lead\""));
+        assert_eq!(route_of("eng-lead said"), fts("eng-lead said"));
+
+        // UTF-8: no panic on backtick slicing, sensible routing.
+        assert_eq!(route_of("café-crème"), fts("\"café-crème\""));
+        assert_eq!(route_of("日本_語"), fts("\"日本_語\""));
+        assert_eq!(route_of("`é`"), sub("é"));
+        assert_eq!(route_of("`日本_語`"), sub("日本_語"));
+        assert_eq!(route_of("é"), fts("é"));
+        assert_eq!(route_of("é*"), fts("é*"));
+        assert_eq!(route_of("`"), sub("`"));
+    }
+
+    #[test]
+    fn search_finds_hyphenated_snake_case_and_date_tokens_via_fts_phrase() {
+        let conn = open_test_log(true);
+        let s1 = SessionId::new();
+        insert_session(&conn, 1, s1, "alpha");
+        let texts = [
+            "eng-lead said hi",
+            "log_search works",
+            "eng and lead apart",
+            "deploy on 2026-11-08 done",
+            "café-crème served",
+            "eng-leadership notes",
+        ];
+        for (i, t) in texts.iter().enumerate() {
+            insert_event(
+                &conn,
+                1,
+                i as i64 + 1,
+                0,
+                1_733_200_000_000,
+                1,
+                "text",
+                None,
+                None,
+                t,
+                true,
+            );
+        }
+        let run = |q: &str| {
+            search(&conn, q, &Scope::All, &SearchFilter::default(), 10)
+                .unwrap()
+                .iter()
+                .map(|h| h.seq)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        // unicode61 splits on `-`/`_`, so "eng-lead" = adjacent tokens `eng lead`: the
+        // non-adjacent "eng and lead apart" must NOT match, and neither does the longer token
+        // "eng-leadership" (the unfixed substring scan returns both).
+        assert_eq!(run("eng-lead"), vec![1]);
+        assert_eq!(run("log_search"), vec![2]);
+        assert_eq!(run("2026-11-08"), vec![4]);
+        assert_eq!(run("café-crème"), vec![5]);
+        // Backticks still use the literal substring path: "eng-leadership" contains it.
+        assert_eq!(run("`eng-lead`"), vec![1, 6]);
     }
 
     /// Gap 7b: a session-scoped substring search must (a) run under the configured `query_ms`, and
