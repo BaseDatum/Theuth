@@ -43,7 +43,7 @@ pub mod tools_show;
 pub mod vault;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use kameo::actor::Spawn;
@@ -1255,18 +1255,45 @@ pub async fn handle_when_open(rt: &Runtime) -> Option<Arc<Vault>> {
     wait_unsealed(&mut rx).await
 }
 
-/// Wakes [`actor_when_open`] as soon as [`finish_start`] registers [`SECRETS_ACTOR`].
+/// Maximum time [`actor_when_open`] waits for [`SECRETS_ACTOR`] to register
+/// after the vault unseals, as a backstop if startup stalls without recording
+/// an explicit failure.
+pub const ACTOR_WAIT_CAP: Duration = Duration::from_secs(60);
+
+/// Wakes [`actor_when_open`] as soon as [`finish_start`] registers
+/// [`SECRETS_ACTOR`] or records a startup failure.
 static ACTOR_READY: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Permanent startup failure recorded when [`SECRETS_ACTOR`] cannot register
+/// after unseal, so [`actor_when_open`] stops waiting immediately.
+static START_FAILED: OnceLock<String> = OnceLock::new();
+
+/// Record that [`SECRETS_ACTOR`] failed to start after unseal and wake any
+/// waiters parked in [`actor_when_open`].
+fn record_start_failed(reason: impl Into<String>) {
+    let _ = START_FAILED.set(reason.into());
+    ACTOR_READY.notify_waiters();
+}
+
+/// Reason [`SECRETS_ACTOR`] failed to start, if recorded.
+fn start_failed() -> Option<String> {
+    START_FAILED.get().cloned()
+}
 
 /// Wait for [`SECRETS_ACTOR`] to become available: returns at once when already
 /// registered, waits across a sealed vault's late unseal (unlike
 /// [`Runtime::lookup_when`], which stops at `mark_plugins_started`), and
-/// returns `None` on permanent unavailability or `rt.shutdown`.
+/// returns `None` on permanent unavailability, startup failure, post-unseal
+/// timeout ([`ACTOR_WAIT_CAP`]), or `rt.shutdown`.
 pub async fn actor_when_open(rt: &Runtime) -> Option<kameo::actor::ActorRef<SecretsActor>> {
     if let Some(a) = actor() {
         return Some(a);
     }
     if seal::is_unavailable() {
+        return None;
+    }
+    if let Some(reason) = start_failed() {
+        tracing::warn!("secrets actor failed to start after unseal: {reason}; giving up waiting");
         return None;
     }
     let gate = match seal::installed() {
@@ -1280,36 +1307,70 @@ pub async fn actor_when_open(rt: &Runtime) -> Option<kameo::actor::ActorRef<Secr
         }
     };
     let rx = gate.subscribe();
-    wait_actor_from(rt, rx, actor).await
+    wait_actor_from(rt, rx, actor, start_failed, &ACTOR_READY, ACTOR_WAIT_CAP).await
 }
 
 /// Core wait behind [`actor_when_open`]: parks on `vault_rx` until unsealed
 /// (respecting `rt.shutdown`), then waits until `lookup` returns the
-/// registered [`SecretsActor`]. Factored so tests can drive a delayed unseal
-/// without mutating the process-global seal gate.
-pub async fn wait_actor_from<F>(
+/// registered [`SecretsActor`], `start_failed` reports a permanent startup
+/// failure (woken via `ready`), or `cap` elapses after unseal. Factored so
+/// tests can drive a delayed unseal, startup failure, and wait cap without
+/// mutating the process-global seal gate or failure state.
+pub async fn wait_actor_from<F, G>(
     rt: &Runtime,
     mut vault_rx: tokio::sync::watch::Receiver<VaultState>,
     mut lookup: F,
+    mut start_failed: G,
+    ready: &tokio::sync::Notify,
+    cap: Duration,
 ) -> Option<kameo::actor::ActorRef<SecretsActor>>
 where
     F: FnMut() -> Option<kameo::actor::ActorRef<SecretsActor>>,
+    G: FnMut() -> Option<String>,
 {
+    if let Some(a) = lookup() {
+        return Some(a);
+    }
+    if let Some(reason) = start_failed() {
+        tracing::warn!("secrets actor failed to start after unseal: {reason}; giving up waiting");
+        return None;
+    }
     tokio::select! {
         () = rt.shutdown.cancelled() => return None,
         v = wait_unsealed(&mut vault_rx) => {
             v?;
         }
     }
+    let deadline = tokio::time::Instant::now() + cap;
     loop {
-        let notified = ACTOR_READY.notified();
+        let notified = ready.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if let Some(a) = lookup() {
             return Some(a);
         }
+        if let Some(reason) = start_failed() {
+            tracing::warn!(
+                "secrets actor failed to start after unseal: {reason}; giving up waiting"
+            );
+            return None;
+        }
+        if rt.shutdown.is_cancelled() {
+            return None;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            tracing::warn!(
+                "secrets actor did not register within {cap:?} after unseal; giving up waiting"
+            );
+            return None;
+        }
+        let poll_at = (now + Duration::from_millis(50)).min(deadline);
         tokio::select! {
+            biased;
             () = rt.shutdown.cancelled() => return None,
-            () = notified => {}
-            () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            () = &mut notified => {}
+            () = tokio::time::sleep_until(poll_at) => {}
         }
     }
 }
@@ -1454,19 +1515,53 @@ impl runtime::Plugin for SecretsPlugin {
             ::tools::secrets::install(hook.clone());
         }
         match gate.vault() {
-            Some(vault) => finish_start(rt.clone(), cfg, vault, hook).await,
+            Some(vault) => {
+                if let Err(e) = finish_start(rt.clone(), cfg, vault, hook).await {
+                    record_start_failed(format!("{e:#}"));
+                    return Err(e);
+                }
+                Ok(())
+            }
             None => {
                 tracing::warn!("secrets: {}", gate.sealed_text());
                 tokio::spawn(gate.clone().ask_until_open());
                 let rt = rt.clone();
                 tokio::spawn(async move {
-                    let vault = gate.wait_open().await;
+                    let vault = tokio::select! {
+                        () = rt.shutdown.cancelled() => return,
+                        v = gate.wait_open() => v,
+                    };
                     if let Err(e) = finish_start(rt, cfg, vault, hook).await {
+                        record_start_failed(format!("{e:#}"));
                         tracing::error!("secrets: after unsealing: {e:#}");
                     }
                 });
                 Ok(())
             }
+        }
+    }
+}
+
+/// Records a startup failure if [`finish_start`] unwinds, errors, or is dropped
+/// before [`SECRETS_ACTOR`] is registered.
+struct RegistrationGuard {
+    registered: bool,
+}
+
+impl RegistrationGuard {
+    fn new() -> Self {
+        Self { registered: false }
+    }
+
+    fn mark_registered(&mut self) {
+        self.registered = true;
+    }
+}
+
+impl Drop for RegistrationGuard {
+    fn drop(&mut self) {
+        if !self.registered {
+            record_start_failed("secrets actor startup aborted before registration");
         }
     }
 }
@@ -1478,6 +1573,7 @@ async fn finish_start(
     vault: Arc<Vault>,
     hook: Arc<seal::GatedHook>,
 ) -> anyhow::Result<()> {
+    let mut reg_guard = RegistrationGuard::new();
     let sa = SecretsActor::new(
         vault.clone(),
         rt.clone(),
@@ -1486,7 +1582,11 @@ async fn finish_start(
     .with_config(&cfg, Some(rt.data_dir.join("config.yaml")));
     let externals = sa.externals();
     let actor = SecretsActor::spawn(sa);
-    actor.register(SECRETS_ACTOR)?;
+    if let Err(e) = actor.register(SECRETS_ACTOR) {
+        record_start_failed(format!("registering {SECRETS_ACTOR}: {e}"));
+        return Err(e.into());
+    }
+    reg_guard.mark_registered();
     ACTOR_READY.notify_waiters();
     tokio::spawn(replicate(rt.clone(), vault.clone()));
     tokio::spawn(sweeper(rt.clone(), vault.clone()));
