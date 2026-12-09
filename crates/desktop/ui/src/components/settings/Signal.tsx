@@ -6,6 +6,7 @@ import { QRCodeSVG } from 'qrcode.react'
 import { notify as toast } from '@/lib/notify'
 import { AllowList, ChannelStatusRow, useChannelEvents } from '@/components/settings/Channels'
 import { Dot, Row, Section, useAction } from '@/components/settings/shared'
+import { OwnerRow } from '@/components/settings/OwnerRow'
 import { useLinkWatch } from '@/components/settings/useLinkWatch'
 import {
   AlertDialog,
@@ -56,6 +57,7 @@ export function signalState(s: SignalStatus): string {
 /** 188: Channels › Signal: the linked account, linking this device, the owner and allowed numbers. */
 export function Signal() {
   const canQuery1 = useQuerySupport(["signal_status"])
+  const canSetOwner = useQuerySupport(['signal_owner_set'])
   const api = useApi()
   useChannelEvents('signal.events@1', queryKeys.signal)
   const status = useQuery({ enabled: canQuery1, queryKey: queryKeys.signal, queryFn: () => api.signal_status() })
@@ -64,6 +66,8 @@ export function Signal() {
   const unlink = useAction((_: void) => api.signal_unlink(), { keys, onSuccess: () => link.reset() })
   const allow = useAction((n: string) => api.signal_allow(n), { keys })
   const remove = useAction((n: string) => api.signal_remove_allowed(n), { keys })
+  // The owner row shows its own error inline, not as a toast.
+  const ownerSet = useAction((owner: string) => api.signal_owner_set(owner), { keys, onError: () => undefined })
   const s = status.data
   // The QR is the live status, never the Link call's own answer: a renewal replaces it and any other state drops it.
   const linkUrl = s?.state?.type === 'LinkUrl' ? s.state.url : null
@@ -142,9 +146,7 @@ export function Signal() {
               </Button>
             </Row>
           )}
-          <Row label="Owner" description="Messages from this number always reach the agent.">
-            <span className="font-mono text-sm">{s.owner}</span>
-          </Row>
+          <OwnerRow owner={s.owner} canSet={canSetOwner} save={ownerSet} />
           <AllowList
             label="Allowed numbers"
             items={s.allowed}

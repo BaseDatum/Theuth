@@ -1,6 +1,7 @@
 // Test-only helpers for the WhatsApp/Signal link panels and `useLinkWatch`. Import `./test-dom` FIRST in the test file.
 import { QueryClient, QueryClientProvider, notifyManager } from '@tanstack/react-query'
 import { act, createElement, type ComponentType } from 'react'
+import type { Discovery } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
 import { createRoot, type Root } from 'react-dom/client'
 
@@ -21,9 +22,9 @@ export async function flush(): Promise<void> {
     })
 }
 
-export async function mount(Component: ComponentType): Promise<Mounted> {
-  // `useQuerySupport` enables the status query only on a legacy/ready engine.
-  useConnection.setState({ discovery: { ...useConnection.getState().discovery, phase: 'legacy' } })
+export async function mount(Component: ComponentType, discovery: Partial<Discovery> = { phase: 'legacy' }): Promise<Mounted> {
+  // `useQuerySupport` enables the status query only on a legacy/ready engine (`discovery`: a ready engine's method list).
+  useConnection.setState({ discovery: { ...useConnection.getState().discovery, ...discovery } })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const host = document.createElement('div')
   document.body.append(host)
