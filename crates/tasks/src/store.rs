@@ -1458,17 +1458,282 @@ impl Store {
     }
 
     /// Existing built-in Upkeep item for `project` (`None` = unfiled), if already created.
+    ///
+    /// When duplicate legacy rows transiently exist before dedup runs, prefers
+    /// the deterministic canonical id (`ItemId::upkeep_for(project)`), then the
+    /// oldest `(created_ms ASC, id ASC)`.
     pub async fn upkeep_item(&self, project: Option<&str>) -> anyhow::Result<Option<StoredItem>> {
+        let canonical = ItemId::upkeep_for(project);
         let row: Option<ItemRow> = sqlx::query_as(
             "SELECT id, project, name, outcome, owner, is_upkeep, task_order_json, \
              created_ms, closed_ms, updated_ms FROM items \
              WHERE is_upkeep = 1 AND project IS ?1 \
-             ORDER BY created_ms ASC, id ASC LIMIT 1",
+             ORDER BY (id = ?2) DESC, created_ms ASC, id ASC LIMIT 1",
         )
         .bind(project)
+        .bind(&canonical.0)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(StoredItem::from))
+    }
+
+    /// Atomically return or create the built-in Upkeep item for an already-normalized
+    /// `project` (`None` = unfiled) inside a single `BEGIN IMMEDIATE` transaction.
+    ///
+    /// - If any `is_upkeep = 1` row already exists for `project` (including a
+    ///   pre-existing legacy random-id row), returns `(existing, false)` so tasks
+    ///   referencing it keep resolving without disruption.
+    /// - Otherwise inserts a new row using the deterministic id
+    ///   [`ItemId::upkeep_for`] with `ON CONFLICT(id) DO NOTHING`, re-reading on
+    ///   conflict so concurrent callers converge on a single row and only the
+    ///   creator observes `created = true`.
+    pub async fn ensure_upkeep(
+        &self,
+        project: Option<&str>,
+        name: &str,
+        outcome: &str,
+        now_ms: u64,
+    ) -> anyhow::Result<(StoredItem, bool)> {
+        let canonical = ItemId::upkeep_for(project);
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if let Some(existing) = sqlx::query_as::<_, ItemRow>(
+            "SELECT id, project, name, outcome, owner, is_upkeep, task_order_json, \
+             created_ms, closed_ms, updated_ms FROM items \
+             WHERE is_upkeep = 1 AND project IS ?1 \
+             ORDER BY (id = ?2) DESC, created_ms ASC, id ASC LIMIT 1",
+        )
+        .bind(project)
+        .bind(&canonical.0)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            tx.commit().await?;
+            return Ok((StoredItem::from(existing), false));
+        }
+
+        let row = StoredItem {
+            id: canonical,
+            project: project.map(str::to_owned),
+            name: name.to_owned(),
+            outcome: outcome.to_owned(),
+            owner: Owner::User,
+            is_upkeep: true,
+            task_order: Vec::new(),
+            created_ms: now_ms,
+            closed_ms: None,
+            updated_ms: now_ms,
+        };
+        let next_hlc = self.stamp_hlc(now_ms, None);
+        let order_json = serde_json::to_string(&row.task_order)?;
+        let res = sqlx::query(
+            "INSERT INTO items (id, project, name, outcome, owner, is_upkeep, task_order_json, \
+             created_ms, closed_ms, updated_ms, hlc) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+             ON CONFLICT(id) DO NOTHING",
+        )
+        .bind(&row.id.0)
+        .bind(&row.project)
+        .bind(&row.name)
+        .bind(&row.outcome)
+        .bind(row.owner.to_string())
+        .bind(1i64)
+        .bind(order_json)
+        .bind(row.created_ms as i64)
+        .bind(Option::<i64>::None)
+        .bind(row.updated_ms as i64)
+        .bind(&next_hlc)
+        .execute(&mut *tx)
+        .await?;
+
+        if res.rows_affected() == 1 {
+            tx.commit().await?;
+            return Ok((row, true));
+        }
+
+        let existing: ItemRow = sqlx::query_as(
+            "SELECT id, project, name, outcome, owner, is_upkeep, task_order_json, \
+             created_ms, closed_ms, updated_ms FROM items WHERE id = ?",
+        )
+        .bind(&row.id.0)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok((StoredItem::from(existing), false))
+    }
+
+    /// Deterministically collapse any duplicate per-project `is_upkeep = 1` rows
+    /// (for example after syncing two peers that each created legacy random-id
+    /// Upkeep rows before the fix) and re-point any tasks or `item_events` that
+    /// reference a retired Upkeep id.
+    ///
+    /// Winner selection is identical on every peer:
+    /// 1. Prefer the deterministic canonical id ([`ItemId::upkeep_for`]) if present;
+    /// 2. Otherwise the oldest `(created_ms ASC, id ASC)`.
+    ///
+    /// Returns the total number of rows mutated (deleted duplicate Upkeep rows,
+    /// updated winner task orders, re-pointed tasks, and re-pointed item events).
+    pub async fn dedup_upkeep_items(&self, now_ms: u64) -> anyhow::Result<usize> {
+        let has_work: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM items WHERE is_upkeep = 1
+                GROUP BY (project IS NULL), project
+                HAVING COUNT(*) > 1
+            ) OR EXISTS(
+                SELECT 1 FROM tasks t JOIN upkeep_redirects r ON t.item = r.old_id
+            ) OR EXISTS(
+                SELECT 1 FROM item_events e
+                WHERE e.item IN (SELECT old_id FROM upkeep_redirects)
+                   OR e.from_item IN (SELECT old_id FROM upkeep_redirects)
+                   OR e.to_item IN (SELECT old_id FROM upkeep_redirects)
+            )",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if !has_work {
+            return Ok(0);
+        }
+
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut mutated: usize = 0;
+
+        let upkeeps: Vec<ItemRow> = sqlx::query_as(
+            "SELECT id, project, name, outcome, owner, is_upkeep, task_order_json, \
+             created_ms, closed_ms, updated_ms FROM items WHERE is_upkeep = 1",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let mut by_project: std::collections::BTreeMap<Option<String>, Vec<StoredItem>> =
+            std::collections::BTreeMap::new();
+        for row in upkeeps {
+            let item = StoredItem::from(row);
+            by_project
+                .entry(item.project.clone())
+                .or_default()
+                .push(item);
+        }
+
+        for (project, mut rows) in by_project {
+            if rows.len() <= 1 {
+                continue;
+            }
+            let canonical = ItemId::upkeep_for(project.as_deref());
+            rows.sort_by(|a, b| {
+                (a.id != canonical)
+                    .cmp(&(b.id != canonical))
+                    .then_with(|| a.created_ms.cmp(&b.created_ms))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            let mut winner = rows.remove(0);
+            let orig_order_len = winner.task_order.len();
+            for loser in rows {
+                for tid in loser.task_order {
+                    if !winner.task_order.contains(&tid) {
+                        winner.task_order.push(tid);
+                    }
+                }
+                sqlx::query(
+                    "INSERT OR REPLACE INTO upkeep_redirects (old_id, new_id) VALUES (?1, ?2)",
+                )
+                .bind(&loser.id.0)
+                .bind(&winner.id.0)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query("UPDATE upkeep_redirects SET new_id = ?1 WHERE new_id = ?2")
+                    .bind(&winner.id.0)
+                    .bind(&loser.id.0)
+                    .execute(&mut *tx)
+                    .await?;
+                let del = sqlx::query("DELETE FROM items WHERE id = ?")
+                    .bind(&loser.id.0)
+                    .execute(&mut *tx)
+                    .await?;
+                mutated += del.rows_affected() as usize;
+            }
+            if winner.task_order.len() != orig_order_len {
+                let prev_hlc_text: Option<String> =
+                    sqlx::query_scalar("SELECT hlc FROM items WHERE id = ?")
+                        .bind(&winner.id.0)
+                        .fetch_optional(&mut *tx)
+                        .await?
+                        .flatten();
+                let prev_hlc = prev_hlc_text.as_deref().and_then(replica::Hlc::parse);
+                let next_hlc = self.stamp_hlc(now_ms, prev_hlc.as_ref());
+                let order_json = serde_json::to_string(&winner.task_order)?;
+                sqlx::query("UPDATE items SET task_order_json = ?1, hlc = ?2 WHERE id = ?3")
+                    .bind(order_json)
+                    .bind(&next_hlc)
+                    .bind(&winner.id.0)
+                    .execute(&mut *tx)
+                    .await?;
+                mutated += 1;
+            }
+        }
+
+        let redirects: HashMap<String, String> =
+            sqlx::query_as::<_, (String, String)>("SELECT old_id, new_id FROM upkeep_redirects")
+                .fetch_all(&mut *tx)
+                .await?
+                .into_iter()
+                .collect();
+
+        if !redirects.is_empty() {
+            let stale_tasks: Vec<(String, String, Option<String>)> = sqlx::query_as(
+                "SELECT t.id, r.new_id, t.hlc \
+                 FROM tasks t JOIN upkeep_redirects r ON t.item = r.old_id",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            for (task_id, new_item, prev_hlc_text) in stale_tasks {
+                let prev_hlc = prev_hlc_text.as_deref().and_then(replica::Hlc::parse);
+                let next_hlc = self.stamp_hlc(now_ms, prev_hlc.as_ref());
+                sqlx::query("UPDATE tasks SET item = ?1, hlc = ?2 WHERE id = ?3")
+                    .bind(&new_item)
+                    .bind(&next_hlc)
+                    .bind(&task_id)
+                    .execute(&mut *tx)
+                    .await?;
+                mutated += 1;
+            }
+
+            type EventRedirectRow = (
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            );
+            let stale_events: Vec<EventRedirectRow> = sqlx::query_as(
+                "SELECT id, item, from_item, to_item, hlc FROM item_events \
+                 WHERE item IN (SELECT old_id FROM upkeep_redirects) \
+                    OR from_item IN (SELECT old_id FROM upkeep_redirects) \
+                    OR to_item IN (SELECT old_id FROM upkeep_redirects)",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            for (event_id, item, from_item, to_item, prev_hlc_text) in stale_events {
+                let new_item = redirects.get(&item).cloned().unwrap_or(item);
+                let new_from = from_item.map(|id| redirects.get(&id).cloned().unwrap_or(id));
+                let new_to = to_item.map(|id| redirects.get(&id).cloned().unwrap_or(id));
+                let prev_hlc = prev_hlc_text.as_deref().and_then(replica::Hlc::parse);
+                let next_hlc = self.stamp_hlc(now_ms, prev_hlc.as_ref());
+                sqlx::query(
+                    "UPDATE item_events SET item = ?1, from_item = ?2, to_item = ?3, hlc = ?4 \
+                     WHERE id = ?5",
+                )
+                .bind(&new_item)
+                .bind(&new_from)
+                .bind(&new_to)
+                .bind(&next_hlc)
+                .bind(&event_id)
+                .execute(&mut *tx)
+                .await?;
+                mutated += 1;
+            }
+        }
+
+        tx.commit().await?;
+        Ok(mutated)
     }
 
     /// Tasks belonging to `item`, oldest first.
@@ -2140,6 +2405,196 @@ mod tests {
         assert!(
             res2.is_empty(),
             "recent event must clear stale_doing: {res2:?}"
+        );
+    }
+
+    /// Migration 0017 collapses pre-existing duplicate per-project Upkeep rows
+    /// (both named projects and `project IS NULL`), re-points `tasks.item` and
+    /// `item_events` from losers to the oldest winner, deletes the losers, and
+    /// subsequent `ensure_upkeep` keeps using the surviving legacy winner.
+    #[tokio::test]
+    async fn migration_0017_dedups_preexisting_upkeep_rows_and_repoints_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.sqlite");
+
+        // Create a pre-0017 database by applying migrations 1..=16 directly.
+        let opts = super::SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let raw_pool = super::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+                version BIGINT PRIMARY KEY,
+                description TEXT NOT NULL,
+                installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                success BOOLEAN NOT NULL,
+                checksum BLOB NOT NULL,
+                execution_time BIGINT NOT NULL
+            )",
+        )
+        .execute(&raw_pool)
+        .await
+        .unwrap();
+        let migrator = sqlx::migrate!("./migrations");
+        for m in migrator.iter().filter(|m| m.version < 17) {
+            sqlx::raw_sql(m.sql.clone())
+                .execute(&raw_pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+                 VALUES (?, ?, 1, ?, 0)",
+            )
+            .bind(m.version)
+            .bind(&*m.description)
+            .bind(&*m.checksum)
+            .execute(&raw_pool)
+            .await
+            .unwrap();
+        }
+
+        // Seed duplicate random-id Upkeep rows for "theuth" and for unfiled (NULL),
+        // plus one regular non-Upkeep item in "theuth".
+        let winner_id = super::ItemId::new();
+        let loser_id = super::ItemId::new();
+        let regular_id = super::ItemId::new();
+        let null_winner_id = super::ItemId::new();
+        let null_loser_id = super::ItemId::new();
+
+        for (id, proj, name, is_upkeep, created_ms) in [
+            (&winner_id.0, Some("theuth"), "Upkeep", 1i64, 1_000i64),
+            (&loser_id.0, Some("theuth"), "Upkeep", 1i64, 2_000i64),
+            (&regular_id.0, Some("theuth"), "Feature X", 0i64, 1_500i64),
+            (&null_winner_id.0, None, "Upkeep", 1i64, 1_000i64),
+            (&null_loser_id.0, None, "Upkeep", 1i64, 3_000i64),
+        ] {
+            sqlx::query(
+                "INSERT INTO items (id, project, name, outcome, owner, is_upkeep, task_order_json, \
+                 created_ms, closed_ms, updated_ms) \
+                 VALUES (?1, ?2, ?3, '', 'user', ?4, '[]', ?5, NULL, ?5)",
+            )
+            .bind(id)
+            .bind(proj)
+            .bind(name)
+            .bind(is_upkeep)
+            .bind(created_ms)
+            .execute(&raw_pool)
+            .await
+            .unwrap();
+        }
+
+        // Seed tasks pointing to winner, loser, regular item, and unfiled loser.
+        let t_win = super::TaskId::new();
+        let t_lose = super::TaskId::new();
+        let t_reg = super::TaskId::new();
+        let t_null_lose = super::TaskId::new();
+        for (tid, proj, item_id) in [
+            (&t_win.0, Some("theuth"), &winner_id.0),
+            (&t_lose.0, Some("theuth"), &loser_id.0),
+            (&t_reg.0, Some("theuth"), &regular_id.0),
+            (&t_null_lose.0, None, &null_loser_id.0),
+        ] {
+            sqlx::query(
+                "INSERT INTO tasks (id, title, brief, owner, state, blockers_json, project, \
+                 external_json, created_by, created_ms, updated_ms, item) \
+                 VALUES (?1, 't', '', 'user', 'todo', '[]', ?2, '[]', 'user', 1000, 1000, ?3)",
+            )
+            .bind(tid)
+            .bind(proj)
+            .bind(item_id)
+            .execute(&raw_pool)
+            .await
+            .unwrap();
+        }
+
+        // Seed an item_event referencing the loser Upkeep item.
+        sqlx::query(
+            "INSERT INTO item_events (id, item, kind, task, from_item, to_item, actor, at_ms) \
+             VALUES ('ev1', ?1, 'task_moved', ?2, ?3, ?1, 'user', 2000)",
+        )
+        .bind(&loser_id.0)
+        .bind(&t_lose.0)
+        .bind(&regular_id.0)
+        .execute(&raw_pool)
+        .await
+        .unwrap();
+
+        raw_pool.close().await;
+
+        // Opening Store runs migration 0017_upkeep_dedup.sql.
+        let store = super::Store::open(&path).await.unwrap();
+
+        // Exactly one Upkeep item remains for "theuth" and one for unfiled; regular item kept.
+        let theuth_items = store.list_items(Some("theuth"), None).await.unwrap();
+        let theuth_upkeeps: Vec<_> = theuth_items.iter().filter(|i| i.is_upkeep).collect();
+        assert_eq!(
+            theuth_upkeeps.len(),
+            1,
+            "expected 1 upkeep: {theuth_items:?}"
+        );
+        assert_eq!(theuth_upkeeps[0].id, winner_id);
+        assert!(theuth_items.iter().any(|i| i.id == regular_id));
+        assert!(store.get_item(&loser_id).await.unwrap().is_none());
+
+        let all_items = store.list_items(None, None).await.unwrap();
+        let null_upkeeps: Vec<_> = all_items
+            .iter()
+            .filter(|i| i.is_upkeep && i.project.is_none())
+            .collect();
+        assert_eq!(null_upkeeps.len(), 1);
+        assert_eq!(null_upkeeps[0].id, null_winner_id);
+        assert!(store.get_item(&null_loser_id).await.unwrap().is_none());
+
+        // Every task resolves to the surviving winner item (zero data loss).
+        assert_eq!(
+            store.get(&t_win).await.unwrap().unwrap().item.as_ref(),
+            Some(&winner_id)
+        );
+        assert_eq!(
+            store.get(&t_lose).await.unwrap().unwrap().item.as_ref(),
+            Some(&winner_id)
+        );
+        assert_eq!(
+            store.get(&t_reg).await.unwrap().unwrap().item.as_ref(),
+            Some(&regular_id)
+        );
+        assert_eq!(
+            store
+                .get(&t_null_lose)
+                .await
+                .unwrap()
+                .unwrap()
+                .item
+                .as_ref(),
+            Some(&null_winner_id)
+        );
+
+        // Item event was re-pointed to the winner.
+        let evs = store.item_events(&winner_id).await.unwrap();
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].item, winner_id);
+        assert_eq!(evs[0].to_item.as_ref(), Some(&winner_id));
+
+        // Subsequent ensure_upkeep keeps returning the surviving pre-existing random-id winner.
+        let (ensured, created) = store
+            .ensure_upkeep(Some("theuth"), "Upkeep", "outcome", 5_000)
+            .await
+            .unwrap();
+        assert!(!created);
+        assert_eq!(ensured.id, winner_id);
+        assert_eq!(
+            store
+                .list_items(Some("theuth"), None)
+                .await
+                .unwrap()
+                .iter()
+                .filter(|i| i.is_upkeep)
+                .count(),
+            1
         );
     }
 }

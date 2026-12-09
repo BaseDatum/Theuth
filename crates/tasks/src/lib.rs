@@ -2456,15 +2456,67 @@ pub fn state_merge_policy() -> Arc<dyn replica::ColumnMerge> {
     Arc::new(StateMergePolicy)
 }
 
-/// Attach `store` to a [`replica::Engine`] with the tasks merge policies
-/// installed. Used by multi-node tests; [`TasksPlugin`] registers the same
-/// policy on the process-wide replica actor before calling [`replica::attach`].
+/// Subscribe to replicated changes on `handle` and collapse any duplicate
+/// per-project Upkeep items (e.g. legacy random-id rows created on separate
+/// peers prior to deterministic Upkeep ids), re-pointing tasks and item events
+/// to the deterministic winner and flushing the convergence back to peers.
+fn watch_upkeep_dedup(store: store::Store, handle: replica::ReplicaHandle) {
+    let mut feed = handle.subscribe();
+    let origin = handle.origin().clone();
+    tokio::spawn(async move {
+        use tokio::sync::broadcast::error::RecvError;
+
+        let run_once = || {
+            let store = store.clone();
+            let handle = handle.clone();
+            async move {
+                match store.dedup_upkeep_items(platform::time::now_ms()).await {
+                    Ok(changed) if changed > 0 => {
+                        tracing::info!(
+                            changed,
+                            "tasks: converged duplicate Upkeep items after replica merge"
+                        );
+                        if let Err(e) = handle.flush().await {
+                            tracing::debug!("tasks: flush after upkeep dedup failed: {e:#}");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("tasks: upkeep dedup failed: {e:#}"),
+                }
+            }
+        };
+
+        run_once().await;
+        loop {
+            match feed.recv().await {
+                Ok(batch) => {
+                    if batch.origin != origin
+                        && batch
+                            .changes
+                            .iter()
+                            .any(|c| matches!(c.table.as_str(), "items" | "tasks" | "item_events"))
+                    {
+                        run_once().await;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => run_once().await,
+                Err(RecvError::Closed) => return,
+            }
+        }
+    });
+}
+
+/// Attach `store` to a [`replica::Engine`] with the tasks merge policies and
+/// Upkeep-dedup watcher installed. Used by multi-node tests; [`TasksPlugin`]
+/// registers the same policy and watcher on the process-wide replica actor.
 pub async fn attach_replica(
     engine: &Arc<replica::Engine>,
     store: &store::Store,
 ) -> anyhow::Result<replica::ReplicaHandle> {
     engine.set_column_merge("tasks", "state", state_merge_policy());
-    engine.attach(store.pool(), REPLICATED_TABLES).await
+    let handle = engine.attach(store.pool(), REPLICATED_TABLES).await?;
+    watch_upkeep_dedup(store.clone(), handle.clone());
+    Ok(handle)
 }
 
 /// The plugin: reads `tasks`, opens the store, spawns [`Tasks`] as
@@ -2505,6 +2557,7 @@ impl runtime::Plugin for TasksPlugin {
                 tracing::info!(
                     "tasks: tasks, wakes, answered, packets, task_events, items and item_events replicate"
                 );
+                watch_upkeep_dedup(store.clone(), handle.clone());
                 // 182 M1: homes of open tasks reach a peer that attached the
                 // column late (a staggered upgrade) — under their own clocks.
                 mesh::reannounce_on_connect(

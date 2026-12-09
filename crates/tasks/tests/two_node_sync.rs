@@ -1110,3 +1110,193 @@ async fn task_events_replicate_in_hlc_order_preserving_actors_across_partition()
             .is_empty()
     );
 }
+
+/// Two partitioned replicas creating Upkeep (and tasks in Upkeep) for the same
+/// project — including a non-ASCII UTF-8 project — converge to ONE Upkeep item
+/// after sync, with tasks from both peers attached.
+#[tokio::test]
+async fn two_replicas_creating_upkeep_converge_to_one() {
+    use tasks::types::{ItemFilter, ItemId};
+
+    let t0 = base_time_ms();
+    let switch = Arc::new(Switch::default());
+    let a = Node::new("engine-a", &switch, t0).await;
+    let b = Node::new("engine-b", &switch, t0).await;
+    // Start partitioned: neither node has seen the other.
+    link(&switch, &a.transport, &b.transport, false);
+
+    let proj = "プロジェクト-α";
+    let mut ta_in = new_task("upkeep task from A", Owner::User);
+    ta_in.project = Some(proj.to_owned());
+    ta_in.item = Some("Upkeep".to_owned());
+    let ta = a
+        .ledger
+        .create(ta_in, "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+    a.flush().await;
+
+    b.set_time(t0 + 1_000);
+    let mut tb_in = new_task("upkeep task from B", Owner::User);
+    tb_in.project = Some(format!("  {proj}  "));
+    tb_in.item = Some("upkeep".to_owned());
+    let tb = b
+        .ledger
+        .create(tb_in, "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+    b.flush().await;
+
+    let expected_id = ItemId::upkeep_for(Some(proj));
+    assert_eq!(ta.item.as_ref(), Some(&expected_id));
+    assert_eq!(tb.item.as_ref(), Some(&expected_id));
+
+    // Reconnect and wait for both nodes to hold both tasks under one Upkeep item.
+    link(&switch, &a.transport, &b.transport, true);
+    wait_for(
+        "both replicas see both tasks in converged Upkeep",
+        || async {
+            let a_ok = a
+                .ledger
+                .get_item(&expected_id)
+                .await
+                .is_ok_and(|it| it.tasks.len() == 2);
+            let b_ok = b
+                .ledger
+                .get_item(&expected_id)
+                .await
+                .is_ok_and(|it| it.tasks.len() == 2);
+            a_ok && b_ok
+        },
+    )
+    .await;
+
+    let filter = ItemFilter {
+        project: Some(proj.to_owned()),
+        ..Default::default()
+    };
+    let items_a = a.ledger.list_items(&filter).await.unwrap();
+    let items_b = b.ledger.list_items(&filter).await.unwrap();
+    assert_eq!(
+        items_a.iter().filter(|i| i.is_upkeep).count(),
+        1,
+        "node A must have exactly one Upkeep item: {items_a:?}"
+    );
+    assert_eq!(
+        items_b.iter().filter(|i| i.is_upkeep).count(),
+        1,
+        "node B must have exactly one Upkeep item: {items_b:?}"
+    );
+    assert_eq!(items_a[0].id, expected_id);
+    assert_eq!(items_b[0].id, expected_id);
+
+    let a_task_ids: Vec<&TaskId> = items_a[0].tasks.iter().map(|t| &t.id).collect();
+    let b_task_ids: Vec<&TaskId> = items_b[0].tasks.iter().map(|t| &t.id).collect();
+    assert!(a_task_ids.contains(&&ta.id) && a_task_ids.contains(&&tb.id));
+    assert!(b_task_ids.contains(&&ta.id) && b_task_ids.contains(&&tb.id));
+}
+
+/// Legacy pre-fix scenario: two partitioned replicas each created a DIFFERENT
+/// random-id `is_upkeep = 1` row for the same project before upgrading, each
+/// with a task pointing to its own Upkeep id. After sync, replica merge must
+/// converge both nodes to ONE Upkeep row (the oldest) with BOTH tasks re-pointed.
+#[tokio::test]
+async fn two_replicas_legacy_random_upkeep_rows_converge_and_repoint_tasks() {
+    use tasks::store::StoredItem;
+    use tasks::types::{ItemFilter, ItemId};
+
+    let t0 = base_time_ms();
+    let switch = Arc::new(Switch::default());
+    let a = Node::new("engine-a", &switch, t0).await;
+    let b = Node::new("engine-b", &switch, t0).await;
+    link(&switch, &a.transport, &b.transport, false);
+
+    let proj = "legacy-sync";
+    // Simulate pre-fix random-id Upkeep created on A (older) and on B (newer).
+    let legacy_a_id = ItemId::new();
+    let legacy_b_id = ItemId::new();
+    assert_ne!(legacy_a_id, legacy_b_id);
+
+    a.store
+        .put_item(&StoredItem {
+            id: legacy_a_id.clone(),
+            project: Some(proj.to_owned()),
+            name: tasks::items::UPKEEP_NAME.to_owned(),
+            outcome: tasks::items::UPKEEP_OUTCOME.to_owned(),
+            owner: Owner::User,
+            is_upkeep: true,
+            task_order: Vec::new(),
+            created_ms: t0,
+            closed_ms: None,
+            updated_ms: t0,
+        })
+        .await
+        .unwrap();
+    let mut ta_in = new_task("legacy task on A", Owner::User);
+    ta_in.project = Some(proj.to_owned());
+    ta_in.item = Some(legacy_a_id.0.clone());
+    let ta = a
+        .ledger
+        .create(ta_in, "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+    a.flush().await;
+
+    b.set_time(t0 + 1_000);
+    b.store
+        .put_item(&StoredItem {
+            id: legacy_b_id.clone(),
+            project: Some(proj.to_owned()),
+            name: tasks::items::UPKEEP_NAME.to_owned(),
+            outcome: tasks::items::UPKEEP_OUTCOME.to_owned(),
+            owner: Owner::User,
+            is_upkeep: true,
+            task_order: Vec::new(),
+            created_ms: t0 + 1_000,
+            closed_ms: None,
+            updated_ms: t0 + 1_000,
+        })
+        .await
+        .unwrap();
+    let mut tb_in = new_task("legacy task on B", Owner::User);
+    tb_in.project = Some(proj.to_owned());
+    tb_in.item = Some(legacy_b_id.0.clone());
+    let tb = b
+        .ledger
+        .create(tb_in, "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+    b.flush().await;
+
+    // Reconnect: replica merge + watch_upkeep_dedup collapses legacy_b_id into legacy_a_id.
+    link(&switch, &a.transport, &b.transport, true);
+    let filter = ItemFilter {
+        project: Some(proj.to_owned()),
+        ..Default::default()
+    };
+    wait_for(
+        "both replicas converge legacy random Upkeeps to one with both tasks",
+        || async {
+            let ia = a.ledger.list_items(&filter).await.unwrap();
+            let ib = b.ledger.list_items(&filter).await.unwrap();
+            let ua: Vec<_> = ia.iter().filter(|i| i.is_upkeep).collect();
+            let ub: Vec<_> = ib.iter().filter(|i| i.is_upkeep).collect();
+            ua.len() == 1
+                && ub.len() == 1
+                && ua[0].id == legacy_a_id
+                && ub[0].id == legacy_a_id
+                && ua[0].tasks.len() == 2
+                && ub[0].tasks.len() == 2
+        },
+    )
+    .await;
+
+    // Both tasks resolve to the surviving oldest Upkeep id on both peers.
+    for store in [&a.store, &b.store] {
+        let ga = store.get(&ta.id).await.unwrap().unwrap();
+        let gb = store.get(&tb.id).await.unwrap().unwrap();
+        assert_eq!(ga.item.as_ref(), Some(&legacy_a_id));
+        assert_eq!(gb.item.as_ref(), Some(&legacy_a_id));
+        assert!(store.get_item(&legacy_b_id).await.unwrap().is_none());
+    }
+}
