@@ -145,11 +145,6 @@ export function InlinePicker({
         )}
       >
         {command}
-        {!isMobile && (
-          <div className="flex min-h-8 shrink-0 items-center border-t px-3 py-1 text-xs text-fg-tertiary">
-            <span className="truncate">⏎ / ⇥ select · ↑↓ navigate · Esc dismiss</span>
-          </div>
-        )}
       </PopoverContent>
     </Popover>
   )

@@ -3,12 +3,10 @@ import { notify as toast } from '@/lib/notify'
 import { parseAppInput } from '@/components/apps/lifecycle'
 import { ChannelIcon } from '@/components/icons/channels'
 import { originLabel, shownText } from '@/lib/channel-origin'
-import { label as chordLabel } from '@/lib/chord'
 import { routed } from '@/lib/owner'
 import { useApi } from '@/lib/rpc'
 import { classify } from '@/lib/injected'
 import { touch } from '@/lib/platform'
-import { useShortcuts } from '@/lib/shortcuts'
 import type { Api } from '@/rpc/bindings/client'
 import type { QueuedInput } from "@/rpc/bindings/method.agent.output"
 import { useSessionField } from '@/store/sessions'
@@ -70,7 +68,6 @@ export async function withdrawInto(api: Pick<Api, 'withdraw'>, session: string, 
 export function QueuedChips({ session, onEdit }: { session: string; onEdit: QueuedEdit }) {
   const api = useApi()
   const queued = useSessionField(session, 'queued')
-  const interject = useShortcuts((s) => s.chords.interject)
   if (!queued?.length) return null
   return (
     <div className="mb-2 flex flex-wrap gap-2">
@@ -89,7 +86,7 @@ export function QueuedChips({ session, onEdit }: { session: string; onEdit: Queu
               {q.defer && <span className="ml-1 text-xs text-fg-tertiary">next turn</span>}
               {q === queued[queued.length - 1] && (
                 <span className="ml-1 text-xs text-fg-tertiary">
-                  {`queued · ${touch() ? 'hold Steer' : chordLabel(interject)} to interrupt`}
+                  {touch() ? 'queued · hold Steer to interrupt' : 'queued'}
                 </span>
               )}
             </button>

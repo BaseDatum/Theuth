@@ -84,7 +84,7 @@ function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
 }
 
 test('the block: a faint "Next:" label and one plain text row per suggestion, full text as the tooltip', () => {
-  const html = renderToStaticMarkup(NextSteps({ items: ITEMS, onPick: () => {}, hint: true }))
+  const html = renderToStaticMarkup(NextSteps({ items: ITEMS, onPick: () => {} }))
   expect(html).toContain('>Next:<')
   expect(html).not.toContain('What&#x27;s next?')
   for (const item of ITEMS) expect(html).toContain(`title="${item}"`)
@@ -95,13 +95,8 @@ test('the block: a faint "Next:" label and one plain text row per suggestion, fu
   expect(html).toContain('hover:bg-foreground/6')
   expect(html).toContain('focus-visible:bg-foreground/6')
   expect(html).toContain('truncate')
-  expect(html.match(/↵ send/g)).toHaveLength(2)
-  expect(html).toContain('opacity-0')
-})
-
-test('the ↵ send hint is never rendered on touch', () => {
-  const html = renderToStaticMarkup(NextSteps({ items: ITEMS, onPick: () => {}, hint: false }))
   expect(html).not.toContain('↵ send')
+  expect(html).not.toContain('<kbd')
 })
 
 test('on touch the rows are roomier: 40 px tall, 14 px text, 4 px apart; desktop stays compact', () => {
