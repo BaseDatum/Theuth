@@ -39,6 +39,8 @@ export type HeaderId =
   | 'streams'
   | 'parent'
   | 'owner'
+  /** The session's frozen tool loadout (`Everything` or its profiles): a chip in the full bar, a row behind the chevron. */
+  | 'loadout'
   /** 183 §12.10: `Shared with bob` — a contact's agents can message this exported chat. */
   | 'shared'
   | 'pending'
@@ -79,6 +81,7 @@ export function headerOrder(popout: boolean, chat = false, watching = false, has
     // Normal subagent parent navigation moved to `BackgroundArea` above the composer.
     ...(watching ? [{ id: 'parent', slot: 'both' } as const] : []),
     { id: 'owner', slot: 'menu' },
+    { id: 'loadout', slot: 'menu' },
     { id: 'shared', slot: 'menu' },
     { id: 'pending', slot: 'menu' },
     ...(popout ? [{ id: 'popout', slot: 'bar' } as const] : []),
