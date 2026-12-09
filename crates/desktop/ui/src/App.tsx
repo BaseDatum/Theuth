@@ -67,6 +67,7 @@ import {
 } from '@/lib/tauri'
 import { startUpdateListener } from '@/lib/update'
 import * as voiceKey from '@/lib/voice-key'
+import { installStageReader } from '@/link/stage-reader'
 import { LOCAL, applyMeshStatus, hasLocal, hydrateEngines, useEngines, useNeedsPairing } from '@/link/engines'
 import { autoPair, watchNodes } from '@/link/nodes'
 import { LinkTransport } from '@/link/transport'
@@ -812,7 +813,10 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
   const needsPairing = useNeedsPairing()
   const pushOff = usePush((s) => s.off)
 
-  useEffect(() => void hydrateEngines(), [])
+  useEffect(() => {
+    installStageReader()
+    void hydrateEngines()
+  }, [])
   useEffect(() => void hydratePushPrefs(), [])
   useEffect(() => (AUX || !isMobile() ? undefined : installPushForegroundWatcher()), [])
   // 42 §8.1: defer mobile push token registration until at least one remote/cloud engine is paired.
