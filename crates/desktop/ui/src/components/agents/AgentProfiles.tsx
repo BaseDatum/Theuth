@@ -409,9 +409,12 @@ function Result({ stacked, labels, missing }: { stacked: Stacked; labels: Readon
     <div className="@container flex flex-col gap-5 rounded-lg border border-border-subtle bg-layer-1 p-3">
       <p className="text-xs text-fg-tertiary">What the next session would get, worked out here from the lists above. The engine resolves it again when the session starts.</p>
       {missing.length > 0 && (
-        <p role="status" className="text-xs text-warning">
-          Not counted, the engine does not know: {missing.join(', ')}.
-        </p>
+        <div role="alert" className="flex items-start gap-2 rounded-lg border border-warning-border/60 bg-warning-bg px-3 py-2 text-[13px]">
+          <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
+          <p className="min-w-0 break-words">
+            <b>The next session will refuse to start</b> until {missing.length === 1 ? 'this profile is' : 'these profiles are'} removed or created. Not counted, the engine does not know: {missing.join(', ')}.
+          </p>
+        </div>
       )}
       {stacked.everything ? (
         <p className="text-[13px]">

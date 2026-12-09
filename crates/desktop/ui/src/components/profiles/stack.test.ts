@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { GroupState } from '@/rpc/bindings/method.agent.input'
-import { type StackProfile, classifyEntry, stackLoadout, stackStates } from './stack'
+import { BASE_TOOLS, CATEGORY_ALIASES, type StackProfile, classifyEntry, stackLoadout, stackStates } from './stack'
 
 const IDS = ['files', 'shell', 'web', 'browser']
 const profile = (name: string, groups: Record<string, GroupState>, over: Partial<StackProfile> = {}): StackProfile => ({ name, groups, skills: [], mcp: [], tools: [], ...over })
@@ -136,5 +136,60 @@ describe('stackLoadout', () => {
     const s = stackLoadout({ profiles: [], extra: [], never: [], groupIds: IDS })
     expect(s).toMatchObject({ everything: false, skills: { all: false, names: [] }, mcp: { all: false, servers: [] } })
     expect(s.groups.every((g) => g.state === 'off')).toBe(true)
+  })
+
+  // Engine rules, `crates/tools/src/profiles.rs` resolve_profiles (never pass + extra_tools.retain) and builtins.rs.
+  const blocked = (s: ReturnType<typeof stackLoadout>) => Object.fromEntries(s.tools.map((t) => [t.name, t.blocked]))
+
+  test('never mcp:<server> and mcp:* block <server>__<tool> extras; another server stays allowed (profiles.rs 1131-1134, test 1372-1446)', () => {
+    const extra = ['github__create_issue', 'linear__create_ticket', 'plain_tool']
+    const one = stackLoadout({ profiles: [X], extra, never: ['mcp:github'], groupIds: IDS })
+    expect(blocked(one)).toMatchObject({ github__create_issue: true, linear__create_ticket: false, plain_tool: false })
+    const all = stackLoadout({ profiles: [X], extra, never: ['mcp:*'], groupIds: IDS })
+    expect(blocked(all)).toMatchObject({ github__create_issue: true, linear__create_ticket: true, plain_tool: false })
+    // A never GROUP does not touch an MCP tool: the engine reads its server alone.
+    const grp = stackLoadout({ profiles: [X], extra, never: ['other'], groupIds: [...IDS, 'other'], groupOfTool: () => undefined })
+    expect(blocked(grp)).toMatchObject({ github__create_issue: false, plain_tool: true })
+  })
+
+  test('a non-MCP tool the inventory does not know is in group other: never other blocks it, a known tool keeps its group (builtins.rs 611-621)', () => {
+    const ids = [...IDS, 'other']
+    const groupOfTool = (t: string) => (t === 'read_file' ? 'files' : undefined)
+    const s = stackLoadout({ profiles: [X], extra: ['read_file', 'mystery_tool'], never: ['cat:other'], groupIds: ids, groupOfTool })
+    expect(blocked(s)).toMatchObject({ read_file: false, mystery_tool: true })
+    expect(blocked(stackLoadout({ profiles: [X], extra: ['mystery_tool'], never: ['other'], groupIds: ids, groupOfTool }))).toMatchObject({ mystery_tool: true })
+    // No inventory loaded: the group is unknown, so nothing is blocked by it.
+    expect(blocked(stackLoadout({ profiles: [X], extra: ['mystery_tool'], never: ['other'], groupIds: ids }))).toMatchObject({ mystery_tool: false })
+  })
+
+  test('a legacy alias in never or extra expands to every group it names, with the engine ids (builtins.rs 515-543, profiles.rs 787-799)', () => {
+    expect(CATEGORY_ALIASES).toEqual({
+      output: ['display', 'apps', 'svg-image', 'media', 'interaction'],
+      agents: ['subagents', 'peers', 'roster'],
+    })
+    const output = CATEGORY_ALIASES.output ?? []
+    const agents = CATEGORY_ALIASES.agents ?? []
+    const ids = [...IDS, ...output, ...agents]
+    const all = profile('all', Object.fromEntries(ids.map((id) => [id, 'included' as GroupState])))
+    for (const entry of ['output', 'cat:output']) {
+      const rows = stackStates([all], ids, [], [entry])
+      expect(rows.filter((r) => r.never).map((r) => r.id)).toEqual(output)
+      expect(rows.filter((r) => r.never).every((r) => r.state === 'off')).toBe(true)
+      expect(state(rows, 'files').never).toBe(false)
+    }
+    const rows = stackStates([profile('none', {})], ids, ['cat:agents'], [])
+    expect(rows.filter((r) => r.state === 'included').map((r) => r.id)).toEqual(agents)
+    expect(classifyEntry('agents', IDS)).toEqual({ kind: 'group', id: 'agents', expands: agents })
+    // A live group id wins over an alias of the same name.
+    expect(classifyEntry('output', ['output'])).toEqual({ kind: 'group', id: 'output' })
+  })
+
+  test('a base tool in never, or in a never group, is not blocked and is not listed as a never tool (profiles.rs 28-46, 1084-1119)', () => {
+    expect([...BASE_TOOLS].sort()).toEqual(
+      ['python', 'todo', 'set_status', 'log_describe', 'log_query', 'log_read', 'log_search', 'ledger', 'search_web', 'read_url', 'load_skill', 'knowledge_search', 'knowledge_get', 'ask_user', 'show'].sort(),
+    )
+    const s = stackLoadout({ profiles: [profile('p', {}, { tools: ['read_url', 'grep'] })], extra: ['show', 'tool:todo'], never: ['read_url', 'grep', 'tool:todo', 'display'], groupIds: [...IDS, 'display'], groupOfTool: (t) => (t === 'show' ? 'display' : undefined) })
+    expect(blocked(s)).toEqual({ grep: true, read_url: false, show: false, todo: false })
+    expect(s.neverTools).toEqual(['grep'])
   })
 })
