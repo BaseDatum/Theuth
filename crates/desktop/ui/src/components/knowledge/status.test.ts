@@ -10,6 +10,9 @@ test('badge precedence: superseded > status > verified date > none', () => {
   expect(statusBadge({ ...tidy, status: 'stale', verified: '2026-10-01T03:00:00Z' })).toBe('stale')
   expect(statusBadge({ ...tidy, verified: '2026-10-01T03:00:00Z' })).toBe('verified 2026-10-01')
   expect(statusBadge({ ...tidy, status: 'archived', superseded_by: 'facts/newer' })).toBe('superseded')
+  expect(statusBadge({ ...tidy, status: 'proposed' })).toBe('proposed')
+  expect(statusBadge({ ...tidy, status: 'proposed', verified: '2026-10-01T03:00:00Z' })).toBe('proposed')
+  expect(statusBadge({ ...tidy, status: 'proposed', superseded_by: 'procedures/newer' })).toBe('superseded')
 })
 
 test('changed by dreaming: source or any non-tidy status', () => {
