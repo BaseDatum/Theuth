@@ -29,13 +29,17 @@ export function useSetAgentProfiles(opts: { onSuccess?: () => void } = {}) {
   })
 }
 
-/** The group each native tool belongs to (`list_builtins`, the cache `useGroupMeta` fills), to tell which extra tools a never group removes. */
-export function useToolGroups(): (tool: string) => string | undefined {
+/**
+ * The group each native tool belongs to (`list_builtins`, the cache `useGroupMeta` fills), to tell which extra tools a never
+ * group removes. A tool the inventory does not list is undefined here; `undefined` instead of a function = no inventory yet.
+ */
+export function useToolGroups(): ((tool: string) => string | undefined) | undefined {
   const supported = useQuerySupport(['list_builtins'])
   const api = useApi()
   const { data } = useQuery({ enabled: supported, queryKey: queryKeys.builtins(null), queryFn: () => api.list_builtins(null), staleTime: 60_000 })
   return useMemo(() => {
-    const byTool = new Map(data?.flatMap((c) => c.tools.map((t): [string, string] => [t.name, c.id])))
+    if (!data) return undefined
+    const byTool = new Map(data.flatMap((c) => c.tools.map((t): [string, string] => [t.name, c.id])))
     return (tool) => byTool.get(tool)
   }, [data])
 }

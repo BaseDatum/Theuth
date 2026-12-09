@@ -14,11 +14,48 @@ import type { GroupState } from '@/rpc/bindings/method.agent.input'
  *  2. `tools_extra` is added on top: a group entry is raised to Included (whatever the profiles said), `mcp:<server>` /
  *     `mcp:*` adds a server / all servers, anything else is a single tool.
  *  3. `never` wins over everything: a group becomes Off, an `mcp:<server>` is removed (`mcp:*` removes them all),
- *     a single tool is removed, and extra tools of a never group go with it. A small base tool floor (web search, read
- *     url, skills, knowledge search, todo, ask) can not be removed by `never`; the UI does not list it.
- *  Entry kinds (`parse_target_entry`): `cat:<id>` or a known group id = group, `mcp:*` / `mcp:<server>` = MCP,
- *  `tool:<name>` or any other text = single tool.
+ *     a single tool is removed, and extra tools of a never group go with it. An extra tool `<server>__<tool>` is MCP: a
+ *     never server (or `mcp:*`) blocks it and a never group does not; any other tool the inventory does not know is in
+ *     group `other`. The base tool floor (`BASE_TOOLS`) can not be removed by `never`, not by name and not by its group.
+ *  Entry kinds (`parse_target_entry`): `cat:<id>`, a known group id or a legacy alias (`CATEGORY_ALIASES`, expands to
+ *  several groups) = group, `mcp:*` / `mcp:<server>` = MCP, `tool:<name>` or any other text = single tool.
  */
+
+/**
+ * Legacy `cat:<id>` aliases, each expanding to several canonical groups: `CATEGORY_ALIASES` in
+ * `crates/tools/src/builtins.rs` (515-543, expanded by `expand_group_entry`, `profiles.rs` 787-799). A live group id wins
+ * over an alias, so the engine table's `other` entry (`builtins.rs` 515, groups decks..shares + other) is never reached:
+ * `other` is a live group (`builtins.rs` 485) and is left out here. The two entries below migrate no single tools.
+ */
+export const CATEGORY_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  output: ['display', 'apps', 'svg-image', 'media', 'interaction'],
+  agents: ['subagents', 'peers', 'roster'],
+}
+
+/**
+ * The tool floor `never` can not remove: `BASE_TOOLS` in `crates/tools/src/profiles.rs` (28-46). The engine keeps these
+ * callable under a never entry for the tool, for its group or for `mcp:*`.
+ */
+export const BASE_TOOLS: ReadonlySet<string> = new Set([
+  'python',
+  'todo',
+  'set_status',
+  'log_describe',
+  'log_query',
+  'log_read',
+  'log_search',
+  'ledger',
+  'search_web',
+  'read_url',
+  'load_skill',
+  'knowledge_search',
+  'knowledge_get',
+  'ask_user',
+  'show',
+])
+
+/** The group of a builtin no inventory lists: `builtins::category_of` falls back to `OTHER` (`builtins.rs` 611-621). */
+const OTHER = 'other'
 
 /** One profile as `profiles_list` returns it, reduced to what stacking reads. */
 export type StackProfile = {
@@ -66,7 +103,10 @@ export type StackInput = {
   groupIds: readonly string[]
   /** Installed skill names: a stack whose skills cover all of them reads "all skills" (a `*` profile lists them all). */
   installedSkills?: readonly string[]
-  /** The group a tool belongs to, to drop extra tools of a never group. */
+  /**
+   * The group a tool belongs to, to drop extra tools of a never group. A tool it does not know is in group `other` (as
+   * `category_of`); leave it out when the inventory is not loaded, then no extra tool is blocked by its group.
+   */
   groupOfTool?: (tool: string) => string | undefined
 }
 
@@ -78,13 +118,13 @@ const TOOL = 'tool:'
 /** The more permissive of two states. */
 export const morePermissive = (a: GroupState, b: GroupState): GroupState => (STATE_RANK[a] >= STATE_RANK[b] ? a : b)
 
-export type Entry = { kind: 'group'; id: string } | { kind: 'mcp'; server: string | '*' } | { kind: 'tool'; name: string }
+export type Entry = { kind: 'group'; id: string; /** The canonical groups a legacy alias expands to; absent for a plain group. */ expands?: readonly string[] } | { kind: 'mcp'; server: string | '*' } | { kind: 'tool'; name: string }
 
 /** How the engine reads one `tools_extra` / `never` entry (`parse_target_entry`). `groupIds` are the canonical group ids. */
 export function classifyEntry(raw: string, groupIds: readonly string[]): Entry | null {
   const s = raw.trim()
   if (!s) return null
-  if (s.startsWith(CAT)) return { kind: 'group', id: s.slice(CAT.length).trim() }
+  if (s.startsWith(CAT)) return groupEntry(s.slice(CAT.length).trim(), groupIds)
   if (s.startsWith(MCP)) {
     const server = s.slice(MCP.length).trim()
     return server ? { kind: 'mcp', server } : null
@@ -93,13 +133,19 @@ export function classifyEntry(raw: string, groupIds: readonly string[]): Entry |
     const name = s.slice(TOOL.length).trim()
     return name ? { kind: 'tool', name } : null
   }
-  return groupIds.includes(s) ? { kind: 'group', id: s } : { kind: 'tool', name: s }
+  return groupIds.includes(s) || Object.hasOwn(CATEGORY_ALIASES, s) ? groupEntry(s, groupIds) : { kind: 'tool', name: s }
+}
+
+/** A live group id first, then a legacy alias (`expand_group_entry`); an unknown id stays a group row of its own. */
+function groupEntry(id: string, groupIds: readonly string[]): Entry {
+  const alias = !groupIds.includes(id) && Object.hasOwn(CATEGORY_ALIASES, id) ? CATEGORY_ALIASES[id] : undefined
+  return alias ? { kind: 'group', id, expands: alias } : { kind: 'group', id }
 }
 
 const groupsOf = (entries: readonly string[], ids: readonly string[]): string[] =>
   entries.flatMap((e) => {
     const c = classifyEntry(e, ids)
-    return c?.kind === 'group' ? [c.id] : []
+    return c?.kind === 'group' ? (c.expands ?? [c.id]) : []
   })
 
 /**
@@ -124,6 +170,11 @@ export function stackStates(profiles: readonly StackProfile[] | null, ids: reado
 
 const sortedUnique = (xs: Iterable<string>): string[] => [...new Set(xs)].sort((a, b) => a.localeCompare(b))
 const bareServer = (m: string): string => (m.startsWith(MCP) ? m.slice(MCP.length).trim() : m.trim())
+/** `parse_mcp_prefixed_server`: the `<server>` of `<server>__<tool>`, both parts non-empty. */
+const mcpServerOf = (tool: string): string | undefined => {
+  const at = tool.indexOf('__')
+  return at > 0 && at + 2 < tool.length ? tool.slice(0, at) : undefined
+}
 const isAllMcp = (m: string): boolean => m.trim() === '*' || m.trim() === `${MCP}*`
 
 /** The whole preview: groups, skills, MCP servers and single tools. See the rule at the top of this file. */
@@ -156,16 +207,22 @@ export function stackLoadout(input: StackInput): Stacked {
   const mcp = { all: allMcp, servers: shown, neverServers, neverAll }
 
   // Single tools: profiles' `tools` and `tools_extra`, each kept with its source; `never` marks them blocked.
-  const neverTools = sortedUnique(neverEntries.flatMap((e) => (e.kind === 'tool' ? [e.name] : [])))
+  const neverTools = sortedUnique(neverEntries.flatMap((e) => (e.kind === 'tool' && !BASE_TOOLS.has(e.name) ? [e.name] : [])))
   const tools = new Map<string, Source[]>()
   const add = (name: string, why: Source) => tools.set(name, [...(tools.get(name) ?? []), why])
   for (const p of profiles ?? []) for (const t of p.tools) if (t.trim()) add(t.trim(), { kind: 'profile', name: p.name })
   for (const e of extraEntries) if (e.kind === 'tool') add(e.name, { kind: 'extra' })
+  // Engine order (`resolve_profiles`, extra_tools.retain): base floor, never tool, then `<server>__<tool>` by its server
+  // alone, else the group `category_of` gives (unknown = `other`).
+  const isBlocked = (name: string): boolean => {
+    if (BASE_TOOLS.has(name)) return false
+    if (neverTools.includes(name)) return true
+    const server = mcpServerOf(name)
+    if (server !== undefined) return neverAll || neverServers.includes(bareServer(server))
+    return groupOfTool !== undefined && neverGroups.has(groupOfTool(name) ?? OTHER)
+  }
   const stackedTools = [...tools]
-    .map(([name, why]): StackedTool => {
-      const group = groupOfTool?.(name)
-      return { name, why, blocked: neverTools.includes(name) || (group !== undefined && neverGroups.has(group)) }
-    })
+    .map(([name, why]): StackedTool => ({ name, why, blocked: isBlocked(name) }))
     .sort((a, b) => a.name.localeCompare(b.name))
 
   // Engine: with no profiles and nothing in `never` the session is simply Everything and extras are not read.
