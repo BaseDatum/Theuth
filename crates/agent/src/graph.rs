@@ -667,6 +667,11 @@ fn remote_activity(running: bool) -> SessionActivity {
         } else {
             AgentState::Idle
         },
+        activity: if running {
+            crate::SessionActivityState::Running
+        } else {
+            crate::SessionActivityState::Idle
+        },
         ..SessionActivity::default()
     }
 }
@@ -1958,6 +1963,16 @@ impl Graph {
                 if let Some(n) = m.nodes.get_mut(&session.to_string()) {
                     n.owner = owner.clone();
                     n.remote = !here;
+                }
+            }
+            AgentEvent::SessionActivityChanged {
+                session,
+                activity,
+                waiting_on,
+            } => {
+                if let Some(n) = m.nodes.get_mut(&session.to_string()) {
+                    n.activity.activity = *activity;
+                    n.activity.waiting_on = waiting_on.clone();
                 }
             }
             AgentEvent::TextDelta { .. }

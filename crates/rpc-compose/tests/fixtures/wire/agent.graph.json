@@ -62,7 +62,9 @@
             "working_children": 0,
             "asks": null,
             "live": true,
-            "waiting_since_ms": null
+            "waiting_since_ms": null,
+            "activity": "idle",
+            "waiting_on": []
           },
           "waits": [
             "job"
@@ -138,7 +140,9 @@
                 "working_children": 0,
                 "asks": null,
                 "live": true,
-                "waiting_since_ms": null
+                "waiting_since_ms": null,
+                "activity": "idle",
+                "waiting_on": []
               },
               "waits": [
                 "job"

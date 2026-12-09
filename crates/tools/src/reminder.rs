@@ -196,9 +196,9 @@ struct Fired {
 pub(crate) struct Reminder {
     pub(crate) id: String,
     op: OperationId,
-    message: String,
+    pub(crate) message: String,
     set_at: i64,
-    fires_at: i64,
+    pub(crate) fires_at: i64,
     seconds: u64,
     /// Re-armed past due: fires at once, `late="true"`.
     late: bool,

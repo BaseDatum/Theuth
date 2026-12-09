@@ -2233,6 +2233,91 @@ pub struct AgentInfo {
     pub stream_fork_seq: Option<i64>,
 }
 
+/// Coarse display activity of a session: running a turn, waiting on a pending wake, or idle.
+///
+/// Display state only — never alters wake, liveness, or quiet-children delivery rules.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum SessionActivityState {
+    /// A turn is actively running (or waiting on an approval prompt).
+    Running,
+    /// Not actively running a turn (or blocked in `send_message{await_reply}`), while owning at
+    /// least one pending wake (reminder, schedule, background job, live terminal, active child,
+    /// or awaited reply).
+    Waiting,
+    /// Neither running nor waiting on any pending wake (or explicitly stopped).
+    #[default]
+    Idle,
+}
+
+impl SessionActivityState {
+    /// Whether this session is display-active (`Running` or `Waiting`).
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+}
+
+/// Category of pending wake keeping a session active for display.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingKind {
+    /// Pending `remind_me_in` timer.
+    Reminder,
+    /// Scheduled fire owned by this session.
+    Schedule,
+    /// Running non-PTY background shell job.
+    Job,
+    /// Live PTY / terminal.
+    Terminal,
+    /// Active direct child subagent (running or waiting).
+    Child,
+    /// Outstanding `send_message{await_reply: true}`.
+    Reply,
+}
+
+/// One pending wake owned by a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct WaitingItem {
+    /// Category of pending wake.
+    pub kind: WaitingKind,
+    /// Stable identifier (`r1`, `j3`, schedule name, child session UUID, or message UUID).
+    pub id: String,
+    /// Short human-readable label (reminder message, job command/name, child name, or peer name).
+    pub label: String,
+    /// Optional Unix timestamp in milliseconds when this wake is due (reminders / schedules).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub due_ms: Option<u64>,
+}
+
+/// `tell` to [`Agents`]: replace the pending schedule wakes associated with `session`.
+/// Emits [`AgentEvent::SessionActivityChanged`] (and propagates up ancestors) on change.
+#[derive(Clone, Debug)]
+pub struct SetSessionSchedules {
+    /// Session owning these pending schedule wakes.
+    pub session: SessionId,
+    /// Pending schedule wakes (`kind == WaitingKind::Schedule`). Empty clears them.
+    pub schedules: Vec<WaitingItem>,
+}
+
 /// Live facts about one session, computed on `Agents` (62 §0.5, §3.2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -2261,6 +2346,24 @@ pub struct SessionActivity {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional, type = "number | null"))]
     pub waiting_since_ms: Option<u64>,
+    /// Coarse display activity (`running` | `waiting` | `idle`): `waiting` when not actively
+    /// running a turn (or blocked in `await_reply`) while owning any pending wake.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub activity: SessionActivityState,
+    /// Pending wakes keeping this session active (`reminder`, `schedule`, `job`, `terminal`,
+    /// `child`, `reply`). Empty when idle or explicitly stopped.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub waiting_on: Vec<WaitingItem>,
+}
+
+impl SessionActivity {
+    /// Display-active now: running a turn or waiting on any pending wake.
+    #[must_use]
+    pub const fn is_display_active(&self) -> bool {
+        self.activity.is_active()
+    }
 }
 
 impl Default for SessionActivity {
@@ -2276,6 +2379,8 @@ impl Default for SessionActivity {
             asks: None,
             live: false,
             waiting_since_ms: None,
+            activity: SessionActivityState::Idle,
+            waiting_on: Vec::new(),
         }
     }
 }
@@ -4908,6 +5013,20 @@ pub enum AgentEvent {
         /// Verbatim note text.
         text: String,
     },
+    /// A session's display activity (`running` | `waiting` | `idle`) or pending wakes changed.
+    /// Emitted on turn edges, explicit stop, and whenever a pending wake (reminder, schedule,
+    /// background job, live terminal, active child, or awaited reply) is added, fires, or finishes,
+    /// and propagated up through ancestors so parent views stay current.
+    SessionActivityChanged {
+        /// Session whose display activity changed.
+        session: SessionId,
+        /// Coarse display activity (`running` | `waiting` | `idle`).
+        #[serde(default)]
+        activity: SessionActivityState,
+        /// Pending wakes keeping this session active.
+        #[serde(default)]
+        waiting_on: Vec<WaitingItem>,
+    },
 }
 
 impl wire::WireEvent for AgentEvent {
@@ -5013,7 +5132,8 @@ impl AgentEvent {
             | Self::KnowledgeHarvesterChanged { session, .. }
             | Self::AdvisoryAdded { session, .. }
             | Self::ContactFileChanged { session, .. }
-            | Self::StreamNote { session, .. } => Some(*session),
+            | Self::StreamNote { session, .. }
+            | Self::SessionActivityChanged { session, .. } => Some(*session),
             Self::SubagentSpawned { child, .. } | Self::ObservedChildChanged { child, .. } => {
                 Some(*child)
             }

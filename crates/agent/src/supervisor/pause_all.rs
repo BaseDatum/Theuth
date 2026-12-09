@@ -483,8 +483,9 @@ impl Agents {
         // 4. Expire waits & clear child waits / bound turns for stopped sessions only.
         if !all_ids.is_empty() {
             let all_set: HashSet<SessionId> = all_ids.iter().copied().collect();
-            self.expire_waits("cancelled", |w| all_set.contains(&w.session));
+            let expired = self.expire_waits("cancelled", |w| all_set.contains(&w.session));
             self.bound.retain(|(s, _), _| !all_set.contains(s));
+            self.emit_activity_changed_many(expired).await;
         }
         if !subagent_ids.is_empty() {
             super::child_waits::child_gone(self, &subagent_ids, "was stopped (pause_all)", &[])

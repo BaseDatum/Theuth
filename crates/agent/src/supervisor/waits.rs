@@ -273,6 +273,7 @@ impl Agents {
         match self.wait(session, receipt.to.clone(), id, generation) {
             Ok(rx) => {
                 rearmed().insert(id, rx);
+                self.emit_activity_changed(session).await;
                 true
             }
             Err(e) => {
