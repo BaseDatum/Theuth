@@ -83,7 +83,7 @@ vi.mock('@/components/tasks/queries', () => ({
   useMesh: () => ({ data: mocks.mesh }),
 }))
 
-import { LibraryRail, LibraryRow, resolveOpenMode } from './LibraryPopover'
+import { LibraryPopoverBody, LibraryRail, LibraryRow, resolveOpenMode } from './LibraryPopover'
 
 const makeDoc = (id: string, title: string, updated_ms: number): DocSummary =>
   ({ id, title, updated_ms }) as unknown as DocSummary
@@ -535,7 +535,7 @@ describe('LibraryPopover', () => {
     }
   })
 
-  test('on phone (isMobile): hides SidebarRowActions, OpenModeMenu, and shortcut hint while keeping full-page routing, sheet close, and terminal node picker', async () => {
+  test('on phone (isMobile): the Library body hides SidebarRowActions, OpenModeMenu, and shortcut hint while keeping full-page routing, sheet close, and terminal node picker', async () => {
     const prevMatchMedia = window.matchMedia
     window.matchMedia = ((query: string) => ({
       matches: query.includes('max-width: 767px'),
@@ -568,17 +568,20 @@ describe('LibraryPopover', () => {
           h(
             QueryClientProvider,
             { client: qc },
-            h(SidebarProvider, { defaultOpen: true }, h(Capture), h(SidebarMenu, null, h(LibraryRow, { className: 'h-9' }))),
+            h(
+              SidebarProvider,
+              { defaultOpen: true },
+              h(Capture),
+              h(LibraryPopoverBody, { open: true, libraryPath: '/library', onClose: () => {} }),
+            ),
           ),
         )
       })
       expect(sidebar!.isMobile).toBe(true)
       await act(async () => sidebar!.setOpenMobile(true))
 
-      // No SidebarRowActions on the Library row itself.
+      // No SidebarRowActions in the body.
       expect(host.querySelector('[data-sidebar-row-action]')).toBeNull()
-
-      await openExpandedPopover(host)
       // No pane/window action buttons or shortcut hint inside the popover.
       expect(document.body.querySelector('[data-library-action]')).toBeNull()
       expect(document.body.querySelector('[data-sidebar-row-action]')).toBeNull()
@@ -604,5 +607,108 @@ describe('LibraryPopover', () => {
       host.remove()
       window.matchMedia = prevMatchMedia
     }
+  })
+  describe('touch', () => {
+    const stubMedia = (matches: (query: string) => boolean) => {
+      const prev = window.matchMedia
+      window.matchMedia = ((query: string) => ({
+        matches: matches(query),
+        media: query,
+        onchange: null,
+        addEventListener() {},
+        removeEventListener() {},
+        addListener() {},
+        removeListener() {},
+        dispatchEvent: () => false,
+      })) as typeof window.matchMedia
+      return () => {
+        window.matchMedia = prev
+      }
+    }
+    const phone = (q: string) => q.includes('max-width: 767px') || q.includes('pointer: coarse')
+    const ipad = (q: string) => q.includes('pointer: coarse')
+
+    async function mountWithSidebar(node: ReturnType<typeof h>) {
+      let sidebar: ReturnType<typeof useSidebar> | null = null
+      function Capture() {
+        sidebar = useSidebar()
+        return null
+      }
+      const host = document.body.appendChild(document.createElement('div'))
+      const root = createRoot(host)
+      qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      await act(async () => {
+        root.render(h(QueryClientProvider, { client: qc }, h(SidebarProvider, { defaultOpen: true }, h(Capture), node)))
+      })
+      unmount = async () => {
+        await act(async () => root.unmount())
+        host.remove()
+      }
+      return { host, sidebar: () => sidebar! }
+    }
+
+    test('phone: tapping Library closes the sidebar sheet and opens /library, with no popover and nothing focused', async () => {
+      const restore = stubMedia(phone)
+      try {
+        const { host, sidebar } = await mountWithSidebar(h(SidebarMenu, null, h(LibraryRow, { className: 'h-9' })))
+        expect(sidebar().isMobile).toBe(true)
+        await act(async () => sidebar().setOpenMobile(true))
+        expect(sidebar().openMobile).toBe(true)
+
+        const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Library"]')!
+        expect(trigger.querySelector('.lucide-landmark')).not.toBeNull()
+        expect(host.querySelector('[data-tour="nav-library"]')).not.toBeNull()
+        await act(async () => {
+          trigger.click()
+        })
+
+        expect(sidebar().openMobile).toBe(false)
+        expect(mocks.navigate).toHaveBeenCalledWith({ to: '/library' })
+        expect(document.body.querySelector('[data-slot="popover-content"]')).toBeNull()
+        expect(document.body.querySelector('[data-library-popover]')).toBeNull()
+        expect(document.activeElement?.tagName).not.toBe('INPUT')
+      } finally {
+        restore()
+      }
+    })
+
+    test('iPad (>= 768 wide, coarse pointer): the desktop popover opens and does not focus the search field (no keyboard)', async () => {
+      const restore = stubMedia(ipad)
+      try {
+        const { host, sidebar } = await mountWithSidebar(h(SidebarMenu, null, h(LibraryRow, { className: 'h-9' })))
+        expect(sidebar().isMobile).toBe(false)
+        await openExpandedPopover(host)
+        const search = document.body.querySelector<HTMLInputElement>('input[aria-label="Search library or create"]')!
+        expect(search).not.toBeNull()
+        expect(document.activeElement).not.toBe(search)
+      } finally {
+        restore()
+      }
+    })
+
+    test('iPad rail: the click-pinned Library popover does not focus the search field either', async () => {
+      const restore = stubMedia(ipad)
+      try {
+        const host = await mountRail()
+        await act(async () => {
+          host.querySelector<HTMLButtonElement>('button[aria-label="Library"]')!.click()
+        })
+        const search = document.body.querySelector<HTMLInputElement>('input[aria-label="Search library or create"]')!
+        expect(search).not.toBeNull()
+        expect(document.activeElement).not.toBe(search)
+      } finally {
+        restore()
+      }
+    })
+
+    test('desktop (fine pointer): a click opens the popover, focuses the search field, and does not navigate', async () => {
+      const { host } = await mountWithSidebar(h(SidebarMenu, null, h(LibraryRow, { className: 'h-9' })))
+      await openExpandedPopover(host)
+      expect(document.body.querySelector('[data-slot="popover-content"] [data-library-popover]')).not.toBeNull()
+      expect(mocks.navigate).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(
+        document.body.querySelector('input[aria-label="Search library or create"]'),
+      )
+    })
   })
 })

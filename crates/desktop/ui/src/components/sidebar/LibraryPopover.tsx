@@ -1089,12 +1089,40 @@ export function LibraryRow({ className }: { className?: string }) {
   const active = useLibrarySectionActive()
   const navigate = useNavigate()
   const { isMobile, setOpenMobile } = useSidebar()
+  const coarse = usePointerCoarse()
   const [open, setOpen] = useState(false)
   const path = '/library'
   const drag = useViewDrag(path, 'Library')
   const dragging = useDragHideClose(open, () => setOpen(false))
 
+  // The phone sidebar is a Sheet ~70% of the screen: a 20rem popover to its right is clipped off the screen and, with
+  // the keyboard up, leaves two dead surfaces. Like the Spaces row, a phone taps straight through: close the Sheet and
+  // open the full Library (which has its own New menu and an updated-first list).
+  useEffect(() => {
+    if (isMobile) setOpen(false)
+  }, [isMobile])
+
   if (!libraryTab) return null
+
+  if (isMobile) {
+    return (
+      <SidebarMenuItem className="group/popout-row" data-tour="nav-library">
+        <SidebarMenuButton
+          type="button"
+          isActive={active}
+          className={className}
+          aria-label="Library"
+          onClick={() => {
+            setOpenMobile(false)
+            void navigate({ to: path })
+          }}
+        >
+          <Landmark />
+          <span>Library</span>
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+    )
+  }
 
   return (
     <SidebarMenuItem className="group/popout-row" data-tour="nav-library">
@@ -1136,6 +1164,8 @@ export function LibraryRow({ className }: { className?: string }) {
           sideOffset={8}
           collisionPadding={8}
           aria-label="Library"
+          // Radix focuses the first tabbable on open, which is the search field: on a finger that raises the keyboard.
+          onOpenAutoFocus={coarse ? (e) => e.preventDefault() : undefined}
           data-dragging={dragging || undefined}
           className={cn('w-80 max-w-[calc(100vw-1rem)] rounded-xl p-1.5', dragging && 'pointer-events-none invisible')}
         >
@@ -1166,6 +1196,7 @@ export function LibraryRow({ className }: { className?: string }) {
 export function LibraryRail({ itemClass, wrap }: { itemClass: string; wrap(trigger: ReactNode): ReactNode }) {
   const libraryTab = useLibraryLanding()
   const active = useLibrarySectionActive()
+  const coarse = usePointerCoarse()
   const [open, setOpen] = useState(false)
   const pinnedRef = useRef(false)
   const submenuOpenRef = useRef(false)
@@ -1255,6 +1286,7 @@ export function LibraryRail({ itemClass, wrap }: { itemClass: string; wrap(trigg
         alignOffset={-6}
         collisionPadding={8}
         aria-label="Library"
+        onOpenAutoFocus={coarse ? (e) => e.preventDefault() : undefined}
         data-dragging={dragging || undefined}
         className={cn('w-80 max-w-[calc(100vw-1rem)] rounded-xl p-1.5', dragging && 'pointer-events-none invisible')}
         onPointerEnter={onEnter}

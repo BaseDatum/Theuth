@@ -22,7 +22,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
-import { SidebarMenuAction } from '@/components/ui/sidebar'
+import { SidebarMenuAction, useOptionalSidebar } from '@/components/ui/sidebar'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useIsMobile } from '@/hooks/use-mobile'
@@ -1021,6 +1021,10 @@ export function openNewChatOn(navigate: UseNavigateResult<string>, engine: strin
 /** 183 §12.5: the sidebar Chat row's ▸ — "New chat on" each machine; only with paired peers, like `MachineBar`. */
 export function NewChatOnMenu() {
   const navigate = useNavigate()
+  // The phone sidebar is a Sheet ~70% wide: an 18rem menu to the left or right of the ▸ at its right edge has room on
+  // neither side (Radix flips but never shifts along the side axis), so it hung 35 px off the screen. Hang it under the
+  // ▸ instead: Radix shifts that placement along the screen's width.
+  const phone = useOptionalSidebar()?.isMobile === true
   const { byPeer } = usePeerSync()
   const rows = machineRows(useMesh().data, undefined, byPeer)
   if (rows.length === 0) return null
@@ -1031,7 +1035,7 @@ export function NewChatOnMenu() {
           <ChevronRight />
         </SidebarMenuAction>
       </DropdownMenuTrigger>
-      <DropdownMenuContent side="right" align="start" collisionPadding={8} className="w-[min(18rem,calc(100vw-2rem))] max-w-[calc(100vw-1rem)]">
+      <DropdownMenuContent side={phone ? 'bottom' : 'right'} align={phone ? 'end' : 'start'} collisionPadding={8} className="w-[min(18rem,calc(100vw-2rem))] max-w-[calc(100vw-1rem)]">
         <DropdownMenuLabel>New chat on</DropdownMenuLabel>
         {rows.map((r) => (
           <DropdownMenuItem key={r.id ?? 'self'} disabled={!r.online} title={r.syncing ? BOOTSTRAPPING_HINT : undefined} className="pointer-coarse:min-h-11" onSelect={() => openNewChatOn(navigate, r.id)}>
