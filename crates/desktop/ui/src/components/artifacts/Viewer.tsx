@@ -1,10 +1,10 @@
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery } from '@tanstack/react-query'
 import { Link, getRouteApi, useNavigate } from '@tanstack/react-router'
-import { openUrl } from '@tauri-apps/plugin-opener'
 import { ChevronLeft, Copy, Download, MessageSquare, PanelRight, RefreshCw } from 'lucide-react'
 import { type MouseEvent, type ReactNode, Suspense, lazy, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
+import { openLink } from '@/lib/open-link'
 import { Streamdown } from 'streamdown'
 import { AppView } from '@/components/apps/AppView'
 import { ArchiveView } from '@/components/artifacts/ArchiveView'
@@ -72,7 +72,10 @@ function Markdown({ text }: { text: string }) {
     const href = e.target instanceof Element ? e.target.closest('a')?.getAttribute('href') : null
     if (!href || href.startsWith('#') || href.startsWith('theuth://')) return
     e.preventDefault()
-    if (/^https?:/.test(href)) openUrl(href).catch(fail)
+    if (!/^https?:/.test(href)) return
+    // Once: the chat's link component under this wrapper would open it again.
+    e.stopPropagation()
+    openLink(href, { event: e, strict: true }).catch(fail)
   }
   return (
     <div onClickCapture={onClick} className="px-6 py-4">

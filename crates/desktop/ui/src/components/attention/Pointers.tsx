@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { openAcrossLenses } from '@/lib/cross-space'
 import { extOf } from '@/lib/files'
-import { openExternal } from '@/lib/platform'
+import { openLink } from '@/lib/open-link'
 import { queryKeys, useApi } from '@/lib/rpc'
 import type { Pointer } from "@/rpc/bindings/method.roster.output"
 import { parseCodeRef, pointerRoute, pointerTarget, urlHost } from './model'
@@ -52,7 +52,7 @@ function PointerBlock({ p }: { p: Pointer }) {
   if (p.kind === 'artifact') return <ArtifactPointer p={p} />
   if (p.kind === 'url') {
     return (
-      <button type="button" onClick={() => openExternal(p.ref)} className="w-full text-left">
+      <button type="button" onClick={(e) => void openLink(p.ref, { event: e })} className="w-full text-left">
         <Row icon={ExternalLink} title={p.title} note={p.note} meta={urlHost(p.ref)} />
       </button>
     )

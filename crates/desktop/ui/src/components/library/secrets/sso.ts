@@ -6,9 +6,9 @@
 import { invoke } from '@tauri-apps/api/core'
 import { useEffect, useRef, useState } from 'react'
 import { errorText } from '@/components/settings/shared'
-import { openExternal } from '@/lib/platform'
 import type { Api } from '@/rpc/bindings/client'
 import type { LoginStep, SsoBegin } from '@/rpc/bindings/method.secrets.output'
+import { openLink } from '@/lib/open-link'
 
 /** What the flow needs from the shell and the engine; injected by tests. */
 export type SsoDeps = {
@@ -26,7 +26,8 @@ export function ssoDeps(api: Api): SsoDeps {
     listen: () => invoke<number>('sso_listen'),
     wait: (port) => invoke<string>('sso_wait', { port }),
     cancel: () => invoke<void>('sso_cancel'),
-    open: openExternal,
+    // OAuth: separate setting
+    open: (url) => void openLink(url, { forceSystem: true }),
     begin: (conn, org, port) => api.connection_sso_begin(conn, org, port),
     complete: (conn, state, redirect, twoFactor) => api.connection_sso_complete(conn, state, redirect, twoFactor),
   }

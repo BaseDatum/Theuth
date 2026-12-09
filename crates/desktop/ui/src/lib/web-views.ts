@@ -3,7 +3,7 @@
 // tool, the address field), `current` what the page reports (`web-view://state`).
 
 import { create } from 'zustand'
-import { openExternal } from '@/lib/platform'
+import { openSystem } from '@/lib/platform'
 import * as native from '@/lib/web-view-native'
 import { supports } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
@@ -155,10 +155,12 @@ export function httpUrl(input: string): string | null {
   return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname !== '' ? (schemed ? s : `http://${s}`) : null
 }
 
-/** Open `url` in the system browser, if it is an http(s) address (`httpUrl`); anything else is dropped. */
+/** Open `url` in the system browser, if it is an http(s) address (`httpUrl`); anything else is dropped. The tile's own
+ * **Open in browser** button: always the system browser, whatever "Open links in theuth's browser" says (`openLink` would
+ * send it straight back to a tile). */
 export function openInBrowser(url: string): void {
   const href = httpUrl(url)
-  if (href) openExternal(href)
+  if (href) openSystem(href)
 }
 
 /** 209 D11, §7: below this tile width (logical px) the toolbar squeezes the address field to a few characters (about

@@ -52,8 +52,15 @@ export const isIpad = (): boolean => {
 /** Coarse pointer: fingers, not a mouse. */
 export const touch = (): boolean => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
 
-/** Opens a link the way chat links open: the OS browser under Tauri, a new tab where `openUrl` is unavailable (BoardReader's fallback). */
-export const openExternal = (href: string) => void openUrl(href).catch(() => window.open(href, '_blank', 'noopener'))
+/**
+ * The system browser, whatever the user's link setting says: the OS opener under Tauri, a new tab where `openUrl` is
+ * unavailable (a browser). NOT how a clicked link is opened: that is `openLink` (`lib/open-link.ts`), which asks the
+ * "Open links in theuth's browser" setting first and ends here. This module is the one home of the raw opener.
+ */
+export const openSystem = (href: string): void => void openUrl(href).catch(() => window.open(href, '_blank', 'noopener'))
+
+/** `openSystem` that reports a refusal (a privacy-pane deep link the OS rejects) instead of falling back to a tab. */
+export const openSystemStrict = (href: string): Promise<void> => openUrl(href)
 
 /** Default device name for pairing: model on iOS, "Android"/"Mac"/"Linux"/"Windows" (the webview cannot see the hostname), else the browser. */
 export function deviceName(): string {

@@ -4,6 +4,7 @@ import { AddressField, AgentBar, FrameFace, useLiveFrame } from '@/components/ch
 import { rectOf, useNativeLayer, warn } from '@/components/chat/web-native-frame'
 import { Button } from '@/components/ui/button'
 import { closeWeb } from '@/lib/panes'
+import { registerPhoneHost } from '@/lib/web-arrival'
 import { cn } from '@/lib/utils'
 import { showFrame, stopAgent, useAgentActing, useTileAgent } from '@/lib/web-view-agent'
 import * as native from '@/lib/web-view-native'
@@ -27,6 +28,7 @@ export function swipeMinimises(dx: number, dy: number): boolean {
  * destroying it; close destroys it. Mounted by `Panes` on a phone only.
  */
 export function PhoneWebView() {
+  useEffect(registerPhoneHost, [])
   const front = useWebViews((s) => (s.front !== null && s.views[s.front] ? s.front : null))
   // Keyed: another frame brought to the front attaches its own view; the one it replaced was hidden on unmount.
   return front === null ? null : <Page key={front} id={front} />

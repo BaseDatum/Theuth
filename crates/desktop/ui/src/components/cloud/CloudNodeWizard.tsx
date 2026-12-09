@@ -10,9 +10,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { errorText } from '@/components/settings/shared'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { openLink } from '@/lib/open-link'
 import { useApi } from '@/lib/rpc'
 import { isPeerBootstrapping, usePeerSync } from '@/lib/peer-sync'
-import { isIos, isIpad, openExternal } from '@/lib/platform'
+import { isIos, isIpad } from '@/lib/platform'
 import { closeAuthBrowser, onAuthBrowserDismissed, openAuthBrowser } from '@/lib/tauri'
 import { LOCAL, useEngines } from '@/link/engines'
 import { useConnection } from '@/store/connection'
@@ -272,7 +273,7 @@ export function CloudNodeWizard({ entry, onDone, onClose, initial }: { entry: Wi
     try {
       const { url } = await api.cloud_oauth_start(kind)
       if (onPhoneEngine) void openAuthBrowser(url, false)
-      else openExternal(url)
+      else void openLink(url, { forceSystem: true }) // OAuth: separate setting
     } catch (e) {
       setConnect((c) => ({ ...c, waiting: false, error: errorText(e) }))
     }

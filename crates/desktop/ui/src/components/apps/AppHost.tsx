@@ -1,4 +1,5 @@
 import { useQuerySupport } from '@/rpc/capabilities'
+import { openUrlAction } from '@/lib/open-link'
 /**
  * The live app view (46 §6–§8): the patched OpenUI renderer over the app RPC bridge. One mounted host is one
  * `instance_id`; each committed record it shows is a `generation`. A draft previews with the runtime inert and
@@ -426,11 +427,9 @@ export default function AppHost({ session, artifact, draft }: AppViewProps) {
   const onAction = (ev: ActionEvent) => {
     if (ev.type === "open_url") {
       const url = ev.params.url;
-      // Ordinary links open at once (46 §8.2): `window.open` is the system opener inside Tauri (`main.tsx`) and a new
-      // tab in a browser; other schemes are not executable here.
-      if (typeof url === "string" && /^https?:\/\//i.test(url))
-        window.open(url, "_blank", "noopener");
-      else toast.error("Only http(s) links open from an app");
+      // Ordinary links open at once (46 §8.2), through `openLink`: theuth's browser tile when the user chose that, else
+      // the system browser; other schemes are not executable here.
+      if (!openUrlAction(url)) toast.error("Only http(s) links open from an app");
       return;
     }
     if (ev.type === "CopyToClipboard") {

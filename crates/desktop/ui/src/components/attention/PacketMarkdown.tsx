@@ -2,7 +2,7 @@ import type { MouseEvent } from 'react'
 import { Streamdown } from 'streamdown'
 import { markdownComponents, plugins, shikiTheme } from '@/components/chat/MessageAssistant'
 import { FenceContext } from '@/components/chat/surface/FenceContext'
-import { openExternal } from '@/lib/platform'
+import { openLink } from '@/lib/open-link'
 
 /** The settled, non-streaming case: a broken fence shows its one dim line, never a skeleton. */
 const SETTLED: FenceContext = { running: false, hasLaterAssistant: false }
@@ -17,7 +17,10 @@ export function PacketMarkdown({ text }: { text: string }) {
     const href = e.target instanceof Element ? e.target.closest('a')?.getAttribute('href') : null
     if (!href || href.startsWith('#')) return
     e.preventDefault()
-    if (/^https?:/.test(href)) openExternal(href)
+    if (!/^https?:/.test(href)) return
+    // Once: the chat's link component under this wrapper would open it again.
+    e.stopPropagation()
+    void openLink(href, { event: e })
   }
   return (
     <div onClickCapture={onClick} className="text-sm">

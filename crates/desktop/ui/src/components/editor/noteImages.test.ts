@@ -33,7 +33,7 @@ const pinMock = vi.hoisted(() => vi.fn())
 const unpinMock = vi.hoisted(() => vi.fn())
 const fileSizeMock = vi.hoisted(() => vi.fn<(path: string) => number | undefined>(() => undefined))
 const triggerDownloadMock = vi.hoisted(() => vi.fn())
-const openExternalMock = vi.hoisted(() => vi.fn())
+const openLinkMock = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/files', async (actual) => {
   const mod = await actual<typeof import('@/lib/files')>()
   return {
@@ -44,11 +44,11 @@ vi.mock('@/lib/files', async (actual) => {
     triggerDownload: triggerDownloadMock,
   }
 })
+vi.mock('@/lib/open-link', () => ({ openLink: openLinkMock }))
 vi.mock('@/lib/platform', async (actual) => {
   const mod = await actual<typeof import('@/lib/platform')>()
   return {
     ...mod,
-    openExternal: openExternalMock,
   }
 })
 
@@ -62,7 +62,7 @@ afterEach(() => {
   fileSizeMock.mockReset()
   fileSizeMock.mockReturnValue(undefined)
   triggerDownloadMock.mockReset()
-  openExternalMock.mockReset()
+  openLinkMock.mockReset()
 })
 
 function makeFakeEditor(initial: BlockLike[] = [{ id: 'p1', type: 'paragraph', content: [] }]) {
@@ -865,14 +865,14 @@ describe('fileBlock LRU pinning, size display, and click download', () => {
     unpinMock.mockReset()
     triggerDownloadMock.mockReset()
 
-    // External URL: never pinned, opens via openExternal on click.
+    // External URL: never pinned, opens in the system browser (openLink forceSystem) on click.
     const httpView = fileBlock.implementation.render.call(
       { blockContentDOMAttributes: {}, renderType: 'dom', propSchema: fileBlock.config.propSchema } as never,
       makeBlock('https://example.com/spec.pdf', 'spec.pdf'),
       ownerEditor,
     )
     httpView.dom.querySelector<HTMLElement>('.bn-file-name-with-icon')!.click()
-    expect(openExternalMock).toHaveBeenCalledWith('https://example.com/spec.pdf')
+    expect(openLinkMock).toHaveBeenCalledWith('https://example.com/spec.pdf', { forceSystem: true })
     httpView.destroy?.()
     expect(pinMock).not.toHaveBeenCalled()
     expect(unpinMock).not.toHaveBeenCalled()

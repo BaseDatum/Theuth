@@ -13,7 +13,7 @@ const readBytesMock = vi.hoisted(() => vi.fn())
 const isLocalMock = vi.hoisted(() => vi.fn(() => false))
 const containerMock = vi.hoisted(() => vi.fn(() => 'web'))
 const isMobileMock = vi.hoisted(() => vi.fn(() => false))
-const openExternalMock = vi.hoisted(() => vi.fn())
+const openLinkMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/files', async (actual) => {
   const mod = await actual<typeof import('@/lib/files')>()
@@ -25,13 +25,13 @@ vi.mock('@/lib/files', async (actual) => {
     isLocal: isLocalMock,
   }
 })
+vi.mock('@/lib/open-link', () => ({ openLink: openLinkMock }))
 vi.mock('@/lib/platform', async (actual) => {
   const mod = await actual<typeof import('@/lib/platform')>()
   return {
     ...mod,
     container: containerMock,
     isMobile: isMobileMock,
-    openExternal: openExternalMock,
   }
 })
 
@@ -141,7 +141,7 @@ describe('downloadNoteBlockFile', () => {
     expect(openSpy).not.toHaveBeenCalled()
   })
 
-  test('on web, falls back to openExternal when CORS blocks fetching an external http URL', async () => {
+  test('on web, falls back to the system browser (openLink forceSystem) when CORS blocks fetching an external http URL', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('CORS')))
     await downloadNoteBlockFile({
       url: 'https://cdn.example.com/photo.png',
@@ -150,7 +150,7 @@ describe('downloadNoteBlockFile', () => {
       api: null,
       active: 'local',
     })
-    expect(openExternalMock).toHaveBeenCalledWith('https://cdn.example.com/photo.png')
+    expect(openLinkMock).toHaveBeenCalledWith('https://cdn.example.com/photo.png', { forceSystem: true })
   })
 })
 
