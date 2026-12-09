@@ -1,0 +1,173 @@
+import type { GroupState } from '@/rpc/bindings/method.agent.input'
+
+/**
+ * Pure preview of what an agent's next session gets from `profiles` + `tools_extra` + `never`. It mirrors the engine's
+ * resolver (`crates/tools/src/profiles.rs`: `resolve_profiles` and `resolve_for_subject`) so the owner sees the result
+ * before saving; the engine resolves it again, from the files on disk, when the session starts. Token sizes are NOT
+ * stacked here: the engine measures them per profile, never per stack.
+ *
+ * The rule, step by step (engine line numbers in parentheses):
+ *  0. `profiles` absent/null = Everything: every group Included, every skill, every MCP server; `never` is then
+ *     subtracted (`resolve_for_subject`, `None` branch). `profiles: []` is NOT Everything: it is the base tools only.
+ *  1. Stacking: per group the MOST permissive state across the profiles wins (Off < OnRequest < Included, `max`);
+ *     a group no profile lists is Off. Skills, MCP servers and single tools are the UNION of the profiles; `*` = all.
+ *  2. `tools_extra` is added on top: a group entry is raised to Included (whatever the profiles said), `mcp:<server>` /
+ *     `mcp:*` adds a server / all servers, anything else is a single tool.
+ *  3. `never` wins over everything: a group becomes Off, an `mcp:<server>` is removed (`mcp:*` removes them all),
+ *     a single tool is removed, and extra tools of a never group go with it. A small base tool floor (web search, read
+ *     url, skills, knowledge search, todo, ask) can not be removed by `never`; the UI does not list it.
+ *  Entry kinds (`parse_target_entry`): `cat:<id>` or a known group id = group, `mcp:*` / `mcp:<server>` = MCP,
+ *  `tool:<name>` or any other text = single tool.
+ */
+
+/** One profile as `profiles_list` returns it, reduced to what stacking reads. */
+export type StackProfile = {
+  name: string
+  /** Resolved state per canonical group; a group not listed is Off. */
+  groups: Readonly<Record<string, GroupState>>
+  skills: readonly string[]
+  /** `mcp:<server>` entries or `*`. */
+  mcp: readonly string[]
+  tools: readonly string[]
+}
+
+/** What decided a group's state or put a tool in the result. */
+export type Source = { kind: 'profile'; name: string } | { kind: 'extra' } | { kind: 'never' } | { kind: 'everything' }
+
+export type GroupRow = {
+  id: string
+  state: GroupState
+  /** `never` forced it Off (also true when it would have been Off anyway: the owner forbade it). */
+  never: boolean
+  /** Who decided `state`; empty only for a group nothing turns on. */
+  why: Source[]
+}
+
+export type StackedTool = { name: string; why: Source[]; /** Removed by `never` (itself, or its group). */ blocked: boolean }
+
+export type Stacked = {
+  /** No profiles and no `never`: the agent just runs on Everything, nothing to subtract. */
+  everything: boolean
+  groups: GroupRow[]
+  skills: { all: boolean; names: string[] }
+  mcp: { all: boolean; servers: string[]; neverServers: string[]; neverAll: boolean }
+  tools: StackedTool[]
+  neverTools: string[]
+}
+
+export type StackInput = {
+  /** `null` = no profiles configured = Everything. `[]` = base tools only. */
+  profiles: readonly StackProfile[] | null
+  /** Raw `tools_extra` entries. */
+  extra: readonly string[]
+  /** Raw `never` entries. */
+  never: readonly string[]
+  /** Canonical group ids in display order; ids seen in profiles or entries and missing here are appended. */
+  groupIds: readonly string[]
+  /** Installed skill names: a stack whose skills cover all of them reads "all skills" (a `*` profile lists them all). */
+  installedSkills?: readonly string[]
+  /** The group a tool belongs to, to drop extra tools of a never group. */
+  groupOfTool?: (tool: string) => string | undefined
+}
+
+const STATE_RANK: Record<GroupState, number> = { off: 0, on_request: 1, included: 2 }
+const CAT = 'cat:'
+const MCP = 'mcp:'
+const TOOL = 'tool:'
+
+/** The more permissive of two states. */
+export const morePermissive = (a: GroupState, b: GroupState): GroupState => (STATE_RANK[a] >= STATE_RANK[b] ? a : b)
+
+export type Entry = { kind: 'group'; id: string } | { kind: 'mcp'; server: string | '*' } | { kind: 'tool'; name: string }
+
+/** How the engine reads one `tools_extra` / `never` entry (`parse_target_entry`). `groupIds` are the canonical group ids. */
+export function classifyEntry(raw: string, groupIds: readonly string[]): Entry | null {
+  const s = raw.trim()
+  if (!s) return null
+  if (s.startsWith(CAT)) return { kind: 'group', id: s.slice(CAT.length).trim() }
+  if (s.startsWith(MCP)) {
+    const server = s.slice(MCP.length).trim()
+    return server ? { kind: 'mcp', server } : null
+  }
+  if (s.startsWith(TOOL)) {
+    const name = s.slice(TOOL.length).trim()
+    return name ? { kind: 'tool', name } : null
+  }
+  return groupIds.includes(s) ? { kind: 'group', id: s } : { kind: 'tool', name: s }
+}
+
+const groupsOf = (entries: readonly string[], ids: readonly string[]): string[] =>
+  entries.flatMap((e) => {
+    const c = classifyEntry(e, ids)
+    return c?.kind === 'group' ? [c.id] : []
+  })
+
+/**
+ * The effective state of every group. Most permissive profile wins, `extra` raises a group to Included, `never` forces
+ * it Off. `profiles === null` means Everything (all Included). Group ids no list knows are tolerated: they get a row.
+ * Rows keep `ids` order, then the unknown ids in the order first seen.
+ */
+export function stackStates(profiles: readonly StackProfile[] | null, ids: readonly string[], extra: readonly string[] = [], never: readonly string[] = []): GroupRow[] {
+  const extraGroups = new Set(groupsOf(extra, ids))
+  const neverGroups = new Set(groupsOf(never, ids))
+  const order = [...new Set([...ids, ...(profiles ?? []).flatMap((p) => Object.keys(p.groups)), ...extraGroups, ...neverGroups])]
+  return order.map((id): GroupRow => {
+    if (neverGroups.has(id)) return { id, state: 'off', never: true, why: [{ kind: 'never' }] }
+    if (profiles === null) return { id, state: 'included', never: false, why: [{ kind: 'everything' }] }
+    let top: GroupState = 'off'
+    for (const p of profiles) top = morePermissive(top, p.groups[id] ?? 'off')
+    const deciding: Source[] = top === 'off' ? [] : profiles.filter((p) => (p.groups[id] ?? 'off') === top).map((p) => ({ kind: 'profile', name: p.name }))
+    if (extraGroups.has(id)) return { id, state: 'included', never: false, why: top === 'included' ? [...deciding, { kind: 'extra' }] : [{ kind: 'extra' }] }
+    return { id, state: top, never: false, why: deciding }
+  })
+}
+
+const sortedUnique = (xs: Iterable<string>): string[] => [...new Set(xs)].sort((a, b) => a.localeCompare(b))
+const bareServer = (m: string): string => (m.startsWith(MCP) ? m.slice(MCP.length).trim() : m.trim())
+const isAllMcp = (m: string): boolean => m.trim() === '*' || m.trim() === `${MCP}*`
+
+/** The whole preview: groups, skills, MCP servers and single tools. See the rule at the top of this file. */
+export function stackLoadout(input: StackInput): Stacked {
+  const { profiles, extra, never, groupIds, installedSkills = [], groupOfTool } = input
+  const everything = profiles === null && never.every((n) => !n.trim())
+  const groups = stackStates(profiles, groupIds, extra, never)
+  const neverGroups = new Set(groups.filter((g) => g.never).map((g) => g.id))
+  const extraEntries = extra.map((e) => classifyEntry(e, groupIds)).filter((e): e is Entry => e !== null)
+  const neverEntries = never.map((e) => classifyEntry(e, groupIds)).filter((e): e is Entry => e !== null)
+
+  // Skills: union, `*` = all. A profile stored as `*` lists every installed skill, so covering them all reads as all.
+  const names = new Set((profiles ?? []).flatMap((p) => p.skills))
+  const covers = installedSkills.length > 0 && installedSkills.every((n) => names.has(n))
+  const skills = profiles === null ? { all: true, names: [] } : { all: names.has('*') || covers, names: sortedUnique([...names].filter((n) => n !== '*')) }
+
+  // MCP: union of the profiles and `mcp:` extras, minus `never` (`mcp:*` removes every server).
+  const neverAll = neverEntries.some((e) => e.kind === 'mcp' && e.server === '*')
+  const neverServers = sortedUnique(neverEntries.flatMap((e) => (e.kind === 'mcp' && e.server !== '*' ? [e.server] : [])))
+  let allMcp = profiles === null || (profiles ?? []).some((p) => p.mcp.some(isAllMcp)) || extraEntries.some((e) => e.kind === 'mcp' && e.server === '*')
+  const servers = new Set([
+    ...(profiles ?? []).flatMap((p) => p.mcp.filter((m) => !isAllMcp(m)).map(bareServer)),
+    ...extraEntries.flatMap((e) => (e.kind === 'mcp' && e.server !== '*' ? [e.server] : [])),
+  ])
+  let shown = sortedUnique([...servers].filter((s) => !neverServers.includes(s)))
+  if (neverAll) {
+    allMcp = false
+    shown = []
+  }
+  const mcp = { all: allMcp, servers: shown, neverServers, neverAll }
+
+  // Single tools: profiles' `tools` and `tools_extra`, each kept with its source; `never` marks them blocked.
+  const neverTools = sortedUnique(neverEntries.flatMap((e) => (e.kind === 'tool' ? [e.name] : [])))
+  const tools = new Map<string, Source[]>()
+  const add = (name: string, why: Source) => tools.set(name, [...(tools.get(name) ?? []), why])
+  for (const p of profiles ?? []) for (const t of p.tools) if (t.trim()) add(t.trim(), { kind: 'profile', name: p.name })
+  for (const e of extraEntries) if (e.kind === 'tool') add(e.name, { kind: 'extra' })
+  const stackedTools = [...tools]
+    .map(([name, why]): StackedTool => {
+      const group = groupOfTool?.(name)
+      return { name, why, blocked: neverTools.includes(name) || (group !== undefined && neverGroups.has(group)) }
+    })
+    .sort((a, b) => a.name.localeCompare(b.name))
+
+  // Engine: with no profiles and nothing in `never` the session is simply Everything and extras are not read.
+  return { everything, groups, skills, mcp, tools: everything ? [] : stackedTools, neverTools }
+}
