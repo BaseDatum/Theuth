@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from '@tanstack/react-router'
 import { CircleOff, Copy, Globe, Server } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { openLink } from '@/lib/open-link'
 import { notify as toast } from '@/lib/notify'
 import {
   MCP_EDGE_QUERY_KEY,
@@ -25,7 +26,6 @@ import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { openExternal } from '@/lib/platform'
 import { useConnection } from '@/store/connection'
 import { type Machines, activeShares, edgePendingLabel, isTemporaryShare, machineLabel, servedBy, sourceLabel, stateLabel, termsRefusal, termsToast, timeLeft, usePublicShares } from '@/store/public-shares'
 
@@ -135,7 +135,7 @@ export function SharingTab() {
             return (
               <Row
                 key={s.id}
-                label={<button type="button" className="font-mono text-fg-accent hover:underline wrap-anywhere" onClick={() => openExternal(s.url)}>{s.url}</button>}
+                label={<button type="button" className="font-mono text-fg-accent hover:underline wrap-anywhere" onClick={(e) => void openLink(s.url, { event: e })}>{s.url}</button>}
                 description={[sourceLabel(s.source), machines && s.engine !== machines.self ? `on ${machineLabel(s.engine, machines)}` : null, stateLabel(s), left && `${left} left`, t && `${t.visitors} visitors`].filter(Boolean).join(' · ')}
               >
                 <Button size="sm" variant="destructive" onClick={() => void stopShare(s.id)}>
@@ -752,7 +752,7 @@ export function TermsSection({ enabled }: { enabled: boolean }) {
 
 function TermsLink({ url, rev }: { url: string; rev: string }) {
   return (
-    <button type="button" className="text-fg-accent hover:underline" onClick={() => openExternal(url)}>
+    <button type="button" className="text-fg-accent hover:underline" onClick={(e) => void openLink(url, { event: e })}>
       Read revision {rev}
     </button>
   )

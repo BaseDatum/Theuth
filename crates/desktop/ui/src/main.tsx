@@ -6,13 +6,12 @@ import '@fontsource-variable/inter'
 import '@/styles.css'
 import { type ReactNode, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { openUrl } from '@tauri-apps/plugin-opener'
 import { isGuest } from '@/link/guest'
 import { notify } from '@/lib/notify'
 import { installIosZoomGuard } from '@/lib/ios-zoom-guard'
 import { installMacStrayKeyGuard } from '@/lib/mac-stray-key-text'
 import { initHardwareKeyboard } from '@/lib/mobile'
-import { container, isDesktop, isIos, markContainer } from '@/lib/platform'
+import { container, isDesktop, isIos, markContainer, openSystemStrict } from '@/lib/platform'
 import { connection, isOverlay, isTauri } from '@/lib/tauri'
 import { initAnimations } from '@/lib/animations'
 import { initLiquidGlass } from '@/lib/liquid-glass'
@@ -30,9 +29,10 @@ initHardwareKeyboard()
 installMacStrayKeyGuard()
 installIosZoomGuard()
 // The webview has no popup handler, so `window.open` (Streamdown's link-safety modal, etc.) is a silent no-op; hand it to the system browser.
+// Not a clicked link: the last-resort opener for code that calls `window.open` itself, so it stays system-only (`openLink` is for clicks).
 if (container() !== 'web') {
   window.open = (url) => {
-    if (url) openUrl(String(url)).catch((err: unknown) => notify.error(String(err)))
+    if (url) openSystemStrict(String(url)).catch((err: unknown) => notify.error(String(err)))
     return null
   }
 }

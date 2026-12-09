@@ -2,11 +2,11 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery } from '@tanstack/react-query'
 import { Copy } from 'lucide-react'
 import { useState } from 'react'
+import { openLink } from '@/lib/open-link'
 import { notify as toast } from '@/lib/notify'
 import { AllowList, ChannelStatusRow, useChannelEvents } from '@/components/settings/Channels'
 import { Dot, Row, Section, errorText, useAction } from '@/components/settings/shared'
 import { Button } from '@/components/ui/button'
-import { openExternal } from '@/lib/platform'
 import { queryKeys, useApi } from '@/lib/rpc'
 import type { SlackStatus } from "@/rpc/bindings/method.slack.output"
 
@@ -108,7 +108,7 @@ function SlackManifest() {
         <Button variant="outline" size="sm" disabled={m === undefined} onClick={() => setShown(!shown)}>
           {shown ? 'Hide manifest' : 'Show manifest'}
         </Button>
-        <Button variant="outline" size="sm" onClick={() => openExternal('https://api.slack.com/apps')}>
+        <Button variant="outline" size="sm" onClick={(e) => void openLink('https://api.slack.com/apps', { event: e })}>
           Open Slack apps
         </Button>
       </Row>

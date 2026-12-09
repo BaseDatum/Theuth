@@ -12,6 +12,7 @@ import { OpenUITheme } from '@/components/apps/openui-theme'
 import { useDark } from '@/components/apps/theme'
 import { FRESH } from '@/components/chat/slash'
 import { LazyJsonRenderFence as JsonRenderFence } from '@/components/chat/surface/FenceContext'
+import { openUrlAction } from '@/lib/open-link'
 import { EMPTY, openDraftSession, useDrafts } from '@/lib/drafts'
 import { notify as toast } from '@/lib/notify'
 import { type CommandCard, setCommandCard, usePluginInvalidated, usePlugins } from '@/lib/plugins'
@@ -132,8 +133,7 @@ function OpenUI({ plugin, placement, session, source, content }: { plugin: strin
   const onAction: NonNullable<AppRendererProps['onAction']> = (ev) => {
     if (ev.type === 'open_url') {
       const url = ev.params.url
-      if (typeof url === 'string' && /^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener')
-      else toast.error('Only http(s) links open from a plugin')
+      if (!openUrlAction(url)) toast.error('Only http(s) links open from a plugin')
     } else if (ev.type === 'CopyToClipboard') copyToClipboard(ev.params)
     else if (ev.type === 'continue_conversation' && api) {
       // 216 §9.4: `@ToAssistant` drafts a new chat with the text; sending stays the owner's press.

@@ -3,6 +3,8 @@ import { type ErrorComponentProps, RouterProvider, createMemoryHistory, createRo
 import { TrayIcon } from '@tauri-apps/api/tray'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { register, unregister } from '@tauri-apps/plugin-global-shortcut'
+import { installLinks } from '@/lib/open-link'
+import { openTile } from '@/lib/open-link-tile'
 import { useShortcuts } from '@/lib/shortcuts'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ATTENTION_KEY } from '@/components/hud/queries'
@@ -677,6 +679,8 @@ function useEventSideEffects(st: Stores): void {
         if (to) router.history.push(`/c/${to}`)
       }),
       installWebViewEvents(),
+      // "Open links in theuth's browser": plain `_blank` anchors open the tile too (`lib/open-link.ts`).
+      installLinks(openTile),
       // `enabled: false`: observe the cached list, never fetch it here (the sidebar's `useAttention` owns the fetch).
       new QueryObserver<AttentionItem[]>(qc, { queryKey: ATTENTION_KEY, enabled: false }).subscribe((r) => {
         if (companion || !r.data) return

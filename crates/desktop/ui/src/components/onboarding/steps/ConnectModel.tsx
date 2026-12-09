@@ -8,7 +8,8 @@ import { errorText } from '@/components/settings/shared'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { isIos, openExternal } from '@/lib/platform'
+import { openLink } from '@/lib/open-link'
+import { isIos } from '@/lib/platform'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { closeAuthBrowser, onAuthBrowserDismissed, openAuthBrowser } from '@/lib/tauri'
 import { LOCAL, useEngines } from '@/link/engines'
@@ -348,7 +349,7 @@ function LocalModels({ onConnected }: { onConnected(provider: string): void }) {
         <p className="text-sm text-fg-secondary">
           {probe.isError ? `Could not look for servers: ${probe.error.message}. ` : 'No local model server is running. '}
           The easiest start is{' '}
-          <button type="button" className="text-fg-accent underline underline-offset-4 hover:text-fg-accent-hover" onClick={() => openExternal('https://ollama.com')}>
+          <button type="button" className="text-fg-accent underline underline-offset-4 hover:text-fg-accent-hover" onClick={(e) => void openLink('https://ollama.com', { event: e })}>
             Ollama
           </button>
           : install it, pull a model, then look again.

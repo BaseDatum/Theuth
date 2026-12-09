@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query'
 import { type AnyRouter, useRouter } from '@tanstack/react-router'
 import { BookOpen, FileText, LayoutDashboard, type LucideIcon, MessageSquare, Mic, NotebookPen, Presentation, StickyNote, Terminal } from 'lucide-react'
 import { type ComponentProps, type MouseEvent, type ReactNode, createContext, useContext, useEffect, useMemo, useRef } from 'react'
+import { LinkMenu } from '@/components/chat/LinkMenu'
 import { useNotebookChat } from '@/components/notebooks/NotebookContext'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -16,7 +17,7 @@ import { openAcrossLenses } from '@/lib/cross-space'
 import { notebookKeys, notebooksApi } from '@/lib/notebooks-rpc'
 import type { Citation } from "@/rpc/bindings/method.agent.output"
 import { cn } from '@/lib/utils'
-import { openExternal } from '@/lib/platform'
+import { type LinkClick, openLink } from '@/lib/open-link'
 import { useConnection } from '@/store/connection'
 import { useScopedDisclosure } from './disclosure'
 
@@ -105,15 +106,16 @@ export function useOpenCite(): (cite: Cite, c?: Citation) => void {
 
 /**
  * A click on a reply's link, wherever it is drawn (the message, the Links card): `theuth://` routes in-app, http(s)
- * and mailto open in the user's browser (the webview would otherwise navigate itself away). `false`: not handled
- * here, the anchor's default action applies.
+ * opens through `openLink` (theuth's own browser tile when the user chose that, else the system browser; the webview
+ * would otherwise navigate itself away) and mailto the system's. `event` is the click: ⌘/Ctrl or middle means the
+ * system browser. `false`: not handled here, the anchor's default action applies.
  */
-export function useOpenChatLink(): (href: string) => boolean {
+export function useOpenChatLink(): (href: string, event?: LinkClick) => boolean {
   const open = useOpenCite()
-  return (href) => {
+  return (href, event) => {
     const cite = parseTheuthHref(href)
     if (cite) open(cite)
-    else if (/^(https?:|mailto:)/i.test(href)) openExternal(href)
+    else if (/^(https?:|mailto:)/i.test(href)) void openLink(href, { event })
     else return false
     return true
   }
@@ -144,11 +146,11 @@ export function CitationLink({ node: _node, href, children, ...rest }: Component
   const cite = href ? parseTheuthHref(href) : null
   const ctx = useContext(Context)
   const open = useOpenCite()
-  const openLink = useOpenChatLink()
+  const openChatLink = useOpenChatLink()
   const [shown, setShown] = useScopedDisclosure(`cite|${href ?? ''}`)
   if (!cite) {
     const external = href !== undefined && /^(https?:|mailto:)/i.test(href) ? href : null
-    return (
+    const anchor = (
       <a
         href={href}
         {...rest}
@@ -159,7 +161,15 @@ export function CitationLink({ node: _node, href, children, ...rest }: Component
               onClick: (e: MouseEvent<HTMLAnchorElement>) => {
                 e.preventDefault()
                 e.stopPropagation()
-                openLink(external)
+                openChatLink(external, e)
+              },
+              // A middle-click fires no `click`: it opens the system browser (the shell's new-window handler would
+              // otherwise take it, and a tile click's `preventDefault` would not apply).
+              onAuxClick: (e: MouseEvent<HTMLAnchorElement>) => {
+                if (e.button !== 1) return
+                e.preventDefault()
+                e.stopPropagation()
+                openChatLink(external, e)
               },
             }
           : {})}
@@ -167,6 +177,7 @@ export function CitationLink({ node: _node, href, children, ...rest }: Component
         {children}
       </a>
     )
+    return external ? <LinkMenu href={external}>{anchor}</LinkMenu> : anchor
   }
   const n = ctx ? ctx.hrefs.indexOf(cite.href) + 1 : 0
   const c = ctx?.byHref.get(cite.href)
