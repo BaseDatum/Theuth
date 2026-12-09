@@ -21917,6 +21917,15 @@ mod tests {
         }
     }
 
+    /// The handler's own `Err(String)` out of a failed `ask` — what a panicking
+    /// mini-turn must still answer instead of dropping the reply.
+    fn handler_error<M>(e: kameo::error::SendError<M, String>, what: &str) -> String {
+        match e {
+            kameo::error::SendError::HandlerError(msg) => msg,
+            _ => panic!("{what}: ask failed without a handler error"),
+        }
+    }
+
     async fn wait_not_running(actor: &ActorRef<Session>, for_: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + for_;
         loop {
@@ -22115,8 +22124,8 @@ mod tests {
             )
             .await
             .expect("CompactNow hung after a panic")
-            .unwrap()
-            .expect_err("compact panic must answer the ask");
+            .unwrap_err();
+            let err = handler_error(err, "compact");
             assert!(err.contains("injected turn panic at compact"), "{err}");
             assert!(
                 wait_not_running(&actor, Duration::from_secs(2)).await,
@@ -22138,8 +22147,8 @@ mod tests {
             )
             .await
             .expect("SetMemoryNow hung after a panic")
-            .unwrap()
-            .expect_err("memory panic must answer the ask");
+            .unwrap_err();
+            let err = handler_error(err, "memory");
             assert!(err.contains("injected turn panic at memory"), "{err}");
             assert!(
                 wait_not_running(&actor, Duration::from_secs(2)).await,
@@ -22154,8 +22163,8 @@ mod tests {
             let err = tokio::time::timeout(Duration::from_secs(3), actor.ask(HarvestNow))
                 .await
                 .expect("HarvestNow hung after a panic")
-                .unwrap()
-                .expect_err("harvest panic must answer the ask");
+                .unwrap_err();
+            let err = handler_error(err, "harvest");
             assert!(err.contains("injected turn panic at harvest"), "{err}");
             assert!(
                 wait_not_running(&actor, Duration::from_secs(2)).await,
