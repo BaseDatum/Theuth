@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import { ChevronLeft, Plus } from 'lucide-react'
 import { cn } from 'cn'
 import { Empty, errorText } from '@/components/settings/shared'
+import { SuggestedProfiles } from '@/components/profiles/SuggestedProfiles'
 import { GroupStateControl } from '@/components/profiles/GroupStateControl'
 import { GROUP_STATES, STATE_HELP, formatTokens, groupLabel, stateLabel } from '@/components/profiles/format'
 import { McpServerPicker, SkillPicker, ToolPicker } from '@/components/profiles/pickers'
@@ -105,6 +106,7 @@ function ProfilesPanel() {
 
   return (
     <div className="@container flex min-w-0 flex-col gap-4">
+      <SuggestedProfiles existing={existing} />
       <p className="max-w-prose text-[13px] text-fg-secondary">
         A profile is a bundle of tool groups, skills and MCP servers. A session gets its profiles when it starts and keeps them until it ends: a change here applies from the next session, not to chats that are already running.
       </p>
@@ -184,7 +186,10 @@ function ProfileList({ list, open, onOpen }: { list: ProfileSummary[]; open: Sel
               )}
             >
               <span className="flex min-w-0 items-baseline justify-between gap-2">
-                <span className="min-w-0 truncate font-mono text-sm font-medium" title={p.name}>{p.name}</span>
+                <span className="flex min-w-0 items-baseline gap-1.5">
+                  <span className="min-w-0 truncate font-mono text-sm font-medium" title={p.name}>{p.name}</span>
+                  {p.builtin && <BuiltinBadge edited={p.source === 'user'} />}
+                </span>
                 <span className="shrink-0 text-xs text-fg-secondary tabular-nums" title={`${p.measured_bytes.toLocaleString()} bytes · measured for ${p.token_model}`}>
                   {formatTokens(p.token_size)}
                 </span>
@@ -195,6 +200,18 @@ function ProfileList({ list, open, onOpen }: { list: ProfileSummary[]; open: Sel
         )
       })}
     </ul>
+  )
+}
+
+/** `ProfileSummary.builtin`: a profile that ships with the app. Once saved over, the listed one is the user's copy under the same name. */
+function BuiltinBadge({ edited }: { edited: boolean }) {
+  return (
+    <span
+      title={edited ? 'Ships with the app; you saved your own copy under this name' : 'Ships with the app'}
+      className="shrink-0 rounded-full border border-border-subtle bg-layer-2 px-1.5 text-[11px] leading-4 font-medium text-fg-secondary"
+    >
+      Built-in
+    </span>
   )
 }
 
@@ -334,6 +351,13 @@ function ProfileEditor({
   )
 
   const note = <p className="text-[13px] text-fg-tertiary">Applies from the next session; running chats keep the profile they started with.</p>
+  const builtinNote = summary?.builtin ? (
+    <p className="text-[13px] text-fg-secondary">
+      {summary.source === 'user'
+        ? `Built-in profile that you have edited: this is your copy, named “${summary.name}”. Deleting it restores the shipped one.`
+        : `Built-in profile. Editing a built-in saves a copy named “${summary.name}”; the shipped one is never changed.`}
+    </p>
+  ) : null
 
   const actions = (
     <div className="flex min-w-0 flex-col gap-2">
@@ -389,6 +413,7 @@ function ProfileEditor({
               </>
             )}
           </p>
+          {builtinNote}
         </div>
       </header>
       <div className={cn(sheet && 'min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4')}>
