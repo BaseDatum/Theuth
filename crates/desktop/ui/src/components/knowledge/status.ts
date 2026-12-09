@@ -16,3 +16,10 @@ export function statusBadge(m: Pick<Meta, 'status' | 'superseded_by' | 'verified
 
 /** Contract §3.4: `source: dreaming` or a status other than `tidy`. */
 export const changedByDreaming = (m: Pick<Meta, 'source' | 'status'>): boolean => m.source === 'dreaming' || m.status !== 'tidy'
+
+/** `Meta.approved_by` as a reader says it: `user` is "you", `agent:<name>` is the agent's name; `null` when nobody approved. */
+export function approvedByLabel(by: string | null | undefined): string | null {
+  if (by === null || by === undefined || by === '') return null
+  if (by === 'user') return 'you'
+  return by.startsWith('agent:') ? by.slice('agent:'.length) : by
+}

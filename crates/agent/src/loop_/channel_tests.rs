@@ -66,7 +66,17 @@ async fn scenario() {
     tools::registry::start(&reg_rt).await.unwrap();
 
     let mut h = Harness::new(Fake::compact_held(HOLD)).await;
-    let actor = h.actor("openai/textonly").await;
+    // Disable detached auto-title/suggestion side-calls: the seeded-title check
+    // below inspects the placeholder written by `Session::start_turn`, which
+    // `Turn::maybe_title` would otherwise race to replace with `Fake::FINAL`.
+    let cfg = AgentConfig {
+        auto_title: false,
+        suggestions: false,
+        ..AgentConfig::default()
+    };
+    let actor = h
+        .actor_with("openai/textonly", CompactStyle::default(), cfg)
+        .await;
 
     // Send: the row stores the origin, `TurnStarted` echoes it.
     actor

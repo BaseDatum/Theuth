@@ -19,6 +19,8 @@ for CI (see "Two ways to publish").
 Without `HOMEBREW_TAP_TOKEN` or `HOMEBREW_TAP_SSH_KEY` the CI job still
 publishes to S3 and GitHub but skips the tap bump; set one of them (§4).
 
+iOS compile is checked by `just check-ios` locally, in eng-lead's batch gate and before every merge push touching crates/, and in CI (`.github/workflows/check-ios.yml`) on push to `main` and on PRs.
+
 Clients read the release manifest from the first endpoint that answers, in
 order: the GitHub Releases `latest.json`
 (`https://github.com/BaseDatum/Theuth/releases/latest/download/latest.json`),

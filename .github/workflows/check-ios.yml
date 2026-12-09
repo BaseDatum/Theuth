@@ -1,0 +1,80 @@
+# Fast iOS compile check on push to main and pull requests.
+# Catches cfg(target_os = "ios") / cfg(not(target_os = "ios")) breakage before release tags.
+# Runs `just check-ios` without Xcode archive, code signing, or UI bundling.
+
+name: Check iOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-ios-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  check-ios:
+    name: Check iOS (aarch64-apple-ios)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Select latest Xcode
+        run: |
+          set -euo pipefail
+          LATEST_XCODE="$(printf '%s\n' /Applications/Xcode*.app | sort -V | tail -n1)"
+          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          xcode-select -p
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Install just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Compute toolchain fingerprint
+        id: rustc
+        run: |
+          set -euo pipefail
+          KEY="$(rustc --version --verbose | shasum -a 256 | cut -c1-12)"
+          echo "key=${KEY}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: check-ios-cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: check-ios-cargo-registry-
+
+      - name: Cache Cargo target
+        uses: actions/cache@v6
+        with:
+          path: |
+            target/debug/.fingerprint
+            target/debug/build
+            target/debug/deps
+            target/aarch64-apple-ios/debug/.fingerprint
+            target/aarch64-apple-ios/debug/build
+            target/aarch64-apple-ios/debug/deps
+          key: check-ios-target-${{ steps.rustc.outputs.key }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: |
+            check-ios-target-${{ steps.rustc.outputs.key }}-
+
+      - name: Check iOS compile
+        run: just check-ios

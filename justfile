@@ -23,6 +23,21 @@ build *ARGS:
 check *ARGS: apps-bundle-check documents-bundle-check
     CARGO_INCREMENTAL={{incremental}} cargo check --workspace --all-targets {{ARGS}}
 
+# Compile-check the iOS library target (matches scripts/package-ios.sh and release.yml build-ios).
+check-ios *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! rustup target list --installed 2>/dev/null | grep -qx 'aarch64-apple-ios'; then
+        rustup target add aarch64-apple-ios
+    fi
+    # tauri/custom-protocol requires frontendDist (crates/desktop/ui/dist) to exist at compile time.
+    mkdir -p crates/desktop/ui/dist
+    # Match crates/desktop/tauri.ios.conf.json (minimumSystemVersion) and project.pbxproj so
+    # Swift plugins (e.g. tauri-plugin-ink) compile against iOS 17.4.
+    export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-17.4}"
+    export CARGO_INCREMENTAL={{incremental}}
+    cargo check -p desktop --lib --target aarch64-apple-ios --features tauri/custom-protocol {{ARGS}}
+
 test *ARGS:
     CARGO_INCREMENTAL={{incremental}} cargo test --workspace {{ARGS}}
 
