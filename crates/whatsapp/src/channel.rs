@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
 use agent::{AgentEvent, Ancestors, ChannelChat, ChannelOrigin, ChannelVia, PeerScope};
@@ -116,16 +116,7 @@ pub fn secret_shown_notice(title: &str, source: &str) -> String {
 /// `"+1 (409) 519-3333"` and `"14095193333"` both match `"+14095193333"`.
 #[must_use]
 pub fn normalize_number(s: &str) -> String {
-    let stripped: String = s
-        .trim()
-        .chars()
-        .filter(|c| !matches!(c, ' ' | '-' | '.' | '(' | ')'))
-        .collect();
-    if !stripped.is_empty() && stripped.chars().all(|c| c.is_ascii_digit()) {
-        format!("+{stripped}")
-    } else {
-        stripped
-    }
+    chat_common::normalize_number(s)
 }
 
 /// Resolved WhatsApp contact: canonical E.164 phone number plus optional LID
@@ -661,7 +652,7 @@ pub(crate) struct Channel {
     port: Arc<dyn Port>,
     pub(crate) rt: Runtime,
     pub(crate) device_name: String,
-    pub(crate) owner: String,
+    owner: RwLock<String>,
     pub(crate) pictures: bool,
     self_chat: SelfChat,
     link_watch_ttl: Duration,
@@ -702,7 +693,7 @@ impl Handle {
         if number.is_empty() {
             return Err("not a phone number".into());
         }
-        if number == self.chan.owner {
+        if number == self.chan.owner() {
             return Err(format!("{number} is the owner"));
         }
         if self.chan.self_chat == SelfChat::Ignore && self.chan.is_self_account(&number) {
@@ -713,6 +704,11 @@ impl Handle {
             s.allowed.push(number);
         }
         Ok(())
+    }
+
+    /// Updates the live owner number (and removes it from the live allowlist if present).
+    pub fn set_owner(&self, number: String) {
+        self.chan.set_owner(number);
     }
 
     /// Removes `number` from the live allowlist.
@@ -876,7 +872,7 @@ impl Channel {
             transport,
             port,
             device_name: crate::effective_device_name(&cfg.device_name),
-            owner,
+            owner: RwLock::new(owner),
             pictures: cfg.pictures,
             self_chat: SelfChat::default(),
             link_watch_ttl: LINK_WATCH_TTL,
@@ -901,6 +897,19 @@ impl Channel {
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn owner(&self) -> String {
+        self.owner
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn set_owner(&self, number: String) {
+        let number = normalize_number(&number);
+        *self.owner.write().unwrap_or_else(PoisonError::into_inner) = number.clone();
+        self.lock().allowed.retain(|n| *n != number);
     }
 
     async fn publish(&self, ev: WhatsAppEvent) {
@@ -947,7 +956,7 @@ impl Channel {
             registered,
             number,
             device_name: self.device_name.clone(),
-            owner: self.owner.clone(),
+            owner: self.owner(),
             allowed: s.allowed.clone(),
             threads: s.threads.all(),
         }
@@ -1642,8 +1651,9 @@ impl Channel {
             .is_some_and(|me| !me.is_empty() && me == norm)
     }
 
-    fn is_owner(&self, number: &str) -> bool {
-        !self.owner.is_empty() && normalize_number(number) == self.owner
+    pub(crate) fn is_owner(&self, number: &str) -> bool {
+        let owner = self.owner.read().unwrap_or_else(PoisonError::into_inner);
+        !owner.is_empty() && normalize_number(number) == *owner
     }
 
     fn note_thread(&self, session: SessionId, number: &str) {
@@ -1652,7 +1662,7 @@ impl Channel {
         }
     }
 
-    fn is_allowed(&self, number: &str) -> bool {
+    pub(crate) fn is_allowed(&self, number: &str) -> bool {
         let norm = normalize_number(number);
         if norm.is_empty() {
             return false;
@@ -1674,7 +1684,7 @@ impl Channel {
     /// and learned LID). Guarantees that phone-number JIDs and anonymous LIDs
     /// for the same person always collapse into one allowlist entry and one
     /// thread.
-    async fn resolve_sender(&self, sender: &Jid, sender_alt: Option<&Jid>) -> Recipient {
+    pub(crate) async fn resolve_sender(&self, sender: &Jid, sender_alt: Option<&Jid>) -> Recipient {
         let sender_bare = sender.to_bare();
         let alt_bare = sender_alt.map(Jid::to_bare);
 
@@ -1743,9 +1753,10 @@ impl Channel {
 
             // 2d. Reverse candidate scan across configured numbers (owner + allowed),
             // matching Signal's `AciDirectory` sealed-sender resolution.
+            let owner = self.owner();
             let candidates: Vec<String> = {
                 let s = self.lock();
-                std::iter::once(&self.owner)
+                std::iter::once(&owner)
                     .chain(s.allowed.iter())
                     .filter(|n| !n.is_empty())
                     .filter(|n| !s.ids.by_number.contains_key(*n))
@@ -2597,10 +2608,11 @@ impl Channel {
                     } => secret_shown_notice(&title, &source_label),
                     _ => return,
                 };
-                if self.owner.is_empty() {
+                let owner = self.owner();
+                if owner.is_empty() {
                     return;
                 }
-                let to = self.lock().threads.recipient(&self.owner);
+                let to = self.lock().threads.recipient(&owner);
                 self.send_chunks(&to, &text).await;
             }
             Event::Lease(lease) => {
@@ -2624,7 +2636,8 @@ impl Channel {
     }
 
     async fn share_notice(&self) {
-        if self.owner.is_empty() {
+        let owner = self.owner();
+        if owner.is_empty() {
             return;
         }
         let (to, text) = {
@@ -2635,7 +2648,7 @@ impl Channel {
             let Some(text) = s.sharing.step(sharing::now_ms()) else {
                 return;
             };
-            (s.threads.recipient(&self.owner), text)
+            (s.threads.recipient(&owner), text)
         };
         if self.send_chunks(&to, &text).await.is_none() {
             tracing::warn!("whatsapp: live-share notice not sent; retried on the next change");

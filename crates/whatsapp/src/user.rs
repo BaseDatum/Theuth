@@ -20,13 +20,14 @@ impl UserSink for Handle {
     async fn deliver(&self, m: &Outbound, fallback: bool) -> Result<Option<String>, String> {
         let chan = &self.chan;
         let (to, body) = if fallback {
-            if chan.owner.is_empty() {
+            let owner = chan.owner();
+            if owner.is_empty() {
                 return Err("whatsapp: no owner configured".into());
             }
             if !chan.is_linked() {
                 return Err("whatsapp: not linked".into());
             }
-            let to = chan.lock().threads.recipient(&chan.owner);
+            let to = chan.lock().threads.recipient(&owner);
             (to, format!("{}\n{}", m.origin, m.text))
         } else {
             let to = {

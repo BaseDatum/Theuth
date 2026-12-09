@@ -8,6 +8,7 @@ pub mod model3d;
 pub mod port;
 pub mod recent;
 
+use std::path::Path;
 use std::time::Duration;
 
 pub use commands::{
@@ -68,6 +69,51 @@ pub fn secret_shown_notice(title: &str, source: &str) -> String {
 #[must_use]
 pub fn truncate(s: &str, max: usize) -> String {
     platform::text::clip_then_ellipsis(s, max).into_owned()
+}
+
+/// Strips ` -.()` and prefixes `+` when what remains is all digits, so
+/// `"+1 (409) 519-3333"` and `"14095193333"` both match `"+14095193333"`.
+#[must_use]
+pub fn normalize_number(s: &str) -> String {
+    let stripped: String = s
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '.' | '(' | ')'))
+        .collect();
+    if !stripped.is_empty() && stripped.chars().all(|c| c.is_ascii_digit()) {
+        format!("+{stripped}")
+    } else {
+        stripped
+    }
+}
+
+/// Normalize `s` and check it is E.164: `+` followed by 8–15 digits.
+pub fn e164(s: &str) -> Result<String, String> {
+    let n = normalize_number(s);
+    let digits = n.strip_prefix('+').unwrap_or("");
+    if !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (8..=15).contains(&digits.len())
+    {
+        Ok(n)
+    } else {
+        Err(format!("not an E.164 number (+ and 8–15 digits): {s}"))
+    }
+}
+
+/// YAML value for a string key: double-quoted (`+1…` would otherwise parse as an int).
+#[must_use]
+pub fn yaml_str(s: &str) -> String {
+    serde_json::to_string(s).expect("a str serialises to JSON")
+}
+
+/// Validate `owner` as E.164 and persist `<section>.owner` into `config_path`,
+/// returning the normalized E.164 string.
+pub fn persist_owner(config_path: &Path, section: &str, owner: &str) -> Result<String, String> {
+    let normalized = e164(owner)?;
+    runtime::write_config_value(config_path, section, "owner", &yaml_str(&normalized))
+        .map_err(|e| format!("write {}: {e}", config_path.display()))?;
+    Ok(normalized)
 }
 
 #[cfg(test)]

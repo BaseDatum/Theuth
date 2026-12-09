@@ -20,7 +20,7 @@ use kameo::Actor;
 use kameo::actor::{ActorRef, Spawn};
 use kameo::message::{Context, Message};
 use runtime::{InputId, Runtime, SessionId};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
@@ -102,16 +102,7 @@ pub fn secret_shown_notice(title: &str, source: &str) -> String {
 /// `"+1 (409) 519-3333"` and `"14095193333"` both match `"+14095193333"`.
 #[must_use]
 pub fn normalize_number(s: &str) -> String {
-    let stripped: String = s
-        .trim()
-        .chars()
-        .filter(|c| !matches!(c, ' ' | '-' | '.' | '(' | ')'))
-        .collect();
-    if !stripped.is_empty() && stripped.chars().all(|c| c.is_ascii_digit()) {
-        format!("+{stripped}")
-    } else {
-        stripped
-    }
+    chat_common::normalize_number(s)
 }
 
 /// One bound thread: the session plus the contact's ACI once a message from
@@ -562,7 +553,7 @@ pub(crate) struct Channel {
     pub(crate) transport: Arc<dyn SignalTransport>,
     port: Arc<dyn Port>,
     pub(crate) rt: Runtime,
-    pub(crate) owner: String,
+    owner: RwLock<String>,
     device_name: String,
     /// 164 D10: draw picture fences as PNGs; `false` = text fallback only.
     pub(crate) pictures: bool,
@@ -607,7 +598,7 @@ impl Handle {
         if number.is_empty() {
             return Err("not a phone number".into());
         }
-        if number == self.chan.owner {
+        if number == self.chan.owner() {
             return Err(format!("{number} is the owner"));
         }
         let mut s = self.chan.lock();
@@ -615,6 +606,11 @@ impl Handle {
             s.allowed.push(number);
         }
         Ok(())
+    }
+
+    /// Updates the live owner number (and removes it from the live allowlist if present).
+    pub fn set_owner(&self, number: String) {
+        self.chan.set_owner(number);
     }
 
     /// Removes `number` from the live allowlist.
@@ -772,7 +768,7 @@ impl Channel {
         Self {
             transport,
             port,
-            owner,
+            owner: RwLock::new(owner),
             device_name: cfg.device_name,
             pictures: cfg.pictures,
             link_watch_ttl: LINK_WATCH_TTL,
@@ -795,6 +791,19 @@ impl Channel {
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn owner(&self) -> String {
+        self.owner
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn set_owner(&self, number: String) {
+        let number = normalize_number(&number);
+        *self.owner.write().unwrap_or_else(PoisonError::into_inner) = number.clone();
+        self.lock().allowed.retain(|n| *n != number);
     }
 
     async fn publish(&self, ev: SignalEvent) {
@@ -859,7 +868,7 @@ impl Channel {
             state,
             registered,
             number,
-            owner: self.owner.clone(),
+            owner: self.owner(),
             allowed: s.allowed.clone(),
             threads: s.threads.all(),
         }
@@ -1358,8 +1367,9 @@ impl Channel {
 
     // -- trust -----------------------------------------------------------
 
-    fn is_owner(&self, number: &str) -> bool {
-        !self.owner.is_empty() && normalize_number(number) == self.owner
+    pub(crate) fn is_owner(&self, number: &str) -> bool {
+        let owner = self.owner.read().unwrap_or_else(PoisonError::into_inner);
+        !owner.is_empty() && normalize_number(number) == *owner
     }
 
     /// 210 §7.2: a session bound to a thread whose number is not the owner's (or
@@ -1371,7 +1381,7 @@ impl Channel {
         }
     }
 
-    fn is_allowed(&self, number: &str) -> bool {
+    pub(crate) fn is_allowed(&self, number: &str) -> bool {
         if self.is_owner(number) {
             return true;
         }
@@ -1382,7 +1392,7 @@ impl Channel {
     /// Rewrites a sealed-sender (ACI only) sender to its configured number
     /// via the [`AciDirectory`] (09 §5.2). Allowed senders come back
     /// normalised.
-    async fn resolve_sender(&self, mut sender: Recipient) -> Recipient {
+    pub(crate) async fn resolve_sender(&self, mut sender: Recipient) -> Recipient {
         if self.is_allowed(&sender.number) {
             sender.number = normalize_number(&sender.number);
             if let Some(aci) = sender.uuid {
@@ -1397,9 +1407,10 @@ impl Channel {
             sender.number = n;
             return sender;
         }
+        let owner = self.owner();
         let candidates: Vec<String> = {
             let s = self.lock();
-            std::iter::once(&self.owner)
+            std::iter::once(&owner)
                 .chain(s.allowed.iter())
                 .filter(|n| !n.is_empty())
                 .filter(|n| !s.aci.by_aci.values().any(|v| v == *n))
@@ -2126,10 +2137,11 @@ impl Channel {
                     } => secret_shown_notice(&title, &source_label),
                     _ => return,
                 };
-                if self.owner.is_empty() {
+                let owner = self.owner();
+                if owner.is_empty() {
                     return;
                 }
-                let to = self.lock().threads.recipient(&self.owner);
+                let to = self.lock().threads.recipient(&owner);
                 self.send_chunks(&to, &text).await;
             }
             Event::Lease(lease) => {
@@ -2157,7 +2169,8 @@ impl Channel {
     /// sees every record). Signal cannot pin, and its edits are unreliable on linked devices,
     /// so there is no message kept in place; `/share` lists on demand.
     async fn share_notice(&self) {
-        if self.owner.is_empty() {
+        let owner = self.owner();
+        if owner.is_empty() {
             return;
         }
         let (to, text) = {
@@ -2168,7 +2181,7 @@ impl Channel {
             let Some(text) = s.sharing.step(sharing::now_ms()) else {
                 return;
             };
-            (s.threads.recipient(&self.owner), text)
+            (s.threads.recipient(&owner), text)
         };
         if self.send_chunks(&to, &text).await.is_none() {
             tracing::warn!("signal: live-share notice not sent; retried on the next change");

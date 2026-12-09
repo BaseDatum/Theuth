@@ -167086,6 +167086,19 @@
           }
         ]
       },
+      "method.signal.output.SignalOwner": {
+        "description": "Wire response for `signal_owner_set`.",
+        "properties": {
+          "owner": {
+            "description": "Normalised E.164 owner phone number.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner"
+        ],
+        "type": "object"
+      },
       "method.signal.output.SignalStatus": {
         "description": "Snapshot served by [`Status`], `/signal status`, `signal_status` and RPC.",
         "properties": {
@@ -167287,6 +167300,19 @@
             "type": "object"
           }
         ]
+      },
+      "method.signal.receiver.SignalOwner": {
+        "description": "Wire response for `signal_owner_set`.",
+        "properties": {
+          "owner": {
+            "description": "Normalised E.164 owner phone number.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner"
+        ],
+        "type": "object"
       },
       "method.signal.receiver.SignalStatus": {
         "description": "Snapshot served by [`Status`], `/signal status`, `signal_status` and RPC.",
@@ -177824,6 +177850,19 @@
           }
         ]
       },
+      "method.whatsapp.output.WhatsAppOwner": {
+        "description": "Wire response for `whatsapp_owner_set`.",
+        "properties": {
+          "owner": {
+            "description": "Normalised E.164 owner phone number.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner"
+        ],
+        "type": "object"
+      },
       "method.whatsapp.output.WhatsAppStatus": {
         "description": "Snapshot served by [`Status`], `/whatsapp status`, `whatsapp_status` and RPC.",
         "properties": {
@@ -178048,6 +178087,19 @@
             "type": "object"
           }
         ]
+      },
+      "method.whatsapp.receiver.WhatsAppOwner": {
+        "description": "Wire response for `whatsapp_owner_set`.",
+        "properties": {
+          "owner": {
+            "description": "Normalised E.164 owner phone number.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner"
+        ],
+        "type": "object"
       },
       "method.whatsapp.receiver.WhatsAppStatus": {
         "description": "Snapshot served by [`Status`], `/whatsapp status`, `whatsapp_status` and RPC.",
@@ -205894,6 +205946,32 @@
       "x-theuth-owner": "signal"
     },
     {
+      "name": "signal_owner_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "owner",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.signal.output.SignalOwner"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.signal.receiver.SignalOwner"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "signal"
+    },
+    {
       "name": "signal_remove_allowed",
       "paramStructure": "by-position",
       "params": [
@@ -210252,6 +210330,32 @@
         },
         "x-theuth-receiverSchema": {
           "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "whatsapp"
+    },
+    {
+      "name": "whatsapp_owner_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "owner",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.whatsapp.output.WhatsAppOwner"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.whatsapp.receiver.WhatsAppOwner"
         }
       },
       "x-theuth-audience": "owner",

@@ -8,7 +8,7 @@
 //! `message_user` text and files (24 §6).
 //!
 //! - commands on the `"signal"` actor: [`Link`], [`Status`], [`Allow`],
-//!   [`RemoveAllowed`], [`Unlink`]
+//!   [`RemoveAllowed`], [`SetOwner`], [`Unlink`]
 //! - events: [`SignalEvent`]
 
 use std::path::{Path, PathBuf};
@@ -191,6 +191,21 @@ pub struct Allow(pub String);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RemoveAllowed(pub String);
 
+/// `ask` → `Result<SignalOwner, String>`: validate and set `signal.owner`
+/// live and in `config.yaml` without linking or unlinking.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetOwner(pub String);
+
+/// Wire response for `signal_owner_set`.
+#[derive(
+    Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct SignalOwner {
+    /// Normalised E.164 owner phone number.
+    pub owner: String,
+}
+
 /// `ask` → `Result<(), String>`: stop the pump, delete `presage.db`, return
 /// to linking. Threads are kept (09 §11.4).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -223,21 +238,12 @@ const FIRST_URL_WAIT: Duration = Duration::from_secs(30);
 
 /// Normalize `s` and check it is E.164: `+` followed by 8–15 digits.
 pub fn e164(s: &str) -> Result<String, String> {
-    let n = channel::normalize_number(s);
-    let digits = n.strip_prefix('+').unwrap_or("");
-    if !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit())
-        && (8..=15).contains(&digits.len())
-    {
-        Ok(n)
-    } else {
-        Err(format!("not an E.164 number (+ and 8–15 digits): {s}"))
-    }
+    chat_common::e164(s)
 }
 
 /// YAML value for a string key: double-quoted (`+1…` would otherwise parse as an int).
 fn yaml_str(s: &str) -> String {
-    serde_json::to_string(s).expect("a str serialises to JSON")
+    chat_common::yaml_str(s)
 }
 
 /// `signal.allowed` as a single-line YAML flow list of quoted strings.
@@ -365,6 +371,38 @@ impl Message<RemoveAllowed> for Signal {
     }
 }
 
+impl Message<SetOwner> for Signal {
+    type Reply = Result<SignalOwner, String>;
+
+    async fn handle(&mut self, m: SetOwner, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let owner = chat_common::persist_owner(&self.config_path, "signal", &m.0)?;
+        self.cfg.owner = owner.clone();
+        self.cfg.allowed.retain(|a| *a != owner);
+        if let Some(h) = &self.handle {
+            h.set_owner(owner.clone());
+        }
+        Ok(SignalOwner { owner })
+    }
+}
+
+/// Validate `owner` as E.164, persist `signal.owner` to `config.yaml`, and
+/// update the running `"signal"` actor (if any) without linking or unlinking.
+pub async fn set_owner(rt: &runtime::Runtime, owner: String) -> Result<SignalOwner, String> {
+    let normalized = e164(&owner)?;
+    match ActorRef::<Signal>::lookup(SIGNAL_ACTOR) {
+        Ok(Some(actor)) => match actor.ask(SetOwner(normalized.clone())).await {
+            Ok(res) => return Ok(res),
+            Err(kameo::error::SendError::ActorNotRunning(_)) => {}
+            Err(e) => return Err(e.to_string()),
+        },
+        Ok(None) => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    let config_path = rt.data_dir.join("config.yaml");
+    let owner = chat_common::persist_owner(&config_path, "signal", &normalized)?;
+    Ok(SignalOwner { owner })
+}
+
 impl Message<Unlink> for Signal {
     type Reply = Result<(), String>;
 
@@ -443,6 +481,11 @@ impl runtime::Plugin for SignalPlugin {
                 .await;
             let _ = reg
                 .ask(tools::RegisterTool(Arc::new(SignalStatusTool)))
+                .await;
+            let _ = reg
+                .ask(tools::RegisterTool(Arc::new(SignalOwnerSetTool {
+                    rt: rt.clone(),
+                })))
                 .await;
             // Outbound user channel for `message_user` (24 §6).
             if let Some(sink) = sink
@@ -704,6 +747,36 @@ impl Tool for SignalStatusTool {
     }
 }
 
+/// Arguments for [`SignalOwnerSetTool`].
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct SignalOwnerSetArgs {
+    /// Owner E.164 (`+15551234567`) written to `signal.owner`; owner-only commands come from it.
+    pub owner: String,
+}
+
+/// Set or change `signal.owner` live without linking or unlinking.
+pub struct SignalOwnerSetTool {
+    rt: runtime::Runtime,
+}
+
+#[async_trait::async_trait]
+impl Tool for SignalOwnerSetTool {
+    const NAME: &'static str = "signal_owner_set";
+    const RISK: Risk = Risk::Mutating;
+    type Args = SignalOwnerSetArgs;
+
+    fn description(&self) -> String {
+        "Set or change the Signal owner E.164 phone number live (and in config) without linking or unlinking.".into()
+    }
+
+    async fn call(&self, args: SignalOwnerSetArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        match set_owner(&self.rt, args.owner).await {
+            Ok(res) => Ok(ToolOutput::ok(format!("owner: {}", res.owner))),
+            Err(e) => Ok(ToolOutput::err(e)),
+        }
+    }
+}
+
 /// Plain-text rendering of a [`SignalStatus`].
 pub fn render_status(s: &SignalStatus) -> String {
     let state = match &s.state {
@@ -853,5 +926,377 @@ mod tests {
             ..pairing
         };
         assert!(render_status(&connected).contains("registered: true\n"));
+    }
+
+    static OWNER_RPC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[test]
+    fn signal_owner_set_rpc_descriptor_matches_contract() {
+        let descs = rpc_messaging::rpc_descriptors();
+        let m = descs
+            .methods
+            .iter()
+            .find(|m| m.name == "signal_owner_set")
+            .expect("signal_owner_set descriptor");
+        assert_eq!(m.owner, "signal");
+        assert_eq!(m.audience, rpc_core::Audience::Owner);
+        assert_eq!(m.params.len(), 1);
+        assert_eq!(m.params[0].name, "owner");
+        assert!(!m.params[0].optional);
+    }
+
+    #[tokio::test]
+    async fn signal_owner_set_rejects_invalid_number() {
+        use rpc_messaging::SignalMessagingApiServer as _;
+
+        let _guard = OWNER_RPC_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let server = rpc_core::Server::new(rt.clone());
+        let transport = mock::MockTransport::new();
+        let cfg = SignalConfig {
+            owner: "+15550001111".into(),
+            ..SignalConfig::default()
+        };
+        let handle = channel::unstarted(Arc::new(transport), cfg.clone(), rt.clone());
+        let chan = Arc::clone(&handle.chan);
+        let actor = Signal::spawn(Signal {
+            handle: Some(handle),
+            cfg,
+            data_dir: dir.path().to_path_buf(),
+            config_path: dir.path().join("config.yaml"),
+        });
+        actor.register(SIGNAL_ACTOR).unwrap();
+
+        let err = server
+            .signal_owner_set("not-a-phone".into())
+            .await
+            .unwrap_err();
+        let expected = e164("not-a-phone").unwrap_err();
+        assert!(
+            err.message().contains(&expected),
+            "expected e164 message `{expected}`, got `{}`",
+            err.message()
+        );
+        assert!(chan.is_owner("+15550001111"));
+        assert!(!dir.path().join("config.yaml").exists());
+
+        actor.kill();
+        actor.wait_for_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn signal_owner_set_updates_config_status_and_live_is_owner() {
+        use rpc_messaging::SignalMessagingApiServer as _;
+
+        let _guard = OWNER_RPC_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let server = rpc_core::Server::new(rt.clone());
+        let old_owner = "+15550001111";
+        let new_owner_raw = "+1 (555) 777-8888";
+        let new_owner = "+15557778888";
+        let transport = mock::MockTransport::new();
+        let cfg = SignalConfig {
+            owner: old_owner.into(),
+            ..SignalConfig::default()
+        };
+        let handle = channel::unstarted(Arc::new(transport), cfg.clone(), rt.clone());
+        let chan = Arc::clone(&handle.chan);
+        let actor = Signal::spawn(Signal {
+            handle: Some(handle),
+            cfg,
+            data_dir: dir.path().to_path_buf(),
+            config_path: dir.path().join("config.yaml"),
+        });
+        actor.register(SIGNAL_ACTOR).unwrap();
+
+        assert!(chan.is_owner(old_owner));
+        assert!(!chan.is_owner(new_owner));
+
+        let res = server.signal_owner_set(new_owner_raw.into()).await.unwrap();
+        assert_eq!(
+            res,
+            SignalOwner {
+                owner: new_owner.into()
+            }
+        );
+
+        // Config persisted.
+        let yaml = std::fs::read_to_string(dir.path().join("config.yaml")).unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(parsed["signal"]["owner"].as_str(), Some(new_owner));
+
+        // Status immediately reflects the new owner.
+        let status = server.signal_status().await.unwrap();
+        assert_eq!(status.owner, new_owner);
+
+        // Live channel actor's is_owner switched immediately.
+        assert!(
+            !chan.is_owner(old_owner),
+            "old owner must no longer be owner"
+        );
+        assert!(chan.is_owner(new_owner), "new owner must be owner live");
+
+        actor.kill();
+        actor.wait_for_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn signal_owner_set_preserves_linked_account_without_pairing_or_unlink() {
+        use rpc_messaging::SignalMessagingApiServer as _;
+
+        let _guard = OWNER_RPC_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let server = rpc_core::Server::new(rt.clone());
+        let transport = mock::MockTransport::new();
+        transport.set_account(Some(transport::Recipient {
+            number: "+14092230336".into(),
+            uuid: None,
+        }));
+        transport.script_connection(vec![], true);
+        let cfg = SignalConfig {
+            owner: "+15550001111".into(),
+            ..SignalConfig::default()
+        };
+        let handle = channel::spawn(Arc::new(transport.clone()), cfg.clone(), rt.clone());
+        let chan = Arc::clone(&handle.chan);
+        let actor = Signal::spawn(Signal {
+            handle: Some(handle),
+            cfg,
+            data_dir: dir.path().to_path_buf(),
+            config_path: dir.path().join("config.yaml"),
+        });
+        actor.register(SIGNAL_ACTOR).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if server.signal_status().await.unwrap().is_live_linked() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("channel should connect as linked");
+
+        let res = server
+            .signal_owner_set("+15559990000".into())
+            .await
+            .unwrap();
+        assert_eq!(res.owner, "+15559990000");
+
+        let status = server.signal_status().await.unwrap();
+        assert!(status.registered, "linked account must remain registered");
+        assert!(
+            status.is_live_linked(),
+            "linked account must remain live linked"
+        );
+        assert_eq!(status.owner, "+15559990000");
+        assert!(
+            transport.is_registered().await.unwrap(),
+            "transport must stay registered"
+        );
+        assert_eq!(transport.unlink_calls(), 0, "owner_set must never unlink");
+        assert!(
+            transport.linked_device_names().is_empty(),
+            "owner_set must never start pairing"
+        );
+        assert!(chan.is_owner("+15559990000"));
+        assert!(!chan.is_owner("+15550001111"));
+
+        rt.shutdown.cancel();
+        actor.kill();
+        actor.wait_for_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn signal_owner_set_on_linked_account_with_unset_owner() {
+        use rpc_messaging::SignalMessagingApiServer as _;
+
+        let _guard = OWNER_RPC_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.yaml");
+        let initial_allowed_line = r#"  allowed: ["+15557770000"]"#;
+        std::fs::write(
+            &config_path,
+            format!("signal:\n  owner: \"\"\n{initial_allowed_line}\n"),
+        )
+        .unwrap();
+
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let server = rpc_core::Server::new(rt.clone());
+        let owner_number = "+15557770000";
+        let owner_aci = uuid::Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+        let transport = mock::MockTransport::new();
+        transport.set_account(Some(transport::Recipient {
+            number: "+14092230336".into(),
+            uuid: None,
+        }));
+        transport.script_uuid(owner_number, owner_aci);
+        transport.script_connection(vec![], true);
+        let cfg = SignalConfig {
+            owner: String::new(),
+            allowed: vec![owner_number.into()],
+            ..SignalConfig::default()
+        };
+        let handle = channel::spawn(Arc::new(transport.clone()), cfg.clone(), rt.clone());
+        let chan = Arc::clone(&handle.chan);
+        let actor = Signal::spawn(Signal {
+            handle: Some(handle),
+            cfg,
+            data_dir: dir.path().to_path_buf(),
+            config_path: config_path.clone(),
+        });
+        actor.register(SIGNAL_ACTOR).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let st = server.signal_status().await.unwrap();
+                if st.is_live_linked() && st.state == Some(SignalEvent::Connected) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("channel should connect as linked");
+
+        // Before the call: status shows no owner and is_owner(anyone) is false.
+        let status_before = server.signal_status().await.unwrap();
+        assert!(status_before.registered);
+        assert!(status_before.is_live_linked());
+        assert_eq!(status_before.state, Some(SignalEvent::Connected));
+        assert!(
+            status_before.owner.is_empty(),
+            "status must report no owner before set, got {:?}",
+            status_before.owner
+        );
+        assert_eq!(status_before.allowed, vec![owner_number]);
+        assert!(!chan.is_owner(owner_number));
+        assert!(!chan.is_owner("+15550001111"));
+        assert!(!chan.is_owner(""));
+        assert!(chan.is_allowed(owner_number));
+
+        let incoming_before = transport.incoming_calls();
+        let unlink_before = transport.unlink_calls();
+        let cancel_link_before = transport.cancel_link_calls();
+        let linked_names_before = transport.linked_device_names().len();
+
+        let res = server.signal_owner_set(owner_number.into()).await.unwrap();
+        assert_eq!(
+            res,
+            SignalOwner {
+                owner: owner_number.into(),
+            }
+        );
+
+        // Status reports the new owner and stays registered and live-linked.
+        let status = server.signal_status().await.unwrap();
+        assert_eq!(status.owner, owner_number);
+        assert!(status.registered, "linked account must remain registered");
+        assert!(
+            status.is_live_linked(),
+            "linked account must remain live linked"
+        );
+        assert_eq!(status.state, Some(SignalEvent::Connected));
+        assert!(
+            status.allowed.is_empty(),
+            "live allowed list should exclude the owner"
+        );
+        assert!(
+            transport.is_registered().await.unwrap(),
+            "transport must stay registered"
+        );
+
+        // No new transport connect, pairing, cancel_link, or unlink operations.
+        assert_eq!(
+            transport.incoming_calls(),
+            incoming_before,
+            "owner_set must not reconnect incoming stream"
+        );
+        assert_eq!(
+            transport.unlink_calls(),
+            unlink_before,
+            "owner_set must never unlink"
+        );
+        assert_eq!(
+            transport.cancel_link_calls(),
+            cancel_link_before,
+            "owner_set must never cancel pairing"
+        );
+        assert_eq!(
+            transport.linked_device_names().len(),
+            linked_names_before,
+            "owner_set must never start pairing"
+        );
+
+        // Live is_owner reflects the new owner immediately.
+        assert!(chan.is_owner(owner_number));
+        assert!(!chan.is_owner("+15550001111"));
+
+        // config.yaml sets signal.owner and leaves signal.allowed untouched.
+        let yaml = std::fs::read_to_string(&config_path).unwrap();
+        assert!(
+            yaml.lines().any(|l| l == initial_allowed_line),
+            "signal.allowed line must not be rewritten or emptied:\n{yaml}"
+        );
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(parsed["signal"]["owner"].as_str(), Some(owner_number));
+        assert_eq!(
+            parsed["signal"]["allowed"],
+            serde_yaml::Value::Sequence(vec![serde_yaml::Value::String(owner_number.into())])
+        );
+
+        // Being owner implies allowed even though set_owner removed the number
+        // from the live allowed list: both is_allowed and resolve_sender work.
+        assert!(
+            chan.is_allowed(owner_number),
+            "owner must still be allowed to message"
+        );
+        let resolved_pn = chan
+            .resolve_sender(transport::Recipient {
+                number: owner_number.into(),
+                uuid: None,
+            })
+            .await;
+        assert_eq!(resolved_pn.number, owner_number);
+        assert!(chan.is_allowed(&resolved_pn.number));
+        let resolved_aci = chan
+            .resolve_sender(transport::Recipient {
+                number: String::new(),
+                uuid: Some(owner_aci),
+            })
+            .await;
+        assert_eq!(resolved_aci.number, owner_number);
+        assert_eq!(resolved_aci.uuid, Some(owner_aci));
+        assert!(chan.is_allowed(&resolved_aci.number));
+
+        rt.shutdown.cancel();
+        actor.kill();
+        actor.wait_for_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn signal_owner_set_writes_config_when_actor_not_running() {
+        use rpc_messaging::SignalMessagingApiServer as _;
+
+        let _guard = OWNER_RPC_LOCK.lock().await;
+        assert!(ActorRef::<Signal>::lookup(SIGNAL_ACTOR).unwrap().is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let server = rpc_core::Server::new(rt);
+
+        let res = server
+            .signal_owner_set("1 555 222 3333".into())
+            .await
+            .unwrap();
+        assert_eq!(res.owner, "+15552223333");
+
+        let yaml = std::fs::read_to_string(dir.path().join("config.yaml")).unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(parsed["signal"]["owner"].as_str(), Some("+15552223333"));
     }
 }

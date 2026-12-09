@@ -1,9 +1,10 @@
 use crate as signal;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
-use rpc_core::{Server, ask};
+use rpc_core::{Server, ask, failed};
 use signal::{
-    Allow, Link, LinkWatch, RemoveAllowed, SIGNAL_ACTOR, Signal, SignalStatus, Status, Unlink,
+    Allow, Link, LinkWatch, RemoveAllowed, SIGNAL_ACTOR, Signal, SignalOwner, SignalStatus, Status,
+    Unlink,
 };
 
 /// Messaging RPC methods owned by this plugin.
@@ -27,6 +28,9 @@ pub trait SignalMessagingApi {
     /// Remove an E.164 from `signal.allowed`.
     #[method(name = "signal_remove_allowed")]
     async fn signal_remove_allowed(&self, number: String) -> RpcResult<()>;
+    /// Set or change `signal.owner` live (and in the config file) without linking or unlinking.
+    #[method(name = "signal_owner_set")]
+    async fn signal_owner_set(&self, owner: String) -> RpcResult<SignalOwner>;
     /// Drop the Signal registration (`presage.db`) and return to linking; threads are kept.
     #[method(name = "signal_unlink")]
     async fn signal_unlink(&self) -> RpcResult<()>;
@@ -52,6 +56,10 @@ impl SignalMessagingApiServer for Server {
 
     async fn signal_remove_allowed(&self, number: String) -> RpcResult<()> {
         ask::<Signal, _>(SIGNAL_ACTOR, RemoveAllowed(number)).await
+    }
+
+    async fn signal_owner_set(&self, owner: String) -> RpcResult<SignalOwner> {
+        signal::set_owner(&self.rt, owner).await.map_err(failed)
     }
 
     async fn signal_unlink(&self) -> RpcResult<()> {
