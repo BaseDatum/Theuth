@@ -694,6 +694,7 @@ impl Talk {
                                 keep,
                                 scope: agent::CancelScope::Root,
                                 reason: agent::CancelReason::default(),
+                                hold_queue: false,
                             })
                             .await;
                     }

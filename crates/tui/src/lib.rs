@@ -371,7 +371,7 @@ async fn execute(api: &Engine, cmd: Command, tx: &UnboundedSender<UiEvent>) -> a
             let r: anyhow::Result<()> = async {
                 // Cancel first: its epoch bump would stale a steer admitted before it (todo auto-continue).
                 if interject {
-                    msg(api.cancel(session, None, None).await)?;
+                    msg(api.cancel(session, None, None, None).await)?;
                 }
                 msg(api
                     .steer(session, text.clone(), Some(id), files, None)
@@ -460,12 +460,12 @@ async fn execute(api: &Engine, cmd: Command, tx: &UnboundedSender<UiEvent>) -> a
             UiEvent::Forked(id, msg(api.load_session(id, None, None, None).await)?)
         }
         Command::Cancel(session) => {
-            msg(api.cancel(session, None, None).await)?;
+            msg(api.cancel(session, None, None, None).await)?;
             return Ok(());
         }
         Command::CancelTree(session) => {
             msg(api
-                .cancel(session, Some(agent::CancelScope::Tree), None)
+                .cancel(session, Some(agent::CancelScope::Tree), None, None)
                 .await)?;
             return Ok(());
         }

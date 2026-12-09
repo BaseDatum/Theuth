@@ -10,8 +10,8 @@ use crate::{
     BroadcastTargets, Cancel, CancelScope, CellPromote, Compact, CompactStyle, ContextBreakdown,
     ContextItems, ContextRemoval, ContextSnapshot, ContextTarget, Delivery, EditTurn, ForkSession,
     GetTodos, ListActivity, ListQueued, MemoryMode, PeerDeliver, PeerEnvelope, PeerReceipt,
-    QueuedInput, Redo, Regenerate, RemoveContext, SendInput, SessionContextBreakdown,
-    SessionMemory, Steer, TailOverride, Undo, ViewLine, Withdraw,
+    QueueDiscardHeld, QueueReleaseHeld, QueuedInput, Redo, Regenerate, RemoveContext, SendInput,
+    SessionContextBreakdown, SessionMemory, Steer, TailOverride, Undo, ViewLine, Withdraw,
 };
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
@@ -123,13 +123,30 @@ pub trait TurnsApi {
     /// Abort the in-flight turn; `scope` `tree` also stops every running descendant (133 §4; default `root`).
     /// 190 (D5): `reason` is accepted and ignored: an interject or flush cancels a contact's
     /// turn like any other.
+    /// `hold_queue: true` (opt-in; absent or `false` = today: the queue drains after the Stop, 50 §6.3)
+    /// keeps the queued messages out of that drain: they stay queued with `held: true` in
+    /// `list_queued`, start no turn, and wait for `queue_release_held` or `queue_discard_held`.
     #[method(name = "cancel", with_extensions)]
     async fn cancel(
         &self,
         session: SessionId,
         scope: Option<CancelScope>,
         reason: Option<agent::CancelReason>,
+        hold_queue: Option<bool>,
     ) -> RpcResult<()>;
+    /// Run the messages a `cancel` with `hold_queue` kept back, in their original order, through the
+    /// normal queue drain (idle: their turn starts now). Returns the ids released (empty = none held).
+    #[method(name = "queue_release_held", with_extensions)]
+    async fn queue_release_held(&self, session: SessionId) -> RpcResult<Vec<InputId>>;
+    /// Drop the held messages (`ids` omitted/null = all of them, else those given; an id that is not
+    /// held is skipped) without running them; starts no turn. Returns the ids dropped; each also emits
+    /// `input_withdrawn`, as a `withdraw` does.
+    #[method(name = "queue_discard_held", with_extensions)]
+    async fn queue_discard_held(
+        &self,
+        session: SessionId,
+        ids: Option<Vec<InputId>>,
+    ) -> RpcResult<Vec<InputId>>;
     /// Fold the conversation now (design doc 07 §8.6 / 11 §4.2); returns the
     /// new epoch. `style: None` uses the configured default. Refused while a
     /// turn is running.
@@ -494,11 +511,25 @@ impl TurnsApiServer for Server {
         session: SessionId,
         scope: Option<CancelScope>,
         reason: Option<agent::CancelReason>,
+        hold_queue: Option<bool>,
     ) -> RpcResult<()> {
         self.authorize_fwd(ext, session).await?;
+        let hold_queue = hold_queue.unwrap_or(false);
         // 190 (D5): the reason is ignored, so a forwarded cancel is the plain two-parameter
-        // call: an owner engine on 186 takes it as a Stop and never refuses it.
-        let routed = forward::route(ext, session, "cancel", (session, &scope)).await?;
+        // call: an owner engine on 186 takes it as a Stop and never refuses it. Only a
+        // `hold_queue` Stop adds the two trailing parameters (an engine that predates it
+        // would refuse them, and a plain Stop must keep working against it).
+        let routed = if hold_queue {
+            forward::route(
+                ext,
+                session,
+                "cancel",
+                (session, &scope, None::<agent::CancelReason>, true),
+            )
+            .await?
+        } else {
+            forward::route(ext, session, "cancel", (session, &scope)).await?
+        };
         if let Some(r) = routed {
             return Ok(r);
         }
@@ -509,9 +540,36 @@ impl TurnsApiServer for Server {
                 keep: None,
                 scope: scope.unwrap_or_default(),
                 reason: reason.unwrap_or_default(),
+                hold_queue,
             },
         )
         .await
+    }
+
+    async fn queue_release_held(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+    ) -> RpcResult<Vec<InputId>> {
+        self.authorize_fwd(ext, session).await?;
+        if let Some(r) = forward::route(ext, session, "queue_release_held", (session,)).await? {
+            return Ok(r);
+        }
+        ask::<Agents, _>(agent::AGENT_ACTOR, QueueReleaseHeld { session }).await
+    }
+
+    async fn queue_discard_held(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+        ids: Option<Vec<InputId>>,
+    ) -> RpcResult<Vec<InputId>> {
+        self.authorize_fwd(ext, session).await?;
+        if let Some(r) = forward::route(ext, session, "queue_discard_held", (session, &ids)).await?
+        {
+            return Ok(r);
+        }
+        ask::<Agents, _>(agent::AGENT_ACTOR, QueueDiscardHeld { session, ids }).await
     }
 
     async fn compact(

@@ -40,6 +40,7 @@ pub mod activity;
 pub mod approval;
 pub mod approval_describe;
 pub mod ask;
+pub mod builtin_profiles;
 pub mod builtins;
 pub mod categories;
 pub mod communication;
@@ -58,6 +59,7 @@ pub mod mcp;
 pub mod osc_hooks;
 pub mod osc_segment;
 pub mod proctree;
+pub mod profile_offers;
 pub mod profiles;
 pub mod project_gate;
 pub mod pty;
@@ -95,6 +97,10 @@ pub use ask::{
     Answer, AnswerAsk, AnswerAskBy, AskId, AskRequested, AskResolved, AskUser, Choice, LeaveAsk,
     PendingAsks, Question, late_answer_text,
 };
+pub use builtin_profiles::{
+    BUILTIN_PROFILES, BUNDLED_SKILLS, BuiltinProfileDef, ListedProfile, ProfileSource,
+    builtin_profile, builtin_profiles, is_builtin_profile,
+};
 pub use builtins::{
     BUILTIN_CATEGORY_PREFIX, BuiltinCategory, BuiltinTool, BuiltinsConfig, CATEGORY_ALIASES,
     CategoryAlias, category_alias, category_key, category_of, expand_category_key,
@@ -124,6 +130,10 @@ pub use mcp::{
     TestServer, invalidate_session_env_mcp, peers_changed, set_machine, set_paired_check,
 };
 pub use proctree::{PtyThresholds, TreeQuiet};
+pub use profile_offers::{
+    OFFERS_FILE, OfferRecordOutcome, ProfileOffer, accept_profile_offer, dismiss_profile_offer,
+    list_profile_offers, normalize_suggested_profile, offers_path, record_profile_offer,
+};
 pub use profiles::{
     BASE_TOOLS, GroupState, LoadGroupOutcome, LoadGroupResult, LoadedGroupEvent, PROFILES_DIR,
     Profile, SessionLoadout, SessionSubject, is_base_tool, on_request_menu,
@@ -148,12 +158,11 @@ pub use registry::{
 };
 pub use registry::{
     AllowSecretsForSession, AlwaysAskError, AlwaysAskState, BuiltinsSwitchError, BumpHiddenEpoch,
-    CloseTreeAll,
-    DefaultHiddenCategories, DeleteToolCategory, ExpectParticipants, GetAlwaysAsk, HarnessInvoke,
-    HiddenEpoch, InvokeHumanOnly, LOOP_LOCAL_TOOLS, ListBuiltins, ListToolCategories,
-    MCP_SERVER_HIDE_PREFIX, OpenTree, ParticipantsReady, RegisterLifecycle, RestoreAlwaysAsk,
-    SetAlwaysAsk, SetBuiltinsDisabled, SetDefaultToolCategories, SetMcpCategory, SetToolCategory,
-    UpsertToolCategory, mcp_server_key,
+    CloseTreeAll, DefaultHiddenCategories, DeleteToolCategory, ExpectParticipants, GetAlwaysAsk,
+    HarnessInvoke, HiddenEpoch, InvokeHumanOnly, LOOP_LOCAL_TOOLS, ListBuiltins,
+    ListToolCategories, MCP_SERVER_HIDE_PREFIX, OpenTree, ParticipantsReady, RegisterLifecycle,
+    RestoreAlwaysAsk, SetAlwaysAsk, SetBuiltinsDisabled, SetDefaultToolCategories, SetMcpCategory,
+    SetToolCategory, UpsertToolCategory, mcp_server_key,
 };
 pub use registry::{
     Allowlisted, CancelCalls, ContactScoped, EffectiveCap, GetLoadout, InstallResources,
@@ -803,7 +812,9 @@ impl ApprovalExplainMode {
 }
 
 /// `tools.approval_ux` config section & RPC wire struct (design doc 239 §C).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply,
+)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(default)]
 pub struct ApprovalUxSettings {

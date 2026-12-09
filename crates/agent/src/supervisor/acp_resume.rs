@@ -131,7 +131,31 @@ impl Agents {
             n = acp_open.len(),
             "146: ACP children with an open journal turn"
         );
-        candidates.extend(acp_open.into_iter().filter(|(_, c)| seen.insert(*c)));
+        for (parent, child) in acp_open {
+            if !seen.insert(child) {
+                continue;
+            }
+            // If this ACP child was parked on a usage limit before engine restart,
+            // honour its persisted `resume_at` instead of respawning into the same cap.
+            if let Ok(Some((turn, _))) = self.store.open_turn(child).await
+                && let Ok(plan) = self.store.resume_plan(child, turn).await
+                && plan.cause == crate::durability::ResumeCause::UsageLimit
+            {
+                if self.rt.is_paused_all() {
+                    continue;
+                }
+                if let Some(resume_at) = plan.resume_at {
+                    let target_ms = u64::try_from(resume_at.timestamp_millis()).unwrap_or(0);
+                    if self.clock.now_ms() < target_ms {
+                        if let Some(me) = self.self_ref.clone() {
+                            self.schedule_usage_resume(child, turn, resume_at, me);
+                        }
+                        continue;
+                    }
+                }
+            }
+            candidates.push((parent, child));
+        }
         match self.store.child_waits(Scope::Here).await {
             Ok(waits) => {
                 for w in waits {

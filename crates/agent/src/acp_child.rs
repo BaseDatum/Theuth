@@ -43,8 +43,8 @@ use crate::cost::{MeterUpdate, Money, TokenTotals};
 use crate::durability::handoff;
 use crate::loop_::{
     AllowedPeerInput, AllowedUserInput, CancelPeerScope, CancelTurn, DISPLAY_OUTPUT_CHARS,
-    IsRunning, PEER_INTAKE, PeerInput, PeerMeta, QueuedInputs, SuppressPeerInputs, UserInput,
-    WithdrawInput, peer_wrapper, refuse_peer,
+    IsRunning, PEER_INTAKE, PeerInput, PeerMeta, QueuedInputs, ReleaseHeld, SuppressPeerInputs,
+    UserInput, WithdrawInput, peer_wrapper, refuse_peer,
 };
 use crate::store::Store;
 use crate::store::communication::CommError;
@@ -116,6 +116,10 @@ pub struct AcpChild {
     worked: bool,
     /// Inputs waiting for the connection or for the prompt in flight.
     queue: VecDeque<Queued>,
+    /// Inputs a `hold_queue` Stop took out of `queue` ([`CancelTurn::hold_queue`]): no `next`,
+    /// steer or `take_steers` sees them until [`ReleaseHeld`]; withdraw drops them. In memory
+    /// only, like `queue`; a dead connection fails them with it ([`Self::drain`]).
+    held: VecDeque<Queued>,
     /// The `session/prompt` in flight, or a continuation turn (06 §3.5).
     turn: Option<Turn>,
     /// `Agents::request_deadline`: how long a busy-refused prompt keeps retrying,
@@ -182,6 +186,8 @@ pub struct AcpChild {
     /// Change B (`pause_all`): watcher armed when `next`/`prompt`/`reprompt`
     /// holds inputs back while paused; tells `DrainPaused` on resume.
     pause_all_waiter: Option<AbortHandle>,
+    /// Injectable clock for usage-limit parking so tests advance time without sleeping.
+    clock: Arc<dyn crate::clock::ParkClock>,
 }
 
 /// Why theuth itself cancelled the prompt in flight (06 §8.6): not a stop —
@@ -278,6 +284,10 @@ pub(crate) struct Turn {
     retries: usize,
     /// The pending busy retry.
     retry: Option<AbortHandle>,
+    /// Pending timer for a turn parked on a provider usage limit (`resume_at`).
+    usage_park: Option<AbortHandle>,
+    /// Parsed reset instant while this turn is parked on a provider usage limit.
+    parked_until: Option<chrono::DateTime<chrono::Utc>>,
     /// Opened by harness updates after its prompt returned (06 §3.5): no
     /// parent hand-off, closed by [`CONTINUATION_QUIET`], the next prompt or
     /// the harness closing.
@@ -320,6 +330,8 @@ impl Turn {
             input: None,
             retries: 0,
             retry: None,
+            usage_park: None,
+            parked_until: None,
             thinking: None,
             continuation: false,
             quiet: None,
@@ -336,6 +348,7 @@ impl Turn {
         for t in [
             self.kill.take(),
             self.retry.take(),
+            self.usage_park.take(),
             self.quiet.take(),
             self.watch.take(),
         ]
@@ -478,8 +491,14 @@ struct PromptDone {
 /// `tell` (internal): the cancel grace for turn `.0` elapsed.
 struct KillTimer(TurnId);
 
+/// Re-prompt sent to an ACP child once its usage-limit reset instant passes.
+pub(crate) const USAGE_LIMIT_CONTINUE: &str = "continue where you left off";
+
 /// `tell` (internal): the busy backoff for turn `.0` elapsed; prompt again.
 struct Retry(TurnId);
+
+/// `tell` (internal): usage-limit reset instant for turn `.0` passed; re-prompt.
+struct UsageLimitResume(TurnId);
 
 /// `tell` (internal): continuation turn `.0` saw no update for [`CONTINUATION_QUIET`].
 struct Quiet(TurnId);
@@ -642,6 +661,7 @@ impl AcpChild {
             remote,
             worked: false,
             queue: VecDeque::new(),
+            held: VecDeque::new(),
             turn: None,
             deadline,
             retry: RETRY,
@@ -671,7 +691,15 @@ impl AcpChild {
             steer_timer: None,
             prompts: 0,
             pause_all_waiter: None,
+            clock: crate::clock::system_clock(),
         }
+    }
+
+    /// Inject the clock used for usage-limit parking timers.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn crate::clock::ParkClock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// 155 §3.5: the `agent.activity` thresholds for this child's monitor.
@@ -1643,6 +1671,92 @@ impl AcpChild {
         true
     }
 
+    /// Park the current turn on a provider usage limit until the parsed reset
+    /// instant, persist a durable `suspended{usage_limit, resume_at}` journal
+    /// step, publish `TurnSuspended{reason: "usage_limit", resume_at}`, and arm
+    /// a clock-driven timer to re-prompt [`USAGE_LIMIT_CONTINUE`] after reset.
+    /// Returns `false` if the kill switch (`pause_all`), cancel, or turn state
+    /// forbids parking.
+    async fn park_usage_limit(&mut self, error: &str, me: &ActorRef<Self>) -> bool {
+        if self.rt.is_paused_all() {
+            return false;
+        }
+        let now_ms = self.clock.now_ms();
+        let reset_ms = crate::compact::parse_reset_ms(error, now_ms)
+            .unwrap_or_else(|| now_ms.saturating_add(crate::loop_::DEFAULT_USAGE_LIMIT_PARK_MS));
+        let resume_at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+            i64::try_from(reset_ms).unwrap_or(i64::MAX),
+        )
+        .unwrap_or_else(|| self.clock.now_utc());
+        let tid = {
+            let Some(turn) = &mut self.turn else {
+                return false;
+            };
+            if turn.cancel.is_cancelled() || turn.continuation {
+                return false;
+            }
+            if let Some(h) = turn.usage_park.take() {
+                h.abort();
+            }
+            if let Some(h) = turn.watch.take() {
+                h.abort();
+            }
+            if let Some(h) = turn.retry.take() {
+                h.abort();
+            }
+            let tid = turn.id;
+            let me_clone = me.clone();
+            let clock = self.clock.clone();
+            let handle = tokio::spawn(async move {
+                clock.sleep_until(reset_ms).await;
+                let _ = me_clone.tell(UsageLimitResume(tid)).await;
+            })
+            .abort_handle();
+            turn.usage_park = Some(handle);
+            turn.parked_until = Some(resume_at);
+            tid
+        };
+        if let Some(h) = self.stall.take() {
+            h.abort();
+        }
+        let payload = serde_json::json!({
+            "reason": crate::loop_::USAGE_LIMIT_REASON,
+            "resume_at": resume_at.to_rfc3339(),
+            "error": error,
+        });
+        if let Err(e) = self
+            .store
+            .step(
+                self.id,
+                tid,
+                crate::durability::StepKind::Suspended,
+                None,
+                &payload,
+            )
+            .await
+        {
+            tracing::warn!(
+                session = %self.id,
+                turn = %tid,
+                "acp usage_limit suspended step: {e:#}"
+            );
+        }
+        tracing::info!(
+            session = %self.id,
+            harness = %self.name,
+            %resume_at,
+            "acp usage limit reached; parking turn until reset: {error}"
+        );
+        self.publish(AgentEvent::TurnSuspended {
+            session: self.id,
+            turn: tid,
+            reason: crate::loop_::USAGE_LIMIT_REASON.to_owned(),
+            resume_at: Some(resume_at),
+        })
+        .await;
+        true
+    }
+
     /// `update` is harness work worth a continuation turn (06 §3.5): a tool
     /// call or text, not usage/plan/mode bookkeeping.
     fn continues(update: &SessionUpdate) -> bool {
@@ -1840,6 +1954,25 @@ impl AcpChild {
         }
     }
 
+    /// A `hold_queue` Stop ([`CancelTurn::hold_queue`]): move every queued input that has an id
+    /// (the ones a client lists and can withdraw) into `held`, order kept, so the drain after
+    /// the cancelled turn skips them. Peer and synthetic inputs have no id and drain as ever.
+    async fn hold_queued(&mut self) {
+        let (take, keep): (VecDeque<Queued>, VecDeque<Queued>) = std::mem::take(&mut self.queue)
+            .into_iter()
+            .partition(|q| q.id.is_some() && !q.synthetic);
+        self.queue = keep;
+        let ids: Vec<InputId> = take.iter().filter_map(|q| q.id).collect();
+        self.held.extend(take);
+        if !ids.is_empty() {
+            self.publish(AgentEvent::QueueHeld {
+                session: self.id,
+                ids,
+            })
+            .await;
+        }
+    }
+
     /// A turn that never reached the harness (06 §8.7): the error is the
     /// assistant message, so `<subagent_result stop="error">` names the cause.
     async fn fail(&mut self, q: Queued, why: &str) {
@@ -1852,7 +1985,7 @@ impl AcpChild {
     /// supervisor and answered, so its ticket is consumed and its parent gets
     /// an error result instead of a silently vanished message.
     async fn drain(&mut self, why: &str) {
-        while let Some(q) = self.queue.pop_front() {
+        while let Some(q) = self.queue.pop_front().or_else(|| self.held.pop_front()) {
             self.fail(q, why).await;
         }
     }
@@ -2054,6 +2187,51 @@ impl AcpChild {
 pub(crate) fn is_busy(error: &str) -> bool {
     let e = error.to_ascii_lowercase();
     e.contains("busy") || e.contains("already processing")
+}
+
+/// Detect a provider usage-limit 429 delivered via `session/update`
+/// (`AgentMessageChunk`) rather than a JSON-RPC `session/prompt` error.
+///
+/// Verified against `omp` 19.3.0: `omp` translates `assistantMessageEvent.type === "error"`
+/// (and `agent_end` with `stopReason === "error"`) into `session/update`
+/// `agent_message_chunk` text and then resolves `session/prompt` with
+/// `Ok({ stopReason: "end_turn" })`. To avoid false positives on normal
+/// assistant prose discussing 429 errors, only standalone short error-shaped
+/// blocks whose lines match a provider error signature qualify.
+pub(crate) fn usage_limit_from_update_text(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 800 {
+        return None;
+    }
+    let lines: Vec<&str> = trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() || lines.len() > 6 {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let looks_like_error = lower.starts_with("429")
+        || lower.starts_with("error:")
+        || lower.starts_with("api error")
+        || lower.starts_with("provider error")
+        || lower.starts_with("opencode ")
+        || lower.starts_with("claude ai usage limit")
+        || lower.starts_with("you've hit your")
+        || lower.starts_with("you\u{2019}ve hit your")
+        || lower.starts_with("weekly usage limit")
+        || lower.starts_with("usage limit")
+        || lower.starts_with("rate limit")
+        || lower.starts_with("quota exceeded")
+        || lower.contains("gousagelimiterror")
+        || lower.contains("subscription_sharing_usage_limit_exceeded");
+    if looks_like_error && crate::compact::classify(trimmed) == crate::compact::Failure::UsageLimit
+    {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
 }
 
 /// `raw_input ∪ {"kind": kind}` (06 §3.3); a non-object input is kept under `input`.
@@ -2616,10 +2794,14 @@ impl Message<WithdrawInput> for AcpChild {
         WithdrawInput(id): WithdrawInput,
         _: &mut Context<Self, Self::Reply>,
     ) -> Result<String, String> {
-        let Some(at) = self.queue.iter().position(|q| q.id == Some(id)) else {
+        // A held input is withdrawn like any queued one (`DiscardHeld` is built on this).
+        let q = if let Some(at) = self.queue.iter().position(|q| q.id == Some(id)) {
+            self.queue.remove(at).expect("index checked")
+        } else if let Some(at) = self.held.iter().position(|q| q.id == Some(id)) {
+            self.held.remove(at).expect("index checked")
+        } else {
             return Err("not queued".into());
         };
-        let q = self.queue.remove(at).expect("index checked");
         if !self.has_steerable() {
             if let Some(h) = self.steer_timer.take() {
                 h.abort();
@@ -2643,17 +2825,51 @@ impl Message<QueuedInputs> for AcpChild {
     type Reply = Vec<QueuedInput>;
 
     async fn handle(&mut self, _: QueuedInputs, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.queue
-            .iter()
-            .filter_map(|q| {
+        // Held ones first: they are older than anything in `queue`.
+        let held = self.held.iter().map(|q| (q, true));
+        let queued = self.queue.iter().map(|q| (q, false));
+        held.chain(queued)
+            .filter_map(|(q, held)| {
                 Some(QueuedInput {
                     id: q.id?,
                     text: q.text.clone(),
                     channel: q.channel.clone(),
                     files: q.files.clone(),
+                    held,
                 })
             })
             .collect()
+    }
+}
+
+impl Message<ReleaseHeld> for AcpChild {
+    type Reply = Vec<InputId>;
+
+    async fn handle(
+        &mut self,
+        _: ReleaseHeld,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if self.held.is_empty() {
+            return Vec::new();
+        }
+        let ids: Vec<InputId> = self.held.iter().filter_map(|q| q.id).collect();
+        // Older than anything queued since: back to the front, in their own order.
+        while let Some(q) = self.held.pop_back() {
+            self.queue.push_front(q);
+        }
+        self.publish(AgentEvent::QueueReleased {
+            session: self.id,
+            ids: ids.clone(),
+        })
+        .await;
+        let me = ctx.actor_ref().clone();
+        if self.turn.is_some() {
+            self.arm_steer(&me);
+        } else {
+            self.next(&me).await;
+        }
+        ids
     }
 }
 
@@ -2928,6 +3144,17 @@ impl Message<PromptDone> for AcpChild {
                         return;
                     }
                 }
+                // omp surfaces provider errors (including 429 usage limits) via
+                // `session/update` (`AgentMessageChunk`) and resolves `session/prompt`
+                // with `Ok({ stopReason: "end_turn" })`.
+                if stop != "cancelled"
+                    && let Some(trailing) =
+                        self.turn.as_ref().map(|t| t.text[t.flushed..].to_owned())
+                    && let Some(err_text) = usage_limit_from_update_text(&trailing)
+                    && self.park_usage_limit(&err_text, &me).await
+                {
+                    return;
+                }
                 self.finish(&stop, None).await;
             }
             Err(e) => {
@@ -2940,6 +3167,11 @@ impl Message<PromptDone> for AcpChild {
                     return;
                 }
                 if is_busy(&e) && self.retry_busy(&e, &me).await {
+                    return;
+                }
+                if crate::compact::classify(&e) == crate::compact::Failure::UsageLimit
+                    && self.park_usage_limit(&e, &me).await
+                {
                     return;
                 }
                 // A remote prompt that failed is an unknown outcome (the
@@ -2966,6 +3198,8 @@ impl Message<CancelTurn> for AcpChild {
     async fn handle(&mut self, m: CancelTurn, ctx: &mut Context<Self, Self::Reply>) {
         if m.drain_queue {
             self.drop_queued(|_| true, "stopped by parent", true).await;
+        } else if m.hold_queue && self.turn.is_some() {
+            self.hold_queued().await;
         }
         if self.harness.is_none() {
             return;
@@ -2983,9 +3217,9 @@ impl Message<CancelTurn> for AcpChild {
         if let Some(s) = self.steer_timer.take() {
             s.abort();
         }
-        // Waiting out a busy refusal: nothing of ours is in flight to
-        // cancel, and the harness's own work is not this turn's to kill.
-        if turn.retry.is_some() {
+        // Waiting out a busy refusal or usage-limit park: nothing of ours is in
+        // flight to cancel, and the harness's own work is not this turn's to kill.
+        if turn.retry.is_some() || turn.usage_park.is_some() {
             self.finish("cancelled", None).await;
             let me = ctx.actor_ref().clone();
             self.next(&me).await;
@@ -3130,6 +3364,76 @@ impl Message<Retry> for AcpChild {
         };
         let me = ctx.actor_ref().clone();
         self.prompt(&text, &files, &me).await;
+    }
+}
+
+impl Message<UsageLimitResume> for AcpChild {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        UsageLimitResume(id): UsageLimitResume,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) {
+        let me = ctx.actor_ref().clone();
+        // Kill switch wins: a paused-all engine never resumes a parked ACP turn.
+        if self.rt.is_paused_all() {
+            if self.turn.as_ref().is_some_and(|t| t.id == id) {
+                self.finish("cancelled", None).await;
+            }
+            return;
+        }
+        let (interrupted_at, rearm_ms) = {
+            let Some(turn) = &mut self.turn else { return };
+            if turn.id != id || turn.cancel.is_cancelled() {
+                return;
+            }
+            turn.usage_park = None;
+            let Some(resume_at) = turn.parked_until else {
+                return;
+            };
+            let target_ms = u64::try_from(resume_at.timestamp_millis()).unwrap_or(0);
+            if self.clock.now_ms() < target_ms {
+                (resume_at, Some(target_ms))
+            } else {
+                turn.parked_until = None;
+                // Trim standalone error text emitted before parking (omp path) so the
+                // resumed reply does not carry stale 429 text as its prefix.
+                if turn.flushed < turn.text.len()
+                    && usage_limit_from_update_text(&turn.text[turn.flushed..]).is_some()
+                {
+                    turn.text.truncate(turn.flushed);
+                }
+                (resume_at, None)
+            }
+        };
+        if let Some(target_ms) = rearm_ms {
+            let me_clone = me.clone();
+            let clock = self.clock.clone();
+            if let Some(turn) = &mut self.turn {
+                turn.usage_park = Some(
+                    tokio::spawn(async move {
+                        clock.sleep_until(target_ms).await;
+                        let _ = me_clone.tell(UsageLimitResume(id)).await;
+                    })
+                    .abort_handle(),
+                );
+            }
+            return;
+        }
+        self.publish(AgentEvent::TurnResumed {
+            session: self.id,
+            turn: id,
+            kind: crate::durability::ResumeKind::Suspended,
+            interrupted_at,
+            resumed_at: self.clock.now_utc(),
+            partial_dropped: false,
+            cause: crate::durability::ResumeCause::UsageLimit,
+            from: None,
+        })
+        .await;
+        self.prompt(USAGE_LIMIT_CONTINUE, &[], &me).await;
+        self.arm_watch(&me);
     }
 }
 
@@ -4836,6 +5140,7 @@ pub(crate) mod tests {
             .tell(CancelTurn {
                 keep: None,
                 drain_queue: false,
+                hold_queue: false,
             })
             .await
             .unwrap();
@@ -5997,6 +6302,7 @@ pub(crate) mod tests {
             .tell(CancelTurn {
                 keep: None,
                 drain_queue: false,
+                hold_queue: false,
             })
             .await
             .unwrap();
@@ -8319,6 +8625,87 @@ reports:
         rig.until_finished().await;
     }
 
+    /// `hold_queue` on an ACP child (same opt-in as the native loop): a Stop with it keeps the
+    /// identified queued inputs out of the drain after the cancelled turn — no prompt goes out,
+    /// they list `held` — and `ReleaseHeld` puts them back through `next`, in order. Withdraw
+    /// (and so `QueueDiscardHeld`) finds a held input too.
+    #[tokio::test]
+    async fn acp_hold_queue_stop_holds_then_release_runs_in_order() {
+        let mut rig = Rig::tuned(Duration::from_secs(60), |_| {}, true).await;
+        rig.input("first").await;
+        let (p1, text) = rig.fake.prompt().await;
+        assert_eq!(text, "first");
+        let ids = [InputId::new(), InputId::new()];
+        for (id, text) in ids.iter().zip(["held A", "held B"]) {
+            rig.actor
+                .tell(UserInput {
+                    channel: None,
+                    id: Some(*id),
+                    text: text.into(),
+                    files: Vec::new(),
+                    ticket: None,
+                    scope: None,
+                    defer: false,
+                    origin: None,
+                })
+                .await
+                .unwrap();
+        }
+        rig.actor
+            .tell(CancelTurn {
+                keep: None,
+                drain_queue: false,
+                hold_queue: true,
+            })
+            .await
+            .unwrap();
+        let m = rig.fake.next().await;
+        assert_eq!(m["method"], "session/cancel", "{m}");
+        rig.fake
+            .respond(&p1, PromptResponse::new(StopReason::Cancelled));
+        let events = rig.until_finished().await;
+        assert_eq!(stop_reasons(&events), ["cancelled"], "{events:?}");
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                AgentEvent::QueueHeld { ids: held, .. } if *held == ids
+            )),
+            "{events:?}"
+        );
+        // Nothing is prompted after the Stop, and both list as held.
+        rig.silent(Duration::from_millis(250)).await;
+        let listed = rig.actor.ask(QueuedInputs).await.unwrap();
+        assert_eq!(
+            listed.iter().map(|q| (q.id, q.held)).collect::<Vec<_>>(),
+            [(ids[0], true), (ids[1], true)],
+            "{listed:?}"
+        );
+
+        // Withdrawing one held input works like any queued one.
+        assert_eq!(
+            rig.actor.ask(WithdrawInput(ids[1])).await.unwrap(),
+            "held B"
+        );
+        let listed = rig.actor.ask(QueuedInputs).await.unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert!(listed[0].held && listed[0].id == ids[0]);
+
+        // Release: the remaining one runs through the normal drain.
+        assert_eq!(rig.actor.ask(ReleaseHeld).await.unwrap(), [ids[0]]);
+        let (p2, text2) = rig.fake.prompt().await;
+        assert_eq!(text2, "held A");
+        rig.fake.end_turn(&p2);
+        let events = rig.until_finished().await;
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                AgentEvent::InputInjected { id, .. } if *id == ids[0]
+            )),
+            "{events:?}"
+        );
+        assert!(rig.actor.ask(QueuedInputs).await.unwrap().is_empty());
+    }
+
     /// Regression: on a freshly created root ACP session (e.g. `agy`, `claude-acp`,
     /// `codex`, `omp`, `opencode`), the first `send_input` arrives with a client
     /// `InputId` while `Harness::connect` is still in flight (`self.harness.is_none()`).
@@ -8424,6 +8811,272 @@ reports:
                 (ChatRole::User, "still connecting second".into()),
                 (ChatRole::Assistant, "second OK".into()),
             ]
+        );
+    }
+
+    /// Usage-limit 429 prompt error on an ACP child parks until the parsed reset
+    /// (`resets in 3h 12m`), exposes `TurnSuspended{reason: "usage_limit", resume_at}`,
+    /// does not re-prompt early, and re-prompts `"continue where you left off"` once
+    /// the mocked clock passes the reset.
+    #[tokio::test]
+    async fn acp_usage_limit_prompt_error_parks_and_reprompts_after_reset() {
+        let t0 = 1_800_000_000_000u64;
+        let reset_ms = (3 * 3600 + 12 * 60) * 1000;
+        let expected_resume = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+            i64::try_from(t0 + reset_ms).unwrap(),
+        )
+        .unwrap();
+        let clock = crate::clock::MockParkClock::new(t0);
+        let clock_for_child = clock.clone();
+        let mut rig = Rig::tuned(
+            Duration::from_secs(30),
+            move |c| {
+                c.clock = clock_for_child;
+            },
+            true,
+        )
+        .await;
+
+        rig.actor
+            .tell(UserInput {
+                channel: None,
+                id: None,
+                text: "do the task".into(),
+                files: Vec::new(),
+                ticket: None,
+                scope: None,
+                defer: false,
+                origin: None,
+            })
+            .await
+            .unwrap();
+        let (p1, text1) = rig.fake.prompt().await;
+        assert_eq!(text1, "do the task");
+
+        // Fail prompt with the observed OpenCode Go usage-limit 429 text.
+        rig.fake.send(json!({
+            "jsonrpc": "2.0",
+            "id": p1,
+            "error": {
+                "code": -32000,
+                "message": "429 OpenCode Go usage limit reached (5-hour, resets in 3h 12m)",
+            }
+        }));
+
+        // Wait for TurnSuspended{usage_limit, resume_at}.
+        let suspended = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match rig.events.recv().await {
+                    Some(AgentEvent::TurnSuspended {
+                        reason, resume_at, ..
+                    }) => return (reason, resume_at),
+                    Some(AgentEvent::TurnFinished { stop_reason, .. }) => {
+                        panic!("turn must park instead of finishing early: {stop_reason}");
+                    }
+                    Some(_) => {}
+                    None => panic!("event bus closed"),
+                }
+            }
+        })
+        .await
+        .expect("TurnSuspended published");
+        assert_eq!(suspended.0, crate::loop_::USAGE_LIMIT_REASON);
+        assert_eq!(suspended.1, Some(expected_resume));
+
+        // Advance 3h 11m: must NOT re-prompt before reset.
+        clock.advance(Duration::from_secs(3 * 3600 + 11 * 60));
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            rig.fake.from_client.try_recv().is_err(),
+            "must not re-prompt before parsed reset"
+        );
+
+        // Advance final 1m to 3h 12m: must emit TurnResumed and re-prompt "continue where you left off".
+        clock.advance(Duration::from_secs(60));
+        let (p2, text2) = rig.fake.prompt().await;
+        assert_eq!(text2, USAGE_LIMIT_CONTINUE);
+        rig.fake.update(chunk("resumed and finished"));
+        rig.fake.end_turn(&p2);
+        let evs = rig.until_finished().await;
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                AgentEvent::TurnResumed {
+                    cause: crate::durability::ResumeCause::UsageLimit,
+                    ..
+                }
+            )),
+            "expected TurnResumed{{UsageLimit}}: {evs:?}"
+        );
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, AgentEvent::TurnFinished { stop_reason, .. } if stop_reason == "end_turn")),
+            "expected clean TurnFinished: {evs:?}"
+        );
+    }
+
+    /// omp surfaces assistant errors (including usage-limit 429s) via `session/update`
+    /// (`AgentMessageChunk`) and resolves `session/prompt` with `Ok(end_turn)`.
+    /// Verify `AcpChild` classifies that path too, parks until reset, and re-prompts.
+    #[tokio::test]
+    async fn acp_usage_limit_omp_session_update_parks_and_reprompts_after_reset() {
+        let t0 = 1_800_000_000_000u64;
+        let reset_ms = (3 * 3600 + 12 * 60) * 1000;
+        let expected_resume = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+            i64::try_from(t0 + reset_ms).unwrap(),
+        )
+        .unwrap();
+        let clock = crate::clock::MockParkClock::new(t0);
+        let clock_for_child = clock.clone();
+        let mut rig = Rig::tuned(
+            Duration::from_secs(30),
+            move |c| {
+                c.clock = clock_for_child;
+            },
+            true,
+        )
+        .await;
+
+        rig.actor
+            .tell(UserInput {
+                channel: None,
+                id: None,
+                text: "run omp task".into(),
+                files: Vec::new(),
+                ticket: None,
+                scope: None,
+                defer: false,
+                origin: None,
+            })
+            .await
+            .unwrap();
+        let (p1, _) = rig.fake.prompt().await;
+
+        // Exact omp 19.3.0 wire behavior: error delivered via AgentMessageChunk, prompt resolves end_turn.
+        rig.fake.update(chunk(
+            "429 OpenCode Go usage limit reached (5-hour, resets in 3h 12m)... (type=GoUsageLimitError)",
+        ));
+        rig.fake.end_turn(&p1);
+
+        let suspended = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match rig.events.recv().await {
+                    Some(AgentEvent::TurnSuspended {
+                        reason, resume_at, ..
+                    }) => return (reason, resume_at),
+                    Some(AgentEvent::TurnFinished { stop_reason, .. }) => {
+                        panic!(
+                            "omp update usage-limit must park instead of finishing: {stop_reason}"
+                        );
+                    }
+                    Some(_) => {}
+                    None => panic!("event bus closed"),
+                }
+            }
+        })
+        .await
+        .expect("TurnSuspended published");
+        assert_eq!(suspended.0, crate::loop_::USAGE_LIMIT_REASON);
+        assert_eq!(suspended.1, Some(expected_resume));
+
+        clock.advance(Duration::from_secs(3 * 3600 + 11 * 60));
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            rig.fake.from_client.try_recv().is_err(),
+            "must not re-prompt before parsed reset"
+        );
+
+        clock.advance(Duration::from_secs(60));
+        let (p2, text2) = rig.fake.prompt().await;
+        assert_eq!(text2, USAGE_LIMIT_CONTINUE);
+        rig.fake.update(chunk("completed after reset"));
+        rig.fake.end_turn(&p2);
+        let evs = rig.until_finished().await;
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, AgentEvent::TurnFinished { stop_reason, .. } if stop_reason == "end_turn")),
+            "{evs:?}"
+        );
+    }
+
+    /// Kill switch (`pause_all` or `CancelTurn`) during an ACP usage-limit park
+    /// prevents re-prompting even after the mocked clock passes the reset.
+    #[tokio::test]
+    async fn acp_usage_limit_kill_switch_prevents_reprompt() {
+        let t0 = 1_800_000_000_000u64;
+        let clock = crate::clock::MockParkClock::new(t0);
+        let clock_for_child = clock.clone();
+        let mut rig = Rig::tuned(
+            Duration::from_secs(30),
+            move |c| {
+                c.clock = clock_for_child;
+            },
+            true,
+        )
+        .await;
+
+        rig.actor
+            .tell(UserInput {
+                channel: None,
+                id: None,
+                text: "work".into(),
+                files: Vec::new(),
+                ticket: None,
+                scope: None,
+                defer: false,
+                origin: None,
+            })
+            .await
+            .unwrap();
+        let (p1, _) = rig.fake.prompt().await;
+        rig.fake.send(json!({
+            "jsonrpc": "2.0",
+            "id": p1,
+            "error": {
+                "code": -32000,
+                "message": "429 OpenCode Go usage limit reached (5-hour, resets in 3h 12m)",
+            }
+        }));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(
+                    rig.events.recv().await,
+                    Some(AgentEvent::TurnSuspended { .. })
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("TurnSuspended");
+
+        // Engage pause_all kill switch before reset.
+        rig.rt
+            .pause_all_gate()
+            .set(runtime::PauseAll {
+                paused: true,
+                set_by: None,
+                since_ms: None,
+            })
+            .unwrap();
+        clock.advance(Duration::from_secs(4 * 3600));
+        let evs = tokio::time::timeout(Duration::from_secs(5), rig.until_finished())
+            .await
+            .expect("kill switch must finish the parked ACP turn as cancelled");
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                AgentEvent::TurnFinished { stop_reason, .. } if stop_reason == "cancelled"
+            )),
+            "kill switch must cancel parked ACP turn: {evs:?}"
+        );
+        assert!(
+            rig.fake.from_client.try_recv().is_err(),
+            "must never re-prompt after kill switch"
         );
     }
 }
