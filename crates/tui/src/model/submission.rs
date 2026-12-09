@@ -167,6 +167,7 @@ impl Model {
                     text: text.clone(),
                     channel: None,
                     files: Vec::new(),
+                    held: false,
                 });
                 send(
                     tx,

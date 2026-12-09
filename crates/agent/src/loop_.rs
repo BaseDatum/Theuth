@@ -444,8 +444,14 @@ fn common_prefix(a: &str, b: &str) -> usize {
 /// `Err("not queued")` when it already entered the context.
 pub struct WithdrawInput(pub InputId);
 
-/// `ask` → `Vec<QueuedInput>`: queued inputs that carry an id.
+/// `ask` → `Vec<QueuedInput>`: queued inputs that carry an id (held ones, `held: true`, first).
 pub struct QueuedInputs;
+
+/// `ask` → `Vec<InputId>`: hand the inputs a `hold_queue` Stop kept back
+/// ([`CancelTurn::hold_queue`]) to the normal drain, in their original order and ahead of
+/// anything queued since. Idle: the drain starts their turn now; a turn in flight takes them at
+/// its next batch boundary like any steer. Replies the ids released (empty = nothing was held).
+pub struct ReleaseHeld;
 
 /// `ask` → `Result<String, String>`: hide the last turn; `Ok(first line)`.
 /// `Err("turn in flight" | "nothing to undo")`.
@@ -478,6 +484,13 @@ pub struct CancelTurn {
     pub keep: Option<String>,
     /// Discard queued follow-up inputs (default `false` preserves UI Stop).
     pub drain_queue: bool,
+    /// Opt-in (default `false` keeps 50 §6.3: the queue drains after the cancelled turn
+    /// unwinds): keep the queued inputs that carry an id out of the drain. They stay queued with
+    /// `held: true` ([`QueuedInput::held`]) and start no turn until [`ReleaseHeld`]; withdraw or
+    /// `DiscardHeld` drops them. Ignored when `drain_queue` (that discards them) and when no
+    /// turn, compaction included, is in flight to stop. Inputs without an id (peer, harness,
+    /// advisory) are not listable or withdrawable, so they are never held.
+    pub hold_queue: bool,
 }
 
 /// `ask` → `Result<(), String>`: replace the last assistant row of the
@@ -1100,6 +1113,11 @@ pub struct Session {
     /// Change B (`pause_all`): watcher task armed when `start_turn` holds inputs
     /// back while paused; tells `DrainPaused` once `pause_all` flips OFF.
     pause_all_waiter: Option<tokio::task::AbortHandle>,
+    /// Inputs a `hold_queue` Stop took out of `shared.steer` ([`CancelTurn::hold_queue`]): no
+    /// drain (turn end, mid-turn batch, `DrainPaused`) sees them, so an unrelated later turn
+    /// never runs them. Left only by [`ReleaseHeld`], withdraw or discard. In memory only,
+    /// like the queue itself.
+    held: Vec<Queued>,
 }
 
 impl Actor for Session {
@@ -1529,6 +1547,7 @@ impl Session {
             opener_context: Vec::new(),
             quiet: Vec::new(),
             pause_all_waiter: None,
+            held: Vec::new(),
         }
     }
 
@@ -1925,6 +1944,32 @@ impl Session {
         let (take, keep) = split_next(std::mem::take(&mut *queue));
         *queue = keep;
         Some(take)
+    }
+
+    /// A `hold_queue` Stop (see [`CancelTurn::hold_queue`]): move every queued input that has an
+    /// id (the ones a client lists and can withdraw) out of `shared.steer` into `held`, order
+    /// kept, so no drain sees it. Id-less inputs stay and drain as ever. Done at the Stop, not at
+    /// the handback: an input typed after the Stop is a new input, not a held one.
+    async fn hold_queued(&mut self) {
+        let ids: Vec<InputId> = {
+            let mut queue = self.shared.steer.lock().unwrap_or_else(|p| p.into_inner());
+            let (take, keep): (Vec<Queued>, Vec<Queued>) = std::mem::take(&mut *queue)
+                .into_iter()
+                .partition(|(id, i)| id.is_some() && !i.passive);
+            *queue = keep;
+            let ids = take.iter().filter_map(|(id, _)| *id).collect();
+            self.held.extend(take);
+            ids
+        };
+        if !ids.is_empty() {
+            self.shared
+                .rt
+                .publish(AgentEvent::QueueHeld {
+                    session: self.shared.id,
+                    ids,
+                })
+                .await;
+        }
     }
 
     /// Remove every queued input matching `pick` and release it (50 §8): a
@@ -3152,7 +3197,12 @@ impl Message<WithdrawInput> for Session {
             let mut queue = self.shared.steer.lock().unwrap_or_else(|p| p.into_inner());
             let at = queue.iter().position(|(q, _)| *q == Some(id));
             at.map(|i| queue.remove(i).1.text)
-        };
+        }
+        // A held input is withdrawn like any queued one (`DiscardHeld` is built on this).
+        .or_else(|| {
+            let at = self.held.iter().position(|(q, _)| *q == Some(id))?;
+            Some(self.held.remove(at).1.text)
+        });
         let Some(text) = removed else {
             return Err("not queued".into());
         };
@@ -3171,24 +3221,64 @@ impl Message<QueuedInputs> for Session {
     type Reply = Vec<QueuedInput>;
 
     async fn handle(&mut self, _: QueuedInputs, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        queued_inputs(&self.shared.steer.lock().unwrap_or_else(|p| p.into_inner()))
+        queued_inputs(
+            &self.held,
+            &self.shared.steer.lock().unwrap_or_else(|p| p.into_inner()),
+        )
     }
 }
 
 /// The queue as a client lists it (`ListQueued`): inputs with an id (harness inputs have none), each with its text,
 /// channel and attached files (171F4: a reloaded client shows the thumbnails before the steer is delivered).
-fn queued_inputs(steer: &[Queued]) -> Vec<QueuedInput> {
-    steer
-        .iter()
-        .filter_map(|(id, input)| {
-            Some(QueuedInput {
-                id: (*id)?,
-                text: input.text.clone(),
-                channel: input.channel.clone(),
-                files: input.files.clone(),
+/// `held` ones (a `hold_queue` Stop kept them) come first: they are older than anything in `steer`.
+fn queued_inputs(held: &[Queued], steer: &[Queued]) -> Vec<QueuedInput> {
+    let list = |queue: &[Queued], is_held: bool| {
+        queue
+            .iter()
+            .filter_map(|(id, input)| {
+                Some(QueuedInput {
+                    id: (*id)?,
+                    text: input.text.clone(),
+                    channel: input.channel.clone(),
+                    files: input.files.clone(),
+                    held: is_held,
+                })
             })
-        })
-        .collect()
+            .collect::<Vec<_>>()
+    };
+    let mut out = list(held, true);
+    out.extend(list(steer, false));
+    out
+}
+
+impl Message<ReleaseHeld> for Session {
+    type Reply = Vec<InputId>;
+
+    async fn handle(
+        &mut self,
+        _: ReleaseHeld,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if self.held.is_empty() {
+            return Vec::new();
+        }
+        let held = std::mem::take(&mut self.held);
+        let ids: Vec<InputId> = held.iter().filter_map(|(id, _)| *id).collect();
+        // Older than anything queued since: they go to the front, in their own order.
+        self.requeue_front(held);
+        self.shared
+            .rt
+            .publish(AgentEvent::QueueReleased {
+                session: self.shared.id,
+                ids: ids.clone(),
+            })
+            .await;
+        if self.inflight.is_none() {
+            let me = ctx.actor_ref().clone();
+            self.drain_queued_batches(&me, false).await;
+        }
+        ids
+    }
 }
 
 impl Message<UndoTurn> for Session {
@@ -3332,6 +3422,9 @@ impl Message<CancelTurn> for Session {
             }
             self.drop_queued(|_| true, "stopped by parent", true).await;
         } else if self.inflight.is_some() {
+            if m.hold_queue {
+                self.hold_queued().await;
+            }
             // 125 §4.10: the user's Stop preserves queued advisor steers as
             // cards — they land passively, nothing auto-resumes (D4).
             for (_, input) in self

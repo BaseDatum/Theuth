@@ -1795,6 +1795,66 @@
             "type": "object"
           },
           {
+            "description": "A `hold_queue` Stop kept these queued inputs out of the drain ([`Cancel::hold_queue`]):\nthey stay queued, `held: true` in [`QueuedInput`], and start no turn until released.",
+            "properties": {
+              "ids": {
+                "description": "The held inputs' ids, in queue order.",
+                "items": {
+                  "$ref": "#/components/schemas/event.agent_2eevents.output.InputId"
+                },
+                "type": "array"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.output.SessionId"
+                  }
+                ],
+                "description": "Session."
+              },
+              "type": {
+                "const": "QueueHeld",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "ids"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Held inputs went back to the normal drain ([`QueueReleaseHeld`]); each follows with\n`InputInjected` once it enters a turn. A discard is `InputWithdrawn` per id instead.",
+            "properties": {
+              "ids": {
+                "description": "The released inputs' ids, in queue order.",
+                "items": {
+                  "$ref": "#/components/schemas/event.agent_2eevents.output.InputId"
+                },
+                "type": "array"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.output.SessionId"
+                  }
+                ],
+                "description": "Session."
+              },
+              "type": {
+                "const": "QueueReleased",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "ids"
+            ],
+            "type": "object"
+          },
+          {
             "description": "145 §0.3: harness inputs parked behind a closed spoken window.",
             "properties": {
               "count": {
@@ -5525,6 +5585,66 @@
               "type",
               "session",
               "id"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A `hold_queue` Stop kept these queued inputs out of the drain ([`Cancel::hold_queue`]):\nthey stay queued, `held: true` in [`QueuedInput`], and start no turn until released.",
+            "properties": {
+              "ids": {
+                "description": "The held inputs' ids, in queue order.",
+                "items": {
+                  "$ref": "#/components/schemas/event.agent_2eevents.receiver.InputId"
+                },
+                "type": "array"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.receiver.SessionId"
+                  }
+                ],
+                "description": "Session."
+              },
+              "type": {
+                "const": "QueueHeld",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "ids"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Held inputs went back to the normal drain ([`QueueReleaseHeld`]); each follows with\n`InputInjected` once it enters a turn. A discard is `InputWithdrawn` per id instead.",
+            "properties": {
+              "ids": {
+                "description": "The released inputs' ids, in queue order.",
+                "items": {
+                  "$ref": "#/components/schemas/event.agent_2eevents.receiver.InputId"
+                },
+                "type": "array"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.receiver.SessionId"
+                  }
+                ],
+                "description": "Session."
+              },
+              "type": {
+                "const": "QueueReleased",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "ids"
             ],
             "type": "object"
           },
@@ -62375,6 +62495,10 @@
             },
             "type": "array"
           },
+          "held": {
+            "description": "A Stop with `hold_queue` kept this input out of the drain: it starts no turn until\n[`QueueReleaseHeld`]; withdraw or [`QueueDiscardHeld`] drops it. Absent (`false`) on every\nordinary queued input, so an older client reads the list unchanged.",
+            "type": "boolean"
+          },
           "id": {
             "allOf": [
               {
@@ -76406,6 +76530,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "held": {
+            "description": "A Stop with `hold_queue` kept this input out of the drain: it starts no turn until\n[`QueueReleaseHeld`]; withdraw or [`QueueDiscardHeld`] drops it. Absent (`false`) on every\nordinary queued input, so an older client reads the list unchanged.",
+            "type": "boolean"
           },
           "id": {
             "allOf": [
@@ -182721,6 +182849,19 @@
             ]
           },
           "x-theuth-aliases": []
+        },
+        {
+          "name": "hold_queue",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "holdQueue"
+          ]
         }
       ],
       "result": {
@@ -200627,6 +200768,84 @@
         },
         "x-theuth-receiverSchema": {
           "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "queue_discard_held",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "ids",
+          "required": false,
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/method.agent.input.InputId"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.output.InputId"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.receiver.InputId"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "queue_release_held",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.output.InputId"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.receiver.InputId"
+          },
+          "type": "array"
         }
       },
       "x-theuth-audience": "owner",

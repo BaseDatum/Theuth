@@ -43,8 +43,8 @@ use crate::cost::{MeterUpdate, Money, TokenTotals};
 use crate::durability::handoff;
 use crate::loop_::{
     AllowedPeerInput, AllowedUserInput, CancelPeerScope, CancelTurn, DISPLAY_OUTPUT_CHARS,
-    IsRunning, PEER_INTAKE, PeerInput, PeerMeta, QueuedInputs, SuppressPeerInputs, UserInput,
-    WithdrawInput, peer_wrapper, refuse_peer,
+    IsRunning, PEER_INTAKE, PeerInput, PeerMeta, QueuedInputs, ReleaseHeld, SuppressPeerInputs,
+    UserInput, WithdrawInput, peer_wrapper, refuse_peer,
 };
 use crate::store::Store;
 use crate::store::communication::CommError;
@@ -116,6 +116,10 @@ pub struct AcpChild {
     worked: bool,
     /// Inputs waiting for the connection or for the prompt in flight.
     queue: VecDeque<Queued>,
+    /// Inputs a `hold_queue` Stop took out of `queue` ([`CancelTurn::hold_queue`]): no `next`,
+    /// steer or `take_steers` sees them until [`ReleaseHeld`]; withdraw drops them. In memory
+    /// only, like `queue`; a dead connection fails them with it ([`Self::drain`]).
+    held: VecDeque<Queued>,
     /// The `session/prompt` in flight, or a continuation turn (06 §3.5).
     turn: Option<Turn>,
     /// `Agents::request_deadline`: how long a busy-refused prompt keeps retrying,
@@ -657,6 +661,7 @@ impl AcpChild {
             remote,
             worked: false,
             queue: VecDeque::new(),
+            held: VecDeque::new(),
             turn: None,
             deadline,
             retry: RETRY,
@@ -1949,6 +1954,25 @@ impl AcpChild {
         }
     }
 
+    /// A `hold_queue` Stop ([`CancelTurn::hold_queue`]): move every queued input that has an id
+    /// (the ones a client lists and can withdraw) into `held`, order kept, so the drain after
+    /// the cancelled turn skips them. Peer and synthetic inputs have no id and drain as ever.
+    async fn hold_queued(&mut self) {
+        let (take, keep): (VecDeque<Queued>, VecDeque<Queued>) = std::mem::take(&mut self.queue)
+            .into_iter()
+            .partition(|q| q.id.is_some() && !q.synthetic);
+        self.queue = keep;
+        let ids: Vec<InputId> = take.iter().filter_map(|q| q.id).collect();
+        self.held.extend(take);
+        if !ids.is_empty() {
+            self.publish(AgentEvent::QueueHeld {
+                session: self.id,
+                ids,
+            })
+            .await;
+        }
+    }
+
     /// A turn that never reached the harness (06 §8.7): the error is the
     /// assistant message, so `<subagent_result stop="error">` names the cause.
     async fn fail(&mut self, q: Queued, why: &str) {
@@ -1961,7 +1985,7 @@ impl AcpChild {
     /// supervisor and answered, so its ticket is consumed and its parent gets
     /// an error result instead of a silently vanished message.
     async fn drain(&mut self, why: &str) {
-        while let Some(q) = self.queue.pop_front() {
+        while let Some(q) = self.queue.pop_front().or_else(|| self.held.pop_front()) {
             self.fail(q, why).await;
         }
     }
@@ -2770,10 +2794,14 @@ impl Message<WithdrawInput> for AcpChild {
         WithdrawInput(id): WithdrawInput,
         _: &mut Context<Self, Self::Reply>,
     ) -> Result<String, String> {
-        let Some(at) = self.queue.iter().position(|q| q.id == Some(id)) else {
+        // A held input is withdrawn like any queued one (`DiscardHeld` is built on this).
+        let q = if let Some(at) = self.queue.iter().position(|q| q.id == Some(id)) {
+            self.queue.remove(at).expect("index checked")
+        } else if let Some(at) = self.held.iter().position(|q| q.id == Some(id)) {
+            self.held.remove(at).expect("index checked")
+        } else {
             return Err("not queued".into());
         };
-        let q = self.queue.remove(at).expect("index checked");
         if !self.has_steerable() {
             if let Some(h) = self.steer_timer.take() {
                 h.abort();
@@ -2797,17 +2825,51 @@ impl Message<QueuedInputs> for AcpChild {
     type Reply = Vec<QueuedInput>;
 
     async fn handle(&mut self, _: QueuedInputs, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.queue
-            .iter()
-            .filter_map(|q| {
+        // Held ones first: they are older than anything in `queue`.
+        let held = self.held.iter().map(|q| (q, true));
+        let queued = self.queue.iter().map(|q| (q, false));
+        held.chain(queued)
+            .filter_map(|(q, held)| {
                 Some(QueuedInput {
                     id: q.id?,
                     text: q.text.clone(),
                     channel: q.channel.clone(),
                     files: q.files.clone(),
+                    held,
                 })
             })
             .collect()
+    }
+}
+
+impl Message<ReleaseHeld> for AcpChild {
+    type Reply = Vec<InputId>;
+
+    async fn handle(
+        &mut self,
+        _: ReleaseHeld,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if self.held.is_empty() {
+            return Vec::new();
+        }
+        let ids: Vec<InputId> = self.held.iter().filter_map(|q| q.id).collect();
+        // Older than anything queued since: back to the front, in their own order.
+        while let Some(q) = self.held.pop_back() {
+            self.queue.push_front(q);
+        }
+        self.publish(AgentEvent::QueueReleased {
+            session: self.id,
+            ids: ids.clone(),
+        })
+        .await;
+        let me = ctx.actor_ref().clone();
+        if self.turn.is_some() {
+            self.arm_steer(&me);
+        } else {
+            self.next(&me).await;
+        }
+        ids
     }
 }
 
@@ -3136,6 +3198,8 @@ impl Message<CancelTurn> for AcpChild {
     async fn handle(&mut self, m: CancelTurn, ctx: &mut Context<Self, Self::Reply>) {
         if m.drain_queue {
             self.drop_queued(|_| true, "stopped by parent", true).await;
+        } else if m.hold_queue && self.turn.is_some() {
+            self.hold_queued().await;
         }
         if self.harness.is_none() {
             return;
@@ -5076,6 +5140,7 @@ pub(crate) mod tests {
             .tell(CancelTurn {
                 keep: None,
                 drain_queue: false,
+                hold_queue: false,
             })
             .await
             .unwrap();
@@ -6237,6 +6302,7 @@ pub(crate) mod tests {
             .tell(CancelTurn {
                 keep: None,
                 drain_queue: false,
+                hold_queue: false,
             })
             .await
             .unwrap();
@@ -8557,6 +8623,87 @@ reports:
         assert_eq!(text2, "second queued");
         rig.fake.end_turn(&p2);
         rig.until_finished().await;
+    }
+
+    /// `hold_queue` on an ACP child (same opt-in as the native loop): a Stop with it keeps the
+    /// identified queued inputs out of the drain after the cancelled turn — no prompt goes out,
+    /// they list `held` — and `ReleaseHeld` puts them back through `next`, in order. Withdraw
+    /// (and so `QueueDiscardHeld`) finds a held input too.
+    #[tokio::test]
+    async fn acp_hold_queue_stop_holds_then_release_runs_in_order() {
+        let mut rig = Rig::tuned(Duration::from_secs(60), |_| {}, true).await;
+        rig.input("first").await;
+        let (p1, text) = rig.fake.prompt().await;
+        assert_eq!(text, "first");
+        let ids = [InputId::new(), InputId::new()];
+        for (id, text) in ids.iter().zip(["held A", "held B"]) {
+            rig.actor
+                .tell(UserInput {
+                    channel: None,
+                    id: Some(*id),
+                    text: text.into(),
+                    files: Vec::new(),
+                    ticket: None,
+                    scope: None,
+                    defer: false,
+                    origin: None,
+                })
+                .await
+                .unwrap();
+        }
+        rig.actor
+            .tell(CancelTurn {
+                keep: None,
+                drain_queue: false,
+                hold_queue: true,
+            })
+            .await
+            .unwrap();
+        let m = rig.fake.next().await;
+        assert_eq!(m["method"], "session/cancel", "{m}");
+        rig.fake
+            .respond(&p1, PromptResponse::new(StopReason::Cancelled));
+        let events = rig.until_finished().await;
+        assert_eq!(stop_reasons(&events), ["cancelled"], "{events:?}");
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                AgentEvent::QueueHeld { ids: held, .. } if *held == ids
+            )),
+            "{events:?}"
+        );
+        // Nothing is prompted after the Stop, and both list as held.
+        rig.silent(Duration::from_millis(250)).await;
+        let listed = rig.actor.ask(QueuedInputs).await.unwrap();
+        assert_eq!(
+            listed.iter().map(|q| (q.id, q.held)).collect::<Vec<_>>(),
+            [(ids[0], true), (ids[1], true)],
+            "{listed:?}"
+        );
+
+        // Withdrawing one held input works like any queued one.
+        assert_eq!(
+            rig.actor.ask(WithdrawInput(ids[1])).await.unwrap(),
+            "held B"
+        );
+        let listed = rig.actor.ask(QueuedInputs).await.unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert!(listed[0].held && listed[0].id == ids[0]);
+
+        // Release: the remaining one runs through the normal drain.
+        assert_eq!(rig.actor.ask(ReleaseHeld).await.unwrap(), [ids[0]]);
+        let (p2, text2) = rig.fake.prompt().await;
+        assert_eq!(text2, "held A");
+        rig.fake.end_turn(&p2);
+        let events = rig.until_finished().await;
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                AgentEvent::InputInjected { id, .. } if *id == ids[0]
+            )),
+            "{events:?}"
+        );
+        assert!(rig.actor.ask(QueuedInputs).await.unwrap().is_empty());
     }
 
     /// Regression: on a freshly created root ACP session (e.g. `agy`, `claude-acp`,

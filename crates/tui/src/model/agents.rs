@@ -224,6 +224,7 @@ impl Model {
                         text: text.clone(),
                         channel: None,
                         files: Vec::new(),
+                        held: false,
                     });
                 }
                 return;
@@ -550,6 +551,9 @@ impl Model {
             | AgentEvent::SubagentSpawned { .. }
             | AgentEvent::MessageDelivered { .. }
             | AgentEvent::InputWithdrawn { .. }
+            // Held-queue state is the desktop's; the TUI's Stop never sets `hold_queue`.
+            | AgentEvent::QueueHeld { .. }
+            | AgentEvent::QueueReleased { .. }
             | AgentEvent::TitleChanged { .. }
             // "What's next?" chips are the desktop's.
             | AgentEvent::Suggestions { .. }
