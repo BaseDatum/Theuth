@@ -7744,6 +7744,10 @@ impl Turn {
         {
             tracing::warn!(session = %id, desk = %desk_id, "log ledger mirror todos: {e:#}");
         }
+        // Log mode keeps suggestions off: clear any a legacy blob migrated in.
+        if let Err(e) = self.shared.store.ledger_clear_suggestions(desk_id).await {
+            tracing::warn!(session = %id, desk = %desk_id, "log ledger clear suggestions: {e:#}");
+        }
         // Snapshot about to be rendered holds every change; clear this session's
         // pending change notes without touching sibling streams.
         self.shared.pending_ledger_notes.lock().clear();
@@ -20771,6 +20775,7 @@ mod tests {
                 op: "add".into(),
                 text: Some("Use staging cert".into()),
                 id: None,
+                pinned: None,
             })
             .await
             .unwrap();
@@ -20781,6 +20786,7 @@ mod tests {
                 op: "add".into(),
                 text: Some("Rotate ingress secret".into()),
                 id: None,
+                pinned: None,
             })
             .await
             .unwrap();
@@ -20800,6 +20806,91 @@ mod tests {
         let snap = t1.log_ledger_snapshot(&[], 1).await.expect("snapshot");
         assert!(snap.contains("[L1] [s0] Use staging cert"), "{snap}");
         assert!(snap.contains("[L2] [s1] Rotate ingress secret"), "{snap}");
+    }
+
+    /// Fix C: Log mode keeps suggestions off, so a legacy `endless_ledger`
+    /// blob's suggestions that migrate into `desk_ledger_meta` are cleared by
+    /// the next log snapshot; the open entries survive.
+    #[tokio::test]
+    async fn log_mode_clears_or_lapses_migrated_suggestions() {
+        use crate::endless::ledger::{Ledger, Section, Suggestion};
+
+        let dir = crate::test_dir("log-clears-suggestions");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+        let store = Store::open(&sessions_path, None).await.unwrap();
+        let log = crate::log_index::LogIndex::open(
+            log_path,
+            sessions_path,
+            crate::log_index::LogConfig::default(),
+        )
+        .await
+        .unwrap();
+        let desk = SessionId::new();
+        store
+            .create_session(desk, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        store
+            .set_session_memory(desk, MemoryMode::Log)
+            .await
+            .unwrap();
+
+        // A pre-Log ledger: two open entries and twenty owner suggestions.
+        let mut legacy = Ledger::default();
+        legacy
+            .apply(
+                &crate::endless::ledger::Op {
+                    section: "constraints".into(),
+                    op: "add".into(),
+                    text: Some("never force-push main".into()),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        legacy
+            .apply(
+                &crate::endless::ledger::Op {
+                    section: "goals".into(),
+                    op: "add".into(),
+                    text: Some("ship the ledger".into()),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        legacy.suggested = (0..20)
+            .map(|i| Suggestion {
+                id: format!("{i}+1"),
+                unit: i,
+                section: Section::Constraints,
+                text: format!("never touch thing {i}"),
+                created: 1,
+            })
+            .collect();
+        store
+            .endless_ledger_put(desk, &legacy.to_json())
+            .await
+            .unwrap();
+
+        let (mut s0, _rx) =
+            gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into()).await;
+        s0 = s0.with_kind(SessionKind::Chat).with_log(log.clone());
+        let t0 = Turn::new(
+            s0.shared.clone(),
+            Some(TurnId::new()),
+            CancellationToken::new(),
+            s0.state.take().unwrap(),
+        );
+        let snap = t0.log_ledger_snapshot(&[], 1).await.expect("snapshot");
+        assert!(snap.contains("never force-push main"), "{snap}");
+        assert!(snap.contains("ship the ledger"), "{snap}");
+        assert!(!snap.contains("never touch thing"), "{snap}");
+        let after = store.ledger_load(desk).await.unwrap();
+        assert!(after.suggested.is_empty(), "{:?}", after.suggested);
+        assert_eq!(after.entries.len(), 2);
     }
 
     #[tokio::test]

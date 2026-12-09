@@ -72,7 +72,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             LEDGER,
-            "Record goals, decisions and constraints in the user's own words when they are stated or change; close or replace them when they no longer hold; accept or drop the suggested ones (by their id).",
+            "Record goals, decisions and constraints in the user's own words when they are stated or change; close or replace them when they no longer hold; accept or drop the suggested ones (by their id; drop with id \"all\" drops every suggestion). Pin an owner correction that must hold all session (op add with pinned=true, or op pin / unpin on an existing id): pinned entries are listed first and never evicted from the snapshot.",
             serde_json::to_value(schemars::schema_for!(crate::endless::ledger::Op))
                 .unwrap_or_default(),
         ),
@@ -261,6 +261,37 @@ mod tests {
         assert_eq!(s[2].description, "The date and time of message id.");
         assert!(s[0].schema["properties"]["id"].is_object());
         assert!(s[1].schema["properties"]["limit"].is_object());
+    }
+
+    /// Fix B: the `ledger` tool advertises pinning (`pinned`, `pin`, `unpin`).
+    #[test]
+    fn ledger_spec_advertises_pinning_and_drop_all() {
+        let s = specs();
+        let ledger = &s[3];
+        assert_eq!(ledger.name, LEDGER);
+        assert!(
+            ledger.description.contains("pinned=true"),
+            "{}",
+            ledger.description
+        );
+        assert!(
+            ledger.description.contains("never evicted"),
+            "{}",
+            ledger.description
+        );
+        assert!(
+            ledger.schema["properties"]["pinned"].is_object(),
+            "{}",
+            ledger.schema
+        );
+        let op_doc = ledger.schema["properties"]["op"]["description"]
+            .as_str()
+            .unwrap_or("");
+        assert!(
+            op_doc.contains("pin | unpin") && op_doc.contains("id \"all\""),
+            "{op_doc}"
+        );
+        assert!(!ledger.schema["required"].to_string().contains("pinned"));
     }
 
     #[test]
