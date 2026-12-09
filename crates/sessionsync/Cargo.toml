@@ -36,6 +36,7 @@ tracing = { workspace = true }
 sqlx = { workspace = true }
 chrono = { workspace = true }
 parking_lot = { workspace = true }
+sha2 = { workspace = true }
 postcard = { version = "1", features = ["alloc"] }
 serde_json = { workspace = true }
 # The same session-extension bindings the store links; `apply.rs` calls
