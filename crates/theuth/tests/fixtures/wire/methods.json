@@ -559,6 +559,8 @@
   "notebook_overview_run",
   "notebook_overviews",
   "notebook_update",
+  "open_links_in_tile_get",
+  "open_links_in_tile_set",
   "packet_get",
   "path_complete",
   "pause_all_get",
