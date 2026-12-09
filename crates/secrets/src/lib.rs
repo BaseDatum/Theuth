@@ -1255,6 +1255,65 @@ pub async fn handle_when_open(rt: &Runtime) -> Option<Arc<Vault>> {
     wait_unsealed(&mut rx).await
 }
 
+/// Wakes [`actor_when_open`] as soon as [`finish_start`] registers [`SECRETS_ACTOR`].
+static ACTOR_READY: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Wait for [`SECRETS_ACTOR`] to become available: returns at once when already
+/// registered, waits across a sealed vault's late unseal (unlike
+/// [`Runtime::lookup_when`], which stops at `mark_plugins_started`), and
+/// returns `None` on permanent unavailability or `rt.shutdown`.
+pub async fn actor_when_open(rt: &Runtime) -> Option<kameo::actor::ActorRef<SecretsActor>> {
+    if let Some(a) = actor() {
+        return Some(a);
+    }
+    if seal::is_unavailable() {
+        return None;
+    }
+    let gate = match seal::installed() {
+        Some(g) => g,
+        None => {
+            if let Some(a) = rt.lookup_when::<SecretsActor>(SECRETS_ACTOR).await {
+                return Some(a);
+            }
+            // `SecretsPlugin` may have started sealed before `mark_plugins_started`.
+            seal::installed()?
+        }
+    };
+    let rx = gate.subscribe();
+    wait_actor_from(rt, rx, actor).await
+}
+
+/// Core wait behind [`actor_when_open`]: parks on `vault_rx` until unsealed
+/// (respecting `rt.shutdown`), then waits until `lookup` returns the
+/// registered [`SecretsActor`]. Factored so tests can drive a delayed unseal
+/// without mutating the process-global seal gate.
+pub async fn wait_actor_from<F>(
+    rt: &Runtime,
+    mut vault_rx: tokio::sync::watch::Receiver<VaultState>,
+    mut lookup: F,
+) -> Option<kameo::actor::ActorRef<SecretsActor>>
+where
+    F: FnMut() -> Option<kameo::actor::ActorRef<SecretsActor>>,
+{
+    tokio::select! {
+        () = rt.shutdown.cancelled() => return None,
+        v = wait_unsealed(&mut vault_rx) => {
+            v?;
+        }
+    }
+    loop {
+        let notified = ACTOR_READY.notified();
+        if let Some(a) = lookup() {
+            return Some(a);
+        }
+        tokio::select! {
+            () = rt.shutdown.cancelled() => return None,
+            () = notified => {}
+            () = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+    }
+}
+
 /// The mesh's Noise static private key (69 decision 1): the `mesh/device_key`
 /// row, created on first use. `Err` when the vault is unavailable. The caller
 /// (link) derives the keypair; secrets cannot name `link::Identity` without a
@@ -1428,6 +1487,7 @@ async fn finish_start(
     let externals = sa.externals();
     let actor = SecretsActor::spawn(sa);
     actor.register(SECRETS_ACTOR)?;
+    ACTOR_READY.notify_waiters();
     tokio::spawn(replicate(rt.clone(), vault.clone()));
     tokio::spawn(sweeper(rt.clone(), vault.clone()));
     if !cfg.tools {

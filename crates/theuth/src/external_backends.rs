@@ -13,7 +13,7 @@ use runtime::kameo::actor::ActorRef;
 use secrets::connections::{ConnConfig, SetArtifactSource};
 use secrets::external::ExternalBackend;
 use secrets::tools_send::{ArtifactRef, ArtifactSource};
-use secrets::{BackendFactory, ConnStore, RegisterBackendFactory, SECRETS_ACTOR, SecretsActor};
+use secrets::{BackendFactory, ConnStore, RegisterBackendFactory};
 
 /// Registers the factories once the secrets actor is up. Placed after `SecretsPlugin`.
 pub struct ExternalBackendsPlugin;
@@ -27,8 +27,8 @@ impl runtime::Plugin for ExternalBackendsPlugin {
     async fn start(self: Box<Self>, rt: &runtime::Runtime) -> anyhow::Result<()> {
         let rt = rt.clone();
         tokio::spawn(async move {
-            // `None` never comes back: the vault did not open, and nothing resolves externals.
-            let Some(actor) = rt.lookup_when::<SecretsActor>(SECRETS_ACTOR).await else {
+            // `None` never comes back: the vault is permanently unavailable or shutting down.
+            let Some(actor) = secrets::actor_when_open(&rt).await else {
                 return;
             };
             for f in factories() {
@@ -207,5 +207,63 @@ mod bitwarden {
                 tracing::warn!("secrets: bw credential {key} not saved: {e}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    use runtime::{Plugin as _, Runtime};
+    use secrets::connections::BuildProbe;
+    use secrets::{SecretsPlugin, Zeroizing};
+
+    #[tokio::test]
+    async fn external_backends_register_after_late_unseal() {
+        const PW: &str = "correct-horse-battery-staple";
+        let dir = tempfile::tempdir().unwrap();
+        secrets::envelope::init_password(dir.path(), PW).unwrap();
+
+        let rt = Runtime::new(Default::default(), dir.path().to_path_buf());
+        Box::new(SecretsPlugin).start(&rt).await.unwrap();
+        Box::new(ExternalBackendsPlugin).start(&rt).await.unwrap();
+        rt.mark_plugins_started();
+
+        let gate = secrets::seal::installed().expect("SecretsPlugin must install seal gate");
+        assert!(gate.is_sealed());
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        gate.unseal_password(Zeroizing::new(PW.into()))
+            .await
+            .unwrap();
+        let actor = tokio::time::timeout(Duration::from_secs(5), secrets::actor_when_open(&rt))
+            .await
+            .expect("SecretsActor should register after unseal")
+            .expect("SecretsActor should exist");
+
+        let probe = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match actor
+                    .ask(BuildProbe {
+                        conn: "prod".into(),
+                        cfg: ConnConfig::Aws {
+                            profile: None,
+                            region: "us-east-1".into(),
+                            kms_key_id: None,
+                            prefix: None,
+                        },
+                    })
+                    .await
+                {
+                    Ok(backend) => return backend,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
+        })
+        .await
+        .expect("AWS backend factory should register on SecretsActor after late unseal");
+        assert_eq!(probe.backend(), secrets_aws::BACKEND);
+        rt.shutdown.cancel();
     }
 }
