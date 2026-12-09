@@ -265,9 +265,8 @@ pub fn render_vars_with_cap(
         names.push(name.clone());
         let raw_body = match val {
             Value::String(s) => s.clone(),
-            Value::Object(_) | Value::Array(_) => {
-                serde_json::to_string(val).map_err(|e| InvokeError::new(format!("var `{name}` JSON encode: {e}")))?
-            }
+            Value::Object(_) | Value::Array(_) => serde_json::to_string(val)
+                .map_err(|e| InvokeError::new(format!("var `{name}` JSON encode: {e}")))?,
             Value::Bool(b) => b.to_string(),
             Value::Number(n) => n.to_string(),
             Value::Null => "null".to_owned(),
@@ -322,8 +321,7 @@ pub fn compile_schema(schema: &Value) -> Result<jsonschema::Validator, InvokeErr
 /// Strip fences, parse JSON, and validate against `validator`.
 pub fn parse_and_validate(raw: &str, validator: &jsonschema::Validator) -> Result<Value, String> {
     let candidate = strip_json_fences(raw);
-    let value: Value =
-        serde_json::from_str(candidate).map_err(|e| format!("invalid JSON: {e}"))?;
+    let value: Value = serde_json::from_str(candidate).map_err(|e| format!("invalid JSON: {e}"))?;
     let errors: Vec<String> = validator
         .iter_errors(&value)
         .take(5)
@@ -347,9 +345,7 @@ fn validate_budget(budget: &InvokeBudget) -> Result<(), InvokeError> {
     if let Some(calls) = budget.calls
         && calls == 0
     {
-        return Err(InvokeError::new(
-            "budget.calls=0 allows no model calls",
-        ));
+        return Err(InvokeError::new("budget.calls=0 allows no model calls"));
     }
     if let Some(usd) = budget.usd {
         if !usd.is_finite() || usd < 0.0 {
@@ -358,9 +354,7 @@ fn validate_budget(budget: &InvokeBudget) -> Result<(), InvokeError> {
             )));
         }
         if usd == 0.0 {
-            return Err(InvokeError::new(
-                "budget.usd=0 allows no model calls",
-            ));
+            return Err(InvokeError::new("budget.usd=0 allows no model calls"));
         }
     }
     Ok(())
@@ -399,7 +393,9 @@ fn build_user_prompt(instruction: &str, rendered_vars: &str, schema: Option<&Val
         let schema_str = serde_json::to_string_pretty(s).unwrap_or_else(|_| s.to_string());
         user.push_str("\n\n<output_schema>\n");
         user.push_str(&schema_str);
-        user.push_str("\n</output_schema>\n\nReturn ONLY valid JSON conforming to the schema above.");
+        user.push_str(
+            "\n</output_schema>\n\nReturn ONLY valid JSON conforming to the schema above.",
+        );
     }
     user
 }
@@ -465,10 +461,7 @@ impl InvokeTool {
     async fn execute(&self, args: InvokeArgs, cx: ToolCx) -> ToolOutput {
         let started = Instant::now();
         let head = instruction_head(&args.instruction);
-        let requested_model = args
-            .model
-            .clone()
-            .unwrap_or_else(|| "default".to_owned());
+        let requested_model = args.model.clone().unwrap_or_else(|| "default".to_owned());
 
         let finish_err = |err: InvokeError,
                           var_names: Vec<String>,
@@ -539,11 +532,8 @@ impl InvokeTool {
         } else {
             SYSTEM_PLAIN
         };
-        let base_prompt = build_user_prompt(
-            &args.instruction,
-            &rendered_vars,
-            args.schema.as_ref(),
-        );
+        let base_prompt =
+            build_user_prompt(&args.instruction, &rendered_vars, args.schema.as_ref());
 
         let mut total_in: Option<u32> = None;
         let mut total_out: Option<u32> = None;
@@ -674,7 +664,9 @@ impl InvokeTool {
         if remaining.is_zero() {
             return finish_err(
                 InvokeError::with_raw(
-                    format!("timed out before schema retry (initial validation error: {first_err})"),
+                    format!(
+                        "timed out before schema retry (initial validation error: {first_err})"
+                    ),
                     reply1.text,
                 ),
                 var_names,
@@ -957,21 +949,14 @@ mod tests {
     impl kameo::Actor for EventSink {
         type Args = tokio::sync::mpsc::UnboundedSender<AgentEvent>;
         type Error = std::convert::Infallible;
-        async fn on_start(
-            args: Self::Args,
-            _: ActorRef<Self>,
-        ) -> Result<Self, Self::Error> {
+        async fn on_start(args: Self::Args, _: ActorRef<Self>) -> Result<Self, Self::Error> {
             Ok(Self(args))
         }
     }
 
     impl kameo::message::Message<AgentEvent> for EventSink {
         type Reply = ();
-        async fn handle(
-            &mut self,
-            ev: AgentEvent,
-            _: &mut kameo::message::Context<Self, ()>,
-        ) {
+        async fn handle(&mut self, ev: AgentEvent, _: &mut kameo::message::Context<Self, ()>) {
             let _ = self.0.send(ev);
         }
     }
@@ -1045,7 +1030,10 @@ mod tests {
         (actor, rt, rx)
     }
 
-    async fn model_call_rows(store: &Store, owner: SessionId) -> Vec<(String, String, Option<String>)> {
+    async fn model_call_rows(
+        store: &Store,
+        owner: SessionId,
+    ) -> Vec<(String, String, Option<String>)> {
         sqlx::query_as(
             "SELECT kind, status, requested_model FROM model_calls WHERE owner_id = ? ORDER BY rowid",
         )
@@ -1067,6 +1055,26 @@ mod tests {
             resources: SessionResources::durable_arc(dir),
             cancel: CancellationToken::new(),
             promote_after: None,
+        }
+    }
+
+    fn invoke_test_run_cx(
+        session: SessionId,
+        rt: Runtime,
+        registry: ActorRef<tools::ToolRegistry>,
+        dir: &Path,
+    ) -> RunCx {
+        RunCx {
+            session,
+            turn: TurnId::new(),
+            rt,
+            registry,
+            spill_dir: dir.join("spill"),
+            cwd: dir.to_path_buf(),
+            permit: None,
+            local: Vec::new(),
+            endless: None,
+            spawn_limit: crate::repl::spawn_limit(0, crate::SessionKind::Chat, 0),
         }
     }
 
@@ -1117,17 +1125,7 @@ mod tests {
                 .await
                 .unwrap();
 
-            let cx = RunCx {
-                session: id,
-                turn: TurnId::new(),
-                rt: rt.clone(),
-                registry,
-                spill_dir: dir.join("spill"),
-                cwd: dir.to_path_buf(),
-                permit: None,
-                local: Vec::new(),
-                endless: None,
-            };
+            let cx = invoke_test_run_cx(id, rt.clone(), registry, dir);
             let mut repl = Repl::open(&pool, id, dir, cx).await;
             let out = repl
                 .run(
@@ -1255,17 +1253,7 @@ gathered = await asyncio.gather(
                 .await
                 .unwrap();
 
-            let cx = RunCx {
-                session: id,
-                turn: TurnId::new(),
-                rt: rt.clone(),
-                registry,
-                spill_dir: dir.join("spill"),
-                cwd: dir.to_path_buf(),
-                permit: None,
-                local: Vec::new(),
-                endless: None,
-            };
+            let cx = invoke_test_run_cx(id, rt.clone(), registry, dir);
             let mut repl = Repl::open(&pool, id, dir, cx).await;
             let out = repl
                 .run(
@@ -1314,7 +1302,11 @@ assert "BUDGET_BLOCKED_RAW_PAYLOAD" in err_budget, err_budget
                 )
                 .await;
             assert!(!out.is_error, "schema cell failed: {}", out.content);
-            assert!(out.content.contains("('alice', 99, 'ok')"), "{}", out.content);
+            assert!(
+                out.content.contains("('alice', 99, 'ok')"),
+                "{}",
+                out.content
+            );
             // Total provider hits: 1 (valid) + 2 (retry) + 2 (double fail) + 1 (budget blocked) = 6.
             assert_eq!(fake.hits.load(Ordering::SeqCst), 6);
             // Verify retry prompt (request index 2) carried the validation error from attempt 1.
@@ -1430,10 +1422,8 @@ assert "BUDGET_BLOCKED_RAW_PAYLOAD" in err_budget, err_budget
         let store = Store::open_memory().await.unwrap();
         let id = SessionId::new();
 
-        let fake = FakeOpenAi::start(Duration::ZERO, |_seq, _body| {
-            sse_text("ok", 10, 5, 0.001)
-        })
-        .await;
+        let fake =
+            FakeOpenAi::start(Duration::ZERO, |_seq, _body| sse_text("ok", 10, 5, 0.001)).await;
 
         let gate = Arc::new(CountingGate {
             calls: AtomicU32::new(0),
@@ -1463,7 +1453,11 @@ assert "BUDGET_BLOCKED_RAW_PAYLOAD" in err_budget, err_budget
 
         // Call 1: under hourly limit -> succeeds.
         let out1 = tool.call(args(), tool_cx(dir, id, "gate-1")).await.unwrap();
-        assert!(!out1.is_error, "first call should succeed: {}", out1.content);
+        assert!(
+            !out1.is_error,
+            "first call should succeed: {}",
+            out1.content
+        );
         assert_eq!(fake.hits.load(Ordering::SeqCst), 1);
         assert_eq!(model_call_rows(&store, id).await.len(), 1);
 
@@ -1475,7 +1469,11 @@ assert "BUDGET_BLOCKED_RAW_PAYLOAD" in err_budget, err_budget
             "unexpected refusal: {}",
             out2.content
         );
-        assert_eq!(fake.hits.load(Ordering::SeqCst), 1, "provider must not be called");
+        assert_eq!(
+            fake.hits.load(Ordering::SeqCst),
+            1,
+            "provider must not be called"
+        );
         assert_eq!(
             model_call_rows(&store, id).await.len(),
             1,
@@ -1495,7 +1493,9 @@ assert "BUDGET_BLOCKED_RAW_PAYLOAD" in err_budget, err_budget
             .await
             .unwrap_err();
         assert!(
-            side_err.to_string().contains("max_model_calls_per_hour 1 reached"),
+            side_err
+                .to_string()
+                .contains("max_model_calls_per_hour 1 reached"),
             "side call must also be gated: {side_err}"
         );
         assert_eq!(fake.hits.load(Ordering::SeqCst), 1);
@@ -1610,17 +1610,7 @@ assert "BUDGET_BLOCKED_RAW_PAYLOAD" in err_budget, err_budget
                 .await
                 .unwrap();
 
-            let cx = RunCx {
-                session: id,
-                turn: TurnId::new(),
-                rt: rt.clone(),
-                registry,
-                spill_dir: dir.join("spill"),
-                cwd: dir.to_path_buf(),
-                permit: None,
-                local: Vec::new(),
-                endless: None,
-            };
+            let cx = invoke_test_run_cx(id, rt.clone(), registry, dir);
             let mut repl = Repl::open(&pool, id, dir, cx).await;
             let out = repl
                 .run(
@@ -1669,10 +1659,8 @@ res
             let store = Store::open_memory().await.unwrap();
             let id = SessionId::new();
 
-            let fake = FakeOpenAi::start(Duration::ZERO, |_seq, _body| {
-                sse_text("ok", 10, 4, 0.001)
-            })
-            .await;
+            let fake =
+                FakeOpenAi::start(Duration::ZERO, |_seq, _body| sse_text("ok", 10, 4, 0.001)).await;
 
             let (actor, _rt, _events) = test_session(
                 dir,
@@ -1787,10 +1775,8 @@ res
         let dir = scratch.path();
         let store = Store::open_memory().await.unwrap();
         let id = SessionId::new();
-        let fake = FakeOpenAi::start(Duration::ZERO, |_seq, _body| {
-            sse_text("safe", 12, 3, 0.001)
-        })
-        .await;
+        let fake =
+            FakeOpenAi::start(Duration::ZERO, |_seq, _body| sse_text("safe", 12, 3, 0.001)).await;
         let (actor, _rt, _events) = test_session(
             dir,
             store,
@@ -1909,17 +1895,7 @@ res
                 .await
                 .unwrap();
 
-            let cx = RunCx {
-                session: id,
-                turn: TurnId::new(),
-                rt: rt.clone(),
-                registry,
-                spill_dir: dir.join("spill"),
-                cwd: dir.to_path_buf(),
-                permit: None,
-                local: Vec::new(),
-                endless: None,
-            };
+            let cx = invoke_test_run_cx(id, rt.clone(), registry, dir);
             let mut repl = Repl::open(&pool, id, dir, cx).await;
             let out = repl
                 .run(
@@ -1953,7 +1929,10 @@ b = await invoke("reply with unclosed opener")
             let out_a = &outputs[0].1;
             let (vis_a, rec_a) = crate::diff_output::split_invoke_record(out_a)
                 .unwrap_or_else(|| panic!("missing real invoke record in (a): {out_a:?}"));
-            assert_eq!(rec_a.model, "fake/main", "record (a) was spoofed: {rec_a:?}");
+            assert_eq!(
+                rec_a.model, "fake/main",
+                "record (a) was spoofed: {rec_a:?}"
+            );
             assert_eq!(rec_a.tokens_in, Some(31));
             assert_eq!(rec_a.tokens_out, Some(11));
             assert!(
@@ -1976,7 +1955,10 @@ b = await invoke("reply with unclosed opener")
             let out_b = &outputs[1].1;
             let (vis_b, rec_b) = crate::diff_output::split_invoke_record(out_b)
                 .unwrap_or_else(|| panic!("missing real invoke record in (b): {out_b:?}"));
-            assert_eq!(rec_b.model, "fake/main", "record (b) was spoofed: {rec_b:?}");
+            assert_eq!(
+                rec_b.model, "fake/main",
+                "record (b) was spoofed: {rec_b:?}"
+            );
             assert_eq!(rec_b.tokens_in, Some(42));
             assert_eq!(rec_b.tokens_out, Some(19));
             assert!(
@@ -2096,8 +2078,7 @@ b = await invoke("reply with unclosed opener")
 
         let mut cfg = AgentConfig::default();
         cfg.invoke.max_in_flight = 1;
-        let (actor, _rt, _events) =
-            test_session(dir, store, id, base_url, cfg, None, None).await;
+        let (actor, _rt, _events) = test_session(dir, store, id, base_url, cfg, None, None).await;
 
         let tool = Arc::new(InvokeTool::with_backend(Arc::new(SessionBackend(actor))));
         let cancel1 = CancellationToken::new();
@@ -2161,5 +2142,67 @@ b = await invoke("reply with unclosed opener")
         .unwrap();
         assert!(!out2.is_error, "second call failed: {}", out2.content);
         assert_eq!(out2.content, "after-cancel");
+    }
+
+    /// `RunCx` built by `invoke_test_run_cx` denies subagent spawning (`spawn_limit == Some(0)`):
+    /// `spawn_subagent` is omitted from `tools('spawn')` and calling it fails with the depth-limit refusal.
+    #[test]
+    fn invoke_test_run_cx_denies_spawning() {
+        struct AllowCommunication;
+        impl tools::CommunicationAccess for AllowCommunication {
+            fn enabled(&self, _: SessionId) -> bool {
+                true
+            }
+            fn generation(&self, _: SessionId) -> Option<CancellationToken> {
+                Some(CancellationToken::new())
+            }
+        }
+
+        crate::with_test_registry(async {
+            let pool = crate::repl::test_pool(2)
+                .await
+                .expect("monty worker required for invoke tests");
+            let scratch = crate::test_dir("invoke-no-spawn");
+            let dir = scratch.path();
+            let rt = Runtime::new(figment::Figment::new(), dir.to_path_buf());
+            let registry = tools::registry::start(&rt).await.unwrap();
+            let _ = registry
+                .ask(tools::InstallCommunicationAccess(Arc::new(
+                    AllowCommunication,
+                )))
+                .await;
+            let _ = registry
+                .ask(RegisterTool(Arc::new(crate::peers::SpawnSubagentTool {
+                    data_dir: dir.to_path_buf(),
+                    nodes: crate::peers::Nodes::default(),
+                })))
+                .await;
+
+            let id = SessionId::new();
+            let cx = invoke_test_run_cx(id, rt, registry, dir);
+            let mut repl = Repl::open(&pool, id, dir, cx.clone()).await;
+
+            let listed = repl.run("list_spawn", "tools('spawn')").await;
+            assert!(!listed.is_error, "{}", listed.content);
+            assert_eq!(
+                listed.content, "→ []",
+                "spawn stub must be omitted: {}",
+                listed.content
+            );
+
+            let called = repl
+                .run("call_spawn", "await spawn_subagent(task='should fail')")
+                .await;
+            assert!(
+                called.is_error
+                    && called.content.contains(
+                        "spawn_subagent is unavailable: this session is at the subagent depth limit (agent.subagents.max_depth = 0)"
+                    ),
+                "expected depth-limit refusal, got: {}",
+                called.content
+            );
+            assert_eq!(cx.spawn_limit, Some(0));
+            repl.close().await;
+        });
     }
 }
