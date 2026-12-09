@@ -44,7 +44,7 @@ vi.mock('@/components/chat/BroadcastDialog', () => ({ BroadcastDialog: () => nul
 vi.mock('@/components/chat/NewChatPane', () => ({ NewChatOnMenu: () => null, machineRows: () => [], openNewChat: vi.fn() }))
 vi.mock('./SearchTrigger', () => ({ SearchTrigger: () => null }))
 vi.mock('./SessionList', () => ({ SessionList: () => null }))
-vi.mock('./Desks', () => ({ Desks: () => null }))
+vi.mock('./Desks', () => ({ Desks: () => createElement('li', { 'data-desks-section': '' }) }))
 vi.mock('./Rail', async (original) => ({ ...(await original<typeof RailModule>()), RailSections: () => createElement('div', { 'data-rail-sections': '' }) }))
 
 let unmount = async () => {}
@@ -464,7 +464,7 @@ test('Inbox is the first row, Spaces sits directly below Inbox with Eye icon, an
   expect(wsItem.querySelectorAll('li').length).toBe(0)
   expect(wsItem.querySelector('button[aria-label="Switch space"]')).toBeNull()
 
-  // On expanded desktop, clicking Spaces opens the anchored Spaces popover (not the centered switcher dialog).
+  // On expanded desktop, a keyboard-style click (detail 0) toggles the anchored Spaces popover (not the centered switcher dialog).
   const switcherSpy = vi.fn()
   window.addEventListener('theuth:workspace-switcher', switcherSpy)
   try {
@@ -482,12 +482,12 @@ test('Inbox is the first row, Spaces sits directly below Inbox with Eye icon, an
     expect(document.body.querySelector('[data-spaces-popover]')).toBeNull()
     expect(navigate).toHaveBeenCalledTimes(1)
 
-    // Right-click on expanded desktop also opens the popover instead of the centered dialog.
+    // Right-click on expanded desktop opens the centered switcher dialog (same as the collapsed rail), not the popover.
     await act(async () => {
       spacesBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
     })
-    expect(switcherSpy).not.toHaveBeenCalled()
-    expect(document.body.querySelector('[data-slot="popover-content"] [data-spaces-popover]')).not.toBeNull()
+    expect(switcherSpy).toHaveBeenCalledTimes(1)
+    expect(document.body.querySelector('[data-slot="popover-content"] [data-spaces-popover]')).toBeNull()
   } finally {
     window.removeEventListener('theuth:workspace-switcher', switcherSpy)
   }
@@ -895,11 +895,29 @@ const seedDecks = (qc: QueryClient) =>
     pinnedDeck('d-unpinned', 'Scratchpad', null),
   ])
 
-test('pinned decks get one row each right after Library, in pin order, with their icon, colour and label; none pinned adds nothing', async () => {
+test('pinned decks get one row each after Costs and before the desks, in pin order, with their icon, colour and label; none pinned adds nothing', async () => {
   await mount({ seed: seedDecks })
   const labels = [...document.querySelectorAll<HTMLElement>('[data-sidebar="content"] [data-sidebar="menu-item"]')].map((el) => el.textContent?.trim() ?? '')
+  const short = (t: string) => t.replace(/^(Library|Vault|Costs).*/, '$1')
   const lib = labels.findIndex((t) => t.startsWith('Library'))
-  expect(labels.slice(lib, lib + 4).map((t) => t.replace(/^(Library|Vault).*/, '$1'))).toEqual(['Library', 'Ops', 'Release Radar', 'Vault'])
+  expect(labels.slice(lib, lib + 2).map(short)).toEqual(['Library', 'Vault'])
+  const costs = labels.findIndex((t) => t.startsWith('Costs'))
+  expect(costs).toBeGreaterThan(lib)
+  expect(labels.slice(costs, costs + 3).map(short)).toEqual(['Costs', 'Ops', 'Release Radar'])
+  // Document order: Library < Vault < Costs < every pinned row (pin order) < the Desks section.
+  const after = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+  const pinnedRows = [...document.querySelectorAll<HTMLElement>('[data-pinned-deck-row]')]
+  const desks = document.querySelector('[data-desks-section]')!
+  expect(pinnedRows.map((el) => el.getAttribute('data-pinned-deck-row'))).toEqual(['d-first', 'd-second'])
+  expect(after(row('Library').item, row('Costs').item)).toBe(true)
+  for (const el of pinnedRows) {
+    expect(after(row('Library').item, el)).toBe(true)
+    expect(after(row('Vault').item, el), 'pinned rows are not between Library and Vault').toBe(true)
+    expect(after(row('Costs').item, el)).toBe(true)
+    expect(after(el, desks)).toBe(true)
+  }
+  expect(row('Costs').item.nextElementSibling).toBe(pinnedRows[0])
+  expect(pinnedRows.at(-1)!.nextElementSibling).toBe(desks)
   expect(labels.some((t) => t.startsWith('Scratchpad'))).toBe(false)
   const ops = document.querySelector<HTMLElement>('[data-pinned-deck-row="d-first"]')!
   const link = ops.querySelector('a')!
@@ -917,6 +935,14 @@ test('pinned decks get one row each right after Library, in pin order, with thei
   await unmount()
   await mount()
   expect(document.querySelector('[data-pinned-deck-row]')).toBeNull()
+  // No pinned decks: Costs is directly followed by the Desks section, no wrapper, header or gap between.
+  expect(row('Costs').item.nextElementSibling).toBe(document.querySelector('[data-desks-section]'))
+
+  await unmount()
+  await mount({ open: false })
+  const railNav = document.querySelector('nav[aria-label="Sidebar"]')!
+  expect(railNav.querySelector('[data-pinned-deck-rail]')).toBeNull()
+  expect(railNav.querySelector(':scope > a[aria-label="Costs"]')!.nextElementSibling).toBe(railNav.querySelector(':scope > [role="separator"]'))
 })
 
 test('the open deck\'s row is the active one; opening: plain click follows the link, the pane button splits beside, shift-click opens a window', async () => {
@@ -964,7 +990,7 @@ test('the open deck\'s row is the active one; opening: plain click follows the l
   expect(ws.view(leaf)!.panelId).not.toBe(ws.view('a')!.panelId)
 })
 
-test('collapsed rail: one icon per pinned deck after Library, in pin order, with icon, colour, hover label, active state and open actions', async () => {
+test('collapsed rail: one icon per pinned deck after Costs (before the separator), in pin order, with icon, colour, hover label, active state and open actions', async () => {
   const ws = tiling(['a'])
   usePanes.getState().select('a')
   mockEnv.pathname = '/decks/d-first'
@@ -973,7 +999,22 @@ test('collapsed rail: one icon per pinned deck after Library, in pin order, with
     ...document.querySelectorAll<HTMLElement>('nav[aria-label="Sidebar"] > a[aria-label], nav[aria-label="Sidebar"] > button[aria-label]'),
   ].map((el) => el.getAttribute('aria-label'))
   const lib = navLabels.indexOf('Library')
-  expect(navLabels.slice(lib, lib + 4)).toEqual(['Library', 'Ops', 'Release Radar', 'Vault'])
+  expect(navLabels.slice(lib, lib + 2)).toEqual(['Library', 'Vault'])
+  const costs = navLabels.indexOf('Costs')
+  expect(navLabels.slice(costs, costs + 3)).toEqual(['Costs', 'Ops', 'Release Radar'])
+  // Costs < pinned decks (pin order) < the rail separator that precedes RailSections.
+  const railNav = document.querySelector('nav[aria-label="Sidebar"]')!
+  const costsItem = railNav.querySelector<HTMLElement>(':scope > a[aria-label="Costs"]')!
+  const railDecks = [...railNav.querySelectorAll<HTMLElement>(':scope > a[data-pinned-deck-rail]')]
+  const separator = railNav.querySelector<HTMLElement>(':scope > [role="separator"]')!
+  const sections = railNav.querySelector<HTMLElement>('[data-rail-sections]')!
+  expect(railDecks.map((el) => el.getAttribute('data-pinned-deck-rail'))).toEqual(['d-first', 'd-second'])
+  for (const el of railDecks) {
+    expect(costsItem.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(el.compareDocumentPosition(separator) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(el.compareDocumentPosition(sections) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  }
+  expect(railDecks.at(-1)!.nextElementSibling).toBe(separator)
   const ops = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[data-pinned-deck-rail="d-first"]')!
   const radar = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[data-pinned-deck-rail="d-second"]')!
   expect(ops.getAttribute('href')).toBe('/decks/d-first')
