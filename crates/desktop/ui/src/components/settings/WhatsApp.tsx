@@ -7,7 +7,6 @@ import { notify as toast } from '@/lib/notify'
 import { AllowList, ChannelStatusRow, useChannelEvents } from '@/components/settings/Channels'
 import { Dot, Row, Section, useAction } from '@/components/settings/shared'
 import { OwnerRow } from '@/components/settings/OwnerRow'
-import { WHATSAPP_OWNER_SET, ownerSetApi } from '@/components/settings/owner-set'
 import { useLinkWatch } from '@/components/settings/useLinkWatch'
 import {
   AlertDialog,
@@ -76,7 +75,7 @@ export function whatsappState(s: WhatsAppStatus): string {
 /** Channels › WhatsApp: the linked account, linking this device, the owner and allowed numbers. */
 export function WhatsApp() {
   const canQuery1 = useQuerySupport(["whatsapp_status"])
-  const canSetOwner = useQuerySupport([WHATSAPP_OWNER_SET])
+  const canSetOwner = useQuerySupport(['whatsapp_owner_set'])
   const api = useApi()
   useChannelEvents('whatsapp.events@1', queryKeys.whatsapp)
   const status = useQuery({ enabled: canQuery1, queryKey: queryKeys.whatsapp, queryFn: () => api.whatsapp_status() })
@@ -86,7 +85,7 @@ export function WhatsApp() {
   const allow = useAction((n: string) => api.whatsapp_allow(n), { keys })
   const remove = useAction((n: string) => api.whatsapp_remove_allowed(n), { keys })
   // The owner row shows its own error inline, not as a toast.
-  const ownerSet = useAction((owner: string) => ownerSetApi(api).whatsapp_owner_set({ owner }), { keys, onError: () => undefined })
+  const ownerSet = useAction((owner: string) => api.whatsapp_owner_set(owner), { keys, onError: () => undefined })
   const s = status.data
   // The QR is the live status, never the Link call's own answer: a renewal replaces it and any other state drops it.
   const linkUrl = s?.state?.type === 'LinkUrl' ? s.state.url : null

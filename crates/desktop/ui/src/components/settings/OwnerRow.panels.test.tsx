@@ -75,7 +75,7 @@ describe.each(panels)('$name owner number', ({ ch, Panel, key }) => {
     hoisted.status = status(state, owner, registered)
     rpc('status').mockImplementation(async () => hoisted.status)
     rpc('link_watch').mockResolvedValue(null)
-    rpc('owner_set').mockImplementation(async ({ owner }: { owner: string }) => ({ owner }))
+    rpc('owner_set').mockImplementation(async (owner: string) => ({ owner }))
   }
 
   it('shows the current owner, and "Not set" when the status owner is empty or "-"', async () => {
@@ -116,7 +116,7 @@ describe.each(panels)('$name owner number', ({ ch, Panel, key }) => {
     await type(m, '+1 (409) 519-3333')
     await save(m)
     expect(rpc('owner_set')).toHaveBeenCalledTimes(1)
-    expect(rpc('owner_set')).toHaveBeenCalledWith({ owner: NUMBER })
+    expect(rpc('owner_set')).toHaveBeenCalledWith(NUMBER)
     expect(m.host.textContent).not.toContain('Not set')
     expect(m.host.textContent).toContain(NUMBER)
     expect(field(m)!.value).toBe(NUMBER)
@@ -141,7 +141,7 @@ describe.each(panels)('$name owner number', ({ ch, Panel, key }) => {
     expect(m.host.textContent).toContain('linked as +15551234567')
     await type(m, NUMBER)
     await save(m)
-    expect(rpc('owner_set')).toHaveBeenCalledWith({ owner: NUMBER })
+    expect(rpc('owner_set')).toHaveBeenCalledWith(NUMBER)
     for (const n of ['link', 'unlink', 'link_watch']) expect(rpc(n)).not.toHaveBeenCalled()
     expect(m.host.textContent).toContain('linked as +15551234567')
     expect(button(m.host, 'Unlink')).toBeTruthy()
@@ -156,7 +156,7 @@ describe.each(panels)('$name owner number', ({ ch, Panel, key }) => {
     expect(field(m)).toBeTruthy()
     await type(m, NUMBER)
     await save(m)
-    expect(rpc('owner_set')).toHaveBeenCalledWith({ owner: NUMBER })
+    expect(rpc('owner_set')).toHaveBeenCalledWith(NUMBER)
     for (const n of ['link', 'unlink', 'link_watch']) expect(rpc(n)).not.toHaveBeenCalled()
     expect(m.host.textContent).toContain('Not linked — press Link')
     expect(button(m.host, 'Link')).toBeTruthy()
