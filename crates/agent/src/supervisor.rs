@@ -16370,8 +16370,10 @@ impl Message<HarnessHook> for Agents {
 }
 
 /// `ask` → `Result<Vec<acp::ConfigOption>, String>` (75 §8): the config
-/// options of `session`'s live harness process; `Err` when the session is
-/// not an ACP child or its process is gone.
+/// options of `session`'s external harness — live when the process is running,
+/// else the last-known cached options overlaid with any recorded pending
+/// choices (empty when never connected). `Err` when `session` is not an
+/// external harness.
 #[cfg(not(target_os = "ios"))]
 #[derive(Clone, Copy, Debug)]
 pub struct HarnessOptions {
@@ -16380,10 +16382,12 @@ pub struct HarnessOptions {
 }
 
 /// `ask` → `Result<acp::SetOptionResult, String>` (75 §8): set one config
-/// option on `session`'s live harness — `config_id` is the option's id or the
-/// alias `model` / `effort`, `value` one of its listed values. Mid-turn the
-/// change is queued for the turn's end (`pending: true`). A missing option
-/// or an unlisted value is refused with the list.
+/// option on `session`'s external harness — `config_id` is the option's id or
+/// the alias `model` / `effort`, `value` one of its listed values. Mid-turn
+/// the change is queued for the turn's end (`pending: true`). When the harness
+/// is parked or not running, the choice is validated against the cached option
+/// set, persisted for the next connect/relaunch, and applied before the next
+/// prompt runs. A missing option or an unlisted value is refused with the list.
 #[cfg(not(target_os = "ios"))]
 #[derive(Clone, Debug)]
 pub struct SetHarnessOption {
@@ -16397,20 +16401,62 @@ pub struct SetHarnessOption {
 
 #[cfg(not(target_os = "ios"))]
 impl Agents {
-    /// The live ACP actor of `session`; the refusal otherwise. Never resumes
-    /// a stopped child: a gone process has no options to show or set.
-    async fn harness_actor(&self, session: SessionId) -> Result<ActorRef<AcpChild>, String> {
-        let row = self.stored(session).await?;
-        if row.agent.is_none() {
-            return Err("not an external harness; use set_model / set_effort".into());
+    /// Cached options for an external-harness session whose ACP actor is
+    /// parked, cold (after restart), or otherwise not running (empty when
+    /// never connected).
+    async fn cached_harness_options(
+        &self,
+        session: SessionId,
+    ) -> Result<Vec<acp::ConfigOption>, String> {
+        let (mut options, pending) = self
+            .store
+            .harness_options_state(session)
+            .await
+            .map_err(|e| e.to_string())?;
+        crate::acp_child::overlay_cached_options(&mut options, &pending);
+        Ok(options)
+    }
+
+    /// Record an option change on a parked/stopped external-harness session;
+    /// persisted in `harness_options` and applied on the next connect/relaunch
+    /// before any prompt runs.
+    async fn record_parked_harness_option(
+        &self,
+        session: SessionId,
+        agent: &str,
+        config_id: &str,
+        value: &str,
+    ) -> Result<acp::SetOptionResult, String> {
+        let (mut options, mut pending) = self
+            .store
+            .harness_options_state(session)
+            .await
+            .map_err(|e| e.to_string())?;
+        crate::acp_child::overlay_cached_options(&mut options, &pending);
+        let recorded = crate::acp_child::record_cached_option(
+            agent,
+            &mut options,
+            &mut pending,
+            config_id,
+            value,
+        )?;
+        self.store
+            .save_harness_options_state(session, &options, &pending)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(model) = recorded.model {
+            if let Err(e) = self.store.set_harness_model(session, &model).await {
+                tracing::warn!(session = %session, "set_harness_model: {e:#}");
+            } else {
+                self.rt
+                    .publish(AgentEvent::HarnessModelChanged { session, model })
+                    .await;
+            }
         }
-        match self.live(session) {
-            Some(LiveActor::Acp(a)) => Ok(a.clone()),
-            _ => Err(format!(
-                "{}: harness process not running",
-                row.agent.unwrap_or_default()
-            )),
-        }
+        Ok(acp::SetOptionResult {
+            options,
+            pending: false,
+        })
     }
 }
 
@@ -16423,12 +16469,20 @@ impl Message<HarnessOptions> for Agents {
         m: HarnessOptions,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.harness_actor(m.session)
-            .await?
-            .ask(crate::acp_child::HarnessOptions)
-            .await
-            // `SendError::HandlerError` displays as the inner `String`.
-            .map_err(|e| e.to_string())
+        let row = self.stored(m.session).await?;
+        if row.agent.is_none() {
+            return Err("not an external harness; use set_model / set_effort".into());
+        }
+        if let Some(LiveActor::Acp(a)) = self.live(m.session) {
+            match a.ask(crate::acp_child::HarnessOptions).await {
+                Ok(options) => return Ok(options),
+                Err(SendError::HandlerError(e)) => return Err(e),
+                Err(_) => {
+                    // Actor stopped concurrently (e.g. parked mid-ask): fall back to cached options.
+                }
+            }
+        }
+        self.cached_harness_options(m.session).await
     }
 }
 
@@ -16441,14 +16495,27 @@ impl Message<SetHarnessOption> for Agents {
         m: SetHarnessOption,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.harness_actor(m.session)
-            .await?
-            .ask(crate::acp_child::SetOption {
-                config_id: m.config_id,
-                value: m.value,
-            })
+        let row = self.stored(m.session).await?;
+        let Some(agent) = row.agent else {
+            return Err("not an external harness; use set_model / set_effort".into());
+        };
+        if let Some(LiveActor::Acp(a)) = self.live(m.session) {
+            match a
+                .ask(crate::acp_child::SetOption {
+                    config_id: m.config_id.clone(),
+                    value: m.value.clone(),
+                })
+                .await
+            {
+                Ok(res) => return Ok(res),
+                Err(SendError::HandlerError(e)) => return Err(e),
+                Err(_) => {
+                    // Actor stopped concurrently (e.g. parked mid-ask): record for next connect.
+                }
+            }
+        }
+        self.record_parked_harness_option(m.session, &agent, &m.config_id, &m.value)
             .await
-            .map_err(|e| e.to_string())
     }
 }
 
@@ -34173,6 +34240,339 @@ done
             .await
             .unwrap();
         assert!(live, "a dialled node child is never parked");
+    }
+
+    /// Fake local ACP harness with `model` and `thinking` (`thought_level`)
+    /// config options that logs every JSON-RPC method (and `configId=value`
+    /// for `session/set_config_option`) to `$DIR/methods`.
+    #[cfg(not(target_os = "ios"))]
+    const FAKE_ACP_OPTIONS: &str = r#"echo $$ >> "$DIR/pids"
+cur_model="model-a"
+cur_effort="medium"
+opts() {
+  printf '[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"%s","options":[{"value":"model-a","name":"Model A"},{"value":"model-b","name":"Model B"}]},{"id":"thinking","name":"Thinking","category":"thought_level","type":"select","currentValue":"%s","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]' "$cur_model" "$cur_effort"
+}
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | grep -o '"id":[^,}]*' | head -n1 | cut -d: -f2-)
+  method=$(printf '%s' "$line" | grep -o '"method":"[^"]*"' | head -n1 | cut -d'"' -f4)
+  case "$method" in
+    initialize)
+      echo "$method" >> "$DIR/methods"
+      echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}' ;;
+    session/new)
+      echo "$method" >> "$DIR/methods"
+      echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessionId":"fake-opt-1","configOptions":'"$(opts)"'}}' ;;
+    session/load)
+      echo "$method" >> "$DIR/methods"
+      echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"configOptions":'"$(opts)"'}}' ;;
+    session/set_config_option)
+      cfg=$(printf '%s' "$line" | grep -o '"configId":"[^"]*"' | head -n1 | cut -d'"' -f4)
+      val=$(printf '%s' "$line" | grep -o '"value":"[^"]*"' | head -n1 | cut -d'"' -f4)
+      echo "session/set_config_option:${cfg}=${val}" >> "$DIR/methods"
+      [ "$cfg" = "model" ] && cur_model="$val"
+      [ "$cfg" = "thinking" ] && cur_effort="$val"
+      echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"configOptions":'"$(opts)"'}}' ;;
+    session/prompt)
+      echo "$method" >> "$DIR/methods"
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-opt-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"pong"}}}}'
+      echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"stopReason":"end_turn"}}' ;;
+  esac
+done
+"#;
+
+    /// After a turn ends and an external-harness root session is parked idle,
+    /// `HarnessOptions` returns the cached options (including `model`) and
+    /// `SetHarnessOption` records the pick cleanly instead of failing with
+    /// `harness process not running`. A never-connected external-harness
+    /// session returns an empty option list rather than an error.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn parked_harness_options_read_and_set_succeed() {
+        let (scratch, a) = agents().await;
+        let dir = scratch.path().to_path_buf();
+        let script = dir.join("fake-acp-opts.sh");
+        std::fs::write(
+            &script,
+            FAKE_ACP_OPTIONS.replace("$DIR", &dir.display().to_string()),
+        )
+        .unwrap();
+        let yaml = format!(
+            "fake:\n  command: /bin/sh\n  args: [\"{}\"]\n  mcp: false\n  skills: false\n",
+            script.display()
+        );
+        acp::save(&a.rt.data_dir, &serde_yaml::from_str(&yaml).unwrap()).unwrap();
+        let rt = a.rt.clone();
+        let store = a.store.clone();
+        let agents = Agents::spawn(a);
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+        let mut rx = tap(&rt).await;
+
+        // A never-connected external-harness session row returns an empty list, not an error.
+        let cold = SessionId::new();
+        store
+            .create_session(cold, "fake", None, None, None)
+            .await
+            .unwrap();
+        store.set_acp(cold, "fake", Some(&dir), &[]).await.unwrap();
+        let cold_opts = agents
+            .ask(HarnessOptions { session: cold })
+            .await
+            .expect("never-connected harness_options must not error");
+        assert!(cold_opts.is_empty(), "{cold_opts:?}");
+
+        // Open a root external-harness session, complete one turn, then park it.
+        let open = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    harness: Some("fake".into()),
+                    cwd: Some(dir.display().to_string()),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap();
+        let s = open.session;
+        agents
+            .ask(SendInput {
+                channel: None,
+                session: Some(s),
+                text: "ping".into(),
+                files: Vec::new(),
+                delivery: Delivery::Steer,
+                id: None,
+                origin: Some(crate::InputOrigin::User),
+            })
+            .await
+            .unwrap();
+        next_event(
+            &mut rx,
+            |e| matches!(e, AgentEvent::TurnFinished { session, stop_reason, .. } if *session == s && stop_reason == "end_turn"),
+        )
+        .await;
+
+        let t0 = Instant::now();
+        loop {
+            agents.ask(ParkIdle(Duration::ZERO)).await.unwrap();
+            let state = agents
+                .ask(With(move |a: &mut Agents| {
+                    (a.live(s).is_some(), a.parked.contains_key(&s))
+                }))
+                .await
+                .unwrap();
+            if state == (false, true) {
+                break;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(30), "never parked");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        // Reading options on the parked session succeeds and includes `model`.
+        let opts = agents
+            .ask(HarnessOptions { session: s })
+            .await
+            .expect("harness_options on parked session must succeed");
+        let model_opt = opts
+            .iter()
+            .find(|o| o.id == "model" || o.category.as_deref() == Some("model"))
+            .expect("cached options must include model");
+        assert_eq!(model_opt.current, "model-a");
+        assert_eq!(
+            model_opt
+                .options
+                .iter()
+                .map(|v| v.value.as_str())
+                .collect::<Vec<_>>(),
+            ["model-a", "model-b"]
+        );
+
+        // Unlisted values are still refused with the cached list.
+        assert!(
+            agents
+                .ask(SetHarnessOption {
+                    session: s,
+                    config_id: "model".into(),
+                    value: "nope".into(),
+                })
+                .await
+                .is_err()
+        );
+
+        // Setting model to `model-b` while parked succeeds, persists, and updates cached view.
+        let res = agents
+            .ask(SetHarnessOption {
+                session: s,
+                config_id: "model".into(),
+                value: "model-b".into(),
+            })
+            .await
+            .expect("set_harness_option on parked session must succeed");
+        assert!(!res.pending);
+        let updated_model = res
+            .options
+            .iter()
+            .find(|o| o.id == "model")
+            .expect("returned options include model");
+        assert_eq!(updated_model.current, "model-b");
+        assert_eq!(
+            store
+                .session(s)
+                .await
+                .unwrap()
+                .unwrap()
+                .harness_model
+                .as_deref(),
+            Some("model-b")
+        );
+
+        let after = agents
+            .ask(HarnessOptions { session: s })
+            .await
+            .expect("harness_options after parked set must succeed");
+        assert_eq!(
+            after.iter().find(|o| o.id == "model").unwrap().current,
+            "model-b"
+        );
+    }
+
+    /// A model/effort option recorded while a root external-harness session is
+    /// parked is applied via `session/set_config_option` on the resumed
+    /// harness BEFORE the next `session/prompt` runs.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn parked_harness_option_applied_before_next_prompt_on_resume() {
+        let (scratch, a) = agents().await;
+        let dir = scratch.path().to_path_buf();
+        let script = dir.join("fake-acp-opts.sh");
+        std::fs::write(
+            &script,
+            FAKE_ACP_OPTIONS.replace("$DIR", &dir.display().to_string()),
+        )
+        .unwrap();
+        let yaml = format!(
+            "fake:\n  command: /bin/sh\n  args: [\"{}\"]\n  mcp: false\n  skills: false\n",
+            script.display()
+        );
+        acp::save(&a.rt.data_dir, &serde_yaml::from_str(&yaml).unwrap()).unwrap();
+        let rt = a.rt.clone();
+        let agents = Agents::spawn(a);
+        rt.subscribe::<Agents, AgentEvent>(&agents).await;
+        let mut rx = tap(&rt).await;
+
+        let open = agents
+            .ask(CreateSession {
+                options: CreateSessionOptions {
+                    harness: Some("fake".into()),
+                    cwd: Some(dir.display().to_string()),
+                    ..Default::default()
+                },
+                peer: None,
+            })
+            .await
+            .unwrap();
+        let s = open.session;
+        agents
+            .ask(SendInput {
+                channel: None,
+                session: Some(s),
+                text: "first".into(),
+                files: Vec::new(),
+                delivery: Delivery::Steer,
+                id: None,
+                origin: Some(crate::InputOrigin::User),
+            })
+            .await
+            .unwrap();
+        next_event(
+            &mut rx,
+            |e| matches!(e, AgentEvent::TurnFinished { session, stop_reason, .. } if *session == s && stop_reason == "end_turn"),
+        )
+        .await;
+
+        let t0 = Instant::now();
+        loop {
+            agents.ask(ParkIdle(Duration::ZERO)).await.unwrap();
+            let state = agents
+                .ask(With(move |a: &mut Agents| {
+                    (a.live(s).is_some(), a.parked.contains_key(&s))
+                }))
+                .await
+                .unwrap();
+            if state == (false, true) {
+                break;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(30), "never parked");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        // Record effort first, then model, while parked; model must still be
+        // applied before effort and both before the next prompt.
+        agents
+            .ask(SetHarnessOption {
+                session: s,
+                config_id: "effort".into(),
+                value: "high".into(),
+            })
+            .await
+            .expect("parked effort set must succeed");
+        agents
+            .ask(SetHarnessOption {
+                session: s,
+                config_id: "model".into(),
+                value: "model-b".into(),
+            })
+            .await
+            .expect("parked model set must succeed");
+
+        // Next turn resumes the parked harness via `session/load`.
+        agents
+            .ask(SendInput {
+                channel: None,
+                session: Some(s),
+                text: "second".into(),
+                files: Vec::new(),
+                delivery: Delivery::Steer,
+                id: None,
+                origin: Some(crate::InputOrigin::User),
+            })
+            .await
+            .unwrap();
+        next_event(
+            &mut rx,
+            |e| matches!(e, AgentEvent::TurnFinished { session, stop_reason, .. } if *session == s && stop_reason == "end_turn"),
+        )
+        .await;
+
+        let methods = std::fs::read_to_string(dir.join("methods")).unwrap();
+        assert_eq!(
+            methods.lines().collect::<Vec<_>>(),
+            [
+                "initialize",
+                "session/new",
+                "session/prompt",
+                "initialize",
+                "session/load",
+                "session/set_config_option:model=model-b",
+                "session/set_config_option:thinking=high",
+                "session/prompt",
+            ]
+        );
+        let live_opts = agents
+            .ask(HarnessOptions { session: s })
+            .await
+            .expect("live harness_options after resume");
+        assert_eq!(
+            live_opts.iter().find(|o| o.id == "model").unwrap().current,
+            "model-b"
+        );
+        assert_eq!(
+            live_opts
+                .iter()
+                .find(|o| o.id == "thinking")
+                .unwrap()
+                .current,
+            "high"
+        );
     }
 
     /// R2.7: a child result the parent's intake refuses (its pending quota
