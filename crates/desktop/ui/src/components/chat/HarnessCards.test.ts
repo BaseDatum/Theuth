@@ -12,7 +12,11 @@ import { DisclosureScope } from './disclosure'
 import { BroadcastCard, ContactInboxCard, ContactMessageCard, EngineRestartCard, MovedCard, restartLine, WakeCard } from './HarnessCards'
 
 // As `disclosure.test.ts`: the cards' module graph (MessageAssistant) reaches the router and the theme listener.
-vi.mock('@tanstack/react-router', () => ({ Link: ({ children }: { children: unknown }) => children, useNavigate: () => () => {} }))
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({ children, to, params, className }: { children: unknown; to: string; params: Record<string, string>; className?: string }) =>
+    createElement('a', { href: to.replace(/\$(\w+)/g, (_, k: string) => params[k] ?? ''), className }, children as never),
+  useNavigate: () => () => {},
+}))
 vi.mock('@/lib/theme', () => ({ subscribeDark: () => () => {} }))
 vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), useApi: () => ({}) }))
 vi.mock('@/lib/files', async (original) => ({ ...(await original<typeof Files>()), resolveFile: (_api: unknown, path: string) => `asset://${path}` }))
@@ -122,4 +126,49 @@ test('WakeCard shows the comments of a comment wake as a Comments section, markd
   useToolRuns.setState({ disclosed: {} })
   // No comments, no section.
   expect(render(createElement(WakeCard, { id: 'w2', kind: 'wake', reason: 'manual' }))).not.toContain('Comments')
+})
+
+const wakeOf = (text: string) => classify(text)![0] as Extract<Injected, { kind: 'wake' }>
+const ANOMALY = (body: string) => `Wake: no task. Reason: anomaly. Do not switch to another task until this wake is handled.\n\n<anomaly>\n${body}\n</anomaly>`
+const LOOPER = 'Team health anomaly for agent `looper`:\n- rule: spawns\n- value: 12 (threshold: 10)\n- window_ms: 3600000\n- sessions: 01a2475c-0d35-761e-99eb-528199b3fa37, 01a2576f-aaaa-7bbb-8ccc-000000000001'
+
+test('WakeCard shows an anomaly wake as a card: agent, rule, value against threshold, window and linked sessions, never the markup', () => {
+  const html = render(createElement(WakeCard, { id: 'w1', ...wakeOf(ANOMALY(LOOPER)) }))
+  expect(html).toContain('Anomaly')
+  expect(html).toContain('looper is over its spawns limit')
+  expect(html).toContain('Subagent spawns')
+  expect(html).toContain('(spawns)')
+  expect(html).toMatch(/<b>12<\/b> against a threshold of <b>10<\/b>/)
+  expect(html).toContain('last 1 h')
+  expect(html).toMatch(/<a href="\/c\/01a2475c-0d35-761e-99eb-528199b3fa37"[^>]*>01a2475c<\/a>/)
+  expect(html).toMatch(/<a href="\/c\/01a2576f-aaaa-7bbb-8ccc-000000000001"[^>]*>01a2576f<\/a>/)
+  expect(html).not.toContain('&lt;anomaly')
+  expect(html).not.toContain('<anomaly')
+  expect(html).not.toContain('Team health anomaly for agent')
+})
+
+test('WakeCard anomaly: none for no sessions, the tasks row for stale_doing, a 30 min window', () => {
+  const html = render(createElement(WakeCard, { id: 'w2', ...wakeOf(ANOMALY('Team health anomaly for agent `coder`:\n- rule: stale_doing\n- value: 2 (threshold: 1)\n- window_ms: 1800000\n- sessions: (none)\n- stale_doing: 01a25643-aaaa, 01a25652-bbbb'))}))
+  expect(html).toContain('coder has stale doing tasks')
+  expect(html).toContain('Tasks doing with no progress')
+  expect(html).toContain('last 30 min')
+  expect(html).toContain('none')
+  expect(html).not.toContain('href="/c/')
+  expect(html).toContain('<div>01a25643-aaaa</div><div>01a25652-bbbb</div>')
+  // No stale_doing line, no Tasks row.
+  expect(render(createElement(WakeCard, { id: 'w3', ...wakeOf(ANOMALY(LOOPER)) }))).not.toContain('>Tasks<')
+})
+
+test('WakeCard anomaly whose body does not parse shows the text as written inside the card', () => {
+  const html = render(createElement(WakeCard, { id: 'w4', ...wakeOf(ANOMALY('the engine said something new')) }))
+  expect(html).toContain('Anomaly')
+  expect(html).toContain('the engine said something new')
+  expect(html).not.toContain('&lt;anomaly')
+})
+
+test('WakeCard of a task wake is unchanged by the anomaly card: wake label, reason chip, task link', () => {
+  const html = render(createElement(WakeCard, { id: 'w5', ...wakeOf('Wake: task 12 — Rotate the cert. Reason: comment. Do not switch to another task until this wake is handled.\n\n<task id="12" state="todo" owner="agent:ops">\nRenew.\n</task>') }))
+  expect(html).toContain('>wake<')
+  expect(html).toContain('href="/tasks/12"')
+  expect(html).not.toContain('Anomaly')
 })

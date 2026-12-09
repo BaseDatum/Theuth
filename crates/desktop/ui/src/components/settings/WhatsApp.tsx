@@ -1,10 +1,12 @@
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useQuery } from '@tanstack/react-query'
+import { useEffect, useRef } from 'react'
 import { Copy } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { notify as toast } from '@/lib/notify'
 import { AllowList, ChannelStatusRow, useChannelEvents } from '@/components/settings/Channels'
 import { Dot, Row, Section, useAction } from '@/components/settings/shared'
+import { useLinkWatch } from '@/components/settings/useLinkWatch'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -27,6 +29,23 @@ export function whatsappDeviceName(s: WhatsAppStatus): string {
   return name && name.trim().length > 0 ? name : DEFAULT_WHATSAPP_DEVICE_NAME
 }
 
+/** Live link: Linked/Connected are linked; LinkUrl/Unlinked/NotLinked/LinkExpired/LinkRefused are not (even if an old engine says registered). Anything else (no state, Disconnected, DaemonOnly) follows `registered`: a transient drop on a linked device keeps Unlink and hides Link. */
+export function whatsappLinked(s: WhatsAppStatus): boolean {
+  switch (s.state?.type) {
+    case 'LinkUrl':
+    case 'Unlinked':
+    case 'NotLinked':
+    case 'LinkExpired':
+    case 'LinkRefused':
+      return false
+    case 'Linked':
+    case 'Connected':
+      return true
+    default:
+      return s.registered
+  }
+}
+
 export function whatsappState(s: WhatsAppStatus): string {
   const e = s.state
   if (!e) return s.registered ? 'registered' : 'not linked'
@@ -43,6 +62,12 @@ export function whatsappState(s: WhatsAppStatus): string {
       return 'unlinked'
     case 'DaemonOnly':
       return 'daemon only'
+    case 'NotLinked':
+      return 'Not linked — press Link'
+    case 'LinkExpired':
+      return 'Code expired — press Link for a new one'
+    case 'LinkRefused':
+      return `Link refused: ${e.reason}`
   }
 }
 
@@ -53,12 +78,24 @@ export function WhatsApp() {
   useChannelEvents('whatsapp.events@1', queryKeys.whatsapp)
   const status = useQuery({ enabled: canQuery1, queryKey: queryKeys.whatsapp, queryFn: () => api.whatsapp_status() })
   const keys = [queryKeys.whatsapp]
-  const link = useAction((_: void) => api.whatsapp_link())
+  const link = useAction((_: void) => api.whatsapp_link(), { keys })
   const unlink = useAction((_: void) => api.whatsapp_unlink(), { keys, onSuccess: () => link.reset() })
   const allow = useAction((n: string) => api.whatsapp_allow(n), { keys })
   const remove = useAction((n: string) => api.whatsapp_remove_allowed(n), { keys })
   const s = status.data
-  const linkUrl = link.data ?? (s?.state?.type === 'LinkUrl' ? s.state.url : null)
+  // The QR is the live status, never the Link call's own answer: a renewal replaces it and any other state drops it.
+  const linkUrl = s?.state?.type === 'LinkUrl' ? s.state.url : null
+  const linked = s ? whatsappLinked(s) : false
+  const inLinkUrl = linkUrl !== null
+  const wasLinkUrl = useRef(false)
+  useEffect(() => {
+    if (wasLinkUrl.current && !inLinkUrl) link.reset()
+    wasLinkUrl.current = inLinkUrl
+  }, [inLinkUrl, link.reset])
+  // Lease rule: hold it while a QR is on screen (state LinkUrl), or the Link call is pending, or it has answered and
+  // the status refetch that will show its QR is in flight; never when Linked/Connected, nor idle in
+  // NotLinked/LinkExpired/LinkRefused. Opening the page never pairs: only the Link button does.
+  useLinkWatch((watching) => api.whatsapp_link_watch(watching), !linked && (inLinkUrl || link.isPending || (link.isSuccess && status.isFetching)))
   const deviceName = s ? whatsappDeviceName(s) : DEFAULT_WHATSAPP_DEVICE_NAME
 
   return (
@@ -75,7 +112,7 @@ export function WhatsApp() {
               </span>
             }
           >
-            {s.registered ? (
+            {linked ? (
               <AlertDialog>
                 <AlertDialogTrigger asChild>
                   <Button variant="outline" size="sm">
@@ -104,7 +141,7 @@ export function WhatsApp() {
           <Row label="Device" description="Shown in WhatsApp › Linked devices (whatsapp.device_name).">
             <span className="font-mono text-sm">{deviceName}</span>
           </Row>
-          {linkUrl && !s.registered && (
+          {linkUrl && (s.state?.type === 'LinkUrl' || !linked) && (
             <Row
               label="Link this device"
               description={

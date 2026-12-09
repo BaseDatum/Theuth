@@ -27,17 +27,24 @@
 //! of the window that holds it; on macOS `script` and `snapshot` go through `apple_tile`, the rest through
 //! Tauri and `WKWebView`. Windows and Linux check the same arguments and answer `CALL_UNSUPPORTED` (the CDP
 //! route of 209 §4.7 is not built).
+//!
+//! `window.open` / `target=_blank` ([`Popups`], `web_rules::popup`): the tile's own site and sign-in providers
+//! open in a pop-up window of ours (`web-popup-<n>-<tile hex>`, closed with its tile), everything else in the
+//! system browser. On macOS the pop-up is built on the opener's `WKWebViewConfiguration`, so it keeps
+//! `window.opener` and the tile's data store; it shares the opener's user content controller, hence its init
+//! script and IPC handler too (wry `wkwebview/mod.rs:113-123`), and the tile's capabilities are none.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde::Serialize;
 use serde_json::Value;
-use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
+use tauri::webview::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Runtime, State, Url, Webview,
-    WebviewUrl, Window,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window,
 };
 use tauri_plugin_opener::OpenerExt;
 
@@ -46,7 +53,10 @@ use crate::web_rules::DATA_STORE;
 #[cfg(not(target_os = "macos"))]
 use crate::web_rules::PROFILE_UNSUPPORTED;
 use crate::web_rules::call::{Op, check_driver, check_holder};
+use crate::web_rules::popup::{MAX_POPUPS, PopupRoute, is_popup_of, popup_label, popup_route};
 use crate::web_rules::profile::{Cookie, CookieKey, Storage, Written, check_caller};
+#[cfg(target_os = "macos")]
+use crate::web_rules::safari;
 use crate::web_rules::{
     CLOSED_EVENT, Closed, STATE_EVENT, app_url, check_label, check_url, in_popout, may_open,
     navigation_allowed, no_view,
@@ -58,8 +68,24 @@ use crate::web_rules::{
 /// is dead. This capture-phase listener on `window` runs before any bubble listener there (and before the
 /// page's own target/bubble listeners), whatever the registration order (Tauri adds plugin scripts first,
 /// `manager/webview.rs:204, 225`); for the same http(s) cases it stops the event and calls `window.open`,
-/// which reaches `on_new_window` (the system browser). mailto/tel stay with the opener script (dead, as before).
-const LINKS_SCRIPT: &str = r#"window.addEventListener("click",function(e){if(e.defaultPrevented||e.button!==0||e.metaKey||e.altKey)return;var a=e.composedPath().find(function(n){return n instanceof Node&&n.nodeName.toUpperCase()==="A"});if(!a||!a.href||(a.target!=="_blank"&&!e.ctrlKey&&!e.shiftKey))return;var p;try{p=new URL(a.href).protocol}catch(_){return}if(p!=="http:"&&p!=="https:")return;e.stopImmediatePropagation();e.preventDefault();window.open(a.href)},true);"#;
+/// which reaches `on_new_window` ([`Popups`]: a pop-up of ours or the system browser). mailto/tel stay with
+/// the opener script (dead, as before).
+///
+/// It also makes `window.close()` work in a pop-up: wry's `WKUIDelegate` has no `webViewDidClose`, so the
+/// native call does nothing. A page that has an opener sets its title to [`CLOSE_TITLE`] plus a counter
+/// (every call is a change), which the pop-up's title handler turns into the window's destruction; any other
+/// page (a tile has no opener) keeps the native `close`. A pop-up built on its opener's configuration shares
+/// the opener's user content controller, so this one script serves both (wry `wkwebview/mod.rs:113-123`).
+const LINKS_SCRIPT: &str = r#"window.addEventListener("click",function(e){if(e.defaultPrevented||e.button!==0||e.metaKey||e.altKey)return;var a=e.composedPath().find(function(n){return n instanceof Node&&n.nodeName.toUpperCase()==="A"});if(!a||!a.href||(a.target!=="_blank"&&!e.ctrlKey&&!e.shiftKey))return;var p;try{p=new URL(a.href).protocol}catch(_){return}if(p!=="http:"&&p!=="https:")return;e.stopImmediatePropagation();e.preventDefault();window.open(a.href)},true);var nativeClose=window.close;window.close=function(){if(window.opener){document.title="\u0001theuth-close"+Date.now();return}return nativeClose.apply(window,arguments)};"#;
+
+/// The title prefix [`LINKS_SCRIPT`]'s `window.close` sets; keep the two in step.
+const CLOSE_TITLE: &str = "\u{1}theuth-close";
+
+/// Size of a pop-up window unless the page asked for one (`window.open` features), logical px.
+const POPUP_SIZE: (f64, f64) = (520.0, 700.0);
+
+/// Counter in pop-up labels, so two pop-ups of a tile never share one.
+static POPUP_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// Last known state per label: `web-view://state` payloads carry the full record. An entry exists from
 /// `web_view_attach` until the view is destroyed (`web_view_close` or its window's destruction).
@@ -168,6 +194,7 @@ pub fn on_window_destroyed<R: Runtime>(window: &Window<R>) {
         gone
     };
     for label in gone {
+        close_popups(app, &label);
         emit_closed(app, None, label);
     }
 }
@@ -216,14 +243,178 @@ fn place<R: Runtime>(
     .map_err(|e| e.to_string())
 }
 
+/// macOS: the user agent of every web view, Safari's own from its installed `Info.plist`, read once (the
+/// WKWebView default lacks the `Version/x Safari/y` tokens sites sniff for). Windows and Linux set none: no
+/// toolchain source says their default is refused (`web_rules::safari`).
+#[cfg(target_os = "macos")]
+fn user_agent() -> &'static str {
+    static UA: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let version = safari::INFO_PLISTS.iter().find_map(|path| {
+            std::fs::read_to_string(path)
+                .ok()
+                .and_then(|plist| safari::version_from_plist(&plist))
+        });
+        if version.is_none() {
+            tracing::warn!(
+                "Safari's version is unreadable; web views claim Safari {}",
+                safari::FALLBACK_VERSION
+            );
+        }
+        safari::user_agent(version.as_deref())
+    });
+    &UA
+}
+
+/// What `window.open` / `target=_blank` does in the web view `tile` and in its pop-ups (205 §4.3): an
+/// http(s) target of the tile's own site or of an identity provider opens a window of ours ([`popup_route`]),
+/// any other http(s) target the system browser, the rest nothing. One throttle ([`may_open`]) and one cap
+/// ([`MAX_POPUPS`]) cover the tile and all its pop-ups.
+struct Popups<R: Runtime> {
+    app: AppHandle<R>,
+    tile: String,
+    /// The URL the tile was attached with: the opener until a page load reports the tile's own.
+    start: Url,
+    fence: Option<Url>,
+    last_open: Mutex<Option<Instant>>,
+}
+
+impl<R: Runtime> Popups<R> {
+    /// The URL the tile shows now (`Views` is current from the page load start on).
+    fn opener_url(&self) -> Url {
+        lock(&self.app.state::<Views>())
+            .get(&self.tile)
+            .and_then(|s| Url::parse(&s.url).ok())
+            .unwrap_or_else(|| self.start.clone())
+    }
+
+    /// Pop-ups of the tile (and of its pop-ups) open now.
+    fn open_popups(&self) -> usize {
+        self.app
+            .webview_windows()
+            .keys()
+            .filter(|label| is_popup_of(label, &self.tile))
+            .count()
+    }
+
+    fn on_new_window(
+        self: &Arc<Self>,
+        url: Url,
+        features: NewWindowFeatures,
+    ) -> NewWindowResponse<R> {
+        let route = popup_route(&self.opener_url(), &url);
+        if route == PopupRoute::Deny {
+            return NewWindowResponse::Deny;
+        }
+        if route == PopupRoute::ChildView && !navigation_allowed(&url, self.fence.as_ref()) {
+            tracing::warn!("web view pop-up refused, not a web origin: {url}");
+            return NewWindowResponse::Deny;
+        }
+        if route == PopupRoute::ChildView && self.open_popups() >= MAX_POPUPS {
+            tracing::warn!("web view has {MAX_POPUPS} pop-ups open, refused: {url}");
+            return NewWindowResponse::Deny;
+        }
+        let now = Instant::now();
+        {
+            let mut last = self.last_open.lock().unwrap_or_else(|e| e.into_inner());
+            if !may_open(*last, now) {
+                tracing::warn!("web view new-window request throttled: {url}");
+                return NewWindowResponse::Deny;
+            }
+            *last = Some(now);
+        }
+        match route {
+            PopupRoute::ChildView => match self.popup(&url, features) {
+                Ok(window) => NewWindowResponse::Create { window },
+                Err(e) => {
+                    tracing::warn!("open {url} in a pop-up: {e}");
+                    NewWindowResponse::Deny
+                }
+            },
+            PopupRoute::SystemBrowser => {
+                if let Err(e) = self.app.opener().open_url(url.as_str(), None::<&str>) {
+                    tracing::warn!("open {url} in the browser: {e}");
+                }
+                NewWindowResponse::Deny
+            }
+            PopupRoute::Deny => NewWindowResponse::Deny,
+        }
+    }
+
+    /// The window `Create` hands back. It starts at `about:blank` (WebKit loads the target into it) and is
+    /// built from `features`: on macOS that is the opener's `WKWebViewConfiguration`, which keeps
+    /// `window.opener` and the tile's data store (wry `wkwebview/mod.rs:253-290`), on Windows the opener's
+    /// environment, on Linux a related view. The user agent is per webview, not per configuration, so it is
+    /// set again. Navigation obeys the tile's fence; the IPC handler and scripts are the opener's.
+    fn popup(
+        self: &Arc<Self>,
+        url: &Url,
+        features: NewWindowFeatures,
+    ) -> tauri::Result<WebviewWindow<R>> {
+        let label = popup_label(&self.tile, POPUP_COUNT.fetch_add(1, Ordering::Relaxed));
+        let fence = self.fence.clone();
+        let again = Arc::clone(self);
+        let builder = WebviewWindowBuilder::new(
+            &self.app,
+            label,
+            WebviewUrl::External("about:blank".parse().expect("a constant URL")),
+        )
+        .title(url.host_str().unwrap_or_default())
+        .inner_size(POPUP_SIZE.0, POPUP_SIZE.1)
+        .window_features(features)
+        .disable_drag_drop_handler()
+        .on_navigation(move |url| navigation_allowed(url, fence.as_ref()))
+        .on_new_window(move |url, features| again.on_new_window(url, features))
+        .on_document_title_changed(|window, title| {
+            if title.starts_with(CLOSE_TITLE) {
+                destroy_later(vec![window]);
+            } else if let Err(e) = window.set_title(&title) {
+                tracing::warn!("pop-up title: {e}");
+            }
+        });
+        #[cfg(target_os = "macos")]
+        let builder = builder.user_agent(user_agent());
+        builder.build()
+    }
+}
+
+/// Destroy `windows` once the event loop is free: from a webview's own callback, or from another window's
+/// destruction, closing inline would drop the webview under the call that is running.
+fn destroy_later<R: Runtime>(windows: Vec<WebviewWindow<R>>) {
+    tauri::async_runtime::spawn(async move {
+        for window in windows {
+            if let Err(e) = window.destroy() {
+                tracing::warn!("destroy pop-up {}: {e}", window.label());
+            }
+        }
+    });
+}
+
+/// Close every pop-up of the web view `tile`, which is gone.
+fn close_popups<R: Runtime>(app: &AppHandle<R>, tile: &str) {
+    let popups: Vec<_> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, _)| is_popup_of(label, tile))
+        .map(|(_, window)| window)
+        .collect();
+    if !popups.is_empty() {
+        destroy_later(popups);
+    }
+}
+
 fn builder<R: Runtime>(
     app: &AppHandle<R>,
     label: &str,
     url: Url,
 ) -> Result<WebviewBuilder<R>, String> {
     let fence = app_url(app);
-    let opener = app.clone();
-    let last_open = Mutex::new(None::<Instant>);
+    let popups = Arc::new(Popups {
+        app: app.clone(),
+        tile: label.to_owned(),
+        start: url.clone(),
+        fence: fence.clone(),
+        last_open: Mutex::new(None),
+    });
     let builder = WebviewBuilder::new(label, WebviewUrl::External(url))
         // Tauri's native file-drop handler swallows in-page HTML5 drops (e.g. dropping an image
         // onto a GitHub issue comment box); `main` disables it in tauri.conf.json and pop-outs in
@@ -231,25 +422,9 @@ fn builder<R: Runtime>(
         .disable_drag_drop_handler()
         .initialization_script(LINKS_SCRIPT)
         .on_navigation(move |url| navigation_allowed(url, fence.as_ref()))
-        // `target=_blank` / `window.open`: the system browser, never a window of ours.
-        .on_new_window(move |url, _features| {
-            if !matches!(url.scheme(), "http" | "https") {
-                return NewWindowResponse::Deny;
-            }
-            let now = Instant::now();
-            {
-                let mut last = last_open.lock().unwrap_or_else(|e| e.into_inner());
-                if !may_open(*last, now) {
-                    tracing::warn!("web view new-window request throttled: {url}");
-                    return NewWindowResponse::Deny;
-                }
-                *last = Some(now);
-            }
-            if let Err(e) = opener.opener().open_url(url.as_str(), None::<&str>) {
-                tracing::warn!("open {url} in the browser: {e}");
-            }
-            NewWindowResponse::Deny
-        })
+        // `target=_blank` / `window.open`: a pop-up of ours for the tile's site and sign-in providers (their
+        // pages finish through `window.opener`), else the system browser.
+        .on_new_window(move |url, features| popups.on_new_window(url, features))
         .on_page_load(|view, payload| {
             let loading = matches!(payload.event(), PageLoadEvent::Started);
             let url = payload.url().to_string();
@@ -270,6 +445,9 @@ fn builder<R: Runtime>(
                 s.title = title;
             });
         });
+    // macOS only: the default WKWebView user agent is refused by sites that want Safari's.
+    #[cfg(target_os = "macos")]
+    let builder = builder.user_agent(user_agent());
     #[cfg(target_os = "macos")]
     let builder = builder.data_store_identifier(DATA_STORE);
     #[cfg(not(target_os = "macos"))]
@@ -408,6 +586,7 @@ pub async fn web_view_close<R: Runtime>(
     let Some(view) = app.get_webview(&label) else {
         return Ok(());
     };
+    close_popups(&app, &label);
     view.close().map_err(|e| e.to_string())?;
     emit_closed(&app, host.as_deref(), label);
     Ok(())
@@ -824,10 +1003,12 @@ mod tests {
                     .flatten()
                 {
                     let pattern = pattern.as_str().unwrap();
-                    assert!(
-                        !glob_matches(pattern, "web-0123456789abcdef"),
-                        "{name}: `{key}` entry `{pattern}` matches a web view label"
-                    );
+                    for label in ["web-0123456789abcdef", "web-popup-1-0123456789abcdef"] {
+                        assert!(
+                            !glob_matches(pattern, label),
+                            "{name}: `{key}` entry `{pattern}` matches the web view label {label}"
+                        );
+                    }
                 }
             }
         }

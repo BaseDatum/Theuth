@@ -208,6 +208,51 @@ test('comment text that looks like wake markup stays inside the one comments gro
   expectOne(wake(roster, head, `\n\n${ROSTER}`), roster, { roster: realRoster })
 })
 
+const ANOMALY_HEAD = 'Wake: no task. Reason: anomaly. Do not switch to another task until this wake is handled.'
+const anomalyWake = (body: string, head = ANOMALY_HEAD) => classify(`${head}\n\n<anomaly>\n${body}\n</anomaly>`)
+const SPAWNS_BODY = 'Team health anomaly for agent `looper`:\n- rule: spawns\n- value: 12 (threshold: 10)\n- window_ms: 3600000\n- sessions: 01a2475c-0d35-761e-99eb-528199b3fa37, 01a2576f-aaaa-7bbb-8ccc-000000000001'
+
+test('an anomaly wake parses the agent, rule, value against threshold, window and sessions', () => {
+  expect(anomalyWake(SPAWNS_BODY)).toEqual([
+    {
+      kind: 'wake',
+      reason: 'anomaly',
+      anomaly: {
+        text: SPAWNS_BODY,
+        fields: { agent: 'looper', rule: 'spawns', value: 12, threshold: 10, windowMs: 3600000, sessions: ['01a2475c-0d35-761e-99eb-528199b3fa37', '01a2576f-aaaa-7bbb-8ccc-000000000001'], staleDoing: [] },
+      },
+    },
+  ])
+})
+
+test('an anomaly wake with no sessions has an empty list, not "(none)"', () => {
+  const body = 'Team health anomaly for agent `looper`:\n- rule: tokens\n- value: 900000 (threshold: 500000)\n- window_ms: 1800000\n- sessions: (none)'
+  expect(anomalyWake(body)![0]).toMatchObject({ kind: 'wake', reason: 'anomaly', anomaly: { fields: { rule: 'tokens', value: 900000, threshold: 500000, windowMs: 1800000, sessions: [], staleDoing: [] } } })
+})
+
+test('a stale_doing anomaly carries the task ids', () => {
+  const body = 'Team health anomaly for agent `coder`:\n- rule: stale_doing\n- value: 2 (threshold: 1)\n- window_ms: 3600000\n- sessions: (none)\n- stale_doing: 01a25643-aaaa, 01a25652-bbbb'
+  expect(anomalyWake(body)![0]).toMatchObject({ kind: 'wake', anomaly: { fields: { agent: 'coder', rule: 'stale_doing', sessions: [], staleDoing: ['01a25643-aaaa', '01a25652-bbbb'] } } })
+})
+
+test('an anomaly body that does not parse is still a wake and keeps its text', () => {
+  for (const body of ['something the engine never wrote', 'Team health anomaly for agent `looper`:\n- rule: spawns\n- value: lots (threshold: 10)\n- window_ms: 3600000\n- sessions: (none)']) {
+    const out = anomalyWake(body)
+    expect(out).toEqual([{ kind: 'wake', reason: 'anomaly', anomaly: { text: body } }])
+  }
+})
+
+test('the anomaly tail does not swallow a task wake, and follows a task record when both are present', () => {
+  const plain = classify(`${WAKE_HEAD}\n\n${WAKE_TASK}`)![0] as { anomaly?: unknown }
+  expect(plain.anomaly).toBeUndefined()
+  expect(plain).toMatchObject({ kind: 'wake', task: '12', state: 'todo', body: 'The wildcard cert expires Friday.\nRenew and reload.\n\nExternal: https://jira/SRE-1' })
+  const withTask = anomalyWake(SPAWNS_BODY, 'Wake: task 12 — Rotate the relay certificate. Reason: anomaly. Do not switch to another task until this wake is handled.')
+  expect(withTask![0]).toMatchObject({ kind: 'wake', task: '12', anomaly: { fields: { agent: 'looper' } } })
+  // A comment that quotes an anomaly block is still the comments group of a task wake.
+  const quoted = `**agent:cto** (2023-11-14 22:14): saw\n\n<anomaly>\nx\n</anomaly>\n\nbye`
+  expect(classify(`${WAKE_HEAD}\n\n${WAKE_TASK}\n\n<comments>\n${quoted}\n</comments>`)![0]).toMatchObject({ kind: 'wake', comments: quoted })
+})
+
 test('a comments block keeps its omission line', () => {
   const block = '(3 earlier comments omitted; call task_get to read the full thread)\n\n**user** (2023-11-14 22:13): latest'
   const out = classify(`${WAKE_HEAD}\n\n${WAKE_TASK}${comments(block)}`)
@@ -570,4 +615,35 @@ test('238 P4: <sibling sN> and <stream sN done> notes classify cleanly; malforme
   expect(classify('<stream s1> missing done')).toBeNull()
   expect(classify('User quoted <sibling s1> checked out T-412')).toBeNull()
   expect(classify('<sibling s1> ok\nthen human prose')).toBeNull()
+})
+
+const SID = (n: number) => `01a257a5-aa8c-7477-a2c3-6388051783${String(n).padStart(2, '0')}`
+const STREAM_NOTICE = `<stream>\nYou are parallel stream \`s1\` of agent \`frontend\`'s desk (stream 0 is \`s0\`, \`session:${SID(0)}\`). Live sibling streams: s0 (session:${SID(0)}), s37 (session:${SID(37)}), s4 (session:${SID(4)}). You share this desk's log (\`log_search(scope="desk")\`), desk-level ledger, and knowledge bundle; reach siblings directly with \`send_message\` / \`discover_peers\` when coordinating. Never write the desk journal (only \`s0\` writes the journal) — finish your assigned request and stop.\n</stream>`
+const STREAM_WAKE = `Wake: task 01a257a5-aa8c-7477-a2c3-638051783f8e — ⌘Z freeze on undo. Reason: review. Do not switch to another task until this wake is handled.\n\n<task id="01a257a5-aa8c-7477-a2c3-638051783f8e" state="review" owner="agent:frontend" reviewer="agent:eng-lead" project="Theuth" thread="x">\nUndo freezes the editor.\n</task>\n\n<comments>\n**agent:eng-lead** (2026-12-08 10:01): please re-check.\n</comments>`
+
+test('a desk stream\'s first input classifies as stream_start then the wake card', () => {
+  const out = classify(`${STREAM_NOTICE}\n\n${STREAM_WAKE}`)
+  expect(out!.map((c) => c.kind)).toEqual(['stream_start', 'wake'])
+  expect(out![0]).toEqual({ kind: 'stream_start', label: 's1', agent: 'frontend', siblings: ['s0', 's37', 's4'], text: STREAM_NOTICE })
+  expect(out![1]).toMatchObject({ kind: 'wake', reason: 'review', state: 'review', title: '⌘Z freeze on undo', comments: expect.stringContaining('please re-check') })
+  expect(classify(STREAM_NOTICE)).toEqual([expect.objectContaining({ kind: 'stream_start', siblings: ['s0', 's37', 's4'] })])
+})
+
+test('a stream notice with a malformed header stays raw text', () => {
+  expect(classify(STREAM_NOTICE.replace('You are parallel stream', 'You are a lone stream'))).toBeNull()
+  expect(classify(`${STREAM_NOTICE.replace('`s1`', 's1')}\n\n${STREAM_WAKE}`)).toBeNull()
+  expect(classify('<stream>\nYou are parallel stream `s1` of agent `a`\'s desk, never closed')).toBeNull()
+})
+
+test('human words after a stream notice ride on its card as `message`', () => {
+  const out = classify(`${STREAM_NOTICE}\n\nplease look at the undo freeze`)
+  expect(out).toHaveLength(1)
+  expect(out![0]).toMatchObject({ kind: 'stream_start', label: 's1', message: 'please look at the undo freeze' })
+  expect(classify(`${STREAM_NOTICE}\n\n${STREAM_WAKE}`)![0]).not.toHaveProperty('message')
+})
+
+test('`<stream sN done>` still classifies as stream_done beside the stream_start form', () => {
+  expect(classify('<stream s2 done> T-398 → review, 9 turns, $0.06')).toEqual([
+    { kind: 'stream_done', stream: 's2', text: 'T-398 → review, 9 turns, $0.06', summary: 'T-398 → review', turns: 9, cost: '$0.06' },
+  ])
 })

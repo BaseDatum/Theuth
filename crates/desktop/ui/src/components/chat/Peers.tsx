@@ -14,6 +14,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { routed } from '@/lib/owner'
 import { queryKeys, useApi } from '@/lib/rpc'
 import type { PeerInfo, PeerRecord } from "@/rpc/bindings/method.agent.output"
+import { PauseAllBanner } from './PauseAllBanner'
 import { AttachFiles, answerPeer } from './ContactFiles'
 import { isOutside } from './peer-identity'
 
@@ -375,6 +376,8 @@ function Request({
             if (ready) send.mutate(text.trim())
           }}
         >
+          {/* This box is not the Composer: the master switch's banner stands above it the same way (answer side only; Resolve wait is another call). */}
+          {side === 'answer' && <PauseAllBanner />}
           <Textarea
             aria-label={side === 'answer' ? `Answer request ${id} on behalf of this chat` : `Resolve this chat's wait on ${id}`}
             placeholder={

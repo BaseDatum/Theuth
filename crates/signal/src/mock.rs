@@ -103,6 +103,8 @@ struct Inner {
     recipients: Mutex<Vec<Recipient>>,
     /// theuth 09 §2.2 edit 5: how many times `unlink()` was called.
     unlink_calls: AtomicU32,
+    /// How many times `cancel_link()` was called.
+    cancel_link_calls: AtomicU32,
 }
 
 /// Scriptable in-memory [`SignalTransport`] for tests.
@@ -143,6 +145,7 @@ impl MockTransport {
                 uuid_directory: Mutex::new(HashMap::new()),
                 recipients: Mutex::new(Vec::new()),
                 unlink_calls: AtomicU32::new(0),
+                cancel_link_calls: AtomicU32::new(0),
             }),
         }
     }
@@ -233,6 +236,12 @@ impl MockTransport {
         self.inner.unlink_calls.load(Ordering::SeqCst)
     }
 
+    /// Number of times `cancel_link()` was called.
+    #[must_use]
+    pub fn cancel_link_calls(&self) -> u32 {
+        self.inner.cancel_link_calls.load(Ordering::SeqCst)
+    }
+
     /// Device names passed to `link_device`.
     #[must_use]
     pub fn linked_device_names(&self) -> Vec<String> {
@@ -275,6 +284,11 @@ impl SignalTransport for MockTransport {
 
     async fn is_registered(&self) -> Result<bool> {
         Ok(self.inner.registered.load(Ordering::SeqCst))
+    }
+
+    async fn cancel_link(&self) -> Result<()> {
+        self.inner.cancel_link_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
 
     async fn unlink(&self) -> Result<()> {

@@ -2,7 +2,9 @@ use crate as signal;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use rpc_core::{Server, ask};
-use signal::{Allow, Link, RemoveAllowed, SIGNAL_ACTOR, Signal, SignalStatus, Status, Unlink};
+use signal::{
+    Allow, Link, LinkWatch, RemoveAllowed, SIGNAL_ACTOR, Signal, SignalStatus, Status, Unlink,
+};
 
 /// Messaging RPC methods owned by this plugin.
 #[rpc_core_macros::rpc_descriptors(owner = "signal", descriptors = rpc_descriptors, audience = "owner")]
@@ -12,6 +14,10 @@ pub trait SignalMessagingApi {
     /// to render as a QR. `SignalEvent::LinkUrl`/`Linked` follow on the stream.
     #[method(name = "signal_link")]
     async fn signal_link(&self) -> RpcResult<String>;
+    /// Renew (`watching: true`) or release (`watching: false`) the provisioning QR
+    /// watcher lease (TTL 45 s). While held, expired provisioning sessions renew automatically.
+    #[method(name = "signal_link_watch")]
+    async fn signal_link_watch(&self, watching: bool) -> RpcResult<()>;
     /// Signal link/connection state, trust lists and phone threads.
     #[method(name = "signal_status")]
     async fn signal_status(&self) -> RpcResult<SignalStatus>;
@@ -30,6 +36,10 @@ pub trait SignalMessagingApi {
 impl SignalMessagingApiServer for Server {
     async fn signal_link(&self) -> RpcResult<String> {
         ask::<Signal, _>(SIGNAL_ACTOR, Link).await
+    }
+
+    async fn signal_link_watch(&self, watching: bool) -> RpcResult<()> {
+        ask::<Signal, _>(SIGNAL_ACTOR, LinkWatch { watching }).await
     }
 
     async fn signal_status(&self) -> RpcResult<SignalStatus> {

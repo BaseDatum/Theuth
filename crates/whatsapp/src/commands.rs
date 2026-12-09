@@ -521,6 +521,11 @@ fn whatsapp_status(s: &WhatsAppStatus) -> String {
             format!("disconnected; retry in {retry_in_secs}s")
         }
         Some(WhatsAppEvent::Unlinked) => "unlinked".to_owned(),
+        Some(WhatsAppEvent::NotLinked) => "not linked".to_owned(),
+        Some(WhatsAppEvent::LinkExpired) => {
+            "link expired; /whatsapp link for a fresh QR".to_owned()
+        }
+        Some(WhatsAppEvent::LinkRefused { reason }) => format!("link refused: {reason}"),
         Some(WhatsAppEvent::DaemonOnly) => "daemon only; run t --headless".to_owned(),
     };
     let allowed = if s.allowed.is_empty() {

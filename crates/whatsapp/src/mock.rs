@@ -225,6 +225,32 @@ impl MockTransport {
         self.set_link_state(LinkState::Linked { jid });
     }
 
+    /// Simulates a server-side pairing refusal.
+    pub fn refuse_pairing(&self, reason: impl Into<String>) {
+        lock(&self.inner.qr_sink).take();
+        self.push_event(TransportEvent::PairingRefused {
+            reason: reason.into(),
+        });
+    }
+
+    /// Number of recorded `connect()` calls.
+    #[must_use]
+    pub fn connect_count(&self) -> usize {
+        lock(&self.inner.ops)
+            .iter()
+            .filter(|op| matches!(op, RecordedOp::Connect(_)))
+            .count()
+    }
+
+    /// Number of recorded `disconnect()` calls.
+    #[must_use]
+    pub fn disconnect_count(&self) -> usize {
+        lock(&self.inner.ops)
+            .iter()
+            .filter(|op| matches!(op, RecordedOp::Disconnect))
+            .count()
+    }
+
     /// Pushes an arbitrary [`TransportEvent`] onto the inbound stream (or
     /// queues it until a consumer calls [`WhatsAppTransport::events`]).
     pub fn push_event(&self, event: TransportEvent) {
@@ -260,6 +286,10 @@ impl MockTransport {
 
 #[async_trait]
 impl WhatsAppTransport for MockTransport {
+    async fn has_saved_session(&self, _store_path: &Path) -> Result<bool> {
+        Ok(lock(&self.inner.initial_linked_jid).is_some())
+    }
+
     async fn connect(&self, store_path: &Path) -> Result<()> {
         lock(&self.inner.ops).push(RecordedOp::Connect(store_path.to_path_buf()));
         if *lock(&self.inner.touch_store_on_connect) {
@@ -298,9 +328,14 @@ impl WhatsAppTransport for MockTransport {
     async fn disconnect(&self) -> Result<()> {
         lock(&self.inner.ops).push(RecordedOp::Disconnect);
         lock(&self.inner.qr_sink).take();
-        self.set_link_state(LinkState::Disconnected {
+        lock(&self.inner.pending_events).clear();
+        let state = LinkState::Disconnected {
             reason: Some("requested".into()),
-        });
+        };
+        let _ = self.inner.state_tx.send(state.clone());
+        if let Some(sink) = lock(&self.inner.event_sink).as_ref() {
+            let _ = sink.send(TransportEvent::LinkStateChanged { state });
+        }
         Ok(())
     }
 
@@ -503,7 +538,12 @@ impl WhatsAppTransport for MockTransport {
         lock(&self.inner.ops).push(RecordedOp::Unlink);
         *lock(&self.inner.initial_linked_jid) = None;
         lock(&self.inner.qr_sink).take();
-        self.set_link_state(LinkState::Unlinked);
+        lock(&self.inner.pending_events).clear();
+        let state = LinkState::Unlinked;
+        let _ = self.inner.state_tx.send(state.clone());
+        if let Some(sink) = lock(&self.inner.event_sink).as_ref() {
+            let _ = sink.send(TransportEvent::LinkStateChanged { state });
+        }
         Ok(())
     }
 }

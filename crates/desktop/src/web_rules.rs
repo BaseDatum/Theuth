@@ -18,6 +18,357 @@ pub(crate) fn may_open(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|last| now.saturating_duration_since(last) >= OPEN_INTERVAL)
 }
 
+/// The user agent a web view tile sends on macOS (205 §4.3). WKWebView's default is
+/// `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)`, with no
+/// `Version/x Safari/y` tokens: Slack, Google Meet, Teams and some banks answer "this browser is not
+/// supported". Windows (WebView2: an Edge/Chrome UA) and Linux (WebKitGTK) keep their engine's default; no
+/// toolchain source (wry 0.57.1, tauri-runtime-wry 2.12.3, tauri 2.12.5) carries a UA string for them.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) mod safari {
+    /// Safari version used when the installed one cannot be read: a recent release, so sites that gate on
+    /// "Safari >= N" still accept the tile.
+    pub(crate) const FALLBACK_VERSION: &str = "18.0";
+
+    /// Where Safari's `Info.plist` lives: the cryptex on current macOS, the classic path before that (on
+    /// current macOS `/Applications/Safari.app` is a stub without the version).
+    pub(crate) const INFO_PLISTS: [&str; 2] = [
+        "/System/Cryptexes/App/System/Applications/Safari.app/Contents/Info.plist",
+        "/Applications/Safari.app/Contents/Info.plist",
+    ];
+
+    /// `CFBundleShortVersionString` of an XML `Info.plist`: the `<string>` right after the key. `None` for a
+    /// binary plist, a missing key or a value that is not a plain dotted number ([`valid_version`]).
+    pub(crate) fn version_from_plist(plist: &str) -> Option<String> {
+        const KEY: &str = "<key>CFBundleShortVersionString</key>";
+        let after = plist[plist.find(KEY)? + KEY.len()..].trim_start();
+        let value = after.strip_prefix("<string>")?;
+        let version = &value[..value.find("</string>")?];
+        valid_version(version).then(|| version.to_owned())
+    }
+
+    /// Digits and single dots, no empty part, at most 16 bytes: nothing that could break out of the user
+    /// agent header.
+    fn valid_version(v: &str) -> bool {
+        v.len() <= 16
+            && v.split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    /// Safari's user agent for `version` ([`FALLBACK_VERSION`] when `None` or invalid).
+    pub(crate) fn user_agent(version: Option<&str>) -> String {
+        let v = version
+            .filter(|v| valid_version(v))
+            .unwrap_or(FALLBACK_VERSION);
+        format!(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{v} Safari/605.1.15"
+        )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const SAFARI_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Safari</string>
+	<key>CFBundleShortVersionString</key>
+	<string>26.5</string>
+	<key>CFBundleVersion</key>
+	<string>21624.2.13.11.4</string>
+</dict>
+</plist>
+"#;
+
+        #[test]
+        fn plist_version_is_read() {
+            assert_eq!(version_from_plist(SAFARI_PLIST).as_deref(), Some("26.5"));
+            // The value may sit on the line after the key, with any indentation.
+            let spread = "<key>CFBundleShortVersionString</key>\n\n   <string>17.6.1</string>";
+            assert_eq!(version_from_plist(spread).as_deref(), Some("17.6.1"));
+        }
+
+        #[test]
+        fn plist_version_refuses_what_is_not_a_version() {
+            let with =
+                |v: &str| format!("<key>CFBundleShortVersionString</key><string>{v}</string>");
+            assert_eq!(version_from_plist(""), None);
+            assert_eq!(version_from_plist("bplist00\u{1}\u{2}"), None);
+            // The key is missing, or its value is not the next element.
+            assert_eq!(
+                version_from_plist("<key>CFBundleVersion</key><string>26.5</string>"),
+                None
+            );
+            assert_eq!(
+                version_from_plist(
+                    "<key>CFBundleShortVersionString</key><key>x</key><string>26.5</string>"
+                ),
+                None
+            );
+            assert_eq!(
+                version_from_plist("<key>CFBundleShortVersionString</key><string>26.5"),
+                None
+            );
+            // Injection into the header, and malformed numbers.
+            for bad in [
+                "26.5\" Evil/1",
+                "26.5\r\nX-Evil: 1",
+                "26.5\n",
+                " 26.5",
+                "26 .5",
+                "26.5 Safari/1",
+                "26.5)",
+                "",
+                ".5",
+                "26.",
+                "26..5",
+                "v26.5",
+                "26.5-beta",
+                "1234567890.1234567",
+            ] {
+                assert_eq!(version_from_plist(&with(bad)), None, "{bad:?}");
+            }
+        }
+
+        #[test]
+        fn user_agent_carries_the_version_token() {
+            assert_eq!(
+                user_agent(Some("26.5")),
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Safari/605.1.15"
+            );
+            assert!(user_agent(Some("17.6.1")).ends_with(" Version/17.6.1 Safari/605.1.15"));
+        }
+
+        #[test]
+        fn user_agent_falls_back_when_the_version_is_unknown() {
+            let expect = format!(" Version/{FALLBACK_VERSION} Safari/605.1.15");
+            assert!(user_agent(None).ends_with(&expect));
+            // A version that did not come through `version_from_plist` is checked again.
+            assert!(user_agent(Some("1\"; evil")).ends_with(&expect));
+            assert!(user_agent(Some("")).ends_with(&expect));
+        }
+    }
+}
+
+/// Where a web view's `window.open` / `target=_blank` goes (205 §4.3): a sign-in pop-up that finishes through
+/// `window.opener` / `postMessage` needs a window of ours, a plain link goes to the system browser.
+#[cfg(desktop)]
+pub(crate) mod popup {
+    use tauri::Url;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum PopupRoute {
+        /// A theuth window sharing the tile's store and opener link.
+        ChildView,
+        /// The user's browser.
+        SystemBrowser,
+        /// Nothing opens (not an http(s) URL).
+        Deny,
+    }
+
+    /// Hosts of identity providers whose sign-in pop-ups complete through the opener, from any site.
+    const IDENTITY_HOSTS: [&str; 5] = [
+        "accounts.google.com",
+        "login.microsoftonline.com",
+        "login.live.com",
+        "appleid.apple.com",
+        "idmsa.apple.com",
+    ];
+
+    /// Identity providers that run on a customer subdomain: `<tenant>.okta.com`.
+    const IDENTITY_SUFFIXES: [&str; 2] = [".okta.com", ".auth0.com"];
+
+    /// GitHub is an identity provider for its OAuth authorize pages only.
+    const GITHUB_OAUTH: &str = "/login/oauth";
+
+    /// Pop-ups one tile may have open at once; more are refused.
+    pub(crate) const MAX_POPUPS: usize = 4;
+
+    /// Prefix of a pop-up window's label: `web-popup-<n>-<16 hex>`, the hex being its tile's. A `web-*` label
+    /// keeps every `web-*` fence (no asset scope, no browser profile commands); the hex ties it to its tile.
+    const POPUP_PREFIX: &str = "web-popup-";
+
+    /// The label of pop-up number `n` of the tile `tile` (`web-<16 hex>`, or one of its pop-ups).
+    pub(crate) fn popup_label(tile: &str, n: u64) -> String {
+        let hex = tile.rsplit('-').next().unwrap_or(tile);
+        format!("{POPUP_PREFIX}{n}-{hex}")
+    }
+
+    /// Whether `label` is a pop-up window (of any tile).
+    pub(crate) fn is_popup(label: &str) -> bool {
+        label.starts_with(POPUP_PREFIX)
+    }
+
+    /// Whether `label` is a pop-up window opened by the tile `tile` (or by one of its pop-ups).
+    pub(crate) fn is_popup_of(label: &str, tile: &str) -> bool {
+        let hex = tile.rsplit('-').next().unwrap_or(tile);
+        is_popup(label)
+            && label
+                .strip_suffix(hex)
+                .is_some_and(|rest| rest.ends_with('-'))
+    }
+
+    /// Same registrable domain (public suffix list, private suffixes included, so `a.github.io` and
+    /// `b.github.io` differ). A host without one (`localhost`, an IP address) is only its own site.
+    fn same_site(a: &Url, b: &Url) -> bool {
+        let site = |host: &str| -> String {
+            let host = host.trim_end_matches('.');
+            psl::domain_str(host).unwrap_or(host).to_owned()
+        };
+        match (a.domain(), b.domain()) {
+            (Some(x), Some(y)) => site(x) == site(y),
+            _ => a.host_str().is_some() && a.host_str() == b.host_str(),
+        }
+    }
+
+    fn identity_provider(url: &Url) -> bool {
+        if url.scheme() != "https" {
+            return false;
+        }
+        let Some(host) = url.domain().map(|h| h.trim_end_matches('.')) else {
+            return false;
+        };
+        IDENTITY_HOSTS.contains(&host)
+            || IDENTITY_SUFFIXES.iter().any(|s| host.ends_with(s))
+            || (host == "github.com" && url.path().starts_with(GITHUB_OAUTH))
+    }
+
+    /// Route a `window.open(target)` from the tile showing `opener`: a window of ours for the tile's own
+    /// site and for identity providers, the system browser for everything else, nothing for a URL that is
+    /// not http(s).
+    pub(crate) fn popup_route(opener: &Url, target: &Url) -> PopupRoute {
+        if !matches!(target.scheme(), "http" | "https") {
+            PopupRoute::Deny
+        } else if same_site(opener, target) || identity_provider(target) {
+            PopupRoute::ChildView
+        } else {
+            PopupRoute::SystemBrowser
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn route(opener: &str, target: &str) -> PopupRoute {
+            popup_route(&Url::parse(opener).unwrap(), &Url::parse(target).unwrap())
+        }
+
+        #[test]
+        fn same_site_targets_open_in_a_child_view() {
+            for (opener, target) in [
+                (
+                    "https://app.slack.com/client/T1",
+                    "https://slack.com/signin",
+                ),
+                ("https://slack.com/", "https://acme.slack.com/sso?x=1"),
+                ("https://app.slack.com/", "https://app.slack.com/oauth"),
+                (
+                    "https://www.bbc.co.uk/",
+                    "https://accounts.bbc.co.uk/signin",
+                ),
+                ("http://localhost:3000/", "http://localhost:3000/popup"),
+                ("http://127.0.0.1:8080/", "http://127.0.0.1:9000/popup"),
+                ("https://a.github.io/", "https://a.github.io/login"),
+            ] {
+                assert_eq!(
+                    route(opener, target),
+                    PopupRoute::ChildView,
+                    "{opener} -> {target}"
+                );
+            }
+        }
+
+        #[test]
+        fn identity_providers_open_in_a_child_view_from_any_site() {
+            for target in [
+                "https://accounts.google.com/o/oauth2/auth?client_id=x",
+                "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+                "https://login.live.com/oauth20_authorize.srf",
+                "https://appleid.apple.com/auth/authorize",
+                "https://idmsa.apple.com/appleauth/auth/signin",
+                "https://github.com/login/oauth/authorize?client_id=x",
+                "https://acme.okta.com/oauth2/v1/authorize",
+                "https://acme.eu.auth0.com/authorize",
+            ] {
+                assert_eq!(
+                    route("https://example.org/", target),
+                    PopupRoute::ChildView,
+                    "{target}"
+                );
+            }
+        }
+
+        #[test]
+        fn other_targets_go_to_the_system_browser() {
+            for (opener, target) in [
+                ("https://slack.com/", "https://example.org/"),
+                ("https://app.slack.com/", "https://example.org/slack.com"),
+                ("https://slack.com/", "https://slack.com.evil.io/"),
+                ("https://slack.com/", "https://evilslack.com/"),
+                ("https://slack.com/", "https://accounts.google.com.evil.io/"),
+                ("https://slack.com/", "https://evilaccounts.google.com/"),
+                ("https://slack.com/", "https://okta.com/"),
+                ("https://slack.com/", "https://evilokta.com/"),
+                ("https://slack.com/", "https://acme.okta.com.evil.io/"),
+                ("https://slack.com/", "http://accounts.google.com/"),
+                ("https://slack.com/", "https://github.com/torvalds/linux"),
+                ("https://slack.com/", "https://github.com/login"),
+                ("https://a.github.io/", "https://b.github.io/"),
+                ("https://slack.com/", "https://127.0.0.1/"),
+                ("http://127.0.0.1:8080/", "http://127.0.0.2/"),
+                ("http://localhost:3000/", "https://example.org/"),
+            ] {
+                assert_eq!(
+                    route(opener, target),
+                    PopupRoute::SystemBrowser,
+                    "{opener} -> {target}"
+                );
+            }
+        }
+
+        #[test]
+        fn urls_that_are_not_http_are_denied() {
+            for target in [
+                "mailto:a@slack.com",
+                "javascript:alert(1)",
+                "file:///etc/passwd",
+                "about:blank",
+                "tel:+123",
+                "data:text/html,hi",
+                "tauri://localhost/",
+            ] {
+                assert_eq!(
+                    route("https://slack.com/", target),
+                    PopupRoute::Deny,
+                    "{target}"
+                );
+            }
+        }
+
+        #[test]
+        fn popup_labels_tie_a_window_to_its_tile() {
+            let tile = "web-0123456789abcdef";
+            let first = popup_label(tile, 1);
+            assert_eq!(first, "web-popup-1-0123456789abcdef");
+            // A pop-up's own pop-ups carry the same tile hex.
+            assert_eq!(popup_label(&first, 2), "web-popup-2-0123456789abcdef");
+            assert!(is_popup(&first));
+            assert!(is_popup_of(&first, tile));
+            assert!(is_popup_of(&popup_label(&first, 2), tile));
+            assert!(!is_popup_of(&first, "web-fedcba9876543210"));
+            assert!(!is_popup_of(tile, tile), "the tile is not its own pop-up");
+            assert!(!is_popup("popout-web-popup-1-0123456789abcdef"));
+            // A label that merely ends in the hex without a separator is not the tile's.
+            assert!(!is_popup_of("web-popup-1-x0123456789abcdef", tile));
+            // Pop-up labels are never tile labels: the UI cannot address them.
+            assert!(!super::super::valid_label(&first));
+        }
+    }
+}
+
 /// Label prefix of every web view (205 D3).
 const PREFIX: &str = "web-";
 

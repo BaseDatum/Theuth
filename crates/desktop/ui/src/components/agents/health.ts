@@ -1,11 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
+import { useMemo } from 'react'
 import { mockOn } from '@/components/tasks/mock'
 import { keys } from '@/components/tasks/queries'
 import type { AnomalyRule, AgentHealth as AgentHealthRow, HealthAnomaly as HealthAnomalyRow, TeamHealthResult } from '@/rpc/bindings/method.roster.output'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useApi } from '@/lib/rpc'
-import { RpcError } from '@/rpc/client'
-import { UnsupportedCapability } from '@/rpc/discovery'
 
 /** The seven counters a health card shows, in the order it shows them; also the `rule` names an anomaly carries. */
 export type HealthRule = AnomalyRule
@@ -24,11 +23,6 @@ export function useTeamHealthSupported(): boolean {
   return can || mockOn()
 }
 
-/** An engine that predates `team_health`: the panel is not shown, instead of an error. */
-export function isUnsupported(e: unknown): boolean {
-  return e instanceof UnsupportedCapability || (e instanceof RpcError && e.code === -32601)
-}
-
 /** `team_health` for every agent with a `reports_to`: refetched every minute and whenever the Agents view opens (`staleTime: 0`). */
 export function useTeamHealth() {
   const supported = useTeamHealthSupported()
@@ -44,6 +38,15 @@ export function useTeamHealth() {
       return api.team_health()
     },
   })
+}
+
+/** Every agent's health row by name, and when the numbers were taken; empty while loading, on an error, or on an engine without `team_health`. */
+export type HealthIndex = { byAgent: ReadonlyMap<string, AgentHealth>; stamp: number }
+
+/** The one `team_health` request of the Agents view, indexed for the cards and rows it feeds. */
+export function useHealthIndex(): HealthIndex {
+  const { data, dataUpdatedAt } = useTeamHealth()
+  return useMemo(() => ({ byAgent: new Map((data?.agents ?? []).map((a) => [a.agent, a])), stamp: data ? data.generated_ms || dataUpdatedAt : 0 }), [data, dataUpdatedAt])
 }
 
 const COUNTERS: { rule: HealthRule; label: string; value: (a: AgentHealth) => number }[] = [

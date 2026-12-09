@@ -383,6 +383,7 @@ function userEntries(
       case "engine_restart":
       case "contact_inbox":
       case "contact_message":
+      case "stream_start":
         return { id: nextId(), ...c, context };
       // 171F B4: `turn` when this row opened the turn, so `foldCells` can hand it to the user's words that follow.
       case "cell_result":

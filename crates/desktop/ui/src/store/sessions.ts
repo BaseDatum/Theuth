@@ -162,7 +162,7 @@ export type Entry = { id: string; context?: ContextEntry; at?: number } & (
        * live, as the same notes; the card's current state comes from `SessionSlice.files` and the notice rows. */
       files?: FileNote[];
     }
-  | Extract<Injected, { kind: 'engine' | 'desk' | 'wake' | 'resume' | 'lost' | 'child' | 'autoresearch' | 'moved' | 'engine_restart' | 'contact_inbox' | 'contact_message' | 'file' }>
+  | Extract<Injected, { kind: 'engine' | 'desk' | 'wake' | 'resume' | 'lost' | 'child' | 'autoresearch' | 'moved' | 'engine_restart' | 'contact_inbox' | 'contact_message' | 'file' | 'stream_start' }>
   /** 238 P4: passive `<sibling sN>` and `<stream sN done>` rows (`seq` is the stored row, the idempotence key). */
   | (Extract<Injected, { kind: 'sibling_note' | 'stream_done' }> & { seq?: number })
   /** 171 §9.1: a cell result the agent read; `turn` when its stored row opened the turn (`foldCells` hands it on). */
