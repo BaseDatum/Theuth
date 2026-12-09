@@ -14,8 +14,8 @@ use futures::{Stream, StreamExt};
 use genai::Headers;
 use genai::adapter::AdapterKind;
 use genai::chat::{
-    ChatFrameSink, ChatOptions, ChatRequest, ChatStreamEvent, FrameCtx, RawFrameRef, StopReason,
-    StreamEnd, UsageCost, UsageCostSource,
+    ChatFrameSink, ChatOptions, ChatRequest, ChatStreamEvent, CompletionTokensDetails, FrameCtx,
+    PromptTokensDetails, RawFrameRef, StopReason, StreamEnd, Usage, UsageCost, UsageCostSource,
 };
 use genai::resolver::{AuthData, Endpoint};
 use genai::{Client, ModelIden, ModelSpec, ServiceTarget};
@@ -483,6 +483,179 @@ impl ChatFrameSink for GoCost {
     }
 }
 
+/// Adapters whose streaming path speaks OpenAI Chat Completions SSE
+/// (`OpenAIAdapter::util_to_web_request_data` + `OpenAIStreamer`).
+fn is_openai_chat_adapter(kind: AdapterKind) -> bool {
+    !matches!(
+        kind,
+        AdapterKind::Anthropic
+            | AdapterKind::MiniMax
+            | AdapterKind::OpenAIResp
+            | AdapterKind::Gemini
+            | AdapterKind::GeminiIx
+            | AdapterKind::Vertex
+            | AdapterKind::BedrockApi
+            | AdapterKind::BedrockSigv4
+            | AdapterKind::Ollama
+            | AdapterKind::OllamaCloud
+            | AdapterKind::Cohere
+    )
+}
+
+fn usage_has_tokens(u: &Usage) -> bool {
+    u.prompt_tokens.is_some()
+        || u.completion_tokens.is_some()
+        || u.total_tokens.is_some()
+        || u.prompt_tokens_details.is_some()
+        || u.completion_tokens_details.is_some()
+}
+
+fn usage_has_positive_tokens(u: &Usage) -> bool {
+    u.prompt_tokens.is_some_and(|n| n > 0)
+        || u.completion_tokens.is_some_and(|n| n > 0)
+        || u.total_tokens.is_some_and(|n| n > 0)
+}
+
+fn nonneg_i32(v: Option<&serde_json::Value>) -> Option<i32> {
+    let v = v?;
+    let n = v
+        .as_i64()
+        .or_else(|| v.as_u64().and_then(|u| i64::try_from(u).ok()))?;
+    i32::try_from(n).ok().filter(|&n| n >= 0)
+}
+
+fn pos_i32(v: Option<&serde_json::Value>) -> Option<i32> {
+    nonneg_i32(v).filter(|&n| n > 0)
+}
+
+fn parse_usage_cost(v: Option<&serde_json::Value>) -> Option<UsageCost> {
+    let amount = match v? {
+        serde_json::Value::Number(n) => n.as_f64()?,
+        serde_json::Value::String(s) => s.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    (amount.is_finite() && amount >= 0.0).then(|| UsageCost {
+        amount,
+        currency: "USD".into(),
+        source: UsageCostSource::ProviderReported,
+    })
+}
+
+/// Extract an OpenAI-compatible `usage` object from one SSE frame's JSON payload.
+/// Tolerates unknown or non-standard sub-fields and reads `prompt_tokens`,
+/// `completion_tokens`, `total_tokens`, `prompt_tokens_details` (`cached_tokens`,
+/// `cache_creation_tokens` / `cache_write_tokens`), `completion_tokens_details`,
+/// and `cost`. Returns `None` when the frame carries no token counts.
+fn openai_frame_usage(data: &str) -> Option<Usage> {
+    if !data.contains("\"usage\"") {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(data).ok()?;
+    let u = v
+        .get("usage")
+        .or_else(|| v.pointer("/x_groq/usage"))?
+        .as_object()?;
+    let prompt_tokens_details = u
+        .get("prompt_tokens_details")
+        .and_then(serde_json::Value::as_object)
+        .map(|d| PromptTokensDetails {
+            cache_creation_tokens: pos_i32(
+                d.get("cache_creation_tokens")
+                    .or_else(|| d.get("cache_write_tokens")),
+            ),
+            cache_creation_details: None,
+            cached_tokens: pos_i32(d.get("cached_tokens")),
+            audio_tokens: pos_i32(d.get("audio_tokens")),
+        });
+    let completion_tokens_details = u
+        .get("completion_tokens_details")
+        .and_then(serde_json::Value::as_object)
+        .map(|d| CompletionTokensDetails {
+            accepted_prediction_tokens: pos_i32(d.get("accepted_prediction_tokens")),
+            rejected_prediction_tokens: pos_i32(d.get("rejected_prediction_tokens")),
+            reasoning_tokens: pos_i32(d.get("reasoning_tokens")),
+            audio_tokens: pos_i32(d.get("audio_tokens")),
+        });
+    let mut usage = Usage {
+        prompt_tokens: nonneg_i32(u.get("prompt_tokens")),
+        prompt_tokens_details,
+        completion_tokens: nonneg_i32(u.get("completion_tokens")),
+        completion_tokens_details,
+        total_tokens: nonneg_i32(u.get("total_tokens")),
+        cost: parse_usage_cost(u.get("cost")),
+    };
+    usage.compact_details();
+    usage_has_tokens(&usage).then_some(usage)
+}
+
+/// Fallback usage extractor for OpenAI-compatible SSE streams.
+///
+/// `genai`'s `OpenAIStreamer` captures `usage` only on chunks with a non-null
+/// `finish_reason` or an empty `choices` array before `[DONE]`. Proxies and
+/// gateways (LiteLLM, vLLM, etc.) can also attach `usage` to a content chunk
+/// with `finish_reason: null`, a trailing chunk with a dummy empty choice, or
+/// a frame after `[DONE]`. This sink forwards every frame to `inner` and
+/// records the last frame's token usage so [`Self::fill`] populates
+/// `StreamEnd::captured_usage` whenever `genai` left it empty (or all-zero).
+struct OpenAiUsageTap {
+    inner: std::sync::Arc<dyn ChatFrameSink>,
+    usage: parking_lot::Mutex<Option<Usage>>,
+}
+
+impl OpenAiUsageTap {
+    fn fill(&self, end: &mut StreamEnd) {
+        let Some(mut fallback) = self.usage.lock().clone() else {
+            return;
+        };
+        let keep_existing = end.captured_usage.as_ref().is_some_and(|existing| {
+            usage_has_positive_tokens(existing)
+                || (usage_has_tokens(existing) && !usage_has_positive_tokens(&fallback))
+        });
+        if keep_existing {
+            return;
+        }
+        if fallback.cost.is_none() {
+            fallback.cost = end.captured_usage.as_ref().and_then(|u| u.cost.clone());
+        }
+        end.captured_usage = Some(fallback);
+    }
+}
+
+impl ChatFrameSink for OpenAiUsageTap {
+    fn on_frame(&self, ctx: &FrameCtx, frame: RawFrameRef<'_>) {
+        self.inner.on_frame(ctx, frame);
+        if let Some(mut next) = openai_frame_usage(frame.data) {
+            let mut slot = self.usage.lock();
+            if slot.as_ref().is_some_and(usage_has_positive_tokens)
+                && !usage_has_positive_tokens(&next)
+            {
+                return;
+            }
+            if next.cost.is_none() {
+                next.cost = slot.as_ref().and_then(|prev| prev.cost.clone());
+            }
+            *slot = Some(next);
+        }
+    }
+
+    fn on_end(&self, ctx: &FrameCtx, end: &StreamEnd) {
+        self.inner.on_end(ctx, end);
+    }
+
+    fn on_error(&self, ctx: &FrameCtx, err: &genai::Error) {
+        self.inner.on_error(ctx, err);
+    }
+
+    fn on_response(
+        &self,
+        ctx: &FrameCtx,
+        status: reqwest::StatusCode,
+        headers: &reqwest::header::HeaderMap,
+    ) {
+        self.inner.on_response(ctx, status, headers);
+    }
+}
+
 impl Backend {
     /// The `cursor` namespace (the `cursor` login, or a Cursor account instance's, whose
     /// ids the catalog routes there) is the one id genai cannot serve; everything else,
@@ -661,7 +834,25 @@ impl Backend {
                     }
                     None => (tap, None),
                 };
-                let opts = thought_connection(reply_cap(opts.clone(), resolved), &label)
+                // Default usage capture on for every streaming call unless the caller explicitly
+                // disabled it (`Some(false)`), so OpenAI-compatible adapters always send
+                // `stream_options: {"include_usage": true}` and parse the trailing usage chunk.
+                let opts = if opts.capture_usage.is_none() {
+                    opts.clone().with_capture_usage(true)
+                } else {
+                    opts.clone()
+                };
+                let capture_usage = opts.capture_usage != Some(false);
+                let (sink, openai_usage) = if capture_usage && is_openai_chat_adapter(kind) {
+                    let u = std::sync::Arc::new(OpenAiUsageTap {
+                        inner: sink,
+                        usage: parking_lot::Mutex::new(None),
+                    });
+                    (u.clone() as std::sync::Arc<dyn ChatFrameSink>, Some(u))
+                } else {
+                    (sink, None)
+                };
+                let opts = thought_connection(reply_cap(opts, resolved), &label)
                     .with_raw_frame_sink_arc(sink);
                 let opts = openrouter_options(resolved, &auth.openrouter, opts);
                 let opts = match &go_key {
@@ -675,6 +866,11 @@ impl Backend {
                         Box::pin(r.stream.map(move |mut ev| {
                             if let (Ok(e), Some(n)) = (&mut ev, &names) {
                                 *e = n.event(std::mem::replace(e, ChatStreamEvent::Start));
+                            }
+                            if let (Ok(ChatStreamEvent::End(end)), Some(u)) =
+                                (&mut ev, &openai_usage)
+                            {
+                                u.fill(end);
                             }
                             if let (Ok(ChatStreamEvent::End(end)), Some(c)) = (&mut ev, &go_cost) {
                                 c.fill(end);
@@ -1957,5 +2153,264 @@ mod tests {
         let mut zero = r;
         zero.model.as_mut().unwrap().limit.output = 0;
         assert_eq!(reply_cap(ChatOptions::default(), &zero).max_tokens, None);
+    }
+
+    type ModelCallUsageRow = (
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        String,
+        Option<String>,
+        Option<i64>,
+    );
+
+    async fn run_compat_stream(
+        tag: &str,
+        sse: &str,
+        use_frame: bool,
+    ) -> (
+        serde_json::Value,
+        crate::cost::CostObservation,
+        ModelCallUsageRow,
+    ) {
+        use wiremock::matchers::path;
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let dir = crate::test_dir(tag);
+        let auth = crate::supervisor::Auth::stub(dir.path());
+        auth.gateways.write().unwrap().insert(
+            "compat".into(),
+            Gateway {
+                base_url: format!("{}/v1/", server.uri()),
+                key: "sk-test".into(),
+                runtime: None,
+                protocol: None,
+            },
+        );
+        let backend = Backend::Genai {
+            client: Client::new().unwrap(),
+            auth,
+        };
+        let resolved = Resolved {
+            id: "compat/test-model".into(),
+            genai: "compat::test-model".into(),
+            provider: Some("compat".into()),
+            model: Some(models::Model {
+                id: "test-model".into(),
+                name: "Test Model".into(),
+                limit: models::Limit {
+                    context: 128_000,
+                    output: 4_096,
+                    ..Default::default()
+                },
+                cost: Some(models::Cost {
+                    input: 1.0,
+                    output: 2.0,
+                    cache_read: Some(0.25),
+                    cache_write: None,
+                }),
+                reasoning: false,
+                tool_call: true,
+                image: false,
+                reasoning_options: vec![],
+                protocol: None,
+                canonical: None,
+            }),
+        };
+        let session = SessionId::new();
+        let (req, opts) = if use_frame {
+            let history = [genai::chat::ChatMessage::user("hi")];
+            let frame = crate::frame::Frame {
+                tools: &[],
+                system: "sys",
+                head: None,
+                history: &history,
+                trailer: None,
+                vision: false,
+                strip_reasoning: false,
+                max_tokens: None,
+            };
+            frame.request(Transport::OpenAiLike, session, None)
+        } else {
+            (
+                ChatRequest::new(vec![genai::chat::ChatMessage::user("hi")]),
+                ChatOptions::default(),
+            )
+        };
+        let mut s = backend
+            .stream(&resolved, req, &opts, session)
+            .await
+            .unwrap();
+        let mut end = None;
+        while let Some(ev) = s.next().await {
+            if let ChatStreamEvent::End(e) = ev.unwrap() {
+                end = Some(e);
+            }
+        }
+        let end = end.expect("stream End event");
+        let reqs = server.received_requests().await.unwrap();
+        let req = reqs.last().expect("one POST /v1/chat/completions");
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+
+        let obs = crate::endless::compactor::observation(end.captured_usage.as_ref(), &resolved);
+        let store = crate::store::Store::open(&dir.path().join("sessions.sqlite"), None)
+            .await
+            .unwrap();
+        store.ensure_owner(session, None).await.unwrap();
+        let call = store
+            .reserve_call(
+                session,
+                "req-1",
+                0,
+                None,
+                crate::cost::CallKind::Round,
+                resolved.provider.as_deref(),
+                Some(&resolved.id),
+            )
+            .await
+            .unwrap();
+        store.mark_dispatched(&call).await.unwrap();
+        store
+            .settle_call(&call, crate::cost::CallStatus::Settled, obs.clone())
+            .await
+            .unwrap();
+        let row: ModelCallUsageRow = sqlx::query_as(
+            "SELECT input_tokens, output_tokens, cache_read_tokens, coverage, unknown_reason, estimated_nanos \
+             FROM model_calls WHERE call_id = ?",
+        )
+        .bind(&call.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        (body, obs, row)
+    }
+
+    #[tokio::test]
+    async fn openai_compat_stream_usage_chunk_records_tokens() {
+        let sse = concat!(
+            "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"id\":\"c1\",\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":30,\"total_tokens\":150,\"prompt_tokens_details\":{\"cached_tokens\":40}}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (body, obs, row) = run_compat_stream("compat-usage-chunk", sse, false).await;
+        assert_eq!(body["stream"], serde_json::json!(true), "{body}");
+        assert_eq!(
+            body["stream_options"]["include_usage"],
+            serde_json::json!(true),
+            "{body}"
+        );
+        assert_eq!(obs.input_tokens, Some(120));
+        assert_eq!(obs.output_tokens, Some(30));
+        assert_eq!(obs.cache_read_tokens, Some(40));
+        assert!(obs.unknown_reason.is_none());
+        // (120 - 40)*1.0 + 40*0.25 + 30*2.0 = 150 USD per million = 150_000 nanos.
+        assert_eq!(
+            row,
+            (
+                Some(120),
+                Some(30),
+                Some(40),
+                "complete".to_owned(),
+                None,
+                Some(150_000),
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_compat_stream_without_usage_settles_unknown() {
+        let sse = concat!(
+            "data: {\"id\":\"c2\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"c2\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (body, obs, row) = run_compat_stream("compat-no-usage", sse, false).await;
+        assert_eq!(
+            body["stream_options"]["include_usage"],
+            serde_json::json!(true),
+            "{body}"
+        );
+        assert_eq!(obs.input_tokens, None);
+        assert_eq!(obs.output_tokens, None);
+        assert_eq!(obs.unknown_reason.as_deref(), Some("no usage returned"));
+        assert_eq!(
+            row,
+            (
+                None,
+                None,
+                None,
+                "unknown".to_owned(),
+                Some("no usage returned".to_owned()),
+                None,
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_compat_stream_usage_on_content_chunk_records_tokens() {
+        // Case 1: usage rides on the last content chunk (finish_reason: null), before a separate finish chunk.
+        let sse_content = concat!(
+            "data: {\"id\":\"c3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":null}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":30,\"total_tokens\":150,\"prompt_tokens_details\":{\"cached_tokens\":40}}}\n\n",
+            "data: {\"id\":\"c3\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (body, obs, row) = run_compat_stream("compat-usage-content", sse_content, true).await;
+        assert_eq!(
+            body["stream_options"]["include_usage"],
+            serde_json::json!(true),
+            "{body}"
+        );
+        assert_eq!(obs.input_tokens, Some(120));
+        assert_eq!(obs.output_tokens, Some(30));
+        assert_eq!(obs.cache_read_tokens, Some(40));
+        assert_eq!(
+            row,
+            (
+                Some(120),
+                Some(30),
+                Some(40),
+                "complete".to_owned(),
+                None,
+                Some(150_000),
+            )
+        );
+
+        // Case 2: trailing usage chunk wrapped in an empty-delta choice with finish_reason: null (proxy/LiteLLM shape).
+        let sse_trailing_choice = concat!(
+            "data: {\"id\":\"c4\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"c4\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"id\":\"c4\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":null}],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":50,\"total_tokens\":250,\"prompt_tokens_details\":{\"cached_tokens\":80}}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (body2, obs2, row2) =
+            run_compat_stream("compat-usage-trailing-choice", sse_trailing_choice, true).await;
+        assert_eq!(
+            body2["stream_options"]["include_usage"],
+            serde_json::json!(true),
+            "{body2}"
+        );
+        assert_eq!(obs2.input_tokens, Some(200));
+        assert_eq!(obs2.output_tokens, Some(50));
+        assert_eq!(obs2.cache_read_tokens, Some(80));
+        // (200 - 80)*1.0 + 80*0.25 + 50*2.0 = 240 USD per million = 240_000 nanos.
+        assert_eq!(
+            row2,
+            (
+                Some(200),
+                Some(50),
+                Some(80),
+                "complete".to_owned(),
+                None,
+                Some(240_000),
+            )
+        );
     }
 }
