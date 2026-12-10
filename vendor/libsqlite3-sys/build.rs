@@ -2,7 +2,9 @@ use std::env;
 use std::path::Path;
 
 #[cfg(all(feature = "loadable_extension", feature = "preupdate_hook"))]
-compile_error!("feature \"loadable_extension\" and feature \"preupdate_hook\" cannot be enabled at the same time");
+compile_error!(
+    "feature \"loadable_extension\" and feature \"preupdate_hook\" cannot be enabled at the same time"
+);
 
 /// Tells whether we're building for Windows. This is more suitable than a plain
 /// `cfg!(windows)`, since the latter does not properly handle cross-compilation
@@ -104,12 +106,14 @@ mod build_bundled {
         let lib_name = super::lib_name();
 
         // This is just a sanity check, the top level `main` should ensure this.
-        assert!(!(cfg!(feature = "bundled-windows") && !cfg!(feature = "bundled") && !win_target()),
-            "This module should not be used: we're not on Windows and the bundled feature has not been enabled");
+        assert!(
+            !(cfg!(feature = "bundled-windows") && !cfg!(feature = "bundled") && !win_target()),
+            "This module should not be used: we're not on Windows and the bundled feature has not been enabled"
+        );
 
         #[cfg(feature = "buildtime_bindgen")]
         {
-            use super::{bindings, HeaderLocation};
+            use super::{HeaderLocation, bindings};
             let header = HeaderLocation::FromPath(lib_name.to_owned());
             bindings::write_to_out_dir(header, out_path);
         }
@@ -142,6 +146,12 @@ mod build_bundled {
             .flag("-DSQLITE_ENABLE_JSON1")
             .flag("-DSQLITE_ENABLE_LOAD_EXTENSION=1")
             .flag("-DSQLITE_ENABLE_MEMORY_MANAGEMENT")
+            // Memstatus on (SQLite's default) makes every sqlite3Malloc take the
+            // process-global mem mutex. sqlx workers then sit in __psynch_mutexwait
+            // and an idle engine burns a core per pool thread. sqlite3_memory_used
+            // and sqlite3_soft_heap_limit64 need memstatus; nothing in this tree
+            // calls them (MEMORY_MANAGEMENT only compiles that API in).
+            .flag("-DSQLITE_DEFAULT_MEMSTATUS=0")
             .flag("-DSQLITE_ENABLE_RTREE")
             .flag("-DSQLITE_ENABLE_STAT4")
             .flag("-DSQLITE_SOUNDEX")
@@ -312,7 +322,7 @@ mod build_linked {
     #[cfg(feature = "vcpkg")]
     extern crate vcpkg;
 
-    use super::{bindings, env_prefix, is_compiler, lib_name, win_target, HeaderLocation};
+    use super::{HeaderLocation, bindings, env_prefix, is_compiler, lib_name, win_target};
     use std::env;
     use std::path::Path;
 

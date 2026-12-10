@@ -9,7 +9,7 @@
 //! until fresh data arrives.
 
 mod budgets;
-mod headers;
+pub(crate) mod headers;
 mod poll;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -238,6 +238,27 @@ impl LimitsHub {
     /// The current snapshot, from memory (microseconds; never touches the network).
     pub fn snapshot(&self) -> UsageLimits {
         self.inner.state.lock().render(now_ms())
+    }
+
+    /// Explicit 429 retry-after / reset wait duration (ms) for `provider` + `model`
+    /// recorded from response headers (`retry-after`, `retry-after-ms`, exhausted
+    /// bucket reset, or rejected subscription window). Never returns the synthetic
+    /// 60 s fallback when no reset header was sent.
+    pub fn explicit_retry_wait_ms(&self, provider: &str, model: &str, now_ms: u64) -> Option<u64> {
+        self.inner
+            .state
+            .lock()
+            .explicit_retry_wait_ms(provider, model, now_ms)
+    }
+
+    /// Best known 429 / usage-limit reset instant for `provider` + `model` from
+    /// response headers (`explicit_limited`, `limited`, or an exhausted usage window)
+    /// that is still in the future at `now_ms`.
+    pub fn limited_until_ms(&self, provider: &str, model: &str, now_ms: u64) -> Option<u64> {
+        self.inner
+            .state
+            .lock()
+            .limited_until_ms(provider, model, now_ms)
     }
 
     /// One response's headers (lower-case names) from a model call to `provider` with `auth`,
@@ -625,14 +646,35 @@ pub(crate) struct HeaderTap {
     provider: String,
     auth: &'static str,
     model: String,
+    hub: LimitsHub,
+    clock: Arc<dyn crate::clock::ParkClock>,
 }
 
 impl HeaderTap {
+    #[cfg(test)]
     pub(crate) fn new(provider: &str, auth: &'static str, model: &str) -> Arc<Self> {
+        Self::with_hub_and_clock(
+            provider,
+            auth,
+            model,
+            LimitsHub::global().clone(),
+            crate::clock::system_clock(),
+        )
+    }
+
+    pub(crate) fn with_hub_and_clock(
+        provider: &str,
+        auth: &'static str,
+        model: &str,
+        hub: LimitsHub,
+        clock: Arc<dyn crate::clock::ParkClock>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             provider: provider.to_owned(),
             auth,
             model: model.to_owned(),
+            hub,
+            clock,
         })
     }
 }
@@ -646,13 +688,13 @@ impl ChatFrameSink for HeaderTap {
         status: reqwest::StatusCode,
         headers: &reqwest::header::HeaderMap,
     ) {
-        LimitsHub::global().observe_headers(
+        self.hub.observe_headers(
             &self.provider,
             self.auth,
             &self.model,
             status.as_u16(),
             &lower(headers),
-            now_ms(),
+            self.clock.now_ms(),
         );
     }
 }
@@ -698,6 +740,9 @@ struct Row {
     /// 429 deadlines per model scope (`headers::model_group`; `""` = the whole
     /// row, from a poll): a 2xx clears only its own scope (review 160-LIM #3).
     limited: BTreeMap<String, u64>,
+    /// Explicit retry-after / reset deadlines per model scope: `(until_ms, delay_ms, observed_at_ms)`
+    /// (excludes the synthetic `DEFAULT_429_MS` fallback).
+    explicit_limited: BTreeMap<String, (u64, u64, u64)>,
     /// The last poll failed: `Stale` (transient) or `Error` (hard) + message.
     failure: Option<(LimitStatus, String)>,
     /// From the snapshot file: `stale` until fresh data arrives.
@@ -862,7 +907,11 @@ impl State {
         if p.is_empty() {
             // A success after a 429 lifts its scope's limit; nothing else to learn.
             return match self.rows.get_mut(&row_id(provider, auth)) {
-                Some(row) if ok => row.limited.remove(&scope).is_some(),
+                Some(row) if ok => {
+                    let a = row.limited.remove(&scope).is_some();
+                    let b = row.explicit_limited.remove(&scope).is_some();
+                    a || b
+                }
                 _ => false,
             };
         }
@@ -899,11 +948,70 @@ impl State {
             row.balance = p.balance;
         }
         if let Some(until) = p.limited_until_ms {
-            row.limited.insert(scope, until);
+            row.limited.insert(scope.clone(), until);
         } else if ok {
             row.limited.remove(&scope);
         }
+        if let Some(until) = p.explicit_until_ms {
+            let delay = until.saturating_sub(now);
+            row.explicit_limited.insert(scope, (until, delay, now));
+        } else if ok {
+            row.explicit_limited.remove(&scope);
+        }
         true
+    }
+
+    fn matching_rows<'a>(&'a self, provider: &'a str) -> impl Iterator<Item = &'a Row> + 'a {
+        self.rows.values().filter(move |r| {
+            r.provider.eq_ignore_ascii_case(provider) || r.label.eq_ignore_ascii_case(provider)
+        })
+    }
+
+    fn explicit_retry_wait_ms(&self, provider: &str, model: &str, now_ms: u64) -> Option<u64> {
+        let scope = headers::model_group(model);
+        self.matching_rows(provider)
+            .filter_map(|row| {
+                row.explicit_limited
+                    .get(&scope)
+                    .or_else(|| row.explicit_limited.get(""))
+                    .copied()
+            })
+            .filter_map(|(until, delay, observed)| {
+                // If caller clock tracks wall clock (`now_ms >= observed`), use remaining time.
+                // If a mocked clock is anchored in another epoch, honour the recorded delay.
+                if now_ms >= observed {
+                    let rem = until.saturating_sub(now_ms);
+                    (rem > 0).then_some(rem)
+                } else {
+                    (delay > 0).then_some(delay)
+                }
+            })
+            .max()
+    }
+
+    fn limited_until_ms(&self, provider: &str, model: &str, now_ms: u64) -> Option<u64> {
+        let scope = headers::model_group(model);
+        let from_explicit = self
+            .explicit_retry_wait_ms(provider, model, now_ms)
+            .map(|w| now_ms.saturating_add(w));
+        let from_windows = self
+            .matching_rows(provider)
+            .flat_map(|row| row.windows.iter())
+            .filter(|w| w.used_fraction >= 1.0)
+            .filter_map(|w| w.resets_at_ms)
+            .filter(|&until| until > now_ms)
+            .max();
+        let from_limited = self
+            .matching_rows(provider)
+            .filter_map(|row| {
+                row.limited
+                    .get(&scope)
+                    .or_else(|| row.limited.get(""))
+                    .copied()
+            })
+            .filter(|&until| until > now_ms)
+            .max();
+        from_explicit.or(from_windows).or(from_limited)
     }
 
     /// One poll's result: data replaces by window id and clears failures;
@@ -1193,6 +1301,7 @@ impl State {
                 account: p.account,
                 plan: p.plan,
                 limited: BTreeMap::new(),
+                explicit_limited: BTreeMap::new(),
                 failure: None,
             };
             st.rows.insert(p.id, row);

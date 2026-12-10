@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tools::{ErasedTool, ToolCx, ToolSpec};
 use wiremock::{Request, Respond, ResponseTemplate};
 
-use super::vision_fallback_tests::{FINAL, Harness, MAIN_USAGE, body, sse};
+use super::vision_fallback_tests::{FINAL, Harness, MAIN_USAGE, Sink, body, sse};
 use super::*;
 use crate::durability::journal::StoreJournal;
 use crate::durability::{CallState, LastStep, ResumeKind};
@@ -1412,12 +1412,14 @@ async fn resume_slot_is_released_after_the_first_round(
     a1.tell(CancelTurn {
         keep: None,
         drain_queue: false,
+        hold_queue: false,
     })
     .await
     .unwrap();
     a2.tell(CancelTurn {
         keep: None,
         drain_queue: false,
+        hold_queue: false,
     })
     .await
     .unwrap();
@@ -1443,6 +1445,7 @@ async fn queued_resume_turn_cancel_lands_cancelled(
         .tell(CancelTurn {
             keep: None,
             drain_queue: false,
+            hold_queue: false,
         })
         .await
         .unwrap();
@@ -2112,6 +2115,7 @@ async fn relaunched_turn_is_marked_while_it_runs(
         .tell(CancelTurn {
             keep: None,
             drain_queue: false,
+            hold_queue: false,
         })
         .await
         .unwrap();
@@ -2164,6 +2168,7 @@ async fn relaunched_turn_is_marked_while_it_runs(
         .tell(CancelTurn {
             keep: None,
             drain_queue: false,
+            hold_queue: false,
         })
         .await
         .unwrap();
@@ -2266,5 +2271,475 @@ fn diff_carrier_resume_model_receipts_survive_restart() {
             hits_of(&hits_file(&hits, h.id)).is_empty(),
             "finished edits must not rerun"
         );
+    });
+}
+
+/// Usage-limit 429 parks a native turn with persisted `resume_at`, exposes the
+/// parked state on `Agents::resume_state` (`Loaded.resume`) and `TurnSuspended`,
+/// stays parked before the reset, and resumes automatically through durability
+/// resume once the mocked clock passes the reset.
+#[test]
+fn usage_limit_429_parks_and_resumes_after_mocked_reset() {
+    crate::with_test_registry(async {
+        use crate::supervisor::tests::agents_on;
+
+        let scratch = crate::test_dir("usage-park-native");
+        let dir = scratch.path().to_path_buf();
+        let hits_dir = dir.join("hits");
+        let (_registry, _holds) = registry(&dir, &hits_dir, false).await;
+
+        let body_429 = "429 OpenCode Go usage limit reached (5-hour, resets in 3h 12m)";
+        let resp_429 = format!(
+            "HTTP/1.1 429 Too Many Requests\r\n\
+             Content-Type: text/plain\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\r\n{body_429}",
+            body_429.len()
+        );
+        let resp_ok = {
+            let sse_body = concat!(
+                "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"resumed ok\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            format!(
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: text/event-stream\r\n\
+                 Content-Length: {}\r\n\
+                 Connection: close\r\n\r\n{sse_body}",
+                sse_body.len()
+            )
+        };
+        let (base_url, hits, _) = super::tests::fake_openai(vec![resp_429, resp_ok]).await;
+
+        let t0 = 1_800_000_000_000u64;
+        let reset_ms = (3 * 3600 + 12 * 60) * 1000;
+        let expected_resume = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+            i64::try_from(t0 + reset_ms).unwrap(),
+        )
+        .unwrap();
+        let clock = crate::clock::MockParkClock::new(t0);
+
+        let mut agents_val = agents_on(dir.clone(), None, false).await;
+        agents_val.clock = clock.clone();
+        agents_val.auth_for_test().gateways.write().unwrap().insert(
+            "fake".into(),
+            crate::providers::Gateway {
+                base_url,
+                key: "k".into(),
+                runtime: None,
+                protocol: None,
+            },
+        );
+        let store = agents_val.store.clone();
+        let rt = agents_val.rt.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = kameo::actor::Spawn::spawn(Sink(tx));
+        rt.subscribe::<Sink, AgentEvent>(&sink).await;
+        let agents = kameo::actor::Spawn::spawn(agents_val);
+        rt.subscribe::<crate::supervisor::Agents, AgentEvent>(&agents)
+            .await;
+
+        let sid = SessionId::new();
+        store
+            .create_session(sid, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        agents
+            .tell(crate::SendInput {
+                session: Some(sid),
+                text: "hello".into(),
+                files: Vec::new(),
+                delivery: crate::Delivery::NextTurn,
+                id: None,
+                channel: None,
+                origin: None,
+            })
+            .await
+            .unwrap();
+
+        // 1. Turn parks and publishes TurnSuspended{usage_limit, resume_at}.
+        let (turn_id, reason, resume_at) = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match rx.recv().await {
+                    Some(AgentEvent::TurnSuspended {
+                        session,
+                        turn,
+                        reason,
+                        resume_at,
+                    }) if session == sid => return (turn, reason, resume_at),
+                    Some(AgentEvent::TurnFinished {
+                        session,
+                        stop_reason,
+                        ..
+                    }) if session == sid => {
+                        panic!("turn must park instead of finishing: {stop_reason}");
+                    }
+                    Some(_) => {}
+                    None => panic!("bus closed"),
+                }
+            }
+        })
+        .await
+        .expect("TurnSuspended published");
+        assert_eq!(reason, crate::loop_::USAGE_LIMIT_REASON);
+        assert_eq!(resume_at, Some(expected_resume));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // 2. Persisted in journal AND exposed on Loaded.resume (`Agents::resume_state`).
+        let plan = store.resume_plan(sid, turn_id).await.unwrap();
+        assert_eq!(plan.kind, ResumeKind::Suspended);
+        assert_eq!(plan.cause, crate::durability::ResumeCause::UsageLimit);
+        assert_eq!(plan.resume_at, Some(expected_resume));
+        let (ui_state, _) = crate::supervisor::Agents::resume_state(&store, sid, false, None).await;
+        let ui_state = ui_state.expect("ResumeState exposed for ResumeBanner");
+        assert_eq!(
+            ui_state.cause,
+            Some(crate::durability::ResumeCause::UsageLimit)
+        );
+        assert_eq!(ui_state.resume_at, Some(expected_resume));
+        assert!(!ui_state.resumed);
+
+        // Wait until the supervisor armed the clock waiter.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while clock.waiter_count() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("usage resume timer armed");
+
+        // 3. Before reset (3h 11m): still parked, model NOT called again.
+        clock.advance(Duration::from_secs(3 * 3600 + 11 * 60));
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "must not resume before mocked reset"
+        );
+
+        // 4. Advance past reset (3h 12m): resumes automatically via durability resume and completes.
+        clock.advance(Duration::from_secs(60));
+        let mut saw_resumed = false;
+        let mut saw_finished = false;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !saw_finished {
+                match rx.recv().await {
+                    Some(AgentEvent::TurnResumed {
+                        session,
+                        turn,
+                        cause,
+                        ..
+                    }) if session == sid && turn == turn_id => {
+                        assert_eq!(cause, crate::durability::ResumeCause::UsageLimit);
+                        saw_resumed = true;
+                    }
+                    Some(AgentEvent::TurnFinished {
+                        session,
+                        turn,
+                        stop_reason,
+                        ..
+                    }) if session == sid && turn == turn_id => {
+                        assert_eq!(stop_reason, "stop");
+                        saw_finished = true;
+                    }
+                    Some(_) => {}
+                    None => panic!("bus closed"),
+                }
+            }
+        })
+        .await
+        .expect("parked turn resumed and finished");
+        assert!(saw_resumed, "expected TurnResumed");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    });
+}
+
+/// Kill switch (`pause_all` and `Cancel`/Stop) during a usage-limit park wins:
+/// advancing the mocked clock past `resume_at` never resumes the turn.
+#[test]
+fn kill_switch_during_usage_limit_park_prevents_resume() {
+    crate::with_test_registry(async {
+        use crate::supervisor::tests::agents_on;
+
+        let reg_scratch = crate::test_dir("usage-park-kill-reg");
+        let reg_hits = reg_scratch.path().join("hits");
+        let (_registry, _holds) = registry(reg_scratch.path(), &reg_hits, false).await;
+
+        for use_pause_all in [true, false] {
+            let scratch = crate::test_dir(if use_pause_all {
+                "usage-park-kill-pause-all"
+            } else {
+                "usage-park-kill-stop"
+            });
+            let dir = scratch.path().to_path_buf();
+
+            let body_429 = "429 OpenCode Go usage limit reached (5-hour, resets in 3h 12m)";
+            let resp_429 = format!(
+                "HTTP/1.1 429 Too Many Requests\r\n\
+                 Content-Type: text/plain\r\n\
+                 Content-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body_429}",
+                body_429.len()
+            );
+            let (base_url, hits, _) = super::tests::fake_openai(vec![resp_429]).await;
+
+            let t0 = 1_800_000_000_000u64;
+            let clock = crate::clock::MockParkClock::new(t0);
+
+            let mut agents_val = agents_on(dir.clone(), None, false).await;
+            agents_val.clock = clock.clone();
+            agents_val.auth_for_test().gateways.write().unwrap().insert(
+                "fake".into(),
+                crate::providers::Gateway {
+                    base_url,
+                    key: "k".into(),
+                    runtime: None,
+                    protocol: None,
+                },
+            );
+            let store = agents_val.store.clone();
+            let rt = agents_val.rt.clone();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let sink = kameo::actor::Spawn::spawn(Sink(tx));
+            rt.subscribe::<Sink, AgentEvent>(&sink).await;
+            let agents = kameo::actor::Spawn::spawn(agents_val);
+            rt.subscribe::<crate::supervisor::Agents, AgentEvent>(&agents)
+                .await;
+
+            let sid = SessionId::new();
+            store
+                .create_session(sid, "fake/m", None, None, None)
+                .await
+                .unwrap();
+            agents
+                .tell(crate::SendInput {
+                    session: Some(sid),
+                    text: "hello".into(),
+                    files: Vec::new(),
+                    delivery: crate::Delivery::NextTurn,
+                    id: None,
+                    channel: None,
+                    origin: None,
+                })
+                .await
+                .unwrap();
+
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if matches!(
+                        rx.recv().await,
+                        Some(AgentEvent::TurnSuspended { session, .. }) if session == sid
+                    ) {
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("TurnSuspended");
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while clock.waiter_count() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("timer armed");
+
+            // Trigger kill switch while parked.
+            if use_pause_all {
+                agents
+                    .ask(crate::PauseAllSet { paused: true })
+                    .await
+                    .unwrap();
+            } else {
+                agents
+                    .tell(crate::Cancel {
+                        session: sid,
+                        scope: crate::CancelScope::Root,
+                        keep: None,
+                        reason: crate::CancelReason::default(),
+                        hold_queue: false,
+                    })
+                    .await
+                    .unwrap();
+            }
+
+            // Wait for the cancellation to close the open turn.
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if matches!(
+                        rx.recv().await,
+                        Some(AgentEvent::TurnFinished { session, stop_reason, .. })
+                            if session == sid && stop_reason == "cancelled"
+                    ) {
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("parked turn cancelled by kill switch");
+
+            // Advance past reset (and even unpause if pause_all was used): must NEVER resume.
+            clock.advance(Duration::from_secs(4 * 3600));
+            if use_pause_all {
+                agents
+                    .ask(crate::PauseAllSet { paused: false })
+                    .await
+                    .unwrap();
+            }
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                1,
+                "kill switch (pause_all={use_pause_all}) must prevent resume"
+            );
+            assert!(
+                store.open_turn(sid).await.unwrap().is_none(),
+                "cancelled parked turn must be closed in journal"
+            );
+        }
+    });
+}
+
+/// Restart durability: a usage-limit parked turn persisted in SQLite survives an
+/// engine restart; `resume_scan` schedules it for `resume_at` instead of resuming
+/// early, and it resumes automatically once the mocked clock passes `resume_at`.
+#[test]
+fn usage_limit_park_survives_restart_and_resumes_at_reset() {
+    crate::with_test_registry(async {
+        use crate::supervisor::RunResumeScan;
+        use crate::supervisor::tests::agents_on;
+
+        let scratch = crate::test_dir("usage-park-restart");
+        let dir = scratch.path().to_path_buf();
+        let hits_dir = dir.join("hits");
+        let (_registry, _holds) = registry(&dir, &hits_dir, false).await;
+
+        let t0 = 1_800_000_000_000u64;
+        let reset_ms = (3 * 3600 + 12 * 60) * 1000;
+        let resume_at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+            i64::try_from(t0 + reset_ms).unwrap(),
+        )
+        .unwrap();
+
+        // Simulate a previous engine process that wrote a usage-limit park and exited.
+        let sid = SessionId::new();
+        let tid = TurnId::new();
+        {
+            let store = Store::open(&dir.join("sessions.sqlite"), None)
+                .await
+                .unwrap();
+            store
+                .create_session(sid, "fake/m", None, None, None)
+                .await
+                .unwrap();
+            store
+                .append_input(
+                    sid,
+                    tid,
+                    &ChatMessage::user("continue after restart"),
+                    None,
+                    "user",
+                    None,
+                )
+                .await
+                .unwrap();
+            store
+                .step(
+                    sid,
+                    tid,
+                    StepKind::ModelCall,
+                    Some("mc1"),
+                    &json!({"request_id": "req-1", "attempt": 0}),
+                )
+                .await
+                .unwrap();
+            store
+                .step(
+                    sid,
+                    tid,
+                    StepKind::Suspended,
+                    None,
+                    &json!({
+                        "reason": crate::loop_::USAGE_LIMIT_REASON,
+                        "resume_at": resume_at.to_rfc3339(),
+                        "error": "429 OpenCode Go usage limit reached (5-hour, resets in 3h 12m)",
+                    }),
+                )
+                .await
+                .unwrap();
+            store.close().await;
+        }
+
+        // Boot a brand-new supervisor over the same DB before `resume_at`.
+        let sse_body = concat!(
+            "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"restarted ok\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let resp_ok = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse_body}",
+            sse_body.len()
+        );
+        let (base_url, hits, _) = super::tests::fake_openai(vec![resp_ok]).await;
+
+        let clock = crate::clock::MockParkClock::new(t0);
+        let mut agents_val = agents_on(dir.clone(), None, false).await;
+        agents_val.clock = clock.clone();
+        agents_val.auth_for_test().gateways.write().unwrap().insert(
+            "fake".into(),
+            crate::providers::Gateway {
+                base_url,
+                key: "k".into(),
+                runtime: None,
+                protocol: None,
+            },
+        );
+        let rt = agents_val.rt.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = kameo::actor::Spawn::spawn(Sink(tx));
+        rt.subscribe::<Sink, AgentEvent>(&sink).await;
+        let agents = kameo::actor::Spawn::spawn(agents_val);
+        rt.subscribe::<crate::supervisor::Agents, AgentEvent>(&agents)
+            .await;
+
+        agents.ask(RunResumeScan).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while clock.waiter_count() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("boot scan armed timer for persisted resume_at");
+
+        // Still before reset: not resumed.
+        clock.advance(Duration::from_secs(3 * 3600 + 11 * 60));
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        // Pass reset: resumes automatically.
+        clock.advance(Duration::from_secs(60));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(
+                    rx.recv().await,
+                    Some(AgentEvent::TurnFinished { session, turn, stop_reason, .. })
+                        if session == sid && turn == tid && stop_reason == "stop"
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("resumed turn finished after restart");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     });
 }

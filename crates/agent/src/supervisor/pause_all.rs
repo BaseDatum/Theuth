@@ -417,6 +417,24 @@ impl Agents {
             self.drop_queued(id).await;
         }
 
+        // 1b. Kill switch wins over usage-limit parked turns: abort scheduled
+        // timers and close parked turns as cancelled so they never resume.
+        let parked_ids: Vec<SessionId> = self
+            .usage_parks
+            .keys()
+            .copied()
+            .filter(|&id| !self.rt.is_owner_driven(id))
+            .collect();
+        for id in parked_ids {
+            self.cancel_parked_usage_turn(id).await;
+        }
+        // Also close any persisted usage-limit parked turns without an active in-memory timer.
+        for (session, _, _) in self.open_here().await {
+            if !self.rt.is_owner_driven(session) {
+                self.cancel_parked_usage_turn(session).await;
+            }
+        }
+
         // 2. Collect all non-owner live sessions (roots, desks, native + ACP subagents).
         let live: Vec<(SessionId, bool, LiveActor)> = self
             .sessions
@@ -1278,6 +1296,7 @@ impl Agents {
                         text: e.text.clone(),
                         channel: e.channel.clone(),
                         files: e.files.clone(),
+                        held: false,
                     })
                     .collect()
             })

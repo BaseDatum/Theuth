@@ -735,6 +735,16 @@ overflow and stop the turn.
   `steer` (so the queued-steer chip shows it), never a `cancel`; the desktop
   composer derives `running` from `activity === 'compacting'` too, the TUI
   from its `compacting` flag. Pinned by `loop_::compact_queue_tests`.
+- **Opt-in `hold_queue` on Stop** (01a25afd-98a6). Everything above is the default and
+  unchanged. `Cancel { hold_queue: true }` (RPC `cancel(session, scope?, reason?, hold_queue?)`)
+  moves the queued inputs that carry an id out of the steer queue at the Stop, so the handback's
+  drain finds nothing of them: no turn starts, `QueueHeld { ids }` fires and `list_queued` shows
+  them `held: true`. A Stop during a compaction honours it (the cancel and rollback are
+  identical; only the queued inputs stay queued instead of opening the next turn) — safe because
+  the handback drains only what is still in the steer queue. `queue_release_held` returns them
+  to the front of the queue and runs the normal drain (`QueueReleased`); `queue_discard_held`
+  withdraws them (`InputWithdrawn` each). Pinned by
+  `compact_queue_tests::hold_queue_stop_during_compaction_holds_the_queue`.
 - TUI `/compact [summary|cut|snap|style …]` (11) → `Command::Compact { session, style }` → `Info("context compacted
   (epoch n)")`; RPC `compact(session, style?)`. `/compact style` lists or
   persists the default and does not compact.

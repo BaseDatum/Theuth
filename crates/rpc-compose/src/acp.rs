@@ -484,7 +484,7 @@ async fn serve(
             async move |n: CancelNotification, _cx| {
                 let session = parse_session(&n.session_id)?;
                 api_cancel
-                    .cancel(session, Some(CancelScope::Tree), None)
+                    .cancel(session, Some(CancelScope::Tree), None, None)
                     .await
                     .map_err(rpc_error)
             },

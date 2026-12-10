@@ -163,6 +163,7 @@ pub(crate) async fn drain_session(
             session: m.session,
             turn,
             reason: m.reason.to_owned(),
+            resume_at: None,
         })
         .await;
     }
@@ -211,6 +212,7 @@ where
         .tell(CancelTurn {
             keep: None,
             drain_queue: false,
+            hold_queue: false,
         })
         .await;
     let _ = actor.stop_gracefully().await;
