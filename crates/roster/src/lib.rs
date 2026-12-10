@@ -936,6 +936,7 @@ impl Roster {
         // and (194) its `memory_effort:`.
         let mut rememory = Vec::new();
         let mut resuggest = Vec::new();
+        let mut refallback = Vec::new();
         let mut reroute = Vec::new();
         let mut removed_envs: Vec<(String, Vec<String>)> = Vec::new();
         for (stem, parsed) in file::load_dir(&self.dir) {
@@ -982,6 +983,9 @@ impl Roster {
                         if old.is_some_and(|o| o.suggestions != f.suggestions) {
                             resuggest.push((stem.clone(), f.suggestions));
                         }
+                        if old.is_some_and(|o| o.fallback != f.fallback) {
+                            refallback.push((stem.clone(), f.fallback.clone()));
+                        }
                         if let Some(o) = old {
                             let gone = file::removed_environments(&o.environments, &f.environments);
                             if !gone.is_empty() {
@@ -1022,6 +1026,9 @@ impl Roster {
         }
         for (name, enabled) in resuggest {
             self.apply_desk_suggestions(&name, enabled).await;
+        }
+        for (name, own) in refallback {
+            self.apply_desk_fallback(&name, &own).await;
         }
         for (name, gone) in removed_envs {
             self.deactivate_removed_environments(&name, &gone).await;
@@ -1849,6 +1856,15 @@ impl Roster {
             tracing::warn!(agent = %name, "desk model not recorded: {e}");
         }
         if let Err(e) = agents
+            .ask(agent::SetDeskFallback {
+                session,
+                fallback: self.effective_fallback(&f.fallback),
+            })
+            .await
+        {
+            tracing::warn!(agent = %name, "desk fallback list not recorded: {e}");
+        }
+        if let Err(e) = agents
             .ask(agent::SetDeskSuggestions {
                 session,
                 enabled: f.suggestions,
@@ -2622,6 +2638,35 @@ impl Roster {
             .await
         {
             tracing::warn!(agent = %name, "desk memory_model not applied: {e}");
+        }
+    }
+
+    /// The usage-limit fallback list an agent runs with: its own `fallback:`, else
+    /// the `roster.fallback` default (empty = no fallback).
+    fn effective_fallback(&self, own: &[agent::FallbackModel]) -> Vec<agent::FallbackModel> {
+        if own.is_empty() {
+            self.cfg.fallback.clone()
+        } else {
+            own.to_vec()
+        }
+    }
+
+    /// Push the agent's `fallback:` list to its open desk session, live.
+    async fn apply_desk_fallback(&self, name: &str, own: &[agent::FallbackModel]) {
+        let Some(session) = self.desks.get(name).map(|d| d.session) else {
+            return;
+        };
+        let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
+            return;
+        };
+        if let Err(e) = agents
+            .ask(agent::SetDeskFallback {
+                session,
+                fallback: self.effective_fallback(own),
+            })
+            .await
+        {
+            tracing::warn!(agent = %name, "desk fallback list not applied: {e}");
         }
     }
 
@@ -5753,6 +5798,7 @@ impl Message<ListAgents> for Roster {
                             memory_effort: None,
                             streams: 1,
                             suggestions: false,
+                            fallback: Vec::new(),
                             limits: None,
                             profiles: None,
                             tools_extra: Vec::new(),

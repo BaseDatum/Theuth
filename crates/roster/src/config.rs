@@ -26,6 +26,9 @@ pub struct RosterConfig {
     /// default for new sessions. Written back by [`crate::SetTheuthEffort`] (and
     /// cleared or dropped by [`crate::SetTheuthModel`]); the roster keeps the live value.
     pub theuth_effort: Option<String>,
+    /// Usage-limit model fallback default (`roster.fallback`): an agent whose
+    /// file has no `fallback:` list uses this one. Entries are `{harness?, model}`.
+    pub fallback: Vec<agent::FallbackModel>,
     /// Runtime overrides for the built-in `theuth` root agent (`roster.theuth`),
     /// matching agent front matter keys (`tools`, `mcp`, `budget`, `memory`,
     /// `memory_model`, `memory_effort`, `streams`, `suggestions`, `view_bytes`,
@@ -133,6 +136,7 @@ impl Default for RosterConfig {
             max_rounds: 3,
             theuth_model: None,
             theuth_effort: None,
+            fallback: Vec::new(),
             theuth: TheuthOverrides::default(),
             alert_delay_ms: 2000,
             attention: AttentionConfig::default(),
