@@ -50,7 +50,7 @@ test('a plain queue shows no Held label and no held buttons', async () => {
   expect(button('Discard')).toBeUndefined()
 })
 
-test('a lone held chip shows Held, Send now and Discard; they call queue_release_held(session) and queue_discard_held(session, [id])', async () => {
+test('a lone held chip shows Held, Send now and Discard; they call queue_release_held(session, [id]) and queue_discard_held(session, [id])', async () => {
   await queue({ id: 'a', text: 'one', held: true })
   expect(host.textContent).toContain('Held')
   expect(host.querySelector('[data-held]')).not.toBeNull()
@@ -58,7 +58,7 @@ test('a lone held chip shows Held, Send now and Discard; they call queue_release
   await click(button('Send now'))
   await click(button('Discard'))
   expect(wire.mock.calls).toEqual([
-    ['queue_release_held', [S]],
+    ['queue_release_held', [S, ['a']]],
     ['queue_discard_held', [S, ['a']]],
   ])
 })
@@ -95,9 +95,9 @@ test('a failed call shows its message inline as role=alert and re-enables the bu
   expect(host.querySelector('[role="alert"]')).toBeNull()
 })
 
-test('two held chips: Send all and Discard all act on all (release takes the session only; discard omits ids); each chip keeps its own Discard and no per-chip Send now', async () => {
+test('two held chips: Send all releases all (session only, ids absent), Discard all omits ids; every held chip has its own Send now and Discard', async () => {
   await queue({ id: 'a', text: 'one', held: true }, { id: 'b', text: 'two', held: true }, { id: 'c', text: 'three' })
-  expect(button('Send now')).toBeUndefined()
+  expect(buttons('Send now')).toHaveLength(2)
   expect(buttons('Discard')).toHaveLength(2)
   await click(button('Send all'))
   await click(button('Discard all'))
@@ -107,6 +107,38 @@ test('two held chips: Send all and Discard all act on all (release takes the ses
     ['queue_discard_held', [S]],
     ['queue_discard_held', [S, ['b']]],
   ])
+})
+
+test('with several held, each chip Send now releases exactly its own id; the others stay Held until the engine reports the release', async () => {
+  await queue({ id: 'a', text: 'one', held: true }, { id: 'b', text: 'two', held: true }, { id: 'c', text: 'three', held: true })
+  expect(buttons('Send now')).toHaveLength(3)
+  await click(buttons('Send now')[1])
+  await click(buttons('Send now')[2])
+  await click(buttons('Send now')[0])
+  expect(wire.mock.calls).toEqual([
+    ['queue_release_held', [S, ['b']]],
+    ['queue_release_held', [S, ['c']]],
+    ['queue_release_held', [S, ['a']]],
+  ])
+  expect(host.querySelectorAll('[data-held]')).toHaveLength(3)
+  await act(async () => useSessions.getState().applyEvents([{ type: 'QueueReleased', session: S, ids: ['b'] }]))
+  expect(host.querySelectorAll('[data-held]')).toHaveLength(2)
+  expect(host.textContent).toContain('2 held')
+  expect(buttons('Send now')).toHaveLength(2)
+})
+
+test('a per-chip Send now in flight disables every held button (Send all included); a failure shows role=alert and leaves the chip held', async () => {
+  await queue({ id: 'a', text: 'one', held: true }, { id: 'b', text: 'two', held: true })
+  let fail: (e: Error) => void = () => {}
+  wire.mockReturnValueOnce(new Promise((_, r) => (fail = r)))
+  await click(buttons('Send now')[0])
+  for (const label of ['Send now', 'Discard']) for (const b of buttons(label)) expect(b.disabled).toBe(true)
+  expect(button('Send all')?.disabled).toBe(true)
+  expect(button('Discard all')?.disabled).toBe(true)
+  await act(async () => fail(new Error('already delivered')))
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe('already delivered')
+  expect(host.querySelectorAll('[data-held]')).toHaveLength(2)
+  expect(buttons('Send now').every((b) => !b.disabled)).toBe(true)
 })
 
 test('the live chip keeps the queued hint, a held last chip does not steal it', async () => {
