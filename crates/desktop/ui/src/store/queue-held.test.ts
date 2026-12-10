@@ -27,6 +27,13 @@ test('QueueReleased clears the flag and keeps the chip until InputInjected moves
   expect(s.queued.map((q) => q.id)).toEqual(['a', 'b'])
 })
 
+test('a partial QueueReleased un-holds only the named ids; the rest stay held, in order', () => {
+  const heldAll = apply(queue('a', 'b', 'c', 'd'), { type: 'QueueHeld', session: S, ids: ['a', 'b', 'c'] }, ctx())
+  const s = apply(heldAll, { type: 'QueueReleased', session: S, ids: ['c', 'a'] }, ctx())
+  expect(held(s)).toEqual(['b'])
+  expect(s.queued.map((q) => q.id)).toEqual(['a', 'b', 'c', 'd'])
+})
+
 test('a discard (InputWithdrawn) and a withdraw drop a held chip', () => {
   const s = apply(queue('a', 'b'), { type: 'QueueHeld', session: S, ids: ['a', 'b'] }, ctx())
   const after = apply(s, { type: 'InputWithdrawn', session: S, id: 'a' }, ctx())

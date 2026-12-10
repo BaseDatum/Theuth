@@ -70,8 +70,8 @@ const heldButton =
 
 /** Steers waiting for the current tool batch: click edits (withdraws into the composer), × withdraws. The last chip
  * names the interrupt gesture that delivers them now (item 8). A chip a "Stop and hold queue" kept out of the drain is
- * `Held`: dashed, with Discard; `queue_release_held` releases every held input at once (it takes no ids), so Send now
- * shows on a lone held chip and Send all / Discard all on two or more. */
+ * `Held`: dashed, with Send now (`queue_release_held(session, [id])`: re-queued at the front, the rest stay held) and
+ * Discard; two or more held add a group row with Send all (no ids: every held input) and Discard all. */
 export function QueuedChips({ session, onEdit }: { session: string; onEdit: QueuedEdit }) {
   const api = useApi()
   const queued = useSessionField(session, 'queued')
@@ -92,7 +92,8 @@ export function QueuedChips({ session, onEdit }: { session: string; onEdit: Queu
       setBusy(null)
     }
   }
-  const sendNow = () => run('release', () => api.queue_release_held(session))
+  const sendNow = (id: string) => run(`release:${id}`, () => api.queue_release_held(session, [id]))
+  const sendAll = () => run('release-all', () => api.queue_release_held(session))
   const discard = (id: string) => run(`discard:${id}`, () => api.queue_discard_held(session, [id]))
   return (
     <div className="mb-2 flex flex-wrap gap-2">
@@ -116,13 +117,14 @@ export function QueuedChips({ session, onEdit }: { session: string; onEdit: Queu
               >
                 {label(q)}
                 {q.defer && <span className="ml-1 text-xs text-fg-tertiary">next turn</span>}
-                {q.held && <span className="ml-1 text-xs font-medium text-fg-secondary">Held</span>}
                 {q === lastLive && (
                   <span className="ml-1 text-xs text-fg-tertiary">
                     {touch() ? 'queued · hold Steer to interrupt' : 'queued'}
                   </span>
                 )}
               </button>
+              {/* Outside the truncating button: a long message never ellipsizes the Held marker away. */}
+              {q.held && <span className="shrink-0 text-xs font-medium text-fg-secondary">Held</span>}
               <button
                 type="button"
                 aria-label="Withdraw"
@@ -134,11 +136,9 @@ export function QueuedChips({ session, onEdit }: { session: string; onEdit: Queu
             </span>
             {q.held && (
               <span className="flex flex-wrap gap-1">
-                {held.length === 1 && (
-                  <button type="button" className={heldButton} disabled={busy !== null} onClick={() => void sendNow()}>
-                    Send now
-                  </button>
-                )}
+                <button type="button" className={heldButton} disabled={busy !== null} onClick={() => void sendNow(q.id)}>
+                  Send now
+                </button>
                 <button type="button" className={heldButton} disabled={busy !== null} onClick={() => void discard(q.id)}>
                   Discard
                 </button>
@@ -150,7 +150,7 @@ export function QueuedChips({ session, onEdit }: { session: string; onEdit: Queu
       {held.length > 1 && (
         <div className="flex basis-full flex-wrap items-center gap-1">
           <span className="text-xs text-fg-tertiary">{held.length} held</span>
-          <button type="button" className={heldButton} disabled={busy !== null} onClick={() => void sendNow()}>
+          <button type="button" className={heldButton} disabled={busy !== null} onClick={() => void sendAll()}>
             Send all
           </button>
           <button
