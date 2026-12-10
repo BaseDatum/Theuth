@@ -52,6 +52,8 @@ pub mod rpc_graph;
 pub mod rpc_hub;
 /// Background jobs and terminal RPC methods.
 pub mod rpc_jobs;
+/// Owner-wide "open links in theuth's browser" setting RPC (`open_links_in_tile_get` / `_set`).
+pub mod rpc_link_settings;
 /// 227: Settings by machine: `engine_call`, `engine_call_all`, `engine_caps`, `settings_values`.
 pub mod rpc_machines;
 /// Messaging RPC methods and typed clients.
@@ -105,6 +107,7 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
         rpc_prompts::rpc_module(server.clone()),
         rpc_suffixes::rpc_module(server.clone()),
         rpc_timezones::rpc_module(server.clone()),
+        rpc_link_settings::rpc_module(server.clone()),
         rpc_whiteboards::rpc_module(server.clone()),
         projects::rpc_module(server.clone()),
         workspaces::rpc_module(server.clone()),
@@ -596,6 +599,41 @@ pub struct QueuedInput {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
     pub files: Vec<PathBuf>,
+    /// A Stop with `hold_queue` kept this input out of the drain: it starts no turn until
+    /// [`QueueReleaseHeld`]; withdraw or [`QueueDiscardHeld`] drops it. Absent (`false`) on every
+    /// ordinary queued input, so an older client reads the list unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub held: bool,
+}
+
+/// `ask` → `Vec<InputId>`: hand the inputs a `hold_queue` Stop kept back ([`Cancel::hold_queue`]) to
+/// the normal drain, in their original order: idle, their turn starts now (queued inputs the
+/// scope admits share one turn, as at any turn end); a turn in flight takes them at its next
+/// batch boundary. Replies the ids released (empty when nothing was held).
+/// `ids: None` releases all of them; `Some(ids)` only those given, which still go in their
+/// original held order (not the order given) while the rest stay held; an id that is not held
+/// is skipped, never an error.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QueueReleaseHeld {
+    /// Target session.
+    pub session: SessionId,
+    /// The held inputs to release; `None` = every held input.
+    #[serde(default)]
+    pub ids: Option<Vec<InputId>>,
+}
+
+/// `ask` → `Vec<InputId>`: drop held inputs ([`Cancel::hold_queue`]) without running them and start
+/// no turn. `ids: None` drops all of them; `Some(ids)` those given (an id that is not held is
+/// skipped, never an error). Replies the ids dropped. Built on [`Withdraw`], so each emits
+/// [`AgentEvent::InputWithdrawn`] and clears its admission ticket the same way.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QueueDiscardHeld {
+    /// Target session.
+    pub session: SessionId,
+    /// The held inputs to drop; `None` = every held input.
+    #[serde(default)]
+    pub ids: Option<Vec<InputId>>,
 }
 
 /// `ask` → `Result<String, String>`: hide the last turn (a user message and
@@ -785,6 +823,12 @@ pub struct Cancel {
     /// 190 (D5): accepted and ignored (186 D8's refusal is gone).
     #[serde(default)]
     pub reason: CancelReason,
+    /// Opt-in (default `false`: the queue drains after the Stop, 50 §6.3): keep the target's
+    /// queued inputs out of that drain. They stay queued with [`QueuedInput::held`], start no
+    /// turn, and wait for [`QueueReleaseHeld`] or [`QueueDiscardHeld`]; an input typed after the
+    /// Stop is a new input and starts its turn as usual, leaving the held ones held.
+    #[serde(default)]
+    pub hold_queue: bool,
 }
 
 /// Answer a pending `ask_user`: one answer per question, or
@@ -817,6 +861,7 @@ pub async fn answer_ask(
                     keep: None,
                     scope: CancelScope::Root,
                     reason: crate::CancelReason::Stop,
+                    hold_queue: false,
                 })
                 .await?;
             Ok(true)
@@ -4608,6 +4653,22 @@ pub enum AgentEvent {
         /// The steer's id.
         id: InputId,
     },
+    /// A `hold_queue` Stop kept these queued inputs out of the drain ([`Cancel::hold_queue`]):
+    /// they stay queued, `held: true` in [`QueuedInput`], and start no turn until released.
+    QueueHeld {
+        /// Session.
+        session: SessionId,
+        /// The held inputs' ids, in queue order.
+        ids: Vec<InputId>,
+    },
+    /// Held inputs went back to the normal drain ([`QueueReleaseHeld`]); each follows with
+    /// `InputInjected` once it enters a turn. A discard is `InputWithdrawn` per id instead.
+    QueueReleased {
+        /// Session.
+        session: SessionId,
+        /// The released inputs' ids, in queue order.
+        ids: Vec<InputId>,
+    },
     /// 145 §0.3: harness inputs parked behind a closed spoken window.
     InputsParked {
         /// Session.
@@ -5164,6 +5225,8 @@ impl AgentEvent {
             | Self::InputQueued { session, .. }
             | Self::InputInjected { session, .. }
             | Self::InputWithdrawn { session, .. }
+            | Self::QueueHeld { session, .. }
+            | Self::QueueReleased { session, .. }
             | Self::InputsParked { session, .. }
             | Self::MessageDelivered { session, .. }
             | Self::ModelChanged { session, .. }

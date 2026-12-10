@@ -71,7 +71,7 @@ use crate::loop_::{
     AllowedPeerInput, AllowedUserInput, CancelPeerScope, CancelTurn, CatalogChanged, CompactNow,
     CompactionOverride, ContextBreakdownNow, ContextHistoryNow, ContextItemsNow, GetToolset,
     HarvestNow, IsRunning, PEER_INTAKE, PassiveNote, PeerInput, PromoteFence, QueuedInputs,
-    QuietInput, RedoTurn, RemoveContextNow, ResetRuntimeNow, RestartTurn, ResumedTurn, Session,
+    QuietInput, RedoTurn, ReleaseHeld, RemoveContextNow, ResetRuntimeNow, RestartTurn, ResumedTurn, Session,
     SessionState, SetBudgetNow, SetCompactionOverride, SetMemoryNow, SetPendingEffort, SetTalking,
     SetTitlePin, SetToolsetOverride, SuppressPeerInputs, SwitchModel, TrimTurn, UndoTurn,
     UserInput, WithdrawInput, prompt_blocks, text_of, user_text_of,
@@ -99,7 +99,7 @@ use crate::{
     ListProviders, ListQueued, ListSessions, ListSkills, LoadSession, LoadSkill, Loaded, Login,
     LoginFinished, LoginInfo, Logout, MarkDesk, ModelInfo, NewRootSession, NewSession,
     OwnerBroadcast, OwnerCreateSession, OwnerSendInput, OwnerSteer, OwnerUseSkill, PinSession,
-    PinTitle, ProviderInfo, QueuedInput, ReadSession, Redo, RefreshProviderModels, RefreshedModels,
+    PinTitle, ProviderInfo, QueueDiscardHeld, QueueReleaseHeld, QueuedInput, ReadSession, Redo, RefreshProviderModels, RefreshedModels,
     Regenerate, RemoveContext, RemoveProvider, RemoveSkill, RenameSession, ResetRuntime,
     ResolveModel, SearchRefresh, SearchSessionPage, SendInput, SessionActivity,
     SessionContextBreakdown, SessionModel, SessionRead, SessionSummary, SetCompactStyle,
@@ -570,21 +570,31 @@ impl LiveActor {
     }
 
     async fn tell_cancel(&self, keep: Option<String>) {
-        self.tell_cancel_with(keep, false).await;
+        self.tell_cancel_with(keep, false, false).await;
     }
 
     async fn tell_cancel_drain(&self, keep: Option<String>) {
-        self.tell_cancel_with(keep, true).await;
+        self.tell_cancel_with(keep, true, false).await;
     }
 
-    async fn tell_cancel_with(&self, keep: Option<String>, drain_queue: bool) {
+    /// The user's Stop ([`Cancel`]): `hold_queue` keeps the queued inputs out of the drain.
+    async fn tell_cancel_hold(&self, keep: Option<String>, hold_queue: bool) {
+        self.tell_cancel_with(keep, false, hold_queue).await;
+    }
+
+    async fn tell_cancel_with(&self, keep: Option<String>, drain_queue: bool, hold_queue: bool) {
+        let m = CancelTurn {
+            keep,
+            drain_queue,
+            hold_queue,
+        };
         match self {
             Self::Native(a) => {
-                let _ = a.tell(CancelTurn { keep, drain_queue }).await;
+                let _ = a.tell(m).await;
             }
             #[cfg(not(target_os = "ios"))]
             Self::Acp(a) => {
-                let _ = a.tell(CancelTurn { keep, drain_queue }).await;
+                let _ = a.tell(m).await;
             }
         }
     }
@@ -7383,26 +7393,88 @@ impl Message<Withdraw> for Agents {
     type Reply = Result<String, String>;
 
     async fn handle(&mut self, m: Withdraw, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        let Some(actor) = self.live(m.session) else {
+        self.withdraw_input(m.session, m.id).await
+    }
+}
+
+impl Agents {
+    /// [`Withdraw`]: pull one queued (or held) input back out; its text.
+    async fn withdraw_input(&mut self, session: SessionId, id: InputId) -> Result<String, String> {
+        let Some(actor) = self.live(session) else {
             return Err("not queued".into());
         };
         // `SendError::HandlerError` displays as the inner `String`.
         let r = match actor {
-            LiveActor::Native(a) => a.ask(WithdrawInput(m.id)).await.map_err(|e| e.to_string()),
+            LiveActor::Native(a) => a.ask(WithdrawInput(id)).await.map_err(|e| e.to_string()),
             #[cfg(not(target_os = "ios"))]
-            LiveActor::Acp(a) => a.ask(WithdrawInput(m.id)).await.map_err(|e| e.to_string()),
+            LiveActor::Acp(a) => a.ask(WithdrawInput(id)).await.map_err(|e| e.to_string()),
         };
         if r.is_ok() {
             // The queued input left the loop with its ticket: nothing is owed.
-            let removed = self.ledger.withdrawn(m.session, m.id);
-            if let Some(d) = self.child_delivery.get_mut(&m.session) {
+            let removed = self.ledger.withdrawn(session, id);
+            if let Some(d) = self.child_delivery.get_mut(&session) {
                 for ticket_id in removed {
                     d.clear_new_task_ticket(ticket_id);
                 }
             }
-            self.recheck_suppressed_for(m.session).await;
+            self.recheck_suppressed_for(session).await;
         }
         r
+    }
+
+    /// The ids of `session`'s held inputs ([`Cancel::hold_queue`]), in queue order.
+    async fn held_ids(&self, session: SessionId) -> Vec<InputId> {
+        let listed = match self.live(session) {
+            Some(LiveActor::Native(a)) => a.ask(QueuedInputs).await.unwrap_or_default(),
+            #[cfg(not(target_os = "ios"))]
+            Some(LiveActor::Acp(a)) => a.ask(QueuedInputs).await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        listed.into_iter().filter(|q| q.held).map(|q| q.id).collect()
+    }
+}
+
+impl Message<QueueReleaseHeld> for Agents {
+    type Reply = Vec<InputId>;
+
+    async fn handle(
+        &mut self,
+        m: QueueReleaseHeld,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        match self.live(m.session) {
+            Some(LiveActor::Native(a)) => {
+                a.ask(ReleaseHeld { ids: m.ids }).await.unwrap_or_default()
+            }
+            #[cfg(not(target_os = "ios"))]
+            Some(LiveActor::Acp(a)) => a.ask(ReleaseHeld { ids: m.ids }).await.unwrap_or_default(),
+            None => Vec::new(),
+        }
+    }
+}
+
+impl Message<QueueDiscardHeld> for Agents {
+    type Reply = Vec<InputId>;
+
+    /// Drops the held inputs through [`Self::withdraw_input`], so each leaves exactly as a
+    /// withdrawn one does (`InputWithdrawn`, ticket cleared); an id that is not held is never
+    /// touched, so this cannot drop a queued input that would still run.
+    async fn handle(
+        &mut self,
+        m: QueueDiscardHeld,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let held = self.held_ids(m.session).await;
+        let mut dropped = Vec::new();
+        for id in held {
+            if m.ids.as_ref().is_some_and(|ids| !ids.contains(&id)) {
+                continue;
+            }
+            if self.withdraw_input(m.session, id).await.is_ok() {
+                dropped.push(id);
+            }
+        }
+        dropped
     }
 }
 
@@ -7917,7 +7989,7 @@ impl Agents {
             {
                 // 76 §7: only the target keeps its heard prefix; descendants drop theirs.
                 let keep = if id == m.session { m.keep.take() } else { None };
-                live.actor.tell_cancel(keep).await;
+                live.actor.tell_cancel_hold(keep, m.hold_queue).await;
             }
             // Kill switch / Stop wins over a parked usage-limit turn: close the open
             // parked turn in the journal so neither a timer nor a restart resumes it.
@@ -21469,6 +21541,7 @@ impl Message<RestartWithProfiles> for Agents {
             keep: None,
             scope: CancelScope::Root,
             reason: crate::CancelReason::default(),
+            hold_queue: false,
         })
         .await;
         self.archive_session(m.session, true).await?;
@@ -27037,6 +27110,7 @@ pub(crate) mod tests {
             keep: None,
             scope: CancelScope::Root,
             reason,
+            hold_queue: false,
         };
         let before = a.ledger.epoch(p);
         a.cancel(cancel(crate::CancelReason::Input)).await;
@@ -32307,6 +32381,7 @@ pub(crate) mod tests {
                 keep: None,
                 scope: CancelScope::Root,
                 reason: crate::CancelReason::Stop,
+                hold_queue: false,
             })
             .await
             .unwrap();
@@ -32367,6 +32442,7 @@ pub(crate) mod tests {
                 keep: None,
                 scope: CancelScope::Root,
                 reason: crate::CancelReason::Stop,
+                hold_queue: false,
             })
             .await
             .unwrap();
@@ -32390,6 +32466,7 @@ pub(crate) mod tests {
                 keep: None,
                 scope: CancelScope::Tree,
                 reason: crate::CancelReason::Stop,
+                hold_queue: false,
             })
             .await
             .unwrap();
@@ -33278,6 +33355,7 @@ pub(crate) mod tests {
                 scope: CancelScope::Root,
                 keep: None,
                 reason: crate::CancelReason::Stop,
+                hold_queue: false,
             })
             .await
             .unwrap();
@@ -33291,6 +33369,7 @@ pub(crate) mod tests {
                 scope: CancelScope::Tree,
                 keep: None,
                 reason: crate::CancelReason::Stop,
+                hold_queue: false,
             })
             .await
             .unwrap();
@@ -34856,6 +34935,7 @@ done
                 keep: None,
                 scope: CancelScope::Root,
                 reason: crate::CancelReason::Stop,
+                hold_queue: false,
             })
             .await
             .unwrap();

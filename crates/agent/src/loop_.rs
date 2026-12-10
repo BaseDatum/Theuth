@@ -435,6 +435,22 @@ fn bounded(depth: u8, input: &Input) -> bool {
     input.peer.is_some() || (input.scope.is_some() && depth == 0)
 }
 
+/// A person's own input by its structure, never by text shape: no peer, scope, channel,
+/// advisory or passive aside, and an origin of `User` (`None` — an older sender — falls
+/// back to the wake/harness text check unless files came with it).
+fn direct_user_input(input: &Input) -> bool {
+    input.peer.is_none()
+        && input.scope.is_none()
+        && input.channel.is_none()
+        && input.advisory.is_none()
+        && !input.passive
+        && match input.origin {
+            Some(crate::InputOrigin::User) => true,
+            Some(crate::InputOrigin::Wake | crate::InputOrigin::Harness) => false,
+            None => !input.files.is_empty() || !is_wake_or_harness_input(&input.text),
+        }
+}
+
 /// Bytes `a` and `b` share from the start (137 §7.3 `changed_from_byte`).
 fn common_prefix(a: &str, b: &str) -> usize {
     a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()
@@ -444,8 +460,20 @@ fn common_prefix(a: &str, b: &str) -> usize {
 /// `Err("not queued")` when it already entered the context.
 pub struct WithdrawInput(pub InputId);
 
-/// `ask` → `Vec<QueuedInput>`: queued inputs that carry an id.
+/// `ask` → `Vec<QueuedInput>`: queued inputs that carry an id (held ones, `held: true`, first).
 pub struct QueuedInputs;
+
+/// `ask` → `Vec<InputId>`: hand the inputs a `hold_queue` Stop kept back
+/// ([`CancelTurn::hold_queue`]) to the normal drain, in their original order and ahead of
+/// anything queued since. Idle: the drain starts their turn now; a turn in flight takes them at
+/// its next batch boundary like any steer. Replies the ids released (empty = nothing was held).
+/// `ids: None` releases every held input; `Some(ids)` only those (an id that is not held is
+/// skipped), still in their original held order; the rest stay held.
+#[derive(Clone, Debug, Default)]
+pub struct ReleaseHeld {
+    /// The held inputs to release; `None` = all.
+    pub ids: Option<Vec<InputId>>,
+}
 
 /// `ask` → `Result<String, String>`: hide the last turn; `Ok(first line)`.
 /// `Err("turn in flight" | "nothing to undo")`.
@@ -478,6 +506,13 @@ pub struct CancelTurn {
     pub keep: Option<String>,
     /// Discard queued follow-up inputs (default `false` preserves UI Stop).
     pub drain_queue: bool,
+    /// Opt-in (default `false` keeps 50 §6.3: the queue drains after the cancelled turn
+    /// unwinds): keep the queued inputs that carry an id out of the drain. They stay queued with
+    /// `held: true` ([`QueuedInput::held`]) and start no turn until [`ReleaseHeld`]; withdraw or
+    /// `DiscardHeld` drops them. Ignored when `drain_queue` (that discards them) and when no
+    /// turn, compaction included, is in flight to stop. Inputs without an id (peer, harness,
+    /// advisory) are not listable or withdrawable, so they are never held.
+    pub hold_queue: bool,
 }
 
 /// `ask` → `Result<(), String>`: replace the last assistant row of the
@@ -1100,6 +1135,11 @@ pub struct Session {
     /// Change B (`pause_all`): watcher task armed when `start_turn` holds inputs
     /// back while paused; tells `DrainPaused` once `pause_all` flips OFF.
     pause_all_waiter: Option<tokio::task::AbortHandle>,
+    /// Inputs a `hold_queue` Stop took out of `shared.steer` ([`CancelTurn::hold_queue`]): no
+    /// drain (turn end, mid-turn batch, `DrainPaused`) sees them, so an unrelated later turn
+    /// never runs them. Left only by [`ReleaseHeld`], withdraw or discard. In memory only,
+    /// like the queue itself.
+    held: Vec<Queued>,
 }
 
 impl Actor for Session {
@@ -1529,6 +1569,7 @@ impl Session {
             opener_context: Vec::new(),
             quiet: Vec::new(),
             pause_all_waiter: None,
+            held: Vec::new(),
         }
     }
 
@@ -1927,6 +1968,32 @@ impl Session {
         Some(take)
     }
 
+    /// A `hold_queue` Stop (see [`CancelTurn::hold_queue`]): move every queued input that has an
+    /// id (the ones a client lists and can withdraw) out of `shared.steer` into `held`, order
+    /// kept, so no drain sees it. Id-less inputs stay and drain as ever. Done at the Stop, not at
+    /// the handback: an input typed after the Stop is a new input, not a held one.
+    async fn hold_queued(&mut self) {
+        let ids: Vec<InputId> = {
+            let mut queue = self.shared.steer.lock().unwrap_or_else(|p| p.into_inner());
+            let (take, keep): (Vec<Queued>, Vec<Queued>) = std::mem::take(&mut *queue)
+                .into_iter()
+                .partition(|(id, i)| id.is_some() && !i.passive);
+            *queue = keep;
+            let ids = take.iter().filter_map(|(id, _)| *id).collect();
+            self.held.extend(take);
+            ids
+        };
+        if !ids.is_empty() {
+            self.shared
+                .rt
+                .publish(AgentEvent::QueueHeld {
+                    session: self.shared.id,
+                    ids,
+                })
+                .await;
+        }
+    }
+
     /// Remove every queued input matching `pick` and release it (50 §8): a
     /// peer exchange's ticket through [`PeerIntakeFailed`] (its row
     /// suppressed only when `suppress`; a cancelled task's rows are the task
@@ -2062,14 +2129,18 @@ impl Session {
         // contact's, a channel's or a parent agent's.
         let foreign = |i: &Input| i.peer.is_some() || i.scope.is_some() || i.channel.is_some();
         let mut owner = self.shared.depth == 0;
+        // 01a2589c-da59: the correction pin reads the batch, not its joined text.
+        let mut pin_batch = self.shared.depth == 0;
         for (id, input) in inputs.by_ref() {
             let text = input.text.clone();
             let origin = input.channel.clone();
             let peer = bounded(self.shared.depth, &input);
             let from_other = foreign(&input);
+            let direct = direct_user_input(&input);
             ids.extend(id);
             if task.take_input(input).await {
                 owner &= !from_other;
+                pin_batch &= direct;
                 texts.push(text);
                 channel = origin;
                 if peer {
@@ -2171,6 +2242,8 @@ impl Session {
         let text = texts.join("\n");
         task.input_text = text.clone();
         task.input_owner = owner && task.scope.cap.is_none() && !rest.iter().any(foreign);
+        task.input_pin =
+            pin_batch && task.scope.cap.is_none() && rest.iter().all(direct_user_input);
         task.state.title_chars += title::user_chars(texts.iter().map(String::as_str));
         let turn_seq = task.first_seq.unwrap_or(0);
         task.channel_opened = channel.is_some();
@@ -3152,7 +3225,12 @@ impl Message<WithdrawInput> for Session {
             let mut queue = self.shared.steer.lock().unwrap_or_else(|p| p.into_inner());
             let at = queue.iter().position(|(q, _)| *q == Some(id));
             at.map(|i| queue.remove(i).1.text)
-        };
+        }
+        // A held input is withdrawn like any queued one (`DiscardHeld` is built on this).
+        .or_else(|| {
+            let at = self.held.iter().position(|(q, _)| *q == Some(id))?;
+            Some(self.held.remove(at).1.text)
+        });
         let Some(text) = removed else {
             return Err("not queued".into());
         };
@@ -3171,24 +3249,75 @@ impl Message<QueuedInputs> for Session {
     type Reply = Vec<QueuedInput>;
 
     async fn handle(&mut self, _: QueuedInputs, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        queued_inputs(&self.shared.steer.lock().unwrap_or_else(|p| p.into_inner()))
+        queued_inputs(
+            &self.held,
+            &self.shared.steer.lock().unwrap_or_else(|p| p.into_inner()),
+        )
     }
 }
 
 /// The queue as a client lists it (`ListQueued`): inputs with an id (harness inputs have none), each with its text,
 /// channel and attached files (171F4: a reloaded client shows the thumbnails before the steer is delivered).
-fn queued_inputs(steer: &[Queued]) -> Vec<QueuedInput> {
-    steer
-        .iter()
-        .filter_map(|(id, input)| {
-            Some(QueuedInput {
-                id: (*id)?,
-                text: input.text.clone(),
-                channel: input.channel.clone(),
-                files: input.files.clone(),
+/// `held` ones (a `hold_queue` Stop kept them) come first: they are older than anything in `steer`.
+fn queued_inputs(held: &[Queued], steer: &[Queued]) -> Vec<QueuedInput> {
+    let list = |queue: &[Queued], is_held: bool| {
+        queue
+            .iter()
+            .filter_map(|(id, input)| {
+                Some(QueuedInput {
+                    id: (*id)?,
+                    text: input.text.clone(),
+                    channel: input.channel.clone(),
+                    files: input.files.clone(),
+                    held: is_held,
+                })
             })
-        })
-        .collect()
+            .collect::<Vec<_>>()
+    };
+    let mut out = list(held, true);
+    out.extend(list(steer, false));
+    out
+}
+
+impl Message<ReleaseHeld> for Session {
+    type Reply = Vec<InputId>;
+
+    async fn handle(
+        &mut self,
+        ReleaseHeld { ids: want }: ReleaseHeld,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if self.held.is_empty() {
+            return Vec::new();
+        }
+        // `want` picks which held inputs go; both halves keep the held order.
+        let (held, kept): (Vec<Queued>, Vec<Queued>) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|(id, _)| match (&want, id) {
+                (None, _) => true,
+                (Some(w), Some(id)) => w.contains(id),
+                (Some(_), None) => false,
+            });
+        self.held = kept;
+        if held.is_empty() {
+            return Vec::new();
+        }
+        let ids: Vec<InputId> = held.iter().filter_map(|(id, _)| *id).collect();
+        // Older than anything queued since: they go to the front, in their own order.
+        self.requeue_front(held);
+        self.shared
+            .rt
+            .publish(AgentEvent::QueueReleased {
+                session: self.shared.id,
+                ids: ids.clone(),
+            })
+            .await;
+        if self.inflight.is_none() {
+            let me = ctx.actor_ref().clone();
+            self.drain_queued_batches(&me, false).await;
+        }
+        ids
+    }
 }
 
 impl Message<UndoTurn> for Session {
@@ -3332,6 +3461,9 @@ impl Message<CancelTurn> for Session {
             }
             self.drop_queued(|_| true, "stopped by parent", true).await;
         } else if self.inflight.is_some() {
+            if m.hold_queue {
+                self.hold_queued().await;
+            }
             // 125 §4.10: the user's Stop preserves queued advisor steers as
             // cards — they land passively, nothing auto-resumes (D4).
             for (_, input) in self
@@ -4498,6 +4630,10 @@ struct Turn {
     input_text: String,
     /// 218 M5: every input of the turn is the owner's own (no peer, scope, channel, parent).
     input_owner: bool,
+    /// 01a2589c-da59: every input of the turn is a person's own (`direct_user_input`),
+    /// so `input_text` is all the owner's words; one peer, wake or harness input in the
+    /// batch turns it off, whatever its text looks like.
+    input_pin: bool,
     /// `history[hint_since..]` was appended since the last `<knowledge>` check.
     hint_since: usize,
     /// Tool calls dispatched this turn, the harvest trigger (10 §5.2).
@@ -5325,6 +5461,12 @@ fn estimate(obs: &CostObservation, rates: &models::Cost) -> Money {
         .unwrap_or_else(|_| Money::from_f64(0.0, "USD").expect("zero USD"))
 }
 
+/// `history[hint_since..]` for a knowledge-hint round. A cursor left past
+/// the end by a mid-turn trim yields an empty slice instead of panicking.
+fn hint_history_since(history: &[(i64, ChatMessage)], hint_since: usize) -> &[(i64, ChatMessage)] {
+    history.get(hint_since..).unwrap_or(&[])
+}
+
 /// Text of `history` worth matching against the bundle (10 §4.2): user
 /// steering, assistant texts and tool-call arguments. Not tool results (mostly
 /// already read, and large) nor harness wrappers (`<note>`, `<message>`, …).
@@ -5855,6 +5997,7 @@ impl Turn {
             repl: None,
             input_text: String::new(),
             input_owner: false,
+            input_pin: false,
             calls: 0,
             cwd,
             landing: false,
@@ -5914,8 +6057,7 @@ impl Turn {
                         || !reapplied.trimmed_ranges.is_empty()
                     {
                         self.state.history = reapplied.history;
-                        self.since = self.since.min(self.state.history.len());
-                        self.hint_since = self.hint_since.min(self.state.history.len());
+                        self.clamp_history_cursors();
                         loaded.active_saved_tokens = reapplied.saved_tokens;
                     }
                 }
@@ -5926,6 +6068,14 @@ impl Turn {
                 self.state.context_marks.loaded = true;
             }
         }
+    }
+
+    /// Keep the only history slice cursors (`since`, `hint_since`) inside
+    /// `state.history` after a replace, drain, retain or clear.
+    fn clamp_history_cursors(&mut self) {
+        let n = self.state.history.len();
+        self.since = self.since.min(n);
+        self.hint_since = self.hint_since.min(n);
     }
 
     /// Execute loop-local `trim(items, why)` or `pin(items, why)`.
@@ -6004,6 +6154,8 @@ impl Turn {
             return 0;
         }
         self.state.history = res.history;
+        // Coalesced stubs shrink the vec under a mid-turn `hint_since`.
+        self.clamp_history_cursors();
         for m in &mut self.state.context_marks.marks {
             if res.applied_mark_ids.contains(&m.id) {
                 m.applied = true;
@@ -6746,10 +6898,12 @@ impl Turn {
     }
 
     /// Pin the owner's correction of the previous action as a Constraints row
-    /// (01a2589c-da59). Called at round 0. Fires only when the input is the
-    /// owner's own words (not a wake, reminder, peer message, or any other
-    /// harness row; a leading `<` counts as injected; `[voice note]`,
-    /// `[spoken]` and `[command]` markers are stripped first), a prior
+    /// (01a2589c-da59). Called at round 0. Fires only when every input of
+    /// the turn is the owner's own by origin (`input_pin`: a batch that also carries a
+    /// peer message, wake or other harness input never pins, whatever its text) and
+    /// the words are the owner's (not a wake, reminder or other harness row; a leading
+    /// `<` counts as injected; `[voice note]`, `[spoken]` and `[command]` markers are
+    /// stripped first), a prior
     /// assistant turn exists, and the session ledger is active (Log or
     /// Endless, ledger on, not a meeting).
     ///
@@ -6763,7 +6917,7 @@ impl Turn {
     /// A wrong pin is closed with the normal ledger `close` op; nothing new
     /// is required to drop one.
     async fn pin_owner_correction(&mut self) {
-        if self.shared.depth != 0 || !self.ledger_active_for_pin().await {
+        if self.shared.depth != 0 || !self.input_pin || !self.ledger_active_for_pin().await {
             return;
         }
         let Some(words) = crate::correction_pin::owner_words(&self.input_text) else {
@@ -6772,13 +6926,14 @@ impl Turn {
         if !self.prior_assistant().await {
             return;
         }
-        let yes = match crate::correction_pin::correction_oracle() {
-            Some(oracle) => oracle
-                .is_correction(&self.input_text)
-                .await
-                .unwrap_or_else(|| crate::correction_pin::explicit_correction(words)),
-            None => crate::correction_pin::explicit_correction(words),
-        };
+        let oracle = crate::correction_pin::correction_oracle();
+        let yes = crate::correction_pin::classify_with(
+            oracle.as_deref(),
+            &self.input_text,
+            words,
+            crate::correction_pin::ORACLE_TIMEOUT,
+        )
+        .await;
         if !yes {
             return;
         }
@@ -8044,6 +8199,7 @@ impl Turn {
             };
             self.state.head = None;
             self.state.history.retain(|(seq, _)| *seq >= first_seq);
+            self.clamp_history_cursors();
             self.state.log_state = Some(LogState {
                 generation: 1,
                 first_seq,
@@ -8194,6 +8350,10 @@ impl Turn {
                     self.state.history = pinned_keep;
                     self.state.history.extend(tail_rest);
                 }
+                // `ls` borrows `state.log_state`: clamp through the disjoint fields.
+                let n = self.state.history.len();
+                self.since = self.since.min(n);
+                self.hint_since = self.hint_since.min(n);
                 ls.first_seq = self
                     .state
                     .history
@@ -8254,6 +8414,7 @@ impl Turn {
                 // §12: a session that was already endless starts generation 1
                 // with its current view and an empty tail.
                 self.state.history.clear();
+                self.clamp_history_cursors();
                 fresh = true;
                 endless.start_generation(id, None, view_max, false).await?
             }
@@ -8275,6 +8436,7 @@ impl Turn {
             // the generation's rows, read back as they were sent.
             self.state.head = None;
             self.state.history.retain(|(seq, _)| *seq >= g.first_seq);
+            self.clamp_history_cursors();
         }
         let cfg = endless.config();
         let here = match self.state.last_request {
@@ -8335,6 +8497,7 @@ impl Turn {
                 self.state.history = pinned_keep;
                 self.state.history.extend(tail_rest);
             }
+            self.clamp_history_cursors();
             self.state.head = None;
             let kept = tail::bytes(&self.state.history);
             tracing::info!(session = %id, cut_bytes = before - kept, kept_bytes = kept, generation = g.n, cold, asked, forced, low, high, view_bytes = g.render.text().len(), zooms = g.zooms, "endless: trim");
@@ -8567,6 +8730,7 @@ impl Turn {
         self.state.tail_gen = Some(g.n);
         self.since = self.state.history.len();
         self.hint_since = self.hint_since.saturating_sub(removed);
+        self.clamp_history_cursors();
         self.generation_reset().await;
         let tail_bytes = u32::try_from(cut.kept).unwrap_or(u32::MAX);
         endless.turn_opened(id, tail_bytes, allowance as u64);
@@ -8741,6 +8905,7 @@ impl Turn {
         self.sync_log_live();
         self.since = self.state.history.len();
         self.hint_since = self.hint_since.saturating_sub(removed);
+        self.clamp_history_cursors();
         self.generation_reset().await;
         let tail_bytes = u32::try_from(cut.kept).unwrap_or(u32::MAX);
         let blocks: Vec<String> = render.blocks.iter().map(|b| b.text.clone()).collect();
@@ -9819,16 +9984,7 @@ impl Turn {
                 }
             }
         }
-        let direct_user = input.peer.is_none()
-            && input.scope.is_none()
-            && input.channel.is_none()
-            && input.advisory.is_none()
-            && !input.passive
-            && match input.origin {
-                Some(crate::InputOrigin::User) => true,
-                Some(crate::InputOrigin::Wake | crate::InputOrigin::Harness) => false,
-                None => !input.files.is_empty() || !is_wake_or_harness_input(&input.text),
-            };
+        let direct_user = direct_user_input(&input);
         let ticket = input.ticket;
         let peer = input.peer.take();
         let replayed = input.replay.is_some();
@@ -11341,7 +11497,10 @@ impl Turn {
             let query = if round == 0 {
                 Some(std::mem::take(&mut self.input_text))
             } else if round - self.state.knowledge_hinted_round >= cfg.hint_rounds {
-                Some(hint_query(&self.state.history[self.hint_since..]))
+                Some(hint_query(hint_history_since(
+                    &self.state.history,
+                    self.hint_since,
+                )))
             } else {
                 None
             };
@@ -13247,6 +13406,7 @@ impl Turn {
                 self.state.used = after;
                 self.reset_this_round = true;
                 self.since = self.state.history.len();
+                self.clamp_history_cursors();
                 return Ok(self.state.epoch);
             }
             return Err(if style == CompactStyle::Clear {
@@ -13539,6 +13699,7 @@ impl Turn {
         self.reset_this_round = true;
         self.since = self.state.history.len();
         self.hint_since = self.hint_since.saturating_sub(keep_from);
+        self.clamp_history_cursors();
         // 81 COMPACT-FLOOR: the hysteresis origin; a fold that freed under
         // 30 % of the headroom is the 2026-09-28 shape, worth a warning.
         self.state.last_after = Some(after);
@@ -22139,12 +22300,13 @@ mod tests {
         store.set_session_memory(id, MemoryMode::Log).await.unwrap();
         let (mut session, _rx) =
             gateway_session(dir.path(), store.clone(), id, "http://127.0.0.1:1".into()).await;
-        let turn = Turn::new(
+        let mut turn = Turn::new(
             session.shared.clone(),
             Some(TurnId::new()),
             CancellationToken::new(),
             session.state.take().unwrap(),
         );
+        turn.input_pin = true;
         (dir, store, turn)
     }
 
@@ -22273,6 +22435,169 @@ mod tests {
         assert_eq!(
             pinned_constraints(&ledger),
             vec!["no, use the staging relay, not prod"]
+        );
+    }
+
+    /// 01a2589c-da59: a steered peer message that lands in the owner's turn joins the
+    /// turn text with `\n`, so `no, …` leads text that is not all the owner's. The hook
+    /// reads the batch's origins, not its text shape.
+    #[tokio::test]
+    async fn mixed_batch_owner_plus_peer_message_never_pins() {
+        let (_, _, _, generation) = route();
+        let owner = Input {
+            text: "no, use staging".into(),
+            origin: Some(crate::InputOrigin::User),
+            ..harness_input(None)
+        };
+        let peer = Input {
+            text: "<message from=\"peer:ops\">prod is down</message>".into(),
+            ..peer_input(Uuid::now_v7(), &generation, None, false)
+        };
+        let alone = [&owner];
+        let batch = [&owner, &peer];
+        assert!(alone.into_iter().all(direct_user_input));
+        assert!(!batch.into_iter().all(direct_user_input));
+
+        let (_dir, store, mut turn) = correction_pin_turn("corr-pin-mixed").await;
+        turn.state
+            .history
+            .push((1, ChatMessage::assistant("shipped to prod")));
+        turn.input_text = batch.map(|i| i.text.as_str()).join("\n");
+        turn.input_pin = batch.into_iter().all(direct_user_input);
+        turn.pin_owner_correction().await;
+        let ledger = store
+            .ledger_load(turn.shared.ledger_desk_id())
+            .await
+            .unwrap();
+        assert!(
+            pinned_constraints(&ledger).is_empty(),
+            "mixed batch pinned {:?}",
+            pinned_constraints(&ledger)
+        );
+
+        // The owner's batch alone still pins.
+        turn.input_text = owner.text.clone();
+        turn.input_pin = alone.into_iter().all(direct_user_input);
+        turn.pin_owner_correction().await;
+        let ledger = store
+            .ledger_load(turn.shared.ledger_desk_id())
+            .await
+            .unwrap();
+        assert_eq!(pinned_constraints(&ledger), vec!["no, use staging"]);
+    }
+
+    /// Early payback coalesces history under `hint_since`. The next hint round
+    /// (`hint_rounds = 1`) must clamp that cursor and build its query from the
+    /// clamped slice, never panic on `history[hint_since..]`.
+    #[tokio::test]
+    async fn early_payback_trim_clamps_hint_since_and_next_hint_round_does_not_panic() {
+        use crate::context_marks::{MarkKind, MarkTarget};
+
+        let dir = crate::test_dir("early-payback-hint-since");
+        let db = dir.path().join("sessions.sqlite");
+        let store = Store::open(&db, None).await.unwrap();
+        let id = SessionId::new();
+        store
+            .create_session(id, "fake/m", None, None, None)
+            .await
+            .unwrap();
+
+        let mut first = None;
+        let mut last_trimmed = None;
+        for i in 0..8 {
+            let seq = store
+                .append(
+                    id,
+                    &ChatMessage::user(format!("TRIM_ME_{i} {}", "x".repeat(2_000))),
+                )
+                .await
+                .unwrap();
+            if first.is_none() {
+                first = Some(seq);
+            }
+            last_trimmed = Some(seq);
+        }
+        store
+            .append(id, &ChatMessage::user("KEPT_TAIL_SENTINEL"))
+            .await
+            .unwrap();
+        store
+            .add_context_marks(
+                id,
+                MarkKind::Trim,
+                &[MarkTarget::SeqRange {
+                    from: first.unwrap(),
+                    to: last_trimmed.unwrap(),
+                }],
+                "old turns",
+            )
+            .await
+            .unwrap();
+
+        let (s, _rx) =
+            gateway_session(dir.path(), store.clone(), id, "http://127.0.0.1:1".into()).await;
+        let (epoch, head, history) = store.frame(id).await.unwrap();
+        let mut turn = Turn::new(
+            s.shared.clone(),
+            Some(TurnId::new()),
+            CancellationToken::new(),
+            SessionState::resume(epoch, head, history),
+        );
+        Arc::make_mut(&mut turn.shared.cfg).knowledge.hint_rounds = 1;
+        let stale = turn.hint_since;
+        assert_eq!(stale, turn.state.history.len());
+        assert!(
+            stale > 2,
+            "pre-trim cursor must sit past the coalesced tail"
+        );
+
+        let saved = turn
+            .apply_context_marks(crate::context_marks::TrimMode::EarlyPayback)
+            .await;
+        assert!(saved > 0, "early payback trim must save tokens");
+        assert!(
+            turn.state.history.len() < stale,
+            "history must shrink under the pre-trim hint_since, len={} stale={stale}",
+            turn.state.history.len()
+        );
+
+        // A message appended after the trim is what the next hint round should see.
+        let after_seq = store
+            .append(id, &ChatMessage::user("AFTER_TRIM_HINT_ME"))
+            .await
+            .unwrap();
+        turn.state
+            .history
+            .push((after_seq, ChatMessage::user("AFTER_TRIM_HINT_ME")));
+
+        let round = 1u32;
+        assert_eq!(turn.shared.cfg.knowledge.hint_rounds, 1);
+        assert!(
+            round - turn.state.knowledge_hinted_round >= turn.shared.cfg.knowledge.hint_rounds,
+            "round 1 is a hint round when hint_rounds is 1"
+        );
+        // Same slice the drive loop uses once `hint_rounds` has elapsed.
+        let query = hint_query(hint_history_since(&turn.state.history, turn.hint_since));
+        assert!(
+            turn.hint_since <= turn.state.history.len(),
+            "hint_since {} must be clamped to history len {}",
+            turn.hint_since,
+            turn.state.history.len()
+        );
+        assert!(
+            turn.since <= turn.state.history.len(),
+            "since {} must be clamped to history len {}",
+            turn.since,
+            turn.state.history.len()
+        );
+        assert_eq!(query, hint_query(&turn.state.history[turn.hint_since..]));
+        assert!(
+            query.contains("AFTER_TRIM_HINT_ME"),
+            "hint round must build its query from the clamped slice, got {query:?}"
+        );
+        assert!(
+            !query.contains("KEPT_TAIL_SENTINEL"),
+            "clamped cursor must not rewind over the already-hinted tail, got {query:?}"
         );
     }
 }

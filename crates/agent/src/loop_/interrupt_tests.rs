@@ -274,6 +274,7 @@ impl Harness {
             .tell(CancelTurn {
                 keep,
                 drain_queue: false,
+                hold_queue: false,
             })
             .await
             .unwrap();
@@ -404,6 +405,7 @@ async fn trim_scenarios() {
         .tell(CancelTurn {
             keep: None,
             drain_queue: false,
+            hold_queue: false,
         })
         .await
         .unwrap();
@@ -489,6 +491,9 @@ async fn trim_scenarios() {
     );
 }
 
+/// The follow-up queued behind the first turn in the drain test.
+const DRAINED_FOLLOWUP: &str = "Queued follow-up that must be drained.";
+
 #[test]
 fn cancel_turn_drain_queue_discards_queued_followup() {
     crate::with_test_registry(async {
@@ -502,14 +507,17 @@ fn cancel_turn_drain_queue_discards_queued_followup() {
         h.tell("First turn.").await;
         h.drain_until(|e| matches!(e, AgentEvent::ToolCallPending { .. }))
             .await;
-        assert_eq!(requests.lock().unwrap().len(), 1);
+        // Count turn requests only: background title/tag calls hit the same
+        // endpoint at random times and may quote the user's text.
+        assert_eq!(turn_requests(&requests, "First turn.").len(), 1);
+        assert!(turn_requests(&requests, DRAINED_FOLLOWUP).is_empty());
 
         // Queue a follow-up while the first turn is genuinely in flight.
         h.actor
             .tell(UserInput {
                 channel: None,
                 id: Some(runtime::InputId::new()),
-                text: "Queued follow-up that must be drained.".into(),
+                text: DRAINED_FOLLOWUP.into(),
                 files: Vec::new(),
                 ticket: None,
                 scope: None,
@@ -529,6 +537,7 @@ fn cancel_turn_drain_queue_discards_queued_followup() {
             .tell(CancelTurn {
                 keep: None,
                 drain_queue: true,
+                hold_queue: false,
             })
             .await
             .unwrap();
@@ -547,10 +556,461 @@ fn cancel_turn_drain_queue_discards_queued_followup() {
             "drain_queue=true must discard queued follow-up: {queued_after:?}"
         );
         tokio::time::sleep(Duration::from_millis(150)).await;
+        let drained = turn_requests(&requests, DRAINED_FOLLOWUP);
+        assert!(
+            drained.is_empty(),
+            "drained follow-up must not trigger a second turn: {} request(s)",
+            drained.len()
+        );
         assert_eq!(
-            requests.lock().unwrap().len(),
+            turn_requests(&requests, "First turn.").len(),
             1,
-            "drained follow-up must not trigger a second turn"
+            "only the first turn may have hit the model"
+        );
+    });
+}
+
+/// Two identified messages queue behind a turn held mid-stream; both contain
+/// [`FINISH`], so any turn they open completes.
+const QUEUED_A: &str = "Queued A, reply in full.";
+const QUEUED_B: &str = "Queued B, reply in full.";
+
+fn queued_input(id: runtime::InputId, text: &str) -> UserInput {
+    UserInput {
+        channel: None,
+        id: Some(id),
+        text: text.into(),
+        files: Vec::new(),
+        ticket: None,
+        scope: None,
+        defer: false,
+        origin: None,
+    }
+}
+
+/// The 50 §6.3 scenario: a turn is in flight, two identified messages queue, then
+/// Stop with `hold_queue`. Returns once the cancelled turn has handed back and the
+/// actor has settled (the drain, if any, ran), with every event up to then.
+async fn stopped_with_two_queued(
+    h: &mut Harness,
+    hold_queue: bool,
+) -> ([runtime::InputId; 2], Vec<AgentEvent>) {
+    h.tell("First turn.").await;
+    h.drain_until(|e| matches!(e, AgentEvent::ToolCallPending { .. }))
+        .await;
+    let ids = [runtime::InputId::new(), runtime::InputId::new()];
+    for (id, text) in ids.iter().zip([QUEUED_A, QUEUED_B]) {
+        h.actor.tell(queued_input(*id, text)).await.unwrap();
+    }
+    assert_eq!(h.actor.ask(QueuedInputs).await.unwrap().len(), 2);
+    h.actor
+        .tell(CancelTurn {
+            keep: None,
+            drain_queue: false,
+            hold_queue,
+        })
+        .await
+        .unwrap();
+    let events = h
+        .drain_until(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+        .await;
+    (ids, events)
+}
+
+/// The model requests so far that mention `needle`.
+fn mentioning(requests: &Requests, needle: &str) -> Vec<String> {
+    requests
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .filter(|r| r.contains(needle))
+        .cloned()
+        .collect()
+}
+
+/// Like [`mentioning`], but only turn requests: the background title and tag
+/// calls (bodies carrying `Current title: ` / `User's last message:`) quote the
+/// user's text too, and fire at random times, so they are filtered out.
+fn turn_requests(requests: &Requests, needle: &str) -> Vec<String> {
+    mentioning(requests, needle)
+        .into_iter()
+        .filter(|r| !r.contains("Current title: ") && !r.contains("User's last message:"))
+        .collect()
+}
+
+/// Events until the actor's next handback settles (`ContextChanged settled`).
+async fn until_settled(h: &mut Harness) -> Vec<AgentEvent> {
+    h.drain_until(|e| matches!(e, AgentEvent::ContextChanged { reason, .. } if reason == "settled"))
+        .await
+}
+
+fn turn_started_texts(events: &[AgentEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::TurnStarted { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Test 1: Stop with `hold_queue = true` while two messages are queued starts no
+/// turn; both stay queued, listed `held`, announced by `QueueHeld`.
+#[test]
+fn hold_queue_stop_starts_no_turn_and_lists_both_held() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("hold-queue-reg");
+        let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
+        tools::registry::start(&reg_rt).await.unwrap();
+        let (base_url, requests) = holding_openai().await;
+        let mut h = Harness::new(base_url).await;
+
+        let (ids, mut events) = stopped_with_two_queued(&mut h, true).await;
+        events.extend(until_settled(&mut h).await);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::TurnFinished { stop_reason, .. } if stop_reason == "cancelled"
+        )));
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                AgentEvent::QueueHeld { ids: held, .. } if *held == ids
+            )),
+            "QueueHeld names both, in order: {events:#?}"
+        );
+
+        let listed = h.actor.ask(QueuedInputs).await.unwrap();
+        assert_eq!(
+            listed.iter().map(|q| (q.id, q.held)).collect::<Vec<_>>(),
+            [(ids[0], true), (ids[1], true)],
+            "both are listed held, in order: {listed:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            h.events.try_recv().is_err(),
+            "nothing more happens after the Stop settled"
+        );
+        assert!(
+            mentioning(&requests, QUEUED_A).is_empty()
+                && mentioning(&requests, QUEUED_B).is_empty(),
+            "held inputs must not reach the model"
+        );
+        assert!(
+            turn_started_texts(&events).is_empty(),
+            "no turn started after the Stop: {events:#?}"
+        );
+    });
+}
+
+/// Test 2 (regression guard, green at base): Stop with `hold_queue = false` is
+/// today's behaviour — the queue drains into the next turn once the cancelled one
+/// unwinds (50 §6.3), in order, in one batch.
+#[test]
+fn stop_without_hold_queue_still_drains_the_queue() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("no-hold-queue-reg");
+        let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
+        tools::registry::start(&reg_rt).await.unwrap();
+        let (base_url, requests) = holding_openai().await;
+        let mut h = Harness::new(base_url).await;
+
+        let (ids, _) = stopped_with_two_queued(&mut h, false).await;
+        let next = h
+            .drain_until(|e| matches!(e, AgentEvent::TurnStarted { .. }))
+            .await;
+        assert_eq!(
+            turn_started_texts(&next),
+            [format!("{QUEUED_A}\n{QUEUED_B}")],
+            "the drain opens one turn with both, oldest first"
+        );
+        for id in ids {
+            assert!(
+                next.iter().any(|e| matches!(
+                    e,
+                    AgentEvent::InputInjected { id: got, .. } if *got == id
+                )),
+                "{id:?} injected: {next:#?}"
+            );
+        }
+        assert!(
+            !next
+                .iter()
+                .any(|e| matches!(e, AgentEvent::QueueHeld { .. })),
+            "nothing is held by default"
+        );
+        // `TurnStarted` is published before the request reaches the server: wait for it.
+        for _ in 0..100 {
+            if !mentioning(&requests, QUEUED_A).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let sent = mentioning(&requests, QUEUED_A);
+        assert!(!sent.is_empty(), "the drained turn reached the model");
+        for r in &sent {
+            assert!(
+                matches!((r.find(QUEUED_A), r.find(QUEUED_B)), (Some(a), Some(b)) if a < b),
+                "both queued messages ride one request, A before B"
+            );
+        }
+        assert!(h.actor.ask(QueuedInputs).await.unwrap().is_empty());
+    });
+}
+
+/// Test 3: `ReleaseHeld` runs the held inputs through the normal drain, in order.
+/// The drain batches what one scope admits, so they share one turn (as after any
+/// turn end) — oldest first, each injected once, in order.
+#[test]
+fn release_held_runs_them_in_order_through_the_normal_drain() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("release-held-reg");
+        let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
+        tools::registry::start(&reg_rt).await.unwrap();
+        let (base_url, requests) = holding_openai().await;
+        let mut h = Harness::new(base_url).await;
+
+        let (ids, _) = stopped_with_two_queued(&mut h, true).await;
+        until_settled(&mut h).await;
+        assert!(mentioning(&requests, QUEUED_A).is_empty());
+
+        let released = h.actor.ask(ReleaseHeld::default()).await.unwrap();
+        assert_eq!(released, ids, "released in the order they were queued");
+        let mut events = h
+            .drain_until(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+            .await;
+        events.extend(until_settled(&mut h).await);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::QueueReleased { ids: got, .. } if *got == ids
+        )));
+        let injected: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::InputInjected { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(injected, ids, "injected once each, oldest first");
+        assert_eq!(
+            turn_started_texts(&events),
+            [format!("{QUEUED_A}\n{QUEUED_B}")]
+        );
+        let sent = mentioning(&requests, QUEUED_A);
+        assert!(!sent.is_empty(), "the release reached the model");
+        for r in &sent {
+            assert!(
+                matches!((r.find(QUEUED_A), r.find(QUEUED_B)), (Some(a), Some(b)) if a < b),
+                "A reaches the model before B, in one request"
+            );
+        }
+        assert!(h.actor.ask(QueuedInputs).await.unwrap().is_empty());
+        // Nothing left held: a second release is a no-op.
+        assert!(
+            h.actor
+                .ask(ReleaseHeld::default())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    });
+}
+
+const QUEUED_C: &str = "Queued C, reply in full.";
+
+/// Like [`stopped_with_two_queued`] with three messages (A, B, C), always `hold_queue`.
+async fn stopped_with_three_held(h: &mut Harness) -> [runtime::InputId; 3] {
+    h.tell("First turn.").await;
+    h.drain_until(|e| matches!(e, AgentEvent::ToolCallPending { .. }))
+        .await;
+    let ids = [
+        runtime::InputId::new(),
+        runtime::InputId::new(),
+        runtime::InputId::new(),
+    ];
+    for (id, text) in ids.iter().zip([QUEUED_A, QUEUED_B, QUEUED_C]) {
+        h.actor.tell(queued_input(*id, text)).await.unwrap();
+    }
+    assert_eq!(h.actor.ask(QueuedInputs).await.unwrap().len(), 3);
+    h.actor
+        .tell(CancelTurn {
+            keep: None,
+            drain_queue: false,
+            hold_queue: true,
+        })
+        .await
+        .unwrap();
+    h.drain_until(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+        .await;
+    until_settled(h).await;
+    ids
+}
+
+/// `ReleaseHeld { ids: Some(..) }` releases only those held inputs, ahead of the queue and in
+/// their ORIGINAL held order (not the order given); the rest stay held; the event carries
+/// only the released ids. Asserts on request text, not request counts (background
+/// title/tag requests make counts racy).
+#[test]
+fn release_subset_runs_only_those_in_order_and_keeps_the_rest_held() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("release-subset-reg");
+        let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
+        tools::registry::start(&reg_rt).await.unwrap();
+        let (base_url, requests) = holding_openai().await;
+        let mut h = Harness::new(base_url).await;
+
+        let [a, b, c] = stopped_with_three_held(&mut h).await;
+        assert!(mentioning(&requests, QUEUED_A).is_empty());
+
+        // Given as [C, A, A-again, unknown]: only held ones, once, in held order.
+        let given = vec![c, a, a, runtime::InputId::new()];
+        let released = h.actor.ask(ReleaseHeld { ids: Some(given) }).await.unwrap();
+        assert_eq!(released, [a, c], "held order, not the order given");
+        let mut events = h
+            .drain_until(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+            .await;
+        events.extend(until_settled(&mut h).await);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::QueueReleased { ids: got, .. } if *got == [a, c]
+        )));
+        let injected: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::InputInjected { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(injected, [a, c], "injected once each, A then C");
+        assert_eq!(
+            turn_started_texts(&events),
+            [format!("{QUEUED_A}\n{QUEUED_C}")]
+        );
+        let sent = mentioning(&requests, QUEUED_A);
+        assert!(!sent.is_empty(), "the release reached the model");
+        for r in &sent {
+            assert!(
+                matches!((r.find(QUEUED_A), r.find(QUEUED_C)), (Some(x), Some(y)) if x < y),
+                "A reaches the model before C"
+            );
+        }
+        assert!(
+            mentioning(&requests, QUEUED_B).is_empty(),
+            "B is still held: no request mentions it"
+        );
+        let listed = h.actor.ask(QueuedInputs).await.unwrap();
+        assert_eq!(
+            listed.iter().map(|q| (q.id, q.held)).collect::<Vec<_>>(),
+            [(b, true)],
+            "{listed:?}"
+        );
+    });
+}
+
+/// Regression guard: `ids: None` still releases everything held (passes at base too: it
+/// is today's behaviour).
+#[test]
+fn release_without_ids_still_releases_all() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("release-all-reg");
+        let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
+        tools::registry::start(&reg_rt).await.unwrap();
+        let (base_url, requests) = holding_openai().await;
+        let mut h = Harness::new(base_url).await;
+
+        let ids = stopped_with_three_held(&mut h).await;
+        let released = h.actor.ask(ReleaseHeld { ids: None }).await.unwrap();
+        assert_eq!(released, ids, "all three, in held order");
+        let mut events = h
+            .drain_until(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+            .await;
+        events.extend(until_settled(&mut h).await);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::QueueReleased { ids: got, .. } if *got == ids
+        )));
+        assert_eq!(
+            turn_started_texts(&events),
+            [format!("{QUEUED_A}\n{QUEUED_B}\n{QUEUED_C}")]
+        );
+        for needle in [QUEUED_A, QUEUED_B, QUEUED_C] {
+            assert!(!mentioning(&requests, needle).is_empty(), "{needle}");
+        }
+        assert!(h.actor.ask(QueuedInputs).await.unwrap().is_empty());
+    });
+}
+
+/// Test 4: discarding held inputs (`WithdrawInput` per id — what `QueueDiscardHeld`
+/// does) empties the queue and starts no turn.
+#[test]
+fn discarding_held_inputs_empties_the_queue_and_starts_no_turn() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("discard-held-reg");
+        let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
+        tools::registry::start(&reg_rt).await.unwrap();
+        let (base_url, requests) = holding_openai().await;
+        let mut h = Harness::new(base_url).await;
+
+        let (ids, _) = stopped_with_two_queued(&mut h, true).await;
+        until_settled(&mut h).await;
+        for (id, text) in ids.iter().zip([QUEUED_A, QUEUED_B]) {
+            assert_eq!(h.actor.ask(WithdrawInput(*id)).await.unwrap(), text);
+        }
+        let events = h
+            .drain_until(|e| matches!(e, AgentEvent::InputWithdrawn { id, .. } if *id == ids[1]))
+            .await;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::InputWithdrawn { id, .. } if *id == ids[0]))
+        );
+        assert!(h.actor.ask(QueuedInputs).await.unwrap().is_empty());
+        assert!(
+            h.actor
+                .ask(ReleaseHeld::default())
+                .await
+                .unwrap()
+                .is_empty(),
+            "nothing left to release"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(h.events.try_recv().is_err(), "no turn starts");
+        assert!(mentioning(&requests, QUEUED_A).is_empty());
+    });
+}
+
+/// A message typed while others are held is a new input: it starts its turn at once,
+/// and the held ones stay held — the turn's own batch drain never takes them.
+#[test]
+fn new_input_while_held_starts_a_turn_and_leaves_the_held_ones() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("new-while-held-reg");
+        let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
+        tools::registry::start(&reg_rt).await.unwrap();
+        let (base_url, requests) = holding_openai().await;
+        let mut h = Harness::new(base_url).await;
+
+        let (ids, _) = stopped_with_two_queued(&mut h, true).await;
+        until_settled(&mut h).await;
+
+        let fresh = runtime::InputId::new();
+        let fresh_text = "Fresh message, reply in full.";
+        h.actor.tell(queued_input(fresh, fresh_text)).await.unwrap();
+        let mut events = h
+            .drain_until(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+            .await;
+        events.extend(until_settled(&mut h).await);
+        assert_eq!(turn_started_texts(&events), [fresh_text]);
+        assert!(!mentioning(&requests, fresh_text).is_empty());
+        assert!(
+            mentioning(&requests, QUEUED_A).is_empty(),
+            "the held ones never reached the model"
+        );
+
+        let listed = h.actor.ask(QueuedInputs).await.unwrap();
+        assert_eq!(
+            listed.iter().map(|q| (q.id, q.held)).collect::<Vec<_>>(),
+            [(ids[0], true), (ids[1], true)],
+            "the held ones were not drained by the unrelated turn's end"
         );
     });
 }

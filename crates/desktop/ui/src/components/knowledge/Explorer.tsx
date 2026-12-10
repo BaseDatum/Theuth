@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Outlet, getRouteApi, useParams } from '@tanstack/react-router'
-import { History as HistoryIcon, Hourglass, Moon, Plus, RefreshCw } from 'lucide-react'
+import { History as HistoryIcon, Moon, Plus, RefreshCw } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { History } from '@/components/knowledge/History'
@@ -28,10 +28,8 @@ export function Explorer() {
   const { q, history } = route.useSearch()
   const { _splat: active } = useParams({ strict: false })
   const [creating, setCreating] = useState(false)
-  // 136 §8: the "changed by dreaming" filter — `source: dreaming` or a status other than `tidy` — and the "proposed" one
-  // (concepts awaiting the owner's approval). Exclusive: turning one on turns the other off.
-  const [filter, setFilter] = useState<'dreaming' | 'proposed' | null>(null)
-  const toggle = (f: 'dreaming' | 'proposed') => setFilter((cur) => (cur === f ? null : f))
+  // 136 §8: the "changed by dreaming" filter — `source: dreaming` or a status other than `tidy`.
+  const [dreaming, setDreaming] = useState(false)
   // The rail's History opens beside whatever document is shown; only the bare route's `?history=true` is URL state.
   const [historyLocal, setHistoryLocal] = useState(false)
   const historyOpen = historyLocal || (!active && history === true)
@@ -88,14 +86,13 @@ export function Explorer() {
                     }),
                   sync.isPending,
                 )}
-                {action('Changed by dreaming', <Moon />, () => toggle('dreaming'), false, filter === 'dreaming')}
-                {action('Proposed — awaiting approval', <Hourglass />, () => toggle('proposed'), false, filter === 'proposed')}
+                {action('Changed by dreaming', <Moon />, () => setDreaming((v) => !v), false, dreaming)}
                 {action('History', <HistoryIcon />, () => setHistoryOpen(true))}
                 {action('New document', <Plus />, () => setCreating(true))}
               </>
             }
           >
-            <Tree active={active} dreaming={filter === 'dreaming'} proposed={filter === 'proposed'} />
+            <Tree active={active} dreaming={dreaming} />
           </SearchBox>
         </aside>
         <main className={cn('min-w-0 flex-1 md:flex', active ? 'flex' : 'hidden')}>

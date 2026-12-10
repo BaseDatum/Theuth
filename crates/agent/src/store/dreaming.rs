@@ -772,6 +772,8 @@ mod tests {
             "[command] use the staging relay\n[screen 1/1 \"Terminal\" · accessibility: on]",
             "[command, 2 s]\n[screen 1/1 · accessibility: off]\nnever touch prod",
             "[attached file x \"y\"]",
+            // Not an owner marker, and multibyte inside the bracket: must not panic.
+            "[Привет мир] no, fix",
         ] {
             store.append(desk, &ChatMessage::user(text)).await.unwrap();
         }

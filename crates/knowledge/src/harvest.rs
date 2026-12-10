@@ -217,7 +217,6 @@ mod tests {
             superseded_by: None,
             merged_into: None,
             consolidated_at: None,
-            approved_by: None,
         }
     }
 

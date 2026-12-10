@@ -117,6 +117,7 @@ pub async fn on_agent_event(a: &mut Studies, e: &agent::AgentEvent) -> Result<()
                                 keep: None,
                                 scope: agent::CancelScope::Tree,
                                 reason: agent::CancelReason::Stop,
+                                hold_queue: false,
                             })
                             .await;
                     }

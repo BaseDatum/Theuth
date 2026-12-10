@@ -1412,12 +1412,14 @@ async fn resume_slot_is_released_after_the_first_round(
     a1.tell(CancelTurn {
         keep: None,
         drain_queue: false,
+        hold_queue: false,
     })
     .await
     .unwrap();
     a2.tell(CancelTurn {
         keep: None,
         drain_queue: false,
+        hold_queue: false,
     })
     .await
     .unwrap();
@@ -1443,6 +1445,7 @@ async fn queued_resume_turn_cancel_lands_cancelled(
         .tell(CancelTurn {
             keep: None,
             drain_queue: false,
+            hold_queue: false,
         })
         .await
         .unwrap();
@@ -2112,6 +2115,7 @@ async fn relaunched_turn_is_marked_while_it_runs(
         .tell(CancelTurn {
             keep: None,
             drain_queue: false,
+            hold_queue: false,
         })
         .await
         .unwrap();
@@ -2164,6 +2168,7 @@ async fn relaunched_turn_is_marked_while_it_runs(
         .tell(CancelTurn {
             keep: None,
             drain_queue: false,
+            hold_queue: false,
         })
         .await
         .unwrap();
@@ -2556,6 +2561,7 @@ fn kill_switch_during_usage_limit_park_prevents_resume() {
                         scope: crate::CancelScope::Root,
                         keep: None,
                         reason: crate::CancelReason::default(),
+                        hold_queue: false,
                     })
                     .await
                     .unwrap();
