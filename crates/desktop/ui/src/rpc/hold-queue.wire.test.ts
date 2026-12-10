@@ -78,3 +78,13 @@ test('queue_release_held and queue_discard_held take the session and optionally 
   expect(PARAM_NAMES.queue_release_held).toEqual(['session', 'ids'])
   expect(PARAM_NAMES.queue_discard_held).toEqual(['session', 'ids'])
 })
+
+test('queue_release_held with ids puts the id array, in the caller order, as the 2nd positional param; without ids there is no 2nd param', async () => {
+  const { t, api: a } = await api()
+  await a.queue_release_held('s1', ['i2', 'i1'])
+  await a.queue_release_held('s1')
+  const [withIds, without] = t.sent
+  expect(withIds).toMatchObject({ method: 'queue_release_held', params: ['s1', ['i2', 'i1']] })
+  expect(without?.params).toHaveLength(1)
+  expect(PARAM_NAMES.queue_release_held).toEqual(['session', 'ids'])
+})
