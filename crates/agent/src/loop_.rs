@@ -5444,6 +5444,12 @@ fn estimate(obs: &CostObservation, rates: &models::Cost) -> Money {
         .unwrap_or_else(|_| Money::from_f64(0.0, "USD").expect("zero USD"))
 }
 
+/// `history[hint_since..]` for a knowledge-hint round. A cursor left past
+/// the end by a mid-turn trim yields an empty slice instead of panicking.
+fn hint_history_since(history: &[(i64, ChatMessage)], hint_since: usize) -> &[(i64, ChatMessage)] {
+    history.get(hint_since..).unwrap_or(&[])
+}
+
 /// Text of `history` worth matching against the bundle (10 §4.2): user
 /// steering, assistant texts and tool-call arguments. Not tool results (mostly
 /// already read, and large) nor harness wrappers (`<note>`, `<message>`, …).
@@ -6034,8 +6040,7 @@ impl Turn {
                         || !reapplied.trimmed_ranges.is_empty()
                     {
                         self.state.history = reapplied.history;
-                        self.since = self.since.min(self.state.history.len());
-                        self.hint_since = self.hint_since.min(self.state.history.len());
+                        self.clamp_history_cursors();
                         loaded.active_saved_tokens = reapplied.saved_tokens;
                     }
                 }
@@ -6046,6 +6051,14 @@ impl Turn {
                 self.state.context_marks.loaded = true;
             }
         }
+    }
+
+    /// Keep the only history slice cursors (`since`, `hint_since`) inside
+    /// `state.history` after a replace, drain, retain or clear.
+    fn clamp_history_cursors(&mut self) {
+        let n = self.state.history.len();
+        self.since = self.since.min(n);
+        self.hint_since = self.hint_since.min(n);
     }
 
     /// Execute loop-local `trim(items, why)` or `pin(items, why)`.
@@ -6124,6 +6137,8 @@ impl Turn {
             return 0;
         }
         self.state.history = res.history;
+        // Coalesced stubs shrink the vec under a mid-turn `hint_since`.
+        self.clamp_history_cursors();
         for m in &mut self.state.context_marks.marks {
             if res.applied_mark_ids.contains(&m.id) {
                 m.applied = true;
@@ -8167,6 +8182,7 @@ impl Turn {
             };
             self.state.head = None;
             self.state.history.retain(|(seq, _)| *seq >= first_seq);
+            self.clamp_history_cursors();
             self.state.log_state = Some(LogState {
                 generation: 1,
                 first_seq,
@@ -8317,6 +8333,10 @@ impl Turn {
                     self.state.history = pinned_keep;
                     self.state.history.extend(tail_rest);
                 }
+                // `ls` borrows `state.log_state`: clamp through the disjoint fields.
+                let n = self.state.history.len();
+                self.since = self.since.min(n);
+                self.hint_since = self.hint_since.min(n);
                 ls.first_seq = self
                     .state
                     .history
@@ -8377,6 +8397,7 @@ impl Turn {
                 // §12: a session that was already endless starts generation 1
                 // with its current view and an empty tail.
                 self.state.history.clear();
+                self.clamp_history_cursors();
                 fresh = true;
                 endless.start_generation(id, None, view_max, false).await?
             }
@@ -8398,6 +8419,7 @@ impl Turn {
             // the generation's rows, read back as they were sent.
             self.state.head = None;
             self.state.history.retain(|(seq, _)| *seq >= g.first_seq);
+            self.clamp_history_cursors();
         }
         let cfg = endless.config();
         let here = match self.state.last_request {
@@ -8458,6 +8480,7 @@ impl Turn {
                 self.state.history = pinned_keep;
                 self.state.history.extend(tail_rest);
             }
+            self.clamp_history_cursors();
             self.state.head = None;
             let kept = tail::bytes(&self.state.history);
             tracing::info!(session = %id, cut_bytes = before - kept, kept_bytes = kept, generation = g.n, cold, asked, forced, low, high, view_bytes = g.render.text().len(), zooms = g.zooms, "endless: trim");
@@ -8690,6 +8713,7 @@ impl Turn {
         self.state.tail_gen = Some(g.n);
         self.since = self.state.history.len();
         self.hint_since = self.hint_since.saturating_sub(removed);
+        self.clamp_history_cursors();
         self.generation_reset().await;
         let tail_bytes = u32::try_from(cut.kept).unwrap_or(u32::MAX);
         endless.turn_opened(id, tail_bytes, allowance as u64);
@@ -8864,6 +8888,7 @@ impl Turn {
         self.sync_log_live();
         self.since = self.state.history.len();
         self.hint_since = self.hint_since.saturating_sub(removed);
+        self.clamp_history_cursors();
         self.generation_reset().await;
         let tail_bytes = u32::try_from(cut.kept).unwrap_or(u32::MAX);
         let blocks: Vec<String> = render.blocks.iter().map(|b| b.text.clone()).collect();
@@ -11455,7 +11480,10 @@ impl Turn {
             let query = if round == 0 {
                 Some(std::mem::take(&mut self.input_text))
             } else if round - self.state.knowledge_hinted_round >= cfg.hint_rounds {
-                Some(hint_query(&self.state.history[self.hint_since..]))
+                Some(hint_query(hint_history_since(
+                    &self.state.history,
+                    self.hint_since,
+                )))
             } else {
                 None
             };
@@ -13361,6 +13389,7 @@ impl Turn {
                 self.state.used = after;
                 self.reset_this_round = true;
                 self.since = self.state.history.len();
+                self.clamp_history_cursors();
                 return Ok(self.state.epoch);
             }
             return Err(if style == CompactStyle::Clear {
@@ -13653,6 +13682,7 @@ impl Turn {
         self.reset_this_round = true;
         self.since = self.state.history.len();
         self.hint_since = self.hint_since.saturating_sub(keep_from);
+        self.clamp_history_cursors();
         // 81 COMPACT-FLOOR: the hysteresis origin; a fold that freed under
         // 30 % of the headroom is the 2026-09-28 shape, worth a warning.
         self.state.last_after = Some(after);
@@ -22437,5 +22467,120 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pinned_constraints(&ledger), vec!["no, use staging"]);
+    }
+
+    /// Early payback coalesces history under `hint_since`. The next hint round
+    /// (`hint_rounds = 1`) must clamp that cursor and build its query from the
+    /// clamped slice, never panic on `history[hint_since..]`.
+    #[tokio::test]
+    async fn early_payback_trim_clamps_hint_since_and_next_hint_round_does_not_panic() {
+        use crate::context_marks::{MarkKind, MarkTarget};
+
+        let dir = crate::test_dir("early-payback-hint-since");
+        let db = dir.path().join("sessions.sqlite");
+        let store = Store::open(&db, None).await.unwrap();
+        let id = SessionId::new();
+        store
+            .create_session(id, "fake/m", None, None, None)
+            .await
+            .unwrap();
+
+        let mut first = None;
+        let mut last_trimmed = None;
+        for i in 0..8 {
+            let seq = store
+                .append(
+                    id,
+                    &ChatMessage::user(format!("TRIM_ME_{i} {}", "x".repeat(2_000))),
+                )
+                .await
+                .unwrap();
+            if first.is_none() {
+                first = Some(seq);
+            }
+            last_trimmed = Some(seq);
+        }
+        store
+            .append(id, &ChatMessage::user("KEPT_TAIL_SENTINEL"))
+            .await
+            .unwrap();
+        store
+            .add_context_marks(
+                id,
+                MarkKind::Trim,
+                &[MarkTarget::SeqRange {
+                    from: first.unwrap(),
+                    to: last_trimmed.unwrap(),
+                }],
+                "old turns",
+            )
+            .await
+            .unwrap();
+
+        let (s, _rx) =
+            gateway_session(dir.path(), store.clone(), id, "http://127.0.0.1:1".into()).await;
+        let (epoch, head, history) = store.frame(id).await.unwrap();
+        let mut turn = Turn::new(
+            s.shared.clone(),
+            Some(TurnId::new()),
+            CancellationToken::new(),
+            SessionState::resume(epoch, head, history),
+        );
+        Arc::make_mut(&mut turn.shared.cfg).knowledge.hint_rounds = 1;
+        let stale = turn.hint_since;
+        assert_eq!(stale, turn.state.history.len());
+        assert!(
+            stale > 2,
+            "pre-trim cursor must sit past the coalesced tail"
+        );
+
+        let saved = turn
+            .apply_context_marks(crate::context_marks::TrimMode::EarlyPayback)
+            .await;
+        assert!(saved > 0, "early payback trim must save tokens");
+        assert!(
+            turn.state.history.len() < stale,
+            "history must shrink under the pre-trim hint_since, len={} stale={stale}",
+            turn.state.history.len()
+        );
+
+        // A message appended after the trim is what the next hint round should see.
+        let after_seq = store
+            .append(id, &ChatMessage::user("AFTER_TRIM_HINT_ME"))
+            .await
+            .unwrap();
+        turn.state
+            .history
+            .push((after_seq, ChatMessage::user("AFTER_TRIM_HINT_ME")));
+
+        let round = 1u32;
+        assert_eq!(turn.shared.cfg.knowledge.hint_rounds, 1);
+        assert!(
+            round - turn.state.knowledge_hinted_round >= turn.shared.cfg.knowledge.hint_rounds,
+            "round 1 is a hint round when hint_rounds is 1"
+        );
+        // Same slice the drive loop uses once `hint_rounds` has elapsed.
+        let query = hint_query(hint_history_since(&turn.state.history, turn.hint_since));
+        assert!(
+            turn.hint_since <= turn.state.history.len(),
+            "hint_since {} must be clamped to history len {}",
+            turn.hint_since,
+            turn.state.history.len()
+        );
+        assert!(
+            turn.since <= turn.state.history.len(),
+            "since {} must be clamped to history len {}",
+            turn.since,
+            turn.state.history.len()
+        );
+        assert_eq!(query, hint_query(&turn.state.history[turn.hint_since..]));
+        assert!(
+            query.contains("AFTER_TRIM_HINT_ME"),
+            "hint round must build its query from the clamped slice, got {query:?}"
+        );
+        assert!(
+            !query.contains("KEPT_TAIL_SENTINEL"),
+            "clamped cursor must not rewind over the already-hinted tail, got {query:?}"
+        );
     }
 }

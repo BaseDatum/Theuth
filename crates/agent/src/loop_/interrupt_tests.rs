@@ -491,6 +491,9 @@ async fn trim_scenarios() {
     );
 }
 
+/// The follow-up queued behind the first turn in the drain test.
+const DRAINED_FOLLOWUP: &str = "Queued follow-up that must be drained.";
+
 #[test]
 fn cancel_turn_drain_queue_discards_queued_followup() {
     crate::with_test_registry(async {
@@ -504,14 +507,17 @@ fn cancel_turn_drain_queue_discards_queued_followup() {
         h.tell("First turn.").await;
         h.drain_until(|e| matches!(e, AgentEvent::ToolCallPending { .. }))
             .await;
-        assert_eq!(requests.lock().unwrap().len(), 1);
+        // Count turn requests only: background title/tag calls hit the same
+        // endpoint at random times and may quote the user's text.
+        assert_eq!(turn_requests(&requests, "First turn.").len(), 1);
+        assert!(turn_requests(&requests, DRAINED_FOLLOWUP).is_empty());
 
         // Queue a follow-up while the first turn is genuinely in flight.
         h.actor
             .tell(UserInput {
                 channel: None,
                 id: Some(runtime::InputId::new()),
-                text: "Queued follow-up that must be drained.".into(),
+                text: DRAINED_FOLLOWUP.into(),
                 files: Vec::new(),
                 ticket: None,
                 scope: None,
@@ -550,10 +556,16 @@ fn cancel_turn_drain_queue_discards_queued_followup() {
             "drain_queue=true must discard queued follow-up: {queued_after:?}"
         );
         tokio::time::sleep(Duration::from_millis(150)).await;
+        let drained = turn_requests(&requests, DRAINED_FOLLOWUP);
+        assert!(
+            drained.is_empty(),
+            "drained follow-up must not trigger a second turn: {} request(s)",
+            drained.len()
+        );
         assert_eq!(
-            requests.lock().unwrap().len(),
+            turn_requests(&requests, "First turn.").len(),
             1,
-            "drained follow-up must not trigger a second turn"
+            "only the first turn may have hit the model"
         );
     });
 }
@@ -613,6 +625,16 @@ fn mentioning(requests: &Requests, needle: &str) -> Vec<String> {
         .iter()
         .filter(|r| r.contains(needle))
         .cloned()
+        .collect()
+}
+
+/// Like [`mentioning`], but only turn requests: the background title and tag
+/// calls (bodies carrying `Current title: ` / `User's last message:`) quote the
+/// user's text too, and fire at random times, so they are filtered out.
+fn turn_requests(requests: &Requests, needle: &str) -> Vec<String> {
+    mentioning(requests, needle)
+        .into_iter()
+        .filter(|r| !r.contains("Current title: ") && !r.contains("User's last message:"))
         .collect()
 }
 
