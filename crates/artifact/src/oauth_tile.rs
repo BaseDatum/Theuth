@@ -57,6 +57,8 @@ pub struct OauthTile {
 
 impl wire::WireEvent for OauthTile {
     const TOPIC: &'static str = "artifact.oauth-tile";
+    /// Carries the authorize URL (OAuth state + PKCE challenge): never for external plugins.
+    const EXPOSURE: wire::Exposure = wire::Exposure::Private;
 }
 
 /// What a client reports about a flow's tile (the RPC `oauth_tile_report`).

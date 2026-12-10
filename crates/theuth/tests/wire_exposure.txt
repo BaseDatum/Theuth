@@ -80,6 +80,7 @@ artifact.file-view-opened#FileViewOpened public
 artifact.layout-command-requested internal
 artifact.layout-command-resolved internal
 artifact.note-view-opened#NoteViewOpened public
+artifact.oauth-tile private
 artifact.page-preview-requested internal
 artifact.page-preview-resolved internal
 artifact.pty-view-opened#PtyViewOpened public
