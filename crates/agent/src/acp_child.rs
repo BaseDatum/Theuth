@@ -288,6 +288,9 @@ pub(crate) struct Turn {
     usage_park: Option<AbortHandle>,
     /// Parsed reset instant while this turn is parked on a provider usage limit.
     parked_until: Option<chrono::DateTime<chrono::Utc>>,
+    /// Usage-limit parks this turn has taken (the first park and every re-park
+    /// after a resume). A new turn starts at 0, so a turn that succeeds resets it.
+    usage_parks: u32,
     /// Opened by harness updates after its prompt returned (06 §3.5): no
     /// parent hand-off, closed by [`CONTINUATION_QUIET`], the next prompt or
     /// the harness closing.
@@ -332,6 +335,7 @@ impl Turn {
             retry: None,
             usage_park: None,
             parked_until: None,
+            usage_parks: 0,
             thinking: None,
             continuation: false,
             quiet: None,
@@ -499,6 +503,20 @@ struct Retry(TurnId);
 
 /// `tell` (internal): usage-limit reset instant for turn `.0` passed; re-prompt.
 struct UsageLimitResume(TurnId);
+
+/// Most re-parks a turn takes on a persisting usage limit, after its first
+/// park; the next one fails the turn with a usage-limit error.
+const MAX_USAGE_REPARKS: u32 = 5;
+
+/// What [`AcpChild::park_usage_limit`] did.
+enum Park {
+    /// The turn is parked until the (bounded) reset.
+    Parked,
+    /// Parking is not allowed (kill switch, cancelled or continuation turn).
+    Declined,
+    /// The re-park cap is spent: fail the turn with this error.
+    Exhausted(String),
+}
 
 /// `tell` (internal): continuation turn `.0` saw no update for [`CONTINUATION_QUIET`].
 struct Quiet(TurnId);
@@ -1677,24 +1695,51 @@ impl AcpChild {
     /// a clock-driven timer to re-prompt [`USAGE_LIMIT_CONTINUE`] after reset.
     /// Returns `false` if the kill switch (`pause_all`), cancel, or turn state
     /// forbids parking.
-    async fn park_usage_limit(&mut self, error: &str, me: &ActorRef<Self>) -> bool {
+    ///
+    /// The reset is bounded ([`crate::loop_::bounded_usage_limit_reset_ms`]) and
+    /// at most [`MAX_USAGE_REPARKS`] re-parks follow the first park; the next
+    /// returns [`Park::Exhausted`] with the error that fails the turn.
+    async fn park_usage_limit(&mut self, error: &str, me: &ActorRef<Self>) -> Park {
         if self.rt.is_paused_all() {
-            return false;
+            return Park::Declined;
         }
         let now_ms = self.clock.now_ms();
-        let reset_ms = crate::compact::parse_reset_ms(error, now_ms)
-            .unwrap_or_else(|| now_ms.saturating_add(crate::loop_::DEFAULT_USAGE_LIMIT_PARK_MS));
+        let parsed = crate::compact::parse_reset_ms(error, now_ms);
+        if let Some(turn) = &self.turn
+            && !turn.cancel.is_cancelled()
+            && !turn.continuation
+            && turn.usage_parks > MAX_USAGE_REPARKS
+        {
+            let reset = match parsed {
+                Some(ms) => chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+                    i64::try_from(ms).unwrap_or(i64::MAX),
+                )
+                .map_or_else(String::new, |t| format!(" (reset at {})", t.to_rfc3339())),
+                None => String::new(),
+            };
+            tracing::warn!(
+                session = %self.id,
+                harness = %self.name,
+                parks = turn.usage_parks,
+                "acp usage limit persists after {MAX_USAGE_REPARKS} re-parks; failing the turn"
+            );
+            return Park::Exhausted(format!(
+                "usage limit still reached after {MAX_USAGE_REPARKS} re-parks{reset}: {error}"
+            ));
+        }
+        let reset_ms = crate::loop_::bounded_usage_limit_reset_ms(parsed, now_ms, self.id);
         let resume_at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
             i64::try_from(reset_ms).unwrap_or(i64::MAX),
         )
         .unwrap_or_else(|| self.clock.now_utc());
         let tid = {
             let Some(turn) = &mut self.turn else {
-                return false;
+                return Park::Declined;
             };
             if turn.cancel.is_cancelled() || turn.continuation {
-                return false;
+                return Park::Declined;
             }
+            turn.usage_parks += 1;
             if let Some(h) = turn.usage_park.take() {
                 h.abort();
             }
@@ -1754,7 +1799,7 @@ impl AcpChild {
             resume_at: Some(resume_at),
         })
         .await;
-        true
+        Park::Parked
     }
 
     /// `update` is harness work worth a continuation turn (06 §3.5): a tool
@@ -3151,9 +3196,16 @@ impl Message<PromptDone> for AcpChild {
                     && let Some(trailing) =
                         self.turn.as_ref().map(|t| t.text[t.flushed..].to_owned())
                     && let Some(err_text) = usage_limit_from_update_text(&trailing)
-                    && self.park_usage_limit(&err_text, &me).await
                 {
-                    return;
+                    match self.park_usage_limit(&err_text, &me).await {
+                        Park::Parked => return,
+                        Park::Exhausted(why) => {
+                            self.finish("error", Some(why)).await;
+                            self.next(&me).await;
+                            return;
+                        }
+                        Park::Declined => {}
+                    }
                 }
                 self.finish(&stop, None).await;
             }
@@ -3169,10 +3221,16 @@ impl Message<PromptDone> for AcpChild {
                 if is_busy(&e) && self.retry_busy(&e, &me).await {
                     return;
                 }
-                if crate::compact::classify(&e) == crate::compact::Failure::UsageLimit
-                    && self.park_usage_limit(&e, &me).await
-                {
-                    return;
+                if crate::compact::classify(&e) == crate::compact::Failure::UsageLimit {
+                    match self.park_usage_limit(&e, &me).await {
+                        Park::Parked => return,
+                        Park::Exhausted(why) => {
+                            self.finish("error", Some(why)).await;
+                            self.next(&me).await;
+                            return;
+                        }
+                        Park::Declined => {}
+                    }
                 }
                 // A remote prompt that failed is an unknown outcome (the
                 // transport may be gone with work still running): the blocker
@@ -9077,6 +9135,171 @@ reports:
         assert!(
             rig.fake.from_client.try_recv().is_err(),
             "must never re-prompt after kill switch"
+        );
+    }
+
+    fn user_input(text: &str) -> UserInput {
+        UserInput {
+            channel: None,
+            id: None,
+            text: text.into(),
+            files: Vec::new(),
+            ticket: None,
+            scope: None,
+            defer: false,
+            origin: None,
+        }
+    }
+
+    /// Fail prompt `id` with a usage-limit 429 naming `resets in {reset}`.
+    fn usage_limit_error(rig: &Rig, id: &serde_json::Value, reset: &str) {
+        rig.fake.send(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": -32000,
+                "message": format!("429 OpenCode Go usage limit reached (weekly, resets in {reset})"),
+            }
+        }));
+    }
+
+    /// The next `TurnSuspended.resume_at`; panics if the turn finishes instead.
+    async fn next_resume_at(rig: &mut Rig) -> chrono::DateTime<chrono::Utc> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match rig.events.recv().await {
+                    Some(AgentEvent::TurnSuspended { resume_at, .. }) => {
+                        return resume_at.expect("usage_limit carries resume_at");
+                    }
+                    Some(AgentEvent::TurnFinished { stop_reason, .. }) => {
+                        panic!("turn must park, not finish: {stop_reason}");
+                    }
+                    Some(_) => {}
+                    None => panic!("event bus closed"),
+                }
+            }
+        })
+        .await
+        .expect("TurnSuspended published")
+    }
+
+    async fn rig_at(t0: u64) -> (Rig, Arc<crate::clock::MockParkClock>) {
+        let clock = crate::clock::MockParkClock::new(t0);
+        let clock_for_child = clock.clone();
+        let rig = Rig::tuned(
+            Duration::from_secs(30),
+            move |c| {
+                c.clock = clock_for_child;
+            },
+            true,
+        )
+        .await;
+        (rig, clock)
+    }
+
+    /// 01a25be2 (b): a reset 30 days out is a mis-parse, not a wait: the park
+    /// is clamped to `CLAMPED_USAGE_LIMIT_PARK_MS`, never beyond 8 days.
+    #[tokio::test]
+    async fn acp_usage_limit_reset_30_days_out_parks_at_most_8_days() {
+        let t0 = 1_800_000_000_000u64;
+        let (mut rig, _clock) = rig_at(t0).await;
+        rig.actor.tell(user_input("work")).await.unwrap();
+        let (p1, _) = rig.fake.prompt().await;
+        usage_limit_error(&rig, &p1, "30 days");
+        let resume_at = next_resume_at(&mut rig).await;
+        let parked_ms = u64::try_from(resume_at.timestamp_millis()).unwrap() - t0;
+        assert!(
+            parked_ms <= crate::loop_::MAX_USAGE_LIMIT_PARK_MS,
+            "a 30-day reset must park at most 8 days, parked {parked_ms} ms"
+        );
+        assert_eq!(parked_ms, crate::loop_::CLAMPED_USAGE_LIMIT_PARK_MS);
+    }
+
+    /// 01a25be2 (b): a real weekly reset (79 h) is honoured in full.
+    #[tokio::test]
+    async fn acp_usage_limit_reset_79_hours_parks_79_hours() {
+        let t0 = 1_800_000_000_000u64;
+        let (mut rig, clock) = rig_at(t0).await;
+        rig.actor.tell(user_input("work")).await.unwrap();
+        let (p1, _) = rig.fake.prompt().await;
+        usage_limit_error(&rig, &p1, "79h");
+        let resume_at = next_resume_at(&mut rig).await;
+        assert_eq!(
+            u64::try_from(resume_at.timestamp_millis()).unwrap() - t0,
+            79 * 3_600_000,
+            "a 79 h reset parks for 79 h"
+        );
+        clock.advance(Duration::from_secs(79 * 3600));
+        let (_, text) = rig.fake.prompt().await;
+        assert_eq!(text, USAGE_LIMIT_CONTINUE);
+    }
+
+    /// 01a25be2 (e): the first park plus `MAX_USAGE_REPARKS` re-parks resume;
+    /// the next usage-limit error fails the turn with a usage-limit error that
+    /// names the reset, instead of parking forever.
+    #[tokio::test]
+    async fn acp_usage_limit_sixth_consecutive_repark_fails_the_turn() {
+        let t0 = 1_800_000_000_000u64;
+        let (mut rig, clock) = rig_at(t0).await;
+        rig.actor.tell(user_input("work")).await.unwrap();
+        let (mut p, _) = rig.fake.prompt().await;
+        for n in 0..=MAX_USAGE_REPARKS {
+            usage_limit_error(&rig, &p, "3h");
+            next_resume_at(&mut rig).await;
+            clock.advance(Duration::from_secs(3 * 3600));
+            let (next, text) = rig.fake.prompt().await;
+            assert_eq!(text, USAGE_LIMIT_CONTINUE, "re-prompt after park {n}");
+            p = next;
+        }
+        usage_limit_error(&rig, &p, "3h");
+        let evs = tokio::time::timeout(Duration::from_secs(5), rig.until_finished())
+            .await
+            .expect("the 6th re-park must fail the turn, not park");
+        assert!(
+            !evs.iter()
+                .any(|e| matches!(e, AgentEvent::TurnSuspended { .. })),
+            "no 7th park: {evs:?}"
+        );
+        assert_eq!(stop_reasons(&evs), ["error"], "{evs:?}");
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                AgentEvent::Error { message, .. }
+                    if message.contains("usage limit") && message.contains("reset at")
+            )),
+            "usage-limit error naming the reset: {evs:?}"
+        );
+    }
+
+    /// 01a25be2: the user's Stop during a park ends it at once as `cancelled`
+    /// (the `usage_park` early exit in `CancelTurn`); the timer never re-prompts.
+    #[tokio::test]
+    async fn acp_usage_limit_stop_during_park_ends_the_park() {
+        let t0 = 1_800_000_000_000u64;
+        let (mut rig, clock) = rig_at(t0).await;
+        rig.actor.tell(user_input("work")).await.unwrap();
+        let (p1, _) = rig.fake.prompt().await;
+        usage_limit_error(&rig, &p1, "3h 12m");
+        next_resume_at(&mut rig).await;
+        rig.actor
+            .tell(CancelTurn {
+                keep: None,
+                drain_queue: false,
+                hold_queue: false,
+            })
+            .await
+            .unwrap();
+        let evs = tokio::time::timeout(Duration::from_secs(5), rig.until_finished())
+            .await
+            .expect("Stop must end a parked ACP turn without waiting out the kill grace");
+        assert_eq!(stop_reasons(&evs), ["cancelled"], "{evs:?}");
+        clock.advance(Duration::from_secs(4 * 3600));
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            rig.fake.from_client.try_recv().is_err(),
+            "a stopped park must never re-prompt"
         );
     }
 }
