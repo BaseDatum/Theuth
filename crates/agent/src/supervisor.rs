@@ -19333,51 +19333,21 @@ pub(crate) async fn watch_vault_unseal(
     tracing::info!("agent: vault unsealed; credentials loaded");
 }
 
-/// Largest image a provider accepts (17 §1: Anthropic's 5 MB is the binding cap).
-const MAX_ATTACHMENT: u64 = 5 * 1024 * 1024;
-/// Largest document or PDF attachment (20 §2.5: shared with `tools::doc::MAX_BYTES`, 32 MiB;
-/// PDF's 100-page cap is left to the provider's error).
-const MAX_PDF: u64 = tools::doc::MAX_BYTES as u64;
-/// Largest generic attachment (matches `rpc_attachments::MAX_GENERIC`).
-const MAX_GENERIC: u64 = tools::doc::MAX_BYTES as u64;
-
-/// Rejects missing/non-regular files or attachments over the cap for their kind:
-/// 5 MB for provider raster images and SVG, `tools::doc::MAX_BYTES` (32 MB) for
-/// documents (PDF, Office, ODF, RTF, EPUB, email) and generic files.
+/// Rejects missing or non-regular files. There is no size cap: theuth keeps an
+/// attachment as the user gave it, an image over a provider's limit is
+/// downscaled when the request is built (`wire_images`), and audio or any
+/// other file a provider refuses for its size comes back as the provider's
+/// own error.
 async fn check_files(files: &[PathBuf]) -> Result<(), String> {
     for f in files {
         let name = f.file_name().unwrap_or(f.as_os_str()).to_string_lossy();
-        let meta = match tokio::fs::metadata(f).await {
-            Ok(m) if m.is_file() => m,
+        match tokio::fs::metadata(f).await {
+            Ok(m) if m.is_file() => {}
             Ok(_) => return Err(format!("attachment {name}: not a regular file")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(format!("attachment {name}: not found"));
             }
             Err(e) => return Err(format!("attachment {name}: {e}")),
-        };
-        let mime = mime_guess::from_path(f).first_or_octet_stream();
-        let ext = f
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase);
-        let cap = match mime.essence_str() {
-            "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp"
-            | "image/svg+xml" => MAX_ATTACHMENT,
-            "application/pdf" => MAX_PDF,
-            _ if ext
-                .as_deref()
-                .is_some_and(|e| tools::doc::extensions().contains(&e)) =>
-            {
-                tools::doc::MAX_BYTES as u64
-            }
-            _ => MAX_GENERIC,
-        };
-        if meta.len() > cap {
-            return Err(format!(
-                "attachment {name}: {:.1} MB exceeds {} MB",
-                meta.len() as f64 / (1024.0 * 1024.0),
-                cap >> 20
-            ));
         }
     }
     Ok(())
@@ -23489,7 +23459,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn check_files_rejects_what_a_provider_would() {
+    async fn check_files_rejects_only_what_is_not_a_file() {
         let scratch = crate::test_dir("attach");
         let dir = scratch.path().to_path_buf();
         let png = dir.join("shot.png");
@@ -23502,36 +23472,24 @@ pub(crate) mod tests {
         std::fs::write(&makefile, b"all:\n\techo ok\n").unwrap();
         let pdf = dir.join("scan.pdf");
         std::fs::write(&pdf, b"%PDF-1.7").unwrap();
-        let big_pdf = dir.join("big.pdf");
-        std::fs::File::create(&big_pdf)
-            .unwrap()
-            .set_len(MAX_PDF + 1)
-            .unwrap();
-        let big_generic = dir.join("huge.zip");
-        std::fs::File::create(&big_generic)
-            .unwrap()
-            .set_len(MAX_GENERIC + 1)
-            .unwrap();
-        let big = dir.join("big.jpg");
-        std::fs::File::create(&big)
-            .unwrap()
-            .set_len(MAX_ATTACHMENT + 1)
-            .unwrap();
+        // Past every size the old per-kind caps named (5, 16 and 32 MiB): sparse files.
+        let sparse = |name: &str| {
+            let p = dir.join(name);
+            std::fs::File::create(&p).unwrap().set_len(40 << 20).unwrap();
+            p
+        };
+        let big = [
+            sparse("big.jpg"),
+            sparse("big.mp3"),
+            sparse("big.pdf"),
+            sparse("huge.zip"),
+        ];
 
         assert_eq!(check_files(&[]).await, Ok(()));
         assert_eq!(check_files(std::slice::from_ref(&png)).await, Ok(()));
-        // A PDF rides as a native document part, with its own (larger) cap.
         assert_eq!(check_files(std::slice::from_ref(&pdf)).await, Ok(()));
-        // Text, archive, and extensionless files are admitted under the generic cap.
         assert_eq!(check_files(&[png, txt, zip, makefile]).await, Ok(()));
-        assert_eq!(
-            check_files(&[big_pdf]).await.unwrap_err(),
-            "attachment big.pdf: 32.0 MB exceeds 32 MB"
-        );
-        assert_eq!(
-            check_files(&[big_generic]).await.unwrap_err(),
-            "attachment huge.zip: 32.0 MB exceeds 32 MB"
-        );
+        assert_eq!(check_files(&big).await, Ok(()));
         assert_eq!(
             check_files(&[dir.join("gone.png")]).await.unwrap_err(),
             "attachment gone.png: not found"
@@ -23542,10 +23500,6 @@ pub(crate) mod tests {
                 "attachment {}: not a regular file",
                 dir.file_name().unwrap().to_string_lossy()
             )
-        );
-        assert_eq!(
-            check_files(&[big]).await.unwrap_err(),
-            "attachment big.jpg: 5.0 MB exceeds 5 MB"
         );
     }
 
