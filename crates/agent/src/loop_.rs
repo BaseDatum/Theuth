@@ -14445,9 +14445,6 @@ fn aux_conversation(session: SessionId) -> SessionId {
     SessionId(Uuid::from_bytes(bytes))
 }
 
-/// Largest PDF sent as a native document part (20 §2.5: 32 MiB, shared with `tools::doc::MAX_BYTES`).
-const MAX_PDF_BYTES: u64 = tools::doc::MAX_BYTES as u64;
-
 /// The user message for one input: view blocks, user text, then one part per
 /// attached file (image/PDF binary, inlined text/rendered document, or bare
 /// path pointer). A file that vanished since `check_files` becomes an
@@ -14491,11 +14488,12 @@ async fn user_message(
 /// Decide how one user-attached file is presented to the model:
 ///
 /// 1. Raster: `tools::images::sniff` → PNG/JPEG/GIF/WebP become native image
-///    `ContentPart::Binary` via `tools::images::for_provider`; unsupported
+///    `ContentPart::Binary` via `tools::images::for_attachment` (any size; the
+///    request builder downscales per provider, `wire_images`); unsupported
 ///    raster formats (`tools::images::unsupported_kind`: BMP/TIFF/HEIC/AVIF/ICO)
 ///    become a path pointer.
-/// 2. PDF (`%PDF` header or `application/pdf`): ≤ `tools::doc::MAX_BYTES` (32 MiB)
-///    → native document `ContentPart::Binary`; over 32 MiB → conversion error note.
+/// 2. PDF (`%PDF` header or `application/pdf`): native document `ContentPart::Binary`
+///    at any size (a provider that refuses a large one says so itself).
 /// 3. Documents & email (`tools::doc::detect` + `tools::doc::to_markdown_with_images`
 ///    for docx/pptx/xlsx/odt/rtf/epub/eml/mbox/msg): converted to Markdown and inlined
 ///    as fenced `md` text (truncated with a note if over `tools::doc::MAX_INLINE_MARKDOWN`);
@@ -14526,7 +14524,10 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
 
         // 1. Raster images: supported → native image part; unsupported → pointer.
         if tools::images::sniff(&header).is_some() {
-            let (bytes, mime) = tools::images::for_provider(&path)
+            // The file as attached; the request builder fits it to the provider
+            // (`wire_images`), so a large image is neither refused nor shrunk for
+            // a provider that takes it.
+            let (bytes, mime) = tools::images::for_attachment(&path)
                 .map_err(|e| format!("{e:#}"))?
                 .ok_or_else(|| "image header changed during read".to_owned())?;
             return Ok(Action::Done(ContentPart::Binary(Binary::from_base64(
@@ -14539,27 +14540,10 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
             return Ok(Action::Done(ContentPart::Text(pointer_line(&path))));
         }
 
-        // 2. PDF: native document part up to 32 MiB, else explicit size error (never a bare pointer).
+        // 2. PDF: a native document part, whatever its size; a provider that
+        //    refuses a large one answers with its own error.
         if header.starts_with(b"%PDF") || mime == mime_guess::mime::APPLICATION_PDF {
-            if file_len > MAX_PDF_BYTES {
-                let err = tools::doc::DocError::TooLarge {
-                    bytes: usize::try_from(file_len).unwrap_or(usize::MAX),
-                    max: tools::doc::MAX_BYTES,
-                };
-                return Ok(Action::Done(ContentPart::Text(conversion_error_line(
-                    &path, &err,
-                ))));
-            }
             let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-            if bytes.len() as u64 > MAX_PDF_BYTES {
-                let err = tools::doc::DocError::TooLarge {
-                    bytes: bytes.len(),
-                    max: tools::doc::MAX_BYTES,
-                };
-                return Ok(Action::Done(ContentPart::Text(conversion_error_line(
-                    &path, &err,
-                ))));
-            }
             return Ok(Action::Done(ContentPart::Binary(Binary::from_base64(
                 "application/pdf",
                 BASE64.encode(bytes),
@@ -20608,7 +20592,7 @@ mod tests {
             other => panic!("expected pointer text for NUL .txt, got {other:?}"),
         }
 
-        // PNG and PDF stay native ContentPart::Binary parts; oversized PDF (> 32 MB) falls back to pointer.
+        // PNG and PDF stay native ContentPart::Binary parts; a PDF of any size stays a native document part.
         let png = dir.join("shot.png");
         let mut png_bytes = Vec::new();
         let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
@@ -20636,20 +20620,13 @@ mod tests {
             other => panic!("expected binary document part for .pdf, got {other:?}"),
         }
 
+        // No cap of ours: a PDF over the document converter's bound still goes native.
         let big_pdf = dir.join("huge.pdf");
         let f = std::fs::File::create(&big_pdf).unwrap();
-        f.set_len(MAX_PDF_BYTES + 1).unwrap();
+        f.set_len(tools::doc::MAX_BYTES as u64 + 1).unwrap();
         match attachment_part(&big_pdf).await.unwrap() {
-            ContentPart::Text(s) => {
-                assert!(
-                    s.starts_with(&format!(
-                        "the user attached: {} (could not convert: ",
-                        big_pdf.display()
-                    )),
-                    "oversized PDF must explain conversion error, not emit a bare pointer: {s}"
-                );
-            }
-            other => panic!("expected conversion error text for oversized .pdf, got {other:?}"),
+            ContentPart::Binary(b) => assert_eq!(b.content_type, "application/pdf"),
+            other => panic!("expected a native document part for a large .pdf, got {other:?}"),
         }
 
         // Bubble vs compaction split: user_text_of hides inlined/pointer parts,

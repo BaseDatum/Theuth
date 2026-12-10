@@ -4,20 +4,6 @@ use base64::Engine as _;
 use jsonrpsee::core::RpcResult;
 use rpc_core::failed;
 
-/// Largest decoded image `put_attachment` accepts (17 §1: Anthropic's 5 MB); an
-/// `.svg` (a saved diagram) shares the cap.
-pub const MAX_IMAGE: usize = 5 * 1024 * 1024;
-
-/// Largest decoded PDF / document `put_attachment` accepts (20 §2.5: 32 MiB,
-/// shared with `tools::doc::MAX_BYTES`).
-pub const MAX_PDF: usize = tools::doc::MAX_BYTES;
-
-/// Largest decoded audio note `put_attachment` accepts (45 §7.1).
-pub const MAX_AUDIO: usize = 16 * 1024 * 1024;
-
-/// Largest decoded generic attachment `put_attachment` accepts (same cap as documents).
-pub const MAX_GENERIC: usize = tools::doc::MAX_BYTES;
-
 /// Longest accepted file extension (ASCII alphanumeric only; empty allowed for
 /// extensionless names like `Makefile` or `LICENSE`).
 const MAX_EXT_LEN: usize = 16;
@@ -36,40 +22,9 @@ pub fn is_image_ext(ext: &str) -> bool {
     )
 }
 
-/// Decoded byte cap for an attachment with extension `ext` (UI parity: images/svg 5 MiB,
-/// audio 16 MiB, documents (`tools::doc::extensions()`) and generic files `tools::doc::MAX_BYTES`).
-pub fn cap_for_ext(ext: &str) -> usize {
-    let lower = ext.to_ascii_lowercase();
-    if is_image_ext(&lower) {
-        MAX_IMAGE
-    } else if tools::doc::extensions().contains(&lower.as_str()) {
-        tools::doc::MAX_BYTES
-    } else {
-        match lower.as_str() {
-            "m4a" | "mp4" | "webm" | "ogg" | "opus" | "mp3" | "wav" => MAX_AUDIO,
-            _ => MAX_GENERIC,
-        }
-    }
-}
-
-/// Validate `ext` and check that `len` bytes fit within its UI size cap.
-pub fn validate_attachment(len: usize, ext: &str) -> Result<(), String> {
-    if !valid_ext(ext) {
-        return Err(format!("invalid attachment extension {ext:?}"));
-    }
-    let cap = cap_for_ext(ext);
-    if len > cap {
-        return Err(if ext.is_empty() {
-            format!("attachment is {len} bytes; the cap is {cap}")
-        } else {
-            format!("attachment is {len} bytes; the cap for .{ext} is {cap}")
-        });
-    }
-    Ok(())
-}
-
-/// Validate `ext` and the size cap for its kind, then decode base64 `bytes`
-/// (`put_attachment`, `put_session_attachment`).
+/// Validate `ext`, then decode base64 `bytes` (`put_attachment`,
+/// `put_session_attachment`). There is no size cap here, whatever the kind:
+/// the transport's body limit (`rpc::MAX_BODY_SIZE`) is the only ceiling.
 pub fn decode_attachment(bytes: String, ext: &str) -> RpcResult<Vec<u8>> {
     if !valid_ext(ext) {
         return Err(failed(format!("invalid attachment extension {ext:?}")));
@@ -77,29 +32,43 @@ pub fn decode_attachment(bytes: String, ext: &str) -> RpcResult<Vec<u8>> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(bytes)
         .map_err(|e| failed(format!("bad base64: {e}")))?;
-    validate_attachment(bytes.len(), ext).map_err(failed)?;
     Ok(bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::save_blob;
+
+    /// 20 MiB: past the old 5 MiB image and 16 MiB audio caps, under the transport's.
+    fn twenty_mib() -> Vec<u8> {
+        (0..20 * 1024 * 1024u32)
+            .map(|i| ((i * 31) ^ (i >> 8)) as u8)
+            .collect()
+    }
+
+    /// What `put_attachment` does with its params: decode, then store by hash.
+    fn put(raw: &[u8], ext: &str, dir: &std::path::Path) -> RpcResult<std::path::PathBuf> {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(raw);
+        let bytes = decode_attachment(b64, ext)?;
+        save_blob(&bytes, ext, dir).map_err(|e| failed(e.to_string()))
+    }
 
     #[test]
-    fn document_and_email_extensions_share_tools_doc_max_bytes() {
-        for ext in tools::doc::extensions() {
-            assert_eq!(
-                cap_for_ext(ext),
-                tools::doc::MAX_BYTES,
-                "extension .{ext} must share tools::doc::MAX_BYTES"
-            );
-            assert!(validate_attachment(tools::doc::MAX_BYTES, ext).is_ok());
-            assert!(validate_attachment(tools::doc::MAX_BYTES + 1, ext).is_err());
+    fn no_size_cap_on_any_kind_of_attachment() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = twenty_mib();
+        for ext in [
+            "png", "jpg", "svg", "mp3", "wav", "m4a", "pdf", "docx", "zip", "",
+        ] {
+            let path = put(&raw, ext, dir.path()).unwrap_or_else(|e| panic!(".{ext}: {e}"));
+            assert_eq!(std::fs::read(&path).unwrap(), raw, ".{ext}");
         }
-        assert_eq!(cap_for_ext("eml"), tools::doc::MAX_BYTES);
-        assert_eq!(cap_for_ext("mbox"), tools::doc::MAX_BYTES);
-        assert_eq!(cap_for_ext("msg"), tools::doc::MAX_BYTES);
-        assert_eq!(cap_for_ext("png"), MAX_IMAGE);
-        assert_eq!(cap_for_ext("mp3"), MAX_AUDIO);
+    }
+
+    #[test]
+    fn extensions_are_still_checked() {
+        let err = decode_attachment("AA==".into(), "../x").unwrap_err();
+        assert!(err.message().contains("invalid attachment extension"));
     }
 }

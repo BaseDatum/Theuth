@@ -29,6 +29,38 @@ pub const MAX_EDGE: u32 = 1568;
 /// [`for_provider`] guard scales anything larger down to it.
 pub const PROVIDER_MAX_SIDE: u32 = 8000;
 
+/// What one provider accepts of an image part: encoded bytes, long side and,
+/// where documented, total pixels. [`fit_to`] scales and re-encodes to fit all
+/// three, keeping the aspect ratio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageLimit {
+    /// Most encoded bytes (decoded from base64, so a base64 limit is ×3/4 here).
+    pub max_bytes: u64,
+    /// Longest side in pixels.
+    pub max_edge: u32,
+    /// Most pixels in all (`width × height`); `None` when the provider names none.
+    pub max_pixels: Option<u64>,
+}
+
+impl ImageLimit {
+    /// No limit: [`fit_to`] only normalises (GIF/WebP to PNG, EXIF rotation).
+    pub const NONE: Self = Self {
+        max_bytes: u64::MAX,
+        max_edge: u32::MAX,
+        max_pixels: None,
+    };
+
+    /// Whether an image of `len` encoded bytes and `dims` pixels is within the limit.
+    #[must_use]
+    pub fn admits(&self, len: u64, dims: (u32, u32)) -> bool {
+        len <= self.max_bytes
+            && dims.0.max(dims.1) <= self.max_edge
+            && self
+                .max_pixels
+                .is_none_or(|p| u64::from(dims.0) * u64::from(dims.1) <= p)
+    }
+}
+
 /// Largest side the decoder will consider; providers reject far smaller.
 const MAX_SIDE: u32 = 10_000;
 
@@ -115,6 +147,22 @@ pub struct Fitted<'a> {
 /// (alpha flattened onto white), then half the size while still over the
 /// byte cap. Errors carry no payload text.
 pub fn fit(bytes: &[u8], max_edge: u32) -> Result<Fitted<'_>, String> {
+    fit_to(
+        bytes,
+        &ImageLimit {
+            max_bytes: SEND_MAX_BYTES,
+            max_edge,
+            max_pixels: None,
+        },
+    )
+}
+
+/// [`fit`] against an arbitrary [`ImageLimit`]: an image already within it
+/// (a still PNG or JPEG) is returned as it is; anything else is scaled to the
+/// edge and pixel limits with its aspect ratio kept, re-encoded as for
+/// [`fit`], and halved while still over the byte limit.
+pub fn fit_to<'a>(bytes: &'a [u8], limit: &ImageLimit) -> Result<Fitted<'a>, String> {
+    let max_bytes = limit.max_bytes;
     let format = sniff(bytes).ok_or("not a supported image (png, jpeg, gif, webp)")?;
     let mime = format.to_mime_type();
     let invalid = |e: image::ImageError| format!("invalid {mime}: {e}");
@@ -140,7 +188,6 @@ pub fn fit(bytes: &[u8], max_edge: u32) -> Result<Fitted<'_>, String> {
     let mut img = DynamicImage::from_decoder(decoder).map_err(invalid)?;
     img.apply_orientation(orientation);
     let source = img.dimensions();
-    let long = source.0.max(source.1);
     // An APNG carries `acTL` before its first `IDAT`: animated, like GIF/WebP.
     let animated_png = format == ImageFormat::Png
         && bytes[..bytes.len().min(64 * 1024)]
@@ -149,7 +196,7 @@ pub fn fit(bytes: &[u8], max_edge: u32) -> Result<Fitted<'_>, String> {
     let still = matches!(format, ImageFormat::Png | ImageFormat::Jpeg)
         && !animated_png
         && orientation == Orientation::NoTransforms;
-    if still && long <= max_edge && bytes.len() as u64 <= SEND_MAX_BYTES {
+    if still && limit.admits(bytes.len() as u64, source) {
         return Ok(Fitted {
             bytes: Cow::Borrowed(bytes),
             mime,
@@ -157,26 +204,36 @@ pub fn fit(bytes: &[u8], max_edge: u32) -> Result<Fitted<'_>, String> {
             scaled: None,
         });
     }
-    if long > max_edge {
-        img = img.resize(max_edge, max_edge, FilterType::Triangle);
+    if source.0.max(source.1) > limit.max_edge {
+        img = img.resize(limit.max_edge, limit.max_edge, FilterType::Triangle);
+    }
+    if let Some(max_pixels) = limit.max_pixels {
+        let (w, h) = img.dimensions();
+        let px = u64::from(w) * u64::from(h);
+        if px > max_pixels {
+            // Round down on both sides so the product stays within the limit.
+            let k = (max_pixels as f64 / px as f64).sqrt();
+            let side = |n: u32| ((f64::from(n) * k).floor() as u32).max(1);
+            img = img.resize_exact(side(w), side(h), FilterType::Triangle);
+        }
     }
     let (mut out, mut mime) = if format == ImageFormat::Jpeg && !img.color().has_alpha() {
         (jpeg(&img)?, "image/jpeg")
     } else {
         (png(&img)?, "image/png")
     };
-    if out.len() as u64 > SEND_MAX_BYTES && mime == "image/png" {
+    if out.len() as u64 > max_bytes && mime == "image/png" {
         (out, mime) = (jpeg(&img)?, "image/jpeg");
     }
-    while out.len() as u64 > SEND_MAX_BYTES && img.width().min(img.height()) > 64 {
+    while out.len() as u64 > max_bytes && img.width().min(img.height()) > 64 {
         img = img.resize(img.width() / 2, img.height() / 2, FilterType::Triangle);
         out = jpeg(&img)?;
         mime = "image/jpeg";
     }
-    if out.len() as u64 > SEND_MAX_BYTES {
+    if out.len() as u64 > max_bytes {
         return Err(format!(
             "still over {:.2} MB after scaling",
-            SEND_MAX_BYTES as f64 / 1e6
+            max_bytes as f64 / 1e6
         ));
     }
     let size = img.dimensions();
@@ -186,6 +243,22 @@ pub fn fit(bytes: &[u8], max_edge: u32) -> Result<Fitted<'_>, String> {
         source,
         scaled: (size != source).then_some(size),
     })
+}
+
+/// Whether `bytes` (a still image of a supported format) is over `limit` in
+/// bytes or in the pixel size its header declares: the cheap test before the
+/// decode [`fit_to`] needs. `false` when the header cannot be read — the
+/// provider's own error is then the answer.
+#[must_use]
+pub fn exceeds(bytes: &[u8], limit: &ImageLimit) -> bool {
+    if bytes.len() as u64 > limit.max_bytes {
+        return true;
+    }
+    ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|r| r.into_dimensions().ok())
+        .is_some_and(|d| !limit.admits(bytes.len() as u64, d))
 }
 
 fn png(img: &DynamicImage) -> Result<Vec<u8>, String> {
@@ -237,6 +310,41 @@ pub fn for_provider(path: &Path) -> anyhow::Result<Option<(Vec<u8>, &'static str
         Cow::Borrowed(_) => (bytes, mime),
         Cow::Owned(out) => (out, mime),
     }))
+}
+
+/// The bytes and MIME of the image the user attached at `path`: [`fit_to`]
+/// with [`ImageLimit::NONE`], so a still PNG or JPEG is the file as it is,
+/// whatever its size, and only what a provider cannot take at any size
+/// (animation, a rotated photo) is normalised. Sizes are the business of the
+/// request builder, which fits the image to the provider it goes to
+/// ([`fit_to`]); the stored attachment is never touched. An image whose header
+/// reads but that is too big for the decoder here is passed through unchanged;
+/// one whose header does not read is the error. `None` when the magic bytes
+/// are not a supported image. Blocking (decode/encode).
+pub fn for_attachment(path: &Path) -> anyhow::Result<Option<(Vec<u8>, &'static str)>> {
+    let Some(format) = sniff(&read_regular(path, 64)?) else {
+        return Ok(None);
+    };
+    let bytes = read_regular(path, u64::MAX)?;
+    match fit_to(&bytes, &ImageLimit::NONE) {
+        Ok(fitted) => {
+            let mime = fitted.mime;
+            Ok(Some(match fitted.bytes {
+                Cow::Borrowed(_) => (bytes, mime),
+                Cow::Owned(out) => (out, mime),
+            }))
+        }
+        Err(e) => {
+            let header_reads = ImageReader::with_format(Cursor::new(&bytes), format)
+                .into_dimensions()
+                .is_ok();
+            if header_reads {
+                Ok(Some((bytes, format.to_mime_type())))
+            } else {
+                Err(anyhow::Error::msg(e))
+            }
+        }
+    }
 }
 
 /// `bytes` is a complete, decodable image of the format `mime` claims and at
@@ -411,6 +519,65 @@ pub(crate) mod tests {
         let mut out = Cursor::new(Vec::new());
         img.write_to(&mut out, ImageFormat::Png).unwrap();
         out.into_inner()
+    }
+
+    #[test]
+    fn fit_to_scales_to_the_pixel_limit_keeping_the_aspect_ratio() {
+        let png = encoded(ImageFormat::Png, 400, 200, 7);
+        let limit = ImageLimit {
+            max_pixels: Some(20_000),
+            ..ImageLimit::NONE
+        };
+        assert!(exceeds(&png, &limit));
+        let f = fit_to(&png, &limit).unwrap();
+        let (w, h) = f.scaled.expect("scaled");
+        assert!(u64::from(w) * u64::from(h) <= 20_000, "{w}x{h}");
+        assert!(w.abs_diff(2 * h) <= 2, "2:1 kept: {w}x{h}");
+        // Within the limit: the very bytes, borrowed.
+        let small = encoded(ImageFormat::Png, 100, 50, 7);
+        assert!(!exceeds(&small, &limit));
+        assert!(matches!(
+            fit_to(&small, &limit).unwrap().bytes,
+            Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn fit_to_fits_the_byte_limit_and_names_no_cap_of_its_own() {
+        let png = noise_png(700, 500);
+        let limit = ImageLimit {
+            max_bytes: 100_000,
+            ..ImageLimit::NONE
+        };
+        assert!(png.len() as u64 > limit.max_bytes);
+        let f = fit_to(&png, &limit).unwrap();
+        assert!(f.bytes.len() as u64 <= limit.max_bytes);
+        let (w, h) = f.scaled.expect("scaled");
+        assert!(w.abs_diff(h * 700 / 500) <= 2, "7:5 kept: {w}x{h}");
+        // No limit at all: a still image is as it is, however large.
+        let f = fit_to(&png, &ImageLimit::NONE).unwrap();
+        assert!(matches!(f.bytes, Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn for_attachment_keeps_a_large_image_as_attached() {
+        let (_g, dir) = tmp();
+        // Over SEND_MAX_BYTES, which `for_provider` would shrink.
+        let big = noise_png(1400, 1000);
+        assert!(big.len() as u64 > SEND_MAX_BYTES, "{}", big.len());
+        let p = dir.join("big.png");
+        std::fs::write(&p, &big).unwrap();
+        assert_eq!(for_attachment(&p).unwrap(), Some((big, "image/png")));
+        // Not an image: nothing to say.
+        let t = dir.join("a.txt");
+        std::fs::write(&t, b"text").unwrap();
+        assert_eq!(for_attachment(&t).unwrap(), None);
+        // A GIF still becomes a still PNG (animation), at its own size.
+        let g = dir.join("a.gif");
+        std::fs::write(&g, encoded(ImageFormat::Gif, 20, 10, 3)).unwrap();
+        let (bytes, mime) = for_attachment(&g).unwrap().unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(sniff(&bytes), Some(ImageFormat::Png));
     }
 
     #[test]

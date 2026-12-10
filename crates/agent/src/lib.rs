@@ -195,6 +195,7 @@ pub mod tokens;
 pub mod user;
 pub mod vision;
 pub mod whiteboards;
+mod wire_images;
 pub mod workspace_focus;
 pub mod workspaces;
 

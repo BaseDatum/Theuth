@@ -635,8 +635,8 @@ impl Tool for DocAttachTool {
     fn description(&self) -> String {
         "Copy a local file (`path`, absolute) into the attachment store (`attachments/<sha16>[.<ext>]`) \
          and return ready-to-paste markdown for `doc_insert()` / `doc_replace()`: `![name](attachments/…)` \
-         for images (png/jpg/jpeg/gif/webp/svg, ≤ 5 MiB) or `[name](attachments/…)` for other files \
-         (audio ≤ 16 MiB, PDFs and generic files ≤ 32 MiB; extensionless files supported). Optional `name` \
+         for images (png/jpg/jpeg/gif/webp/svg) or `[name](attachments/…)` for other files \
+         (audio, PDFs and generic files; extensionless files supported; no size cap). Optional `name` \
          sets the alt/link text; optional `doc` validates the target document exists. \
          Returns {path, markdown, kind, bytes}."
             .into()
@@ -687,9 +687,10 @@ impl Tool for DocAttachTool {
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase)
             .unwrap_or_default();
-        let meta_len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
-        if let Err(msg) = agent::rpc_attachments::validate_attachment(meta_len, &ext) {
-            return Ok(ToolOutput::err(format!("doc_attach: {msg}")));
+        if !agent::rpc_attachments::valid_ext(&ext) {
+            return Ok(ToolOutput::err(format!(
+                "doc_attach: invalid attachment extension {ext:?}"
+            )));
         }
 
         let bytes = match tokio::fs::read(&resolved).await {
@@ -701,9 +702,6 @@ impl Tool for DocAttachTool {
                 )));
             }
         };
-        if let Err(msg) = agent::rpc_attachments::validate_attachment(bytes.len(), &ext) {
-            return Ok(ToolOutput::err(format!("doc_attach: {msg}")));
-        }
 
         // Private sessions write exclusively under their scratch root, never durable `data_dir`.
         let root = if cx.resources.is_private() {
@@ -904,7 +902,7 @@ impl DocReadAttachmentTool {
                 )));
             }
         };
-        let max_bytes = agent::rpc_attachments::MAX_GENERIC as u64;
+        let max_bytes = tools::doc::MAX_BYTES as u64;
         if meta.len() > max_bytes {
             return Ok(ToolOutput::err(format!(
                 "doc_read_attachment: {} is {} bytes (limit {} MB)",
@@ -1205,9 +1203,10 @@ mod tests {
         assert_eq!(v["markdown"], format!("[Makefile]({bare_rel})"));
         assert!(data_dir.join(bare_rel).is_file());
 
-        // 4. Oversize image (> 5 MiB) refused without writing
+        // 4. No size cap: an image past the old 5 MiB limit is stored, byte for byte
+        let big = vec![7u8; (5 << 20) + 1];
         let big_img = src_dir.join("huge.png");
-        std::fs::write(&big_img, vec![0u8; agent::rpc_attachments::MAX_IMAGE + 1]).unwrap();
+        std::fs::write(&big_img, &big).unwrap();
         let out = tool
             .call(
                 DocAttachArgs {
@@ -1219,8 +1218,13 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(out.is_error, "expected oversize refusal: {}", out.content);
-        assert!(out.content.contains("cap"), "{}", out.content);
+        assert!(!out.is_error, "{}", out.content);
+        let v = out.structured.unwrap();
+        assert_eq!(v["kind"], "image");
+        assert_eq!(
+            std::fs::read(data_dir.join(v["path"].as_str().unwrap())).unwrap(),
+            big
+        );
 
         // 5. Private session writes ONLY under cx.resources.root/attachments, never durable data_dir
         let secret_src = src_dir.join("secret.txt");
