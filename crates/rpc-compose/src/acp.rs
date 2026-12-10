@@ -1447,11 +1447,12 @@ mod tests {
         fn cancel_module(server: rpc_core::Server) -> jsonrpsee::RpcModule<rpc_core::Server> {
             let mut m = jsonrpsee::RpcModule::new(server);
             m.register_async_method("cancel", |params, _, _| async move {
-                let (session, scope, _reason): (
-                    SessionId,
-                    Option<CancelScope>,
-                    Option<agent::CancelReason>,
-                ) = params.parse()?;
+                // Like the jsonrpsee proc-macro server: read positional params one by
+                // one and ignore trailing ones, so a client that sends `reason` /
+                // `hold_queue` (or a newer param an older engine does not know) works.
+                let mut seq = params.sequence();
+                let session: SessionId = seq.next()?;
+                let scope: Option<CancelScope> = seq.optional_next()?;
                 if let Some(slot) = SEEN.get() {
                     slot.lock().push((session, scope));
                 }
