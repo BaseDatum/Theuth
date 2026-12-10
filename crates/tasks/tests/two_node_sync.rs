@@ -1493,10 +1493,43 @@ async fn two_replicas_open_upgrade_and_replica_dedup_converge_and_quiesce() {
         .await
         .unwrap();
     }
-    assert!(
-        b.store.dedup_upkeep_items(t0 + 2_000).await.unwrap() > 0,
-        "peer B must collapse L -> C"
-    );
+    // `attach_replica` spawned a background `watch_upkeep_dedup` whose first
+    // `run_once` races with the inserts above; whichever of it and this explicit
+    // call wins `BEGIN IMMEDIATE` does the collapse and the other returns 0. So
+    // the return value is not the contract: poll the observable state instead
+    // (L gone, C alive, both tasks on C, redirect row L -> C present).
+    b.store.dedup_upkeep_items(t0 + 2_000).await.unwrap();
+    {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let l_gone = b.store.get_item(&legacy_id).await.unwrap().is_none();
+            let c_alive = b.store.get_item(&canon_id).await.unwrap().is_some();
+            let t1 = b.store.get(&t_legacy).await.unwrap().and_then(|t| t.item);
+            let t2 = b.store.get(&t_canon).await.unwrap().and_then(|t| t.item);
+            let redirect: Option<String> =
+                sqlx::query_scalar("SELECT new_id FROM upkeep_redirects WHERE old_id = ?1")
+                    .bind(&legacy_id.0)
+                    .fetch_optional(b.store.pool())
+                    .await
+                    .unwrap();
+            let done = l_gone
+                && c_alive
+                && t1.as_ref() == Some(&canon_id)
+                && t2.as_ref() == Some(&canon_id)
+                && redirect.as_deref() == Some(canon_id.0.as_str());
+            if done {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "peer B must collapse L -> C; last state: l_gone={l_gone} c_alive={c_alive} \
+                 t_legacy.item={t1:?} t_canon.item={t2:?} redirect(L)={redirect:?}"
+            );
+            // Re-drive the upkeep in case the watcher raced a half-inserted state.
+            b.store.dedup_upkeep_items(t0 + 2_000).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
     b.flush().await;
 
     // --- Peer A upgrades via `Store::open` (migration 0017 + startup dedup) ---
