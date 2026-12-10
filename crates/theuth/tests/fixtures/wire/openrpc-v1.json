@@ -213819,7 +213819,7 @@
         "version": 1
       },
       {
-        "exposure": "public",
+        "exposure": "private",
         "receiverSchema": {
           "$ref": "#/components/schemas/event.artifact_2eoauth_2dtile.receiver.OauthTile"
         },
