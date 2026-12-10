@@ -836,6 +836,16 @@ impl Backend {
                 } = genai_request(client, resolved, auth).await?;
                 let mut req = req;
                 crate::frame::sanitize_for_wire(&mut req, kind, Some(&label));
+                // Images over this provider's limit are downscaled in this copy of the
+                // request; the history and the stored attachment stay as they were.
+                if crate::wire_images::needs_fit(&mut req, kind) {
+                    req = tokio::task::spawn_blocking(move || {
+                        crate::wire_images::fit_request(&mut req, kind);
+                        req
+                    })
+                    .await
+                    .map_err(|e| format!("image downscale failed: {e}"))?;
+                }
                 // An Anthropic subscription call is shaped as Claude Code's
                 // (`claude_code::wire`); the reply gets theuth's tool names back.
                 let (req, names) = if subscription {

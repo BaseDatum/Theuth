@@ -726,6 +726,52 @@ pub(crate) const USAGE_LIMIT_REASON: &str = "usage_limit";
 /// Fallback park duration when a usage-limit 429 names no reset in headers or text.
 pub(crate) const DEFAULT_USAGE_LIMIT_PARK_MS: u64 = 60_000;
 
+/// Longest parsed usage-limit reset a park honours: a weekly window (79 h) is
+/// real, so anything within 8 days parks to its reset.
+pub(crate) const MAX_USAGE_LIMIT_PARK_MS: u64 = 8 * 24 * 3_600_000;
+
+/// Park used when a parsed reset is further out than [`MAX_USAGE_LIMIT_PARK_MS`]:
+/// a mis-parse must not sleep a turn for weeks. One hour is short enough to
+/// re-probe a wrong guess, long enough not to hammer the provider.
+pub(crate) const CLAMPED_USAGE_LIMIT_PARK_MS: u64 = 3_600_000;
+
+/// The Unix-ms instant a usage-limit park resumes at: `parsed` when it lies in
+/// `(now_ms, now_ms + MAX_USAGE_LIMIT_PARK_MS]`; [`DEFAULT_USAGE_LIMIT_PARK_MS`]
+/// from now when no reset was named or it is not after `now_ms` (already past,
+/// `resets in 0s`, clock skew: the limit is probably lifting, so re-probe soon;
+/// logged at debug); [`CLAMPED_USAGE_LIMIT_PARK_MS`] from now when it is more
+/// than [`MAX_USAGE_LIMIT_PARK_MS`] out (warns).
+pub(crate) fn bounded_usage_limit_reset_ms(
+    parsed: Option<u64>,
+    now_ms: u64,
+    session: SessionId,
+) -> u64 {
+    let Some(reset_ms) = parsed else {
+        return now_ms.saturating_add(DEFAULT_USAGE_LIMIT_PARK_MS);
+    };
+    if reset_ms <= now_ms {
+        tracing::debug!(
+            %session,
+            reset_ms,
+            now_ms,
+            "usage limit: parsed reset is not after now; parking the default"
+        );
+        return now_ms.saturating_add(DEFAULT_USAGE_LIMIT_PARK_MS);
+    }
+    if reset_ms - now_ms <= MAX_USAGE_LIMIT_PARK_MS {
+        return reset_ms;
+    }
+    tracing::warn!(
+        %session,
+        reset_ms,
+        now_ms,
+        max_ms = MAX_USAGE_LIMIT_PARK_MS,
+        clamp_ms = CLAMPED_USAGE_LIMIT_PARK_MS,
+        "usage limit: parsed reset is more than 8 days out; clamping the park"
+    );
+    now_ms.saturating_add(CLAMPED_USAGE_LIMIT_PARK_MS)
+}
+
 /// `tell` (from the turn task to its own session): the turn ended.
 pub struct TurnDone(SessionState);
 
@@ -9630,17 +9676,14 @@ impl Turn {
                         && !self.shared.rt.is_paused_all()
                     {
                         let now_ms = self.shared.clock.now_ms();
-                        let reset_ms = compact::parse_reset_ms(&e, now_ms)
-                            .or_else(|| {
-                                provider_of(&current.model).and_then(|p| {
-                                    self.shared.limits.limited_until_ms(
-                                        p,
-                                        &current.model.id,
-                                        now_ms,
-                                    )
-                                })
+                        let parsed = compact::parse_reset_ms(&e, now_ms).or_else(|| {
+                            provider_of(&current.model).and_then(|p| {
+                                self.shared
+                                    .limits
+                                    .limited_until_ms(p, &current.model.id, now_ms)
                             })
-                            .unwrap_or_else(|| now_ms.saturating_add(DEFAULT_USAGE_LIMIT_PARK_MS));
+                        });
+                        let reset_ms = bounded_usage_limit_reset_ms(parsed, now_ms, self.shared.id);
                         let resume_at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
                             i64::try_from(reset_ms).unwrap_or(i64::MAX),
                         )
@@ -14594,9 +14637,6 @@ fn aux_conversation(session: SessionId) -> SessionId {
     SessionId(Uuid::from_bytes(bytes))
 }
 
-/// Largest PDF sent as a native document part (20 §2.5: 32 MiB, shared with `tools::doc::MAX_BYTES`).
-const MAX_PDF_BYTES: u64 = tools::doc::MAX_BYTES as u64;
-
 /// The user message for one input: view blocks, user text, then one part per
 /// attached file (image/PDF binary, inlined text/rendered document, or bare
 /// path pointer). A file that vanished since `check_files` becomes an
@@ -14640,11 +14680,12 @@ async fn user_message(
 /// Decide how one user-attached file is presented to the model:
 ///
 /// 1. Raster: `tools::images::sniff` → PNG/JPEG/GIF/WebP become native image
-///    `ContentPart::Binary` via `tools::images::for_provider`; unsupported
+///    `ContentPart::Binary` via `tools::images::for_attachment` (any size; the
+///    request builder downscales per provider, `wire_images`); unsupported
 ///    raster formats (`tools::images::unsupported_kind`: BMP/TIFF/HEIC/AVIF/ICO)
 ///    become a path pointer.
-/// 2. PDF (`%PDF` header or `application/pdf`): ≤ `tools::doc::MAX_BYTES` (32 MiB)
-///    → native document `ContentPart::Binary`; over 32 MiB → conversion error note.
+/// 2. PDF (`%PDF` header or `application/pdf`): native document `ContentPart::Binary`
+///    at any size (a provider that refuses a large one says so itself).
 /// 3. Documents & email (`tools::doc::detect` + `tools::doc::to_markdown_with_images`
 ///    for docx/pptx/xlsx/odt/rtf/epub/eml/mbox/msg): converted to Markdown and inlined
 ///    as fenced `md` text (truncated with a note if over `tools::doc::MAX_INLINE_MARKDOWN`);
@@ -14675,7 +14716,10 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
 
         // 1. Raster images: supported → native image part; unsupported → pointer.
         if tools::images::sniff(&header).is_some() {
-            let (bytes, mime) = tools::images::for_provider(&path)
+            // The file as attached; the request builder fits it to the provider
+            // (`wire_images`), so a large image is neither refused nor shrunk for
+            // a provider that takes it.
+            let (bytes, mime) = tools::images::for_attachment(&path)
                 .map_err(|e| format!("{e:#}"))?
                 .ok_or_else(|| "image header changed during read".to_owned())?;
             return Ok(Action::Done(ContentPart::Binary(Binary::from_base64(
@@ -14688,27 +14732,10 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
             return Ok(Action::Done(ContentPart::Text(pointer_line(&path))));
         }
 
-        // 2. PDF: native document part up to 32 MiB, else explicit size error (never a bare pointer).
+        // 2. PDF: a native document part, whatever its size; a provider that
+        //    refuses a large one answers with its own error.
         if header.starts_with(b"%PDF") || mime == mime_guess::mime::APPLICATION_PDF {
-            if file_len > MAX_PDF_BYTES {
-                let err = tools::doc::DocError::TooLarge {
-                    bytes: usize::try_from(file_len).unwrap_or(usize::MAX),
-                    max: tools::doc::MAX_BYTES,
-                };
-                return Ok(Action::Done(ContentPart::Text(conversion_error_line(
-                    &path, &err,
-                ))));
-            }
             let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-            if bytes.len() as u64 > MAX_PDF_BYTES {
-                let err = tools::doc::DocError::TooLarge {
-                    bytes: bytes.len(),
-                    max: tools::doc::MAX_BYTES,
-                };
-                return Ok(Action::Done(ContentPart::Text(conversion_error_line(
-                    &path, &err,
-                ))));
-            }
             return Ok(Action::Done(ContentPart::Binary(Binary::from_base64(
                 "application/pdf",
                 BASE64.encode(bytes),
@@ -15568,6 +15595,53 @@ mod tests {
     use super::*;
     use crate::ModelRole;
     use crate::skills;
+
+    /// 01a25be2: a parsed reset that is not after now (already past, `resets in
+    /// 0s`, clock skew) parks the short default, not the 1 h clamp; only a reset
+    /// more than 8 days out is clamped to 1 h.
+    #[test]
+    fn usage_limit_reset_in_the_past_parks_the_default() {
+        let now = 1_800_000_000_000u64;
+        let sid = SessionId::new();
+        let day = 24 * 3_600_000u64;
+        for past in [now - 5 * 60_000, now - 1, now] {
+            assert_eq!(
+                bounded_usage_limit_reset_ms(Some(past), now, sid),
+                now + DEFAULT_USAGE_LIMIT_PARK_MS,
+                "a reset at {past} (now {now}) parks the 60 s default"
+            );
+        }
+        assert_eq!(
+            bounded_usage_limit_reset_ms(Some(now + 30 * day), now, sid),
+            now + CLAMPED_USAGE_LIMIT_PARK_MS,
+            "a reset 30 days out parks the 1 h clamp"
+        );
+        assert_eq!(
+            bounded_usage_limit_reset_ms(Some(now + 8 * day + 1), now, sid),
+            now + CLAMPED_USAGE_LIMIT_PARK_MS,
+            "just over 8 days is clamped"
+        );
+        assert_eq!(
+            bounded_usage_limit_reset_ms(None, now, sid),
+            now + DEFAULT_USAGE_LIMIT_PARK_MS,
+            "no reset named parks the 60 s default"
+        );
+    }
+
+    /// 01a25be2: a real weekly reset (79 h) and the 8-day edge are returned as parsed.
+    #[test]
+    fn usage_limit_reset_within_8_days_is_returned_unchanged() {
+        let now = 1_800_000_000_000u64;
+        let sid = SessionId::new();
+        let h79 = now + 79 * 3_600_000;
+        assert_eq!(bounded_usage_limit_reset_ms(Some(h79), now, sid), h79);
+        let edge = now + MAX_USAGE_LIMIT_PARK_MS;
+        assert_eq!(bounded_usage_limit_reset_ms(Some(edge), now, sid), edge);
+        assert_eq!(
+            bounded_usage_limit_reset_ms(Some(now + 1), now, sid),
+            now + 1
+        );
+    }
 
     #[test]
     fn written_paths_cover_text_ref_tools() {
@@ -20757,7 +20831,7 @@ mod tests {
             other => panic!("expected pointer text for NUL .txt, got {other:?}"),
         }
 
-        // PNG and PDF stay native ContentPart::Binary parts; oversized PDF (> 32 MB) falls back to pointer.
+        // PNG and PDF stay native ContentPart::Binary parts; a PDF of any size stays a native document part.
         let png = dir.join("shot.png");
         let mut png_bytes = Vec::new();
         let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
@@ -20785,20 +20859,13 @@ mod tests {
             other => panic!("expected binary document part for .pdf, got {other:?}"),
         }
 
+        // No cap of ours: a PDF over the document converter's bound still goes native.
         let big_pdf = dir.join("huge.pdf");
         let f = std::fs::File::create(&big_pdf).unwrap();
-        f.set_len(MAX_PDF_BYTES + 1).unwrap();
+        f.set_len(tools::doc::MAX_BYTES as u64 + 1).unwrap();
         match attachment_part(&big_pdf).await.unwrap() {
-            ContentPart::Text(s) => {
-                assert!(
-                    s.starts_with(&format!(
-                        "the user attached: {} (could not convert: ",
-                        big_pdf.display()
-                    )),
-                    "oversized PDF must explain conversion error, not emit a bare pointer: {s}"
-                );
-            }
-            other => panic!("expected conversion error text for oversized .pdf, got {other:?}"),
+            ContentPart::Binary(b) => assert_eq!(b.content_type, "application/pdf"),
+            other => panic!("expected a native document part for a large .pdf, got {other:?}"),
         }
 
         // Bubble vs compaction split: user_text_of hides inlined/pointer parts,

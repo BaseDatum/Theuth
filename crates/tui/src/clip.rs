@@ -19,11 +19,6 @@ pub struct Image {
 /// Long edge a pasted image is downscaled to (Anthropic's recommendation; larger is downscaled server-side).
 pub const MAX_EDGE: u32 = 1568;
 
-/// Largest image attached from disk (the binding provider cap, 17 §1).
-const MAX_BYTES: u64 = 5 * 1024 * 1024;
-/// Largest PDF attached from disk (Anthropic's document cap, 20 §2.5).
-const MAX_PDF_BYTES: u64 = 32 * 1024 * 1024;
-
 /// Extensions taken as an image when pasted as a path.
 const IMAGE_EXT: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
@@ -94,8 +89,8 @@ fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
 
 /// `text` as a dropped file: one line, shell quotes / backslash-escaped
 /// spaces removed, an existing regular file with a png/jpg/jpeg/gif/webp
-/// extension (case-insensitive) of at most 5 MB, or a pdf of at most 32 MB.
-/// `None` otherwise.
+/// extension (case-insensitive), or a pdf, of any size: theuth has no
+/// attachment size cap. `None` otherwise.
 pub fn dropped_file(text: &str) -> Option<Image> {
     let line = text.trim();
     if line.is_empty() || line.contains(['\n', '\r']) {
@@ -109,15 +104,10 @@ pub fn dropped_file(text: &str) -> Option<Image> {
         .replace("\\ ", " ");
     let path = PathBuf::from(unquoted);
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    let cap = if IMAGE_EXT.contains(&ext.as_str()) {
-        MAX_BYTES
-    } else if ext == "pdf" {
-        MAX_PDF_BYTES
-    } else {
+    if !IMAGE_EXT.contains(&ext.as_str()) && ext != "pdf" {
         return None;
-    };
-    let meta = std::fs::metadata(&path).ok()?;
-    if !meta.is_file() || meta.len() > cap {
+    }
+    if !std::fs::metadata(&path).ok()?.is_file() {
         return None;
     }
     Some(Image { path, w: 0, h: 0 })
@@ -140,5 +130,27 @@ mod tests {
         assert_eq!((w, h), (2, 1));
         assert_eq!(out, vec![128, 128, 128, 255, 100, 100, 100, 255]);
         assert_eq!(dropped_file("'/definitely/missing.png'"), None);
+    }
+
+    #[test]
+    fn a_dropped_file_has_no_size_cap() {
+        let dir = std::env::temp_dir().join(format!("theuth-clip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Sparse, past the old 5 MiB image and 32 MiB PDF caps.
+        for name in ["big.png", "big.pdf"] {
+            let p = dir.join(name);
+            std::fs::File::create(&p)
+                .unwrap()
+                .set_len(40 << 20)
+                .unwrap();
+            let got = dropped_file(&p.to_string_lossy()).expect(name);
+            assert_eq!(got.path, p);
+        }
+        std::fs::File::create(dir.join("big.bin"))
+            .unwrap()
+            .set_len(1 << 20)
+            .unwrap();
+        assert!(dropped_file(&dir.join("big.bin").to_string_lossy()).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
