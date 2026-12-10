@@ -2011,7 +2011,7 @@ async fn reselecting_the_model_clears_its_refusal() {
         .unwrap();
     let actor = h.actor("openai/rejecting").await;
     actor
-        .ask(SwitchModel(h.resolve("openai/rejecting")))
+        .ask(SwitchModel(h.resolve("openai/rejecting"), true))
         .await
         .unwrap();
     assert!(h.store.image_refusals(h.id).await.unwrap().is_empty());

@@ -1685,6 +1685,35 @@ pub struct SetDeskSuggestions {
     pub enabled: bool,
 }
 
+/// One entry of a per-agent `fallback:` list (`agents/<name>.md`, `roster.fallback`):
+/// the model a desk, and its native children that named none, continue on when
+/// the current one answers with a provider usage limit. `harness` names an
+/// external harness for the entry (`agy`, `omp`, ...); a native session applies
+/// only entries without one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct FallbackModel {
+    /// External harness for this entry; `None` = a native theuth session.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub harness: Option<String>,
+    /// `provider/model` or a bare model id.
+    pub model: String,
+}
+
+/// `ask` → `()`: the usage-limit fallback list of a desk session's agent. Sent
+/// by the roster when it opens a desk and when the list changes; an empty list
+/// clears it. The desk's native children spawned without a `model` start with
+/// the same list; the entry goes with the desk (`MarkDesk { agent: None }` or
+/// `DeleteSession`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetDeskFallback {
+    /// The desk session.
+    pub session: SessionId,
+    /// The list, in order; empty clears.
+    pub fallback: Vec<FallbackModel>,
+}
+
 /// `ask` → `Option<String>`: the model id stored on `session`'s row (148 R1
 /// F4: the roster compares it with a desk's effective model before switching);
 /// `None` for an unknown session.
