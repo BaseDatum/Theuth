@@ -395,7 +395,7 @@ pub(super) fn due_for_refresh(server: &str, auth_dir: &Path, margin_secs: u64) -
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::borrow::Cow;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -405,13 +405,23 @@ mod tests {
 
     /// In-memory `oauth::Grants` implementation with versioned CAS semantics.
     #[derive(Default)]
-    struct MemGrants {
+    pub(crate) struct MemGrants {
         rows: Mutex<HashMap<String, (u32, String)>>,
     }
 
     impl MemGrants {
-        fn version(&self, ns: &str) -> Option<u32> {
+        pub(crate) fn version(&self, ns: &str) -> Option<u32> {
             self.rows.lock().unwrap().get(ns).map(|(v, _)| *v)
+        }
+
+        /// The stored grant JSON of `ns` (empty when none).
+        pub(crate) fn load_json(&self, ns: &str) -> String {
+            self.rows
+                .lock()
+                .unwrap()
+                .get(ns)
+                .map(|(_, j)| j.clone())
+                .unwrap_or_default()
         }
     }
 

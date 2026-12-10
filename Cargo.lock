@@ -1103,6 +1103,7 @@ dependencies = [
  "mesh",
  "mime_guess",
  "notify-debouncer-full",
+ "oauth",
  "parking_lot 0.12.5",
  "platform",
  "postcard",

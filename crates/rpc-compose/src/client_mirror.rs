@@ -165,6 +165,7 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
         schedule::ScheduleEvent,
         artifact::ArtifactShown,
         artifact::WebViewOpened,
+        artifact::oauth_tile::OauthTile,
         artifact::PtyViewOpened,
         artifact::NoteViewOpened,
         artifact::WhiteboardViewOpened,

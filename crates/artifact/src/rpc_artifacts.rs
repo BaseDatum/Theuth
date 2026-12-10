@@ -133,6 +133,21 @@ pub trait ArtifactArtifactsApi {
         answer: artifact::webview::WebViewCallAnswer,
         session: Option<SessionId>,
     ) -> RpcResult<bool>;
+    /// Cancel a harness-started OAuth flow that waits in a browser tile (the `flow` of its
+    /// `OauthTile` event): the loopback listener closes and its port is free when this returns.
+    /// `true` while the flow was waiting. Owner connections only.
+    #[method(name = "oauth_cancel", with_extensions)]
+    async fn oauth_cancel(&self, flow: String) -> RpcResult<bool>;
+    /// A client's report about the tile of an OAuth flow: `closed` cancels it like
+    /// `oauth_cancel`; `refused` (the IdP refused the embedded browser) or a `page` matching the
+    /// engine's refusal table re-opens the same URL in the system browser on the same listener.
+    /// `true` when the report did something. Owner connections only.
+    #[method(name = "oauth_tile_report", with_extensions)]
+    async fn oauth_tile_report(
+        &self,
+        flow: String,
+        report: artifact::oauth_tile::OauthTileReport,
+    ) -> RpcResult<bool>;
     /// A client's answer to a `LayoutCommandRequested`: resolves the pending layout tool call.
     /// Returns `true` if the command was still pending. Owner connections only; forwarded across
     /// the mesh to the session's owner when another engine issued the command.
@@ -487,6 +502,21 @@ impl ArtifactArtifactsApiServer for Server {
             }
         }
         Ok(webview::answer(&self.rt, id, answer, &by))
+    }
+
+    async fn oauth_cancel(&self, ext: &Extensions, flow: String) -> RpcResult<bool> {
+        owner(ext)?;
+        Ok(oauth::tile::cancel(&flow).await)
+    }
+
+    async fn oauth_tile_report(
+        &self,
+        ext: &Extensions,
+        flow: String,
+        report: artifact::oauth_tile::OauthTileReport,
+    ) -> RpcResult<bool> {
+        owner(ext)?;
+        Ok(artifact::oauth_tile::report(&flow, report).await)
     }
 
     async fn answer_layout_command(
