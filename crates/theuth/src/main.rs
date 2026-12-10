@@ -1390,6 +1390,7 @@ agent:
 #   episode_idle_secs: 21600 # a desk idle this long closes its episode and writes its journal
 #   episode_context_pct: 60  # … or at this percent of its context window
 #   journal_max_bytes: 8192  # ceiling on roster/journal/<name>.md
+#   journal_refresh_secs: 86400 # an idle log/endless desk's journal older than this is rewritten (the session stays open); 0 = off
 #   theuth_model:            # the built-in theuth agent's model (its desk and the work it starts); unset = same as new sessions. Settings › Chat writes it
 
 # tasks:                     # task records, wakes, checkout, disposition (design doc 67 §7); `t tasks list`

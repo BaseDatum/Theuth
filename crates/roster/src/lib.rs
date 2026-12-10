@@ -405,6 +405,15 @@ struct Closing {
     deadline_ms: u64,
 }
 
+/// A desk whose mid-episode journal refresh turn is in flight: the closing turn's capture without
+/// the close — the desk stays open, its session is not retired.
+struct Refresh {
+    agent: String,
+    /// The reply so far (`TextDelta`s): the journal.
+    text: String,
+    deadline_ms: u64,
+}
+
 /// The [`ROSTER_ACTOR`] actor.
 #[derive(kameo::Actor)]
 pub struct Roster {
@@ -423,6 +432,12 @@ pub struct Roster {
     desks: HashMap<String, desk::Desk>,
     /// Desk session → its closing turn.
     closing: HashMap<runtime::SessionId, Closing>,
+    /// Desk session → its journal refresh turn (at most one per desk).
+    refreshing: HashMap<runtime::SessionId, Refresh>,
+    /// Agent → when its journal refresh was last tried (a failed one waits for new activity).
+    refresh_attempted: HashMap<String, u64>,
+    /// The journal refresh's clock (ms since the epoch); a fixed one in tests.
+    clock: fn() -> u64,
     /// Model id → context window (from `agent::ListModels`), 0 = unknown.
     windows: HashMap<String, u32>,
     /// 67 §4.4: desks and dispatch follow the hub lease.
@@ -876,6 +891,9 @@ impl Roster {
             limit_paused: HashSet::new(),
             desks: HashMap::new(),
             closing: HashMap::new(),
+            refreshing: HashMap::new(),
+            refresh_attempted: HashMap::new(),
+            clock: now_ms,
             windows: HashMap::new(),
             lease: lease::Follower::default(),
             costs: budget::Tracker::default(),
@@ -2853,6 +2871,7 @@ impl Roster {
         let Some(d) = self.desks.remove(name) else {
             return;
         };
+        self.refreshing.remove(&d.session);
         if reason == PAUSED {
             for sid in d.streams.keys() {
                 self.shared.unregister_stream(*sid);
@@ -2941,6 +2960,124 @@ impl Roster {
         );
     }
 
+    /// Write `text` (a closing or refresh turn's reply) to the agent's journal file; empty is skipped.
+    fn store_journal(&self, name: &str, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        match desk::write_journal(
+            &self.rt.data_dir,
+            name,
+            text,
+            self.cfg.journal_max_bytes as usize,
+        ) {
+            Ok(p) => tracing::info!(agent = %name, "journal written to {}", p.display()),
+            Err(e) => tracing::warn!(agent = %name, "journal not written: {e}"),
+        }
+    }
+
+    /// On the `Tick`: refresh the journal of every desk that [`desk::Desk::journal_refresh_due`]
+    /// names, and give up on refresh turns that never finished. Sends the journal turn and returns;
+    /// [`Self::finish_refresh`] writes the file when the turn ends. The desk is not closed or
+    /// retired: it is marked `working` for the turn, so a wake arriving meanwhile is held or
+    /// forked into a stream exactly as for any busy desk, never lost.
+    async fn refresh_journals(&mut self) {
+        let now = (self.clock)();
+        let overdue: Vec<runtime::SessionId> = self
+            .refreshing
+            .iter()
+            .filter(|(_, r)| now > r.deadline_ms)
+            .map(|(s, _)| *s)
+            .collect();
+        for s in overdue {
+            tracing::warn!(%s, "journal refresh turn gave no journal in time");
+            self.finish_refresh(s, None).await;
+        }
+        let secs = self.cfg.journal_refresh_secs;
+        let mut due = Vec::new();
+        for (name, d) in &self.desks {
+            if self.refreshing.values().any(|r| r.agent == *name) {
+                continue;
+            }
+            let journal = desk::journal_modified_ms(&self.rt.data_dir, name);
+            let attempted = self.refresh_attempted.get(name).copied().unwrap_or(0);
+            if !d.journal_refresh_due(now, journal, attempted, secs, false) {
+                continue;
+            }
+            let live_work = self
+                .probe
+                .liveness(&d.session.to_string())
+                .await
+                .is_some_and(|l| l.active_now);
+            if d.journal_refresh_due(now, journal, attempted, secs, live_work) {
+                due.push(name.clone());
+            }
+        }
+        for name in due {
+            self.start_journal_refresh(&name, now).await;
+        }
+    }
+
+    /// Send the journal-refresh turn to `name`'s idle desk (see [`Self::refresh_journals`]).
+    async fn start_journal_refresh(&mut self, name: &str, now: u64) {
+        let Some(session) = self.desks.get(name).map(|d| d.session) else {
+            return;
+        };
+        let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
+            return;
+        };
+        self.refresh_attempted.insert(name.to_owned(), now);
+        let isolated = self.shared.file(name).is_some_and(|f| f.isolated_memory);
+        if let Err(e) = agents
+            .ask(agent::SendInput {
+                session: Some(session),
+                text: desk::notice("journal", &desk::refresh_prompt(isolated)),
+                files: vec![],
+                delivery: agent::Delivery::default(),
+                id: None,
+                channel: None,
+                origin: Some(agent::InputOrigin::Harness),
+            })
+            .await
+        {
+            tracing::warn!(agent = %name, "journal refresh turn not started: {e}");
+            return;
+        }
+        if let Some(d) = self.desks.get_mut(name) {
+            d.working = true;
+        }
+        self.refreshing.insert(
+            session,
+            Refresh {
+                agent: name.to_owned(),
+                text: String::new(),
+                deadline_ms: now + CLOSING_GRACE_MS,
+            },
+        );
+        tracing::info!(agent = %name, %session, "journal refresh turn sent");
+    }
+
+    /// The refresh turn ended (`stop_reason` `Some`) or was given up (`None`): write the journal
+    /// from a clean end and hand the desk back. Never retires, archives or reopens the session,
+    /// and does not count as desk activity (the idle clock and the "active since" test see only
+    /// real work).
+    async fn finish_refresh(&mut self, session: runtime::SessionId, stop_reason: Option<&str>) {
+        let Some(r) = self.refreshing.remove(&session) else {
+            return;
+        };
+        if let Some(d) = self.desks.get_mut(&r.agent)
+            && d.session == session
+        {
+            d.working = false;
+        }
+        if stop_reason.is_some_and(|s| !matches!(s, "cancelled" | "timed_out" | "error")) {
+            self.store_journal(&r.agent, &r.text);
+        } else {
+            tracing::warn!(agent = %r.agent, ?stop_reason, "journal refresh produced no journal");
+        }
+    }
+
     /// The closing turn ended (or was given up): journal, episode row, archive
     /// the session, and open the next episode if the agent still wants one.
     async fn finish_closing(&mut self, session: runtime::SessionId) {
@@ -2965,16 +3102,8 @@ impl Roster {
         reason: &str,
         journal: Option<&str>,
     ) {
-        if let Some(j) = journal.map(str::trim).filter(|j| !j.is_empty()) {
-            match desk::write_journal(
-                &self.rt.data_dir,
-                name,
-                j,
-                self.cfg.journal_max_bytes as usize,
-            ) {
-                Ok(p) => tracing::info!(agent = %name, "journal written to {}", p.display()),
-                Err(e) => tracing::warn!(agent = %name, "journal not written: {e}"),
-            }
+        if let Some(j) = journal {
+            self.store_journal(name, j);
         }
         if !episode.is_empty()
             && let Err(e) = self.store.close_episode(episode, now_ms(), reason).await
@@ -3082,6 +3211,10 @@ impl Roster {
 
     /// A turn started (`model` from `TurnStarted`) or resumed on a session.
     fn desk_turn_began(&mut self, session: runtime::SessionId, model: Option<String>) {
+        // A journal refresh turn is not desk activity: the desk is already marked working.
+        if self.refreshing.contains_key(&session) {
+            return;
+        }
         if let Some(name) = self.desk_name(session)
             && let Some(d) = self.desks.get_mut(&name)
         {
@@ -4480,6 +4613,7 @@ impl Message<agent::DeskSessionRestarted> for Roster {
         ev: agent::DeskSessionRestarted,
         _: &mut Context<Self, Self::Reply>,
     ) {
+        self.refreshing.remove(&ev.old_session);
         let mut repointed = false;
         if let Some(d) = self.desks.get_mut(&ev.desk)
             && d.session == ev.old_session
@@ -4556,6 +4690,8 @@ impl Message<Tick> for Roster {
         for name in idle {
             self.close_desk(&name, "idle").await;
         }
+        // The daily journal for the desks the idle close never reaches (`log`/`endless`).
+        self.refresh_journals().await;
         // 178 W5: the backstop for a served wake no turn end will judge (a
         // lost `TurnFinished`, a refused or lost child result): a desk that
         // serves one while nothing of its session tree has been alive for
@@ -5088,6 +5224,8 @@ impl Message<agent::AgentEvent> for Roster {
             E::TextDelta { session, text, .. } => {
                 if let Some(c) = self.closing.get_mut(&session) {
                     c.text.push_str(&text);
+                } else if let Some(r) = self.refreshing.get_mut(&session) {
+                    r.text.push_str(&text);
                 }
             }
             // 238 D5: record in-flight tool calls on live streams (skipped when no parallel streams).
@@ -5154,6 +5292,10 @@ impl Message<agent::AgentEvent> for Roster {
             } => {
                 if self.closing.contains_key(&session) {
                     self.finish_closing(session).await;
+                    return;
+                }
+                if self.refreshing.contains_key(&session) {
+                    self.finish_refresh(session, Some(&stop_reason)).await;
                     return;
                 }
                 // 238 D10/D11: parallel stream turn finished (never closes desk or writes journal).
@@ -5280,6 +5422,7 @@ impl Message<agent::AgentEvent> for Roster {
             // The thread ended under the desk: the episode is over, no journal possible.
             E::SessionDeleted { session } => {
                 self.shared.forget(session);
+                self.refreshing.remove(&session);
                 self.costs.forget(session);
                 if let Some(name) = self.stream_owner(session) {
                     if let Some(d) = self.desks.get_mut(&name) {
@@ -9225,6 +9368,237 @@ pub(crate) mod tests {
                 status_of(&actor).await,
                 AgentStatus::Working,
                 "no turn seen yet"
+            );
+            actor.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    // ----- daily journal refresh of long-lived Log/Endless desks -----
+
+    const HOUR_MS: u64 = 3_600_000;
+
+    /// Set the journal file's mtime `ago_ms` before now.
+    fn age_journal(data: &std::path::Path, ago_ms: u64) {
+        let f = std::fs::File::options()
+            .write(true)
+            .open(data.join(desk::JOURNAL_DIR).join("ops.md"))
+            .unwrap();
+        f.set_modified(std::time::SystemTime::now() - Duration::from_millis(ago_ms))
+            .unwrap();
+    }
+
+    /// `ops` open on a live test engine: a primed `memory` desk quiet for 31 minutes, a journal
+    /// written `journal_age_ms` ago. The caller adjusts the roster, then spawns it.
+    async fn refresh_rig(
+        tag: &str,
+        memory: agent::MemoryMode,
+        journal_age_ms: u64,
+    ) -> (PathBuf, ActorRef<agent::Agents>, Roster, Arc<FakeProbe>) {
+        let data = tmp(tag);
+        std::fs::write(data.join(file::DIR).join("ops.md"), "Ops.\n").unwrap();
+        let rt = Runtime::new(figment::Figment::new(), data.clone());
+        let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+            .await
+            .unwrap();
+        let mut r = roster_on(rt, &data).await;
+        let d = r.desks.get_mut("ops").expect("ops desk open");
+        d.primed = true;
+        d.memory = memory;
+        d.working = false;
+        d.serving = None;
+        d.last_active_ms = now_ms() - 31 * 60_000;
+        desk::write_journal(&data, "ops", "## Done\n- old\n", 8192).unwrap();
+        age_journal(&data, journal_age_ms);
+        let probe = Arc::new(FakeProbe::default());
+        probe.set(false, None);
+        r.probe = probe.clone();
+        (data, agents, r, probe)
+    }
+
+    /// How many `<journal>` turns the desk session has been sent.
+    async fn journal_turns(agents: &ActorRef<agent::Agents>, session: runtime::SessionId) -> usize {
+        let store = agents.ask(agent::DurableStore).await.unwrap();
+        let (_, _, hist) = store.frame(session).await.unwrap();
+        hist.iter()
+            .filter(|(_, m)| format!("{:?}", m.content).contains("<journal>"))
+            .count()
+    }
+
+    /// Tick, and give the engine a moment to persist what the roster sent.
+    async fn tick_and_settle(actor: &ActorRef<Roster>) {
+        actor.tell(Tick).await.unwrap();
+        actor.ask(Peek(|_: &mut Roster| ())).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    /// The refresh turn is the closing turn's prompt naming the ledger and the board rows, and the
+    /// desk keeps its session: still open, same id, the journal not yet touched, one turn in flight.
+    #[test]
+    fn stale_journal_triggers_refresh_when_desk_idle_on_log_mode() {
+        with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
+            let (data, agents, r, _) =
+                refresh_rig("refresh-log", agent::MemoryMode::Log, 25 * HOUR_MS).await;
+            let session = r.desks["ops"].session;
+            let actor = Roster::spawn(r);
+            tick_and_settle(&actor).await;
+            assert_eq!(
+                journal_turns(&agents, session).await,
+                1,
+                "journal turn sent"
+            );
+            let (open, same, working, in_flight) = actor
+                .ask(Peek(move |r: &mut Roster| {
+                    let d = r.desks.get("ops");
+                    (
+                        d.is_some(),
+                        d.is_some_and(|d| d.session == session),
+                        d.is_some_and(|d| d.working),
+                        r.refreshing.len(),
+                    )
+                }))
+                .await
+                .unwrap();
+            assert!(open && same, "the desk keeps its session (not put away)");
+            assert!(working, "wakes are held or forked meanwhile");
+            assert_eq!(in_flight, 1);
+            // Only one refresh in flight per desk.
+            tick_and_settle(&actor).await;
+            assert_eq!(journal_turns(&agents, session).await, 1, "still one");
+            let prompt = desk::refresh_prompt(false);
+            assert!(
+                prompt.starts_with(desk::CLOSING),
+                "the closing prompt, extended"
+            );
+            assert!(prompt.contains("desk ledger") && prompt.contains("board rows"));
+            actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// Endless desks are refreshed like Log ones; Epochs desks close on context and are left alone.
+    #[test]
+    fn journal_refresh_covers_endless_not_epochs() {
+        with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
+            let (data, agents, r, _) =
+                refresh_rig("refresh-endless", agent::MemoryMode::Endless, 25 * HOUR_MS).await;
+            let session = r.desks["ops"].session;
+            let actor = Roster::spawn(r);
+            tick_and_settle(&actor).await;
+            assert_eq!(journal_turns(&agents, session).await, 1);
+            actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+            let (data, agents, r, _) =
+                refresh_rig("refresh-epochs", agent::MemoryMode::Epochs, 25 * HOUR_MS).await;
+            let session = r.desks["ops"].session;
+            let actor = Roster::spawn(r);
+            tick_and_settle(&actor).await;
+            assert_eq!(journal_turns(&agents, session).await, 0);
+            actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// Why each of these desks is left alone: busy, a child at work, fresh journal, no activity.
+    #[test]
+    fn no_journal_turn_for_a_working_desk_a_live_child_a_fresh_journal_or_no_activity() {
+        with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
+            for case in ["working", "child", "fresh", "inactive"] {
+                let age = if case == "fresh" {
+                    23 * HOUR_MS
+                } else {
+                    25 * HOUR_MS
+                };
+                let (data, agents, mut r, probe) =
+                    refresh_rig(&format!("refresh-{case}"), agent::MemoryMode::Log, age).await;
+                let d = r.desks.get_mut("ops").unwrap();
+                match case {
+                    "working" => d.working = true,
+                    "child" => probe.set(true, None),
+                    // The desk's last activity predates the journal.
+                    "inactive" => d.last_active_ms = now_ms() - 26 * HOUR_MS,
+                    _ => {}
+                }
+                if case == "inactive" {
+                    // Keep the 6 h idle close (which sends its own closing journal turn) out of it.
+                    r.cfg.episode_idle_secs = 100_000_000;
+                }
+                let session = d.session;
+                let actor = Roster::spawn(r);
+                tick_and_settle(&actor).await;
+                assert_eq!(journal_turns(&agents, session).await, 0, "{case}");
+                let tried = actor
+                    .ask(Peek(|r: &mut Roster| {
+                        r.refreshing.len() + r.refresh_attempted.len()
+                    }))
+                    .await
+                    .unwrap();
+                assert_eq!(tried, 0, "{case}");
+                actor.kill();
+                agents.kill();
+                let _ = std::fs::remove_dir_all(&data);
+            }
+        });
+    }
+
+    /// The closing turn's capture without the close: `TextDelta`s → turn end → the journal file;
+    /// the desk is handed back (not working), open, same session, and the refresh does not move
+    /// its activity clock. A turn that errors writes nothing.
+    #[test]
+    fn refresh_turn_end_writes_the_journal_and_keeps_the_desk() {
+        with_engine_lock(async {
+            let (data, mut r, session, _) = desk_rig("refresh-capture", None, 40 * 60_000).await;
+            let before = r.desks["ops"].last_active_ms;
+            let finish = |session, stop_reason: &str| agent::AgentEvent::TurnFinished {
+                session,
+                turn: runtime::TurnId::new(),
+                stop_reason: stop_reason.into(),
+                usage: agent::Usage::default(),
+                context: 0,
+            };
+            r.desks.get_mut("ops").unwrap().working = true;
+            r.refreshing.insert(
+                session,
+                Refresh {
+                    agent: "ops".into(),
+                    text: String::new(),
+                    deadline_ms: u64::MAX,
+                },
+            );
+            let actor = Roster::spawn(r);
+            actor
+                .tell(agent::AgentEvent::TextDelta {
+                    session,
+                    turn: runtime::TurnId::new(),
+                    text: Arc::from("## Done\n- shipped\n"),
+                })
+                .await
+                .unwrap();
+            actor.tell(finish(session, "end_turn")).await.unwrap();
+            let (open, same, working, active, left) = actor
+                .ask(Peek(move |r: &mut Roster| {
+                    let d = &r.desks["ops"];
+                    (
+                        true,
+                        d.session == session,
+                        d.working,
+                        d.last_active_ms,
+                        r.refreshing.len(),
+                    )
+                }))
+                .await
+                .unwrap();
+            assert!(open && same && !working && left == 0);
+            assert_eq!(active, before, "a refresh is not desk activity");
+            assert_eq!(
+                desk::read_journal(&data, "ops").as_deref(),
+                Some("## Done\n- shipped\n")
             );
             actor.kill();
             let _ = std::fs::remove_dir_all(&data);

@@ -15,6 +15,10 @@ pub struct RosterConfig {
     pub episode_context_pct: u8,
     /// Ceiling on `roster/journal/<name>.md` (67 §6.2).
     pub journal_max_bytes: u64,
+    /// A primed idle `log`/`endless` desk whose journal is older than this, and which has been
+    /// active since, gets a journal turn on the roster's tick without closing its episode
+    /// (default one day; `0` = off).
+    pub journal_refresh_secs: u64,
     /// Follow-up rounds (child sessions) a desk may spend on one task per
     /// episode before it must write the deliverable and dispose (70 DESK-PROTOCOL 2).
     pub max_rounds: u32,
@@ -130,6 +134,7 @@ impl Default for RosterConfig {
             episode_idle_secs: 21_600,
             episode_context_pct: 60,
             journal_max_bytes: 8192,
+            journal_refresh_secs: 86_400,
             max_rounds: 3,
             theuth_model: None,
             theuth_effort: None,
