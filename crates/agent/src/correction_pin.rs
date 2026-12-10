@@ -5,28 +5,28 @@
 //! `close` op; this module adds no second way to drop one.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 
 /// Leading cues for an explicit correction when the double oracle is not loaded.
-/// Matched case-insensitively at the start of the owner's words. A cue that ends
-/// on a letter also requires a token boundary, so `wrong` does not match
-/// `wrongfully` and `no ` does not match `nothing`. False positives are worse
-/// than misses: a new request that does not lead with one of these is not a correction.
+/// Matched case-insensitively at the start of the owner's words, after `’` is
+/// read as `'`. A cue that ends on a letter also requires a token boundary, so
+/// `that's wrong` does not match `that's wrongly`. False positives are worse
+/// than misses: everyday openers (`no worries`, `never mind`, `stop the build`,
+/// `don't forget the tests`, `instead of X …`) are requests, not corrections, and
+/// a new request that does not lead with one of these is not a correction.
 pub const CORRECTION_CUES: &[&str] = &[
     "no,",
-    "no ",
-    "don't",
-    "do not",
-    "stop ",
-    "never ",
     "not that",
     "i said",
     "i didn't say",
     "that's wrong",
-    "wrong",
-    "instead",
+    "wrong,",
 ];
+
+/// How long the turn hook waits for the oracle before the cue list answers.
+pub const ORACLE_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Loaded double oracle. `Some(true)` / `Some(false)` is the verdict (P >= 0.8
 /// is `true`); `None` means the oracle could not answer and the cue list applies.
@@ -48,6 +48,13 @@ pub fn correction_oracle() -> Option<Arc<dyn CorrectionOracle>> {
     ORACLE.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
+/// Whether `s` starts with the ASCII `prefix`, ignoring ASCII case. `get` is
+/// `None` off a char boundary, so a multibyte tag is simply not a match.
+fn has_prefix_ci(s: &str, prefix: &str) -> bool {
+    s.get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
 /// `text` without one leading owner-channel marker (`[voice note, …]`,
 /// `[spoken, …]`, `[command]`). Those markers are the owner's words arriving
 /// by voice or the agent key, not harness input.
@@ -61,12 +68,12 @@ pub fn strip_owner_marker(text: &str) -> &str {
     };
     let tag = tag.trim();
     let owner = tag.eq_ignore_ascii_case("command")
-        || tag.len() > "command".len()
-            && tag[.."command".len()].eq_ignore_ascii_case("command")
-            && tag["command".len()..].starts_with(',')
-        || tag.len() >= "spoken".len() && tag[.."spoken".len()].eq_ignore_ascii_case("spoken")
-        || tag.len() >= "voice note".len()
-            && tag[.."voice note".len()].eq_ignore_ascii_case("voice note");
+        || has_prefix_ci(tag, "command")
+            && tag
+                .get("command".len()..)
+                .is_some_and(|r| r.starts_with(','))
+        || has_prefix_ci(tag, "spoken")
+        || has_prefix_ci(tag, "voice note");
     if owner { after } else { text }
 }
 
@@ -96,20 +103,38 @@ pub fn owner_words(text: &str) -> Option<&str> {
 
 /// Whether `text` leads with an explicit-correction cue ([`CORRECTION_CUES`]).
 pub fn explicit_correction(text: &str) -> bool {
-    let lower = text.trim().to_ascii_lowercase();
+    let lower = text.trim().to_ascii_lowercase().replace('\u{2019}', "'");
     CORRECTION_CUES.iter().any(|cue| cue_at_start(&lower, cue))
 }
 
 fn cue_at_start(lower: &str, cue: &str) -> bool {
-    if !lower.starts_with(cue) {
+    let Some(rest) = lower.strip_prefix(cue) else {
         return false;
-    }
-    let boundary = cue.ends_with(|c: char| !c.is_ascii_alphanumeric());
-    boundary
-        || lower[cue.len()..]
+    };
+    cue.ends_with(|c: char| !c.is_ascii_alphanumeric())
+        || rest
             .chars()
             .next()
             .is_none_or(|c| !c.is_ascii_alphanumeric())
+}
+
+/// Whether `text` (the turn's input) corrects the previous action: the oracle's
+/// verdict when it answers within `limit`, else the cue list over `words`. An
+/// oracle that errors (`None`) or never answers is the cue fallback, never a miss.
+pub async fn classify_with(
+    oracle: Option<&dyn CorrectionOracle>,
+    text: &str,
+    words: &str,
+    limit: Duration,
+) -> bool {
+    let verdict = match oracle {
+        Some(o) => tokio::time::timeout(limit, o.is_correction(text))
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    verdict.unwrap_or_else(|| explicit_correction(words))
 }
 
 #[cfg(test)]
@@ -120,21 +145,102 @@ mod tests {
     fn cues_are_leading_and_conservative() {
         assert!(explicit_correction("no, use the staging relay, not prod"));
         assert!(explicit_correction("No, stop"));
-        assert!(explicit_correction("don't push that"));
-        assert!(explicit_correction("do not use prod"));
-        assert!(explicit_correction("stop deploying"));
-        assert!(explicit_correction("never write to prod"));
         assert!(explicit_correction("not that relay"));
         assert!(explicit_correction("I said staging"));
         assert!(explicit_correction("I didn't say prod"));
+        assert!(explicit_correction("I didn\u{2019}t say prod"));
         assert!(explicit_correction("that's wrong"));
-        assert!(explicit_correction("wrong"));
-        assert!(explicit_correction("instead use staging"));
+        assert!(explicit_correction("That\u{2019}s wrong, use staging"));
+        assert!(explicit_correction("wrong, that relay is prod"));
         assert!(!explicit_correction("add a dark mode toggle"));
         assert!(!explicit_correction("nothing to change"));
         assert!(!explicit_correction("now add a toggle"));
         assert!(!explicit_correction("wrongfully accused"));
+        assert!(!explicit_correction("wrong"));
         assert!(!explicit_correction("please stop"));
+    }
+
+    #[test]
+    fn everyday_phrasings_do_not_pin() {
+        for text in [
+            "no worries, go ahead",
+            "Never mind, ship it",
+            "instead of X can you also do Y",
+            "stop the build",
+            "don't forget the tests",
+            "don\u{2019}t forget the tests",
+            "do not forget the tests",
+        ] {
+            assert!(!explicit_correction(text), "{text:?} is not a correction");
+        }
+    }
+
+    #[test]
+    fn multibyte_bracket_tag_does_not_panic() {
+        for text in ["[Привет мир] no, fix", "[日本語x] no"] {
+            assert_eq!(strip_owner_marker(text), text);
+            assert_eq!(owner_words(text), Some(text));
+            assert_eq!(correction_state(text), text);
+        }
+        assert_eq!(
+            strip_owner_marker("[spoken, 2 s] 日本語 no, fix"),
+            " 日本語 no, fix"
+        );
+    }
+
+    struct Silent;
+
+    #[async_trait]
+    impl CorrectionOracle for Silent {
+        async fn is_correction(&self, _: &str) -> Option<bool> {
+            std::future::pending().await
+        }
+    }
+
+    struct Says(Option<bool>);
+
+    #[async_trait]
+    impl CorrectionOracle for Says {
+        async fn is_correction(&self, _: &str) -> Option<bool> {
+            self.0
+        }
+    }
+
+    #[tokio::test]
+    async fn silent_oracle_falls_back_to_cues() {
+        let limit = Duration::from_millis(50);
+        async fn run(o: &dyn CorrectionOracle, words: &str, limit: Duration) -> Result<bool, ()> {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                classify_with(Some(o), words, words, limit),
+            )
+            .await
+            .map_err(|_| ())
+        }
+        let hang = "classify must not wait on a silent oracle";
+        assert!(run(&Silent, "no, use staging", limit).await.expect(hang));
+        assert!(
+            !run(&Silent, "no worries, go ahead", limit)
+                .await
+                .expect(hang)
+        );
+        // An errored ask is the cue list; a real verdict wins over it.
+        assert!(
+            run(&Says(None), "no, use staging", limit)
+                .await
+                .expect(hang)
+        );
+        assert!(
+            !run(&Says(Some(false)), "no, use staging", limit)
+                .await
+                .expect(hang)
+        );
+        assert!(
+            run(&Says(Some(true)), "use staging", limit)
+                .await
+                .expect(hang)
+        );
+        assert!(classify_with(None, "no, use staging", "no, use staging", limit).await);
     }
 
     #[test]

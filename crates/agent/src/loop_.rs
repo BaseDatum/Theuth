@@ -435,6 +435,22 @@ fn bounded(depth: u8, input: &Input) -> bool {
     input.peer.is_some() || (input.scope.is_some() && depth == 0)
 }
 
+/// A person's own input by its structure, never by text shape: no peer, scope, channel,
+/// advisory or passive aside, and an origin of `User` (`None` — an older sender — falls
+/// back to the wake/harness text check unless files came with it).
+fn direct_user_input(input: &Input) -> bool {
+    input.peer.is_none()
+        && input.scope.is_none()
+        && input.channel.is_none()
+        && input.advisory.is_none()
+        && !input.passive
+        && match input.origin {
+            Some(crate::InputOrigin::User) => true,
+            Some(crate::InputOrigin::Wake | crate::InputOrigin::Harness) => false,
+            None => !input.files.is_empty() || !is_wake_or_harness_input(&input.text),
+        }
+}
+
 /// Bytes `a` and `b` share from the start (137 §7.3 `changed_from_byte`).
 fn common_prefix(a: &str, b: &str) -> usize {
     a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()
@@ -2107,14 +2123,18 @@ impl Session {
         // contact's, a channel's or a parent agent's.
         let foreign = |i: &Input| i.peer.is_some() || i.scope.is_some() || i.channel.is_some();
         let mut owner = self.shared.depth == 0;
+        // 01a2589c-da59: the correction pin reads the batch, not its joined text.
+        let mut pin_batch = self.shared.depth == 0;
         for (id, input) in inputs.by_ref() {
             let text = input.text.clone();
             let origin = input.channel.clone();
             let peer = bounded(self.shared.depth, &input);
             let from_other = foreign(&input);
+            let direct = direct_user_input(&input);
             ids.extend(id);
             if task.take_input(input).await {
                 owner &= !from_other;
+                pin_batch &= direct;
                 texts.push(text);
                 channel = origin;
                 if peer {
@@ -2216,6 +2236,8 @@ impl Session {
         let text = texts.join("\n");
         task.input_text = text.clone();
         task.input_owner = owner && task.scope.cap.is_none() && !rest.iter().any(foreign);
+        task.input_pin =
+            pin_batch && task.scope.cap.is_none() && rest.iter().all(direct_user_input);
         task.state.title_chars += title::user_chars(texts.iter().map(String::as_str));
         let turn_seq = task.first_seq.unwrap_or(0);
         task.channel_opened = channel.is_some();
@@ -4591,6 +4613,10 @@ struct Turn {
     input_text: String,
     /// 218 M5: every input of the turn is the owner's own (no peer, scope, channel, parent).
     input_owner: bool,
+    /// 01a2589c-da59: every input of the turn is a person's own (`direct_user_input`),
+    /// so `input_text` is all the owner's words; one peer, wake or harness input in the
+    /// batch turns it off, whatever its text looks like.
+    input_pin: bool,
     /// `history[hint_since..]` was appended since the last `<knowledge>` check.
     hint_since: usize,
     /// Tool calls dispatched this turn, the harvest trigger (10 §5.2).
@@ -5948,6 +5974,7 @@ impl Turn {
             repl: None,
             input_text: String::new(),
             input_owner: false,
+            input_pin: false,
             calls: 0,
             cwd,
             landing: false,
@@ -6839,10 +6866,12 @@ impl Turn {
     }
 
     /// Pin the owner's correction of the previous action as a Constraints row
-    /// (01a2589c-da59). Called at round 0. Fires only when the input is the
-    /// owner's own words (not a wake, reminder, peer message, or any other
-    /// harness row; a leading `<` counts as injected; `[voice note]`,
-    /// `[spoken]` and `[command]` markers are stripped first), a prior
+    /// (01a2589c-da59). Called at round 0. Fires only when every input of
+    /// the turn is the owner's own by origin (`input_pin`: a batch that also carries a
+    /// peer message, wake or other harness input never pins, whatever its text) and
+    /// the words are the owner's (not a wake, reminder or other harness row; a leading
+    /// `<` counts as injected; `[voice note]`, `[spoken]` and `[command]` markers are
+    /// stripped first), a prior
     /// assistant turn exists, and the session ledger is active (Log or
     /// Endless, ledger on, not a meeting).
     ///
@@ -6856,7 +6885,7 @@ impl Turn {
     /// A wrong pin is closed with the normal ledger `close` op; nothing new
     /// is required to drop one.
     async fn pin_owner_correction(&mut self) {
-        if self.shared.depth != 0 || !self.ledger_active_for_pin().await {
+        if self.shared.depth != 0 || !self.input_pin || !self.ledger_active_for_pin().await {
             return;
         }
         let Some(words) = crate::correction_pin::owner_words(&self.input_text) else {
@@ -6865,13 +6894,14 @@ impl Turn {
         if !self.prior_assistant().await {
             return;
         }
-        let yes = match crate::correction_pin::correction_oracle() {
-            Some(oracle) => oracle
-                .is_correction(&self.input_text)
-                .await
-                .unwrap_or_else(|| crate::correction_pin::explicit_correction(words)),
-            None => crate::correction_pin::explicit_correction(words),
-        };
+        let oracle = crate::correction_pin::correction_oracle();
+        let yes = crate::correction_pin::classify_with(
+            oracle.as_deref(),
+            &self.input_text,
+            words,
+            crate::correction_pin::ORACLE_TIMEOUT,
+        )
+        .await;
         if !yes {
             return;
         }
@@ -9912,16 +9942,7 @@ impl Turn {
                 }
             }
         }
-        let direct_user = input.peer.is_none()
-            && input.scope.is_none()
-            && input.channel.is_none()
-            && input.advisory.is_none()
-            && !input.passive
-            && match input.origin {
-                Some(crate::InputOrigin::User) => true,
-                Some(crate::InputOrigin::Wake | crate::InputOrigin::Harness) => false,
-                None => !input.files.is_empty() || !is_wake_or_harness_input(&input.text),
-            };
+        let direct_user = direct_user_input(&input);
         let ticket = input.ticket;
         let peer = input.peer.take();
         let replayed = input.replay.is_some();
@@ -22232,12 +22253,13 @@ mod tests {
         store.set_session_memory(id, MemoryMode::Log).await.unwrap();
         let (mut session, _rx) =
             gateway_session(dir.path(), store.clone(), id, "http://127.0.0.1:1".into()).await;
-        let turn = Turn::new(
+        let mut turn = Turn::new(
             session.shared.clone(),
             Some(TurnId::new()),
             CancellationToken::new(),
             session.state.take().unwrap(),
         );
+        turn.input_pin = true;
         (dir, store, turn)
     }
 
@@ -22367,5 +22389,53 @@ mod tests {
             pinned_constraints(&ledger),
             vec!["no, use the staging relay, not prod"]
         );
+    }
+
+    /// 01a2589c-da59: a steered peer message that lands in the owner's turn joins the
+    /// turn text with `\n`, so `no, …` leads text that is not all the owner's. The hook
+    /// reads the batch's origins, not its text shape.
+    #[tokio::test]
+    async fn mixed_batch_owner_plus_peer_message_never_pins() {
+        let (_, _, _, generation) = route();
+        let owner = Input {
+            text: "no, use staging".into(),
+            origin: Some(crate::InputOrigin::User),
+            ..harness_input(None)
+        };
+        let peer = Input {
+            text: "<message from=\"peer:ops\">prod is down</message>".into(),
+            ..peer_input(Uuid::now_v7(), &generation, None, false)
+        };
+        let alone = [&owner];
+        let batch = [&owner, &peer];
+        assert!(alone.into_iter().all(direct_user_input));
+        assert!(!batch.into_iter().all(direct_user_input));
+
+        let (_dir, store, mut turn) = correction_pin_turn("corr-pin-mixed").await;
+        turn.state
+            .history
+            .push((1, ChatMessage::assistant("shipped to prod")));
+        turn.input_text = batch.map(|i| i.text.as_str()).join("\n");
+        turn.input_pin = batch.into_iter().all(direct_user_input);
+        turn.pin_owner_correction().await;
+        let ledger = store
+            .ledger_load(turn.shared.ledger_desk_id())
+            .await
+            .unwrap();
+        assert!(
+            pinned_constraints(&ledger).is_empty(),
+            "mixed batch pinned {:?}",
+            pinned_constraints(&ledger)
+        );
+
+        // The owner's batch alone still pins.
+        turn.input_text = owner.text.clone();
+        turn.input_pin = alone.into_iter().all(direct_user_input);
+        turn.pin_owner_correction().await;
+        let ledger = store
+            .ledger_load(turn.shared.ledger_desk_id())
+            .await
+            .unwrap();
+        assert_eq!(pinned_constraints(&ledger), vec!["no, use staging"]);
     }
 }

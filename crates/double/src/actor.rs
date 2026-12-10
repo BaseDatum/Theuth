@@ -325,18 +325,19 @@ fn observe_only(kind: CardKind, options: &[String], single: bool) -> bool {
 
 /// Whether `text` corrects the previous action (`double.correction`, P >= 0.8).
 /// The turn hook asks this so it does not start a second model call.
+/// `None` when the oracle could not answer (the caller falls back to its cue list).
 pub struct CorrectionCheck(pub String);
 
 impl Message<CorrectionCheck> for Double {
-    type Reply = bool;
+    type Reply = Option<bool>;
 
     async fn handle(
         &mut self,
         m: CorrectionCheck,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        let p = self.correction_p(&m.0).await;
-        labels::correction_weight(p).is_some()
+        let p = self.correction_p(&m.0).await?;
+        Some(labels::correction_weight(p).is_some())
     }
 }
 
@@ -346,20 +347,25 @@ struct DoubleCorrection(ActorRef<Double>);
 #[async_trait::async_trait]
 impl agent::correction_pin::CorrectionOracle for DoubleCorrection {
     async fn is_correction(&self, text: &str) -> Option<bool> {
-        self.0.ask(CorrectionCheck(text.to_owned())).await.ok()
+        self.0
+            .ask(CorrectionCheck(text.to_owned()))
+            .await
+            .ok()
+            .flatten()
     }
 }
 
 impl Double {
     /// P(true) for `double.correction`, cached by [`agent::correction_pin::correction_state`]
     /// so a turn's pin hook and this actor's `TurnStarted` hindsight share one model call.
-    async fn correction_p(&mut self, text: &str) -> f32 {
+    /// `None` when the oracle errored: nothing is cached, so the next ask tries again.
+    async fn correction_p(&mut self, text: &str) -> Option<f32> {
         let key: String = agent::correction_pin::correction_state(text)
             .chars()
             .take(predict::GOAL_CHARS)
             .collect();
         if let Some(p) = self.correction_cache.get(&key) {
-            return *p;
+            return Some(*p);
         }
         if self.correction_cache.len() >= 64 {
             self.correction_cache.clear();
@@ -378,10 +384,10 @@ impl Double {
                 .iter()
                 .find(|(l, _)| l == "true")
                 .map_or(0.0, |(_, p)| *p),
-            Err(_) => 0.0,
+            Err(_) => return None,
         };
         self.correction_cache.insert(key, p_true);
-        p_true
+        Some(p_true)
     }
 
     fn grace(&self) -> Duration {
@@ -1416,7 +1422,7 @@ impl Message<AgentEvent> for Double {
                     return;
                 }
                 let p_true = self.correction_p(&text).await;
-                if let Some(w) = labels::correction_weight(p_true) {
+                if let Some(w) = p_true.and_then(labels::correction_weight) {
                     self.hindsight(&targets, LabelSource::HindsightCorrection, w)
                         .await;
                 }
@@ -2038,6 +2044,21 @@ mod tests {
             vec![allow, 1.0 - allow - 0.05, 0.05],
             Some(vec![1.0, 0.0, 0.0]),
         ))
+    }
+
+    /// 01a2589c-da59: an oracle error is "could not answer" (`None`, the caller's cue
+    /// fallback) and is never cached as P = 0; the next ask reaches the oracle again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn correction_oracle_error_is_not_cached() {
+        let o = oracle(0.9);
+        o.fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
+        let h = Harness::new(o, 30).await;
+        let text = "no, use the staging relay".to_owned();
+        let first = h.double.ask(CorrectionCheck(text.clone())).await.unwrap();
+        assert_eq!(first, None, "an errored oracle must not answer");
+        let second = h.double.ask(CorrectionCheck(text)).await.unwrap();
+        assert_eq!(second, Some(true), "the error must not be cached");
+        h.stop().await;
     }
 
     /// L0: a card is predicted (both ledger rows before the chip), the owner answers, the
