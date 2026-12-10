@@ -22477,6 +22477,7 @@ mod tests {
             actor.tell(CancelTurn {
                 keep: None,
                 drain_queue: false,
+                hold_queue: false,
             }),
         )
         .await
@@ -22536,6 +22537,7 @@ mod tests {
             last: crate::durability::LastStep::InputAccepted,
             calls: Vec::new(),
             partial: None,
+            resume_at: None,
         }
     }
 
