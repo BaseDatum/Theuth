@@ -4830,7 +4830,11 @@ impl Message<DeliverWake> for Roster {
                 .filter_map(Result::ok)
                 .collect();
             text.push_str("\n\n");
-            text.push_str(&desk::roster_block(&m.agent, files.iter()));
+            text.push_str(&desk::roster_block(
+                &m.agent,
+                files.iter(),
+                &self.shared.desks(),
+            ));
         }
         // 68 §4.4: a `Resume` whose checkout session was taken here (the
         // sweep re-pointed its engine at us) continues that session.
@@ -6865,6 +6869,26 @@ pub struct Identities {
 /// immediate — the bound keeps a regression from freezing every turn start.
 const IDENTITY_TASKS_TIMEOUT: Duration = Duration::from_secs(2);
 
+impl Identities {
+    /// [`desk::identity`] plus the who's-who of the other active agents with their addresses
+    /// ([`desk::directory`]) — on every desk turn, streams included, not only assigned wakes.
+    fn desk_identity(&self, f: &AgentFile, journal: Option<&str>) -> String {
+        let files: Vec<AgentFile> = self
+            .shared
+            .files()
+            .into_values()
+            .filter_map(Result::ok)
+            .collect();
+        desk::identity_with_directory(
+            f,
+            journal,
+            self.max_rounds,
+            files.iter(),
+            &self.shared.desks(),
+        )
+    }
+}
+
 #[async_trait::async_trait]
 impl agent::IdentitySource for Identities {
     async fn identity(&self, lineage: &[runtime::SessionId]) -> Option<String> {
@@ -6878,7 +6902,7 @@ impl agent::IdentitySource for Identities {
                 f.body = agent::frame::root_only(&f.body, false);
             }
             let journal = desk::read_journal(&self.data_dir, &meta.agent);
-            return Some(desk::identity(&f, journal.as_deref(), self.max_rounds));
+            return Some(self.desk_identity(&f, journal.as_deref()));
         }
         let agent = lineage.iter().find_map(|s| self.shared.agent_of(*s))?;
         let mut f = self.shared.file(&agent)?;
@@ -6887,7 +6911,7 @@ impl agent::IdentitySource for Identities {
         }
         if lineage.len() == 1 {
             let journal = desk::read_journal(&self.data_dir, &agent);
-            return Some(desk::identity(&f, journal.as_deref(), self.max_rounds));
+            return Some(self.desk_identity(&f, journal.as_deref()));
         }
         // 238 D9: an ordinary subagent spawned by either `s0` or `sN` looks up
         // the `Doing` task checked out by its immediate parent first, falling back to root.
@@ -7678,6 +7702,55 @@ pub(crate) mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("{what}: not within 10s");
+    }
+
+    /// The who's-who rides the identity every desk turn starts from (not only assigned
+    /// wakes), a parallel stream's included: other active agents with their addresses.
+    #[tokio::test]
+    async fn desk_identity_carries_address_list_on_every_turn() {
+        use agent::IdentitySource as _;
+        let data = tmp("identity-addresses");
+        let shared = Arc::new(desk::Shared::default());
+        for (name, text) in [
+            ("ops", "---\ntitle: Operations\n---\nO."),
+            (
+                "karol",
+                "---\ntitle: Infrastructure\ncapabilities: k8s\n---\nK.",
+            ),
+            ("idle", "I."),
+            ("mkt", "---\npaused: true\n---\nM."),
+        ] {
+            shared.set_file(name, file::parse(name, text));
+        }
+        let (ops, karol, stream) = (
+            runtime::SessionId::new(),
+            runtime::SessionId::new(),
+            runtime::SessionId::new(),
+        );
+        shared.set_desk("ops", ops);
+        shared.set_desk("karol", karol);
+        shared.register_stream(stream, ops, "s1", "ops");
+        let identities = Identities {
+            shared,
+            data_dir: data.clone(),
+            max_rounds: 3,
+        };
+        let text = identities.identity(&[ops]).await.expect("desk identity");
+        assert!(
+            text.contains(&format!(
+                "- karol (Infrastructure): agent:karol · session:{karol}"
+            )),
+            "{text}"
+        );
+        assert!(text.contains("- idle (idle): agent:idle\n"), "{text}");
+        assert!(
+            !text.contains("- ops") && !text.contains("mkt"),
+            "never me, never paused: {text}"
+        );
+        assert!(!text.contains("k8s, "), "no capabilities paragraph: {text}");
+        let streamed = identities.identity(&[stream, ops]).await.expect("stream");
+        assert_eq!(text, streamed, "a stream keeps the desk's exact identity");
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[tokio::test]
