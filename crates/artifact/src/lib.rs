@@ -39,6 +39,7 @@ pub mod media;
 pub mod media_control;
 pub mod media_notes;
 pub mod mesh;
+pub mod oauth_tile;
 pub mod pdf;
 pub mod preview;
 pub mod render_tool;
@@ -1170,6 +1171,7 @@ pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
     use wire::RuntimeWire as _;
     rt.register_wire_event::<ArtifactShown>().await?;
     rt.register_wire_event::<WebViewOpened>().await?;
+    rt.register_wire_event::<oauth_tile::OauthTile>().await?;
     rt.register_wire_event::<PtyViewOpened>().await?;
     rt.register_wire_event::<NoteViewOpened>().await?;
     rt.register_wire_event::<WhiteboardViewOpened>().await?;
@@ -1316,6 +1318,7 @@ impl runtime::Plugin for ArtifactPlugin {
                         rt: rt.clone(),
                     })))
                     .await;
+                oauth_tile::install(&rt);
                 let _ = reg
                     .ask(::tools::RegisterTool(Arc::new(show_time::ShowTimeTool)))
                     .await;

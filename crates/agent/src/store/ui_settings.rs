@@ -15,6 +15,11 @@ pub const UI_SETTINGS_TABLES: [&str; 1] = ["ui_settings"];
 /// Fixed row key for the user's preferred IANA time zones.
 pub const TIMEZONES_KEY: &str = "ui.timezones";
 
+/// Fixed row key for `oauth_in_tile`: harness-started OAuth sign-ins open in theuth's browser tile
+/// instead of the system browser. Lives in the `ui.browser.*` group with the other browser-handling
+/// settings; a missing row is `false`.
+pub const OAUTH_IN_TILE_KEY: &str = "ui.browser.oauth_in_tile";
+
 /// Fixed row key for "open clicked links in theuth's web tile" (JSON `true`/`false`; unset is
 /// [`DEFAULT_OPEN_LINKS_IN_TILE`]).
 pub const OPEN_LINKS_IN_TILE_KEY: &str = "ui.open_links_in_tile";
@@ -61,6 +66,33 @@ pub fn clean_timezones(zones: &[String]) -> Vec<String> {
 }
 
 impl Store {
+    /// Read the owner-wide `oauth_in_tile` (`ui.browser.oauth_in_tile`); `false` when unset or
+    /// unreadable.
+    pub async fn oauth_in_tile(&self) -> anyhow::Result<bool> {
+        let raw: Option<Option<String>> =
+            sqlx::query_scalar("SELECT value FROM ui_settings WHERE key = ?")
+                .bind(OAUTH_IN_TILE_KEY)
+                .fetch_optional(&self.read)
+                .await?;
+        Ok(raw
+            .flatten()
+            .and_then(|json| serde_json::from_str::<bool>(&json).ok())
+            .unwrap_or(false))
+    }
+
+    /// Store the owner-wide `oauth_in_tile` (mesh-replicated), returning it.
+    pub async fn set_oauth_in_tile(&self, on: bool) -> anyhow::Result<bool> {
+        sqlx::query(
+            "INSERT INTO ui_settings (key, value) VALUES (?, ?) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(OAUTH_IN_TILE_KEY)
+        .bind(serde_json::to_string(&on)?)
+        .execute(&self.write)
+        .await?;
+        Ok(on)
+    }
+
     /// Read the owner-wide preferred time zones (`ui.timezones`), defaulting to `["UTC"]` when
     /// unset or unreadable.
     pub async fn timezones(&self) -> anyhow::Result<Vec<String>> {
@@ -307,6 +339,49 @@ mod tests {
             eb.apply(&batch).await.unwrap();
         }
         assert!(!b.open_links_in_tile().await.unwrap());
+    }
+
+    /// `oauth_in_tile`: false until set, survives a reopen, and `ui.browser.oauth_in_tile` set on
+    /// peer A is read on peer B through the record replica.
+    #[tokio::test]
+    async fn oauth_in_tile_defaults_off_persists_and_replicates() {
+        let dir = crate::test_dir("ui-oauth-tile");
+        let store = open_in(dir.path()).await;
+        assert!(!store.oauth_in_tile().await.unwrap(), "default is off");
+        assert!(store.set_oauth_in_tile(true).await.unwrap());
+        assert!(store.oauth_in_tile().await.unwrap());
+        drop(store);
+        let reopened = open_in(dir.path()).await;
+        assert!(reopened.oauth_in_tile().await.unwrap(), "survives a reopen");
+        assert!(!reopened.set_oauth_in_tile(false).await.unwrap());
+        assert!(!reopened.oauth_in_tile().await.unwrap());
+        drop(reopened);
+
+        let open_peer = |name: &'static str| async move {
+            let dir = crate::test_dir(name);
+            let store = open_in(dir.path()).await;
+            let engine = replica::Engine::open(&dir.path().join("replica.sqlite"))
+                .await
+                .unwrap();
+            let handle = engine
+                .attach(&store.write, &UI_SETTINGS_TABLES)
+                .await
+                .unwrap();
+            (store, engine, handle, dir)
+        };
+        let (a, ea, ha, _da) = open_peer("ui-oauth-rep-a").await;
+        let (b, eb, _hb, _db) = open_peer("ui-oauth-rep-b").await;
+        let mut feed = ea.subscribe();
+        assert!(!b.oauth_in_tile().await.unwrap());
+        a.set_oauth_in_tile(true).await.unwrap();
+        ha.flush().await.unwrap();
+        while let Ok(batch) = feed.try_recv() {
+            eb.apply(&batch).await.unwrap();
+        }
+        assert!(
+            b.oauth_in_tile().await.unwrap(),
+            "peer B sees peer A's setting"
+        );
     }
 
     #[test]

@@ -17407,10 +17407,18 @@ impl Message<Login> for Agents {
             .auth
             .instance(&m.provider)
             .map_or(m.provider.as_str(), |k| &k.ns);
-        if self.auth.instances_of(kind).is_empty() {
-            oauth::open_browser(&url);
-        }
+        let open = self.auth.instances_of(kind).is_empty();
         let cursor = kind == "cursor";
+        // The one place the URL opens: the system browser, or the browser tile.
+        let finish = oauth::begin(
+            oauth::Start {
+                label: &m.provider,
+                url: &url,
+                open,
+            },
+            finish,
+        )
+        .await;
         let me = ctx.actor_ref().clone();
         let rt = self.rt.clone();
         let provider = m.provider.clone();
@@ -19038,6 +19046,11 @@ impl Auth {
 
     /// The login `name` names: a kind's own, or an account instance's (its grant `oauth/<name>`).
     pub(crate) fn login_provider(&self, name: &str) -> Result<oauth::Provider, String> {
+        // Tests point a provider at a mock IdP on loopback; the real table is never touched.
+        #[cfg(test)]
+        if let Some(p) = crate::login_tile_tests::provider(name) {
+            return Ok(p);
+        }
         if let Some(p) = oauth::provider(name) {
             return Ok(p.clone());
         }
@@ -21897,6 +21910,14 @@ impl Agents {
 /// one external child slot per tree. Session actors it spawns are real; with
 /// no registry their turns end as `error` before any model is called. The
 /// in-crate tests' rig, shared with other crates' tests under `test-support`.
+#[cfg(test)]
+impl Agents {
+    /// The OAuth grant store sign-ins save to (`login_tile_tests`).
+    pub(crate) fn oauth_store(&self) -> oauth::Store {
+        self.auth.oauth.clone()
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication: bool) -> Agents {
     let dir = rt.data_dir.clone();

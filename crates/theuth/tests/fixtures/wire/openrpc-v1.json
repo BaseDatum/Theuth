@@ -13592,6 +13592,154 @@
         "format": "uuid",
         "type": "string"
       },
+      "event.artifact_2eoauth_2dtile.output.OauthTile": {
+        "description": "Event: a harness-started OAuth flow (an MCP server login or a provider sign-in) moved.\nWire shape `{ \"type\": \"OauthTile\", \"flow\", \"label\", \"url\", \"phase\", \"notice\"? }`.",
+        "properties": {
+          "flow": {
+            "description": "The flow; also the id of its web view tile (`web:<flow>`) and the `flow` of the reports.",
+            "type": "string"
+          },
+          "label": {
+            "description": "What signs in: a provider name or an MCP server name.",
+            "type": "string"
+          },
+          "notice": {
+            "description": "One line for the user (the fallback notice, or why it failed).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "phase": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.artifact_2eoauth_2dtile.output.OauthTilePhase"
+              }
+            ],
+            "description": "What happened."
+          },
+          "type": {
+            "const": "OauthTile",
+            "type": "string"
+          },
+          "url": {
+            "description": "The authorize URL.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "flow",
+          "label",
+          "url",
+          "phase",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.artifact_2eoauth_2dtile.output.OauthTilePhase": {
+        "description": "Where a flow is, as the client is told.",
+        "oneOf": [
+          {
+            "const": "open",
+            "description": "The authorize page opens in the tile (a [`WebViewOpened`] with the same `flow` as its id\nfollows at once).",
+            "type": "string"
+          },
+          {
+            "const": "fallback",
+            "description": "The IdP refused the embedded browser: close the tile; the same URL opened in the system\nbrowser and the sign-in goes on there. `notice` is the one line to show.",
+            "type": "string"
+          },
+          {
+            "const": "signed_in",
+            "description": "Signed in: close the tile or show \"Signed in\".",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The sign-in failed (`notice` says why): close the tile.",
+            "type": "string"
+          },
+          {
+            "const": "cancelled",
+            "description": "Cancelled, or the tile was closed: close the tile.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.artifact_2eoauth_2dtile.receiver.OauthTile": {
+        "description": "Event: a harness-started OAuth flow (an MCP server login or a provider sign-in) moved.\nWire shape `{ \"type\": \"OauthTile\", \"flow\", \"label\", \"url\", \"phase\", \"notice\"? }`.",
+        "properties": {
+          "flow": {
+            "description": "The flow; also the id of its web view tile (`web:<flow>`) and the `flow` of the reports.",
+            "type": "string"
+          },
+          "label": {
+            "description": "What signs in: a provider name or an MCP server name.",
+            "type": "string"
+          },
+          "notice": {
+            "description": "One line for the user (the fallback notice, or why it failed).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "phase": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.artifact_2eoauth_2dtile.receiver.OauthTilePhase"
+              }
+            ],
+            "description": "What happened."
+          },
+          "type": {
+            "const": "OauthTile",
+            "type": "string"
+          },
+          "url": {
+            "description": "The authorize URL.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "flow",
+          "label",
+          "url",
+          "phase",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.artifact_2eoauth_2dtile.receiver.OauthTilePhase": {
+        "description": "Where a flow is, as the client is told.",
+        "oneOf": [
+          {
+            "const": "open",
+            "description": "The authorize page opens in the tile (a [`WebViewOpened`] with the same `flow` as its id\nfollows at once).",
+            "type": "string"
+          },
+          {
+            "const": "fallback",
+            "description": "The IdP refused the embedded browser: close the tile; the same URL opened in the system\nbrowser and the sign-in goes on there. `notice` is the one line to show.",
+            "type": "string"
+          },
+          {
+            "const": "signed_in",
+            "description": "Signed in: close the tile or show \"Signed in\".",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The sign-in failed (`notice` says why): close the tile.",
+            "type": "string"
+          },
+          {
+            "const": "cancelled",
+            "description": "Cancelled, or the tile was closed: close the tile.",
+            "type": "string"
+          }
+        ]
+      },
       "event.artifact_2epage_2dpreview_2drequested.output.Appearance": {
         "description": "The appearance the page is rendered under.",
         "oneOf": [
@@ -54361,6 +54509,19 @@
         ],
         "type": "object"
       },
+      "method.agent.output.BrowserSettings": {
+        "description": "Wire response for `browser_settings_get` and `browser_settings_set`.",
+        "properties": {
+          "oauth_in_tile": {
+            "description": "OAuth sign-ins the harness starts (MCP server logins, provider sign-ins) open in theuth's\nown browser tile instead of the system browser. Default `false`; synced per user. Falls\nback to the system browser when no client is connected, or the IdP refuses the tile.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "oauth_in_tile"
+        ],
+        "type": "object"
+      },
       "method.agent.output.BudgetLimit": {
         "description": "A theuth budget cap.",
         "properties": {
@@ -68628,6 +68789,19 @@
           "title",
           "before",
           "outcome"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.BrowserSettings": {
+        "description": "Wire response for `browser_settings_get` and `browser_settings_set`.",
+        "properties": {
+          "oauth_in_tile": {
+            "description": "OAuth sign-ins the harness starts (MCP server logins, provider sign-ins) open in theuth's\nown browser tile instead of the system browser. Default `false`; synced per user. Falls\nback to the system browser when no client is connected, or the IdP refuses the tile.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "oauth_in_tile"
         ],
         "type": "object"
       },
@@ -83208,6 +83382,65 @@
           "body"
         ],
         "type": "object"
+      },
+      "method.artifact.input.OauthTileReport": {
+        "description": "What a client reports about a flow's tile (the RPC `oauth_tile_report`).",
+        "oneOf": [
+          {
+            "description": "The user closed the tile: the sign-in is cancelled and its loopback port freed.",
+            "properties": {
+              "kind": {
+                "const": "closed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The client saw the IdP refuse the embedded browser (`disallowed_useragent`, an error\npage): the engine opens the same URL in the system browser and keeps waiting.",
+            "properties": {
+              "kind": {
+                "const": "refused",
+                "type": "string"
+              },
+              "reason": {
+                "description": "What the client saw, one line.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Where the tile is now: the engine matches it against its refusal table\n(`oauth::tile::REFUSALS`) and treats a match as `Refused`.",
+            "properties": {
+              "kind": {
+                "const": "page",
+                "type": "string"
+              },
+              "title": {
+                "description": "The page's title.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The page's address.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "url",
+              "title"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "method.artifact.input.PagePreviewAnswer": {
         "description": "A client's answer to a [`PagePreviewRequested`].",
@@ -182497,6 +182730,54 @@
       "x-theuth-owner": "computer"
     },
     {
+      "name": "browser_settings_get",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.BrowserSettings"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.BrowserSettings"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "browser_settings_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "oauth_in_tile",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "oauthInTile"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.BrowserSettings"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.BrowserSettings"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "calendar_events",
       "paramStructure": "by-position",
       "params": [
@@ -198648,6 +198929,66 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "oauth_cancel",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "flow",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "artifact"
+    },
+    {
+      "name": "oauth_tile_report",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "flow",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "report",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.artifact.input.OauthTileReport"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "artifact"
+    },
+    {
       "name": "open_links_in_tile_get",
       "paramStructure": "by-position",
       "params": [],
@@ -213475,6 +213816,17 @@
           "$ref": "#/components/schemas/event.artifact_2enote_2dview_2dopened.output.NoteViewOpened"
         },
         "topic": "artifact.note-view-opened",
+        "version": 1
+      },
+      {
+        "exposure": "public",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.artifact_2eoauth_2dtile.receiver.OauthTile"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.artifact_2eoauth_2dtile.output.OauthTile"
+        },
+        "topic": "artifact.oauth-tile",
         "version": 1
       },
       {

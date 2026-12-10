@@ -2150,7 +2150,6 @@ impl Message<McpLogin> for Mcp {
             .await
             .map_err(|(_, e)| e.to_string())?;
         let url = session.get_authorization_url().to_owned();
-        ::oauth::open_browser(&url);
         let me = ctx.actor_ref().clone();
         let login = async move {
             match tokio::time::timeout(::oauth::LOGIN_TIMEOUT, back).await {
@@ -2164,6 +2163,16 @@ impl Message<McpLogin> for Mcp {
                 Err(_) => Err("timed out waiting for the browser".into()),
             }
         };
+        // The one place a login's URL opens: the system browser, or the browser tile.
+        let login = ::oauth::begin(
+            ::oauth::Start {
+                label: &name,
+                url: &url,
+                open: true,
+            },
+            login,
+        )
+        .await;
         self.state
             .logins
             .spawn(name.clone(), login, move |done| async move {
@@ -7282,5 +7291,218 @@ mod tests {
         );
         assert_eq!(offers[0].source, "mcp:healthy");
         assert_eq!(offers[0].profile.name, "healthy-ops");
+    }
+
+    /// An MCP OAuth login against a mock IdP (discovery, registration, authorize redirecting to
+    /// the loopback with a code, token endpoint), once with the browser tile and once with the
+    /// system browser (`oauth_in_tile` off).
+    mod login_tile {
+        use std::sync::Mutex as StdMutex;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use axum::extract::Query;
+        use axum::response::Redirect;
+        use axum::routing::{get, post};
+        use axum::{Json, Router};
+
+        use super::super::oauth::tests::MemGrants;
+        use super::*;
+
+        /// The host the engine would install, plus a client that follows the URL it is given.
+        #[derive(Default)]
+        struct Host {
+            wanted: AtomicBool,
+            tile_urls: StdMutex<Vec<String>>,
+            system_urls: StdMutex<Vec<String>>,
+            phases: StdMutex<Vec<::oauth::Phase>>,
+        }
+
+        #[async_trait::async_trait]
+        impl ::oauth::TileHost for Host {
+            async fn wanted(&self) -> bool {
+                self.wanted.load(Ordering::SeqCst)
+            }
+
+            async fn emit(
+                &self,
+                flow: &::oauth::tile::FlowInfo,
+                phase: ::oauth::Phase,
+                _note: Option<&str>,
+            ) -> bool {
+                if phase == ::oauth::Phase::Open {
+                    self.tile_urls.lock().unwrap().push(flow.url.clone());
+                    browse(flow.url.clone());
+                }
+                self.phases.lock().unwrap().push(phase);
+                true
+            }
+
+            fn open_system(&self, url: &str) {
+                self.system_urls.lock().unwrap().push(url.to_owned());
+                browse(url.to_owned());
+            }
+        }
+
+        /// The browser: follows the authorize URL's redirect to the loopback.
+        fn browse(url: String) {
+            tokio::spawn(async move {
+                let _ = reqwest::get(url).await;
+            });
+        }
+
+        /// Tests here share the process-wide host.
+        static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+        /// A mock IdP and MCP resource on one origin; returns it and the token endpoint's hits.
+        async fn idp() -> (String, Arc<AtomicUsize>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let base = format!("http://{addr}");
+            let hits = Arc::new(AtomicUsize::new(0));
+            let token_hits = Arc::clone(&hits);
+            let meta = serde_json::json!({
+                "issuer": base,
+                "authorization_endpoint": format!("{base}/authorize"),
+                "token_endpoint": format!("{base}/token"),
+                "registration_endpoint": format!("{base}/register"),
+                "response_types_supported": ["code"],
+                "grant_types_supported": ["authorization_code", "refresh_token"],
+                "code_challenge_methods_supported": ["S256"],
+                "token_endpoint_auth_methods_supported": ["none"],
+            });
+            let app = Router::new()
+                .route(
+                    "/.well-known/oauth-authorization-server",
+                    get(move || {
+                        let meta = meta.clone();
+                        async move { Json(meta) }
+                    }),
+                )
+                .route(
+                    "/register",
+                    post(|Json(req): Json<serde_json::Value>| async move {
+                        Json(serde_json::json!({
+                            "client_id": "mock-client",
+                            "redirect_uris": req["redirect_uris"],
+                            "token_endpoint_auth_method": "none",
+                        }))
+                    }),
+                )
+                .route(
+                    "/authorize",
+                    get(|Query(q): Query<HashMap<String, String>>| async move {
+                        let mut back = reqwest::Url::parse(&q["redirect_uri"]).unwrap();
+                        back.query_pairs_mut()
+                            .append_pair("code", "mock-code")
+                            .append_pair("state", &q["state"]);
+                        Redirect::to(back.as_str())
+                    }),
+                )
+                .route(
+                    "/token",
+                    post(move || {
+                        let hits = Arc::clone(&token_hits);
+                        async move {
+                            hits.fetch_add(1, Ordering::SeqCst);
+                            Json(serde_json::json!({
+                                "access_token": "mock-access",
+                                "token_type": "Bearer",
+                                "expires_in": 3600,
+                                "refresh_token": "mock-refresh",
+                            }))
+                        }
+                    }),
+                );
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            (base, hits)
+        }
+
+        /// Log in to `name` against a fresh mock IdP; the vault row the token lands in.
+        async fn login(name: &str, in_tile: bool) -> (Arc<Host>, Arc<MemGrants>, Arc<AtomicUsize>) {
+            let host = Arc::new(Host::default());
+            host.wanted.store(in_tile, Ordering::SeqCst);
+            ::oauth::set_host(Some(host.clone()));
+            let grants = Arc::new(MemGrants::default());
+            let _grants_guard = crate::secrets::test_grants_override(grants.clone()).with_hub(true);
+            let _secrets = crate::secrets::test_secrets_read();
+            let (base, hits) = idp().await;
+            let root = crate::test_dir("mcp-login-tile");
+            let mcp = actor(root.path(), None);
+            std::fs::write(
+                root.path().join(format!("mcp/{name}.json")),
+                serde_json::json!({ "url": format!("{base}/mcp") }).to_string(),
+            )
+            .unwrap();
+            let url = mcp
+                .ask(McpLogin {
+                    server: name.into(),
+                })
+                .await
+                .expect("login starts");
+            assert!(url.starts_with(&format!("{base}/authorize")), "{url}");
+            let key = format!("mcp.{name}");
+            for _ in 0..200 {
+                if grants.version(&key).is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert_eq!(grants.version(&key), Some(1), "the token was stored");
+            // The tile gets its "signed in" after the exchange.
+            for _ in 0..200 {
+                if host.phases.lock().unwrap().len() >= usize::from(in_tile) * 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            ::oauth::set_host(None);
+            (host, grants, hits)
+        }
+
+        #[tokio::test]
+        async fn mcp_login_in_tile_completes_through_the_loopback_and_stores_the_token() {
+            let _one = ONE_AT_A_TIME.lock().await;
+            let (host, grants, hits) = login("tile-idp", true).await;
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                1,
+                "the code was exchanged once"
+            );
+            assert_eq!(
+                host.tile_urls.lock().unwrap().len(),
+                1,
+                "the URL opened in the tile"
+            );
+            assert!(
+                host.system_urls.lock().unwrap().is_empty(),
+                "not in the system browser"
+            );
+            assert_eq!(
+                *host.phases.lock().unwrap(),
+                vec![::oauth::Phase::Open, ::oauth::Phase::SignedIn]
+            );
+            let stored = grants.load_json("mcp.tile-idp");
+            assert!(stored.contains("mock-access"), "{stored}");
+        }
+
+        #[tokio::test]
+        async fn mcp_login_with_the_setting_off_opens_the_system_browser_unchanged() {
+            let _one = ONE_AT_A_TIME.lock().await;
+            let (host, grants, hits) = login("system-idp", false).await;
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+            assert!(host.tile_urls.lock().unwrap().is_empty(), "no tile");
+            assert_eq!(
+                host.system_urls.lock().unwrap().len(),
+                1,
+                "the system browser got it"
+            );
+            assert!(
+                host.phases.lock().unwrap().is_empty(),
+                "no client was told anything"
+            );
+            assert!(grants.load_json("mcp.system-idp").contains("mock-access"));
+        }
     }
 }

@@ -77,6 +77,8 @@ pub mod rpc_suffixes;
 pub mod rpc_support;
 /// 232: Terminal history owner RPCs, remote fetch seam, and retention GC task.
 pub mod rpc_terminals;
+/// Owner-wide browser-handling settings RPC (`browser_settings_get` / `browser_settings_set`).
+pub mod rpc_browser_settings;
 /// Owner-wide preferred time zones RPC (`timezones_get` / `timezones_set`).
 pub mod rpc_timezones;
 /// Tooling RPC methods and typed clients.
@@ -106,6 +108,7 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
         rpc_profiles::rpc_module(server.clone()),
         rpc_prompts::rpc_module(server.clone()),
         rpc_suffixes::rpc_module(server.clone()),
+        rpc_browser_settings::rpc_module(server.clone()),
         rpc_timezones::rpc_module(server.clone()),
         rpc_link_settings::rpc_module(server.clone()),
         rpc_whiteboards::rpc_module(server.clone()),
@@ -249,6 +252,9 @@ pub(crate) fn with_test_registry<F: Future>(body: F) -> F::Output {
 /// anything that uses the path, so it drops last.
 #[cfg(test)]
 pub(crate) type TestDir = tempfile::TempDir;
+
+#[cfg(test)]
+pub(crate) mod login_tile_tests;
 
 #[cfg(test)]
 pub(crate) fn test_dir(tag: &str) -> TestDir {

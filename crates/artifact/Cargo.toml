@@ -13,6 +13,7 @@ jsonrpsee = { workspace = true }
 runtime = { workspace = true }
 wire = { workspace = true }
 tools = { workspace = true }
+oauth = { workspace = true }
 agent = { workspace = true }
 search = { workspace = true }
 document = { workspace = true }
