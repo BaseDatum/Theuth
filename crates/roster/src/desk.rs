@@ -148,12 +148,34 @@ to your team or everyone. When asked to write your journal, answer with the jour
     )
 }
 
+/// The agents a desk may hand work to or message: every file but `me`, not paused, not a
+/// proposal.
+fn active_others<'a>(
+    me: &'a str,
+    agents: impl Iterator<Item = &'a AgentFile> + 'a,
+) -> impl Iterator<Item = &'a AgentFile> + 'a {
+    agents.filter(move |f| f.name.as_str() != me && !f.paused && f.proposed_by.is_none())
+}
+
+/// The addresses `send_message` can reach `name` at: `agent:<name>`, plus the canonical
+/// `session:<uuid>` when the agent has a live desk. `desks` is data (the roster's open
+/// desks), so the formatters stay pure.
+fn addresses(name: &str, desks: &HashMap<String, SessionId>) -> String {
+    match desks.get(name) {
+        Some(id) => format!("agent:{name} · session:{id}"),
+        None => format!("agent:{name}"),
+    }
+}
+
 /// 70 DESK-PROTOCOL (e): the capabilities roster an `assigned` wake carries so
 /// the fit check is one glance — every other active agent (not paused, not a
-/// proposal), one line each: name, title, capabilities.
-pub fn roster_block<'a>(me: &str, agents: impl Iterator<Item = &'a AgentFile>) -> String {
-    let mut lines: Vec<String> = agents
-        .filter(|f| f.name.as_str() != me && !f.paused && f.proposed_by.is_none())
+/// proposal), one line each: name, title, capabilities, addresses.
+pub fn roster_block<'a>(
+    me: &'a str,
+    agents: impl Iterator<Item = &'a AgentFile> + 'a,
+    desks: &HashMap<String, SessionId>,
+) -> String {
+    let mut lines: Vec<String> = active_others(me, agents)
         .map(|f| {
             let caps = f
                 .capabilities
@@ -162,10 +184,11 @@ pub fn roster_block<'a>(me: &str, agents: impl Iterator<Item = &'a AgentFile>) -
                 .filter(|c| !c.is_empty())
                 .unwrap_or("(no capabilities stated)");
             format!(
-                "- `{}` ({}): {}",
+                "- `{}` ({}): {} [{}]",
                 f.name,
                 f.title,
-                caps.lines().collect::<Vec<_>>().join(" ")
+                caps.lines().collect::<Vec<_>>().join(" "),
+                addresses(f.name.as_str(), desks)
             )
         })
         .collect();
@@ -177,6 +200,52 @@ pub fn roster_block<'a>(me: &str, agents: impl Iterator<Item = &'a AgentFile>) -
 charter; otherwise work it.\n{}\n</roster>",
         lines.join("\n")
     )
+}
+
+/// The compact who's-who every desk turn carries (not only assigned wakes): one line per
+/// other active agent with its addresses; no capabilities (that is [`roster_block`]). An
+/// agent without a live desk shows `agent:<name>` alone. Empty when there is no one else.
+pub fn directory<'a>(
+    me: &'a str,
+    agents: impl Iterator<Item = &'a AgentFile> + 'a,
+    desks: &HashMap<String, SessionId>,
+) -> String {
+    let lines: Vec<String> = active_others(me, agents)
+        .map(|f| {
+            format!(
+                "- {} ({}): {}",
+                f.name,
+                f.title,
+                addresses(f.name.as_str(), desks)
+            )
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<agents>\nOther active agents, with the addresses `send_message` takes (`session:<uuid>` is \
+canonical; no session means no live desk):\n{}\n</agents>",
+        lines.join("\n")
+    )
+}
+
+/// [`identity`] plus the [`directory`] of the other active agents, so the who's-who is in the
+/// system prompt of every desk turn. It trails the (stable) manual: the volatile part last.
+pub fn identity_with_directory<'a>(
+    f: &'a AgentFile,
+    journal: Option<&str>,
+    max_rounds: u32,
+    agents: impl Iterator<Item = &'a AgentFile> + 'a,
+    desks: &HashMap<String, SessionId>,
+) -> String {
+    let mut s = identity(f, journal, max_rounds);
+    let dir = directory(f.name.as_str(), agents, desks);
+    if !dir.is_empty() {
+        s.push_str("\n\n");
+        s.push_str(&dir);
+    }
+    s
 }
 
 /// The desk session's identity block (70 DESK-PROTOCOL; 67 §6.2 "the next
@@ -1099,6 +1168,11 @@ impl Shared {
         self.write().desks.remove(agent)
     }
 
+    /// Every agent's current desk session (a snapshot, for the pure address formatters).
+    pub fn desks(&self) -> HashMap<String, SessionId> {
+        self.read().desks.clone()
+    }
+
     /// The agent's current desk session.
     pub fn desk(&self, agent: &str) -> Option<SessionId> {
         self.read().desks.get(agent).copied()
@@ -1708,7 +1782,7 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
         let paused = parse("mkt", "---\npaused: true\ncapabilities: ads\n---\nM.").unwrap();
         let plain = parse("ops", "Ops.").unwrap();
         let files = [karol.clone(), paused, plain.clone()];
-        let block = roster_block("theuth", files.iter());
+        let block = roster_block("theuth", files.iter(), &HashMap::new());
         assert!(
             block.contains("- `karol` (Infrastructure): k8s clusters, networks"),
             "{block}"
@@ -1722,7 +1796,87 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             "paused agents are not offered: {block}"
         );
         assert!(block.contains("`task_reassign()`"));
-        assert!(roster_block("karol", [karol].iter()).contains("(no other active agent)"));
+        assert!(
+            roster_block("karol", [karol].iter(), &HashMap::new())
+                .contains("(no other active agent)")
+        );
+    }
+
+    /// Every active desk line carries the addresses `send_message` takes: `agent:<name>` and,
+    /// for a live desk, the canonical `session:<uuid>`.
+    #[test]
+    fn roster_block_includes_canonical_desk_addresses() {
+        let karol = parse(
+            "karol",
+            "---\ntitle: Infrastructure\ncapabilities: k8s\n---\nK.",
+        )
+        .unwrap();
+        let ops = parse("ops", "---\ntitle: Operations\n---\nO.").unwrap();
+        let idle = parse("idle", "I.").unwrap();
+        let files = [karol, ops, idle];
+        let (k, o) = (SessionId::new(), SessionId::new());
+        let desks = HashMap::from([("karol".to_owned(), k), ("ops".to_owned(), o)]);
+        let block = roster_block("theuth", files.iter(), &desks);
+        let line = |name: &str| {
+            block
+                .lines()
+                .find(|l| l.starts_with(&format!("- `{name}`")))
+                .unwrap_or_else(|| panic!("no line for {name}: {block}"))
+        };
+        assert!(
+            line("karol").contains("agent:karol")
+                && line("karol").contains(&format!("session:{k}")),
+            "{block}"
+        );
+        assert!(
+            line("ops").contains("agent:ops") && line("ops").contains(&format!("session:{o}")),
+            "{block}"
+        );
+        // No live desk: the agent address alone, honestly.
+        assert!(
+            line("idle").contains("agent:idle") && !line("idle").contains("session:"),
+            "{block}"
+        );
+    }
+
+    /// The compact who's-who: one line per other active agent, addresses only.
+    #[test]
+    fn directory_lists_other_active_agents_with_addresses() {
+        let karol = parse(
+            "karol",
+            "---\ntitle: Infrastructure\ncapabilities: k8s\n---\nK.",
+        )
+        .unwrap();
+        let paused = parse("mkt", "---\npaused: true\n---\nM.").unwrap();
+        let idle = parse("idle", "I.").unwrap();
+        let me = parse("ops", "---\ntitle: Operations\n---\nO.").unwrap();
+        let files = [karol, paused, idle, me.clone()];
+        let k = SessionId::new();
+        let desks = HashMap::from([("karol".to_owned(), k)]);
+        let dir = directory("ops", files.iter(), &desks);
+        assert!(
+            dir.contains(&format!(
+                "- karol (Infrastructure): agent:karol · session:{k}\n"
+            )),
+            "{dir}"
+        );
+        assert!(dir.contains("- idle (idle): agent:idle\n"), "{dir}");
+        assert!(
+            !dir.contains("mkt") && !dir.contains("`ops`") && !dir.contains("- ops"),
+            "{dir}"
+        );
+        assert!(!dir.contains("k8s"), "no capabilities paragraph: {dir}");
+        assert_eq!(directory("karol", [files[0].clone()].iter(), &desks), "");
+        // `identity_with_directory` appends it; with no one else it is plain `identity`.
+        let with = identity_with_directory(&me, None, 3, files.iter(), &desks);
+        assert!(
+            with.starts_with(&identity(&me, None, 3)) && with.ends_with("</agents>"),
+            "{with}"
+        );
+        assert_eq!(
+            identity_with_directory(&me, None, 3, [me.clone()].iter(), &desks),
+            identity(&me, None, 3)
+        );
     }
 
     /// A user's stop (or a shutdown, timeout, provider error) is not a model yield: nothing is judged.
@@ -2389,7 +2543,7 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
         }];
         let mut body = wake_text_with_comments(&wake, Some(&task), None, &comments);
         body.push_str("\n\n");
-        body.push_str(&roster_block("ops", std::iter::empty()));
+        body.push_str(&roster_block("ops", std::iter::empty(), &HashMap::new()));
 
         let stamp = agent::clock::stamp(chrono::Local::now(), None);
         let stamped = format!("{stamp}\n{body}");
