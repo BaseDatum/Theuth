@@ -33,7 +33,7 @@ pub struct LogConfig {
     pub index_cap_chars: u32,
     /// Turns covered by one trim marker (1..=64).
     pub marker_turns: u32,
-    /// Byte ceiling for a single rendered marker (120..=1,000).
+    /// Byte ceiling for a single rendered marker (120..=1,000; default 500).
     pub marker_bytes: u32,
     /// Marker view budget before coarsening (4,000..=64,000).
     pub view_bytes: u32,

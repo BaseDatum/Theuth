@@ -666,6 +666,21 @@ mod tests {
     }
 
     #[test]
+    fn old_shape_marker_json_deserializes_with_defaults() {
+        // A marker stored before `tasks`/`decisions`/`outcome`/`corrected` existed.
+        let old = r#"{"from_seq":1,"to_seq":9,"from_at":null,"to_at":null,"turns":2,
+            "tools":[["shell",3]],"files":["a.rs"],"errors":0,"error_tools":[],
+            "users":["hi"]}"#;
+        let m: Marker = serde_json::from_str(old).expect("old-shape marker parses");
+        assert_eq!((m.from_seq, m.to_seq, m.turns), (1, 9, 2));
+        assert_eq!(m.users, vec!["hi".to_string()]);
+        assert!(m.tasks.is_empty());
+        assert!(m.decisions.is_empty());
+        assert_eq!(m.outcome, None);
+        assert!(!m.corrected);
+    }
+
+    #[test]
     fn build_and_render_golden_and_byte_cap() {
         let msgs1 = vec![
             ChatMessage::user("<time now=\"2026-12-03 08:41 +00:00 (Thu)\"/>\nkeep the markers"),
