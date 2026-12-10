@@ -947,7 +947,7 @@ async fn vision_scenarios() {
         || boxed(image_caused_error_projects_until_compaction()),
         || boxed(failed_or_refusing_fallback_is_not_asked_again()),
         || boxed(a_repeated_image_points_at_its_description()),
-        || boxed(oversized_header_attachment_is_unreadable()),
+        || boxed(oversized_header_attachment_is_sent_as_attached()),
         || boxed(vision_effort_rides_the_vision_call()),
     ];
     for scenario in scenarios {
@@ -2120,24 +2120,31 @@ async fn a_repeated_image_points_at_its_description() {
     assert_eq!(model(vision_calls[0]), "rejecting");
 }
 
-/// An attachment whose header claims 20 000×20 000 is refused before any
-/// pixel buffer is allocated and becomes the "unreadable" note.
-async fn oversized_header_attachment_is_unreadable() {
+/// An attachment whose header claims 20 000×20 000 (1.6 GB decoded) is never
+/// decoded and never refused: it is sent exactly as attached, the provider
+/// resizes it (17 §3.1, `tools::images::for_attachment`). The decoder's own
+/// allocation cap is `tools::images`' test, not this path's.
+async fn oversized_header_attachment_is_sent_as_attached() {
     let mut h = Harness::new(fake()).await;
     let huge = h.dir.join("huge.gif");
     let mut gif = b"GIF89a\x20\x4e\x20\x4e\x00\x00\x00".to_vec();
     gif.extend_from_slice(b",\x00\x00\x00\x00\x20\x4e\x20\x4e\x00\x02\x02D\x01\x00;");
-    std::fs::write(&huge, gif).unwrap();
+    std::fs::write(&huge, &gif).unwrap();
     let (turn, tid) = h.turn("openai/eyes", CancellationToken::new()).await;
     turn.run(tid, vec![h.input_files("See attached.", vec![huge])])
         .await;
     let events = h.drain().await;
     assert_eq!(stop_reason(&events), "stop");
     let reqs = h.requests().await;
-    assert_eq!(with_images(&reqs), 0);
+    assert_eq!(with_images(&reqs), 1, "{reqs:#?}");
+    assert_eq!(
+        image_urls(&reqs[0]),
+        vec![format!("data:image/gif;base64,{}", BASE64.encode(&gif))],
+        "sent as attached, never decoded or re-encoded"
+    );
     let text = all_text(&reqs[0]);
     assert!(
-        text.contains("huge.gif unreadable: image/gif would need 1525 MB to decode"),
+        text.contains("See attached.") && !text.contains("unreadable"),
         "{text}"
     );
 }
