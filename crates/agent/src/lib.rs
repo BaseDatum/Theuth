@@ -136,6 +136,7 @@ pub mod compact;
 pub mod context;
 pub mod context_marks;
 pub mod continuation;
+pub mod correction_pin;
 mod diff_output;
 pub mod dreaming_ledger;
 pub mod durability;
