@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use sqlx::Row as _;
@@ -12,6 +12,10 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePo
 
 /// Sqlite file under `data_dir`.
 pub const DB: &str = "secrets.sqlite";
+
+/// The busy budget of a first open: the pool's `busy_timeout`, and how long a
+/// connect that loses the file's WAL switch to another opener keeps retrying.
+const OPEN_BUSY: Duration = Duration::from_secs(5);
 
 /// The replicated tables, for `replica::attach`.
 pub const TABLES: &[&str] = &["vault", "vault_current", "secret_requests"];
@@ -48,12 +52,8 @@ pub async fn open(path: &Path) -> anyhow::Result<SqlitePool> {
         .filename(path)
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
-        .busy_timeout(Duration::from_secs(5));
-    let pool = SqlitePoolOptions::new()
-        .max_connections(4)
-        .connect_with(opts)
-        .await
-        .with_context(|| format!("open {}", path.display()))?;
+        .busy_timeout(OPEN_BUSY);
+    let pool = connect(&opts, path).await?;
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
@@ -65,6 +65,36 @@ pub async fn open(path: &Path) -> anyhow::Result<SqlitePool> {
         .context("run migrations")?;
     tx.commit().await.context("commit migrations")?;
     Ok(pool)
+}
+
+/// Connect the pool, retrying while another opener holds the file.
+///
+/// `connect_with` applies `PRAGMA journal_mode = WAL`, and on a fresh file that
+/// switch takes an exclusive lock the busy handler does not cover (sqlx-sqlite:
+/// "changing into or out of it requires an exclusive lock that can't be waited
+/// on with `sqlite3_busy_timeout()`"), so a second opener at the same instant
+/// gets `SQLITE_BUSY` from the connect itself. Retry that code for [`OPEN_BUSY`]:
+/// once the winner's file is in WAL the pragma is a no-op and the retry comes up
+/// clean; every other error is the caller's.
+async fn connect(opts: &SqliteConnectOptions, path: &Path) -> anyhow::Result<SqlitePool> {
+    let deadline = Instant::now() + OPEN_BUSY;
+    let mut backoff = Duration::from_millis(5);
+    loop {
+        match SqlitePoolOptions::new().max_connections(4).connect_with(opts.clone()).await {
+            Ok(pool) => return Ok(pool),
+            Err(e) if is_busy(&e) && Instant::now() < deadline => {
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_millis(100));
+            }
+            Err(e) => return Err(e).with_context(|| format!("open {}", path.display())),
+        }
+    }
+}
+
+/// `SQLITE_BUSY` (5) or `SQLITE_LOCKED` (6), extended codes included.
+fn is_busy(e: &sqlx::Error) -> bool {
+    let sqlx::Error::Database(db) = e else { return false };
+    matches!(db.code().and_then(|c| c.parse::<u32>().ok()).map(|c| c & 0xff), Some(5 | 6))
 }
 
 /// `<name>#<version>`: the replicated primary key.
