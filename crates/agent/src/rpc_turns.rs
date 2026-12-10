@@ -135,9 +135,15 @@ pub trait TurnsApi {
         hold_queue: Option<bool>,
     ) -> RpcResult<()>;
     /// Run the messages a `cancel` with `hold_queue` kept back, in their original order, through the
-    /// normal queue drain (idle: their turn starts now). Returns the ids released (empty = none held).
+    /// normal queue drain (idle: their turn starts now). `ids` omitted/null = all of them, else only
+    /// those given (an id that is not held is skipped); they run in their original held order, not
+    /// the order given, and the rest stay held. Returns the ids released (empty = none held).
     #[method(name = "queue_release_held", with_extensions)]
-    async fn queue_release_held(&self, session: SessionId) -> RpcResult<Vec<InputId>>;
+    async fn queue_release_held(
+        &self,
+        session: SessionId,
+        ids: Option<Vec<InputId>>,
+    ) -> RpcResult<Vec<InputId>>;
     /// Drop the held messages (`ids` omitted/null = all of them, else those given; an id that is not
     /// held is skipped) without running them; starts no turn. Returns the ids dropped; each also emits
     /// `input_withdrawn`, as a `withdraw` does.
@@ -550,12 +556,19 @@ impl TurnsApiServer for Server {
         &self,
         ext: &Extensions,
         session: SessionId,
+        ids: Option<Vec<InputId>>,
     ) -> RpcResult<Vec<InputId>> {
         self.authorize_fwd(ext, session).await?;
-        if let Some(r) = forward::route(ext, session, "queue_release_held", (session,)).await? {
+        // Release-all keeps the old one-parameter shape, so an engine that predates `ids` still
+        // takes it; only a subset adds the trailing parameter.
+        let routed = match &ids {
+            None => forward::route(ext, session, "queue_release_held", (session,)).await?,
+            Some(ids) => forward::route(ext, session, "queue_release_held", (session, ids)).await?,
+        };
+        if let Some(r) = routed {
             return Ok(r);
         }
-        ask::<Agents, _>(agent::AGENT_ACTOR, QueueReleaseHeld { session }).await
+        ask::<Agents, _>(agent::AGENT_ACTOR, QueueReleaseHeld { session, ids }).await
     }
 
     async fn queue_discard_held(

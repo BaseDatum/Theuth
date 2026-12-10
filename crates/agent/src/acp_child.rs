@@ -2847,15 +2847,27 @@ impl Message<ReleaseHeld> for AcpChild {
 
     async fn handle(
         &mut self,
-        _: ReleaseHeld,
+        ReleaseHeld { ids: want }: ReleaseHeld,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         if self.held.is_empty() {
             return Vec::new();
         }
-        let ids: Vec<InputId> = self.held.iter().filter_map(|q| q.id).collect();
+        // `want` picks which held inputs go; both halves keep the held order.
+        let (released, kept): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|q| match (&want, q.id) {
+                (None, _) => true,
+                (Some(w), Some(id)) => w.contains(&id),
+                (Some(_), None) => false,
+            });
+        self.held = kept;
+        if released.is_empty() {
+            return Vec::new();
+        }
+        let ids: Vec<InputId> = released.iter().filter_map(|q| q.id).collect();
         // Older than anything queued since: back to the front, in their own order.
-        while let Some(q) = self.held.pop_back() {
+        for q in released.into_iter().rev() {
             self.queue.push_front(q);
         }
         self.publish(AgentEvent::QueueReleased {
@@ -8691,7 +8703,10 @@ reports:
         assert!(listed[0].held && listed[0].id == ids[0]);
 
         // Release: the remaining one runs through the normal drain.
-        assert_eq!(rig.actor.ask(ReleaseHeld).await.unwrap(), [ids[0]]);
+        assert_eq!(
+            rig.actor.ask(ReleaseHeld::default()).await.unwrap(),
+            [ids[0]]
+        );
         let (p2, text2) = rig.fake.prompt().await;
         assert_eq!(text2, "held A");
         rig.fake.end_turn(&p2);
@@ -8704,6 +8719,80 @@ reports:
             "{events:?}"
         );
         assert!(rig.actor.ask(QueuedInputs).await.unwrap().is_empty());
+    }
+
+    /// `ReleaseHeld { ids: Some(..) }` on an ACP child: only those go, in held order; the
+    /// rest stay held and the event carries only the released ids.
+    #[tokio::test]
+    async fn acp_release_subset_runs_only_those_in_held_order() {
+        let mut rig = Rig::tuned(Duration::from_secs(60), |_| {}, true).await;
+        rig.input("first").await;
+        let (p1, _) = rig.fake.prompt().await;
+        let ids = [InputId::new(), InputId::new(), InputId::new()];
+        for (id, text) in ids.iter().zip(["held A", "held B", "held C"]) {
+            rig.actor
+                .tell(UserInput {
+                    channel: None,
+                    id: Some(*id),
+                    text: text.into(),
+                    files: Vec::new(),
+                    ticket: None,
+                    scope: None,
+                    defer: false,
+                    origin: None,
+                })
+                .await
+                .unwrap();
+        }
+        rig.actor
+            .tell(CancelTurn {
+                keep: None,
+                drain_queue: false,
+                hold_queue: true,
+            })
+            .await
+            .unwrap();
+        let m = rig.fake.next().await;
+        assert_eq!(m["method"], "session/cancel", "{m}");
+        rig.fake
+            .respond(&p1, PromptResponse::new(StopReason::Cancelled));
+        rig.until_finished().await;
+        rig.silent(Duration::from_millis(250)).await;
+
+        let released = rig
+            .actor
+            .ask(ReleaseHeld {
+                ids: Some(vec![ids[2], ids[0], InputId::new()]),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            released,
+            [ids[0], ids[2]],
+            "held order, not the order given"
+        );
+        // An ACP child prompts one input per turn: A first, then C; B is never prompted.
+        let (p2, text2) = rig.fake.prompt().await;
+        assert_eq!(text2, "held A", "A before C");
+        rig.fake.end_turn(&p2);
+        let mut events = rig.until_finished().await;
+        let (p3, text3) = rig.fake.prompt().await;
+        assert_eq!(text3, "held C");
+        rig.fake.end_turn(&p3);
+        events.extend(rig.until_finished().await);
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                AgentEvent::QueueReleased { ids: got, .. } if *got == [ids[0], ids[2]]
+            )),
+            "{events:?}"
+        );
+        let listed = rig.actor.ask(QueuedInputs).await.unwrap();
+        assert_eq!(
+            listed.iter().map(|q| (q.id, q.held)).collect::<Vec<_>>(),
+            [(ids[1], true)],
+            "{listed:?}"
+        );
     }
 
     /// Regression: on a freshly created root ACP session (e.g. `agy`, `claude-acp`,

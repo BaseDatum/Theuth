@@ -751,7 +751,7 @@ fn release_held_runs_them_in_order_through_the_normal_drain() {
         until_settled(&mut h).await;
         assert!(mentioning(&requests, QUEUED_A).is_empty());
 
-        let released = h.actor.ask(ReleaseHeld).await.unwrap();
+        let released = h.actor.ask(ReleaseHeld::default()).await.unwrap();
         assert_eq!(released, ids, "released in the order they were queued");
         let mut events = h
             .drain_until(|e| matches!(e, AgentEvent::TurnFinished { .. }))
@@ -783,7 +783,137 @@ fn release_held_runs_them_in_order_through_the_normal_drain() {
         }
         assert!(h.actor.ask(QueuedInputs).await.unwrap().is_empty());
         // Nothing left held: a second release is a no-op.
-        assert!(h.actor.ask(ReleaseHeld).await.unwrap().is_empty());
+        assert!(
+            h.actor
+                .ask(ReleaseHeld::default())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    });
+}
+
+const QUEUED_C: &str = "Queued C, reply in full.";
+
+/// Like [`stopped_with_two_queued`] with three messages (A, B, C), always `hold_queue`.
+async fn stopped_with_three_held(h: &mut Harness) -> [runtime::InputId; 3] {
+    h.tell("First turn.").await;
+    h.drain_until(|e| matches!(e, AgentEvent::ToolCallPending { .. }))
+        .await;
+    let ids = [
+        runtime::InputId::new(),
+        runtime::InputId::new(),
+        runtime::InputId::new(),
+    ];
+    for (id, text) in ids.iter().zip([QUEUED_A, QUEUED_B, QUEUED_C]) {
+        h.actor.tell(queued_input(*id, text)).await.unwrap();
+    }
+    assert_eq!(h.actor.ask(QueuedInputs).await.unwrap().len(), 3);
+    h.actor
+        .tell(CancelTurn {
+            keep: None,
+            drain_queue: false,
+            hold_queue: true,
+        })
+        .await
+        .unwrap();
+    h.drain_until(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+        .await;
+    until_settled(h).await;
+    ids
+}
+
+/// `ReleaseHeld { ids: Some(..) }` releases only those held inputs, ahead of the queue and in
+/// their ORIGINAL held order (not the order given); the rest stay held; the event carries
+/// only the released ids. Asserts on request text, not request counts (background
+/// title/tag requests make counts racy).
+#[test]
+fn release_subset_runs_only_those_in_order_and_keeps_the_rest_held() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("release-subset-reg");
+        let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
+        tools::registry::start(&reg_rt).await.unwrap();
+        let (base_url, requests) = holding_openai().await;
+        let mut h = Harness::new(base_url).await;
+
+        let [a, b, c] = stopped_with_three_held(&mut h).await;
+        assert!(mentioning(&requests, QUEUED_A).is_empty());
+
+        // Given as [C, A, A-again, unknown]: only held ones, once, in held order.
+        let given = vec![c, a, a, runtime::InputId::new()];
+        let released = h.actor.ask(ReleaseHeld { ids: Some(given) }).await.unwrap();
+        assert_eq!(released, [a, c], "held order, not the order given");
+        let mut events = h
+            .drain_until(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+            .await;
+        events.extend(until_settled(&mut h).await);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::QueueReleased { ids: got, .. } if *got == [a, c]
+        )));
+        let injected: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::InputInjected { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(injected, [a, c], "injected once each, A then C");
+        assert_eq!(
+            turn_started_texts(&events),
+            [format!("{QUEUED_A}\n{QUEUED_C}")]
+        );
+        let sent = mentioning(&requests, QUEUED_A);
+        assert!(!sent.is_empty(), "the release reached the model");
+        for r in &sent {
+            assert!(
+                matches!((r.find(QUEUED_A), r.find(QUEUED_C)), (Some(x), Some(y)) if x < y),
+                "A reaches the model before C"
+            );
+        }
+        assert!(
+            mentioning(&requests, QUEUED_B).is_empty(),
+            "B is still held: no request mentions it"
+        );
+        let listed = h.actor.ask(QueuedInputs).await.unwrap();
+        assert_eq!(
+            listed.iter().map(|q| (q.id, q.held)).collect::<Vec<_>>(),
+            [(b, true)],
+            "{listed:?}"
+        );
+    });
+}
+
+/// Regression guard: `ids: None` still releases everything held (passes at base too: it
+/// is today's behaviour).
+#[test]
+fn release_without_ids_still_releases_all() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("release-all-reg");
+        let reg_rt = Runtime::new(figment::Figment::new(), scratch.path().to_path_buf());
+        tools::registry::start(&reg_rt).await.unwrap();
+        let (base_url, requests) = holding_openai().await;
+        let mut h = Harness::new(base_url).await;
+
+        let ids = stopped_with_three_held(&mut h).await;
+        let released = h.actor.ask(ReleaseHeld { ids: None }).await.unwrap();
+        assert_eq!(released, ids, "all three, in held order");
+        let mut events = h
+            .drain_until(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+            .await;
+        events.extend(until_settled(&mut h).await);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::QueueReleased { ids: got, .. } if *got == ids
+        )));
+        assert_eq!(
+            turn_started_texts(&events),
+            [format!("{QUEUED_A}\n{QUEUED_B}\n{QUEUED_C}")]
+        );
+        for needle in [QUEUED_A, QUEUED_B, QUEUED_C] {
+            assert!(!mentioning(&requests, needle).is_empty(), "{needle}");
+        }
+        assert!(h.actor.ask(QueuedInputs).await.unwrap().is_empty());
     });
 }
 
@@ -813,7 +943,11 @@ fn discarding_held_inputs_empties_the_queue_and_starts_no_turn() {
         );
         assert!(h.actor.ask(QueuedInputs).await.unwrap().is_empty());
         assert!(
-            h.actor.ask(ReleaseHeld).await.unwrap().is_empty(),
+            h.actor
+                .ask(ReleaseHeld::default())
+                .await
+                .unwrap()
+                .is_empty(),
             "nothing left to release"
         );
         tokio::time::sleep(Duration::from_millis(200)).await;

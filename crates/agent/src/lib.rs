@@ -610,10 +610,16 @@ pub struct QueuedInput {
 /// the normal drain, in their original order: idle, their turn starts now (queued inputs the
 /// scope admits share one turn, as at any turn end); a turn in flight takes them at its next
 /// batch boundary. Replies the ids released (empty when nothing was held).
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+/// `ids: None` releases all of them; `Some(ids)` only those given, which still go in their
+/// original held order (not the order given) while the rest stay held; an id that is not held
+/// is skipped, never an error.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QueueReleaseHeld {
     /// Target session.
     pub session: SessionId,
+    /// The held inputs to release; `None` = every held input.
+    #[serde(default)]
+    pub ids: Option<Vec<InputId>>,
 }
 
 /// `ask` → `Vec<InputId>`: drop held inputs ([`Cancel::hold_queue`]) without running them and start

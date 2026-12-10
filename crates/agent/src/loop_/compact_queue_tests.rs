@@ -335,7 +335,7 @@ async fn hold_queue_stop_during_compaction_holds_the_queue() {
     assert_eq!(epoch, 0);
     assert!(head.is_none());
 
-    assert_eq!(actor.ask(ReleaseHeld).await.unwrap(), ids);
+    assert_eq!(actor.ask(ReleaseHeld::default()).await.unwrap(), ids);
     let events = h
         .drain_until(|e| matches!(e, AgentEvent::TurnFinished { .. }))
         .await;
