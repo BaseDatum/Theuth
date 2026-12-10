@@ -726,6 +726,52 @@ pub(crate) const USAGE_LIMIT_REASON: &str = "usage_limit";
 /// Fallback park duration when a usage-limit 429 names no reset in headers or text.
 pub(crate) const DEFAULT_USAGE_LIMIT_PARK_MS: u64 = 60_000;
 
+/// Longest parsed usage-limit reset a park honours: a weekly window (79 h) is
+/// real, so anything within 8 days parks to its reset.
+pub(crate) const MAX_USAGE_LIMIT_PARK_MS: u64 = 8 * 24 * 3_600_000;
+
+/// Park used when a parsed reset is further out than [`MAX_USAGE_LIMIT_PARK_MS`]:
+/// a mis-parse must not sleep a turn for weeks. One hour is short enough to
+/// re-probe a wrong guess, long enough not to hammer the provider.
+pub(crate) const CLAMPED_USAGE_LIMIT_PARK_MS: u64 = 3_600_000;
+
+/// The Unix-ms instant a usage-limit park resumes at: `parsed` when it lies in
+/// `(now_ms, now_ms + MAX_USAGE_LIMIT_PARK_MS]`; [`DEFAULT_USAGE_LIMIT_PARK_MS`]
+/// from now when no reset was named or it is not after `now_ms` (already past,
+/// `resets in 0s`, clock skew: the limit is probably lifting, so re-probe soon;
+/// logged at debug); [`CLAMPED_USAGE_LIMIT_PARK_MS`] from now when it is more
+/// than [`MAX_USAGE_LIMIT_PARK_MS`] out (warns).
+pub(crate) fn bounded_usage_limit_reset_ms(
+    parsed: Option<u64>,
+    now_ms: u64,
+    session: SessionId,
+) -> u64 {
+    let Some(reset_ms) = parsed else {
+        return now_ms.saturating_add(DEFAULT_USAGE_LIMIT_PARK_MS);
+    };
+    if reset_ms <= now_ms {
+        tracing::debug!(
+            %session,
+            reset_ms,
+            now_ms,
+            "usage limit: parsed reset is not after now; parking the default"
+        );
+        return now_ms.saturating_add(DEFAULT_USAGE_LIMIT_PARK_MS);
+    }
+    if reset_ms - now_ms <= MAX_USAGE_LIMIT_PARK_MS {
+        return reset_ms;
+    }
+    tracing::warn!(
+        %session,
+        reset_ms,
+        now_ms,
+        max_ms = MAX_USAGE_LIMIT_PARK_MS,
+        clamp_ms = CLAMPED_USAGE_LIMIT_PARK_MS,
+        "usage limit: parsed reset is more than 8 days out; clamping the park"
+    );
+    now_ms.saturating_add(CLAMPED_USAGE_LIMIT_PARK_MS)
+}
+
 /// `tell` (from the turn task to its own session): the turn ended.
 pub struct TurnDone(SessionState);
 
@@ -9630,17 +9676,14 @@ impl Turn {
                         && !self.shared.rt.is_paused_all()
                     {
                         let now_ms = self.shared.clock.now_ms();
-                        let reset_ms = compact::parse_reset_ms(&e, now_ms)
-                            .or_else(|| {
-                                provider_of(&current.model).and_then(|p| {
-                                    self.shared.limits.limited_until_ms(
-                                        p,
-                                        &current.model.id,
-                                        now_ms,
-                                    )
-                                })
+                        let parsed = compact::parse_reset_ms(&e, now_ms).or_else(|| {
+                            provider_of(&current.model).and_then(|p| {
+                                self.shared
+                                    .limits
+                                    .limited_until_ms(p, &current.model.id, now_ms)
                             })
-                            .unwrap_or_else(|| now_ms.saturating_add(DEFAULT_USAGE_LIMIT_PARK_MS));
+                        });
+                        let reset_ms = bounded_usage_limit_reset_ms(parsed, now_ms, self.shared.id);
                         let resume_at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
                             i64::try_from(reset_ms).unwrap_or(i64::MAX),
                         )
@@ -15568,6 +15611,53 @@ mod tests {
     use super::*;
     use crate::ModelRole;
     use crate::skills;
+
+    /// 01a25be2: a parsed reset that is not after now (already past, `resets in
+    /// 0s`, clock skew) parks the short default, not the 1 h clamp; only a reset
+    /// more than 8 days out is clamped to 1 h.
+    #[test]
+    fn usage_limit_reset_in_the_past_parks_the_default() {
+        let now = 1_800_000_000_000u64;
+        let sid = SessionId::new();
+        let day = 24 * 3_600_000u64;
+        for past in [now - 5 * 60_000, now - 1, now] {
+            assert_eq!(
+                bounded_usage_limit_reset_ms(Some(past), now, sid),
+                now + DEFAULT_USAGE_LIMIT_PARK_MS,
+                "a reset at {past} (now {now}) parks the 60 s default"
+            );
+        }
+        assert_eq!(
+            bounded_usage_limit_reset_ms(Some(now + 30 * day), now, sid),
+            now + CLAMPED_USAGE_LIMIT_PARK_MS,
+            "a reset 30 days out parks the 1 h clamp"
+        );
+        assert_eq!(
+            bounded_usage_limit_reset_ms(Some(now + 8 * day + 1), now, sid),
+            now + CLAMPED_USAGE_LIMIT_PARK_MS,
+            "just over 8 days is clamped"
+        );
+        assert_eq!(
+            bounded_usage_limit_reset_ms(None, now, sid),
+            now + DEFAULT_USAGE_LIMIT_PARK_MS,
+            "no reset named parks the 60 s default"
+        );
+    }
+
+    /// 01a25be2: a real weekly reset (79 h) and the 8-day edge are returned as parsed.
+    #[test]
+    fn usage_limit_reset_within_8_days_is_returned_unchanged() {
+        let now = 1_800_000_000_000u64;
+        let sid = SessionId::new();
+        let h79 = now + 79 * 3_600_000;
+        assert_eq!(bounded_usage_limit_reset_ms(Some(h79), now, sid), h79);
+        let edge = now + MAX_USAGE_LIMIT_PARK_MS;
+        assert_eq!(bounded_usage_limit_reset_ms(Some(edge), now, sid), edge);
+        assert_eq!(
+            bounded_usage_limit_reset_ms(Some(now + 1), now, sid),
+            now + 1
+        );
+    }
 
     #[test]
     fn written_paths_cover_text_ref_tools() {
