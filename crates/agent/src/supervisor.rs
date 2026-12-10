@@ -7443,9 +7443,11 @@ impl Message<QueueReleaseHeld> for Agents {
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         match self.live(m.session) {
-            Some(LiveActor::Native(a)) => a.ask(ReleaseHeld).await.unwrap_or_default(),
+            Some(LiveActor::Native(a)) => {
+                a.ask(ReleaseHeld { ids: m.ids }).await.unwrap_or_default()
+            }
             #[cfg(not(target_os = "ios"))]
-            Some(LiveActor::Acp(a)) => a.ask(ReleaseHeld).await.unwrap_or_default(),
+            Some(LiveActor::Acp(a)) => a.ask(ReleaseHeld { ids: m.ids }).await.unwrap_or_default(),
             None => Vec::new(),
         }
     }
