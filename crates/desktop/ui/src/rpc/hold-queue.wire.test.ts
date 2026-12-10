@@ -1,5 +1,5 @@
 // The wire half of "Stop and hold queue": what `makeApi` over the real client puts on the socket (positional params,
-// openrpc `cancel(session, scope, reason, hold_queue)`, `queue_release_held(session)`, `queue_discard_held(session, ids?)`).
+// openrpc `cancel(session, scope, reason, hold_queue)`, `queue_release_held(session, ids?)`, `queue_discard_held(session, ids?)`).
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { makeApi } from '@/rpc/bindings/client'
@@ -63,16 +63,18 @@ test('cancel with hold_queue sends it as the 4th positional param; a plain Stop 
   expect(PARAM_NAMES.cancel).toEqual(['session', 'scope', 'reason', 'hold_queue'])
 })
 
-test('queue_release_held takes the session only; queue_discard_held the session and optionally the ids', async () => {
+test('queue_release_held and queue_discard_held take the session and optionally the ids', async () => {
   const { t, api: a } = await api()
   await a.queue_release_held('s1')
+  await a.queue_release_held('s1', ['i1'])
   await a.queue_discard_held('s1', ['i1'])
   await a.queue_discard_held('s1')
   expect(t.sent.map((r) => [r.method, r.params])).toEqual([
     ['queue_release_held', ['s1']],
+    ['queue_release_held', ['s1', ['i1']]],
     ['queue_discard_held', ['s1', ['i1']]],
     ['queue_discard_held', ['s1']],
   ])
-  expect(PARAM_NAMES.queue_release_held).toEqual(['session'])
+  expect(PARAM_NAMES.queue_release_held).toEqual(['session', 'ids'])
   expect(PARAM_NAMES.queue_discard_held).toEqual(['session', 'ids'])
 })
