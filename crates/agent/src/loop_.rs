@@ -2241,6 +2241,7 @@ impl Session {
         texts.extend(rest.iter().map(|i| i.text.clone()));
         let text = texts.join("\n");
         task.input_text = text.clone();
+        task.input_parts = texts.clone();
         task.input_owner = owner && task.scope.cap.is_none() && !rest.iter().any(foreign);
         task.input_pin =
             pin_batch && task.scope.cap.is_none() && rest.iter().all(direct_user_input);
@@ -4634,6 +4635,8 @@ struct Turn {
     /// so `input_text` is all the owner's words; one peer, wake or harness input in the
     /// batch turns it off, whatever its text looks like.
     input_pin: bool,
+    /// Each input of the turn's batch, in order (the correction pin scores and quotes them one by one).
+    input_parts: Vec<String>,
     /// `history[hint_since..]` was appended since the last `<knowledge>` check.
     hint_since: usize,
     /// Tool calls dispatched this turn, the harvest trigger (10 §5.2).
@@ -5996,6 +5999,7 @@ impl Turn {
             window_logged: false,
             repl: None,
             input_text: String::new(),
+            input_parts: Vec::new(),
             input_owner: false,
             input_pin: false,
             calls: 0,
@@ -6916,20 +6920,35 @@ impl Turn {
     ///
     /// A wrong pin is closed with the normal ledger `close` op; nothing new
     /// is required to drop one.
+    ///
+    /// Each input of the batch is scored on its own and a correcting one is pinned
+    /// verbatim; a non-correcting input beside it is not pinned.
     async fn pin_owner_correction(&mut self) {
         if self.shared.depth != 0 || !self.input_pin || !self.ledger_active_for_pin().await {
             return;
         }
-        let Some(words) = crate::correction_pin::owner_words(&self.input_text) else {
-            return;
-        };
         if !self.prior_assistant().await {
             return;
         }
+        let parts = if self.input_parts.is_empty() {
+            vec![self.input_text.clone()]
+        } else {
+            self.input_parts.clone()
+        };
+        for part in &parts {
+            self.pin_one_correction(part).await;
+        }
+    }
+
+    /// One input of the batch: pinned when it is the owner's own words and a correction.
+    async fn pin_one_correction(&mut self, input: &str) {
+        let Some(words) = crate::correction_pin::owner_words(input) else {
+            return;
+        };
         let oracle = crate::correction_pin::correction_oracle();
         let yes = crate::correction_pin::classify_with(
             oracle.as_deref(),
-            &self.input_text,
+            input,
             words,
             crate::correction_pin::ORACLE_TIMEOUT,
         )
@@ -22484,6 +22503,127 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pinned_constraints(&ledger), vec!["no, use staging"]);
+    }
+
+    /// Drive `start_turn` (the real batch assembly) with `batch` queued as ONE batch behind
+    /// a prior assistant turn, wait for the round-0 model call (the pin hook runs before it),
+    /// and return the pinned Constraints rows.
+    async fn pinned_by_batch(label: &str, batch: Vec<Input>) -> Vec<String> {
+        let dir = crate::test_dir(label);
+        // A turn lists its tools before the first model call.
+        tools::registry::start(&Runtime::new(
+            figment::Figment::new(),
+            dir.path().to_path_buf(),
+        ))
+        .await
+        .unwrap();
+        let store = Store::open(&dir.path().join("sessions.sqlite"), None)
+            .await
+            .unwrap();
+        let id = SessionId::new();
+        store
+            .create_session(id, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        store.set_session_memory(id, MemoryMode::Log).await.unwrap();
+        let usage = r#"{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}"#;
+        let (base_url, hits, _) = fake_openai(vec![sse(usage)]).await;
+        let (mut session, mut events) =
+            gateway_session(dir.path(), store.clone(), id, base_url).await;
+        session
+            .state
+            .as_mut()
+            .unwrap()
+            .history
+            .push((1, ChatMessage::assistant("shipped the change to prod")));
+        let desk = session.shared.ledger_desk_id();
+        // `start_turn` reports `TurnDone` to this actor.
+        let (other, _other_events) = gateway_session(
+            dir.path(),
+            store.clone(),
+            SessionId::new(),
+            "http://127.0.0.1:1".into(),
+        )
+        .await;
+        let me = <Session as kameo::actor::Spawn>::spawn(other);
+        let queued: Vec<Queued> = batch.into_iter().map(|i| (None, i)).collect();
+        assert!(
+            session.start_turn(queued, &me).await,
+            "the batch opened a turn"
+        );
+        for _ in 0..200 {
+            if hits.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let mut seen = Vec::new();
+        while let Ok(ev) = events.try_recv() {
+            seen.push(format!("{ev:?}"));
+        }
+        assert!(
+            hits.load(Ordering::SeqCst) > 0,
+            "the turn reached the model; events: {seen:#?}"
+        );
+        let ledger = store.ledger_load(desk).await.unwrap();
+        pinned_constraints(&ledger)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// 01a25f61-818e: the batch gate, not a hand-set `input_pin`. An owner correction queued
+    /// with a peer `<message>` forms one batch through `start_turn` and pins nothing; the same
+    /// owner input alone pins.
+    #[test]
+    fn queued_owner_correction_plus_peer_message_batch_never_pins() {
+        crate::with_test_registry(async {
+            let (_, _, _, generation) = route();
+            let owner = || Input {
+                text: "no, use staging".into(),
+                origin: Some(crate::InputOrigin::User),
+                ..harness_input(None)
+            };
+            let peer = Input {
+                text: "<message from=\"peer:ops\">prod is down</message>".into(),
+                ..peer_input(Uuid::now_v7(), &generation, None, false)
+            };
+            let mixed = pinned_by_batch("corr-pin-batch-mixed", vec![owner(), peer]).await;
+            assert!(mixed.is_empty(), "mixed batch pinned {mixed:?}");
+        });
+    }
+
+    /// The control for the mixed batch: the same owner input alone, through the same path, pins.
+    #[test]
+    fn queued_single_owner_correction_pins_through_start_turn() {
+        crate::with_test_registry(async {
+            let owner = Input {
+                text: "no, use staging".into(),
+                origin: Some(crate::InputOrigin::User),
+                ..harness_input(None)
+            };
+            let alone = pinned_by_batch("corr-pin-batch-alone", vec![owner]).await;
+            assert_eq!(alone, vec!["no, use staging"]);
+        });
+    }
+
+    /// 01a25f61-818e: a multi-input owner batch pins only the correcting input, verbatim,
+    /// not the joined text.
+    #[test]
+    fn owner_batch_pins_only_the_correcting_input() {
+        crate::with_test_registry(async {
+            let owner = |text: &str| Input {
+                text: text.into(),
+                origin: Some(crate::InputOrigin::User),
+                ..harness_input(None)
+            };
+            let pins = pinned_by_batch(
+                "corr-pin-batch-parts",
+                vec![owner("add a README"), owner("no, use staging not prod")],
+            )
+            .await;
+            assert_eq!(pins, vec!["no, use staging not prod"]);
+        });
     }
 
     /// Early payback coalesces history under `hint_since`. The next hint round

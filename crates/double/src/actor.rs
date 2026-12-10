@@ -358,7 +358,7 @@ impl agent::correction_pin::CorrectionOracle for DoubleCorrection {
 impl Double {
     /// P(true) for `double.correction`, cached by [`agent::correction_pin::correction_state`]
     /// so a turn's pin hook and this actor's `TurnStarted` hindsight share one model call.
-    /// `None` when the oracle errored: nothing is cached, so the next ask tries again.
+    /// `None` when the oracle errored or took longer than `ORACLE_TIMEOUT`: nothing is cached, so the next ask tries again.
     async fn correction_p(&mut self, text: &str) -> Option<f32> {
         let key: String = agent::correction_pin::correction_state(text)
             .chars()
@@ -378,13 +378,21 @@ impl Double {
                 state: key.clone(),
             },
         );
-        let p_true = match self.oracle.decide(ask).await {
-            Ok(d) => d
+        // The caller stops waiting at `ORACLE_TIMEOUT`; the actor must not wait longer, or one
+        // slow decision engine holds the mailbox for every other message. A timeout is an
+        // error here: `None`, nothing cached.
+        let decided = tokio::time::timeout(
+            agent::correction_pin::ORACLE_TIMEOUT,
+            self.oracle.decide(ask),
+        )
+        .await;
+        let p_true = match decided {
+            Ok(Ok(d)) => d
                 .probabilities
                 .iter()
                 .find(|(l, _)| l == "true")
                 .map_or(0.0, |(_, p)| *p),
-            Err(_) => return None,
+            Ok(Err(_)) | Err(_) => return None,
         };
         self.correction_cache.insert(key, p_true);
         Some(p_true)
@@ -2044,6 +2052,44 @@ mod tests {
             vec![allow, 1.0 - allow - 0.05, 0.05],
             Some(vec![1.0, 0.0, 0.0]),
         ))
+    }
+
+    /// 01a25f61-818e: a slow decision engine must not hold the actor's mailbox. While
+    /// `correction_p` waits on it, a cheap query is still answered, and the slow ask
+    /// ends as `None` (uncached) at the oracle limit, not after the engine returns.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slow_correction_oracle_does_not_block_the_mailbox() {
+        let o = oracle(0.9);
+        *o.delay.lock() = Duration::from_secs(5);
+        let h = Harness::new(o.clone(), 30).await;
+        let slow = {
+            let double = h.double.clone();
+            tokio::spawn(async move {
+                double
+                    .ask(CorrectionCheck("no, use staging".to_owned()))
+                    .await
+            })
+        };
+        // Let the slow ask reach the actor first.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let started = std::time::Instant::now();
+        h.double.ask(Status).await.unwrap();
+        let waited = started.elapsed();
+        assert!(
+            waited < Duration::from_secs(1),
+            "a second message waited {waited:?} behind the slow oracle"
+        );
+        let first = slow.await.unwrap().unwrap();
+        assert_eq!(first, None, "a timed-out oracle must not answer");
+        // Nothing was cached: once the engine is fast again the same text is answered.
+        *o.delay.lock() = Duration::ZERO;
+        let again = h
+            .double
+            .ask(CorrectionCheck("no, use staging".to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(again, Some(true), "the timeout must not be cached");
+        h.stop().await;
     }
 
     /// 01a2589c-da59: an oracle error is "could not answer" (`None`, the caller's cue

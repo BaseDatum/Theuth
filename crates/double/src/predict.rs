@@ -570,6 +570,8 @@ pub(crate) mod tests {
         pub fail: bool,
         /// Fail the next call only, then answer normally.
         pub fail_next: std::sync::atomic::AtomicBool,
+        /// Sleep this long before answering (a slow decision engine).
+        pub delay: Mutex<std::time::Duration>,
     }
 
     impl FakeOracle {
@@ -580,6 +582,7 @@ pub(crate) mod tests {
                 asks: Mutex::new(Vec::new()),
                 fail: false,
                 fail_next: std::sync::atomic::AtomicBool::new(false),
+                delay: Mutex::new(std::time::Duration::ZERO),
             }
         }
     }
@@ -587,6 +590,10 @@ pub(crate) mod tests {
     #[async_trait::async_trait]
     impl Oracle for FakeOracle {
         async fn decide(&self, ask: decision::Ask) -> anyhow::Result<decision::Decision> {
+            let delay = *self.delay.lock();
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
             if self.fail
                 || self
                     .fail_next
