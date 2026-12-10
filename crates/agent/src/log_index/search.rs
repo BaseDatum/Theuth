@@ -1707,6 +1707,7 @@ mod tests {
         assert_eq!(route_of("pump.rs"), sub("pump.rs"));
         assert_eq!(route_of("a::b"), sub("a::b"));
         assert_eq!(route_of("x[0]"), sub("x[0]"));
+        assert_eq!(route_of("[x]"), sub("[x]"));
         assert_eq!(route_of("k=v"), sub("k=v"));
         assert_eq!(route_of("eng-lead.rs"), sub("eng-lead.rs"));
 

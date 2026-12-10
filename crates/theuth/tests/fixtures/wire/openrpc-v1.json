@@ -51784,7 +51784,7 @@
           },
           "marker_bytes": {
             "default": 500,
-            "description": "Byte ceiling for a single rendered marker (120..=1,000).",
+            "description": "Byte ceiling for a single rendered marker (120..=1,000; default 500).",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -59444,7 +59444,7 @@
           },
           "marker_bytes": {
             "default": 500,
-            "description": "Byte ceiling for a single rendered marker (120..=1,000).",
+            "description": "Byte ceiling for a single rendered marker (120..=1,000; default 500).",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -73587,7 +73587,7 @@
           },
           "marker_bytes": {
             "default": 500,
-            "description": "Byte ceiling for a single rendered marker (120..=1,000).",
+            "description": "Byte ceiling for a single rendered marker (120..=1,000; default 500).",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
