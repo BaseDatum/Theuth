@@ -200821,6 +200821,20 @@
             "$ref": "#/components/schemas/method.agent.input.SessionId"
           },
           "x-theuth-aliases": []
+        },
+        {
+          "name": "ids",
+          "required": false,
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/method.agent.input.InputId"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
         }
       ],
       "result": {

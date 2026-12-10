@@ -467,7 +467,13 @@ pub struct QueuedInputs;
 /// ([`CancelTurn::hold_queue`]) to the normal drain, in their original order and ahead of
 /// anything queued since. Idle: the drain starts their turn now; a turn in flight takes them at
 /// its next batch boundary like any steer. Replies the ids released (empty = nothing was held).
-pub struct ReleaseHeld;
+/// `ids: None` releases every held input; `Some(ids)` only those (an id that is not held is
+/// skipped), still in their original held order; the rest stay held.
+#[derive(Clone, Debug, Default)]
+pub struct ReleaseHeld {
+    /// The held inputs to release; `None` = all.
+    pub ids: Option<Vec<InputId>>,
+}
 
 /// `ask` → `Result<String, String>`: hide the last turn; `Ok(first line)`.
 /// `Err("turn in flight" | "nothing to undo")`.
@@ -3278,13 +3284,24 @@ impl Message<ReleaseHeld> for Session {
 
     async fn handle(
         &mut self,
-        _: ReleaseHeld,
+        ReleaseHeld { ids: want }: ReleaseHeld,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         if self.held.is_empty() {
             return Vec::new();
         }
-        let held = std::mem::take(&mut self.held);
+        // `want` picks which held inputs go; both halves keep the held order.
+        let (held, kept): (Vec<Queued>, Vec<Queued>) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|(id, _)| match (&want, id) {
+                (None, _) => true,
+                (Some(w), Some(id)) => w.contains(id),
+                (Some(_), None) => false,
+            });
+        self.held = kept;
+        if held.is_empty() {
+            return Vec::new();
+        }
         let ids: Vec<InputId> = held.iter().filter_map(|(id, _)| *id).collect();
         // Older than anything queued since: they go to the front, in their own order.
         self.requeue_front(held);
