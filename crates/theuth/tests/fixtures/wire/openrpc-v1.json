@@ -143167,6 +143167,14 @@
             },
             "type": "array"
           },
+          "fallback": {
+            "default": [],
+            "description": "Usage-limit model fallback (`fallback:` in `agents/<name>.md`): in order, the\n`{harness?, model}` entries a desk — and its native children that name no\nmodel — continue on when the current model answers with a provider usage\nlimit. Empty = `roster.fallback`; a spent list falls through to the park.",
+            "items": {
+              "$ref": "#/components/schemas/method.roster.input.FallbackModel"
+            },
+            "type": "array"
+          },
           "isolated_memory": {
             "default": false,
             "description": "Local, separate knowledge bundle (196); independent of context memory mode.",
@@ -143853,6 +143861,27 @@
             "type": "object"
           }
         ]
+      },
+      "method.roster.input.FallbackModel": {
+        "description": "One entry of a per-agent `fallback:` list (`agents/<name>.md`, `roster.fallback`):\nthe model a desk, and its native children that named none, continue on when\nthe current one answers with a provider usage limit. `harness` names an\nexternal harness for the entry (`agy`, `omp`, ...); a native session applies\nonly entries without one.",
+        "properties": {
+          "harness": {
+            "default": null,
+            "description": "External harness for this entry; `None` = a native theuth session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "`provider/model` or a bare model id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
       },
       "method.roster.input.Kind": {
         "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<id>` for an open terminal.",
@@ -144655,6 +144684,14 @@
             },
             "type": "array"
           },
+          "fallback": {
+            "default": [],
+            "description": "Usage-limit model fallback (`fallback:` in `agents/<name>.md`): in order, the\n`{harness?, model}` entries a desk — and its native children that name no\nmodel — continue on when the current model answers with a provider usage\nlimit. Empty = `roster.fallback`; a spent list falls through to the park.",
+            "items": {
+              "$ref": "#/components/schemas/method.roster.output.FallbackModel"
+            },
+            "type": "array"
+          },
           "isolated_memory": {
             "default": false,
             "description": "Local, separate knowledge bundle (196); independent of context memory mode.",
@@ -144896,6 +144933,7 @@
           "memory_effort",
           "streams",
           "suggestions",
+          "fallback",
           "limits",
           "body"
         ],
@@ -146177,6 +146215,28 @@
         "required": [
           "engine",
           "file"
+        ],
+        "type": "object"
+      },
+      "method.roster.output.FallbackModel": {
+        "description": "One entry of a per-agent `fallback:` list (`agents/<name>.md`, `roster.fallback`):\nthe model a desk, and its native children that named none, continue on when\nthe current one answers with a provider usage limit. `harness` names an\nexternal harness for the entry (`agy`, `omp`, ...); a native session applies\nonly entries without one.",
+        "properties": {
+          "harness": {
+            "default": null,
+            "description": "External harness for this entry; `None` = a native theuth session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "`provider/model` or a bare model id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "harness",
+          "model"
         ],
         "type": "object"
       },
@@ -147684,6 +147744,14 @@
             },
             "type": "array"
           },
+          "fallback": {
+            "default": [],
+            "description": "Usage-limit model fallback (`fallback:` in `agents/<name>.md`): in order, the\n`{harness?, model}` entries a desk — and its native children that name no\nmodel — continue on when the current model answers with a provider usage\nlimit. Empty = `roster.fallback`; a spent list falls through to the park.",
+            "items": {
+              "$ref": "#/components/schemas/method.roster.receiver.FallbackModel"
+            },
+            "type": "array"
+          },
           "isolated_memory": {
             "default": false,
             "description": "Local, separate knowledge bundle (196); independent of context memory mode.",
@@ -149143,6 +149211,27 @@
         "required": [
           "engine",
           "file"
+        ],
+        "type": "object"
+      },
+      "method.roster.receiver.FallbackModel": {
+        "description": "One entry of a per-agent `fallback:` list (`agents/<name>.md`, `roster.fallback`):\nthe model a desk, and its native children that named none, continue on when\nthe current one answers with a provider usage limit. `harness` names an\nexternal harness for the entry (`agy`, `omp`, ...); a native session applies\nonly entries without one.",
+        "properties": {
+          "harness": {
+            "default": null,
+            "description": "External harness for this entry; `None` = a native theuth session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "`provider/model` or a bare model id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model"
         ],
         "type": "object"
       },

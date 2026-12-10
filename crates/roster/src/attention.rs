@@ -4001,6 +4001,7 @@ mod tests {
                 memory_effort: None,
                 streams: 1,
                 suggestions: false,
+                fallback: Vec::new(),
                 limits: None,
                 profiles: None,
                 tools_extra: Vec::new(),

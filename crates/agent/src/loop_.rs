@@ -582,7 +582,35 @@ pub struct Titled;
 pub struct UserTitled;
 
 /// `tell`: switch the model; takes effect on the next model call, mid-turn included.
-pub struct SwitchModel(pub Resolved);
+///
+/// The second field is `true` when a person picked it (`/model`, the model
+/// picker): the usage-limit fallback list then never replaces it
+/// ([`FallbackState`]); the roster's configured-model switch sends `false`.
+pub struct SwitchModel(pub Resolved, pub bool);
+
+/// `tell`: the usage-limit fallback list of this session, already resolved
+/// through the catalog, and the model id it was set against (`primary`: the
+/// list applies while the session runs on it). Sent by the supervisor with
+/// [`crate::SetDeskFallback`] and when a desk's configured model changes.
+pub(crate) struct SetFallback {
+    pub(crate) list: Vec<Resolved>,
+    pub(crate) primary: Option<String>,
+}
+
+/// Per-session usage-limit model fallback. The list applies only while the
+/// session runs on `primary` (or on the entry it advanced to itself) and no
+/// person picked a model: `explicit` is set by a user [`SwitchModel`]. Entries
+/// are consumed in order; an exhausted or empty list changes nothing and the
+/// usage-limit park stands.
+#[derive(Default)]
+pub(crate) struct FallbackState {
+    list: Vec<Resolved>,
+    primary: Option<String>,
+    next: usize,
+    explicit: bool,
+    /// The model id this state last advanced the session to.
+    last: Option<String>,
+}
 
 /// `tell` (177 E6): the catalog was reloaded (a provider listing, model
 /// limits). The session's model takes its new entry — its next call sees the
@@ -1264,6 +1292,8 @@ struct Shared {
     /// [`SetDeskSuggestions`]: whether this desk session's agent opted into
     /// "What's next?" suggestions for person-typed UI turns.
     desk_suggestions: Arc<std::sync::atomic::AtomicBool>,
+    /// Usage-limit model fallback ([`FallbackState`]); shared with the running turn.
+    fallback: Arc<parking_lot::Mutex<FallbackState>>,
     /// Live per-turn flag: `true` only while this session has an in-flight turn
     /// opened by a direct owner-typed message (`Turn::user_opened`), cleared on drop.
     direct_owner_turn: Arc<std::sync::atomic::AtomicBool>,
@@ -1550,6 +1580,7 @@ impl Session {
                 title_pinned: Arc::default(),
                 talking: Arc::default(),
                 desk_suggestions: Arc::default(),
+                fallback: Arc::default(),
                 direct_owner_turn: Arc::default(),
                 nudges: Arc::default(),
                 turns_entered: Arc::default(),
@@ -1622,6 +1653,17 @@ impl Session {
     /// 125 §4.1: this session is the hidden advisor child (`kind = advisor`).
     pub(crate) fn with_kind(mut self, kind: SessionKind) -> Self {
         self.shared.kind = kind;
+        self
+    }
+
+    /// Seed the usage-limit fallback list ([`FallbackState`]): `list` is applied while the
+    /// session runs on `primary`.
+    pub(crate) fn with_fallback(self, list: Vec<Resolved>, primary: Option<String>) -> Self {
+        *self.shared.fallback.lock() = FallbackState {
+            list,
+            primary,
+            ..FallbackState::default()
+        };
         self
     }
 
@@ -4078,9 +4120,17 @@ impl Message<SwitchModel> for Session {
 
     async fn handle(
         &mut self,
-        SwitchModel(model): SwitchModel,
+        SwitchModel(model, explicit): SwitchModel,
         _: &mut Context<Self, Self::Reply>,
     ) {
+        {
+            let mut fb = self.shared.fallback.lock();
+            fb.explicit = explicit;
+            if !explicit {
+                fb.next = 0;
+                fb.last = None;
+            }
+        }
         // read-file-images §2: picking a model (again) is the user's way to
         // send it images again after its provider refused one.
         mark_images(&self.shared, &model.id, false).await;
@@ -4088,6 +4138,22 @@ impl Message<SwitchModel> for Session {
         let effort = current.effort.take();
         *current = Current::new(model, None, &self.shared.client, &self.shared.auth);
         current.effort = effort;
+    }
+}
+
+impl Message<SetFallback> for Session {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        SetFallback { list, primary }: SetFallback,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        let mut fb = self.shared.fallback.lock();
+        fb.list = list;
+        fb.primary = primary;
+        fb.next = 0;
+        fb.last = None;
     }
 }
 
@@ -6673,6 +6739,90 @@ impl Turn {
             message,
         })
         .await;
+    }
+
+    /// A provider usage limit hit `from`: continue on the next entry of the
+    /// session's `fallback:` list, returning `true` (the round is retried on it).
+    /// `false` — the caller parks — when the list is empty or spent, a person
+    /// picked the model (`/model`), or the session is no longer on the model the
+    /// list was set against. Only the usage-limit classifier reaches this.
+    async fn advance_fallback(&mut self, from: &Current, err: &str) -> bool {
+        let picked = {
+            let mut fb = self.shared.fallback.lock();
+            if fb.explicit {
+                return false;
+            }
+            let applies = fb.primary.as_deref().is_none_or(|p| p == from.model.id)
+                || fb.last.as_deref() == Some(from.model.id.as_str());
+            if !applies {
+                return false;
+            }
+            // An entry naming the model that just failed is no way out.
+            while fb.next < fb.list.len() && fb.list[fb.next].id == from.model.id {
+                fb.next += 1;
+            }
+            if fb.next >= fb.list.len() {
+                return false;
+            }
+            let r = fb.list[fb.next].clone();
+            fb.next += 1;
+            fb.last = Some(r.id.clone());
+            (r, fb.next, fb.list.len())
+        };
+        let (next, n, total) = picked;
+        let stored_effort = self
+            .shared
+            .store
+            .session(self.shared.id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|row| row.effort);
+        let keep_effort = stored_effort.as_deref().is_none_or(|e| {
+            next.model
+                .as_ref()
+                .is_none_or(|m| m.validate_effort(e).is_ok())
+        });
+        {
+            let mut current = self.shared.model.lock().unwrap_or_else(|p| p.into_inner());
+            let effort = current.effort.take().filter(|_| keep_effort);
+            *current = Current::new(next.clone(), None, &self.shared.client, &self.shared.auth);
+            current.effort = effort;
+        }
+        if let Some(e) = &self.shared.endless {
+            e.set_session_model(
+                self.shared.id,
+                Some(next.clone()),
+                stored_effort
+                    .as_deref()
+                    .filter(|_| keep_effort)
+                    .and_then(crate::effort_of),
+            );
+        }
+        if let Err(e) = self.shared.store.set_model(self.shared.id, &next.id).await {
+            tracing::warn!(session = %self.shared.id, "model fallback: set_model: {e:#}");
+        }
+        tracing::info!(
+            session = %self.shared.id,
+            from = %from.model.id,
+            to = %next.id,
+            step = n,
+            of = total,
+            "model fallback: usage limit on {}; continuing on {}: {err}",
+            from.model.id,
+            next.id
+        );
+        self.publish(AgentEvent::ModelChanged {
+            session: self.shared.id,
+            model: next.id.clone(),
+        })
+        .await;
+        self.error(format!(
+            "model fallback: {} hit a usage limit; continuing on {} (fallback {n} of {total})",
+            from.model.id, next.id
+        ))
+        .await;
+        true
     }
 
     fn model(&self) -> Current {
@@ -11743,6 +11893,11 @@ impl Turn {
                 return Round::Stop("end_turn".into());
             }
             Err(Abort::UsageLimit { resume_at, err }) => {
+                // Item 2 (01a25c67): the agent's `fallback:` list gets the first
+                // go; an exhausted or empty list falls through to the park.
+                if self.advance_fallback(&current, &err).await {
+                    return Round::Retry;
+                }
                 return Round::Park { resume_at, err };
             }
         };
@@ -15586,6 +15741,10 @@ mod notebook_ctx_tests;
 /// 109 W1: the journal's write points, the §4.2 resume rules and the §11.1 crash matrix.
 #[cfg(test)]
 mod durability_tests;
+
+/// 01a25c67: the per-agent usage-limit `fallback:` list against a fake provider.
+#[cfg(test)]
+mod fallback_tests;
 
 #[cfg(test)]
 pub(crate) mod advisor_tests;

@@ -99,16 +99,16 @@ use crate::{
     ListProviders, ListQueued, ListSessions, ListSkills, LoadSession, LoadSkill, Loaded, Login,
     LoginFinished, LoginInfo, Logout, MarkDesk, ModelInfo, NewRootSession, NewSession,
     OwnerBroadcast, OwnerCreateSession, OwnerSendInput, OwnerSteer, OwnerUseSkill, PinSession,
-    PinTitle, ProviderInfo, QueueDiscardHeld, QueueReleaseHeld, QueuedInput, ReadSession, Redo, RefreshProviderModels, RefreshedModels,
-    Regenerate, RemoveContext, RemoveProvider, RemoveSkill, RenameSession, ResetRuntime,
-    ResolveModel, SearchRefresh, SearchSessionPage, SendInput, SessionActivity,
-    SessionContextBreakdown, SessionModel, SessionRead, SessionSummary, SetCompactStyle,
-    SetCompaction, SetDeskModel, SetDeskSuggestions, SetEffort, SetEscalateModel, SetMaxSalvages,
-    SetMaxToolRounds, SetModel, SetPeerChainLimit, SetStreamIdle, SetSubagentModel,
-    SetSubagentTimeout, SetTalk, SetTitleModel, SetToolset, SetVisionModel, ShowPrompt, SideCall,
-    SideCallable, SideReply, SkillBody, SkillMeta, Steer, TALK_COALESCE_MS, TALK_PARK_CAP_MS,
-    TalkLive, TrimAssistant, Undo, UseSkill, UserRenameSession, Withdraw, cost::CallKind,
-    effort_of,
+    PinTitle, ProviderInfo, QueueDiscardHeld, QueueReleaseHeld, QueuedInput, ReadSession, Redo,
+    RefreshProviderModels, RefreshedModels, Regenerate, RemoveContext, RemoveProvider, RemoveSkill,
+    RenameSession, ResetRuntime, ResolveModel, SearchRefresh, SearchSessionPage, SendInput,
+    SessionActivity, SessionContextBreakdown, SessionModel, SessionRead, SessionSummary,
+    SetCompactStyle, SetCompaction, SetDeskFallback, SetDeskModel, SetDeskSuggestions, SetEffort,
+    SetEscalateModel, SetMaxSalvages, SetMaxToolRounds, SetModel, SetPeerChainLimit, SetStreamIdle,
+    SetSubagentModel, SetSubagentTimeout, SetTalk, SetTitleModel, SetToolset, SetVisionModel,
+    ShowPrompt, SideCall, SideCallable, SideReply, SkillBody, SkillMeta, Steer, TALK_COALESCE_MS,
+    TALK_PARK_CAP_MS, TalkLive, TrimAssistant, Undo, UseSkill, UserRenameSession, Withdraw,
+    cost::CallKind, effort_of,
 };
 #[cfg(not(target_os = "ios"))]
 use crate::{
@@ -213,6 +213,9 @@ pub struct Agents {
     desk_efforts: HashMap<SessionId, String>,
     /// Desk session → its agent's `suggestions` setting ([`SetDeskSuggestions`]).
     desk_suggestions: HashMap<SessionId, bool>,
+    /// Desk session → its agent's usage-limit `fallback:` list ([`SetDeskFallback`]); a native
+    /// child of the desk spawned without a `model` starts with the same list.
+    desk_fallbacks: HashMap<SessionId, Vec<crate::FallbackModel>>,
     /// Live vision fallback model (52 §3.1); `None` = no fallback. Shared with
     /// every native session once the loop consults it; snapshot, never hold
     /// the lock across an await.
@@ -1611,6 +1614,7 @@ impl Agents {
         } else {
             None
         };
+        let mut inherited_fallback: Vec<crate::FallbackModel> = Vec::new();
         let (model, effort, state, parent, resumed) = match row {
             Some(row) => {
                 let (epoch, head, history) = store.frame(id).await?;
@@ -1673,6 +1677,14 @@ impl Agents {
                             .or_else(|| self.default_effort.clone()),
                     ),
                 };
+                // 01a25c67: a native child of a desk that names no `model` runs on the
+                // desk's model, so it carries the desk's usage-limit `fallback:` list.
+                if pick.0.is_none()
+                    && let Some((p, _)) = parent
+                    && let Some(l) = self.desk_fallbacks.get(&p)
+                {
+                    inherited_fallback = l.clone();
+                }
                 let model = self.resolve_model(model);
                 // 148 R1 F6: an inherited default effort (not a pick) that the
                 // chosen model does not take would 400 the first call: drop it,
@@ -1764,6 +1776,13 @@ impl Agents {
             },
             None => None,
         };
+        let (fallback_list, fallback_primary) = match self.desk_fallbacks.get(&id) {
+            Some(l) => (self.resolve_fallback(id, l), Some(self.desk_primary(id))),
+            None => (
+                self.resolve_fallback(id, &inherited_fallback),
+                Some(model.0.id.clone()),
+            ),
+        };
         let desk_suggestions = self.desk_suggestions.get(&id).copied().unwrap_or_else(|| {
             desk.as_deref()
                 .zip(self.identity.as_ref())
@@ -1809,6 +1828,7 @@ impl Agents {
         )
         .with_kind(kind)
         .with_desk_suggestions(desk_suggestions)
+        .with_fallback(fallback_list, fallback_primary)
         .with_stream(stream_of, stream_label)
         .with_advisor(advised)
         .with_budget(budget)
@@ -16016,6 +16036,7 @@ impl Message<MarkDesk> for Agents {
             self.desk_models.remove(&m.session);
             self.desk_efforts.remove(&m.session);
             self.desk_suggestions.remove(&m.session);
+            self.desk_fallbacks.remove(&m.session);
         }
         if let Some(name) = &m.agent {
             #[derive(serde::Deserialize, Default)]
@@ -16098,6 +16119,9 @@ impl Message<SetDeskModel> for Agents {
             .clone()
             .unwrap_or_else(|| self.default_model.clone());
         self.desk_models.insert(m.session, m.model);
+        if self.desk_fallbacks.contains_key(&m.session) {
+            self.push_fallback(m.session).await;
+        }
         let effort = self.desk_effort(m.session, &model, m.effort);
         let had = match &effort {
             Some(e) => self.desk_efforts.insert(m.session, e.clone()),
@@ -16120,6 +16144,68 @@ impl Message<SetDeskEffort> for Agents {
         let model = m.model.unwrap_or_else(|| self.default_model.clone());
         let effort = self.desk_effort(m.session, &model, m.effort);
         self.put_desk_effort(m.session, &model, effort).await;
+    }
+}
+
+impl Message<SetDeskFallback> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: SetDeskFallback, _: &mut Context<Self, Self::Reply>) {
+        if m.fallback.is_empty() {
+            self.desk_fallbacks.remove(&m.session);
+        } else {
+            self.desk_fallbacks.insert(m.session, m.fallback);
+        }
+        self.push_fallback(m.session).await;
+    }
+}
+
+impl Agents {
+    /// A desk's configured model id (the one its `fallback:` list is set against).
+    fn desk_primary(&self, desk: SessionId) -> String {
+        self.desk_models
+            .get(&desk)
+            .and_then(|m| m.clone())
+            .unwrap_or_else(|| self.default_model.clone())
+    }
+
+    /// `list` resolved through the catalog for a native session's usage-limit
+    /// fallback: an entry that names an external harness, or a model the catalog
+    /// does not resolve or has no credentials for, is skipped (and logged).
+    fn resolve_fallback(&self, session: SessionId, list: &[crate::FallbackModel]) -> Vec<Resolved> {
+        let mut out = Vec::new();
+        for f in list {
+            if let Some(h) = &f.harness {
+                tracing::debug!(%session, harness = %h, model = %f.model, "fallback entry names an external harness; a native session skips it");
+                continue;
+            }
+            match self.resolve_keyed(&f.model) {
+                Ok(r) => out.push(r),
+                Err(e) => {
+                    tracing::warn!(%session, model = %f.model, "fallback entry skipped: {e}");
+                }
+            }
+        }
+        out
+    }
+
+    /// Hand the live native session `id` its fallback list (resolved) and the
+    /// model it was set against; a no-op for a session that is not live.
+    async fn push_fallback(&self, id: SessionId) {
+        let Some(LiveActor::Native(actor)) = self.live(id) else {
+            return;
+        };
+        let list = self
+            .desk_fallbacks
+            .get(&id)
+            .map(|l| self.resolve_fallback(id, l))
+            .unwrap_or_default();
+        let _ = actor
+            .tell(crate::loop_::SetFallback {
+                list,
+                primary: Some(self.desk_primary(id)),
+            })
+            .await;
     }
 }
 
@@ -16316,6 +16402,7 @@ impl Message<DeleteSession> for Agents {
             self.desk_models.remove(id);
             self.desk_efforts.remove(id);
             self.desk_suggestions.remove(id);
+            self.desk_fallbacks.remove(id);
             self.parked.remove(id);
             self.parking.remove(id);
             self.attached_terminals.remove(id);
@@ -16721,7 +16808,7 @@ impl Agents {
                 return Err(NOT_NATIVE_OPTION.into());
             }
             let actor = self.actor(id).await?.native()?.clone();
-            let _ = actor.tell(SwitchModel(resolved.clone())).await;
+            let _ = actor.tell(SwitchModel(resolved.clone(), m.manual)).await;
             // An effort the new model does not take would 400 its next call: drop it.
             let drop_effort = row.effort.as_ref().is_some_and(|e| {
                 resolved
@@ -19961,6 +20048,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             desk_models: HashMap::new(),
             desk_efforts: HashMap::new(),
             desk_suggestions: HashMap::new(),
+            desk_fallbacks: HashMap::new(),
             vision_model: Arc::new(RwLock::new(vision_model)),
             escalate_model: Arc::new(RwLock::new(escalate_model)),
             approval_model: Arc::new(RwLock::new(approval_model)),
@@ -21946,6 +22034,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         desk_models: HashMap::new(),
         desk_efforts: HashMap::new(),
         desk_suggestions: HashMap::new(),
+        desk_fallbacks: HashMap::new(),
         running: HashSet::new(),
         running_turn_seq: HashMap::new(),
         #[cfg(not(target_os = "ios"))]
@@ -23567,6 +23656,13 @@ pub(crate) mod tests {
 
     /// [`agents_with`] over `dir`'s store opened as mesh engine `engine`
     /// (69 P: two of these, each holding the other's rows, are two engines).
+    /// [`agents_on`] whose providers named `ns` hold credentials (a fake gateway's).
+    pub(crate) async fn agents_with_keys(dir: PathBuf, ns: &'static str) -> Agents {
+        let mut a = agents_on(dir, None, false).await;
+        a.configured = Arc::new(move |n: &str| n == ns);
+        a
+    }
+
     pub(crate) async fn agents_on(
         dir: PathBuf,
         engine: Option<&str>,

@@ -183,7 +183,11 @@ type Holds = (Arc<AtomicBool>, Arc<AtomicBool>);
 /// registered over the hits directory `hits`, and their hold switches. With
 /// `crash`, each body carries its own `call.<i>.mid` point (the env var
 /// names at most one of them).
-async fn registry(dir: &Path, hits: &Path, crash: bool) -> (ActorRef<ToolRegistry>, Holds) {
+pub(super) async fn registry(
+    dir: &Path,
+    hits: &Path,
+    crash: bool,
+) -> (ActorRef<ToolRegistry>, Holds) {
     std::fs::create_dir_all(hits).unwrap();
     let cfg = figment::Figment::new().merge(figment::providers::Serialized::defaults(json!({
         "tools": {"policy": {"read_only": "allow", "mutating": "allow", "destructive": "allow"}}
