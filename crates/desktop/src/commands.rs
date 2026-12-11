@@ -338,6 +338,18 @@ pub async fn media_notes_write(
     Ok(())
 }
 
+/// Open one of theuth's own directories (`<data_dir>/plugins/<name>`, a cell's run folder, the artifact
+/// directory) in the OS file manager. The roots, and the refusal that names the path and every root it
+/// was checked against, are [`crate::open_path`]'s; `tauri-plugin-opener`'s own `open_path` refuses
+/// with the path alone.
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn open_path(path: PathBuf) -> Result<(), String> {
+    let resolved = crate::open_path::resolve(&path, &crate::launch::data_dir())?;
+    platform::open::open_path(&resolved)
+        .map_err(|e| format!("could not open {}: {e}", resolved.display()))
+}
+
 #[cfg(desktop)]
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,

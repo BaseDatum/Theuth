@@ -30,7 +30,8 @@
         { "path": "$HOME/.theuth/artifacts/**" },
         { "path": "$HOME/.theuth/files/**" },
         { "path": "$HOME/.theuth/cells/**" },
-        { "path": "$HOME/.theuth/skills/**" }
+        { "path": "$HOME/.theuth/skills/**" },
+        { "path": "$HOME/.theuth/plugins/**" }
       ]
     },
     "core:tray:allow-get-by-id",

@@ -7,7 +7,7 @@ import { useQuerySupport } from '@/rpc/capabilities'
 // the switch shows.
 
 import { useQuery } from '@tanstack/react-query'
-import { openPath } from '@tauri-apps/plugin-opener'
+import { openPath } from '@/lib/open-path'
 import { type ReactNode, useState } from 'react'
 import { openLink } from '@/lib/open-link'
 import { notify as toast } from '@/lib/notify'
