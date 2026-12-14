@@ -182,6 +182,17 @@ function detailOf(summary: GraphSummary, extra?: Partial<GraphDetail>): GraphDet
 
 const legacy = (): Discovery => ({ ...disconnected(), phase: 'legacy' })
 
+/** Wait for an async effect to land (the shared shiki loads its YAML grammar as a chunk), flushing React in `act`. */
+async function until(done: () => boolean, ms = 10_000): Promise<boolean> {
+  for (let waited = 0; !done(); waited += 25) {
+    if (waited > ms) return false
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 25))
+    })
+  }
+  return true
+}
+
 let unmount = async () => {}
 async function mount(selectedName?: string): Promise<HTMLElement> {
   const host = document.createElement('div')
@@ -311,6 +322,53 @@ describe('GraphsView (243 §3 E)', () => {
     })
     await flush()
     expect(api['graphs.discard']).toHaveBeenCalledWith('software-feature')
+  })
+
+  test('definition file source renders highlighted YAML tokens', async () => {
+    const draftSummary: GraphSummary = {
+      name: 'custom-qa',
+      title: 'Custom QA',
+      description: 'Agent drafted QA pipeline',
+      for: ['qa'],
+      status: 'draft',
+      latest_version: null,
+      pending_edit: false,
+      builtin: false,
+      error: null,
+      proposed_by: 'agent:eng-lead',
+    }
+    const text = [
+      '---',
+      'title: Custom QA',
+      'description: Agent drafted QA pipeline',
+      'status: draft',
+      'stages:',
+      '  do:',
+      '    role: doer',
+      '---',
+      'Guidance for the doer.',
+      '',
+    ].join('\n')
+    api['graphs.list'].mockResolvedValue([draftSummary])
+    api['graphs.get'].mockResolvedValue(detailOf(draftSummary, { text }))
+
+    const host = await mount('custom-qa')
+    const source = host.querySelector('[data-slot="graph-source"]')
+    expect(source, 'the definition file panel').not.toBeNull()
+    // The file's own text is what shows before (and if) the grammar loads.
+    expect(source?.textContent).toContain('title: Custom QA')
+
+    // ...then the shared shiki (`lib/shiki.ts`, the chat-cell highlighter) renders the YAML as themed tokens.
+    const keyLit = await until(() =>
+      [...(source?.querySelectorAll('span.shiki') ?? [])].some((s) => s.textContent?.includes('title')),
+    )
+    expect(keyLit, 'YAML key `title` as a shiki token').toBe(true)
+    const tokens = [...(source?.querySelectorAll('span.shiki') ?? [])]
+    expect(tokens.length).toBeGreaterThan(3)
+    expect(tokens.every((t) => t.getAttribute('style')?.includes('--shiki-light'))).toBe(true)
+    // Nothing is dropped on the way through the highlighter.
+    expect(source?.textContent).toContain('role: doer')
+    expect(source?.textContent).toContain('Guidance for the doer.')
   })
 
   test('subscribes to graphs.changed@1 and refreshes list live', async () => {

@@ -1,6 +1,7 @@
 import { useNavigate } from '@tanstack/react-router'
 import { Check, ChevronLeft, Lock, Shield, Trash2, TriangleAlert, Workflow, Wrench } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { CodeTokens } from '@/components/cells/CodeTokens'
 import { SectionBand } from '@/components/nav/SectionBand'
 import { SectionRow } from '@/components/nav/SectionRow'
 import { Badge } from '@/components/ui/badge'
@@ -500,8 +501,13 @@ function GraphDetailPanel({
           <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-fg-secondary select-none hover:text-foreground">
             Definition file ({summary.name}.md)
           </summary>
-          <pre className="overflow-x-auto border-t border-border-subtle p-3 font-mono text-xs leading-5 text-fg-secondary">
-            {detail.text}
+          {/* YAML front matter through the shared shiki (`cells/CodeTokens`, the chat-cell highlighter): plain text
+              until its grammar loads, then the editor's colours, with the file's own text as the fallback. */}
+          <pre
+            data-slot="graph-source"
+            className="overflow-x-auto border-t border-border-subtle p-3 font-mono text-xs leading-5 text-fg-secondary"
+          >
+            <CodeTokens code={detail.text} lang="yaml" />
           </pre>
         </details>
       )}
