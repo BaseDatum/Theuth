@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
 import { DiagramFrame } from './DiagramFrame'
 import { BareSurface } from './surface/bare'
+import { ScrollZoomNeedsModifier } from './surface/scroll-zoom'
 
 // The frame reads the connection, the CSS tokens and the tooltip provider; none exist off the DOM.
 vi.mock('@/lib/notify', () => ({ notify: Object.assign(vi.fn(), { message: vi.fn(), error: vi.fn() }) }))
@@ -41,6 +42,21 @@ test('the controls stay reachable without the card: labelled buttons, revealed o
   // The label is a quiet header with no fill.
   expect(html).toMatch(/<div class="[^"]*font-mono[^"]*">graph<\/div>/)
   expect(html).not.toMatch(/<div class="[^"]*bg-[^"]*font-mono/)
+})
+
+test('the session view gates wheel-zoom to the platform gesture; a fill host and a whiteboard card keep any-wheel zoom', () => {
+  const gated = (props: { fill?: boolean } = {}) =>
+    renderToStaticMarkup(createElement(ScrollZoomNeedsModifier.Provider, { value: true }, createElement(DiagramFrame, { name: 'g-1', label: 'graph', kind: 'graph-block', ...props }, svg())))
+  const html = gated()
+  expect(html).toContain('data-wheel-zoom="modifier"')
+  expect(html).toMatch(/aria-label="Diagram; drag to pan, (⌘|Ctrl)\+scroll or pinch to zoom, double-click to reset"/)
+  // Outside the session view (a pane, a window, a whiteboard card, fullscreen, an artifact view): today's wheel-zooms.
+  expect(frame()).not.toContain('data-wheel-zoom')
+  expect(gated({ fill: true })).not.toContain('data-wheel-zoom')
+  const bare = renderToStaticMarkup(
+    createElement(ScrollZoomNeedsModifier.Provider, { value: true }, createElement(BareSurface.Provider, { value: true }, createElement(DiagramFrame, { name: 'g-1', label: 'graph', kind: 'graph-block' }, svg()))),
+  )
+  expect(bare).not.toContain('data-wheel-zoom')
 })
 
 test('a fill host (panel, artifact view) keeps its card; a whiteboard card stays the bare frame it was', () => {

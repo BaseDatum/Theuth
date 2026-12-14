@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { rasterize, standalone } from '@/lib/diagram-export'
+import { isApple } from '@/lib/chord'
 import { diagramTokens } from '@/lib/diagram-theme'
 import { isLocal, saveBlob } from '@/lib/files'
 import { noSidebarSwipe } from '@/lib/sidebar-swipe'
@@ -20,6 +21,7 @@ import { Reserve } from './Reserve'
 import { useScopedDisclosure } from './disclosure'
 import { FenceContext } from './surface/FenceContext'
 import { useBare } from './surface/bare'
+import { useScrollZoomNeedsModifier } from './surface/scroll-zoom'
 
 // Design 30 §8.3, 65 §3.4: the frame every diagram card shares — pan/zoom surface, hover toolbar (Copy PNG · Save PNG… ·
 // Save SVG… · Fullscreen) and the fullscreen dialog (a `diagram` tile in a tiling chat pane, `kinds/diagram`). The content
@@ -41,11 +43,16 @@ function zoomAt(view: View, p: { x: number; y: number }, k: number): View {
 /** What a frame draws: mermaid's sanitised markup, or a React-rendered svg. */
 type Content = { svg: string; children?: undefined } | { svg?: undefined; children: ReactNode }
 
+/** The zoom gesture as the platform spells it, for the surface's label: ⌘ on Apple, Ctrl elsewhere. */
+const zoomGesture = (): string => (typeof navigator !== 'undefined' && isApple() ? '⌘+scroll' : 'Ctrl+scroll')
+
 /**
  * Pan/zoom surface (30 §8.3): wheel zooms about the cursor, one pointer drags, two pointers pinch about their
  * midpoint (pointer events, so the same code serves mouse, trackpad and fingers), double-click goes home.
  * The content box is the surface's own box with `transform-origin: 0 0`, so surface coordinates are content
  * coordinates at `HOME`. `fill` sizes the svg to the surface (fullscreen); inline it keeps its natural height.
+ * `wheelZoom` is the owner's 2026-12-11 rule for the session view: read there, a plain wheel scrolls the transcript
+ * and only the platform's zoom gesture (or a pinch) zooms the diagram; every other host keeps `always`.
  */
 export function Surface({
   content,
@@ -53,12 +60,18 @@ export function Surface({
   onView,
   fill,
   contentRef,
+  wheelZoom = 'always',
 }: {
   content: Content
   view: View
   onView: (f: (v: View) => View) => void
   fill?: boolean
   contentRef?: React.RefObject<HTMLDivElement | null>
+  /** `always`: any wheel over the surface zooms it (a tile, a popped window, a whiteboard card, fullscreen, an artifact
+   * view). `modifier`: only ⌘+scroll on Apple / Ctrl+scroll elsewhere zooms; a plain wheel scrolls the page. A trackpad
+   * pinch arrives as a wheel with `ctrlKey`, so it zooms under both — fingers on a touch screen pinch through the
+   * pointer handlers either way. */
+  wheelZoom?: 'always' | 'modifier'
 }) {
   const ref = useRef<HTMLDivElement>(null)
   /** Active pointers by id, in surface coordinates. */
@@ -83,6 +96,9 @@ export function Surface({
   useEffect(() => {
     const el = ref.current!
     const wheel = (e: WheelEvent) => {
+      // A plain wheel over a diagram in the session view belongs to the transcript (owner, 2026-12-11): let it bubble
+      // and scroll. The zoom gesture — ⌘ on Apple, Ctrl elsewhere, which is also what a trackpad pinch sends — zooms.
+      if (wheelZoom === 'modifier' && !e.ctrlKey && !e.metaKey) return
       e.preventDefault()
       const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY
       onView((v) => zoomAt(v, local(e), Math.exp(-dy * 0.0025)))
@@ -95,7 +111,7 @@ export function Surface({
       el.removeEventListener('wheel', wheel)
       el.removeEventListener('touchmove', touch)
     }
-  }, [onView])
+  }, [onView, wheelZoom])
 
   const down = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return
@@ -122,9 +138,14 @@ export function Surface({
     <div
       ref={ref}
       data-pinch-zoom="exempt"
+      data-wheel-zoom={wheelZoom === 'modifier' ? 'modifier' : undefined}
       role="application"
       {...noSidebarSwipe}
-      aria-label="Diagram; drag to pan, scroll or pinch to zoom, double-click to reset"
+      aria-label={
+        wheelZoom === 'modifier'
+          ? `Diagram; drag to pan, ${zoomGesture()} or pinch to zoom, double-click to reset`
+          : 'Diagram; drag to pan, scroll or pinch to zoom, double-click to reset'
+      }
       className={cn('relative cursor-grab overflow-hidden select-none active:cursor-grabbing', fill ? 'h-full' : 'min-h-28')}
       style={{ touchAction: 'none' }}
       onPointerDown={down}
@@ -295,6 +316,9 @@ export function DiagramFrame({
   const snap = useSnapshot()
   // A whiteboard card is the frame: no border, label or inline height of ours; the diagram fills the card.
   const bare = useBare()
+  // Read in the session view, an inline diagram leaves a plain wheel to the transcript (owner, 2026-12-11); a `fill` host
+  // (the artifact view, a panel) and the fullscreen view keep zooming on any wheel, as a tile or a window does.
+  const scrollZoomNeedsModifier = useScrollZoomNeedsModifier()
   fill ||= bare
   const content: Content | null = svg ? { svg } : children ? { children } : null
   /** The markup to export: mermaid's string, or the mounted `<svg>` of the React content. */
@@ -344,7 +368,14 @@ export function DiagramFrame({
       )}
       <Reserve id={entry && !fill ? `${entry}/${name}` : null} ready={content !== null} className={bare ? 'min-h-0 flex-1' : fill ? 'min-h-0 flex-1 rounded-md border bg-background' : undefined}>
         {content ? (
-          <Surface content={content} view={view} onView={setView} fill={fill} contentRef={inline} />
+          <Surface
+            content={content}
+            view={view}
+            onView={setView}
+            fill={fill}
+            contentRef={inline}
+            wheelZoom={!fill && scrollZoomNeedsModifier ? 'modifier' : 'always'}
+          />
         ) : (
           <div className="flex min-h-28 items-center justify-center text-xs text-fg-tertiary" data-snapshot-pending={snap ? '' : undefined}>
             Rendering diagram…

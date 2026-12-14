@@ -5,7 +5,9 @@ import { NewChatPane } from '@/components/chat/NewChatPane'
 import { WebFrame } from '@/components/chat/WebFrame'
 import { TILE_ICONS, TILE_KINDS, TileLeaf } from '@/components/tiles/registry'
 import { CHAT, closeWeb, DRAFT_TYPE, isDraft, isTile, tileOf, tileType, WEB } from '@/lib/panes'
+import { isPopout } from '@/lib/popout'
 import { isWeb, webId } from '@/lib/web-views'
+import { ScrollZoomNeedsModifier } from './surface/scroll-zoom'
 
 /** Render any leaf of a workspace pane (`c.$session` and `/workspace`). */
 export function renderPaneLeaf(id: string, first: boolean): ReactNode {
@@ -16,7 +18,12 @@ export function renderPaneLeaf(id: string, first: boolean): ReactNode {
   ) : isDraft(id) ? (
     <NewChatPane id={id} first={first} />
   ) : (
-    <LiveSession session={id} first={first} />
+    // The session view: a chat read here leaves a plain wheel over a diagram to the transcript, and only ⌘+scroll
+    // (Ctrl+scroll off Apple, and the ctrl+wheel a trackpad pinch sends) zooms it. A popped-out chat window keeps
+    // today's wheel-zooms, as do tiles beside the chat (owner, 2026-12-11).
+    <ScrollZoomNeedsModifier.Provider value={!isPopout()}>
+      <LiveSession session={id} first={first} />
+    </ScrollZoomNeedsModifier.Provider>
   )
 }
 

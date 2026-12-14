@@ -634,6 +634,17 @@ extra buttons, so the block was replaced rather than patched.
   `touch-action: none`, `overflow: hidden`, a non-passive `touchmove`
   `preventDefault` for two fingers (the viewport is not scale-locked), and
   no transition (drag jitter, see the 2026-09-15 CSS fix it replaces).
+- **Scroll in the session view** (2026-12-11, owner): a diagram read inline
+  in the chat's session view leaves a plain wheel to the transcript — only
+  ⌘+scroll on Apple / Ctrl+scroll elsewhere zooms it. A trackpad pinch is a
+  wheel with `ctrlKey`, so it zooms under the same test, and fingers on a
+  touch screen pinch through the pointer path unchanged. Every other host
+  keeps wheel-zooms: `wheelZoom="always"` is the default, `Surface` takes
+  `"modifier"` only from `DiagramFrame`'s inline card when
+  `ScrollZoomNeedsModifier` is set — which `pane-leaf` sets for the
+  workspace's chat panes outside a popped-out window. A tile (the diagram's
+  fullscreen), a popped window, a whiteboard card and the artifact view are
+  untouched.
 - **Fullscreen** (`Fullscreen`): our `Dialog` (Radix), full-bleed, no scroll
   container. Nested under the panel's Sheet, Radix's layer stack gives the
   inner content `pointer-events: auto`, Esc closes only the diagram, focus
