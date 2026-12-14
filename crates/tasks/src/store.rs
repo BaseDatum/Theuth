@@ -230,7 +230,7 @@ impl Store {
         }
     }
 
-    fn stamp_hlc(&self, now_ms: u64, observed: Option<&replica::Hlc>) -> String {
+    pub(crate) fn stamp_hlc(&self, now_ms: u64, observed: Option<&replica::Hlc>) -> String {
         let tick = |g: &mut (u64, u32)| {
             if let Some(seen) = observed
                 && (seen.wall_ms, seen.counter) > *g

@@ -21,13 +21,18 @@ pub mod rpc_hub;
 
 /// Assemble this plugin's RPC methods.
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::merge_described([rpc_hub::rpc_module(server)]).expect("tasks RPC composition")
+    rpc_core::merge_described([
+        rpc_hub::rpc_module(server.clone()),
+        graph::rpc::rpc_module(server),
+    ])
+    .expect("tasks RPC composition")
 }
 
 pub mod activity;
 pub mod config;
 pub mod cost;
 pub mod escalate;
+pub mod graph;
 pub mod items;
 pub mod ledger;
 pub mod packet;
@@ -54,6 +59,12 @@ use runtime::Runtime;
 use serde::{Deserialize, Serialize};
 
 pub use config::TasksConfig;
+pub use graph::rpc::GraphsApiClient;
+pub use graph::{
+    ApproveGraph, DiscardGraph, DraftGraph, GRAPHS_ACTOR, GetGraph, GraphChanged, GraphDetail,
+    GraphDiscardResult, GraphDraftResult, GraphStatus, GraphSummary, GraphVersionMeta, Graphs,
+    ListGraphs, ResolveGraphForFiling, ResolvePinnedGraph, ResolvedGraph,
+};
 pub use types::{
     ACCENTS, Checkout, CrossItemEdge, Disposition, DoneBecause, Item, ItemChangeKind, ItemChanged,
     ItemCounts, ItemCreate, ItemEvent, ItemFilter, ItemId, ItemPatch, ItemStatus, ItemWaiting,
@@ -2427,7 +2438,8 @@ pub async fn declare_wire(rt: &runtime::Runtime) -> anyhow::Result<()> {
     rt.register_wire_event::<activity::ActivityAppended>()
         .await?;
     rt.register_wire_event::<TaskChanged>().await?;
-    rt.register_wire_event::<ItemChanged>().await
+    rt.register_wire_event::<ItemChanged>().await?;
+    rt.register_wire_event::<graph::GraphChanged>().await
 }
 
 /// Tables of `tasks.sqlite` replicated across the mesh.
@@ -2439,6 +2451,7 @@ pub const REPLICATED_TABLES: &[&str] = &[
     "task_events",
     "items",
     "item_events",
+    "graph_versions",
 ];
 
 /// Replicated merge policy for `tasks.state`:
@@ -2590,24 +2603,28 @@ impl runtime::Plugin for TasksPlugin {
         if let Err(e) = replica::set_column_merge("tasks", "state", state_merge_policy()).await {
             tracing::debug!("tasks: state merge policy not registered ({e})");
         }
-        match replica::attach(store.pool(), REPLICATED_TABLES).await {
+        let replica_handle = match replica::attach(store.pool(), REPLICATED_TABLES).await {
             Ok(handle) => {
                 tracing::info!(
-                    "tasks: tasks, wakes, answered, packets, task_events, items and item_events replicate"
+                    "tasks: tasks, wakes, answered, packets, task_events, items, item_events and graph_versions replicate"
                 );
                 watch_upkeep_dedup(store.clone(), handle.clone());
                 // 182 M1: homes of open tasks reach a peer that attached the
                 // column late (a staggered upgrade) — under their own clocks.
                 mesh::reannounce_on_connect(
                     rt,
-                    handle,
+                    handle.clone(),
                     "tasks",
                     "home IS NOT NULL AND state NOT IN ('done', 'cancelled') AND id <> ?",
                     Some(&["home"]),
                 );
+                Some(handle)
             }
-            Err(e) => tracing::debug!("tasks: local only ({e})"),
-        }
+            Err(e) => {
+                tracing::debug!("tasks: local only ({e})");
+                None
+            }
+        };
         // `roster.decision_wait_secs` (67 §11) without a roster dependency.
         if let Some(secs) = rt
             .section::<serde_json::Value>("roster")
@@ -2685,6 +2702,67 @@ impl runtime::Plugin for TasksPlugin {
         tokio::spawn(async move { thread::adopt_threads(&pool).await });
         if let Err(e) = activity::Activity::start(rt, &actor_store).await {
             tracing::warn!("activity feed not started: {e:#}");
+        }
+
+        // 243 (A): live-reloaded task execution graphs (`graphs/` + replicated `graph_versions`).
+        let (graph_changed, mut graph_changes) =
+            tokio::sync::mpsc::unbounded_channel::<graph::GraphChanged>();
+        let rt_g = rt.clone();
+        tokio::spawn(async move {
+            while let Some(c) = graph_changes.recv().await {
+                rt_g.publish(c).await;
+            }
+        });
+        match graph::Graphs::load(
+            rt.data_dir.clone(),
+            graph::store::GraphStore::new(actor_store.clone()),
+            Some(graph_changed),
+            Some(actor.clone()),
+        )
+        .await
+        {
+            Ok(graphs_state) => {
+                let graphs_actor = graph::Graphs::spawn(graphs_state);
+                if let Err(e) = graphs_actor.register(graph::GRAPHS_ACTOR) {
+                    tracing::warn!("graphs: failed to register actor: {e}");
+                } else {
+                    if let Err(e) = graph::spawn_watcher(&rt.data_dir, graphs_actor.clone()) {
+                        tracing::warn!(
+                            "graphs directory not watched: {e}; edits need a restart"
+                        );
+                    }
+                    if let Some(handle) = replica_handle {
+                        let mut feed = handle.subscribe();
+                        let origin = handle.origin().clone();
+                        let ga = graphs_actor.clone();
+                        tokio::spawn(async move {
+                            use tokio::sync::broadcast::error::RecvError;
+                            loop {
+                                match feed.recv().await {
+                                    Ok(batch) => {
+                                        if batch.origin != origin
+                                            && batch
+                                                .changes
+                                                .iter()
+                                                .any(|c| c.table == "graph_versions")
+                                            && ga.tell(graph::Reconcile).await.is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    Err(RecvError::Lagged(_)) => {
+                                        if ga.tell(graph::Reconcile).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Err(RecvError::Closed) => break,
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+            Err(e) => tracing::warn!("graphs unavailable: {e:#}"),
         }
 
         let me = actor.clone();
