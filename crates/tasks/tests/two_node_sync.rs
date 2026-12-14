@@ -1376,9 +1376,20 @@ async fn two_replicas_open_upgrade_and_replica_dedup_converge_and_quiesce() {
 
         // Attach replica BEFORE upgrade so `_replica_ad_items` / `_replica_au_tasks`
         // triggers exist in Peer A's DB when `Store::open` upgrades it.
+        // Only tables that existed before migration 17 are present here (e.g.
+        // `graph_versions` is introduced in migration 18).
+        const PRE_V17_REPLICATED_TABLES: &[&str] = &[
+            "tasks",
+            "wakes",
+            "answered",
+            "packets",
+            "task_events",
+            "items",
+            "item_events",
+        ];
         let engine_pre = Engine::open(&replica_a_path).await.unwrap();
         let handle_pre = engine_pre
-            .attach(&raw_pool, tasks::REPLICATED_TABLES)
+            .attach(&raw_pool, PRE_V17_REPLICATED_TABLES)
             .await
             .unwrap();
 
