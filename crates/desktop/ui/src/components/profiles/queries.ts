@@ -1,10 +1,13 @@
 import { useMemo } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAction } from '@/components/settings/shared'
 import { queryKeys, useApi } from '@/lib/rpc'
+import { METHODS } from '@/rpc/bindings/client'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { Profile } from '@/rpc/bindings/method.agent.input'
 import type { ProfileOffer } from '@/rpc/bindings/method.agent.output'
+import type { ProfileDraftChoice } from '@/rpc/bindings/method.roster.input'
+import type { ProfileDraftDecideResult } from '@/rpc/bindings/method.roster.output'
 
 /** Whether the connected engine has profiles (`profiles_list`). Older engines do not: hide the feature, do not call. */
 export function useProfilesSupported(): boolean {
@@ -164,4 +167,88 @@ export function useToolOptions(): Options {
   const q = useQuery({ enabled: supported, queryKey: queryKeys.listTools, queryFn: () => api.list_tools(), staleTime: 60_000 })
   const names = useMemo(() => q.data?.map((t) => t.name).sort(), [q.data])
   return { names, loading: supported && q.isPending }
+}
+
+/** Whether the connected engine supports measuring an unsaved profile (`profile_measure`). */
+export function useProfileMeasureSupported(): boolean {
+  const api = useApi()
+  const supported = useQuerySupport(['profile_measure'])
+  return supported && typeof api.profile_measure === 'function'
+}
+
+/**
+ * `profile_measure(profile)`: engine-measured token size of an unsaved profile against `Everything`,
+ * computed from an actually assembled request. Never estimates in the UI.
+ */
+export function useProfileMeasure(profile: Profile | null, enabled = true) {
+  const supported = useProfileMeasureSupported()
+  const api = useApi()
+  const key = useMemo(() => (profile ? JSON.stringify(profile) : null), [profile])
+  return useQuery({
+    enabled: supported && enabled && profile !== null,
+    queryKey: ['profile-measure', key] as const,
+    queryFn: () => api.profile_measure(profile!),
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+    retry: false,
+  })
+}
+
+/** Whether the bindings and connected engine support `profile_draft` / `profile_draft_decide`. */
+export function useProfileDraftSupported(): boolean {
+  const supported = useQuerySupport(['profile_draft_decide'])
+  return (METHODS as readonly string[]).includes('profile_draft_decide') && supported
+}
+
+export type ProfileDraftDecideVars = {
+  draftId: string
+  choice: ProfileDraftChoice
+  assignTo?: string | null
+  edited?: Profile | null
+}
+
+/**
+ * `profile_draft_decide(draft_id, choice, assign_to, edited)`: save, save & assign, or discard a drafted profile.
+ * Invalidates both `profiles_list` and the agent roster when saved. Failures stay inline (not toasted).
+ */
+export function useProfileDraftDecide(opts: { onSuccess?: (result: ProfileDraftDecideResult) => void } = {}) {
+  const api = useApi()
+  return useAction(
+    (v: ProfileDraftDecideVars) => api.profile_draft_decide(v.draftId, v.choice, v.assignTo ?? null, v.edited ?? null),
+    {
+      keys: [queryKeys.profiles, queryKeys.roster],
+      onSuccess: opts.onSuccess,
+      onError: () => undefined,
+    },
+  )
+}
+
+/**
+ * Map of `profileName -> sorted agent names` holding that profile (from `agents_list`).
+ * Gracefully empty when `agents_list` is unavailable or fails so the Profiles screen never breaks on minimal engines.
+ */
+export function useProfileAgents(): ReadonlyMap<string, readonly string[]> {
+  const api = useApi()
+  const supported = useQuerySupport(['agents_list']) && typeof api.agents_list === 'function'
+  const q = useQuery({
+    enabled: supported,
+    queryKey: queryKeys.roster,
+    queryFn: () => api.agents_list(),
+    staleTime: 30_000,
+    retry: false,
+  })
+  return useMemo(() => {
+    const byProfile = new Map<string, string[]>()
+    for (const a of q.data ?? []) {
+      const profiles = a.file.profiles
+      if (!profiles || profiles.length === 0) continue
+      for (const name of profiles) {
+        const list = byProfile.get(name) ?? []
+        if (!list.includes(a.file.name)) list.push(a.file.name)
+        byProfile.set(name, list)
+      }
+    }
+    for (const list of byProfile.values()) list.sort((a, b) => a.localeCompare(b))
+    return byProfile
+  }, [q.data])
 }

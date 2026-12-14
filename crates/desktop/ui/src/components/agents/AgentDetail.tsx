@@ -135,7 +135,7 @@ export function AgentDetail({ name, tab }: { name: string; tab: Tab }) {
           <Tabs value={currentTab} onValueChange={(t) => void navigate({ to: '/agents/$name/$tab', params: { name, tab: t }, replace: true })} className="min-h-0 flex-1 gap-0">
             <TabsList variant="line" className="w-full justify-start overflow-x-auto border-b border-border-subtle px-2">
               {TABS.filter((t) => (t !== 'memory' || isolated) && (t !== 'profiles' || profilesOk)).map((t) => (
-                <TabsTrigger key={t} value={t}>
+                <TabsTrigger key={t} value={t} data-tab-alias={t === 'profiles' ? 'tools' : undefined}>
                   {TAB_LABEL[t]}
                 </TabsTrigger>
               ))}

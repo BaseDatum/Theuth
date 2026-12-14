@@ -1,20 +1,20 @@
 import { Link } from '@tanstack/react-router'
-import { AlertTriangle, ChevronDown } from 'lucide-react'
+import { AlertTriangle, ChevronDown, Lock } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import { ChipPicker, mcpName, mcpValue } from '@/components/profiles/pickers'
 import { type AgentProfilesDraft, changed, draftOf, groupOfEntry, splitEntries, wireOf } from '@/components/profiles/agent-draft'
 import { useSetAgentProfiles, useToolGroups } from '@/components/profiles/agent-queries'
 import { STATE_HELP, formatTokens, groupLabel, stateLabel } from '@/components/profiles/format'
-import { groupIds, useGroupMeta, useMcpOptions, useProfiles, useSkillOptions, useToolOptions } from '@/components/profiles/queries'
-import { type GroupRow, type Source, type Stacked, type StackProfile, stackLoadout } from '@/components/profiles/stack'
+import { groupIds, useGroupMeta, useMcpOptions, useProfileMeasure, useProfiles, useSkillOptions, useToolOptions } from '@/components/profiles/queries'
+import { type GroupRow, type Source, type Stacked, type StackProfile, stackLoadout, stackStates } from '@/components/profiles/stack'
 import { THEUTH } from '@/components/tasks/helpers'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type { AgentFile } from '@/lib/agent-memory'
 import { cn } from '@/lib/utils'
-import type { GroupState } from '@/rpc/bindings/method.agent.input'
-import type { ProfileSummary } from '@/rpc/bindings/method.agent.output'
+import type { GroupState, Profile } from '@/rpc/bindings/method.agent.input'
+import type { ProfileMeasureResult, ProfileSummary } from '@/rpc/bindings/method.agent.output'
 
 const NEXT_SESSION = "A change applies from the agent's next session; running sessions keep their loadout."
 
@@ -37,10 +37,14 @@ export function AgentProfilesTab({ file }: { file: AgentFile }) {
 
 function EverythingLocked() {
   return (
-    <div className="flex flex-col gap-3 p-4">
-      <div className="flex items-center gap-2">
+    <div className="flex flex-col gap-3 p-4" data-everything-locked="true">
+      <div className="flex flex-wrap items-center gap-2">
         <h4 className="text-sm font-semibold">Profiles</h4>
         <Badge variant="outline">Everything</Badge>
+        <Badge variant="outline" className="gap-1 text-fg-secondary">
+          <Lock aria-hidden className="size-3" />
+          Locked
+        </Badge>
       </div>
       <p className="text-[13px] text-fg-secondary">theuth and your own chats always run on Everything: every tool group, every skill and every MCP server. Profiles cannot narrow them.</p>
     </div>
@@ -48,6 +52,27 @@ function EverythingLocked() {
 }
 
 const toStack = (p: ProfileSummary): StackProfile => ({ name: p.name, groups: p.groups, skills: p.skills, mcp: p.mcp, tools: p.tools })
+
+/** Guard for `profile_measure` results: ensures finite engine numbers before rendering any size bar. */
+function isMeasureResult(v: unknown): v is ProfileMeasureResult {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Partial<ProfileMeasureResult>
+  return typeof r.token_size === 'number' && Number.isFinite(r.token_size) && typeof r.everything_size === 'number' && Number.isFinite(r.everything_size) && r.everything_size > 0
+}
+
+/** Build a synthetic `Profile` matching a stacked preview so `profile_measure` can measure it with the engine. */
+function profileOfStacked(name: string, s: Stacked): Profile {
+  const groups: Record<string, GroupState> = {}
+  for (const g of s.groups) {
+    if (g.state !== 'off') groups[g.id] = g.state
+  }
+  const skills = s.skills.all ? ['*'] : [...s.skills.names]
+  const mcp = s.mcp.all ? ['*'] : s.mcp.servers.map((m) => (m.startsWith('mcp:') ? m : `mcp:${m}`))
+  const tools = s.tools.filter((t) => !t.blocked).map((t) => t.name)
+  return { name, description: null, groups, skills, mcp, tools }
+}
+
+const BASE_PROFILE: Profile = { name: '_base', description: null, groups: {}, skills: [], mcp: [], tools: [] }
 
 function AgentProfiles({ file }: { file: AgentFile }) {
   const saved = useMemo(() => draftOf(file), [file])
@@ -72,18 +97,52 @@ function AgentProfiles({ file }: { file: AgentFile }) {
       ),
     [list, meta],
   )
+  const activeProfiles = useMemo(
+    () => (d.profiles === null ? null : d.profiles.flatMap((n) => (byName.has(n) ? [toStack(byName.get(n)!)] : []))),
+    [d.profiles, byName],
+  )
   const stacked = useMemo(
     () =>
       stackLoadout({
-        profiles: d.profiles === null ? null : d.profiles.flatMap((n) => (byName.has(n) ? [toStack(byName.get(n)!)] : [])),
+        profiles: activeProfiles,
         extra: d.extra,
         never: d.never,
         groupIds: ids,
         installedSkills: skills.names,
         groupOfTool,
       }),
-    [d, byName, ids, skills.names, groupOfTool],
+    [activeProfiles, d.extra, d.never, ids, skills.names, groupOfTool],
   )
+  // Provenance before `never` and before `extra`, so the Result table can show what `extra` raised from and what `never` overrode.
+  const withoutNever = useMemo(() => stackStates(activeProfiles, ids, d.extra, []), [activeProfiles, ids, d.extra])
+  const profilesOnlyGroups = useMemo(() => stackStates(activeProfiles, ids, [], []), [activeProfiles, ids])
+  const profilesOnlyStacked = useMemo(
+    () =>
+      stackLoadout({
+        profiles: activeProfiles,
+        extra: [],
+        never: d.never,
+        groupIds: ids,
+        installedSkills: skills.names,
+        groupOfTool,
+      }),
+    [activeProfiles, d.never, ids, skills.names, groupOfTool],
+  )
+
+  // Engine-measured stacked bar (base / profiles / extras vs Everything) via `profile_measure`; never estimated.
+  const canMeasure = list !== undefined
+  const baseMeasure = useProfileMeasure(BASE_PROFILE, canMeasure)
+  const profilesOnlyProfile = useMemo(
+    () => (canMeasure && !stacked.everything ? profileOfStacked('_profiles', profilesOnlyStacked) : null),
+    [canMeasure, stacked.everything, profilesOnlyStacked],
+  )
+  const effectiveProfile = useMemo(
+    () => (canMeasure && !stacked.everything ? profileOfStacked('_effective', stacked) : null),
+    [canMeasure, stacked],
+  )
+  const profilesMeasure = useProfileMeasure(profilesOnlyProfile, canMeasure && !stacked.everything)
+  const effectiveMeasure = useProfileMeasure(effectiveProfile, canMeasure && !stacked.everything)
+
   const dirty = changed(d, saved)
   const edit = (patch: Partial<AgentProfilesDraft>) => {
     save.reset()
@@ -135,19 +194,30 @@ function AgentProfiles({ file }: { file: AgentFile }) {
             </div>
           </section>
 
-          <section aria-labelledby="ap-result" className="min-w-0 @4xl:col-start-2 @4xl:row-span-3 @4xl:row-start-1">
-            <h4 id="ap-result" className="mb-3 flex flex-wrap items-center gap-2 text-sm font-semibold">
-              Result
-              <Badge variant="outline" className="font-normal">
-                preview of the next session
-              </Badge>
-            </h4>
-            {list === undefined ? (
-              <p className="text-[13px] text-fg-tertiary">{profiles.isError ? 'Not available until the profiles load.' : 'Loading…'}</p>
-            ) : (
-              <Result stacked={stacked} labels={meta.labels} missing={missing} />
+          <div className="flex min-w-0 flex-col gap-5 @4xl:col-start-2 @4xl:row-span-3 @4xl:row-start-1">
+            {isMeasureResult(baseMeasure.data) && (
+              <AgentTokenBar
+                everything={stacked.everything}
+                base={baseMeasure.data}
+                profiles={isMeasureResult(profilesMeasure.data) ? profilesMeasure.data : undefined}
+                effective={isMeasureResult(effectiveMeasure.data) ? effectiveMeasure.data : undefined}
+                fetching={baseMeasure.isFetching || profilesMeasure.isFetching || effectiveMeasure.isFetching}
+              />
             )}
-          </section>
+            <section aria-labelledby="ap-result" className="min-w-0">
+              <h4 id="ap-result" className="mb-3 flex flex-wrap items-center gap-2 text-sm font-semibold">
+                Result
+                <Badge variant="outline" className="font-normal">
+                  preview of the next session
+                </Badge>
+              </h4>
+              {list === undefined ? (
+                <p className="text-[13px] text-fg-tertiary">{profiles.isError ? 'Not available until the profiles load.' : 'Loading…'}</p>
+              ) : (
+                <Result stacked={stacked} beforeNever={withoutNever} beforeExtra={profilesOnlyGroups} labels={meta.labels} missing={missing} />
+              )}
+            </section>
+          </div>
           <EntrySection
             id="ap-extra"
             title="Extra"
@@ -399,12 +469,107 @@ function EntrySection({
   )
 }
 
-function sourceText(why: readonly Source[], state: GroupState): string {
-  if (why.length === 0) return state === 'off' ? 'no chosen profile turns it on' : ''
-  return why.map((s) => (s.kind === 'profile' ? s.name : s.kind === 'everything' ? 'no profiles: runs on Everything' : s.kind === 'extra' ? 'extra' : 'never')).join(', ')
+function sourceNames(why: readonly Source[]): string {
+  return why.map((s) => (s.kind === 'profile' ? s.name : s.kind === 'everything' ? 'Everything' : s.kind === 'extra' ? 'extra' : 'never')).join(', ')
 }
 
-function Result({ stacked, labels, missing }: { stacked: Stacked; labels: Readonly<Record<string, string>>; missing: readonly string[] }) {
+function sourceText(why: readonly Source[], state: GroupState, prevNever?: GroupRow, prevExtra?: GroupRow): string {
+  if (why.length === 0) return state === 'off' ? 'no chosen profile turns it on' : ''
+  const base = why.map((s) => (s.kind === 'profile' ? s.name : s.kind === 'everything' ? 'no profiles: runs on Everything' : s.kind === 'extra' ? 'extra' : 'never')).join(', ')
+  // When `never` forced a group off, name the profile(s) / extra it overrode.
+  if (why.length === 1 && why[0]!.kind === 'never' && prevNever && prevNever.state !== 'off' && prevNever.why.length > 0) {
+    return `${base} (overrides ${sourceNames(prevNever.why)})`
+  }
+  // When `extra` raised a group that profiles had as `on_request`, show what it was raised from.
+  if (why.length === 1 && why[0]!.kind === 'extra' && prevExtra && prevExtra.state === 'on_request' && prevExtra.why.length > 0) {
+    return `${base} (raised from ${sourceNames(prevExtra.why)})`
+  }
+  return base
+}
+
+/** Stacked bar (base / profiles / extras) against Everything using engine-measured `profile_measure` numbers only. */
+function AgentTokenBar({
+  everything,
+  base,
+  profiles,
+  effective,
+  fetching,
+}: {
+  everything: boolean
+  base: ProfileMeasureResult
+  profiles: ProfileMeasureResult | undefined
+  effective: ProfileMeasureResult | undefined
+  fetching: boolean
+}) {
+  const max = effective?.everything_size ?? profiles?.everything_size ?? base.everything_size
+  const total = everything ? max : (effective?.token_size ?? profiles?.token_size ?? base.token_size)
+  const baseTok = everything ? base.token_size : Math.min(base.token_size, total)
+  const profilesTok = everything ? Math.max(0, max - baseTok) : Math.max(0, (profiles?.token_size ?? baseTok) - baseTok)
+  const extrasTok = everything ? 0 : Math.max(0, total - (profiles?.token_size ?? baseTok))
+  const pct = (n: number) => (max > 0 ? Math.min(100, Math.round((n / max) * 1000) / 10) : 0)
+  const totalPct = max > 0 ? Math.min(100, Math.round((total / max) * 100)) : 0
+
+  return (
+    <section aria-label="Measured token size" data-testid="agent-token-bar" className="flex flex-col gap-2 rounded-lg border border-border-subtle bg-layer-1 p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+        <span className="font-semibold text-fg-primary">
+          Measured size{' '}
+          <span className="font-mono font-medium tabular-nums">{formatTokens(total)}</span>
+        </span>
+        <span className="text-fg-secondary tabular-nums">
+          vs {formatTokens(max)} Everything ({totalPct}%){fetching ? ' · measuring…' : ''}
+        </span>
+      </div>
+      <div
+        role="meter"
+        aria-label="Stacked token size against Everything"
+        aria-valuemin={0}
+        aria-valuemax={max}
+        aria-valuenow={total}
+        className="flex h-2.5 w-full overflow-hidden rounded-full bg-layer-3"
+      >
+        <div data-segment="base" title={`Base: ${formatTokens(baseTok)}`} className="h-full bg-fg-tertiary transition-all" style={{ width: `${pct(baseTok)}%` }} />
+        <div data-segment="profiles" title={`Profiles: ${formatTokens(profilesTok)}`} className="h-full bg-fg-accent transition-all" style={{ width: `${pct(profilesTok)}%` }} />
+        <div data-segment="extras" title={`Extras: ${formatTokens(extrasTok)}`} className="h-full bg-info-border transition-all" style={{ width: `${pct(extrasTok)}%` }} />
+      </div>
+      <dl className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-fg-secondary tabular-nums">
+        <div className="flex items-center gap-1.5">
+          <span aria-hidden className="size-2 rounded-full bg-fg-tertiary" />
+          <dt>Base</dt>
+          <dd className="font-medium text-fg-primary">{formatTokens(baseTok)}</dd>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <span aria-hidden className="size-2 rounded-full bg-fg-accent" />
+          <dt>{everything ? 'Everything' : 'Profiles'}</dt>
+          <dd className="font-medium text-fg-primary">{formatTokens(profilesTok)}</dd>
+        </div>
+        {!everything && (
+          <div className="flex items-center gap-1.5">
+            <span aria-hidden className="size-2 rounded-full bg-info-border" />
+            <dt>Extras</dt>
+            <dd className="font-medium text-fg-primary">{formatTokens(extrasTok)}</dd>
+          </div>
+        )}
+      </dl>
+    </section>
+  )
+}
+
+function Result({
+  stacked,
+  beforeNever,
+  beforeExtra,
+  labels,
+  missing,
+}: {
+  stacked: Stacked
+  beforeNever: readonly GroupRow[]
+  beforeExtra: readonly GroupRow[]
+  labels: Readonly<Record<string, string>>
+  missing: readonly string[]
+}) {
+  const prevNeverById = useMemo(() => new Map(beforeNever.map((r) => [r.id, r])), [beforeNever])
+  const prevExtraById = useMemo(() => new Map(beforeExtra.map((r) => [r.id, r])), [beforeExtra])
   return (
     <div className="@container flex flex-col gap-5 rounded-lg border border-border-subtle bg-layer-1 p-3">
       <p className="text-xs text-fg-tertiary">What the next session would get, worked out here from the lists above. The engine resolves it again when the session starts.</p>
@@ -422,7 +587,7 @@ function Result({ stacked, labels, missing }: { stacked: Stacked; labels: Readon
         </p>
       ) : (
         <>
-          <GroupList rows={stacked.groups} labels={labels} />
+          <GroupList rows={stacked.groups} prevNeverById={prevNeverById} prevExtraById={prevExtraById} labels={labels} />
           <ChipList label="Skills" empty="none">
             {stacked.skills.all ? [stacked.skills.names.length ? `every installed skill (${stacked.skills.names.length})` : 'every skill'] : stacked.skills.names}
           </ChipList>
@@ -445,10 +610,22 @@ function Result({ stacked, labels, missing }: { stacked: Stacked; labels: Readon
 const RANK: Record<GroupState, number> = { included: 0, on_request: 1, off: 2 }
 
 /** Included and On request groups first, then the ones `never` forced off; every other Off group sits in a closed list below. */
-function GroupList({ rows, labels }: { rows: readonly GroupRow[]; labels: Readonly<Record<string, string>> }) {
+function GroupList({
+  rows,
+  prevNeverById,
+  prevExtraById,
+  labels,
+}: {
+  rows: readonly GroupRow[]
+  prevNeverById: ReadonlyMap<string, GroupRow>
+  prevExtraById: ReadonlyMap<string, GroupRow>
+  labels: Readonly<Record<string, string>>
+}) {
   const shown = rows.filter((g) => g.state !== 'off' || g.never).sort((a, b) => RANK[a.state] - RANK[b.state])
   const rest = rows.filter((g) => g.state === 'off' && !g.never)
-  const line = (g: GroupRow) => <GroupLine key={g.id} row={g} label={groupLabel(g.id, labels[g.id])} />
+  const line = (g: GroupRow) => (
+    <GroupLine key={g.id} row={g} prevNever={prevNeverById.get(g.id)} prevExtra={prevExtraById.get(g.id)} label={groupLabel(g.id, labels[g.id])} />
+  )
   return (
     <div aria-label="Groups in the result" role="group" className="flex flex-col gap-1">
       <ul className="flex flex-col divide-y divide-border-subtle">{shown.map(line)}</ul>
@@ -465,8 +642,8 @@ function GroupList({ rows, labels }: { rows: readonly GroupRow[]; labels: Readon
   )
 }
 
-function GroupLine({ row, label }: { row: GroupRow; label: string }) {
-  const why = sourceText(row.why, row.state)
+function GroupLine({ row, prevNever, prevExtra, label }: { row: GroupRow; prevNever?: GroupRow; prevExtra?: GroupRow; label: string }) {
+  const why = sourceText(row.why, row.state, prevNever, prevExtra)
   return (
     <li data-group={row.id} data-state={row.state} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1.5 @md:grid-cols-[minmax(0,9rem)_minmax(0,1fr)_auto]">
       <span className="min-w-0 break-words text-[13px] font-medium">{label}</span>

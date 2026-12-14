@@ -36,6 +36,7 @@ import { EnvDraftCard } from '@/components/environments/EnvDraftCard'
 import { EnvLoginCard } from '@/components/environments/EnvLoginCard'
 import { EnvRequestCard } from '@/components/environments/EnvRequestCard'
 import { AccessRequestCard } from '@/components/environments/AccessRequestCard'
+import { ProfileDraftCard } from '@/components/profiles/ProfileDraftCard'
 import { ToolEnvChips, extractToolCallEnvs } from './ToolEnvChips'
 
 type Tool = Extract<Entry, { kind: 'tool' }>
@@ -138,6 +139,8 @@ export const MessageTool = memo(function MessageTool({ tool, session, readOnly }
       <SharePublishCard tool={tool} session={session} />
     ) : tool.name === 'secret_show' ? (
       <SecretShowCard tool={tool} session={session} />
+    ) : tool.name === 'profile_draft' ? (
+      <ProfileDraftCard tool={tool} session={session} readOnly={readOnly} />
     ) : tool.name === 'env_draft' ? (
       <EnvDraftCard tool={tool} session={session} readOnly={readOnly} />
     ) : tool.name === 'env_request' ? (

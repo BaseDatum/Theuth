@@ -218,3 +218,35 @@ test('a never MCP server leaves the result and is named under it', async () => {
   expect(chips(host, 'Single tools')).toEqual(['grep (never)'])
   expect(q(host, '[aria-labelledby=ap-result]').textContent).toContain('never: github')
 })
+
+test('shows overridden profile provenance for extras and never, and renders the stacked token bar from engine profile_measure', async () => {
+  e.files.writer = agentFile('writer', { profiles: ['research', 'ops'], tools_extra: ['web'], never: ['shell'] })
+  e.measure = (p) => {
+    const size = p.name === '_base' ? 4_000 : p.name === '_profiles' ? 16_000 : 19_500
+    return { token_size: size, everything_size: 40_000, measured_bytes: size * 4, everything_measured_bytes: 160_000, token_model: 'claude-sonnet-4' }
+  }
+  const host = await open()
+  // Extra raised `web` from `research`'s on_request -> included, and names the profile it raised from.
+  expect(because(host, 'web')).toContain('because extra (raised from research)')
+  // Never forced `shell` off and names `ops`, which had turned it on.
+  expect(because(host, 'shell')).toContain('because never (overrides ops)')
+  // Stacked bar renders base / profiles / extras segments against Everything using the engine's numbers.
+  const bar = q(host, '[data-testid="agent-token-bar"]')
+  expect(bar.textContent).toContain('19.5k tok')
+  expect(bar.textContent).toContain('vs 40k tok Everything')
+  expect(bar.textContent).toContain('Base')
+  expect(bar.textContent).toContain('4k tok')
+  expect(bar.textContent).toContain('Profiles')
+  expect(bar.textContent).toContain('12k tok')
+  expect(bar.textContent).toContain('Extras')
+  expect(bar.textContent).toContain('3.5k tok')
+  // Tab trigger carries the `tools` alias attribute.
+  expect(host.querySelector('[role=tab][data-tab-alias="tools"]')?.textContent).toBe('Profiles')
+})
+
+test('root theuth displays Everything with Locked indicator and reason', async () => {
+  const host = await open('theuth')
+  expect(host.querySelector('[data-everything-locked="true"]')).not.toBeNull()
+  expect(host.textContent).toContain('Locked')
+  expect(host.textContent).toContain('Profiles cannot narrow them')
+})

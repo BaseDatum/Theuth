@@ -32,6 +32,24 @@ export function formatTokens(n: number): string {
 }
 
 /**
+ * Signed token delta between two engine-measured sizes (`after - before`), e.g. `+1.2k tok`, `-800 tok`, `0 tok`.
+ * Formatting only: both operands come from the engine (`profile_measure` / `profiles_list`), never estimated here.
+ */
+export function formatTokenDelta(delta: number): string {
+  if (!Number.isFinite(delta)) return '— tok'
+  if (delta === 0) return '0 tok'
+  const sign = delta > 0 ? '+' : '−'
+  return `${sign}${formatTokens(Math.abs(delta))}`
+}
+
+/** Shared three-state chip tones: the same colours the group state control uses in Settings, cards and the Agents tab. */
+export const GROUP_CHIP_STYLE: Readonly<Record<GroupState, string>> = {
+  included: 'bg-fg-accent text-primary-foreground',
+  on_request: 'bg-info-bg text-fg-primary ring-1 ring-inset ring-info-border',
+  off: 'bg-layer-3 text-fg-secondary',
+}
+
+/**
  * A readable name for a group id (`web_search` gives `Web search`). The engine's own label wins when the caller has
  * one (`list_builtins` carries a `label` per category id): pass it as `engineLabel`.
  */

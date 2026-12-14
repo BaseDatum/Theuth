@@ -38,7 +38,7 @@ export type Run = Entry[]
  * `share_publish` (210 §7.4 item 3): something is public on the internet; its card carries the URL and Stop.
  * `show_view` / `show_deck` (Sky, 2026-11-26): their card focuses or reopens the view/deck pane.
  * `show_time`: its card is the answer (each instant in the user's zones with deltas), so it is never folded away. */
-const DELIVERABLE_TOOLS: Record<string, true> = { show: true, show_web: true, show_view: true, show_deck: true, show_time: true, show_pty: true, show_note: true, show_whiteboard: true, wb_create: true, show_file: true, show_diff: true, app: true, agent_draft: true, task_draft: true, routine_draft: true, env_draft: true, env_login: true, env_request_access: true, ask_user: true, desktop_handoff: true, send_message: true, browser_show_element: true, share_publish: true, secret_show: true }
+const DELIVERABLE_TOOLS: Record<string, true> = { show: true, show_web: true, show_view: true, show_deck: true, show_time: true, show_pty: true, show_note: true, show_whiteboard: true, wb_create: true, show_file: true, show_diff: true, app: true, agent_draft: true, task_draft: true, routine_draft: true, profile_draft: true, env_draft: true, env_login: true, env_request_access: true, ask_user: true, desktop_handoff: true, send_message: true, browser_show_element: true, share_publish: true, secret_show: true }
 export function isDeliverable(tool: Tool): boolean {
   return DELIVERABLE_TOOLS[tool.name] === true || isBoardCreate(tool)
 }

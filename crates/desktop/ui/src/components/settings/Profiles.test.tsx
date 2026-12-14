@@ -8,15 +8,18 @@ import type { Profile } from '@/rpc/bindings/method.agent.input'
 import type { ProfileSummary } from '@/rpc/bindings/method.agent.output'
 import { disconnected, type Discovery } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
+import { useDrafts } from '@/lib/drafts'
 import { flush } from './link-test-kit'
 import { placeOf, tabShown } from './registry'
-import { Profiles } from './Profiles'
+import { DRAFT_PROFILE_PROMPT, Profiles } from './Profiles'
 
 const notify = vi.hoisted(() => Object.assign(vi.fn(), { error: vi.fn(), message: vi.fn(), success: vi.fn(), warning: vi.fn() }))
 const api = vi.hoisted(() => ({
   profiles_list: vi.fn(),
   profile_put: vi.fn(),
   profile_delete: vi.fn(),
+  profile_measure: vi.fn(),
+  agents_list: vi.fn(),
   list_builtins: vi.fn(),
   list_skills: vi.fn(),
   list_mcp: vi.fn(),
@@ -45,6 +48,14 @@ beforeEach(() => {
   api.profiles_list.mockImplementation(async () => structuredClone(stored))
   api.profile_put.mockImplementation(async (p: Profile) => ({ name: p.name!, description: p.description, groups: p.groups!, skills: p.skills!, mcp: p.mcp!, tools: p.tools! }))
   api.profile_delete.mockResolvedValue(null)
+  api.profile_measure.mockResolvedValue({
+    token_size: 16_000,
+    everything_size: 42_000,
+    measured_bytes: 64_000,
+    everything_measured_bytes: 168_000,
+    token_model: 'claude-sonnet-4',
+  })
+  api.agents_list.mockResolvedValue([])
   api.list_builtins.mockResolvedValue(builtinCategories())
   api.list_skills.mockResolvedValue(skillMetas())
   api.list_mcp.mockResolvedValue([])
@@ -307,5 +318,115 @@ describe('phone', () => {
     expect(alertDialog()!.textContent).toContain('Discard unsaved changes?')
     await click(buttonByText(alertDialog() as HTMLElement, 'Discard changes')!)
     expect(host.querySelector('[data-mobile-screen]')).toBeNull()
+  })
+})
+
+describe('profiles UI gaps', () => {
+  test('library cards show who uses each profile, its groups as three-state chips, and its measured size', async () => {
+    api.agents_list.mockResolvedValue([
+      { file: { name: 'writer', profiles: ['research'] } },
+      { file: { name: 'reviewer', profiles: ['research', 'minimal'] } },
+    ])
+    const host = await open()
+    const row = rowOf(host, 'research')
+    expect(row.textContent).toContain('14.2k tok')
+    expect(row.querySelector('[data-used-by]')?.textContent).toContain('Used by reviewer, writer')
+    expect(row.querySelector('[data-chip-group="files"]')?.getAttribute('data-state')).toBe('included')
+    expect(row.querySelector('[data-chip-group="web"]')?.getAttribute('data-state')).toBe('on_request')
+    expect(row.querySelector('[data-state="off"]')?.textContent).toContain('4 off')
+  })
+
+  test('Duplicate prefills a new profile with a free name and copies its fields', async () => {
+    const host = await open()
+    await click(buttonByText(host, 'Duplicate')!)
+    expect(field<HTMLInputElement>(host, 'Name').value).toBe('research-copy')
+    expect(field<HTMLInputElement>(host, 'Name').readOnly).toBe(false)
+    expect(radio(host, 'files', 'included').getAttribute('aria-checked')).toBe('true')
+    expect(radio(host, 'web', 'on_request').getAttribute('aria-checked')).toBe('true')
+    expect(buttonByText(host, 'Create profile')!.disabled).toBe(false)
+    await click(buttonByText(host, 'Create profile')!)
+    await flush()
+    expect(api.profile_put).toHaveBeenCalledWith({
+      name: 'research-copy',
+      description: 'Reading and web',
+      groups: { files: 'included', web: 'on_request' },
+      skills: ['*'],
+      mcp: ['mcp:github'],
+      tools: ['grep'],
+    })
+  })
+
+  test('Start from a template lists built-in profiles and opens a prefilled new profile', async () => {
+    stored = [
+      summary('coding', { builtin: true, source: 'builtin', description: 'Code and shell', states: { files: 'included', shell: 'included' }, token_size: 11_400 }),
+      research(),
+    ]
+    const host = await open()
+    const trigger = buttonByText(host, 'Start from a template')!
+    expect(trigger).toBeDefined()
+    await act(async () => {
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    await flush()
+    const menuItems = [...document.querySelectorAll('[role="menuitem"]')]
+    const codingItem = menuItems.find((el) => el.textContent?.includes('coding'))
+    expect(codingItem).toBeDefined()
+    expect(menuItems.some((el) => el.textContent?.includes('research'))).toBe(false)
+    await click(codingItem!)
+    await flush()
+    expect(field<HTMLInputElement>(host, 'Name').value).toBe('coding-custom')
+    expect(radio(host, 'files', 'included').getAttribute('aria-checked')).toBe('true')
+    expect(radio(host, 'shell', 'included').getAttribute('aria-checked')).toBe('true')
+  })
+
+  test('Describe it and let theuth draft it is gated on profile_draft_decide and seeds the new chat draft', async () => {
+    const withoutDraft: Discovery = {
+      ...disconnected(),
+      phase: 'ready',
+      document: { methods: ['profiles_list', 'profile_put', 'profile_delete'].map((name) => ({ name })), 'x-theuth': { subscriptions: [], events: [] } } as never,
+    }
+    useConnection.setState({ discovery: withoutDraft })
+    const hostOff = await open()
+    expect(buttonByText(hostOff, 'Describe it and let theuth draft it')).toBeUndefined()
+    await mounted!.unmount()
+
+    const withDraft: Discovery = {
+      ...disconnected(),
+      phase: 'ready',
+      document: { methods: ['profiles_list', 'profile_put', 'profile_delete', 'profile_draft_decide'].map((name) => ({ name })), 'x-theuth': { subscriptions: [], events: [] } } as never,
+    }
+    useConnection.setState({ discovery: withDraft })
+    const hostOn = await open()
+    const btn = buttonByText(hostOn, 'Describe it and let theuth draft it')!
+    expect(btn).toBeDefined()
+    await click(btn)
+    expect(useDrafts.getState().by['']?.text).toBe(DRAFT_PROFILE_PROMPT)
+  })
+
+  test('every toggle and tool pick calls profile_measure and shows the engine-measured token delta before Save', async () => {
+    const host = await open()
+    await click(radio(host, 'web', 'included'))
+    await flush()
+    expect(api.profile_measure).toHaveBeenCalledWith({
+      name: 'research',
+      description: 'Reading and web',
+      groups: { files: 'included', web: 'included' },
+      skills: ['*'],
+      mcp: ['mcp:github'],
+      tools: ['grep'],
+    })
+    expect(host.querySelector('[data-token-delta]')?.textContent).toBe('+1.8k tok')
+    expect(host.querySelector('[data-testid="profile-size-line"]')?.textContent).toContain('vs 42k tok Everything')
+
+    api.profile_measure.mockResolvedValueOnce({
+      token_size: 13_400,
+      everything_size: 42_000,
+      measured_bytes: 53_600,
+      everything_measured_bytes: 168_000,
+      token_model: 'claude-sonnet-4',
+    })
+    await click(radio(host, 'files', 'off'))
+    await flush()
+    expect(host.querySelector('[data-token-delta]')?.textContent).toBe('−800 tok')
   })
 })

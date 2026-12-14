@@ -6,6 +6,8 @@ import { TABS, type Tab } from '@/components/agents/tabs'
 
 export const Route = createFileRoute('/agents/$name/$tab')({
   beforeLoad: ({ params }) => {
+    if (params.tab === 'tools')
+      throw redirect({ to: '/agents/$name/$tab', params: { name: params.name, tab: 'profiles' }, replace: true })
     if (!(TABS as readonly string[]).includes(params.tab))
       throw redirect({ to: '/agents/$name/$tab', params: { name: params.name, tab: 'overview' }, replace: true })
   },

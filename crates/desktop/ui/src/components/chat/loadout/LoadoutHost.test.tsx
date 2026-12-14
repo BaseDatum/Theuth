@@ -7,8 +7,8 @@ import { flush } from '@/components/settings/link-test-kit'
 import type { SessionLoadout, SessionLoadoutInfo } from '@/rpc/bindings/method.agent.output'
 import { disconnected, type Discovery } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
-import { LoadoutHost } from './LoadoutHost'
-import { lockedToEverything, neverEntries } from './queries'
+import { LoadoutChip, LoadoutHost } from './LoadoutHost'
+import { loadoutLabel, lockedToEverything, neverEntries } from './queries'
 
 const api = vi.hoisted(() => ({
   session_loadout: vi.fn(),
@@ -297,5 +297,19 @@ describe('what the engine locks', () => {
     expect(neverEntries({ never_groups: [], never_tools: [], never_mcp: [], never_all_mcp: false })).toEqual([])
     expect(neverEntries({ never_groups: ['web'], never_tools: ['x'], never_mcp: ['a', 'b'], never_all_mcp: false })).toEqual(['cat:web', 'tool:x', 'mcp:a', 'mcp:b'])
     expect(neverEntries({ never_groups: [], never_tools: [], never_mcp: ['a'], never_all_mcp: true })).toEqual(['mcp:*'])
+  })
+})
+
+describe('session header chip', () => {
+  test('reads the profile names ("Coding + Testing"), not a generic label', async () => {
+    expect(loadoutLabel({ is_everything: false, profiles: ['Coding', 'Testing'] })).toBe('Coding + Testing')
+    expect(loadoutLabel({ is_everything: true, profiles: [] })).toBe('Everything')
+    api.session_loadout.mockResolvedValue(info({ profiles: ['Coding', 'Testing'] }))
+    mounted = await render(createElement(LoadoutChip, { session: SESSION, open: false, onToggle: () => {}, buttonRef: createRef<HTMLButtonElement>() }))
+    await flush()
+    const chip = mounted.host.querySelector('button')!
+    expect(chip.textContent).toBe('Coding + Testing')
+    expect(chip.getAttribute('title')).toBe('Coding + Testing')
+    expect(chip.getAttribute('aria-label')).toBe('Session loadout: Coding + Testing')
   })
 })

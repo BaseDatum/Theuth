@@ -62,6 +62,14 @@ export type Engine = {
   profiles: ProfileSummary[]
   /** The engine's refusal of `agent_profiles_set`, when set. */
   refuse?: Error
+  /** Optional `profile_measure` responder for stacked token bar tests. */
+  measure?: (profile: { name?: string; groups?: Record<string, string>; tools?: string[] }) => {
+    token_size: number
+    everything_size: number
+    measured_bytes: number
+    everything_measured_bytes: number
+    token_model: string
+  }
   sent: (method: string) => Call[]
 }
 
@@ -88,6 +96,8 @@ export function engine(files: AgentFile[], profiles: ProfileSummary[] = PROFILES
           })) as T
         case 'profiles_list':
           return e.profiles as T
+        case 'profile_measure':
+          return (e.measure ? e.measure(params[0] as { name?: string; groups?: Record<string, string>; tools?: string[] }) : []) as T
         case 'agent_profiles_set': {
           if (e.refuse) throw e.refuse
           const [name, p, extra, never] = params as [string, string[] | null, string[] | null, string[] | null]
