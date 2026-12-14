@@ -4,6 +4,7 @@
 //! Each is one message to the [`Tasks`] actor; the caller's identity comes from
 //! the roster through [`CallerOf`].
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use agent::attach::AttachRef;
@@ -112,11 +113,15 @@ impl Message<CallerOf> for Tasks {
 /// The tasks plugin's system-prompt paragraph (`RegisterPrompt { plugin: "tasks" }`,
 /// 69 TASKS): the board is primarily for observation; tasks are made in chat.
 pub const PROMPT: &str = "## Tasks\n\
-The board is for observation; work is filed from chat. When the user describes work to be done (a request \
+The board is for observation; work is filed from chat. Pick a graph when filing (`graph_list for: …` to see \
+available execution graphs, their required `params`, and roles) and pass `graph`, `params`, and optional \
+`assign` on `task_draft()` / `task_create()`; omit `graph` (or use `freeform`) only when no structured graph \
+fits. When the user describes work to be done (a request \
 with pieces, \"we should…\", \"have ops…\", a plan), do not create tasks straight away: call `task_draft()` with \
 the proposed tasks and wait for the user's approval, which arrives as their next message (`[app task-drafts …]` \
 naming a draft id and a choice). Then `task_create()` with `state: backlog` for \"add to backlog\", `state: todo` \
-for \"start now\" (the owner is woken and the work placed), nothing for \"discard\". When tasks depend on \
+for \"start now\" (the owner is woken and the work placed), nothing for \"discard\", carrying the draft's \
+`graph`, `params`, and `assign`. When tasks depend on \
 each other (a plan), create them in dependency order and pass each one's `blockers` (the ids of the tasks it \
 waits on) in the same `task_create()` call; the board's task graph shows those edges. When filing a plan of \
 three or more related tasks, first create an item (a one-sentence outcome and an owner) with `item_create()` \
@@ -126,7 +131,10 @@ project's Upkeep. Every task carries \
 checkable lines from the brief. A task created in `backlog` \
 runs nothing until it is started. When the user asks to start, pull back, drop, approve or send back a task, \
 use `task_move()` (it refuses illegal moves and lists what is allowed from the task's state); a move to `done` \
-says why (`done_because`: criteria met, intent met, or follow-ups filed). Reading a task and its thread without \
+says why (`done_because`: criteria met, intent met, or follow-ups filed). On a task running an execution graph, \
+finish non-verdict stages with `disposition: done`, verdict stages with `verdict: accept | send_back`, and hand \
+off-graph problems back to your manager with `disposition: returned { why }` (managers re-route from `@manager` \
+with `task_route()`). Reading a task and its thread without \
 checking it out is `task_get()`. Listing tasks across your reporting line (with filters) is `task_list()`; \
 reading full event/comment timelines for a task or project is `task_events()`. Your own work on a \
 task is `task_checkout()`; finishing it is `task_update()` with a disposition; handing it to the agent whose \
@@ -311,6 +319,16 @@ fn parse_owner(s: Option<&str>) -> anyhow::Result<Option<Owner>> {
         .transpose()
 }
 
+fn parse_assign(raw: &BTreeMap<String, String>) -> Result<BTreeMap<String, Owner>, String> {
+    let mut out = BTreeMap::new();
+    for (role, who) in raw {
+        let owner = Owner::parse_flexible(who)
+            .map_err(|e| format!("assign for role '{role}': {e}"))?;
+        out.insert(role.clone(), owner);
+    }
+    Ok(out)
+}
+
 /// `task_create`'s `state`: `backlog` unless the caller passed `todo`; anything else is refused.
 fn create_state(s: Option<TaskState>) -> Result<TaskState, String> {
     match s.unwrap_or(TaskState::Backlog) {
@@ -429,6 +447,19 @@ pub struct TaskCreateArgs {
     /// missing; tasks with no project stay unfiled).
     #[serde(default)]
     pub item: Option<String>,
+    /// Execution graph name (from `graph_list for: …`; e.g. `"software-feature"`, `"software-fix"`,
+    /// `"research"`, `"simple"`, `"content"`, `"errand"`, `"release"`). Pinned to `<name>@<version>`
+    /// at creation; omit or pass `"freeform"` for today's freeform routing.
+    #[serde(default)]
+    pub graph: Option<String>,
+    /// Filled parameters for the execution graph (validated against the graph's `params` before
+    /// anything is written; defaults are applied automatically).
+    #[serde(default)]
+    pub params: BTreeMap<String, String>,
+    /// Explicit role assignments (`role` -> `agent:<name>` | `user` | bare agent name), validated
+    /// against the graph's roles and your reporting line before anything is written.
+    #[serde(default)]
+    pub assign: BTreeMap<String, String>,
 }
 
 /// `task_create`: a new task record; owner and reviewer default per the line.
@@ -446,7 +477,10 @@ impl Tool for TaskCreateTool {
          (`backlog` by default — not dispatched; `todo` when the user wants it started now: the owner is woken \
          with reason `assigned`), a project (a name from `project_list`; defaults to your session's), \
          an optional reviewer, blockers (ids of the tasks this one waits on — set them at create time), a \
-         parent for delegation, and a placement (`where` engine, `harness`). Use it to delegate work to another \
+         parent for delegation, an optional execution `graph` (pick a graph when filing; call `graph_list for: …` \
+         to see available graphs, their required `params`, and roles) with `params` and explicit role `assign`, \
+         and a placement (`where` engine, `harness`). Missing required params, unknown/broken graphs, or invalid \
+         role assignments are refused before anything is written. Use it to delegate work to another \
          agent (set `parent` to your current task so the tree shows it), to hand something to the user, or to \
          put your own future work on the board. Planning a project: create the tasks in dependency order and \
          give each its `blockers` (the ids returned for the tasks it depends on) — the board's task graph draws \
@@ -479,6 +513,10 @@ impl Tool for TaskCreateTool {
             Ok(s) => s,
             Err(e) => return Ok(ToolOutput::err(e)),
         };
+        let assign = match parse_assign(&a.assign) {
+            Ok(m) => m,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
         let input = TaskCreate {
             state,
             title: a.title,
@@ -500,9 +538,9 @@ impl Tool for TaskCreateTool {
             accent: a.accent,
             why: a.why,
             item: a.item,
-            graph: None,
-            params: Default::default(),
-            assign: Default::default(),
+            graph: a.graph,
+            params: a.params,
+            assign,
         };
         let r = flat(
             actor
@@ -514,20 +552,28 @@ impl Tool for TaskCreateTool {
                 .await,
         );
         Ok(match r {
-            Ok(t) => ToolOutput::ok(format!(
-                "created task {} — owner {}, reviewer {}, project {}, state {}{}",
-                t.id,
-                t.owner,
-                t.reviewer
-                    .as_ref()
-                    .map_or("none".to_owned(), ToString::to_string),
-                t.project.as_deref().unwrap_or("none"),
-                t.state.as_str(),
-                match hierarchy_of(&actor, &t).await {
-                    h if h.is_empty() => String::new(),
-                    h => format!(", {h}"),
-                }
-            )),
+            Ok(t) => {
+                let graph_suffix = match (&t.graph, &t.stage) {
+                    (Some(g), Some(s)) => format!(", graph {g} (stage {s})"),
+                    (Some(g), None) => format!(", graph {g}"),
+                    _ => String::new(),
+                };
+                ToolOutput::ok(format!(
+                    "created task {} — owner {}, reviewer {}, project {}, state {}{}{}",
+                    t.id,
+                    t.owner,
+                    t.reviewer
+                        .as_ref()
+                        .map_or("none".to_owned(), ToString::to_string),
+                    t.project.as_deref().unwrap_or("none"),
+                    t.state.as_str(),
+                    graph_suffix,
+                    match hierarchy_of(&actor, &t).await {
+                        h if h.is_empty() => String::new(),
+                        h => format!(", {h}"),
+                    }
+                ))
+            }
             Err(e) => ToolOutput::err(e),
         })
     }
@@ -1408,6 +1454,17 @@ pub struct TaskUpdateArgs {
     /// 243 D12/D15: set or update the task's warm stage tree (`tree: new` stages).
     #[serde(default)]
     pub tree: Option<StageTree>,
+    /// 243 D7/D15: set or switch execution graph on a `backlog` (unstarted) task (`"freeform"` /
+    /// `""` detaches); once started, switching graphs requires `task_route`.
+    #[serde(default)]
+    pub graph: Option<String>,
+    /// 243 D7/D15: update graph parameters (validated against the task's graph).
+    #[serde(default)]
+    pub params: Option<BTreeMap<String, String>>,
+    /// 243 D7/D15: replace explicit role assignments (`role` -> `agent:<name>` | `user` | bare
+    /// agent name), validated against the graph's roles and your reporting line.
+    #[serde(default)]
+    pub assign: Option<BTreeMap<String, String>>,
 }
 
 /// `task_update`: change fields and state; every change is a thread event.
@@ -1465,6 +1522,10 @@ impl Tool for TaskUpdateTool {
         let actor = actor()?;
         let me = caller(&actor, &cx).await;
         let session = Some(cx.session.to_string());
+        let assign = match a.assign.as_ref().map(parse_assign).transpose() {
+            Ok(m) => m,
+            Err(e) => return Ok(ToolOutput::err(e)),
+        };
         let mut patch = TaskPatch {
             title: a.title,
             brief: a.brief,
@@ -1482,6 +1543,9 @@ impl Tool for TaskUpdateTool {
             why: a.why,
             item: a.item,
             tree: a.tree,
+            graph: a.graph,
+            params: a.params,
+            assign,
             ..Default::default()
         };
         match a.state {
@@ -1796,7 +1860,16 @@ impl Tool for TaskMoveTool {
     async fn call(&self, a: TaskMoveArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
         let actor = actor()?;
         let me = caller(&actor, &cx).await;
-        let packet = if a.state == TaskState::Review {
+        // 243 D9: on a graph task, a non-user agent moving directly to `review` is refused by the
+        // ledger with the D9 graph refusal rather than the freeform review-packet gate.
+        let skip_review_gate = a.state == TaskState::Review
+            && me != "user"
+            && !me.starts_with("user@")
+            && me != "system"
+            && flat(actor.ask(GetTask(a.task.clone())).await)
+                .ok()
+                .is_some_and(|t| t.graph.is_some());
+        let packet = if a.state == TaskState::Review && !skip_review_gate {
             match review_gate(
                 &actor,
                 &a.task,
@@ -2927,6 +3000,49 @@ mod tests {
                 && PROMPT.contains("item_create()")
                 && PROMPT.contains("Upkeep"),
             "tasks PROMPT must include item filing guidance: {PROMPT}"
+        );
+    }
+
+    #[test]
+    fn tasks_prompt_includes_graph_filing_guidance() {
+        let low = PROMPT.to_ascii_lowercase();
+        assert!(
+            low.contains("pick a graph when filing") && PROMPT.contains("graph_list for:"),
+            "tasks PROMPT must include graph filing guidance (243 D): {PROMPT}"
+        );
+    }
+
+    #[test]
+    fn task_create_and_update_args_parse_graph_params_assign() {
+        let c: TaskCreateArgs = serde_json::from_value(serde_json::json!({
+            "title": "Build feature",
+            "brief": "Implement it",
+            "graph": "software-feature",
+            "params": { "repo": "/tmp/repo", "base": "main" },
+            "assign": { "reviewer": "rev-1", "builder": "agent:dev-1" }
+        }))
+        .unwrap();
+        assert_eq!(c.graph.as_deref(), Some("software-feature"));
+        assert_eq!(c.params.get("repo").map(String::as_str), Some("/tmp/repo"));
+        let parsed = parse_assign(&c.assign).unwrap();
+        assert_eq!(parsed.get("reviewer"), Some(&Owner::Agent("rev-1".into())));
+        assert_eq!(parsed.get("builder"), Some(&Owner::Agent("dev-1".into())));
+
+        let u: TaskUpdateArgs = serde_json::from_value(serde_json::json!({
+            "id": "t1",
+            "graph": "simple",
+            "params": { "check": "just test" },
+            "assign": { "reviewer": "agent:rev-1" }
+        }))
+        .unwrap();
+        assert_eq!(u.graph.as_deref(), Some("simple"));
+        assert_eq!(
+            u.params.as_ref().and_then(|p| p.get("check")).map(String::as_str),
+            Some("just test")
+        );
+        assert_eq!(
+            u.assign.as_ref().and_then(|a| a.get("reviewer")).map(String::as_str),
+            Some("agent:rev-1")
         );
     }
 

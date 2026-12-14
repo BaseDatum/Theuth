@@ -926,6 +926,15 @@ pub struct TaskPatch {
     pub item: Option<String>,
     /// 243 D12: set or update the stage tree (`tree: new` stages).
     pub tree: Option<StageTree>,
+    /// 243 D7/D15: set or switch execution graph on a `backlog` (unstarted) task (`"freeform"` /
+    /// `""` detaches); once started, switching graphs requires `task_route`.
+    pub graph: Option<String>,
+    /// 243 D7/D15: update graph parameters (merged onto existing params when keeping the same
+    /// graph; validated against the graph's `params`).
+    pub params: Option<BTreeMap<String, String>>,
+    /// 243 D7/D15: replace explicit role assignments (`role` → `Owner`), validated with D6
+    /// `validate_explicit_assign`.
+    pub assign: Option<BTreeMap<String, Owner>>,
 }
 
 /// Item id: uuidv7 as text (same scheme as [`TaskId`]).

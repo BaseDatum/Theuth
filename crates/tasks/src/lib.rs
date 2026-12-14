@@ -1429,6 +1429,54 @@ impl Message<CheckCreatePriority> for Tasks {
     }
 }
 
+/// `ask` → `Result<(), String>`: validate `graph`, `params`, `requires`, and explicit `assign`
+/// for a proposed task (e.g. `task_draft`) before writing anything (243 D6, D7).
+#[derive(Clone, Debug)]
+pub struct ValidateGraphFiling {
+    /// Execution graph name (`None` or `"freeform"` for freeform).
+    pub graph: Option<String>,
+    /// Proposed graph parameters.
+    pub params: std::collections::BTreeMap<String, String>,
+    /// Proposed explicit role assignments (`role` → `Owner`).
+    pub assign: std::collections::BTreeMap<String, Owner>,
+    /// Proposed acceptance criteria (`done_when`).
+    pub done_when: Option<String>,
+    /// Proposed external ticket URLs.
+    pub external: Vec<String>,
+    /// Proposed attachments.
+    pub attachments: Vec<agent::attach::AttachRef>,
+    /// Actor (`user` | `agent:<name>`).
+    pub created_by: String,
+}
+
+impl Message<ValidateGraphFiling> for Tasks {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        m: ValidateGraphFiling,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let done_when = m
+            .done_when
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        self.ledger
+            .prepare_graph_filing(
+                m.graph.as_deref(),
+                &m.params,
+                &m.assign,
+                done_when,
+                &m.external,
+                &m.attachments,
+                &m.created_by,
+            )
+            .await
+            .map(|_| ())
+    }
+}
+
 impl Message<UpdateTask> for Tasks {
     type Reply = Result<Task, String>;
 

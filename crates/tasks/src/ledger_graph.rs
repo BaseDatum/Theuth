@@ -156,6 +156,39 @@ impl Ledger {
         })
     }
 
+    /// Validate explicit role assignments (`assign: { role: owner }`) against `spec` and the
+    /// current roster using D6 [`validate_explicit_assign`] (243 D6, D7).
+    pub(crate) fn validate_graph_assign(
+        &self,
+        spec: &GraphSpec,
+        provided_assign: &BTreeMap<String, Owner>,
+        actor: &str,
+    ) -> R<()> {
+        if provided_assign.is_empty() {
+            return Ok(());
+        }
+        let declared_roles: std::collections::HashSet<&str> = spec
+            .stages
+            .iter()
+            .filter_map(|s| s.role.as_deref())
+            .collect();
+        let snap = self
+            .router
+            .as_deref()
+            .map(RosterSnapshot::from_router)
+            .unwrap_or_default();
+        for (role, owner) in provided_assign {
+            if !declared_roles.contains(role.as_str()) {
+                return Err(format!(
+                    "graph '{}': assign names unknown role '{role}'",
+                    spec.name
+                ));
+            }
+            validate_explicit_assign(role, owner, actor, &snap)?;
+        }
+        Ok(())
+    }
+
     /// Validate `graph`, `params`, `requires`, and `assign` for a new graph task (243 D6, D7).
     pub(crate) async fn prepare_graph_filing(
         &self,
@@ -168,41 +201,123 @@ impl Ledger {
         created_by: &str,
     ) -> R<Option<(ResolvedGraph, BTreeMap<String, String>)>> {
         let Some(raw) = raw_graph.map(str::trim).filter(|s| !s.is_empty()) else {
+            if !provided_params.is_empty() {
+                return Err("cannot set params on a freeform task; specify a graph".into());
+            }
+            if !provided_assign.is_empty() {
+                return Err("cannot set assign on a freeform task; specify a graph".into());
+            }
             return Ok(None);
         };
         if raw == FREEFORM {
+            if !provided_params.is_empty() {
+                return Err("cannot set params on a freeform task; specify a graph".into());
+            }
+            if !provided_assign.is_empty() {
+                return Err("cannot set assign on a freeform task; specify a graph".into());
+            }
             return Ok(None);
         }
         let resolved = self.resolve_graph_for_filing(raw).await?;
         if resolved.pin == FREEFORM {
+            if !provided_params.is_empty() {
+                return Err("cannot set params on a freeform task; specify a graph".into());
+            }
+            if !provided_assign.is_empty() {
+                return Err("cannot set assign on a freeform task; specify a graph".into());
+            }
             return Ok(None);
         }
         let params = resolve_params(&resolved.spec, provided_params)?;
         check_requires(&resolved.spec, done_when, external, attachments)?;
-        if !provided_assign.is_empty() {
-            let declared_roles: std::collections::HashSet<&str> = resolved
-                .spec
-                .stages
-                .iter()
-                .filter_map(|s| s.role.as_deref())
-                .collect();
-            let roster = self
-                .router
-                .as_deref()
-                .map(RosterSnapshot::from_router);
-            for (role, owner) in provided_assign {
-                if !declared_roles.contains(role.as_str()) {
-                    return Err(format!(
-                        "graph '{}': assign names unknown role '{role}'",
-                        resolved.spec.name
-                    ));
-                }
-                if let Some(ref snap) = roster {
-                    validate_explicit_assign(role, owner, created_by, snap)?;
-                }
-            }
-        }
+        self.validate_graph_assign(&resolved.spec, provided_assign, created_by)?;
         Ok(Some((resolved, params)))
+    }
+
+    /// 243 D9: guard raw state transitions (`task_move` / `task_update`) on a graph task so
+    /// non-user agents cannot skip the graph's transitions. Freeform tasks and user/system actors
+    /// pass straight through unchanged.
+    pub(crate) async fn guard_graph_transition(
+        &self,
+        t: &Task,
+        to: TaskState,
+        actor: &str,
+        _blockers: &[String],
+    ) -> R<()> {
+        if t.graph.is_none() || to == t.state || is_user(actor) || actor == "system" {
+            return Ok(());
+        }
+        match (t.state, to) {
+            (_, TaskState::Cancelled) => Ok(()),
+            // D8: `backlog → todo` starts the graph at `start`.
+            (TaskState::Backlog, TaskState::Todo) => Ok(()),
+            // D9: `blocked{on}` / `delegated{to}` stay in the current stage.
+            (TaskState::Doing | TaskState::Todo, TaskState::Blocked) => Ok(()),
+            // Resuming a blocked task stays in its current stage (Self::guard checks empty blockers).
+            (TaskState::Blocked, TaskState::Todo | TaskState::Doing) => Ok(()),
+            // D9: naming a reviewer / moving directly to `review` is an off-graph arrow.
+            (_, TaskState::Review) => Err(self.refuse_graph_review_disposition(&t.id).await),
+            // Every other state move skips the graph's transitions.
+            _ => Err(self.refuse_off_graph_move(t, to).await),
+        }
+    }
+
+    /// 243 D9: clear refusal text when a non-user agent attempts an off-graph state move.
+    pub(crate) async fn refuse_off_graph_move(&self, t: &Task, to: TaskState) -> String {
+        let pin = t.graph.as_deref().unwrap_or("graph");
+        let from = t.state.as_str();
+        let to_s = to.as_str();
+        if t.state == TaskState::Backlog && t.stage.is_none() {
+            let start_hint = self
+                .resolve_pinned_graph(pin)
+                .await
+                .ok()
+                .and_then(|r| r.spec.start)
+                .map(|s| format!(" to enter stage '{s}'"))
+                .unwrap_or_default();
+            return format!(
+                "this task runs graph {pin} (backlog); start it with state: todo{start_hint} (cannot move directly to {to_s})"
+            );
+        }
+        let Some(stage_id) = t.stage.as_deref() else {
+            return format!(
+                "this task runs graph {pin}; direct move {from} → {to_s} skips the graph's transitions — send it back to your manager (disposition returned)"
+            );
+        };
+        if stage_id == STAGE_MANAGER {
+            return format!(
+                "this task runs graph {pin} at {STAGE_MANAGER}; call task_route to re-enter a stage or disposition returned to escalate to your manager (direct move {from} → {to_s} is off-graph)"
+            );
+        }
+        if let Ok(resolved) = self.resolve_pinned_graph(pin).await
+            && let Some(st) = resolved.spec.stage(stage_id)
+        {
+            if st.action.is_some() {
+                return format!(
+                    "this task runs graph {pin} (stage '{stage_id}' is an automated action stage run by the engine); direct move {from} → {to_s} is off-graph — send it back to your manager (disposition returned)"
+                );
+            }
+            if st.verdict {
+                return format!(
+                    "this task runs graph {pin} (stage '{stage_id}'); submit verdict accept or send_back (or task_move review → done/todo), or send it back to your manager (disposition returned) — direct move {from} → {to_s} skips the graph's transitions"
+                );
+            }
+            return format!(
+                "this task runs graph {pin} (stage '{stage_id}'); finish the stage with disposition done (the graph handles transitions; only 'end' closes the task) or send it back to your manager (disposition returned) — direct move {from} → {to_s} skips the graph's transitions"
+            );
+        }
+        format!(
+            "this task runs graph {pin} (stage '{stage_id}'); direct move {from} → {to_s} skips the graph's transitions — send it back to your manager (disposition returned)"
+        )
+    }
+
+    /// 243 D9: refusal text when a non-user agent tries to patch `owner` or `reviewer` directly
+    /// on a started graph task via `task_update`.
+    pub(crate) fn refuse_graph_owner_or_reviewer_patch(&self, t: &Task) -> String {
+        let pin = t.graph.as_deref().unwrap_or("graph");
+        format!(
+            "this task runs graph {pin}; reassign within the current stage's role using task_reassign, or send it back to your manager (disposition returned)"
+        )
     }
 
     /// Raise a wake carrying an optional `body` (e.g. D10 `<stage>` block) and log the wake event.

@@ -144557,6 +144557,17 @@
               "null"
             ]
           },
+          "assign": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.roster.input.Owner"
+            },
+            "default": null,
+            "description": "243 D7/D15: replace explicit role assignments (`role` → `Owner`), validated with D6\n`validate_explicit_assign`.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "attachments": {
             "default": null,
             "description": "Attached references, replaced whole; each added/removed one is an `attached`/`detached` event.",
@@ -144618,6 +144629,14 @@
               "null"
             ]
           },
+          "graph": {
+            "default": null,
+            "description": "243 D7/D15: set or switch execution graph on a `backlog` (unstarted) task (`\"freeform\"` /\n`\"\"` detaches); once started, switching graphs requires `task_route`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "harness": {
             "default": null,
             "description": "Harness.",
@@ -144645,6 +144664,17 @@
             ],
             "default": null,
             "description": "Owner."
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": null,
+            "description": "243 D7/D15: update graph parameters (merged onto existing params when keeping the same\ngraph; validated against the graph's `params`).",
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "parent": {
             "default": null,

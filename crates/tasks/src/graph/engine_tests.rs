@@ -1279,3 +1279,700 @@ fn wire_old_task_and_task_create_json_parse_unchanged() {
     assert!(parsed_task.rounds.is_empty());
     assert!(parsed_task.tree.is_none());
 }
+
+// ---------------------------------------------------------------------------
+// 243 (D) Filing validation, task_update graph/params/assign, D9 off-graph refusals
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn d_filing_refuses_missing_required_param_and_unknown_graph_before_any_write() {
+    let r = GraphRig::new().await;
+
+    // 1. Built-in `software-feature` requires `repo`: missing param refused BEFORE anything is written.
+    let err = r
+        .ledger
+        .create(
+            TaskCreate {
+                state: TaskState::Todo,
+                title: "Missing repo".into(),
+                brief: "Should fail before write".into(),
+                owner: Owner::Agent("lead".into()),
+                reviewer: None,
+                parent: None,
+                project: Some("proj".into()),
+                where_: None,
+                harness: None,
+                external: vec![],
+                done_when: Some("done".into()),
+                attachments: vec![],
+                priority: None,
+                blockers: vec![],
+                accent: None,
+                why: None,
+                item: None,
+                graph: Some("software-feature".into()),
+                params: BTreeMap::new(),
+                assign: BTreeMap::new(),
+            },
+            "agent:lead",
+            None,
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("missing required param 'repo'"),
+        "expected missing required param error, got: {err}"
+    );
+    assert!(
+        r.ledger
+            .list(&crate::types::TaskFilter::default())
+            .await
+            .unwrap()
+            .is_empty(),
+        "no task may be written on refused graph filing"
+    );
+    assert!(
+        r.ledger
+            .list_items(&crate::types::ItemFilter::default())
+            .await
+            .unwrap()
+            .is_empty(),
+        "no Upkeep item may be auto-created on refused graph filing"
+    );
+    assert!(
+        r.ledger.wakes().await.unwrap().is_empty(),
+        "no wake may be raised on refused graph filing"
+    );
+
+    // 2. Approved `research` override with required param `question`: `task_create(graph: "research")`
+    //    without `question` is refused BEFORE anything is written (§3 D check).
+    let gstore = GraphStore::new(r.ledger.store.clone());
+    let custom_research = r#"---
+title: Research (scoped)
+description: Research graph requiring an explicit question param.
+for: [research]
+status: approved
+params:
+  question: { required: true }
+start: research
+stages:
+  research:
+    role: researcher
+    brief: "Investigate {{params.question}} for {{task.title}}."
+    next:
+      - { when: done, to: write_up }
+  write_up:
+    role: writer
+    brief: "Write up {{params.question}}."
+    next:
+      - { when: done, to: read }
+  read:
+    role: user
+    verdict: true
+    brief: "Review write-up for {{params.question}}."
+    next:
+      - { when: accept, to: end }
+      - { when: send_back, to: write_up }
+---
+Scoped research graph.
+"#;
+    gstore
+        .record_approval(
+            "research",
+            &crate::graph::file::sha256_hex(custom_research),
+            custom_research,
+            "user",
+            1_700_000_000_000,
+        )
+        .await
+        .unwrap();
+
+    let err = r
+        .ledger
+        .create(
+            TaskCreate {
+                state: TaskState::Todo,
+                title: "Investigate latency".into(),
+                brief: "Check p99".into(),
+                owner: Owner::Agent("lead".into()),
+                reviewer: None,
+                parent: None,
+                project: Some("proj".into()),
+                where_: None,
+                harness: None,
+                external: vec![],
+                done_when: Some("report written".into()),
+                attachments: vec![],
+                priority: None,
+                blockers: vec![],
+                accent: None,
+                why: None,
+                item: None,
+                graph: Some("research".into()),
+                params: BTreeMap::new(),
+                assign: BTreeMap::new(),
+            },
+            "agent:lead",
+            None,
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("missing required param 'question'"),
+        "expected missing required param error for research, got: {err}"
+    );
+    assert!(
+        r.ledger
+            .list(&crate::types::TaskFilter::default())
+            .await
+            .unwrap()
+            .is_empty(),
+        "no task written when research required param is missing"
+    );
+    assert!(
+        r.ledger
+            .list_items(&crate::types::ItemFilter::default())
+            .await
+            .unwrap()
+            .is_empty(),
+        "no item written when research required param is missing"
+    );
+
+    // 3. Unknown graph is refused before anything is written.
+    let err = r
+        .ledger
+        .create(
+            TaskCreate {
+                state: TaskState::Backlog,
+                title: "Bad graph".into(),
+                brief: "b".into(),
+                owner: Owner::User,
+                reviewer: None,
+                parent: None,
+                project: Some("proj".into()),
+                where_: None,
+                harness: None,
+                external: vec![],
+                done_when: None,
+                attachments: vec![],
+                priority: None,
+                blockers: vec![],
+                accent: None,
+                why: None,
+                item: None,
+                graph: Some("does-not-exist".into()),
+                params: BTreeMap::new(),
+                assign: BTreeMap::new(),
+            },
+            "user",
+            None,
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("unknown graph 'does-not-exist'"),
+        "expected unknown graph refusal, got: {err}"
+    );
+    assert!(
+        r.ledger
+            .list(&crate::types::TaskFilter::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // 4. Passing `params` or `assign` on a freeform task is refused before anything is written.
+    let err = r
+        .ledger
+        .create(
+            TaskCreate {
+                state: TaskState::Backlog,
+                title: "Freeform with params".into(),
+                brief: "b".into(),
+                owner: Owner::User,
+                reviewer: None,
+                parent: None,
+                project: None,
+                where_: None,
+                harness: None,
+                external: vec![],
+                done_when: None,
+                attachments: vec![],
+                priority: None,
+                blockers: vec![],
+                accent: None,
+                why: None,
+                item: None,
+                graph: None,
+                params: BTreeMap::from([("repo".into(), "/tmp/r".into())]),
+                assign: BTreeMap::new(),
+            },
+            "user",
+            None,
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.contains("freeform"), "got: {err}");
+    assert!(
+        r.ledger
+            .list(&crate::types::TaskFilter::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn d_filing_validates_explicit_assign_end_to_end() {
+    let r = GraphRig::new().await;
+
+    // 1. Agent does not hold the assigned role → refused before anything is written.
+    let err = r
+        .ledger
+        .create(
+            TaskCreate {
+                state: TaskState::Todo,
+                title: "Bad role assign".into(),
+                brief: "b".into(),
+                owner: Owner::Agent("lead".into()),
+                reviewer: None,
+                parent: None,
+                project: Some("proj".into()),
+                where_: None,
+                harness: None,
+                external: vec![],
+                done_when: None,
+                attachments: vec![],
+                priority: None,
+                blockers: vec![],
+                accent: None,
+                why: None,
+                item: None,
+                graph: Some("simple".into()),
+                params: BTreeMap::new(),
+                assign: BTreeMap::from([("reviewer".into(), Owner::Agent("dev-1".into()))]),
+            },
+            "agent:lead",
+            None,
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("does not hold role reviewer"),
+        "expected role check failure, got: {err}"
+    );
+    assert!(
+        r.ledger
+            .list(&crate::types::TaskFilter::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // 2. Out-of-line assign: dev-1 tries to assign dev-2 (peer, not in dev-1's reporting line).
+    let err = r
+        .ledger
+        .create(
+            TaskCreate {
+                state: TaskState::Todo,
+                title: "Out of line".into(),
+                brief: "b".into(),
+                owner: Owner::Agent("dev-1".into()),
+                reviewer: None,
+                parent: None,
+                project: Some("proj".into()),
+                where_: None,
+                harness: None,
+                external: vec![],
+                done_when: None,
+                attachments: vec![],
+                priority: None,
+                blockers: vec![],
+                accent: None,
+                why: None,
+                item: None,
+                graph: Some("simple".into()),
+                params: BTreeMap::new(),
+                assign: BTreeMap::from([("doer".into(), Owner::Agent("dev-2".into()))]),
+            },
+            "agent:dev-1",
+            None,
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("not in dev-1's reporting line"),
+        "expected reporting line refusal, got: {err}"
+    );
+    assert!(
+        r.ledger
+            .list(&crate::types::TaskFilter::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // 3. Unknown role name for graph → refused before write.
+    let err = r
+        .ledger
+        .create(
+            TaskCreate {
+                state: TaskState::Todo,
+                title: "Unknown role".into(),
+                brief: "b".into(),
+                owner: Owner::Agent("lead".into()),
+                reviewer: None,
+                parent: None,
+                project: Some("proj".into()),
+                where_: None,
+                harness: None,
+                external: vec![],
+                done_when: None,
+                attachments: vec![],
+                priority: None,
+                blockers: vec![],
+                accent: None,
+                why: None,
+                item: None,
+                graph: Some("simple".into()),
+                params: BTreeMap::new(),
+                assign: BTreeMap::from([("wizard".into(), Owner::Agent("dev-1".into()))]),
+            },
+            "agent:lead",
+            None,
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("assign names unknown role 'wizard'"),
+        "got: {err}"
+    );
+
+    // 4. Valid explicit assign in line (`lead` assigns `dev-2` as `doer`, `rev-1` as `reviewer`)
+    //    succeeds and routes stage `do` straight to `dev-2`.
+    let t = r
+        .ledger
+        .create(
+            TaskCreate {
+                state: TaskState::Todo,
+                title: "Explicit assign ok".into(),
+                brief: "b".into(),
+                owner: Owner::Agent("lead".into()),
+                reviewer: None,
+                parent: None,
+                project: Some("proj".into()),
+                where_: None,
+                harness: None,
+                external: vec![],
+                done_when: Some("done".into()),
+                attachments: vec![],
+                priority: None,
+                blockers: vec![],
+                accent: None,
+                why: None,
+                item: None,
+                graph: Some("simple".into()),
+                params: BTreeMap::new(),
+                assign: BTreeMap::from([
+                    ("doer".into(), Owner::Agent("dev-2".into())),
+                    ("reviewer".into(), Owner::Agent("rev-1".into())),
+                ]),
+            },
+            "agent:lead",
+            None,
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap();
+    assert_eq!(t.graph.as_deref(), Some("simple@0"));
+    assert_eq!(t.stage.as_deref(), Some("do"));
+    assert_eq!(t.owner, Owner::Agent("dev-2".into()));
+    assert_eq!(t.assign.get("doer"), Some(&Owner::Agent("dev-2".into())));
+    assert_eq!(
+        t.assign.get("reviewer"),
+        Some(&Owner::Agent("rev-1".into()))
+    );
+}
+
+#[tokio::test]
+async fn d_task_update_accepts_and_validates_graph_params_assign() {
+    let mut r = GraphRig::new().await;
+
+    // Create a backlog freeform task, then attach `software-feature` with params + assign.
+    let t = r
+        .ledger
+        .create(
+            TaskCreate {
+                state: TaskState::Backlog,
+                title: "Attach graph on backlog".into(),
+                brief: "b".into(),
+                owner: Owner::Agent("lead".into()),
+                reviewer: None,
+                parent: None,
+                project: Some("proj".into()),
+                where_: None,
+                harness: None,
+                external: vec![],
+                done_when: Some("tests pass".into()),
+                attachments: vec![],
+                priority: None,
+                blockers: vec![],
+                accent: None,
+                why: None,
+                item: None,
+                graph: None,
+                params: BTreeMap::new(),
+                assign: BTreeMap::new(),
+            },
+            "agent:lead",
+            None,
+            WakeReason::Assigned,
+        )
+        .await
+        .unwrap();
+
+    // Missing required param `repo` is refused without mutating the task.
+    let err = r
+        .ledger
+        .update(
+            &t.id,
+            TaskPatch {
+                graph: Some("software-feature".into()),
+                ..Default::default()
+            },
+            "agent:lead",
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.contains("missing required param 'repo'"), "got: {err}");
+    assert!(r.ledger.get(&t.id).await.unwrap().graph.is_none());
+
+    // Valid attach pins graph, fills default `base`/`check`, and validates `assign`.
+    let attached = r
+        .ledger
+        .update(
+            &t.id,
+            TaskPatch {
+                graph: Some("software-feature".into()),
+                params: Some(BTreeMap::from([("repo".into(), "/tmp/repo".into())])),
+                assign: Some(BTreeMap::from([(
+                    "reviewer".into(),
+                    Owner::Agent("rev-1".into()),
+                )])),
+                ..Default::default()
+            },
+            "agent:lead",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(attached.graph.as_deref(), Some("software-feature@0"));
+    assert_eq!(
+        attached.params.get("base").map(String::as_str),
+        Some("main")
+    );
+    assert_eq!(
+        attached.params.get("repo").map(String::as_str),
+        Some("/tmp/repo")
+    );
+    assert_eq!(
+        attached.assign.get("reviewer"),
+        Some(&Owner::Agent("rev-1".into()))
+    );
+
+    // Updating a single param merges onto existing params and validates patterns/unknown keys.
+    let bad_param = r
+        .ledger
+        .update(
+            &t.id,
+            TaskPatch {
+                params: Some(BTreeMap::from([("bogus".into(), "x".into())])),
+                ..Default::default()
+            },
+            "agent:lead",
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(bad_param.contains("unknown param 'bogus'"), "got: {bad_param}");
+
+    let updated = r
+        .ledger
+        .update(
+            &t.id,
+            TaskPatch {
+                params: Some(BTreeMap::from([("check".into(), "cargo test".into())])),
+                ..Default::default()
+            },
+            "agent:lead",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        updated.params.get("repo").map(String::as_str),
+        Some("/tmp/repo")
+    );
+    assert_eq!(
+        updated.params.get("check").map(String::as_str),
+        Some("cargo test")
+    );
+
+    // Invalid assign via task_update is refused without mutating.
+    let bad_assign = r
+        .ledger
+        .update(
+            &t.id,
+            TaskPatch {
+                assign: Some(BTreeMap::from([(
+                    "reviewer".into(),
+                    Owner::Agent("dev-1".into()),
+                )])),
+                ..Default::default()
+            },
+            "agent:lead",
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        bad_assign.contains("does not hold role reviewer"),
+        "got: {bad_assign}"
+    );
+
+    // Start the task (backlog -> todo): switching graph via task_update is now refused (use task_route).
+    let started = r
+        .ledger
+        .move_to(&t.id, TaskState::Todo, None, None, None, "agent:lead", None)
+        .await
+        .unwrap();
+    assert_eq!(started.stage.as_deref(), Some("prepare"));
+    let switch_err = r
+        .ledger
+        .update(
+            &t.id,
+            TaskPatch {
+                graph: Some("simple".into()),
+                ..Default::default()
+            },
+            "agent:lead",
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(switch_err.contains("task_route"), "got: {switch_err}");
+}
+
+#[tokio::test]
+async fn d_off_graph_move_refusals_per_d9() {
+    let mut r = GraphRig::new().await;
+    let t = r
+        .create_graph_task("simple", BTreeMap::new(), Some("criteria"), "agent:lead")
+        .await;
+    assert_eq!(t.stage.as_deref(), Some("do"));
+    assert_eq!(t.owner, Owner::Agent("dev-1".into()));
+
+    // Check out so dev-1 is in `doing`.
+    r.ledger
+        .checkout(&t.id, "s1", "agent:dev-1")
+        .await
+        .unwrap();
+
+    // 1. `task_move doing → review` refused with D9 text (not generic freeform move list).
+    let err = r
+        .ledger
+        .move_to(&t.id, TaskState::Review, None, None, None, "agent:dev-1", Some("s1"))
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("this task runs graph simple@0; finish the stage with disposition done"),
+        "expected D9 review refusal, got: {err}"
+    );
+
+    // 2. `task_move doing → done` refused with D9 off-graph text.
+    let err = r
+        .ledger
+        .move_to(
+            &t.id,
+            TaskState::Done,
+            None,
+            Some(crate::types::DoneBecause::CriteriaMet),
+            None,
+            "agent:dev-1",
+            Some("s1"),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("this task runs graph simple@0")
+            && err.contains("disposition done")
+            && err.contains("disposition returned"),
+        "expected D9 off-graph refusal for doing -> done, got: {err}"
+    );
+
+    // 3. Direct owner/reviewer patch on a started graph task is refused for non-user agents.
+    let err = r
+        .ledger
+        .update(
+            &t.id,
+            TaskPatch {
+                owner: Some(Owner::Agent("dev-2".into())),
+                ..Default::default()
+            },
+            "agent:dev-1",
+            Some("s1"),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("task_reassign") && err.contains("disposition returned"),
+        "expected D9 owner-patch refusal, got: {err}"
+    );
+
+    // Advance cleanly to `check` (verdict stage, state = review, reviewer = rev-1).
+    let in_check = r
+        .ledger
+        .complete_stage_done(&t.id, None, "agent:dev-1", Some("s1"))
+        .await
+        .unwrap();
+    assert_eq!(in_check.stage.as_deref(), Some("check"));
+    assert_eq!(in_check.state, TaskState::Review);
+
+    // 4. Reviewer trying raw `task_update(state: doing)` to skip the verdict transition is refused!
+    let err = r
+        .ledger
+        .update(
+            &t.id,
+            TaskPatch {
+                state: Some(TaskState::Doing),
+                ..Default::default()
+            },
+            "agent:rev-1",
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("this task runs graph simple@0")
+            && err.contains("verdict accept or send_back")
+            && err.contains("skips the graph's transitions"),
+        "expected D9 off-graph refusal for review -> doing via task_update, got: {err}"
+    );
+
+    // 5. User can still move a graph task directly (D8).
+    let closed_by_user = r
+        .ledger
+        .move_to(&t.id, TaskState::Done, None, None, None, "user", None)
+        .await
+        .unwrap();
+    assert_eq!(closed_by_user.state, TaskState::Done);
+    assert_eq!(closed_by_user.stage.as_deref(), Some(STAGE_END));
+}

@@ -1663,22 +1663,13 @@ impl Ledger {
             .and_then(|p| agent::project::normalize_project(Some(p)).ok().flatten());
         let mut project = explicit_project.or(inherited_project);
         tools::project_gate::check_not_archived(project.as_deref())?;
-        let resolved_item = self
-            .resolve_create_item(input.item.as_deref(), parent.as_ref(), project.as_deref())
-            .await?;
-        if project.is_none()
-            && let Some(it) = &resolved_item
-        {
-            project = it.project.clone();
-        }
-        let item_id = resolved_item.as_ref().map(|it| it.id.clone());
-        tools::project_gate::check_not_archived(project.as_deref())?;
         let done_when = input
             .done_when
             .map(|d| d.trim().to_owned())
             .filter(|d| !d.is_empty());
         let attachments = dedupe_attachments(input.attachments);
-        // 243 D6/D7: validate graph, params, requires, and explicit assign before writing anything.
+        // 243 D6/D7: validate graph, params, requires, and explicit assign BEFORE writing
+        // anything (including auto-creating an Upkeep item).
         let prepared_graph = self
             .prepare_graph_filing(
                 input.graph.as_deref(),
@@ -1699,6 +1690,16 @@ impl Ledger {
             ),
             None => (None, None, BTreeMap::new(), BTreeMap::new()),
         };
+        let resolved_item = self
+            .resolve_create_item(input.item.as_deref(), parent.as_ref(), project.as_deref())
+            .await?;
+        if project.is_none()
+            && let Some(it) = &resolved_item
+        {
+            project = it.project.clone();
+        }
+        let item_id = resolved_item.as_ref().map(|it| it.id.clone());
+        tools::project_gate::check_not_archived(project.as_deref())?;
         let initial_stage = if state == TaskState::Blocked {
             graph_spec.as_ref().and_then(|s| s.start.clone())
         } else {
@@ -2349,19 +2350,100 @@ impl Ledger {
             }
         };
         let blockers = patch.blockers.clone().unwrap_or_else(|| t.blockers.clone());
-        // 243 D9: an agent cannot move a graph task directly to `review` (off-graph arrow).
-        if t.graph.is_some()
-            && !is_user(actor)
-            && actor != "system"
-            && patch.state == Some(TaskState::Review)
-            && t.state != TaskState::Review
+        // 243 D6/D7: validate `graph`, `params`, `assign`, and `requires` before writing anything.
+        let eff_done_when = match patch.done_when.as_deref() {
+            Some(s) => {
+                let s = s.trim();
+                (!s.is_empty()).then_some(s)
+            }
+            None => t.done_when.as_deref(),
+        };
+        let eff_external = patch.external.as_deref().unwrap_or(&t.external);
+        let eff_attachments = patch.attachments.as_deref().unwrap_or(&t.attachments);
+        let mut graph_update: Option<(Option<String>, BTreeMap<String, String>, BTreeMap<String, Owner>)> = None;
+        let mut params_update: Option<BTreeMap<String, String>> = None;
+        let mut assign_update: Option<BTreeMap<String, Owner>> = None;
+        if let Some(raw_graph) = patch.graph.take() {
+            let raw = raw_graph.trim();
+            if t.state != TaskState::Backlog || t.stage.is_some() {
+                return Err(if is_user(actor) {
+                    "use task_route to switch the graph of a started task".into()
+                } else {
+                    "cannot change graph on a started task via task_update; send it back to your manager (disposition returned) and use task_route".into()
+                });
+            }
+            let req_params = patch.params.take().unwrap_or_default();
+            let req_assign = patch.assign.take().unwrap_or_default();
+            match self
+                .prepare_graph_filing(
+                    Some(raw),
+                    &req_params,
+                    &req_assign,
+                    eff_done_when,
+                    eff_external,
+                    eff_attachments,
+                    actor,
+                )
+                .await?
+            {
+                Some((resolved, resolved_params)) => {
+                    graph_update = Some((Some(resolved.pin), resolved_params, req_assign));
+                }
+                None => {
+                    graph_update = Some((None, BTreeMap::new(), BTreeMap::new()));
+                }
+            }
+        } else if patch.params.is_some() || patch.assign.is_some() {
+            if let Some(pin) = t.graph.as_deref() {
+                let resolved = self.resolve_pinned_graph(pin).await?;
+                if let Some(new_p) = patch.params.take() {
+                    let mut merged = t.params.clone();
+                    merged.extend(new_p);
+                    params_update = Some(crate::graph::engine::resolve_params(&resolved.spec, &merged)?);
+                }
+                if let Some(new_a) = patch.assign.take() {
+                    self.validate_graph_assign(&resolved.spec, &new_a, actor)?;
+                    assign_update = Some(new_a);
+                }
+            } else {
+                if patch.params.as_ref().is_some_and(|p| !p.is_empty()) {
+                    return Err("cannot set params on a freeform task; specify a graph".into());
+                }
+                if patch.assign.as_ref().is_some_and(|a| !a.is_empty()) {
+                    return Err("cannot set assign on a freeform task; specify a graph".into());
+                }
+                patch.params = None;
+                patch.assign = None;
+            }
+        } else if let Some(pin) = t.graph.as_deref()
+            && (patch.done_when.is_some() || patch.external.is_some() || patch.attachments.is_some())
+            && let Ok(resolved) = self.resolve_pinned_graph(pin).await
         {
-            return Err(self.refuse_graph_review_disposition(id).await);
+            crate::graph::engine::check_requires(
+                &resolved.spec,
+                eff_done_when,
+                eff_external,
+                eff_attachments,
+            )?;
         }
+        // 243 D9: refuse off-graph state moves (and direct owner/reviewer patches on started graph tasks).
         if let Some(to) = patch.state
             && to != t.state
         {
+            self.guard_graph_transition(&t, to, actor, &blockers).await?;
             Self::guard(&t, to, actor, &blockers)?;
+        }
+        if t.graph.is_some()
+            && t.stage.is_some()
+            && !is_user(actor)
+            && actor != "system"
+            && (patch.owner.as_ref().is_some_and(|o| o != &t.owner)
+                || patch
+                    .reviewer
+                    .as_ref()
+                    .is_some_and(|r| t.reviewer.as_ref() != Some(r)))
+        {
+            return Err(self.refuse_graph_owner_or_reviewer_patch(&t));
         }
         // 70 DESK-PROTOCOL: `done` says why, judged against `done_when` first;
         // a self-reviewer may only claim the criteria. `user`/`system` default to intent.
@@ -2515,6 +2597,49 @@ impl Ledger {
             ));
             item_moved = Some((t.item.clone(), v.clone()));
             t.item = v;
+        }
+        if let Some((new_graph, new_params, new_assign)) = graph_update {
+            if new_graph != t.graph {
+                changes.push(("graph", t.graph.clone(), new_graph.clone()));
+                t.graph = new_graph;
+                t.rounds.clear();
+            }
+            if new_params != t.params {
+                changes.push((
+                    "params",
+                    serde_json::to_string(&t.params).ok(),
+                    serde_json::to_string(&new_params).ok(),
+                ));
+                t.params = new_params;
+            }
+            if new_assign != t.assign {
+                changes.push((
+                    "assign",
+                    serde_json::to_string(&t.assign).ok(),
+                    serde_json::to_string(&new_assign).ok(),
+                ));
+                t.assign = new_assign;
+            }
+        }
+        if let Some(new_params) = params_update
+            && new_params != t.params
+        {
+            changes.push((
+                "params",
+                serde_json::to_string(&t.params).ok(),
+                serde_json::to_string(&new_params).ok(),
+            ));
+            t.params = new_params;
+        }
+        if let Some(new_assign) = assign_update
+            && new_assign != t.assign
+        {
+            changes.push((
+                "assign",
+                serde_json::to_string(&t.assign).ok(),
+                serde_json::to_string(&new_assign).ok(),
+            ));
+            t.assign = new_assign;
         }
         if let Some(new_tree) = patch.tree
             && t.tree.as_ref() != Some(&new_tree)
@@ -2833,6 +2958,9 @@ impl Ledger {
                 t.blockers = kept.clone();
                 blockers = Some(kept);
             }
+        }
+        if to != t.state {
+            self.guard_graph_transition(&t, to, actor, &t.blockers).await?;
         }
         if to != t.state
             && let Err(why) = Self::guard(&t, to, actor, &t.blockers)

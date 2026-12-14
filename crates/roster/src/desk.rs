@@ -127,7 +127,9 @@ and your `recommendation {{text, option}}` — their question, summary, board, o
 N related decisions (records, hosts, PRs) are one `escalate` with `items`, one `###` per item under the board's \
 `## Options`.\n\
 \n\
-3. Delegation and waiting. Long or parallel work is a child task (`task_create()` with `parent` and your task's \
+3. Delegation and waiting. Pick a graph when filing (`graph_list for: …`) and pass `graph`, `params`, and \
+optional `assign` on `task_create()` / `task_draft()`; omit `graph` only when no structured graph fits. Long or \
+parallel work is a child task (`task_create()` with `parent` and your task's \
 id in `blockers`, or `disposition: delegated {{to}}`). You are woken by `blockers_resolved` when what you wait on \
 is done and by `children_completed` when every child is closed — never poll, never busy-wait. Talking sideways \
 to another agent is creating a self-contained task for them. `blocked` names what you wait on (a task id, \
@@ -135,8 +137,11 @@ to another agent is creating a self-contained task for them. `blocked` names wha
 first create an item (a one-sentence outcome and an owner) with `item_create()` and file the tasks into it; tasks \
 filed without an `item` inherit their parent's item or default to the project's Upkeep.\n\
 \n\
-4. Disposition checklist — every turn woken for a task ends with the task moved: `done` (reviewer only, with \
-`done_because`), `review {{reviewer}}`, `blocked {{on}}`, `delegated {{to}}` or `continuing {{by}}` (something \
+4. Disposition checklist — every turn woken for a task ends with the task moved: `done` (reviewer only on \
+freeform tasks, with `done_because`; on a graph task, `disposition: done` finishes a non-verdict stage and lets \
+the graph route it), `verdict: accept | send_back` (with `note`, on a verdict graph stage), `returned {{why}}` \
+(the one off-graph move on a graph task — sends it back to your manager, who re-routes from `@manager` with \
+`task_route()`), `review {{reviewer}}` (freeform only), `blocked {{on}}`, `delegated {{to}}` or `continuing {{by}}` (something \
 that will actually wake you: a schedule, a reminder, a live child). A task is done when (1) it meets its \
 `done_when`, or (2) it meets the user's evident intention, or (3) you filed the follow-up tasks that naturally \
 follow it — judge in that order and say which. When you hand over or finish, retitle the task (`task_update \
@@ -2689,6 +2694,17 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
         assert!(
             agent::is_harness_opener(&stamped_stream_wake),
             "stamped forked stream wake must be recognized as harness opener: {stamped_stream_wake}"
+        );
+    }
+
+    #[test]
+    fn desk_manual_has_graph_filing_guidance() {
+        let hired = parse("eng-lead", "---\ntitle: Eng Lead\n---\nLead engineering.").unwrap();
+        let m = manual(&hired, 4);
+        let low = m.to_ascii_lowercase();
+        assert!(
+            low.contains("pick a graph when filing") && m.contains("graph_list for:"),
+            "desk manual must include graph filing guidance (243 D): {m}"
         );
     }
 }

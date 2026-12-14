@@ -8,6 +8,7 @@
 //! only. The card set goes through the same commit path as the `app` tool, so
 //! it renders inline under the tool call and opens in the artifact panel.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use agent::attach::AttachRef;
@@ -63,6 +64,19 @@ pub struct Draft {
     /// the project's Upkeep item.
     #[serde(default)]
     pub item: Option<String>,
+    /// Execution graph name (pick a graph when filing via `graph_list for: …`; e.g.
+    /// `"software-feature"`, `"software-fix"`, `"research"`, `"simple"`, `"content"`, `"errand"`,
+    /// `"release"`). Omit or pass `"freeform"` for today's routing.
+    #[serde(default)]
+    pub graph: Option<String>,
+    /// Filled parameters for the execution graph (validated before the card is published; carried
+    /// through to `task_create`).
+    #[serde(default)]
+    pub params: BTreeMap<String, String>,
+    /// Explicit role assignments (`role` -> `agent:<name>` | `user` | bare agent name), validated
+    /// before the card is published and carried through to `task_create`.
+    #[serde(default)]
+    pub assign: BTreeMap<String, String>,
 }
 
 /// Arguments of `task_draft`.
@@ -87,21 +101,26 @@ impl Tool for TaskDraftTool {
     type Args = TaskDraftArgs;
 
     fn description(&self) -> String {
-        "Propose tasks for the user's approval before anything is created. When the user describes work \
-         (\"we need to…\", \"can someone…\", a plan with several pieces), split it into tasks and call this \
-         with 1..n drafts {title, brief, done_when, owner?, project?, item?, where?, blocks?, blocked_by?, attachments?, priority?, why?} — \
+        "Propose tasks for the user's approval before anything is created. Pick a graph when filing \
+         (`graph_list for: …` to see available execution graphs, required `params`, and roles). When the user \
+         describes work (\"we need to…\", \"can someone…\", a plan with several pieces), split it into tasks \
+         and call this with 1..n drafts {title, brief, done_when, owner?, project?, item?, where?, blocks?, \
+         blocked_by?, attachments?, priority?, why?, graph?, params?, assign?} — \
          `done_when` is the acceptance criteria, drafted from the brief when the user did not state them; \
          `attachments` are references the owner will read (the user's `[attached …]` lines are added by default); \
+         `graph`, `params`, and `assign` are validated before the card renders and must be passed through to \
+         `task_create` on approval; \
          `priority` (`urgent` | `high` | `medium` | `low`, with optional `why`) may be set by the owner, root \
          `theuth` on any row, a manager on its reporting line, or an engineer on its own rows (never above an \
          owner or manager setting; an owner-set priority cannot be changed by a desk). \
          Each renders as a card with three buttons: Add to backlog, Start now, Discard. Then STOP and wait: the \
          press arrives as the user's next message (it begins `[app task-drafts …]`) naming the draft id and the \
          choice — `add to backlog` → `task_create` with `state: backlog`; `start now` → `task_create` with \
-         `state: todo`; `discard` → nothing. Create only what was approved, with the draft's fields (item, \
-         attachments, priority and why included; omitting `item` defaults to the parent's item or the project's \
-         Upkeep); create blockers first and pass a draft's `blocked_by` as `task_create`'s `blockers` (the \
-         created task ids) in the same call. Drafts are not tasks: nothing exists until approval."
+         `state: todo`; `discard` → nothing. Create only what was approved, with ALL of the draft's fields \
+         (`graph`, `params`, `assign`, `item`, `attachments`, `priority`, and `why` included; omitting `item` \
+         defaults to the parent's item or the project's Upkeep); create blockers first and pass a draft's \
+         `blocked_by` as `task_create`'s `blockers` (the created task ids) in the same call. Drafts are not \
+         tasks: nothing exists until approval."
             .into()
     }
 
@@ -115,7 +134,16 @@ impl Tool for TaskDraftTool {
                 i + 1
             )));
         }
-        if args.tasks.iter().any(|d| d.priority.is_some())
+        let context = turn_attachments(cx.session).await;
+        for d in &mut args.tasks {
+            offer(&mut d.attachments, &context);
+        }
+        let needs_priority_check = args.tasks.iter().any(|d| d.priority.is_some());
+        let needs_graph_check = args
+            .tasks
+            .iter()
+            .any(|d| d.graph.is_some() || !d.params.is_empty() || !d.assign.is_empty());
+        if (needs_priority_check || needs_graph_check)
             && let Some(tasks_actor) = tasks::actor()
         {
             let session = cx.session.to_string();
@@ -123,13 +151,22 @@ impl Tool for TaskDraftTool {
                 .ask(tasks::tools::CallerOf(session.clone()))
                 .await
                 .unwrap_or_else(|_| format!("unknown:{session}"));
-            if let Err(e) = validate_draft_priorities(&tasks_actor, &args.tasks, &me).await {
+            if needs_priority_check
+                && let Err(e) = validate_draft_priorities(&tasks_actor, &args.tasks, &me).await
+            {
                 return Ok(ToolOutput::err(format!("task_draft: {e}")));
             }
-        }
-        let context = turn_attachments(cx.session).await;
-        for d in &mut args.tasks {
-            offer(&mut d.attachments, &context);
+            if needs_graph_check
+                && let Err(e) = validate_draft_graphs(&tasks_actor, &args.tasks, &me).await
+            {
+                return Ok(ToolOutput::err(format!("task_draft: {e}")));
+            }
+        } else if needs_graph_check {
+            for d in &args.tasks {
+                if let Err(e) = parse_draft_assign(&d.assign) {
+                    return Ok(ToolOutput::err(format!("task_draft: {e}")));
+                }
+            }
         }
         let alnum: Vec<char> = cx
             .call_id
@@ -166,6 +203,19 @@ impl Tool for TaskDraftTool {
             .zip(&args.tasks)
             .map(|(id, d)| {
                 let mut l = format!("{id} · {}", d.title.trim());
+                if let Some(g) = d.graph.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    l.push_str(&format!(" · graph {g}"));
+                }
+                if !d.params.is_empty() {
+                    let pairs: Vec<String> =
+                        d.params.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                    l.push_str(&format!(" · params {}", pairs.join(", ")));
+                }
+                if !d.assign.is_empty() {
+                    let pairs: Vec<String> =
+                        d.assign.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                    l.push_str(&format!(" · assign {}", pairs.join(", ")));
+                }
                 if let Some(it) = d.item.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     l.push_str(&format!(" · item {it}"));
                 }
@@ -191,7 +241,8 @@ impl Tool for TaskDraftTool {
         let content = format!(
             "drafted {} task card{} (record_call_id {}):\n{}\nWait for the user. Their press arrives as a message \
              beginning `[app {APP_NAME} …]` with `draft <id>: add to backlog | start now | discard`. Then call \
-             `task_create` with `state: backlog` or `state: todo` using that draft's fields — `item` if set \
+             `task_create` with `state: backlog` or `state: todo` using that draft's fields — `graph`, `params` \
+             and `assign` if set, `item` if set \
              (omitted defaults to the parent's item or the project's Upkeep), `attachments` \
              included, as `{{kind, id, title}}`, `priority` and `why` if set, and `blockers` as the ids of the tasks it waits on, created \
              first — (nothing for discard).",
@@ -206,6 +257,9 @@ impl Tool for TaskDraftTool {
                 "drafts": ids.iter().zip(&args.tasks).map(|(id, d)| serde_json::json!({
                     "id": id,
                     "title": d.title,
+                    "graph": d.graph,
+                    "params": d.params,
+                    "assign": d.assign,
                     "item": d.item,
                     "attachments": d.attachments,
                     "priority": d.priority,
@@ -215,6 +269,50 @@ impl Tool for TaskDraftTool {
             ..ToolOutput::ok(content)
         })
     }
+}
+
+/// Parse `assign: { role: owner_str }` leniently (`agent:<name>`, `user`, or bare agent name).
+fn parse_draft_assign(
+    raw: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, tasks::Owner>, String> {
+    let mut out = BTreeMap::new();
+    for (role, who) in raw {
+        let owner = tasks::Owner::parse_flexible(who)
+            .map_err(|e| format!("assign for role '{role}': {e}"))?;
+        out.insert(role.clone(), owner);
+    }
+    Ok(out)
+}
+
+/// Validate `graph`, `params`, `requires`, and `assign` on every draft that specifies them (243 D6, D7).
+async fn validate_draft_graphs(
+    tasks_actor: &kameo::actor::ActorRef<tasks::Tasks>,
+    drafts: &[Draft],
+    actor: &str,
+) -> Result<(), String> {
+    for d in drafts {
+        if d.graph.is_none() && d.params.is_empty() && d.assign.is_empty() {
+            continue;
+        }
+        let assign = parse_draft_assign(&d.assign)?;
+        match tasks_actor
+            .ask(tasks::ValidateGraphFiling {
+                graph: d.graph.clone(),
+                params: d.params.clone(),
+                assign,
+                done_when: d.done_when.clone(),
+                external: Vec::new(),
+                attachments: d.attachments.clone(),
+                created_by: actor.to_owned(),
+            })
+            .await
+        {
+            Ok(()) => {}
+            Err(kameo::error::SendError::HandlerError(msg)) => return Err(msg),
+            Err(other) => return Err(format!("tasks actor: {other}")),
+        }
+    }
+    Ok(())
 }
 
 /// Validate that `actor` may set priority on every draft that specifies one.
@@ -338,6 +436,17 @@ pub fn source(tasks: &[Draft], suffix: &str) -> (String, Vec<String>) {
                 d.where_.as_deref().unwrap_or("theuth decides")
             ),
         ];
+        if let Some(g) = d.graph.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            meta.push(format!("graph `{g}`"));
+        }
+        if !d.params.is_empty() {
+            let pairs: Vec<String> = d.params.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            meta.push(format!("params `{}`", pairs.join(", ")));
+        }
+        if !d.assign.is_empty() {
+            let pairs: Vec<String> = d.assign.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            meta.push(format!("assign `{}`", pairs.join(", ")));
+        }
         if let Some(it) = d.item.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             meta.push(format!("item `{it}`"));
         }
@@ -1012,5 +1121,288 @@ mod tests {
             .find(|t| t.title == "Write launch blog")
             .expect("accepted draft 1 task exists");
         assert_eq!(t_explicit.item.as_ref(), Some(&plan_item.id));
+    }
+
+    struct RoleTestRouter {
+        managers: std::collections::HashMap<String, String>,
+        roles: std::collections::HashMap<String, Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl tasks::DeskRouter for RoleTestRouter {
+        fn desk_for(&self, _agent: &str) -> Option<String> {
+            None
+        }
+
+        async fn deliver(
+            &self,
+            _agent: &str,
+            _wake: &tasks::Wake,
+            _task: Option<&tasks::Task>,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn manager_of(&self, agent: &str) -> Option<String> {
+            self.managers.get(agent).cloned()
+        }
+
+        fn roles_of(&self, agent: &str) -> Vec<String> {
+            self.roles.get(agent).cloned().unwrap_or_default()
+        }
+
+        fn has_agent(&self, agent: &str) -> Option<bool> {
+            Some(self.roles.contains_key(agent))
+        }
+
+        fn agents(&self) -> Vec<String> {
+            self.roles.keys().cloned().collect()
+        }
+    }
+
+    /// 243 §3 D: a draft card carries `graph`, `params`, and `assign`, refuses invalid graphs /
+    /// missing required params / invalid assigns before publishing a card, and pressing 'add to
+    /// backlog' / 'start now' files the task with them intact.
+    #[tokio::test]
+    async fn task_draft_carries_graph_params_assign_and_files_them() {
+        use runtime::Plugin as _;
+
+        let _lock = GLOBAL_TASKS_LOCK.lock().await;
+        let (dir, tasks_actor, _tasks_guard) = start_tasks_actor().await;
+        tasks_actor
+            .ask(tasks::RegisterDeskRouter(Arc::new(RoleTestRouter {
+                managers: std::collections::HashMap::from([
+                    ("dev-1".into(), "lead".into()),
+                    ("rev-1".into(), "lead".into()),
+                ]),
+                roles: std::collections::HashMap::from([
+                    ("lead".into(), vec!["lead".into()]),
+                    ("dev-1".into(), vec!["builder".into(), "doer".into()]),
+                    ("rev-1".into(), vec!["reviewer".into()]),
+                ]),
+            })))
+            .await
+            .unwrap();
+
+        let cfg = figment::Figment::new()
+            .merge(("tools.approvals", false))
+            .merge(("tools.login_path", false));
+        let rt = runtime::Runtime::new(cfg, dir.path().to_path_buf());
+        let reg = tools::registry::start(&rt).await.unwrap();
+        tasks::tools::register(&reg).await;
+        Box::new(artifact::ArtifactPlugin).start(&rt).await.unwrap();
+        let _actors_guard = DraftActorsGuard {
+            shutdown: rt.shutdown.clone(),
+            registry: Some(reg.clone()),
+        };
+
+        let session = runtime::SessionId::new();
+        let helper = Arc::new(crate::helper::Helper::new(rt.shutdown.clone()));
+        let tool = TaskDraftTool {
+            core: Arc::new(Core::new(rt, helper)),
+        };
+        let make_cx = |call_id: &str| ToolCx {
+            session,
+            call_id: call_id.into(),
+            quiet: false,
+            resources: tools::SessionResources::durable_arc(dir.path()),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            promote_after: None,
+        };
+
+        // 1. Draft missing required param `repo` on `software-feature` is refused before publishing.
+        let bad = tool
+            .call(
+                TaskDraftArgs {
+                    tasks: vec![Draft {
+                        title: "Add feature without repo".into(),
+                        brief: "Missing repo param".into(),
+                        owner: Some("user".into()),
+                        graph: Some("software-feature".into()),
+                        ..Default::default()
+                    }],
+                },
+                make_cx("call_bad_graph_param"),
+            )
+            .await
+            .unwrap();
+        assert!(bad.is_error, "expected error: {}", bad.content);
+        assert!(bad.structured.is_none());
+        assert!(
+            bad.content.contains("missing required param 'repo'"),
+            "got: {}",
+            bad.content
+        );
+
+        // 2. Draft with invalid explicit assign (dev-1 does not hold `reviewer`) is refused.
+        let bad_assign = tool
+            .call(
+                TaskDraftArgs {
+                    tasks: vec![Draft {
+                        title: "Bad assign".into(),
+                        brief: "b".into(),
+                        owner: Some("user".into()),
+                        graph: Some("simple".into()),
+                        assign: BTreeMap::from([("reviewer".into(), "dev-1".into())]),
+                        ..Default::default()
+                    }],
+                },
+                make_cx("call_bad_graph_assign"),
+            )
+            .await
+            .unwrap();
+        assert!(bad_assign.is_error, "expected error: {}", bad_assign.content);
+        assert!(
+            bad_assign.content.contains("does not hold role reviewer"),
+            "got: {}",
+            bad_assign.content
+        );
+
+        // 3. Valid drafts carrying graph, params, and assign render on cards and file cleanly.
+        let d_backlog = Draft {
+            title: "Ship feature via graph".into(),
+            brief: "Implement feature X.".into(),
+            owner: Some("user".into()),
+            project: Some("theuth".into()),
+            done_when: Some("Tests pass".into()),
+            graph: Some("software-feature".into()),
+            params: BTreeMap::from([("repo".into(), "/tmp/repo".into())]),
+            assign: BTreeMap::from([("reviewer".into(), "rev-1".into())]),
+            ..Default::default()
+        };
+        let d_start = Draft {
+            title: "Run simple check".into(),
+            brief: "Do and check.".into(),
+            owner: Some("user".into()),
+            project: Some("theuth".into()),
+            done_when: Some("Checked".into()),
+            graph: Some("simple".into()),
+            assign: BTreeMap::from([
+                ("doer".into(), "dev-1".into()),
+                ("reviewer".into(), "rev-1".into()),
+            ]),
+            ..Default::default()
+        };
+        let (card_src, _) = source(&[d_backlog.clone(), d_start.clone()], "g123");
+        assert!(
+            card_src.contains("graph `software-feature`")
+                && card_src.contains("params `repo=/tmp/repo`")
+                && card_src.contains("assign `reviewer=rev-1`"),
+            "draft card must surface graph/params/assign: {card_src}"
+        );
+
+        let draft_out = tool
+            .call(
+                TaskDraftArgs {
+                    tasks: vec![d_backlog.clone(), d_start.clone()],
+                },
+                make_cx("call_valid_graph_drafts"),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !draft_out.is_error,
+            "task_draft failed: {}",
+            draft_out.content
+        );
+        let drafts_json = draft_out.structured.unwrap();
+        assert_eq!(
+            drafts_json["drafts"][0]["graph"].as_str(),
+            Some("software-feature")
+        );
+        assert_eq!(
+            drafts_json["drafts"][0]["params"]["repo"].as_str(),
+            Some("/tmp/repo")
+        );
+        assert_eq!(
+            drafts_json["drafts"][0]["assign"]["reviewer"].as_str(),
+            Some("rev-1")
+        );
+
+        // Press 'Add to backlog' on draft 0 -> files via task_create with graph, params, assign.
+        let tc0 = reg
+            .ask(tools::Invoke(tools::ToolCall {
+                id: "tc_graph_backlog".into(),
+                name: "task_create".into(),
+                args: serde_json::json!({
+                    "title": d_backlog.title,
+                    "brief": d_backlog.brief,
+                    "state": "backlog",
+                    "owner": d_backlog.owner,
+                    "project": d_backlog.project,
+                    "done_when": d_backlog.done_when,
+                    "graph": drafts_json["drafts"][0]["graph"],
+                    "params": drafts_json["drafts"][0]["params"],
+                    "assign": drafts_json["drafts"][0]["assign"],
+                }),
+                session,
+                quiet: true,
+            }))
+            .await
+            .unwrap();
+        assert!(!tc0.is_error, "backlog task_create failed: {}", tc0.content);
+
+        // Press 'Start now' on draft 1 -> files via task_create with state: todo, enters stage `do`.
+        let tc1 = reg
+            .ask(tools::Invoke(tools::ToolCall {
+                id: "tc_graph_start".into(),
+                name: "task_create".into(),
+                args: serde_json::json!({
+                    "title": d_start.title,
+                    "brief": d_start.brief,
+                    "state": "todo",
+                    "owner": d_start.owner,
+                    "project": d_start.project,
+                    "done_when": d_start.done_when,
+                    "graph": drafts_json["drafts"][1]["graph"],
+                    "params": drafts_json["drafts"][1]["params"],
+                    "assign": drafts_json["drafts"][1]["assign"],
+                }),
+                session,
+                quiet: true,
+            }))
+            .await
+            .unwrap();
+        assert!(!tc1.is_error, "start-now task_create failed: {}", tc1.content);
+
+        let all_tasks = tasks_actor
+            .ask(tasks::ListTasks(tasks::TaskFilter {
+                project: Some("theuth".into()),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+
+        let t_backlog = all_tasks
+            .iter()
+            .find(|t| t.title == "Ship feature via graph")
+            .expect("backlog graph task created");
+        assert_eq!(t_backlog.state, tasks::TaskState::Backlog);
+        assert_eq!(t_backlog.graph.as_deref(), Some("software-feature@0"));
+        assert_eq!(
+            t_backlog.params.get("repo").map(String::as_str),
+            Some("/tmp/repo")
+        );
+        assert_eq!(
+            t_backlog.params.get("base").map(String::as_str),
+            Some("main")
+        );
+        assert_eq!(
+            t_backlog.assign.get("reviewer"),
+            Some(&tasks::Owner::Agent("rev-1".into()))
+        );
+
+        let t_start = all_tasks
+            .iter()
+            .find(|t| t.title == "Run simple check")
+            .expect("start-now graph task created");
+        assert_eq!(t_start.state, tasks::TaskState::Todo);
+        assert_eq!(t_start.graph.as_deref(), Some("simple@0"));
+        assert_eq!(t_start.stage.as_deref(), Some("do"));
+        assert_eq!(t_start.owner, tasks::Owner::Agent("dev-1".into()));
+        assert_eq!(
+            t_start.assign.get("reviewer"),
+            Some(&tasks::Owner::Agent("rev-1".into()))
+        );
     }
 }

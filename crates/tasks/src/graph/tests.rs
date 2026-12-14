@@ -142,6 +142,26 @@ fn all_eight_builtins_validate_and_round_trip() {
             "builtin '{}' did not round-trip identically",
             b.name
         );
+        assert!(
+            !parsed.description.trim().is_empty(),
+            "builtin '{}' must have a description",
+            b.name
+        );
+        assert!(
+            !parsed.body.trim().is_empty(),
+            "builtin '{}' must have body prose explaining when to pick it",
+            b.name
+        );
+        for st in &parsed.stages {
+            if st.role.is_some() {
+                assert!(
+                    st.brief.as_deref().is_some_and(|s| !s.trim().is_empty()),
+                    "builtin '{}' role stage '{}' must have a non-empty brief (243 D17)",
+                    b.name,
+                    st.id
+                );
+            }
+        }
         let mermaid = to_mermaid(&parsed);
         assert!(mermaid.starts_with("stateDiagram-v2\n"));
     }
