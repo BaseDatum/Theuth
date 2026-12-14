@@ -7161,7 +7161,12 @@ const IDENTITY_TASKS_TIMEOUT: Duration = Duration::from_secs(2);
 impl Identities {
     /// [`desk::identity`] plus the who's-who of the other active agents with their addresses
     /// ([`desk::directory`]) — on every desk turn, streams included, not only assigned wakes.
-    fn desk_identity(&self, f: &AgentFile, journal: Option<&str>) -> String {
+    fn desk_identity(
+        &self,
+        f: &AgentFile,
+        journal: Option<&str>,
+        stamp: Option<desk::JournalStamp>,
+    ) -> String {
         let files: Vec<AgentFile> = self
             .shared
             .files()
@@ -7171,6 +7176,7 @@ impl Identities {
         desk::identity_with_directory(
             f,
             journal,
+            stamp,
             self.max_rounds,
             files.iter(),
             &self.shared.desks(),
@@ -7191,7 +7197,8 @@ impl agent::IdentitySource for Identities {
                 f.body = agent::frame::root_only(&f.body, false);
             }
             let journal = desk::read_journal(&self.data_dir, &meta.agent);
-            return Some(self.desk_identity(&f, journal.as_deref()));
+            let stamp = desk::journal_stamp(&self.data_dir, &meta.agent);
+            return Some(self.desk_identity(&f, journal.as_deref(), stamp));
         }
         let agent = lineage.iter().find_map(|s| self.shared.agent_of(*s))?;
         let mut f = self.shared.file(&agent)?;
@@ -7200,7 +7207,8 @@ impl agent::IdentitySource for Identities {
         }
         if lineage.len() == 1 {
             let journal = desk::read_journal(&self.data_dir, &agent);
-            return Some(self.desk_identity(&f, journal.as_deref()));
+            let stamp = desk::journal_stamp(&self.data_dir, &agent);
+            return Some(self.desk_identity(&f, journal.as_deref(), stamp));
         }
         // 238 D9: an ordinary subagent spawned by either `s0` or `sN` looks up
         // the `Doing` task checked out by its immediate parent first, falling back to root.
@@ -8030,7 +8038,15 @@ pub(crate) mod tests {
             data_dir: data.clone(),
             max_rounds: 3,
         };
+        desk::write_journal(&data, "ops", "## Done\n- shipped", 8192).expect("journal");
         let text = identities.identity(&[ops]).await.expect("desk identity");
+        // The merged identity carries the dated journal AND the address list together.
+        let (journal_at, agents_at) = (text.find("<journal updated=\""), text.find("<agents>"));
+        assert!(
+            journal_at.is_some() && agents_at.is_some() && journal_at < agents_at,
+            "stamped journal precedes the agents block: {text}"
+        );
+        assert!(!text.contains("stale="), "a fresh journal is not stale: {text}");
         assert!(
             text.contains(&format!(
                 "- karol (Infrastructure): agent:karol · session:{karol}"
