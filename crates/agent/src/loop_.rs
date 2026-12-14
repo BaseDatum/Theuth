@@ -4994,6 +4994,9 @@ struct Turn {
     calls: u32,
     /// Tool invocations recorded during this turn (for flag-only pacer detection).
     turn_tools: Vec<crate::TurnToolCall>,
+    /// Trigger-tool `(name, args)` recorded by python cells in the active batch,
+    /// keyed by the enclosing python `call_id` (01a2589c-e717).
+    batch_triggers: HashMap<String, Vec<(String, serde_json::Value)>>,
     /// The session's seated working directory (140 F4E), else the process
     /// cwd; resolved once per turn.
     cwd: PathBuf,
@@ -5822,8 +5825,9 @@ fn hint_history_since(history: &[(i64, ChatMessage)], hint_since: usize) -> &[(i
 }
 
 /// Text of `history` worth matching against the bundle (10 §4.2): user
-/// steering, assistant texts and tool-call arguments. Not tool results (mostly
-/// already read, and large) nor harness wrappers (`<note>`, `<message>`, …).
+/// steering, assistant texts, tool names and tool-call arguments. Not tool
+/// results (mostly already read, and large) nor harness wrappers (`<note>`,
+/// `<message>`, …).
 fn hint_query(history: &[(i64, ChatMessage)]) -> String {
     let mut out = String::new();
     for (_, m) in history {
@@ -5842,11 +5846,86 @@ fn hint_query(history: &[(i64, ChatMessage)]) -> String {
                     out.push('\n');
                 }
                 for c in m.content.tool_calls() {
+                    out.push_str(&c.fn_name);
+                    out.push(' ');
                     out.push_str(&c.fn_arguments.to_string());
                     out.push('\n');
                 }
             }
             ChatRole::System | ChatRole::Tool => {}
+        }
+    }
+    out
+}
+
+/// Action tools that trigger an immediate knowledge-hint lookup on their result
+/// (01a2589c-e717), bypassing the `hint_rounds` throttle.
+const HINT_TRIGGER_TOOLS: &[&str] = &[
+    "task_create",
+    "task_update",
+    "task_draft",
+    "task_move",
+    "spawn_subagent",
+    "escalate",
+    "send_message",
+];
+
+/// Primary argument keys extracted first so `knowledge::terms`'s 64-term cap
+/// always retains them, followed by tool-specific text keys (`task`, `question`,
+/// `summary`, `message`, `note`, `name`, `agent`).
+const TRIGGER_HINT_PRIMARY_KEYS: &[&str] = &["title", "owner", "state", "brief", "to"];
+const TRIGGER_HINT_SECONDARY_KEYS: &[&str] = &[
+    "task", "question", "summary", "message", "note", "name", "agent",
+];
+
+pub(crate) fn is_hint_trigger_tool(name: &str) -> bool {
+    HINT_TRIGGER_TOOLS.contains(&name)
+}
+
+fn push_trigger_arg_value(out: &mut String, val: &serde_json::Value) {
+    match val {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                out.push(' ');
+                out.push_str(trimmed);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                push_trigger_arg_value(out, item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn push_trigger_arg_fields(out: &mut String, obj: &serde_json::Map<String, serde_json::Value>) {
+    for &key in TRIGGER_HINT_PRIMARY_KEYS {
+        if let Some(v) = obj.get(key) {
+            push_trigger_arg_value(out, v);
+        }
+    }
+    for &key in TRIGGER_HINT_SECONDARY_KEYS {
+        if let Some(v) = obj.get(key) {
+            push_trigger_arg_value(out, v);
+        }
+    }
+}
+
+/// Query text for an immediate trigger-tool hint lookup (01a2589c-e717): the
+/// tool name plus its key string arguments.
+fn trigger_hint_query(name: &str, args: &serde_json::Value) -> String {
+    let mut out = String::from(name);
+    if let Some(obj) = args.as_object() {
+        push_trigger_arg_fields(&mut out, obj);
+        // `task_draft` carries its proposed tasks under `tasks: [{ title, owner, brief, … }]`.
+        if let Some(serde_json::Value::Array(tasks)) = obj.get("tasks") {
+            for item in tasks {
+                if let Some(draft) = item.as_object() {
+                    push_trigger_arg_fields(&mut out, draft);
+                }
+            }
         }
     }
     out
@@ -6375,6 +6454,7 @@ impl Turn {
             last_round_call_id: parking_lot::Mutex::new(None),
             finished_written: false,
             turn_tools: Vec::new(),
+            batch_triggers: HashMap::new(),
             resume_from: None,
             resume_lost_jobs: Vec::new(),
             view: None,
@@ -6709,6 +6789,111 @@ impl Turn {
     fn harvest_store(&self) -> Option<Arc<Knowledge>> {
         self.knowledge()
             .filter(|k| !k.is_consolidating_session(self.shared.id))
+    }
+
+    /// Knowledge store and line cap when hints are enabled for this session
+    /// (conversational, non-private, non-dreaming, `hint_limit > 0`).
+    fn hint_budget(&self) -> Option<(Arc<Knowledge>, u32)> {
+        if !self.shared.kind.is_conversational() {
+            return None;
+        }
+        let hint_limit = self
+            .shared
+            .toolset
+            .read()
+            .as_ref()
+            .and_then(|t| t.hint_limit)
+            .unwrap_or(self.shared.cfg.knowledge.hint_limit);
+        if hint_limit == 0 {
+            return None;
+        }
+        let knowledge = self.knowledge()?;
+        if knowledge.is_consolidating_session(self.shared.id) {
+            return None;
+        }
+        Some((knowledge, hint_limit))
+    }
+
+    /// Query `knowledge.hint_for`, record impressions and mark returned ids in
+    /// `self.state.hinted` so they are never repeated in this session.
+    async fn lookup_hints(
+        &mut self,
+        knowledge: &Knowledge,
+        query: &str,
+        hint_limit: u32,
+    ) -> Option<String> {
+        if query.trim().is_empty() {
+            return None;
+        }
+        match knowledge
+            .hint_for(
+                query,
+                &self.cwd,
+                &self.state.hinted,
+                hint_limit,
+                Some(self.shared.id),
+            )
+            .await
+        {
+            Ok(metas) if !metas.is_empty() => {
+                let peek = self.shared.cfg.knowledge_peek;
+                let hints = knowledge::harvest::render_hints(&metas, peek);
+                // 136 §5.3: every id shown is an impression (`uses.shown`).
+                let ids: Vec<String> = metas.into_iter().map(|m| m.id).collect();
+                if let Err(e) = knowledge.record_shown(&ids, chrono::Utc::now()).await {
+                    tracing::debug!(session = %self.shared.id, "record_shown: {e:#}");
+                }
+                self.state.hinted.extend(ids);
+                Some(hints)
+            }
+            Ok(_) => None,
+            Err(e) => {
+                tracing::warn!(session = %self.shared.id, "knowledge hint: {e:#}");
+                None
+            }
+        }
+    }
+
+    /// Immediate knowledge hints on action trigger tools (01a2589c-e717):
+    /// bypasses `hint_rounds`, appends matched concepts to that tool's result,
+    /// and updates `self.state.hinted` so shown hints are never repeated.
+    async fn append_trigger_hints(
+        &mut self,
+        calls: &[ToolCall],
+        skipped: &[bool],
+        inner_triggers: &HashMap<String, Vec<(String, serde_json::Value)>>,
+        responses: &mut [ToolResponse],
+    ) {
+        let Some((knowledge, hint_limit)) = self.hint_budget() else {
+            return;
+        };
+        for (i, (call, response)) in calls.iter().zip(responses.iter_mut()).enumerate() {
+            if skipped.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let query = if is_hint_trigger_tool(&call.fn_name) {
+                trigger_hint_query(&call.fn_name, &call.fn_arguments)
+            } else if let Some(inners) = inner_triggers.get(&call.call_id) {
+                let mut combined = String::new();
+                for (name, args) in inners {
+                    if !combined.is_empty() {
+                        combined.push('\n');
+                    }
+                    combined.push_str(&trigger_hint_query(name, args));
+                }
+                combined
+            } else {
+                continue;
+            };
+            if let Some(hints) = self.lookup_hints(&knowledge, &query, hint_limit).await {
+                if !response.content.is_empty() && !response.content.ends_with('\n') {
+                    response.content.push('\n');
+                }
+                response
+                    .content
+                    .push_str(&format!("<knowledge>\n{hints}</knowledge>"));
+            }
+        }
     }
 
     async fn publish(&self, event: AgentEvent) {
@@ -11919,22 +12104,11 @@ impl Turn {
         // rounds against what was appended since; each id once per epoch. 06 §1.5:
         // the session's toolset may cap the lines or (`Some(0)`) drop hints entirely.
         // 136 (P gap 1): the dreaming session gets no note and spends no impressions.
-        let cfg = &self.shared.cfg.knowledge;
-        let hint_limit = self
-            .shared
-            .toolset
-            .read()
-            .as_ref()
-            .and_then(|t| t.hint_limit)
-            .unwrap_or(cfg.hint_limit);
-        if chat
-            && hint_limit > 0
-            && let Some(knowledge) = self.knowledge()
-            && !knowledge.is_consolidating_session(self.shared.id)
-        {
+        let hint_rounds = self.shared.cfg.knowledge.hint_rounds;
+        if chat && let Some((knowledge, hint_limit)) = self.hint_budget() {
             let query = if round == 0 {
                 Some(std::mem::take(&mut self.input_text))
-            } else if round - self.state.knowledge_hinted_round >= cfg.hint_rounds {
+            } else if round - self.state.knowledge_hinted_round >= hint_rounds {
                 Some(hint_query(hint_history_since(
                     &self.state.history,
                     self.hint_since,
@@ -11947,31 +12121,10 @@ impl Turn {
                 self.hint_since = self.state.history.len();
             }
             // A retried round 0 or a text-less span has nothing to match.
-            if let Some(query) = query.filter(|q| !q.trim().is_empty()) {
-                match knowledge
-                    .hint_for(
-                        &query,
-                        &self.cwd,
-                        &self.state.hinted,
-                        hint_limit,
-                        Some(self.shared.id),
-                    )
-                    .await
-                {
-                    Ok(metas) if !metas.is_empty() => {
-                        let peek = self.shared.cfg.knowledge_peek;
-                        let hints = knowledge::harvest::render_hints(&metas, peek);
-                        self.note("knowledge", &hints).await;
-                        // 136 §5.3: every id shown is an impression (`uses.shown`).
-                        let ids: Vec<String> = metas.into_iter().map(|m| m.id).collect();
-                        if let Err(e) = knowledge.record_shown(&ids, chrono::Utc::now()).await {
-                            tracing::debug!(session = %self.shared.id, "record_shown: {e:#}");
-                        }
-                        self.state.hinted.extend(ids);
-                    }
-                    Ok(_) => {}
-                    Err(e) => tracing::warn!(session = %self.shared.id, "knowledge hint: {e:#}"),
-                }
+            if let Some(query) = query
+                && let Some(hints) = self.lookup_hints(&knowledge, &query, hint_limit).await
+            {
+                self.note("knowledge", &hints).await;
             }
         }
 
@@ -12388,6 +12541,7 @@ impl Turn {
         mut outputs: Vec<Option<ToolOutput>>,
         restart: Option<String>,
     ) -> Round {
+        self.batch_triggers.clear();
         let session = self.shared.id;
         if self.landing {
             // 36 §5: the landing call asked for text; tools are not run, the
@@ -12970,6 +13124,12 @@ impl Turn {
                 tracing::info!(session = %self.shared.id, budget, total_before = before, total, "tool batch over budget; shrunk {shrunk} results");
             }
         }
+        // 01a2589c-e717: immediate knowledge hints on action trigger tools,
+        // appended to that tool's result after budget caps so the model sees
+        // them on the very next round and can correct immediately.
+        let inner_triggers = std::mem::take(&mut self.batch_triggers);
+        self.append_trigger_hints(&calls, &skipped, &inner_triggers, &mut responses)
+            .await;
         // 74 §3: a long autonomous run still glances at the clock; 109 §4.3:
         // the restart note of a resumed batch rides the same first response.
         if let Some(first) = responses.first_mut() {
@@ -13219,6 +13379,13 @@ impl Turn {
         self.state
             .knowledge_read
             .extend(std::mem::take(&mut repl.knowledge_read));
+        let trigger_calls = std::mem::take(&mut repl.trigger_calls);
+        if !trigger_calls.is_empty() {
+            self.batch_triggers
+                .entry(call.call_id.clone())
+                .or_default()
+                .extend(trigger_calls);
+        }
         // Each call of the cell in order, one `StatusChanged` each.
         for a in std::mem::take(&mut repl.status) {
             self.apply_status(a).await;
@@ -15972,6 +16139,10 @@ mod mcp_live_tests;
 /// REGEN-STAMP: a regenerated opener replays its `<time …/>` stamp to the model only.
 #[cfg(test)]
 mod regen_stamp_tests;
+
+/// Task 01a2589c-e717: knowledge hints include tool names and follow trigger actions.
+#[cfg(test)]
+mod hint_action_tests;
 
 /// fence-skel D3: a correction round's `InputInjected` separates the replies; salvage keeps appending.
 #[cfg(test)]

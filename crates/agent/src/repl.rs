@@ -2007,6 +2007,9 @@ pub struct Repl {
     /// Concept ids cells read in full since the loop last took them (`knowledge_get`, the
     /// relevant rows of `peek_memory`; 10 §7, 212 §4.3).
     pub(crate) knowledge_read: Vec<String>,
+    /// Trigger-tool `(name, args)` invoked inside the last cell for immediate
+    /// knowledge-hint attachment on the enclosing python result (01a2589c-e717).
+    pub(crate) trigger_calls: Vec<(String, Value)>,
     /// 235: the log index behind `log_*` in `cx.local` (set by the loop, like `status_cx`).
     pub(crate) log: Option<crate::log_index::LogIndex>,
     /// 235 §7: isolated-memory session set when the desk has `isolated_memory`; `None` = all.
@@ -2119,6 +2122,7 @@ impl Repl {
             inner_call_names: Vec::new(),
             reminder_touched: false,
             knowledge_read: Vec::new(),
+            trigger_calls: Vec::new(),
             log: None,
             log_allowed: None,
             log_calls: 0,
@@ -2717,6 +2721,7 @@ impl Repl {
             inner_call_names,
             reminder_touched,
             knowledge_read,
+            trigger_calls,
             log,
             log_allowed,
             log_calls,
@@ -3050,6 +3055,9 @@ impl Repl {
                                 *log_ms += ms;
                             }
                             knowledge_read.extend(knowledge_read_ids(&call.name, &call.args, &out));
+                            if crate::loop_::is_hint_trigger_tool(&call.name) {
+                                trigger_calls.push((call.name.clone(), call.args.clone()));
+                            }
                             let raw_display =
                                 crate::diff_output::native(&out.content, out.structured.as_ref());
                             let with_record = if call.name == crate::invoke::NAME
